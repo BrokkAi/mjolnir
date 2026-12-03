@@ -24,20 +24,34 @@ type WorkerRestartIntent struct {
 }
 
 func BeginWorkerRestart(ctx context.Context, sessionID string, intent *WorkerRestartIntent) error {
-	return beginWorkerRestartFor(ctx, sessionID, intent, false, nil)
+	return beginWorkerRestartFor(ctx, sessionID, intent, false, nil, nil)
 }
 
 // BeginSubagentUnpark makes the wake and its boot owner visible together.
 // Recovery must never see a still-parked child whose worker has already
 // accepted launch. profileChange is the (previous, next) profile, when the
 // wake changes it.
-func BeginSubagentUnpark(ctx context.Context, sessionID string, intent *WorkerRestartIntent, profileChange *[2]string) error {
-	return beginWorkerRestartFor(ctx, sessionID, intent, true, profileChange)
+// A refresh supplies a non-nil stagedAwsProfile, including one pointing at
+// nil to clear the pin. An unchanged staged profile supplies nil.
+func BeginSubagentUnpark(ctx context.Context, sessionID string, intent *WorkerRestartIntent, profileChange *[2]string, stagedAwsProfile **string) error {
+	return beginWorkerRestartFor(ctx, sessionID, intent, true, profileChange, stagedAwsProfile)
 }
 
-func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *WorkerRestartIntent, unpark bool, profileChange *[2]string) error {
+func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *WorkerRestartIntent, unpark bool, profileChange *[2]string, stagedAwsProfile **string) error {
 	if _, err := Require(ctx, sessionID); err != nil {
 		return err
+	}
+	if stagedAwsProfile != nil && *stagedAwsProfile != nil && !core.AwsCredentialsValidProfileName(**stagedAwsProfile) {
+		return errors.New("invalid staged AWS profile name")
+	}
+	// NULL means no restaging; an empty name clears a previous selection.
+	var staged *string
+	if stagedAwsProfile != nil {
+		name := ""
+		if *stagedAwsProfile != nil {
+			name = **stagedAwsProfile
+		}
+		staged = &name
 	}
 	_, err := submitDatabaseWrite("begin_worker_restart", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
@@ -63,9 +77,9 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 		if err != nil {
 			return struct{}{}, err
 		}
-		result, err := tx.Exec(`INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase)
-             VALUES (?1,?2,?3,?4,'prepared') ON CONFLICT(session_id) DO NOTHING`,
-			sessionID, intent.OperationID, string(target), intent.DesiredBuild)
+		result, err := tx.Exec(`INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase,staged_aws_profile)
+             VALUES (?1,?2,?3,?4,'prepared',?5) ON CONFLICT(session_id) DO NOTHING`,
+			sessionID, intent.OperationID, string(target), intent.DesiredBuild, staged)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -206,6 +220,77 @@ func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent
 		return nil, err
 	}
 	return &intent, nil
+}
+
+// RecordWorkerRestartAwsProfile binds staged files to the existing boot
+// owner before sending the start command. profile nil records that the boot
+// clears the pin.
+func RecordWorkerRestartAwsProfile(ctx context.Context, sessionID, operationID string, profile *string) error {
+	owner, err := Require(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if owner.OperationID() != operationID {
+		return errors.New("worker boot ownership changed")
+	}
+	if profile != nil && !core.AwsCredentialsValidProfileName(*profile) {
+		return errors.New("invalid staged AWS profile name")
+	}
+	name := ""
+	if profile != nil {
+		name = *profile
+	}
+	_, err = submitDatabaseWrite("record_worker_restart_aws_profile", func(connection *Connection) (struct{}, error) {
+		result, err := connection.Exec(`UPDATE worker_restart_intents SET staged_aws_profile=?3
+             WHERE session_id=?1 AND operation_id=?2 AND phase='swapping'`,
+			sessionID, operationID, name)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return struct{}{}, err
+		} else if changed != 1 {
+			return struct{}{}, errors.New("worker boot no longer owns staged AWS profile")
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+// ActivateWorkerRestart: the worker has reached readiness. Publish the
+// staged AWS profile and retire its intent in the same transaction. NULL
+// means no restaging, while an empty name means the activation clears a
+// previous selection.
+func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) error {
+	if _, err := Require(ctx, sessionID); err != nil {
+		return err
+	}
+	_, err := submitDatabaseWrite("activate_worker_restart", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.Begin()
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := publishWorkerRestartAwsProfile(tx, sessionID, operationID); err != nil {
+			return struct{}{}, err
+		}
+		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}
+
+func publishWorkerRestartAwsProfile(tx Queryer, sessionID, operationID string) error {
+	_, err := tx.Exec(`UPDATE sessions
+         SET staged_aws_profile=(SELECT NULLIF(staged_aws_profile, '') FROM worker_restart_intents
+                                 WHERE session_id=?1 AND operation_id=?2)
+         WHERE session_id=?1 AND EXISTS (
+             SELECT 1 FROM worker_restart_intents
+             WHERE session_id=?1 AND operation_id=?2 AND staged_aws_profile IS NOT NULL)`,
+		sessionID, operationID)
+	return err
 }
 
 func FinishWorkerRestart(ctx context.Context, sessionID, operationID string) error {

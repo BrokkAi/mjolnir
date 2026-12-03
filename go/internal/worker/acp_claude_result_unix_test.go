@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -27,9 +28,11 @@ func newClaudeRelayPeer(t *testing.T) *claudeRelayPeer {
 	}
 	durable.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
+	relay := NewRelayCell(durable)
+	owner := weak.Make(relay)
 	peer := &claudeRelayPeer{
-		probe:    newClaudeProbe(t),
-		relay:    NewRelayCell(durable),
+		probe:    openClaudeProbe(t, false, &owner),
+		relay:    relay,
 		inFlight: map[string]core.RelayCommand{},
 	}
 	for {
@@ -94,6 +97,62 @@ func (p *claudeRelayPeer) taskCompleted(taskID string) {
 		"sessionId": claudeSession, "update": map[string]any{"sessionUpdate": "async_task_state_update",
 			"asyncTaskId": taskID, "state": "completed"},
 	}})
+}
+
+func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
+	for _, settled := range []bool{false, true} {
+		peer := newClaudeRelayPeer(t)
+		var startOrdinal uint64
+		{
+			relay := peer.relay.Lock()
+			ordinal, err := relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+			if err != nil {
+				relay.Unlock()
+				t.Fatal(err)
+			}
+			startOrdinal = ordinal
+			submitRelay(relay.DurableRelay, "exact-interrupt", core.RelayCommandCancelTurnTarget{
+				Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+			})
+			claimed, err := relay.ClaimPendingCommands(true)
+			if err == nil && settled {
+				_, err = relay.RecordObservation(core.RelayObservationHarnessTurnSettled{})
+				if err == nil {
+					_, err = relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2})
+				}
+			}
+			relay.Unlock()
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claimed = %#v, err = %v", claimed, err)
+			}
+		}
+		peer.probe.command(CommandRequestCancelUnpromptedTurn{
+			RequestID: "exact-interrupt",
+			Target:    core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+		})
+		var event core.RuntimeEvent
+		for {
+			event = peer.probe.event()
+			if rejected, ok := event.(core.RuntimeEventCommandRejected); ok && rejected.RequestID == "exact-interrupt" {
+				break
+			}
+			if applied, ok := event.(core.RuntimeEventCancelApplied); ok && applied.RequestID == "exact-interrupt" {
+				break
+			}
+		}
+		if settled {
+			if _, ok := event.(core.RuntimeEventCommandRejected); !ok {
+				t.Fatalf("event = %#v", event)
+			}
+		} else {
+			if _, ok := event.(core.RuntimeEventCancelApplied); !ok {
+				t.Fatalf("event = %#v", event)
+			}
+			if message := peer.probe.message(); message["method"] != "session/cancel" {
+				t.Fatalf("message = %v", message)
+			}
+		}
+	}
 }
 
 // Notification ingress can outrun the prompt loop even though the adapter

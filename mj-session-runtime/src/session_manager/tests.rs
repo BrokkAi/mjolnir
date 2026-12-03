@@ -83,6 +83,7 @@ async fn session_adoption_deadline_also_bounds_an_unanswered_manager_request() {
         credential_wakes: Arc::default(),
         harness_failure: Default::default(),
         guardian_stage1: Default::default(),
+        guardian_stats: Default::default(),
         model_policies: watch::channel(BTreeMap::new()).0,
         commands,
         launches: mpsc::unbounded_channel().0,
@@ -2176,6 +2177,11 @@ async fn guardian_actor_cascades_requests_added_after_attachment() {
     session.sync_now().await.unwrap();
     assert!(session.view().connected);
 
+    let reviews = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = reviews.clone();
+    control.install_guardian_stats_recorder(Arc::new(move |record| {
+        recorded.lock().unwrap().push(record)
+    }));
     let queue = relay_root.path().join("guardian-request.json");
     let response = relay_root.path().join("guardian-result.json");
     let config_path = mj_core::config::config_path();
@@ -2310,6 +2316,32 @@ async fn guardian_actor_cascades_requests_added_after_attachment() {
         .unwrap_or_else(|_| panic!("timed out awaiting {id}"));
         assert_eq!(result.request_id, id);
         assert_eq!(result.decision, expected, "{id}");
+    }
+    {
+        let reviews = reviews.lock().unwrap();
+        assert_eq!(reviews.len(), 7);
+        use mj_core::guardian::GuardianStage1Status as Status;
+        assert_eq!(
+            reviews.iter().map(|r| r.stage1_status).collect::<Vec<_>>(),
+            vec![
+                Status::Unavailable,
+                Status::Allow,
+                Status::EscalatedScore,
+                Status::Overflow,
+                Status::Skipped,
+                Status::Unavailable,
+                Status::Disabled
+            ]
+        );
+        assert_eq!(
+            reviews[1].stage,
+            mj_core::guardian::GuardianReviewStage::Local
+        );
+        assert_eq!(reviews[2].stage1_elapsed_ms, Some(1));
+        assert_eq!(
+            reviews[2].outcome,
+            mj_core::guardian::GuardianReviewOutcomeKind::AcpFallback
+        );
     }
     shutdown.shutdown().await.unwrap();
 }
@@ -6412,13 +6444,19 @@ async fn tick_reads_pipeline_without_lifecycle_guardian_consumption_and_retry_ac
     connection.sync_in_place().await.unwrap();
     assert_eq!(*calls.lock().unwrap(), vec!["history_requests", "attach"]);
     calls.lock().unwrap().clear();
-    connection.sync_reads(Some(None), false).await.unwrap();
+    connection
+        .sync_reads(Some((None, None)), false)
+        .await
+        .unwrap();
     assert_eq!(
         *calls.lock().unwrap(),
         vec!["history_requests", "attach", "guardian_requests"]
     );
     calls.lock().unwrap().clear();
-    let (_, cpu) = connection.sync_reads(Some(None), true).await.unwrap();
+    let (_, cpu) = connection
+        .sync_reads(Some((None, None)), true)
+        .await
+        .unwrap();
     assert!(cpu.is_some());
     assert_eq!(
         *calls.lock().unwrap(),

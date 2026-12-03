@@ -127,10 +127,7 @@ func codexGoalArtifactPath(threadID string) string {
 }
 
 func codexGoalDatabasePath(home string) (string, error) {
-	resolved, err := filepath.Abs(home)
-	if err == nil {
-		resolved, err = filepath.EvalSymlinks(resolved)
-	}
+	resolved, err := core.Canonicalize(home)
 	if err != nil {
 		return "", fmt.Errorf("resolve native Codex home: %w", err)
 	}

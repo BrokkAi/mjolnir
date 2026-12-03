@@ -6,6 +6,7 @@ import SettingsView from './SettingsView';
 
 const api = vi.hoisted(() => ({ getSettings: vi.fn(), getSettingsPage: vi.fn(), editSettings: vi.fn(), saveSettings: vi.fn() }));
 vi.mock('../../api/client', async importOriginal => ({ ...await importOriginal(), ...api }));
+vi.mock('./GuardianStatsCard', () => ({ GuardianStatsCard: () => <div>Guardian card</div> }));
 vi.mock('./GitIdentityCard', () => ({ GitIdentityCard: () => null }));
 
 function page(path: string[] = [], value = 'old'): SettingsPage {
@@ -390,4 +391,15 @@ describe('SettingsView live settings', () => {
     expect(screen.getByRole('textbox', { name: 'Name' })).toBeInTheDocument();
   });
 
+});
+
+it('mounts Guardian stats only on the Guardian page', async () => {
+  const view = render(<SettingsView path={['guardian']} />);
+  expect(await screen.findByText('Guardian card')).toBeInTheDocument();
+  view.rerender(<SettingsView path={['review']} />);
+  expect(screen.queryByText('Guardian card')).not.toBeInTheDocument();
+  await screen.findByText('review');
+  view.rerender(<SettingsView path={['guardian', 'nested']} />);
+  await screen.findByText('nested');
+  expect(screen.queryByText('Guardian card')).not.toBeInTheDocument();
 });

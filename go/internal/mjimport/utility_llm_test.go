@@ -380,7 +380,7 @@ func TestPageBytesFollowTheSummarizerContextWindow(t *testing.T) {
 	}
 }
 
-func TestBackendPageBytesTakeTheSmallestCandidate(t *testing.T) {
+func TestBackendPageBytesFollowThePrimaryCandidate(t *testing.T) {
 	candidate := func(profileID string, pageBytes int) UtilityCandidate {
 		return UtilityCandidate{
 			ProfileID:  profileID,
@@ -394,13 +394,11 @@ func TestBackendPageBytesTakeTheSmallestCandidate(t *testing.T) {
 		}
 	}
 
-	// Failover means any candidate may answer any request, so the smallest
-	// window governs the page size.
 	mixed := NewUtilityCompactionBackend(context.Background(), []UtilityCandidate{
 		candidate("wide", MaxPageBytes),
 		candidate("narrow", 300_000),
 	})
-	if got := mixed.PageBytes(); got != 300_000 {
+	if got := mixed.PageBytes(); got != MaxPageBytes {
 		t.Fatalf("page bytes = %d", got)
 	}
 
@@ -409,6 +407,75 @@ func TestBackendPageBytesTakeTheSmallestCandidate(t *testing.T) {
 	tiny := NewUtilityCompactionBackend(context.Background(), []UtilityCandidate{candidate("tiny", 8*1024)})
 	if got := tiny.PageBytes(); got != MinContextBytes {
 		t.Fatalf("page bytes = %d", got)
+	}
+}
+
+// compactionReply answers a compaction request with a state snapshot, or
+// fails it with a provider's error text. It is a compaction backend, which
+// runs on the goroutines compactionMapConcurrentOrdered starts, so a broken
+// check fails the request and is recorded in checks for the test to report.
+type compactionReply struct {
+	checks  *compactionFakeChecks
+	summary *string
+	failure string
+}
+
+func (r compactionReply) ListModels(context.Context) ([]string, error) {
+	return nil, r.checks.fail("compaction uses the already selected model")
+}
+
+func (r compactionReply) StreamChat(context.Context, anvilclient.StreamChatRequest) (anvilclient.LlmResponse, error) {
+	if r.summary == nil {
+		return nil, errors.New(r.failure)
+	}
+	text, err := json.Marshal(map[string]string{"state_snapshot": *r.summary})
+	if err != nil {
+		return nil, r.checks.fail(err.Error())
+	}
+	return anvilclient.LlmResponseText{Text: string(text)}, nil
+}
+
+func compactionCandidate(profileID string, reply compactionReply) UtilityCandidate {
+	candidate := candidateFor(profileID, core.HarnessKindCodex, utilityFamilyCodex, UtilityQuotaClassHealthy, 100)
+	candidate.backend = reply
+	return candidate
+}
+
+func TestCompactionAcceptsAValidSnapshotLargerThanEightKiB(t *testing.T) {
+	summary := strings.Repeat("s", 12*1024)
+	checks := &compactionFakeChecks{}
+	backend := NewUtilityCompactionBackend(context.Background(), []UtilityCandidate{
+		compactionCandidate("primary", compactionReply{checks: checks, summary: &summary}),
+	})
+	got, err := backend.Compact(context.Background(), "history")
+	checks.report(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != summary {
+		t.Fatalf("summary of %d bytes, want %d", len(got), len(summary))
+	}
+}
+
+func TestDisabledPrimaryDoesNotMaskFallbackContextLengthFailure(t *testing.T) {
+	checks := &compactionFakeChecks{}
+	backend := NewUtilityCompactionBackend(context.Background(), []UtilityCandidate{
+		compactionCandidate("primary", compactionReply{checks: checks, failure: "HTTP 401 Unauthorized"}),
+		compactionCandidate("fallback", compactionReply{checks: checks, failure: "maximum context length exceeded"}),
+	})
+	_, err := backend.Compact(context.Background(), "history")
+	checks.report(t)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	backend.mu.RLock()
+	_, disabled := backend.disabled[0]
+	backend.mu.RUnlock()
+	if !disabled {
+		t.Fatal("the signed-out primary is not disabled")
+	}
+	if failure := backend.ClassifyFailure(err); failure != CompactionFailureOversize {
+		t.Fatalf("failure = %v, want oversize", failure)
 	}
 }
 
@@ -574,7 +641,7 @@ func TestUtilityLlmLiveMuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Muse Spark utility inference: %v", err)
 	}
-	if strings.TrimSpace(summary) == "" || len(summary) > maxSummaryBytes {
+	if strings.TrimSpace(summary) == "" {
 		t.Fatalf("summary = %q", summary)
 	}
 	fmt.Fprintf(os.Stderr, "Muse utility live ok: model=%s, summary_bytes=%d\n", candidate.Model, len(summary))
@@ -610,7 +677,7 @@ func TestUtilityLlmLiveDeepseekCodex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeepSeek utility inference: %v", err)
 	}
-	if strings.TrimSpace(summary) == "" || len(summary) > maxSummaryBytes {
+	if strings.TrimSpace(summary) == "" {
 		t.Fatalf("summary = %q", summary)
 	}
 	fmt.Fprintf(os.Stderr, "DeepSeek utility live ok: model=%s, summary_bytes=%d\n", candidate.Model, len(summary))

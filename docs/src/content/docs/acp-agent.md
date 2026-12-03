@@ -143,7 +143,7 @@ finished, refused, failed, cancelled, or cut off when the pipe closed.
 | --- | --- | --- |
 | `keep` (default) | exactly as it was, live on its target | a program whose sessions a person follows up on |
 | `suspend` | checkpointed, with its worker and target released; `mj resume --session <id>` brings it back | a scheduler that wants its runs kept but not running |
-| `destroy` | environment and recovery archive removed; conversation indexed in SessionWiki; legacy source branch kept | a one-shot scheduler that takes its answer from the turn |
+| `destroy` | environment and recovery archive removed; conversation indexed in the history index; legacy source branch kept | a one-shot scheduler that takes its answer from the turn |
 
 A one-shot scheduler — one that starts `mj acp` for a single prompt, reads the
 answer, and exits — should use `destroy`, or `suspend` if a person may want to

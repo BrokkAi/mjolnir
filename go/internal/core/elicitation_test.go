@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -238,9 +239,43 @@ func TestPairsCodexUserNoteWithItsQuestion(t *testing.T) {
 	// An answer written in the note is the question's own answer. The
 	// harness gets it in the question field, where codex-acp reads an Air
 	// client's typed answer, so the required field is never missing.
-	elicitationTestHarnessResponse(t, &request,
-		elicitationTestAnswer([2]string{"scope_note", "Only the parser"}),
-		elicitationTestAnswer([2]string{"scope", "Only the parser"}))
+	normalized, err := request.HarnessResponse(elicitationTestAnswer([2]string{"scope_note", "Only the parser"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := elicitationTestAnswer([2]string{"scope", "Only the parser"}); !normalized.Equal(want) {
+		t.Fatalf("got %#v, want %#v", normalized, want)
+	}
+	answers := request.TrustedAnswers(&normalized)
+	if len(answers) != 1 {
+		t.Fatalf("expected one typed answer: %#v", answers)
+	}
+	entered := answers[0]
+	if entered.SelectedOption || entered.Value != "Only the parser" || entered.OptionLabel != nil {
+		t.Fatalf("entered %#v", entered)
+	}
+
+	input, ok := TrustedUserInputFromElicitation("elicitation:1:typed-answer", request.ID, &request, "accept", nil, nil, &answers)
+	if !ok {
+		t.Fatal("the answer was not taken as human input")
+	}
+	encodedInput, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var review GuardianReviewRequest
+	if err := json.Unmarshal([]byte(`{"request_id": "review", "harness": "codex", "session_id": "forms",
+		"tool_call_id": "tool", "action": {}, "user_instructions": [],
+		"user_instructions_omitted": false, "transcript": "", "trusted_user_inputs": [`+string(encodedInput)+`]}`), &review); err != nil {
+		t.Fatal(err)
+	}
+	prompt := review.RequestTextToolFree()
+	if !strings.Contains(prompt, `Human entered value: "Only the parser"`) {
+		t.Fatal(prompt)
+	}
+	if strings.Contains(prompt, "Human selected option shown on screen") {
+		t.Fatal(prompt)
+	}
 	// The note is an alternative to a pick, never beside one: codex-acp's
 	// async question path reads a note in place of the pick, so sending both
 	// would lose the pick.

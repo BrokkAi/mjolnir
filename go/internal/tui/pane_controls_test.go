@@ -73,6 +73,14 @@ func paneControlsRenderMenu(d *DashboardState, width, height int) (*uv.Buffer, [
 // Clear; Clear is disabled while no preference is set.
 func TestQuotaRowRightClickOffersLoadBalancingPreferenceAndClear(t *testing.T) {
 	d := dashboardWithSession(runningSession())
+	openAI := slices.IndexFunc(d.quotaRows(), func(row QuotaRow) bool {
+		return row == QuotaRow(QuotaRowProviderText{Provider: core.QuotaProviderOpenAI{}})
+	})
+	if openAI < 0 {
+		t.Fatal("OpenAI status group")
+	}
+	d.quotaSelection = d.quotaRows()[openAI]
+	d.toggleQuotaPool()
 	drawn(d, 140, 40)
 	index := slices.IndexFunc(d.quotaRowAreas, func(entry client.DaemonPair[string, uv.Rectangle]) bool {
 		return entry.First == "codex-1"
@@ -390,6 +398,28 @@ func TestAMinimizedPaneMenuOpensAboveItsRow(t *testing.T) {
 		entry := paneControlsEntry(popup, 0)
 		if got := paneControlsCellText(lines, entry.X, entry.Y, 7); got != "Refresh" {
 			t.Fatalf("%s: first entry = %q:\n%s", menu.name, got, strings.Join(lines, "\n"))
+		}
+
+		// The minimized row carries the same dropdown mark, and clicking it
+		// opens the same menu from the same cell.
+		d = dashboardWithSession(runningSession())
+		for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota} {
+			d.SetPaneSize(pane, core.PaneSizeMinimized)
+		}
+		lines = drawn(d, 140, 40)
+		title := point(lines, menu.name+" ▾")
+		paneControlsClick(d, title)
+		lines, popup = paneControlsDrawnMenu(t, d)
+		pane = d.paneAreas[menu.index]
+		if popup.Max.Y > pane.Min.Y {
+			t.Fatalf("%s: the clicked menu opens above its row:\n%s", menu.name, strings.Join(lines, "\n"))
+		}
+		if popup.Min.X != pane.Min.X+1 {
+			t.Fatalf("%s: clicked menu x = %d, want %d", menu.name, popup.Min.X, pane.Min.X+1)
+		}
+		entry = paneControlsEntry(popup, 0)
+		if got := paneControlsCellText(lines, entry.X, entry.Y, 7); got != "Refresh" {
+			t.Fatalf("%s: clicked first entry = %q:\n%s", menu.name, got, strings.Join(lines, "\n"))
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -540,25 +541,68 @@ func TestSSHAppleContainerSmokeRunsAndRemovesADisposableContainerRemotely(t *tes
 	}
 }
 
+func TestSSHDockerDarwinSmokeUsesAReadOnlyHomeDirectoryAttachment(t *testing.T) {
+	executor := newPodmanPreflightExecutor(
+		podmanOutput("Darwin\n"),
+		podmanOutput("/Users/dev/.mj-docker-overlay-smoke-test123\n"),
+		podmanOutput(""),
+		podmanOutput(""),
+		podmanOutput(""),
+		podmanOutput(""),
+		podmanOutput(""),
+	)
+	mode, err := RunSetupSmokeTest(sshDockerTemplate(), testSession, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == nil || !mode.ReadOnly {
+		t.Fatalf("%v", mode)
+	}
+	seen := executor.seen
+	if len(seen) != 7 {
+		t.Fatalf("%d commands", len(seen))
+	}
+	command := func(index int) string { return lastArg(&seen[index]) }
+	if !strings.Contains(command(0), "uname -s") {
+		t.Fatal(command(0))
+	}
+	if !strings.Contains(command(1), "$HOME/.mj-docker-overlay-smoke-") {
+		t.Fatal(command(1))
+	}
+	if strings.Contains(command(1), "/tmp") {
+		t.Fatal(command(1))
+	}
+	if !strings.Contains(command(2), "/Users/dev/.mj-docker-overlay-smoke-test123:/mnt/hel-overlay-smoke:ro") {
+		t.Fatal(command(2))
+	}
+	if !strings.Contains(command(3), "! printf") {
+		t.Fatal(command(3))
+	}
+	if !strings.Contains(command(6), "rm") || !strings.Contains(command(6), "/Users/dev/.mj-docker-overlay-smoke-test123") {
+		t.Fatal(command(6))
+	}
+}
+
 func TestSSHDockerSmokeAttemptsCleanupAfterProbeFailureAndPreservesLowerOnCleanupFailure(t *testing.T) {
 	fail := func() core.CommandOutput {
 		return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("injected failure")}
 	}
 	executor := newPodmanPreflightExecutor(
+		podmanOutput("Linux\nDocker Engine - Community\n"),
 		podmanOutput("/tmp/mj-docker-overlay-smoke.test123\n"),
 		podmanOutput(""),
 		fail(),
 		fail(),
 	)
-	err := RunSetupSmokeTest(sshDockerTemplate(), testSession, executor)
+	_, err := RunSetupSmokeTest(sshDockerTemplate(), testSession, executor)
 	if err == nil || !strings.Contains(alternateErrorText(err), "cleanup also failed") {
 		t.Fatalf("%v", err)
 	}
-	if len(executor.seen) != 4 {
+	if len(executor.seen) != 5 {
 		t.Fatalf("%d commands", len(executor.seen))
 	}
-	if !strings.Contains(lastArg(&executor.seen[3]), "docker rm --force") {
-		t.Fatal(lastArg(&executor.seen[3]))
+	if !strings.Contains(lastArg(&executor.seen[4]), "docker rm --force") {
+		t.Fatal(lastArg(&executor.seen[4]))
 	}
 	if slices.ContainsFunc(executor.seen, func(command core.CommandSpec) bool { return strings.HasPrefix(lastArg(&command), "'rm'") }) {
 		t.Fatal("the lower directory was removed after a failed cleanup")
@@ -623,7 +667,7 @@ func TestDockerAttachmentInitFailureStopsHelperAndRemovesBackingStorage(t *testi
 func TestDockerVMAttachmentSharesSourceIsolatesWritesAndCleansUp(t *testing.T) {
 	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires a running Docker daemon and cached buildpack-deps:noble image")
-	source, err := dockerOverlaySmokeDirectory()
+	source, err := dockerOverlaySmokeDirectory(runtime.GOOS == "darwin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +747,7 @@ func TestDockerVMAttachmentSharesSourceIsolatesWritesAndCleansUp(t *testing.T) {
 			t.Fatalf("leftover %s: %s", kind, output.Stdout)
 		}
 	}
-	if err := RunSetupSmokeTest(containerTarget(core.TargetsTargetTemplateLocalDocker, template), "smoke-"+session, core.ProcessExecutor{}); err != nil {
+	if _, err := RunSetupSmokeTest(containerTarget(core.TargetsTargetTemplateLocalDocker, template), "smoke-"+session, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1068,7 +1112,7 @@ func TestPodmanQuiesceAndRemoveSucceedWhenDeadExecConmonCausesStopTimeout(t *tes
 		t.Fatalf("%d %s", running.Status, running.Stdout)
 	}
 
-	cleanup, err := podmanCleanupPlan(locator, session)
+	cleanup, err := podmanCleanupPlan(locator, session, false)
 	if err != nil {
 		t.Fatal(err)
 	}

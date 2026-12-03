@@ -888,6 +888,7 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	previousNativeSessionID := r.snapshot.NativeSessionID
 	previousAssessment := r.snapshot.Assessment
 	if staged != nil {
+		r.retireToolsAtBoundary(staged, event.Observation)
 		r.snapshot = *staged
 	} else if err := core.ApplyRelayEvent(&r.snapshot, &event); err != nil {
 		// Applying is still what moves the frontier, so a misclassified
@@ -895,6 +896,9 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		// here either: this event was digested from this exact frontier,
 		// which RelayEventDigest already validated.
 		return 0, err
+	}
+	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
+		r.observeCommittedTools(&update.Update, event.RecordedAtMs)
 	}
 	if !relayOptionalStringEqual(r.snapshot.NativeSessionID, previousNativeSessionID) {
 		r.forgetAntigravityState()
@@ -918,6 +922,8 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	switch observed := event.Observation.(type) {
 	case core.RelayObservationCommandStarted:
 		authorizationChanged = true
+	case core.RelayObservationElicitationResolved:
+		authorizationChanged = observed.Reply != nil || observed.Answers != nil
 	case core.RelayObservationCommandQueued:
 		_, authorizationChanged = observed.Command.(core.RelayCommandSeedAssessmentContext)
 	case core.RelayObservationCommandCompleted:
@@ -930,8 +936,32 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	case core.RelayObservationHarnessTurnSettled:
 		authorizationChanged = !observed.PromptInFlight
 	}
+	delegatedChanged := false
+	switch observed := event.Observation.(type) {
+	case core.RelayObservationCommandStarted, core.RelayObservationMailboxEventsDelivered:
+		delegatedChanged = true
+	case core.RelayObservationCommandCompleted:
+		switch observed.Outcome.(type) {
+		case core.RelayCommandOutcomeSteered, core.RelayCommandOutcomeContextCleared:
+			delegatedChanged = true
+		}
+	}
+	if delegatedChanged {
+		r.turnContext.SetDelegatedParentInstructions(&r.snapshot)
+	}
 	if authorizationChanged {
 		r.turnContext.SetAuthorizationContext(r.snapshot.AuthorizationContext())
+	}
+	switch observed := event.Observation.(type) {
+	case core.RelayObservationElicitationResolved:
+		r.turnContext.SyncTrustedUserInputs(r.snapshot.TrustedUserInputsClone())
+	case core.RelayObservationGuardianReviewed:
+		r.turnContext.SyncPriorGuardianReviews(r.snapshot.PriorGuardianReviewsClone())
+	case core.RelayObservationCommandCompleted:
+		if _, cleared := observed.Outcome.(core.RelayCommandOutcomeContextCleared); cleared {
+			r.turnContext.ClearPriorGuardianReviews()
+			r.turnContext.SetTrustedUserInputs(nil)
+		}
 	}
 	invalidates := r.snapshot.Execution == core.RelayExecutionStateClosing ||
 		r.snapshot.Execution == core.RelayExecutionStateClosed
@@ -974,6 +1004,87 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 	}
 	r.serviceLiveBaselines()
 	return ordinal, nil
+}
+
+func (r *DurableRelay) retireToolsAtBoundary(next *core.RelaySnapshot, observation core.RelayObservation) {
+	switch observed := observation.(type) {
+	case core.RelayObservationSessionRestarted, core.RelayObservationClosing, core.RelayObservationClosed:
+		r.forgetHarnessProcesses()
+		return
+	case core.RelayObservationCommandCompleted:
+		if _, closed := observed.Outcome.(core.RelayCommandOutcomeClosed); closed {
+			r.forgetHarnessProcesses()
+			return
+		}
+	}
+	if prompt := r.snapshot.ActivePrompt; prompt != nil &&
+		(next.ActivePrompt == nil || next.ActivePrompt.CommandID != prompt.CommandID) {
+		owner := core.ForegroundOwnerPrompt{Value: prompt.CommandID}
+		if next.Goal.Running() && next.Execution == core.RelayExecutionStateRunning {
+			var continuingOwner core.ForegroundOwner = core.ForegroundOwnerUnowned{}
+			if next.HarnessTurn != nil {
+				continuingOwner = core.ForegroundOwnerHarnessTurn{Value: next.HarnessTurn.FirstOrdinal}
+			}
+			r.foregroundTools.TransferOwner(owner, continuingOwner)
+		} else {
+			r.foregroundTools.RetireOwner(owner)
+		}
+	}
+	previousTurn := r.snapshot.HarnessTurn
+	nextTurn := next.HarnessTurn
+	if (previousTurn == nil) != (nextTurn == nil) || (previousTurn != nil && *previousTurn != *nextTurn) {
+		if previousTurn != nil {
+			r.foregroundTools.RetireOwner(core.ForegroundOwnerHarnessTurn{Value: previousTurn.FirstOrdinal})
+		}
+		if nextTurn != nil && next.ActivePrompt == nil {
+			r.foregroundTools.TransferOwner(core.ForegroundOwnerUnowned{}, core.ForegroundOwnerHarnessTurn{Value: nextTurn.FirstOrdinal})
+		}
+	}
+	markerlessGoalEnded := r.snapshot.Goal.Running() &&
+		!next.Goal.Running() &&
+		next.ActivePrompt == nil &&
+		nextTurn == nil
+	contextCleared := false
+	if completed, ok := observation.(core.RelayObservationCommandCompleted); ok {
+		_, contextCleared = completed.Outcome.(core.RelayCommandOutcomeContextCleared)
+	}
+	if markerlessGoalEnded || contextCleared {
+		// No remaining turn can retire markerless calls after this boundary.
+		r.foregroundTools.RetireOwner(core.ForegroundOwnerUnowned{})
+	}
+}
+
+func (r *DurableRelay) observeCommittedTools(update *acpschema.SessionUpdate, recordedAtMs int64) {
+	if (update.Kind == acpschema.SessionUpdateKindToolCall || update.Kind == acpschema.SessionUpdateKindToolCallUpdate) &&
+		r.snapshot.Execution != core.RelayExecutionStateClosing &&
+		r.snapshot.Execution != core.RelayExecutionStateClosed {
+		var owner core.ForegroundOwner = core.ForegroundOwnerUnowned{}
+		terminal, hosted := "", false
+		if update.Kind == acpschema.SessionUpdateKindToolCall && core.IsFallbackTerminalToolCall(update.ToolCall) {
+			for _, content := range update.ToolCall.Content {
+				if content.Terminal != nil {
+					terminal, hosted = string(content.Terminal.TerminalID), true
+					break
+				}
+			}
+		}
+		if hosted {
+			owner = core.ForegroundOwnerHostedTerminal{Value: terminal}
+		} else if prompt := r.snapshot.ActivePrompt; prompt != nil {
+			owner = core.ForegroundOwnerPrompt{Value: prompt.CommandID}
+		} else if turn := r.snapshot.HarnessTurn; turn != nil {
+			owner = core.ForegroundOwnerHarnessTurn{Value: turn.FirstOrdinal}
+		}
+		started := recordedAtMs
+		if step := r.stepClock.StartedAtMs(); step != nil {
+			started = *step
+		}
+		r.foregroundTools.ObserveForOwner(update, started, owner)
+	}
+	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
+		r.trackAgentTerminalToolCall(update)
+		r.trackKimiBackgroundAgent(update)
+	}
 }
 
 // relayOptionalStringEqual is Option<String> equality.
@@ -1453,7 +1564,7 @@ func relayDispatchSettled(state core.RelayDispatchState) bool {
 
 func (r *DurableRelay) recoverNonterminalCommands() error {
 	relayLocal := r.acceptedCommandIDs(func(commandID string, dispatch core.RelayDispatchRecord) bool {
-		return (core.RelayCommandIsRelayLocal(dispatch.Command) || r.isQueuedRecoveryCancel(commandID)) &&
+		return (core.RelayCommandIsRelayLocal(dispatch.Command) || r.isRelayLocalInterrupt(commandID)) &&
 			!relayDispatchSettled(dispatch.State)
 	})
 	for _, commandID := range relayLocal {

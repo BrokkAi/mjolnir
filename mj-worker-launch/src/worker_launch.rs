@@ -308,6 +308,7 @@ pub fn stage_worker_files_for(
     let result = stage_profile_with_catalog(
         &session.last_profile,
         profile,
+        &mj_core::skills::SkillSources::canonical(profile.kind),
         &profile_stage,
         &fetch_catalog_over_https,
         &SharedCatalogCache,
@@ -1337,6 +1338,12 @@ pub fn configure_staged_review_mcp(
                 .as_object_mut()
                 .expect("the server entry is a JSON object");
             object.insert("type".into(), "stdio".into());
+        }
+        if !server.env.is_empty() {
+            entry
+                .as_object_mut()
+                .expect("the server entry is a JSON object")
+                .insert("env".into(), serde_json::json!(server.env));
         }
         configured.insert(server.name.clone(), entry);
     }

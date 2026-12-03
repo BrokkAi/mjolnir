@@ -29,7 +29,7 @@ import (
 // configureCodexMCP registers the owned server in Codex's session-private
 // profile (Rust's test-only configure_codex_mcp).
 func configureCodexMCP(root string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy) (bool, error) {
-	return configureCodexMCPProfile(root, "", home, role, policy, true, false, false)
+	return configureCodexMCPProfile(root, "", home, role, policy, true, false, false, nil)
 }
 
 // snapshot is the queued requests and the completed results (Rust's
@@ -176,6 +176,55 @@ func subagentsServeOnce(stream net.Conn, endpoint *SubagentEndpoint) <-chan erro
 	served := make(chan error, 1)
 	go func() { served <- subagentsServeOne(context.Background(), stream, endpoint) }()
 	return served
+}
+
+func TestConfigureCodexClaudeMcpIndependentRegistration(t *testing.T) {
+	root := t.TempDir()
+	config := map[string]any{}
+	for _, role := range []*core.SubagentMcpRole{new(core.SubagentMcpRoleParent), nil} {
+		if _, err := configureCodexMCPServers(config, filepath.Join(root, "config.toml"), root, role,
+			core.ExecutionPolicyConfiguredApprovals, true, true, true); err != nil {
+			t.Fatal(err)
+		}
+		server := config["mcp_servers"].(map[string]any)["mj-claude"].(map[string]any)
+		if server["default_tools_approval_mode"] != "approve" {
+			t.Fatalf("%v", server)
+		}
+		if _, ok := server["omit_tools_from"]; ok {
+			t.Fatalf("%v", server)
+		}
+		if got := subagentsStrings(server["args"]); !slices.Equal(got,
+			core.ClaudeMcpServerArgs(filepath.Join(root, ClaudeMCPSocket), core.HarnessKindCodex)) {
+			t.Fatalf("args = %q", got)
+		}
+	}
+	if _, err := configureCodexMCPServers(config, filepath.Join(root, "config.toml"), root, nil,
+		core.ExecutionPolicyConfiguredApprovals, true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := config["mcp_servers"].(map[string]any)["mj-claude"]; ok {
+		t.Fatal("mj-claude stayed registered")
+	}
+}
+
+func TestConfigureKimiClaudeMcpIndependentRegistration(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "profile")
+	subagentsMust(t, os.Mkdir(home, 0o777))
+	for _, role := range []*core.SubagentMcpRole{new(core.SubagentMcpRoleParent), nil} {
+		subagentsMust(t, configureKimiSubagentMCP(root, "session", home, role, true))
+		config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
+		if subagentsGet(config, "mcpServers", "mj-claude", "transport") != "stdio" ||
+			subagentsGet(config, "mcpServers", "mj-claude", "runtime_id") != "local" {
+			t.Fatalf("config = %v", config)
+		}
+		if (subagentsGet(config, "mcpServers", "mj-agents") != nil) != (role != nil) {
+			t.Fatalf("config = %v", config)
+		}
+		if (subagentsGet(config, "mcpServers", "mj-review") != nil) != (role != nil) {
+			t.Fatalf("config = %v", config)
+		}
+	}
 }
 
 // Hard-won: #1473: OpenCode must retain each message before acknowledging the relay lease.
@@ -325,7 +374,7 @@ func TestAKimiReviewerRegistersHandbackInItsPrivateRuntimeProfile(t *testing.T) 
 	home := filepath.Join(root, "profile")
 	subagentsMust(t, os.Mkdir(home, 0o777))
 	subagentsWrite(t, filepath.Join(home, "mcp.json"), `{"mcpServers":{"existing":{"command":"keep"}}}`)
-	subagentsMust(t, configureKimiSubagentMCP(root, "reviewer", home, core.SubagentMcpRoleChild, false))
+	subagentsMust(t, configureKimiSubagentMCP(root, "reviewer", home, new(core.SubagentMcpRoleChild), false))
 	config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
 	if subagentsGet(config, "mcpServers", "existing", "command") != "keep" {
 		t.Fatalf("config = %v", config)
@@ -345,7 +394,7 @@ func TestAKimiReviewerRegistersHandbackInItsPrivateRuntimeProfile(t *testing.T) 
 		t.Fatalf("args = %q", got)
 	}
 	outside := t.TempDir()
-	if err := configureKimiSubagentMCP(root, "reviewer", outside, core.SubagentMcpRoleChild, false); err == nil {
+	if err := configureKimiSubagentMCP(root, "reviewer", outside, new(core.SubagentMcpRoleChild), false); err == nil {
 		t.Fatal("a home outside the staged profile must be refused")
 	}
 }
@@ -355,7 +404,7 @@ func TestAKimiPrimaryWithReviewRegistersAndRetiresTheReviewServer(t *testing.T) 
 	home := filepath.Join(root, "profile")
 	subagentsMust(t, os.Mkdir(home, 0o777))
 	role := core.SubagentMcpRoleMessageOnly
-	subagentsMust(t, configureKimiSubagentMCP(root, "primary", home, role, true))
+	subagentsMust(t, configureKimiSubagentMCP(root, "primary", home, &role, true))
 	config := subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
 	server := subagentsGet(config, "mcpServers", "mj-review")
 	if subagentsGet(server, "runtime_id") != "local" || subagentsGet(server, "transport") != "stdio" {
@@ -366,7 +415,7 @@ func TestAKimiPrimaryWithReviewRegistersAndRetiresTheReviewServer(t *testing.T) 
 		t.Fatalf("args = %q", got)
 	}
 	// A later launch without review removes the registration again.
-	subagentsMust(t, configureKimiSubagentMCP(root, "primary", home, role, false))
+	subagentsMust(t, configureKimiSubagentMCP(root, "primary", home, &role, false))
 	config = subagentsJSONFile(t, filepath.Join(home, "mcp.json"))
 	if subagentsGet(config, "mcpServers", "mj-review") != nil || subagentsGet(config, "mcpServers", "mj-agents") == nil {
 		t.Fatalf("config = %v", config)
@@ -1111,7 +1160,7 @@ enabled = false
 			}
 			if role == core.SubagentMcpRoleChild {
 				child := func() {
-					staged, err := configureCodexMCPProfile(root, "", home, &role, policy, true, false, true)
+					staged, err := configureCodexMCPProfile(root, "", home, &role, policy, true, false, true, nil)
 					subagentsMust(t, err)
 					if !staged {
 						t.Fatal("the private profile must be configured")
@@ -1213,14 +1262,14 @@ func TestCodexDelegationProfileHandlesMissingAndInvalidConfiguration(t *testing.
 			subagentsRole(core.SubagentMcpRoleMessageOnly),
 			subagentsRole(core.SubagentMcpRoleChild),
 		} {
-			staged, err := configureCodexMCPProfile(root, "session", remote, role, policy, true, false, false)
+			staged, err := configureCodexMCPProfile(root, "session", remote, role, policy, true, false, false, nil)
 			subagentsMust(t, err)
 			if !staged {
 				t.Fatal("the session's remote profile is private")
 			}
 		}
 	}
-	staged, err := configureCodexMCPProfile(root, "different-session", remote, nil, core.ExecutionPolicyConfiguredApprovals, true, false, false)
+	staged, err := configureCodexMCPProfile(root, "different-session", remote, nil, core.ExecutionPolicyConfiguredApprovals, true, false, false, nil)
 	subagentsMust(t, err)
 	if staged {
 		t.Fatal("another session's profile is not this session's")
@@ -1288,7 +1337,7 @@ func TestLegacyCodexHomesStayOnAcpWithoutWritingTheUsersProfile(t *testing.T) {
 		if privateStagedHome(root, "session", remoteHome) {
 			t.Fatal("a linked profiles directory is not private")
 		}
-		staged, err := configureCodexMCPProfile(root, "session", remoteHome, role, core.ExecutionPolicyConfiguredApprovals, true, false, false)
+		staged, err := configureCodexMCPProfile(root, "session", remoteHome, role, core.ExecutionPolicyConfiguredApprovals, true, false, false, nil)
 		subagentsMust(t, err)
 		if staged {
 			t.Fatal("a linked profiles directory must not be configured")
@@ -1842,7 +1891,7 @@ func TestTheReviewServerIsRegisteredForEveryRoleWhenTheLaunchOffersReviewTools(t
 			}
 
 			for _, policy := range []core.ExecutionPolicy{core.ExecutionPolicyConfiguredApprovals, core.ExecutionPolicyUnconstrained} {
-				_, err := configureCodexMCPProfile(root, "", home, &role, policy, true, tools, false)
+				_, err := configureCodexMCPProfile(root, "", home, &role, policy, true, tools, false, nil)
 				subagentsMust(t, err)
 				servers := reviewGateCodexServers(t, home)
 				agents := subagentsStrings(subagentsGet(servers, "mj-agents", "args"))
@@ -1910,7 +1959,7 @@ func TestAProfileStagedWithReviewToolsUnderMjAgentsIsUpgradedOnStart(t *testing.
 		}
 	}
 
-	_, err = configureCodexMCPProfile(root, "", home, parent, core.ExecutionPolicyConfiguredApprovals, true, true, false)
+	_, err = configureCodexMCPProfile(root, "", home, parent, core.ExecutionPolicyConfiguredApprovals, true, true, false, nil)
 	subagentsMust(t, err)
 	servers := reviewGateCodexServers(t, home)
 	if slices.Contains(subagentsStrings(subagentsGet(servers, "mj-agents", "args")), "--review-gate") {
@@ -1930,7 +1979,7 @@ func TestAProfileStagedWithReviewToolsUnderMjAgentsIsUpgradedOnStart(t *testing.
 	if _, ok := subagentsGet(config, "mcpServers", "mj-agents").(map[string]any); !ok {
 		t.Fatalf("config = %v", config)
 	}
-	_, err = configureCodexMCPProfile(root, "", home, parent, core.ExecutionPolicyConfiguredApprovals, true, false, false)
+	_, err = configureCodexMCPProfile(root, "", home, parent, core.ExecutionPolicyConfiguredApprovals, true, false, false, nil)
 	subagentsMust(t, err)
 	servers = reviewGateCodexServers(t, home)
 	if _, ok := servers["mj-review"]; ok {
@@ -1951,9 +2000,9 @@ func TestAProfileStagedWithReviewToolsUnderMjAgentsIsUpgradedOnStart(t *testing.
 	if subagentsGet(config, "mcpServers", "other", "command") != "x" {
 		t.Fatalf("config = %v", config)
 	}
-	_, err = configureCodexMCPProfile(root, "", home, parent, core.ExecutionPolicyConfiguredApprovals, true, true, false)
+	_, err = configureCodexMCPProfile(root, "", home, parent, core.ExecutionPolicyConfiguredApprovals, true, true, false, nil)
 	subagentsMust(t, err)
-	_, err = configureCodexMCPProfile(root, "", home, nil, core.ExecutionPolicyConfiguredApprovals, true, true, false)
+	_, err = configureCodexMCPProfile(root, "", home, nil, core.ExecutionPolicyConfiguredApprovals, true, true, false, nil)
 	subagentsMust(t, err)
 	servers = reviewGateCodexServers(t, home)
 	if len(servers) != 0 {

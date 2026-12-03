@@ -109,6 +109,41 @@ func projectToolCall(
 	call *schema.ToolCall,
 	mutation *core.MaterializedSessionMutation,
 ) error {
+	stableID := ToolItemID(string(call.ToolCallID))
+	status := schema.ToolCallStatusPending
+	if call.Status != nil {
+		status = *call.Status
+	}
+	if existing := index.get(stableID); toolStatusIsOpen(status) && existing != nil {
+		if body, ok := existing.Body.(core.TranscriptBodyTool); ok && !toolStatusIsOpen(schema.ToolCallStatus(body.Call.TypedStatus())) {
+			// A repeated announcement may revise details, but omitted
+			// fields and the stale status cannot erase a recorded result.
+			title := call.Title
+			update := schema.ToolCallUpdate{
+				ToolCallID: call.ToolCallID,
+				Status:     &status,
+				Title:      &title,
+				Name:       call.Name,
+				RawInput:   call.RawInput,
+				RawOutput:  call.RawOutput,
+				Meta:       call.Meta,
+			}
+			if call.Kind != nil && *call.Kind != schema.ToolKindOther {
+				kind := *call.Kind
+				update.Kind = &kind
+			}
+			if len(call.Content) > 0 {
+				update.Content = call.Content
+			}
+			if len(call.Locations) > 0 {
+				update.Locations = call.Locations
+			}
+			return projectSessionUpdate(current, index, event, &schema.SessionUpdate{
+				Kind:           schema.SessionUpdateKindToolCallUpdate,
+				ToolCallUpdate: &update,
+			}, mutation)
+		}
+	}
 	closeStreams(index, mutation, event.RecordedAtMs)
 	claimed, err := fallbackTerminalAlreadyClaimed(index, call)
 	if err != nil {
@@ -117,7 +152,6 @@ func projectToolCall(
 	if claimed {
 		return nil
 	}
-	stableID := ToolItemID(string(call.ToolCallID))
 	value, err := projectionJSON(call)
 	if err != nil {
 		return err
@@ -195,7 +229,6 @@ func projectToolCallUpdate(
 			"has_public_fields", toolCallUpdateHasFields(update))
 		return nil
 	}
-	closeStreams(index, mutation, event.RecordedAtMs)
 	item := cloneTranscriptItem(existing)
 	body, ok := item.Body.(core.TranscriptBodyTool)
 	if !ok {
@@ -205,27 +238,55 @@ func projectToolCallUpdate(
 	if err != nil {
 		return fmt.Errorf("parse materialized ACP tool call %s: %w", update.ToolCallID, err)
 	}
-	fields, err := unstableToolCallUpdate(update)
-	if err != nil {
-		return err
+	cleared := *update
+	staleStatus := !toolStatusIsOpen(schema.ToolCallStatus(toolCallStatus(&materializedCall))) &&
+		update.Status != nil && toolStatusIsOpen(*update.Status)
+	if staleStatus {
+		cleared.Status = nil
 	}
-	presentationChanged := ToolCallUpdateChangesPresentation(&materializedCall, &fields)
-	UpdateToolCall(&materializedCall, &fields)
-	status := toolCallStatus(&materializedCall)
-	if presentationChanged || body.Presentation == nil || body.Presentation.SummaryVersion < ToolSummaryVersion ||
-		(body.Presentation.OutputLineCount != nil &&
-			(status == acp.ToolCallStatusPending || status == acp.ToolCallStatusInProgress)) {
-		presentation := ToolCallPresentation(&materializedCall)
-		body.Presentation = &presentation
+	if !staleStatus || toolCallUpdateHasFields(&cleared) {
+		fields, err := unstableToolCallUpdate(&cleared)
+		if err != nil {
+			return err
+		}
+		presentationChanged := ToolCallUpdateChangesPresentation(&materializedCall, &fields)
+		var previous *core.OpaqueToolCall
+		if staleStatus {
+			value, err := projectionJSON(materializedCall)
+			if err != nil {
+				return err
+			}
+			call := core.OpaqueToolCallFromValue(value)
+			previous = &call
+		}
+		UpdateToolCall(&materializedCall, &fields)
+		value, err := projectionJSON(materializedCall)
+		if err != nil {
+			return err
+		}
+		// Rust compares the calls as values (`previous.as_ref() !=
+		// Some(&materialized_call)`), so a re-announced rawInput whose keys
+		// come in another order is no change.
+		if previous == nil || !previous.Equal(core.OpaqueToolCallFromValue(value)) {
+			status := toolCallStatus(&materializedCall)
+			if presentationChanged || body.Presentation == nil || body.Presentation.SummaryVersion < ToolSummaryVersion ||
+				(body.Presentation.OutputLineCount != nil &&
+					(status == acp.ToolCallStatusPending || status == acp.ToolCallStatusInProgress)) {
+				presentation := ToolCallPresentation(&materializedCall)
+				body.Presentation = &presentation
+			}
+			body.Call = core.OpaqueToolCallFromValue(value)
+		}
 	}
-	value, err := projectionJSON(materializedCall)
-	if err != nil {
-		return err
-	}
-	body.Call = core.OpaqueToolCallFromValue(value)
 	item.Body = body
-	item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 	applyTerminalMetadata(&item, update.Meta)
+	if staleStatus {
+		if core.TranscriptValuesEqual(existing.Body, item.Body) {
+			return nil
+		}
+	}
+	closeStreams(index, mutation, event.RecordedAtMs)
+	item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 	attachTerminalOutputs(current, index, mutation, &item)
 	if err := consumeFallbackTerminalTools(index, mutation, &item, false); err != nil {
 		return err
@@ -474,6 +535,47 @@ func closeStreamKind(index *ProjectionIndex, mutation *core.MaterializedSessionM
 			panic(fmt.Sprintf("open stream %q is not an agent or thought item", closed.StableID))
 		}
 		closed.LastChangedAtMs = max(closed.LastChangedAtMs, changedAtMs)
+		upsert(mutation, closed)
+	}
+}
+
+func settleForegroundTools(
+	index *ProjectionIndex,
+	mutation *core.MaterializedSessionMutation,
+	start *uint64,
+	event *core.RelayEvent,
+) {
+	if start == nil {
+		settleForegroundToolsInRange(index, mutation, nil, event)
+		return
+	}
+	settleForegroundToolsInRange(index, mutation, &[2]uint64{*start, event.Ordinal}, event)
+}
+
+// settleForegroundToolsInRange settles the open foreground tools positioned
+// in [range[0], range[1]); Rust's Option<(u64, u64)>.
+func settleForegroundToolsInRange(
+	index *ProjectionIndex,
+	mutation *core.MaterializedSessionMutation,
+	bounds *[2]uint64,
+	event *core.RelayEvent,
+) {
+	if bounds == nil || bounds[0] >= bounds[1] || bounds[1] > event.Ordinal {
+		return
+	}
+	for _, item := range index.openToolsInTurn(bounds[0], bounds[1]) {
+		closed := cloneTranscriptItem(item)
+		body, ok := closed.Body.(core.TranscriptBodyTool)
+		if !ok {
+			panic("only tool rows are indexed")
+		}
+		body.Call.Edit(func(value *any) {
+			object := (*value).(jsonvalue.Object)
+			object.Set("status", "failed")
+			*value = object
+		})
+		closed.Body = body
+		closed.LastChangedAtMs = max(closed.LastChangedAtMs, event.RecordedAtMs)
 		upsert(mutation, closed)
 	}
 }

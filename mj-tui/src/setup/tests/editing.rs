@@ -491,7 +491,7 @@ fn inline_validation_clears_with_its_field_without_replacing_background_notices(
             "corrected pending text must remove its validation error: {rendered}"
         );
         assert!(
-            rendered.contains("would reclaim"),
+            rendered.contains("nothing to reclaim"),
             "the estimate must follow the pending 8: {rendered}"
         );
         dashboard.handle_key(key(KeyCode::Enter));

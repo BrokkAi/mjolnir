@@ -43,7 +43,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		offered := dashboard.offeredTargetIndices()
 		form.DeclareWithEnabled(
 			WizardControlTargetList,
-			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.Target())},
+			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.Target(dashboard))},
 			true,
 		)
 		// Indexed by display row, so the table's heading comes first.
@@ -66,7 +66,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	case WizardStepMounts:
 		declareMountControls(form, wizard.Mounts())
 	case WizardStepReview:
-		canAttach := core.OffersAttachedDirectories(targets[nthKey(targets, wizard.Target())])
+		canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(dashboard)])
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
 		declareReviewControls(form, canAttach, submitEnabled)
 	case WizardStepBundle, WizardStepNewBundle, WizardStepProjectDirectory:
@@ -218,7 +218,7 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 		case WizardControlTargetList:
 			// The list shows only the offered targets; the wizard keeps
 			// indexing the full configuration.
-			selected := wizard.Target()
+			selected := wizard.Target(d)
 			if offered := d.offeredTargetIndices(); it.Index >= 0 && it.Index < len(offered) {
 				selected = offered[it.Index]
 			}
@@ -436,7 +436,7 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 		return action
 	}
 	targets := d.config.Get().Targets
-	canAttach := core.OffersAttachedDirectories(targets[nthKey(targets, wizard.Target())])
+	canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(d)])
 	switch id {
 	case WizardControlReviewAttachments:
 		wizard.NoteDraftChange(d, DraftChangeAttachmentOpened)
@@ -474,7 +474,10 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 
 func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraft) DashboardAction {
 	targets := d.config.Get().Targets
-	targetTemplateID := nthKey(targets, wizard.Target())
+	targetTemplateID := wizard.TargetID(d)
+	if _, present := targets[targetTemplateID]; !present {
+		return d.keep(wizard)
+	}
 	switch id {
 	case WizardControlMountSource:
 		if wizard.Mounts().source.IsEmpty() {

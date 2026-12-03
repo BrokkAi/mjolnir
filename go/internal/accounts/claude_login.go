@@ -185,10 +185,7 @@ func (k *FakeKeychain) Locked() *FakeKeychain {
 // RequiringLockIn fails any write made without Claude Code's refresh lock
 // in dir. Unix only in Rust.
 func (k *FakeKeychain) RequiringLockIn(dir string) *FakeKeychain {
-	canonical, err := filepath.EvalSymlinks(dir)
-	if err == nil {
-		canonical, err = filepath.Abs(canonical)
-	}
+	canonical, err := core.Canonicalize(dir)
 	if err != nil {
 		panic(err)
 	}

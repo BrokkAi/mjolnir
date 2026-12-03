@@ -119,7 +119,7 @@ func resolveSessionConfigRecovery(
 	connection *acp.Connection,
 	sessionID schema.SessionId,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	configOptions *[]schema.SessionConfigOption,
 	pending **CommandLoopQuestion,
 	idle bool,
@@ -150,17 +150,11 @@ func resolveSessionConfigRecovery(
 	if !idle && len(chosen) > 0 {
 		return errors.New("configuration can only be changed while the agent is idle"), true, nil
 	}
-	action := response.ActionName()
-	reply := request.ReplyText(response)
-	request.Close()
-	*pending = nil
-	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
-		ElicitationID: elicitationID,
-		Action:        action,
-		Reply:         &reply,
-	}); err != nil {
+	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &request.ElicitationRequest, response.ActionName(), response, nil); err != nil {
 		return nil, true, err
 	}
+	request.Close()
+	*pending = nil
 	var applied, refused []string
 	for _, selector := range chosen {
 		value, err := applySessionSelector(ctx, connection, sessionID, configOptions, spec.Harness, selector.key, selector.value)
@@ -836,7 +830,7 @@ func reconcileExecutionPolicy(
 	enforcement *core.ExecutionEnforcement,
 	configOptions *[]schema.SessionConfigOption,
 	modes *schema.SessionModeState,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 ) error {
 	sync := PolicySyncAlways
 	if mode := currentSessionMode(*configOptions, modes); mode != nil && *mode == "plan" {

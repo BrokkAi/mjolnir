@@ -417,7 +417,8 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 			}
 			d.focus = FocusQuota
 			d.setSelectionFor(FocusQuota, index)
-			if _, pool := d.selectedQuotaRow().(QuotaRowPool); pool {
+			switch hit.(type) {
+			case QuotaRowPool, QuotaRowProviderText:
 				d.toggleQuotaPool()
 			}
 			d.recordEventHandled()
@@ -740,7 +741,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 	if d.IsNativeAgent(session.ID) || d.IsStoppedSubagent(session.ID) {
 		return DashboardActionOpen{SessionID: session.ID}
 	}
-	if issue, ok := session.ConfigurationIssue(d.config.Get()); ok {
+	if issue, ok := d.state.Get().ConfigurationIssue(session, d.config.Get()); ok {
 		dialog := d.confirmDialog(ConfirmationConfigurationRepair{
 			SessionID: session.ID,
 			Error:     issue,

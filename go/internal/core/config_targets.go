@@ -142,7 +142,7 @@ func (p ProjectBundle) validate(bundleID string) error {
 				debugString(bundleID), debugString(repository.ID))
 		}
 		if repository.Github != nil {
-			if err := validateConfiguredProjectSource(*repository.Github); err != nil {
+			if _, _, err := ProjectSource(*repository.Github, ShorthandAllowed); err != nil {
 				return fmt.Errorf("invalid Git source for bundle %s repository %s: %w",
 					debugString(bundleID), debugString(repository.ID), err)
 			}
@@ -627,12 +627,6 @@ func BuildCacheSizeGigabytes(value string) (uint64, bool) {
 // gigabytes.
 func BuildCacheSizeFromGigabytes(gigabytes uint64) string {
 	return strconv.FormatUint(gigabytes, 10) + "GB"
-}
-
-// BuildCacheConfigurationDirectory is the shared machine policy, reachable
-// through the cache mount in every container.
-func BuildCacheConfigurationDirectory(directory string) string {
-	return filepath.Join(directory, ".mjolnir/config/mbx")
 }
 
 // defaultContainerImage is the image a container target runs when its table

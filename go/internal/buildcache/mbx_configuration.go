@@ -1,32 +1,34 @@
 // Port of mj-build-cache/src/mbx/configuration.rs.
 //
-// Machine policy. Inspection never writes; application atomically publishes
-// the same document all containers mount. Native mbx configuration is
-// read-only.
-//
-// Rust's test-only DEFAULT_MARKER and managed_document live in this file's
-// tests.
+// The host's own mbx configuration, which is only ever read. Each session's
+// launch stages a private snapshot of it; nothing is published into the
+// shared cache directory.
 
 package buildcache
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/BurntSushi/toml"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// configurationSharedDirectory is already reachable through every session's
-// cache mount, including sessions provisioned before machine-level policy. No
-// container recreation is needed.
-func configurationSharedDirectory(cache string) string {
-	return core.BuildCacheConfigurationDirectory(cache)
-}
+// configurationDirectoryScript prints the host's mbx configuration
+// directory.
+const configurationDirectoryScript = `printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/mbx"`
+
+// configurationReadFramedScript reads the file named by `$1`, or exits 3 when
+// it is not there. A trailing `x` marks the end of the file, so a shell that
+// captures the output (a batched probe does) keeps the file's final newlines.
+const configurationReadFramedScript = `[ -f "$1" ] || exit 3
+cat -- "$1" && printf x`
+
+const configurationDirectoryPurpose = "locate host mbx configuration"
+
+const configurationReadPurpose = "read machine mbx configuration"
 
 // configurationHostDirectory is the directory of the host's own mbx
 // configuration.
@@ -34,17 +36,22 @@ func configurationHostDirectory(host CacheHost, executor core.CommandExecutor) (
 	if host.IsLocal() {
 		directory, err := os.UserConfigDir()
 		if err != nil {
-			return "", errors.New("locate host mbx configuration")
+			return "", errors.New(configurationDirectoryPurpose)
 		}
 		return pathJoin(directory, "mbx"), nil
 	}
-	command := host.ShellCommand(`printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/mbx"`, label, nil,
-		"locate host mbx configuration")
+	command := host.ShellCommand(configurationDirectoryScript, label, nil, configurationDirectoryPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
 	}
-	output, err = mbxChecked(output, &command)
+	return configurationDirectoryFromProbe(output)
+}
+
+// configurationDirectoryFromProbe reads the answer to
+// configurationDirectoryScript, however the probe was run.
+func configurationDirectoryFromProbe(output core.CommandOutput) (string, error) {
+	output, err := mbxCheckedAs(output, configurationDirectoryPurpose)
 	if err != nil {
 		return "", err
 	}
@@ -61,7 +68,7 @@ func configurationHostDirectory(host CacheHost, executor core.CommandExecutor) (
 // configurationReadFile is the machine mbx configuration file at path, or
 // nil when it does not exist.
 func configurationReadFile(host CacheHost, path string, executor core.CommandExecutor) (*string, error) {
-	command := host.ShellCommand(readConfigScript, label, []string{path}, "read machine mbx configuration")
+	command := host.ShellCommand(readConfigScript, label, []string{path}, configurationReadPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -80,6 +87,27 @@ func configurationReadFile(host CacheHost, path string, executor core.CommandExe
 	return &text, nil
 }
 
+// configurationFileFromFramedProbe reads the answer to
+// configurationReadFramedScript run in a batched probe.
+func configurationFileFromFramedProbe(output core.CommandOutput) (*string, error) {
+	if output.Status == 3 {
+		return nil, nil
+	}
+	output, err := mbxCheckedAs(output, configurationReadPurpose)
+	if err != nil {
+		return nil, err
+	}
+	text, err := fromUTF8(output.Stdout)
+	if err != nil {
+		return nil, fmt.Errorf("decode machine mbx configuration: %w", err)
+	}
+	text, ok := strings.CutSuffix(text, "x")
+	if !ok {
+		return nil, errors.New("the machine mbx configuration was cut short")
+	}
+	return &text, nil
+}
+
 // configurationConfiguredLimit is the size string `table.field` sets in an
 // mbx configuration text, or nil when the text or the field is absent.
 func configurationConfiguredLimit(text *string, table, field string) (*string, error) {
@@ -87,7 +115,7 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 		return nil, nil
 	}
 	var document map[string]any
-	if _, err := toml.Decode(*text, &document); err != nil {
+	if _, err := core.DecodeTOML(*text, &document); err != nil {
 		return nil, fmt.Errorf("parse host mbx configuration: %w", err)
 	}
 	section, ok := document[table].(map[string]any)
@@ -108,73 +136,90 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 	return &value, nil
 }
 
-// A lock belongs to the host, not the container or daemon. Compare-and-replace
-// prevents an inspection made before another application from overwriting it.
-// Atomic rename also leaves the last complete policy intact on cancellation.
-const applyScript = `set -eu
-directory=$1
-expected=$2
-mkdir -p -- "$directory"
-exec 9>"$directory/.mj-apply.lock"
-flock -w 5 9
-file="$directory/config.toml"
-temporary=$(mktemp "$directory/.config.XXXXXX")
-trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
-cat > "$temporary"
-chmod 600 "$temporary"
-# Another launch may have applied this same policy since our inspection; the
-# outcome is already what we want, so that is not a conflict.
-if [ -f "$file" ] && cmp -s -- "$temporary" "$file"; then exit 0; fi
-actual=missing
-if [ -f "$file" ]; then actual=$(sha256sum -- "$file"); actual=${actual%% *}; fi
-[ "$actual" = "$expected" ] || exit 75
-mv -f -- "$temporary" "$file"
-`
-
-// configurationApply publishes cache's desired policy when the file still
-// holds the policy the inspection read. False when another application
-// replaced it first.
-func configurationApply(host CacheHost, cache *ResolvedBuildCache, executor core.CommandExecutor) (bool, error) {
-	if optionalStringEqual(cache.PreviousConfig, cache.ConfigFile) {
-		return true, nil
-	}
-	expected := "missing"
-	if cache.PreviousConfig != nil {
-		digest := sha256.Sum256([]byte(*cache.PreviousConfig))
-		expected = core.LowerHex(digest[:])
-	}
-	command := host.ShellCommand(applyScript, label, []string{cache.ConfigDirectory, expected},
-		"apply machine build cache budgets")
-	if cache.ConfigFile == nil {
-		return false, errors.New("missing managed mbx configuration")
-	}
-	command = command.WithSensitiveStdin([]byte(*cache.ConfigFile))
-	output, err := executor.Execute(&command)
+// configurationReconcileContainerConfig is the host configuration as a
+// session's container must see it, so the mbx inside reads and writes only
+// the mounts that session was created with.
+//
+// The host's configuration can change after the container was created, or
+// between the inspection that chose its mounts and this read. `cache_dir` and
+// `[target] root` are therefore pinned to what the session recorded; every
+// other setting passes through. A document that already agrees is returned
+// byte for byte. A rewrite drops comments and formatting.
+//
+// A record from before the target root was recorded (nil) mounted only the
+// cache directory, so a root outside it is removed and mbx falls back to
+// `<cache>/targets`; a root inside it is kept.
+//
+// A document that is not TOML is refused without quoting it: it can hold
+// credentials, and the error reaches notices and logs.
+func configurationReconcileContainerConfig(text string, cache *core.SessionBuildCache) (string, error) {
+	document, err := core.TOMLTableFromStr(text)
 	if err != nil {
-		return false, err
+		if offset, ok := core.TOMLErrorOffset(err); ok {
+			// The parser's offset can differ from toml's (an unterminated
+			// array at end of file is reported a line earlier); only the
+			// error text is affected.
+			line := strings.Count(text[:min(offset, len(text))], "\n") + 1
+			return "", fmt.Errorf("the host mbx configuration is not valid TOML (line %d)", line)
+		}
+		return "", errors.New("the host mbx configuration is not valid TOML")
 	}
-	if output.Status == 75 {
-		return false, nil
-	}
-	if _, err := mbxChecked(output, &command); err != nil {
-		return false, err
-	}
-	return true, nil
-}
+	directory := core.Normalize(cache.Directory)
+	changed := false
 
-// configurationApplication is whether the published policy is the desired
-// one.
-func configurationApplication(previous, desired *string) core.BuildCacheApplication {
-	if optionalStringEqual(previous, desired) {
-		return core.BuildCacheApplicationApplied{}
+	if value, ok := document["cache_dir"]; ok {
+		configured, isString := value.(string)
+		if !isString {
+			return "", errors.New("the host mbx configuration's cache_dir must be a string")
+		}
+		if !pathEqual(core.Normalize(core.Join(directory, configured)), directory) {
+			document["cache_dir"] = core.Text(cache.Directory)
+			changed = true
+		}
 	}
-	return core.BuildCacheApplicationPending{}
-}
 
-// optionalStringEqual is Rust's `Option<String> ==`.
-func optionalStringEqual(left, right *string) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
+	var configuredRoot *string
+	if target, ok := document["target"]; ok {
+		table, isTable := target.(map[string]any)
+		if !isTable {
+			return "", errors.New("the host mbx configuration's target must be a table")
+		}
+		if root, ok := table["root"]; ok {
+			text, isString := root.(string)
+			if !isString {
+				return "", errors.New("the host mbx configuration's target.root must be a string")
+			}
+			configuredRoot = &text
+		}
 	}
-	return *left == *right
+	var current string
+	if configuredRoot != nil {
+		current = core.Normalize(core.Join(directory, *configuredRoot))
+	} else {
+		current = core.Normalize(pathJoin(directory, "targets"))
+	}
+	switch recorded := cache.TargetRoot; {
+	case recorded != nil && !pathEqual(core.Normalize(*recorded), current):
+		target, ok := document["target"].(map[string]any)
+		if !ok {
+			target = map[string]any{}
+			document["target"] = target
+		}
+		target["root"] = core.Text(*recorded)
+		changed = true
+	case recorded == nil && configuredRoot != nil && !core.IsWithin(current, directory):
+		if target, ok := document["target"].(map[string]any); ok {
+			delete(target, "root")
+		}
+		changed = true
+	}
+
+	if !changed {
+		return text, nil
+	}
+	serialized, err := core.TOMLTableToString(document)
+	if err != nil {
+		return "", fmt.Errorf("serialize the container's mbx configuration: %w", err)
+	}
+	return serialized, nil
 }

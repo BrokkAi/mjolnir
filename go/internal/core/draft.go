@@ -9,6 +9,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -24,6 +25,7 @@ type envelope struct {
 	fields jsonvalue.Object
 	text   string
 	images []any
+	files  []any
 }
 
 func envelopeDecode(draft string) (*envelope, error) {
@@ -81,7 +83,7 @@ func envelopeDecode(draft string) (*envelope, error) {
 	previousEnd := 0
 	numbers := map[uint64]bool{}
 	for _, image := range list {
-		start, end, number, err := imageRange(image)
+		start, end, number, err := markerRange(image)
 		if err != nil {
 			return nil, err
 		}
@@ -97,11 +99,51 @@ func envelopeDecode(draft string) (*envelope, error) {
 		}
 		previousEnd = end
 	}
-	return &envelope{fields: fields, text: text, images: list}, nil
+	filesValue, hasFiles := draftRemove(&fields, "files")
+	files := []any{}
+	if hasFiles {
+		array, ok := filesValue.([]any)
+		if !ok || array == nil {
+			return nil, errors.New("composer draft has invalid files")
+		}
+		files = array
+	}
+	if len(files) > MaxFiles {
+		return nil, errors.New("composer draft contains too many files")
+	}
+	previousEnd = 0
+	numbers = map[uint64]bool{}
+	for _, file := range files {
+		start, end, number, err := markerRange(file)
+		if err != nil {
+			return nil, err
+		}
+		filename, err := fileFilename(file)
+		if err != nil {
+			return nil, err
+		}
+		valid := start >= previousEnd && number != 0 && !numbers[number] &&
+			start <= end && end <= len(text) && text[start:end] == FileMarker(number, filename)
+		if !valid {
+			return nil, errors.New("composer draft has invalid file ranges or numbers")
+		}
+		numbers[number] = true
+		for _, image := range list {
+			imageStart, imageEnd, _, err := markerRange(image)
+			if err != nil {
+				return nil, err
+			}
+			if !(imageEnd <= start || imageStart >= end) {
+				return nil, errors.New("composer draft has overlapping attachments")
+			}
+		}
+		previousEnd = end
+	}
+	return &envelope{fields: fields, text: text, images: list, files: files}, nil
 }
 
 func (e *envelope) encode() (string, error) {
-	if len(e.images) == 0 && len(e.fields) == 0 && !strings.HasPrefix(e.text, ChatDraftPrefix) {
+	if len(e.images) == 0 && len(e.files) == 0 && len(e.fields) == 0 && !strings.HasPrefix(e.text, ChatDraftPrefix) {
 		return e.text, nil
 	}
 	fields := e.fields
@@ -114,6 +156,9 @@ func (e *envelope) encode() (string, error) {
 		images = []any{}
 	}
 	fields.Set("images", images)
+	if len(e.files) != 0 {
+		fields.Set("files", e.files)
+	}
 	e.fields = fields
 	encoded, err := jsonvalue.Marshal(fields)
 	if err != nil {
@@ -247,30 +292,45 @@ func Preview(draft string) string {
 	return string(chars)
 }
 
-// imageRange is an image's (start, end, number).
-func imageRange(image any) (int, int, uint64, error) {
-	rangeValue, _ := draftGet(image, "range")
+// markerRange is an attachment marker's (start, end, number).
+func markerRange(marker any) (int, int, uint64, error) {
+	rangeValue, _ := draftGet(marker, "range")
 	startValue, _ := draftGet(rangeValue, "start")
 	start, ok := draftAsU64(startValue)
 	if !ok || start > uint64(maxInt) {
-		return 0, 0, 0, errors.New("invalid image range start")
+		return 0, 0, 0, errors.New("invalid attachment range start")
 	}
 	endValue, _ := draftGet(rangeValue, "end")
 	end, ok := draftAsU64(endValue)
 	if !ok || end > uint64(maxInt) {
-		return 0, 0, 0, errors.New("invalid image range end")
+		return 0, 0, 0, errors.New("invalid attachment range end")
 	}
-	numberValue, _ := draftGet(image, "number")
+	numberValue, _ := draftGet(marker, "number")
 	number, ok := draftAsU64(numberValue)
 	if !ok {
-		return 0, 0, 0, errors.New("invalid image number")
+		return 0, 0, 0, errors.New("invalid attachment number")
 	}
 	return int(start), int(end), number, nil
 }
 
+// FileMarker formats a tracked file marker for a sanitized filename.
+func FileMarker(number uint64, filename string) string {
+	return fmt.Sprintf("[file %d: %s]", number, filename)
+}
+
+func fileFilename(file any) (string, error) {
+	metadata, _ := draftGet(file, "file")
+	value, _ := draftGet(metadata, "filename")
+	filename, ok := value.(string)
+	if !ok || filename != SanitizeFilename(filename) {
+		return "", errors.New("invalid composer file filename")
+	}
+	return filename, nil
+}
+
 const maxInt = int(^uint(0) >> 1)
 
-// MergeDrafts appends recovered input while preserving tracked images and
+// MergeDrafts appends recovered input while preserving tracked attachments and
 // envelope metadata. Conflicting unknown metadata fails visibly rather than
 // silently discarding it.
 func MergeDrafts(existing, recovered string) (string, error) {
@@ -291,6 +351,9 @@ func MergeDrafts(existing, recovered string) (string, error) {
 	if len(left.images)+len(right.images) > MaxImages {
 		return "", errors.New("recovered draft would contain more than 10 images")
 	}
+	if len(left.files)+len(right.files) > MaxFiles {
+		return "", fmt.Errorf("recovered draft would contain more than %d files", MaxFiles)
+	}
 	for _, member := range right.fields {
 		if previous, ok := left.fields.Get(member.Key); ok {
 			if !draftValueEqual(previous, member.Value) {
@@ -303,35 +366,70 @@ func MergeDrafts(existing, recovered string) (string, error) {
 	var text strings.Builder
 	text.WriteString(left.text)
 	text.WriteString("\n\n")
-	var next uint64
-	for _, image := range left.images {
-		value, _ := draftGet(image, "number")
-		if number, ok := draftAsU64(value); ok && number > next {
-			next = number
+	maxNumber := func(markers []any) uint64 {
+		var highest uint64
+		for _, marker := range markers {
+			value, _ := draftGet(marker, "number")
+			if number, ok := draftAsU64(value); ok && number > highest {
+				highest = number
+			}
+		}
+		return highest
+	}
+	nextImage := maxNumber(left.images)
+	nextFile := maxNumber(left.files)
+	type rightMarker struct {
+		start, end int
+		isFile     bool
+		value      any
+	}
+	markers := make([]rightMarker, 0, len(right.images)+len(right.files))
+	for _, group := range []struct {
+		isFile bool
+		values []any
+	}{{false, right.images}, {true, right.files}} {
+		for _, value := range group.values {
+			start, end, _, err := markerRange(value)
+			if err != nil {
+				return "", err
+			}
+			markers = append(markers, rightMarker{start, end, group.isFile, value})
 		}
 	}
+	sort.SliceStable(markers, func(i, j int) bool { return markers[i].start < markers[j].start })
 	cursor := 0
-	for _, image := range right.images {
-		start, end, _, err := imageRange(image)
-		if err != nil {
-			return "", err
+	for _, marker := range markers {
+		text.WriteString(right.text[cursor:marker.start])
+		next := &nextImage
+		if marker.isFile {
+			next = &nextFile
 		}
-		text.WriteString(right.text[cursor:start])
-		if next == ^uint64(0) {
-			return "", errors.New("composer image number overflow")
+		if *next == ^uint64(0) {
+			return "", errors.New("composer attachment number overflow")
 		}
-		next++
+		*next++
 		offset := text.Len()
-		fmt.Fprintf(&text, "[image %d]", next)
-		object := image.(jsonvalue.Object).Clone()
-		object.Set("number", next)
-		rangeValue, _ := object.Get("range")
-		rangeObject := rangeValue.(jsonvalue.Object).Clone()
-		rangeObject.Set("start", uint64(offset))
-		rangeObject.Set("end", uint64(text.Len()))
-		object.Set("range", rangeObject)
-		left.images = append(left.images, object)
-		cursor = end
+		if marker.isFile {
+			filename, err := fileFilename(marker.value)
+			if err != nil {
+				return "", err
+			}
+			text.WriteString(FileMarker(*next, filename))
+		} else {
+			fmt.Fprintf(&text, "[image %d]", *next)
+		}
+		object := marker.value.(jsonvalue.Object).Clone()
+		object.Set("number", *next)
+		object.Set("range", jsonvalue.Object{
+			{Key: "start", Value: uint64(offset)},
+			{Key: "end", Value: uint64(text.Len())},
+		})
+		if marker.isFile {
+			left.files = append(left.files, object)
+		} else {
+			left.images = append(left.images, object)
+		}
+		cursor = marker.end
 	}
 	text.WriteString(right.text[cursor:])
 	left.text = text.String()
@@ -366,6 +464,40 @@ func ValidateReferenceDraft(draft string) error {
 		}
 		if err := reference.Validate(); err != nil {
 			return err
+		}
+	}
+	for _, file := range envelope.files {
+		value, _ := draftGet(file, "file")
+		metadata, ok := value.(jsonvalue.Object)
+		if !ok || metadata == nil {
+			return errors.New("invalid queued draft file")
+		}
+		for _, key := range metadata.Keys() {
+			if key != "filename" && key != "reference" {
+				return errors.New("queued drafts cannot contain file placeholders or inline bytes")
+			}
+		}
+		referenceValue, present := metadata.Get("reference")
+		if !present {
+			return errors.New("queued draft file is not installed")
+		}
+		encoded, err := jsonvalue.Marshal(referenceValue)
+		if err != nil {
+			return err
+		}
+		var reference FileAttachmentRef
+		if err := reference.UnmarshalJSON(encoded); err != nil {
+			return err
+		}
+		if err := reference.Validate(); err != nil {
+			return err
+		}
+		filename, err := fileFilename(file)
+		if err != nil {
+			return err
+		}
+		if reference.Filename != filename {
+			return errors.New("queued draft file reference filename does not match")
 		}
 	}
 	return nil

@@ -1516,6 +1516,10 @@ impl CommandExecutor for CheckoutPositionExecutor {
             .any(|argument| argument == "symbolic-ref")
         {
             match &self.branch {
+                Some(branch) if command.args.iter().any(|argument| argument == "--short") => branch
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(branch)
+                    .to_owned(),
                 Some(branch) => branch.clone(),
                 None => {
                     return Ok(CommandOutput {
@@ -1611,6 +1615,32 @@ fn a_raw_checkout_that_stayed_put_gets_no_conversation_line() {
         ),
         None
     );
+}
+
+#[test]
+fn a_raw_checkout_compares_full_branch_refs_for_origin_delta_checkpoints() {
+    let config = resume_compatibility_config();
+    let session = managed_raw_session(ManagedWorktreeTarget::Local);
+    let directory = session.project_directory.as_deref().unwrap();
+    let checkout = session.checkout();
+    let head_commit = "a".repeat(40);
+    let executor = CheckoutPositionExecutor {
+        head_commit: head_commit.clone(),
+        branch: Some("refs/heads/main".into()),
+    };
+    let live = raw_checkout_position_with_checkout(
+        &session, &checkout, &config, directory, true, &executor,
+    )
+    .unwrap();
+
+    let recorded = recorded_repository(&head_commit, Some("refs/heads/main"));
+    assert_eq!(
+        raw_checkout_divergence_notice(directory, Some(&recorded), &live),
+        None
+    );
+
+    let recorded = recorded_repository(&head_commit, Some("refs/heads/other"));
+    assert!(raw_checkout_divergence_notice(directory, Some(&recorded), &live).is_some());
 }
 
 #[test]

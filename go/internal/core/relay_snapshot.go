@@ -115,6 +115,8 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 		return RelayDismissQuestionProtocol
 	case RelayCommandClearNotifications, RelayCommandNotificationsRead:
 		return RelayNotificationStackProtocol
+	case RelayCommandCancelTurnTarget:
+		return RelayCancelTurnTargetProtocol
 	case RelayCommandApplyQueuedFor:
 		return RelayTurnControlsProtocol
 	case RelayCommandSetSubagentWait:
@@ -158,29 +160,33 @@ func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	case RelayCommandCancelTurn:
 		return 7
 	case RelayCommandPrompt:
+		unstable, converted := relayPromptAsUnstable(command.Prompt)
+		if converted && HasFileReferences(unstable) {
+			return RelayFileAttachmentProtocol
+		}
 		if kind, _, ok := ContextCommandOf(command.Prompt); ok && kind == ContextCommandClear {
 			return 15
 		}
-		if relayPromptHasAttachmentReferences(command.Prompt) {
+		if converted && HasReferences(unstable) {
 			return 8
 		}
 	}
 	return RelayMinProtocolVersion
 }
 
-// relayPromptHasAttachmentReferences asks the attachment module, which reads
-// prompts as the unstable ACP schema, about a stable-schema prompt. The two
-// schemas share the wire form, so the prompt crosses by its JSON.
-func relayPromptHasAttachmentReferences(prompt []acpschema.ContentBlock) bool {
+// relayPromptAsUnstable reads a stable-schema prompt as the unstable ACP
+// schema the attachment module reads prompts in. The two schemas share the
+// wire form, so the prompt crosses by its JSON.
+func relayPromptAsUnstable(prompt []acpschema.ContentBlock) ([]acpunstable.ContentBlock, bool) {
 	encoded, err := relayMarshalJSON(prompt)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	var unstable []acpunstable.ContentBlock
 	if json.Unmarshal(encoded, &unstable) != nil {
-		return false
+		return nil, false
 	}
-	return HasReferences(unstable)
+	return unstable, true
 }
 
 // RelayCommandIsQueueEntry reports whether this command waits its turn in the
@@ -212,7 +218,7 @@ func RelayCommandIsEffectfulACP(command RelayCommand) bool {
 		RelayCommandMailboxWake, RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota,
 		RelayCommandSetConfig, RelayCommandRestoreExecutionMode, RelayCommandGoalControl,
 		RelayCommandSetSessionMode, RelayCommandCancelTurn, RelayCommandSteer, RelayCommandCancelTurnFor,
-		RelayCommandApplyQueuedFor, RelayCommandCancel, RelayCommandClose:
+		RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor, RelayCommandCancel, RelayCommandClose:
 		return true
 	}
 	return false
@@ -250,7 +256,7 @@ func RelayCommandKindOf(command RelayCommand) RelayCommandKind {
 		return RelayCommandKindGoalControl
 	case RelayCommandSetSessionMode:
 		return RelayCommandKindSetSessionMode
-	case RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor:
+	case RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandCancelTurnTarget, RelayCommandApplyQueuedFor:
 		return RelayCommandKindCancelTurn
 	case RelayCommandSteer:
 		return RelayCommandKindSteer
@@ -314,12 +320,31 @@ const (
 	SteeringStatusResolved    SteeringStatus = "resolved"
 )
 
+// UnmarshalJSON accepts only the snake_case variants, as serde does.
+func (s *SteeringStatus) UnmarshalJSON(data []byte) error {
+	status, err := relayDecodeVariantName(data, SteeringStatusPending, SteeringStatusUnconfirmed,
+		SteeringStatusFailed, SteeringStatusApplied, SteeringStatusResolved)
+	if err == nil {
+		*s = status
+	}
+	return err
+}
+
 type SteeringOperation struct {
 	CommandID      string         `json:"command_id"`
 	ActivePromptID string         `json:"active_prompt_id"`
 	QueuedPromptID string         `json:"queued_prompt_id"`
 	Status         SteeringStatus `json:"status"`
 	Message        *string        `json:"message"`
+}
+
+// UnmarshalJSON requires the fields serde requires; message is optional.
+func (o *SteeringOperation) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[SteeringOperation](), "command_id", "active_prompt_id", "queued_prompt_id", "status"); err != nil {
+		return err
+	}
+	type plain SteeringOperation
+	return json.Unmarshal(data, (*plain)(o))
 }
 
 func (o SteeringOperation) HoldsQueue() bool {
@@ -361,11 +386,29 @@ type ActiveRelayPrompt struct {
 	StartedAtMs int64  `json:"started_at_ms"`
 }
 
+// UnmarshalJSON requires every field, as serde does.
+func (p *ActiveRelayPrompt) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[ActiveRelayPrompt](), "command_id", "created_at_ms", "started_at_ms"); err != nil {
+		return err
+	}
+	type plain ActiveRelayPrompt
+	return json.Unmarshal(data, (*plain)(p))
+}
+
 type ActiveUserShell struct {
 	CommandID   string `json:"command_id"`
 	Command     string `json:"command"`
 	CreatedAtMs int64  `json:"created_at_ms"`
 	StartedAtMs *int64 `json:"started_at_ms,omitempty"`
+}
+
+// UnmarshalJSON requires the fields serde requires; started_at_ms is optional.
+func (s *ActiveUserShell) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[ActiveUserShell](), "command_id", "command", "created_at_ms"); err != nil {
+		return err
+	}
+	type plain ActiveUserShell
+	return json.Unmarshal(data, (*plain)(s))
 }
 
 // ActiveAgentTerminal is a terminal the ACP agent asked Hel to run on its
@@ -476,6 +519,16 @@ const (
 	UserShellStatusFailed      UserShellStatus = "failed"
 )
 
+// UnmarshalJSON accepts only the snake_case variants, as serde does.
+func (s *UserShellStatus) UnmarshalJSON(data []byte) error {
+	status, err := relayDecodeVariantName(data, UserShellStatusExited, UserShellStatusSignaled,
+		UserShellStatusTimedOut, UserShellStatusCancelled, UserShellStatusInterrupted, UserShellStatusFailed)
+	if err == nil {
+		*s = status
+	}
+	return err
+}
+
 // UserShellResult refuses unknown fields.
 type UserShellResult struct {
 	Command         string          `json:"command"`
@@ -490,10 +543,14 @@ type UserShellResult struct {
 	Error           *string         `json:"error,omitempty"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (r *UserShellResult) UnmarshalJSON(data []byte) error {
 	type plain UserShellResult
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[UserShellResult](), "command", "stdout", "stderr", "duration_ms", "status"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(r))
@@ -533,16 +590,30 @@ const (
 	RelayExecutionStateClosed  RelayExecutionState = "closed"
 )
 
+// UnmarshalJSON accepts only the snake_case variants, as serde does.
+func (s *RelayExecutionState) UnmarshalJSON(data []byte) error {
+	state, err := relayDecodeVariantName(data, RelayExecutionStateIdle, RelayExecutionStateRunning,
+		RelayExecutionStateClosing, RelayExecutionStateClosed)
+	if err == nil {
+		*s = state
+	}
+	return err
+}
+
 // RelayCursor refuses unknown fields.
 type RelayCursor struct {
 	Ordinal uint64 `json:"ordinal"`
 	Digest  string `json:"digest"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (c *RelayCursor) UnmarshalJSON(data []byte) error {
 	type plain RelayCursor
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayCursor](), "ordinal", "digest"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(c))
@@ -552,9 +623,20 @@ func (c *RelayCursor) UnmarshalJSON(data []byte) error {
 // in-place Move, bound to the relay's store_id. While present, queued
 // prompts and config entries are not promoted or claimed.
 type InPlaceMoveHold struct {
-	OperationID               string   `json:"operation_id"`
-	CapturedPendingCommandIDs []string `json:"captured_pending_command_ids"`
-	HarnessRestarted          bool     `json:"harness_restarted,omitempty"`
+	ReloadPhase               *InPlaceReloadPhase `json:"reload_phase,omitempty"`
+	OperationID               string              `json:"operation_id"`
+	CapturedPendingCommandIDs []string            `json:"captured_pending_command_ids"`
+	HarnessRestarted          bool                `json:"harness_restarted,omitempty"`
+}
+
+// UnmarshalJSON requires the fields serde requires; harness_restarted
+// defaults to false.
+func (h *InPlaceMoveHold) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[InPlaceMoveHold](), "operation_id", "captured_pending_command_ids"); err != nil {
+		return err
+	}
+	type plain InPlaceMoveHold
+	return json.Unmarshal(data, (*plain)(h))
 }
 
 // MarshalJSON writes no captured commands as [], as serde writes the Vec.
@@ -806,6 +888,13 @@ func (s *RelayOperationalState) AcceptsPromptImages() bool {
 		s.AgentCapabilities.PromptCapabilities.Image != nil && *s.AgentCapabilities.PromptCapabilities.Image
 }
 
+// PublishesInterruptTargets reports whether the worker publishes exact
+// interrupt targets (RelayCancelTurnTargetProtocol). Rust's doc comment here
+// repeats the protocol-17 note of SupportsTargetedTurnControl.
+func (s *RelayOperationalState) PublishesInterruptTargets() bool {
+	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= RelayCancelTurnTargetProtocol
+}
+
 // SupportsTargetedTurnControl: targeted turn control was introduced with
 // relay protocol 17.
 func (s *RelayOperationalState) SupportsTargetedTurnControl() bool {
@@ -920,6 +1009,22 @@ func (s *RelayOperationalState) ActivityState() ActivityState {
 	}
 	facts := s.Facts()
 	return Classify(&facts)
+}
+
+// IsComputing reports whether the worker's work can make progress while the
+// foreground waits for input.
+func (s *RelayOperationalState) IsComputing(waitingForInput bool) bool {
+	state := s.ActivityState()
+	return state.IsComputing(waitingForInput, len(s.BackgroundCommands) > 0 || len(s.ActiveUserShells) > 0)
+}
+
+// HasRunningTurnOrRetry reports whether a turn is open or a retry is armed.
+func (s *RelayOperationalState) HasRunningTurnOrRetry() bool {
+	return s.ActivePrompt != nil ||
+		s.HarnessTurn != nil ||
+		s.Goal.Running() ||
+		(s.CapacityRetry != nil && !s.CapacityRetry.Submitted) ||
+		(s.Continuation.QuotaRecovery != nil && !s.Continuation.QuotaRecovery.Submitted)
 }
 
 // IsQuiet reports whether nothing the worker owns would be destroyed by
@@ -1098,10 +1203,14 @@ type MailboxHookLease struct {
 	Steering *MailboxHookSteering `json:"steering,omitempty"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (l *MailboxHookLease) UnmarshalJSON(data []byte) error {
 	type plain MailboxHookLease
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[MailboxHookLease](), "lease_id", "events", "hook_event", "expires_at_ms"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(l))
@@ -1114,10 +1223,14 @@ type MailboxHookSteering struct {
 	QueuedPromptID string `json:"queued_prompt_id"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (s *MailboxHookSteering) UnmarshalJSON(data []byte) error {
 	type plain MailboxHookSteering
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[MailboxHookSteering](), "command_id", "active_prompt_id", "queued_prompt_id"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(s))
@@ -1188,11 +1301,29 @@ type PendingPromptContext struct {
 	AttachedCommandID *string `json:"attached_command_id,omitempty"`
 }
 
+// UnmarshalJSON requires text, as serde does.
+func (c *PendingPromptContext) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[PendingPromptContext](), "text"); err != nil {
+		return err
+	}
+	type plain PendingPromptContext
+	return json.Unmarshal(data, (*plain)(c))
+}
+
 type PendingUserShellContext struct {
 	ShellCommandID    string  `json:"shell_command_id"`
 	AcceptedOrdinal   uint64  `json:"accepted_ordinal"`
 	Text              string  `json:"text"`
 	AttachedCommandID *string `json:"attached_command_id,omitempty"`
+}
+
+// UnmarshalJSON requires the fields serde requires.
+func (c *PendingUserShellContext) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[PendingUserShellContext](), "shell_command_id", "accepted_ordinal", "text"); err != nil {
+		return err
+	}
+	type plain PendingUserShellContext
+	return json.Unmarshal(data, (*plain)(c))
 }
 
 type RelayDispatchState string
@@ -1206,13 +1337,28 @@ const (
 	RelayDispatchStateInterrupted RelayDispatchState = "interrupted"
 )
 
+// UnmarshalJSON accepts only the snake_case variants, as serde does.
+func (s *RelayDispatchState) UnmarshalJSON(data []byte) error {
+	state, err := relayDecodeVariantName(data, RelayDispatchStateQueued, RelayDispatchStatePending,
+		RelayDispatchStateInFlight, RelayDispatchStateCompleted, RelayDispatchStateRejected,
+		RelayDispatchStateInterrupted)
+	if err == nil {
+		*s = state
+	}
+	return err
+}
+
 type RelayDispatchRecord struct {
 	Command RelayCommand       `json:"command"`
 	State   RelayDispatchState `json:"state"`
 }
 
-// UnmarshalJSON decodes Command through its variant table.
+// UnmarshalJSON requires both fields, as serde does, and decodes Command
+// through its variant table.
 func (r *RelayDispatchRecord) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayDispatchRecord](), "command", "state"); err != nil {
+		return err
+	}
 	type plain RelayDispatchRecord
 	aux := struct {
 		*plain
@@ -1239,10 +1385,14 @@ type StoredHarnessTurn struct {
 	FirstOrdinal uint64 `json:"first_ordinal"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (t *StoredHarnessTurn) UnmarshalJSON(data []byte) error {
 	type plain StoredHarnessTurn
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[StoredHarnessTurn](), "started_at_ms", "first_ordinal"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(t))
@@ -1257,10 +1407,14 @@ type HarnessTurnCancel struct {
 	Applied bool `json:"applied"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (c *HarnessTurnCancel) UnmarshalJSON(data []byte) error {
 	type plain HarnessTurnCancel
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[HarnessTurnCancel](), "first_ordinal", "applied"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(c))
@@ -1277,8 +1431,12 @@ type HandledRelayCommand struct {
 // UnmarshalJSON reads Rust's StoredCommandReceipt and converts it (serde
 // try_from): Outcome decodes through its variant table, and a terminal
 // receipt from before revision 30, which kept a copy of its command, gets
-// the identity that command implies.
+// the identity that command implies. accepted_ordinal is the one field
+// StoredCommandReceipt requires.
 func (h *HandledRelayCommand) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[HandledRelayCommand](), "accepted_ordinal"); err != nil {
+		return err
+	}
 	type plain HandledRelayCommand
 	aux := struct {
 		*plain
@@ -1322,6 +1480,16 @@ type TerminalRelayCommandIdentity struct {
 	Prompt               bool    `json:"prompt"`
 	CancelsCapacityRetry bool    `json:"cancels_capacity_retry"`
 	ReleasesHistory      bool    `json:"releases_history"`
+}
+
+// UnmarshalJSON requires the fields serde requires; mailbox_event_key is
+// optional.
+func (i *TerminalRelayCommandIdentity) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[TerminalRelayCommandIdentity](), "digest", "prompt", "cancels_capacity_retry", "releases_history"); err != nil {
+		return err
+	}
+	type plain TerminalRelayCommandIdentity
+	return json.Unmarshal(data, (*plain)(i))
 }
 
 // MatchesCommand: mailbox keys preserve event identity across
@@ -1409,6 +1577,17 @@ type HandbackChecks struct {
 	Context *ContextHistory `json:"context,omitempty"`
 }
 
+// UnmarshalJSON requires checked, as serde does; assignment_id is an Option
+// and context defaults to none. (The snapshot's handback_checks itself
+// defaults when absent.)
+func (c *HandbackChecks) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[HandbackChecks](), "checked"); err != nil {
+		return err
+	}
+	type plain HandbackChecks
+	return json.Unmarshal(data, (*plain)(c))
+}
+
 // NativeSessionUseEvidence is durable native-history proof, independent of
 // the journal's retained prefix. Unknown fields are refused.
 type NativeSessionUseEvidence struct {
@@ -1418,10 +1597,14 @@ type NativeSessionUseEvidence struct {
 	Usage           NativeSessionUse `json:"usage"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (e *NativeSessionUseEvidence) UnmarshalJSON(data []byte) error {
 	type plain NativeSessionUseEvidence
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[NativeSessionUseEvidence](), "version", "native_session_id", "usage"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(e))
@@ -1434,6 +1617,15 @@ const (
 	NativeSessionUseUnused  NativeSessionUse = "unused"
 	NativeSessionUseUsed    NativeSessionUse = "used"
 )
+
+// UnmarshalJSON accepts only the snake_case variants, as serde does.
+func (u *NativeSessionUse) UnmarshalJSON(data []byte) error {
+	use, err := relayDecodeVariantName(data, NativeSessionUseUnknown, NativeSessionUseUnused, NativeSessionUseUsed)
+	if err == nil {
+		*u = use
+	}
+	return err
+}
 
 // RelaySnapshot is the relay's durable private state. Unknown fields are
 // refused. Maps and slices without omitempty must be non-nil to encode as {}
@@ -1464,8 +1656,12 @@ type RelaySnapshot struct {
 	// Acknowledged completions stay pruned even if their assessments arrive later.
 	NotificationsReadThrough uint64 `json:"notifications_read_through"`
 	// Journal ordinal of the latest person input; only snapshot apply advances it.
-	PersonInputThrough uint64          `json:"person_input_through"`
-	AssessmentContext  *ContextHistory `json:"assessment_context,omitempty"`
+	PersonInputThrough                 uint64                       `json:"person_input_through"`
+	AssessmentContext                  *ContextHistory              `json:"assessment_context,omitempty"`
+	TrustedUserInputs                  []TrustedUserInput           `json:"trusted_user_inputs,omitempty"`
+	DelegatedParentInstructions        []DelegatedParentInstruction `json:"delegated_parent_instructions,omitempty"`
+	DelegatedParentInstructionsOmitted bool                         `json:"delegated_parent_instructions_omitted,omitempty"`
+	PriorGuardianReviews               []PriorGuardianReview        `json:"prior_guardian_reviews,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion     *TurnCompletion        `json:"turn_completion,omitempty"`
 	Continuation       ContinuationState      `json:"continuation"`
@@ -1504,8 +1700,10 @@ type RelaySnapshot struct {
 	// outside this journal. Codex writes a thread's rollout only at its first
 	// user message, so an unused thread can be missing on disk and safely
 	// replaced; a used one cannot. Older snapshots omit the field and read as
-	// false, and it is written only once true so an older worker keeps
-	// reading the snapshots of sessions that never used their thread.
+	// false. It resets on ContextCleared and on a non-resumed SessionOpened
+	// that records a new native session id. It is omitted while false so an
+	// older worker keeps reading the snapshots of sessions that never used
+	// their thread.
 	NativeSessionUsed bool                      `json:"native_session_used,omitempty"`
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
 	// Accepted command receipts retained until their durable operation
@@ -1583,10 +1781,19 @@ type RelaySnapshot struct {
 	InPlaceMoveHold *InPlaceMoveHold `json:"in_place_move_hold,omitempty"`
 }
 
-// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.
+// UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does,
+// and requires the fields serde requires.
 func (s *RelaySnapshot) UnmarshalJSON(data []byte) error {
 	type plain RelaySnapshot
 	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelaySnapshot](),
+		"format_version", "session_id", "execution", "latest_ordinal", "latest_digest",
+		"acknowledged_through", "acknowledged_digest", "recovery_floor_ordinal",
+		"recovery_floor_digest", "config_options", "available_commands", "config",
+		"queued_prompts", "handled_commands", "dispatches",
+	); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(s))
@@ -1644,6 +1851,15 @@ type HarnessTurnWork struct {
 	Facts            WorkFacts `json:"facts"`
 }
 
+// UnmarshalJSON requires both fields, as serde does.
+func (w *HarnessTurnWork) UnmarshalJSON(data []byte) error {
+	if err := relayRequireKeys(data, reflect.TypeFor[HarnessTurnWork](), "completed_ordinal", "facts"); err != nil {
+		return err
+	}
+	type plain HarnessTurnWork
+	return json.Unmarshal(data, (*plain)(w))
+}
+
 // AuthorizationContext is the stored assessment history as readers must see
 // it: without the user messages that today's rules attribute to Mjolnir. The
 // history is stored as written so journal digests stay valid; every reader
@@ -1654,6 +1870,18 @@ func (s *RelaySnapshot) AuthorizationContext() *ContextHistory {
 	}
 	view := s.AssessmentContext.ReaderView()
 	return &view
+}
+
+// TrustedUserInputsClone is Rust's `trusted_user_inputs()`: a copy of the
+// person's direct answers to permission prompts and questions.
+func (s *RelaySnapshot) TrustedUserInputsClone() []TrustedUserInput {
+	return DeepClone(s.TrustedUserInputs)
+}
+
+// PriorGuardianReviewsClone is Rust's `prior_guardian_reviews()`: a copy of
+// the session's settled guardian reviews.
+func (s *RelaySnapshot) PriorGuardianReviewsClone() []PriorGuardianReview {
+	return DeepClone(s.PriorGuardianReviews)
 }
 
 // AutonomousHarnessTurn is the open turn that began without a prompt.
@@ -2252,6 +2480,42 @@ func (v RelayCommandCancelTurnFor) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "cancel_turn_for", plain(v))
 }
 
+// Interrupt exactly the worker-published target.
+type RelayCommandCancelTurnTarget struct {
+	Target TurnInterruptTarget `json:"target"`
+}
+
+func (RelayCommandCancelTurnTarget) isRelayCommand() {}
+
+// MarshalJSON writes the serde-tagged form of RelayCommandCancelTurnTarget.
+func (v RelayCommandCancelTurnTarget) MarshalJSON() ([]byte, error) {
+	type plain RelayCommandCancelTurnTarget
+	return relayAdjacentJSON("type", "data", "cancel_turn_target", plain(v))
+}
+
+// UnmarshalJSON decodes Target through its variant table.
+func (v *RelayCommandCancelTurnTarget) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Target json.RawMessage `json:"target"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	v.Target = nil
+	if len(wire.Target) == 0 {
+		return nil
+	}
+	if string(bytes.TrimSpace(wire.Target)) == "null" {
+		return errors.New("invalid type: null for field `target`")
+	}
+	target, err := UnmarshalTurnInterruptTargetJSON(wire.Target)
+	if err != nil {
+		return err
+	}
+	v.Target = target
+	return nil
+}
+
 // Interrupt this turn only while the intended queued change is still first.
 type RelayCommandApplyQueuedFor struct {
 	ActivePromptID  string `json:"active_prompt_id"`
@@ -2397,6 +2661,7 @@ var relayCommandVariants = map[string]func(json.RawMessage) (RelayCommand, error
 	"cancel_turn":              relayVariant[RelayCommandCancelTurn, RelayCommand](true),
 	"steer":                    relayVariant[RelayCommandSteer, RelayCommand](true),
 	"cancel_turn_for":          relayVariant[RelayCommandCancelTurnFor, RelayCommand](true),
+	"cancel_turn_target":       relayVariant[RelayCommandCancelTurnTarget, RelayCommand](true),
 	"apply_queued_for":         relayVariant[RelayCommandApplyQueuedFor, RelayCommand](true),
 	"resolve_steering":         relayVariant[RelayCommandResolveSteering, RelayCommand](true),
 	"cancel":                   relayVariant[RelayCommandCancel, RelayCommand](true),
@@ -2418,7 +2683,14 @@ func UnmarshalRelayCommandJSON(data []byte) (RelayCommand, error) {
 	if !ok {
 		return nil, fmt.Errorf("decode RelayCommand: unknown variant %q", name)
 	}
-	return decode(body)
+	value, err := decode(body)
+	if err != nil {
+		return nil, err
+	}
+	if err := relayRequireVariantContent(body, reflect.TypeOf(value), "data"); err != nil {
+		return nil, err
+	}
+	return value, nil
 }
 
 // HarnessPreparation is how far the current worker process has got in
@@ -2721,11 +2993,29 @@ func (v RelayObservationElicitationRequested) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "elicitation_requested", plain(v))
 }
 
+type RelayObservationGuardianReviewed struct {
+	Review PriorGuardianReview `json:"review"`
+}
+
+func (RelayObservationGuardianReviewed) isRelayObservation() {}
+
+// MarshalJSON writes the serde-tagged form of RelayObservationGuardianReviewed.
+func (v RelayObservationGuardianReviewed) MarshalJSON() ([]byte, error) {
+	type plain RelayObservationGuardianReviewed
+	return relayAdjacentJSON("type", "data", "guardian_reviewed", plain(v))
+}
+
 type RelayObservationElicitationResolved struct {
 	ElicitationID string `json:"elicitation_id"`
 	Action        string `json:"action"`
 	// Rendered user reply, with secret fields masked before recording.
 	Reply *string `json:"reply,omitempty"`
+	// Answers is the person's submitted values; nil is none, as Rust's
+	// Option.
+	Answers *[]TrustedUserAnswerField `json:"answers,omitempty"`
+	// PermissionDecision is what the chosen option of a permission form did;
+	// nil for other forms and in journals before relay protocol 88.
+	PermissionDecision *ManualPermissionDecision `json:"permission_decision,omitempty"`
 }
 
 func (RelayObservationElicitationResolved) isRelayObservation() {}
@@ -3125,6 +3415,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"session_update":              relayVariant[RelayObservationSessionUpdate, RelayObservation](false),
 	"permission_auto_approved":    relayVariant[RelayObservationPermissionAutoApproved, RelayObservation](false),
 	"elicitation_requested":       relayVariant[RelayObservationElicitationRequested, RelayObservation](false),
+	"guardian_reviewed":           relayVariant[RelayObservationGuardianReviewed, RelayObservation](false),
 	"elicitation_resolved":        relayVariant[RelayObservationElicitationResolved, RelayObservation](false),
 	"elicitations_cleared":        relayVariant[RelayObservationElicitationsCleared, RelayObservation](false),
 	"command_queued":              relayVariant[RelayObservationCommandQueued, RelayObservation](false),
@@ -3372,5 +3663,71 @@ func UnmarshalRelayCommandOutcomeJSON(data []byte) (RelayCommandOutcome, error) 
 	if !ok {
 		return nil, fmt.Errorf("decode RelayCommandOutcome: unknown variant %q", name)
 	}
-	return decode(body)
+	value, err := decode(body)
+	if err != nil {
+		return nil, err
+	}
+	if err := relayRequireVariantContent(body, reflect.TypeOf(value), "data"); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// InPlaceReloadPhaseKind names an InPlaceReloadPhase variant (serde tag
+// "phase", snake_case).
+type InPlaceReloadPhaseKind string
+
+const (
+	InPlaceReloadPhaseCommitted         InPlaceReloadPhaseKind = "committed"
+	InPlaceReloadPhaseStarted           InPlaceReloadPhaseKind = "started"
+	InPlaceReloadPhaseFailedAfterCommit InPlaceReloadPhaseKind = "failed_after_commit"
+)
+
+// InPlaceReloadPhase is how far a staged in-place reload has got (Rust enum
+// InPlaceReloadPhase, internally tagged by "phase"). Message is set only for
+// InPlaceReloadPhaseFailedAfterCommit.
+type InPlaceReloadPhase struct {
+	Phase   InPlaceReloadPhaseKind
+	Message string
+}
+
+// inPlaceReloadFailure is the content of the failed_after_commit phase.
+type inPlaceReloadFailure struct {
+	Message string `json:"message"`
+}
+
+// MarshalJSON writes serde's internally tagged form.
+func (p InPlaceReloadPhase) MarshalJSON() ([]byte, error) {
+	switch p.Phase {
+	case InPlaceReloadPhaseCommitted, InPlaceReloadPhaseStarted:
+		return relayInternalJSON("phase", string(p.Phase), nil)
+	case InPlaceReloadPhaseFailedAfterCommit:
+		return relayInternalJSON("phase", string(p.Phase), inPlaceReloadFailure{p.Message})
+	}
+	return nil, fmt.Errorf("unknown in-place reload phase %q", p.Phase)
+}
+
+// UnmarshalJSON reads serde's internally tagged form; failed_after_commit
+// requires its message.
+func (p *InPlaceReloadPhase) UnmarshalJSON(data []byte) error {
+	name, err := relaySplitInternal(data, "phase")
+	if err != nil {
+		return fmt.Errorf("decode InPlaceReloadPhase: %w", err)
+	}
+	switch kind := InPlaceReloadPhaseKind(name); kind {
+	case InPlaceReloadPhaseCommitted, InPlaceReloadPhaseStarted:
+		*p = InPlaceReloadPhase{Phase: kind}
+		return nil
+	case InPlaceReloadPhaseFailedAfterCommit:
+		var wire inPlaceReloadFailure
+		if err := relayRequireKeys(data, reflect.TypeFor[inPlaceReloadFailure](), "message"); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &wire); err != nil {
+			return err
+		}
+		*p = InPlaceReloadPhase{Phase: kind, Message: wire.Message}
+		return nil
+	}
+	return fmt.Errorf("decode InPlaceReloadPhase: unknown variant %q", name)
 }

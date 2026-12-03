@@ -1672,6 +1672,13 @@ func ContentBlockText(content *acp.ContentBlock) (string, bool) {
 	case content.Audio != nil:
 		return "[audio]", true
 	case content.ResourceLink != nil:
+		reference, err := FileReference(content.ResourceLink)
+		switch {
+		case err != nil:
+			return "[invalid file attachment]", true
+		case reference != nil:
+			return fmt.Sprintf("[file: %s]", reference.Filename), true
+		}
 		return fmt.Sprintf("[%s](%s)", content.ResourceLink.Name, content.ResourceLink.URI), true
 	case content.Resource != nil:
 		switch resource := content.Resource.Resource; {
@@ -2010,10 +2017,10 @@ func transcriptValueEqual(a, b any) bool {
 	return jsonvalue.Equal(a, b)
 }
 
-// transcriptValuesEqual compares two Go values as Rust's derived PartialEq
+// TranscriptValuesEqual compares two Go values as Rust's derived PartialEq
 // compares the types they port: by their serialized JSON values, so stored
 // serde_json::Value members compare as Values.
-func transcriptValuesEqual(a, b any) bool {
+func TranscriptValuesEqual(a, b any) bool {
 	left, leftErr := transcriptMarshal(a)
 	right, rightErr := transcriptMarshal(b)
 	if leftErr != nil || rightErr != nil {

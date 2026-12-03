@@ -66,15 +66,20 @@ func (args *importArgs) bind(cmd *cobra.Command, run func() error) {
 	for _, harness := range []struct {
 		name, about string
 		kind        core.HarnessKind
+		aliases     []string
 	}{
-		{"claude", "Import a session created by vanilla Claude Code", core.HarnessKindClaude},
-		{"codex", "Import a session created by vanilla Codex", core.HarnessKindCodex},
-		{"kimi", "Import a session created by vanilla Kimi Code", core.HarnessKindKimi},
-		{"grok", "Import a session created by vanilla Grok Build", core.HarnessKindGrok},
-		{"muse", "Import a session created by Muse Code", core.HarnessKindMuse},
+		{"claude", "Import a session created by vanilla Claude Code", core.HarnessKindClaude, nil},
+		{"codex", "Import a session created by vanilla Codex", core.HarnessKindCodex, nil},
+		{"kimi", "Import a session created by vanilla Kimi Code", core.HarnessKindKimi, nil},
+		{"grok", "Import a session created by vanilla Grok Build", core.HarnessKindGrok, nil},
+		{"muse", "Import a session created by Muse Code", core.HarnessKindMuse, nil},
+		{"antigravity", "Import a session from Antigravity CLI", core.HarnessKindAntigravity, []string{"agy"}},
+		{"opencode", "Import a session from OpenCode", core.HarnessKindOpenCode, nil},
+		{"dsh", "Import a session from dsh-acp", core.HarnessKindDsh, nil},
 	} {
 		var native nativeImportArgs
 		harnessCmd := subcommand(harness.name, harness.about)
+		harnessCmd.Aliases = harness.aliases
 		meta.subcommand(harnessCmd)
 		native.bind(harnessCmd)
 		leaf(harnessCmd, func() error {

@@ -25,7 +25,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -90,7 +89,7 @@ func finalizeSessionBridge(launch *LaunchSpec) error {
 	}
 	if !filepath.IsAbs(directory) {
 		// The supervisor applies its spec's cwd from its own launch directory.
-		base, err := gitEnvAbsolute(launch.Cwd)
+		base, err := core.AbsolutePath(launch.Cwd)
 		if err != nil {
 			return err
 		}
@@ -143,6 +142,17 @@ func (l *PreparedHarnessLaunch) Release() {
 // PrepareHarnessLaunch resolves the login environment, the managed Node.js
 // runtime, the build caches and the harness executable for a bridge launch.
 func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, true)
+}
+
+// prepareHarnessPrivateLaunch is PrepareHarnessLaunch without linking the
+// build cache configuration into the live home, which a staged reload does
+// only after it commits.
+func prepareHarnessPrivateLaunch(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec) (*PreparedHarnessLaunch, error) {
+	return prepareHarnessLaunchInner(ctx, harness, policy, executionPolicy, spec, false)
+}
+
+func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, policy core.HarnessRuntimePolicy, executionPolicy core.ExecutionPolicy, spec AcpSupervisorSpec, linkCache bool) (*PreparedHarnessLaunch, error) {
 	if spec.Environment == nil {
 		spec.Environment = map[string]string{}
 	}
@@ -151,8 +161,10 @@ func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy 
 	if err != nil {
 		return nil, err
 	}
-	if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
-		return nil, err
+	if linkCache {
+		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
+			return nil, err
+		}
 	}
 	excludeFromHarnessEnvironment(harness, spec.ExcludedEnvironment, environment, spec.Environment)
 	for _, name := range spec.ExcludedEnvironment {
@@ -176,7 +188,7 @@ func PrepareHarnessLaunch(ctx context.Context, harness core.HarnessKind, policy 
 			return nil, err
 		}
 		if needed {
-			node, err := harnessinstall.EnsureNodeRuntime(ctx, environment)
+			node, err := harnessinstall.EnsureNodeRuntimeFor(ctx, harness, environment)
 			if err != nil {
 				return nil, fmt.Errorf("prepare Node.js for %s: %w", harness.DisplayName(), err)
 			}
@@ -266,8 +278,10 @@ func resolveRelativePathEntries(path string, cwd string) (string, error) {
 // freezeNodeEntrypoints keeps Mjolnir's JavaScript entrypoints independent
 // of project-selected Node shims. Provider launch APIs accept an executable
 // path, so those get a private launcher rather than depending on the
-// bridge's PATH again.
-func freezeNodeEntrypoints(ctx context.Context, root string, launch *PreparedHarnessLaunch) error {
+// bridge's PATH again. The launchers go in setup, the directory of the
+// launch's Git setup generation; the caller owns it until this returns, even
+// when the preparation stopped waiting.
+func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHarnessLaunch) error {
 	bridgeUsesNode, err := usesEnvNode(ctx, launch.Spec.Command)
 	if err != nil {
 		return err
@@ -315,7 +329,7 @@ func freezeNodeEntrypoints(ctx context.Context, root string, launch *PreparedHar
 		launch.Spec.Args = slices.Insert(launch.Spec.Args, 0, launch.Spec.Command)
 		launch.Spec.Command = node
 	}
-	root = filepath.Join(root, "node-entrypoints")
+	root := filepath.Join(setup, "node-entrypoints")
 	type launcher struct {
 		name string
 		path string
@@ -378,31 +392,11 @@ func usesEnvNode(ctx context.Context, path string) (bool, error) {
 		bytes.HasPrefix(prefix, []byte("#!/usr/bin/env node\r\n")), nil
 }
 
-// needsNodeRuntime: DSH can launch its own native binary. Its npm fallback
-// is the only branch that needs Node.js. Other Node-using harnesses always
-// need the runtime, even when their adapter is already installed.
-func needsNodeRuntime(ctx context.Context, harness core.HarnessKind, environment map[string]string) (bool, error) {
-	dshIsNative := false
-	if harness == core.HarnessKindDsh {
-		if _, ok := environment["PATH"]; ok {
-			command, found, err := harnessinstall.FindCommandPath("dsh-acp", environment)
-			if err != nil {
-				return false, err
-			}
-			if found {
-				probe := exec.Command(command, "--version")
-				probe.Env = workerRuntimeEnvironmentList(environment)
-				output, err := core.RunBounded(ctx, probe, 4096, 5*time.Second)
-				switch {
-				case err != nil:
-					slog.Warn("could not read dsh-acp version; using the pinned Node.js fallback", "error", err)
-				case output.Status.Success():
-					dshIsNative = core.DshACPVersionSupportsNativeInstructions(fromUTF8Lossy(output.Stdout))
-				}
-			}
-		}
-	}
-	return core.HarnessUsesNodeRuntime(harness) && !dshIsNative, nil
+// needsNodeRuntime: every Node-using harness needs the runtime even when
+// its adapter is already installed. dsh-acp 0.8 always drives the
+// JavaScript DSH runtime.
+func needsNodeRuntime(_ context.Context, harness core.HarnessKind, _ map[string]string) (bool, error) {
+	return core.HarnessUsesNodeRuntime(harness), nil
 }
 
 // linkBuildCacheConfiguration: reviewer homes can be created after

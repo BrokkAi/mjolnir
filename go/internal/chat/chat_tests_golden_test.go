@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -341,22 +339,14 @@ func TestGoldenChatImagePromptComposer(t *testing.T) {
 		return []string{fmt.Sprintf("markers: %d", len(chat.inputImages))}
 	})
 
-	path := filepath.Join(t.TempDir(), "notes.txt")
-	if err := os.WriteFile(path, []byte("plain text"), 0o644); err != nil {
-		t.Fatalf("write text file: %v", err)
-	}
-	_, installErr := installPath("attach-text", path)
-	if installErr == nil {
-		t.Fatal("a text file was installed as an image")
-	}
-	message := installErr.Error()
 	chat = newTestChat()
 	chat.handlePaste("/attach notes.txt")
 	action = chat.HandleKey(key(tea.KeyEnter))
-	goldenState(&output, "text file attachment feedback", chat, goldenWidth, goldenHeight, action, func(*ChatState) []string {
+	chat.DispatchComposerAction(action)
+	goldenState(&output, "file attachment on a session without image capability", chat, goldenWidth, goldenHeight, action, func(chat *ChatState) []string {
 		return []string{
-			fmt.Sprintf("installer feedback includes image-only explanation: %t", strings.Contains(message, "only image files can be attached")),
-			fmt.Sprintf("installer mentions marker: %t", strings.Contains(message, "marker")),
+			fmt.Sprintf("pending files: %d", len(chat.inputFiles)),
+			fmt.Sprintf("pending images: %d", len(chat.inputImages)),
 		}
 	})
 

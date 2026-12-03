@@ -379,6 +379,8 @@ func TestSecondaryConnectionsPublishCommittedRecordsBeforeTheWriteReply(t *testi
 	owner := committedTestWriter(t, path)
 	before := committedSnapshot(t, owner.writer)
 	record := session("created", "project")
+	team := "team"
+	record.StagedAwsProfile = &team
 	saved := record
 	if err := committedExecute(owner.writer, "create on secondary connection", func(*Connection) error {
 		return SaveSessionTo(path, &saved)

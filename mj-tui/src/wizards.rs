@@ -621,7 +621,7 @@ impl ResumeWizard {
 /// What the resume wizard will start.
 ///
 /// The controls are the same either way — a profile, a target, attachments —
-/// but a record is resumed from its checkpoint while an archived SessionWiki
+/// but a record is resumed from its checkpoint while an archived history index
 /// session has no record and no checkpoint and is restored into a brand-new
 /// session carrying a summary of its transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,7 +634,7 @@ pub(crate) enum ResumeSource {
 pub(crate) struct ResumeWizard {
     pub(crate) subagents: Box<subagents::SubagentDraft>,
     /// The Mjolnir session being resumed or moved, or, for an archive, the
-    /// SessionWiki id being restored. `source` says which.
+    /// history index id being restored. `source` says which.
     pub(crate) session_id: String,
     pub(crate) source: ResumeSource,
     /// Shown in the wizard's title for an archive, which has no record to

@@ -71,10 +71,12 @@ func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.
 		}) {
 		return
 	}
-	selected := d.wizardSelection()
+	selected := d.resumeWizardSelection()
 	d.availability.snapshot = availability
 	d.SetConfig(config)
-	d.reselectWizard(selected)
+	d.reselectResumeWizard(selected)
+	// Availability alone can change what a draft may choose.
+	d.reconcileNewWizard()
 }
 
 func (d *DashboardState) profileMissing(id string) (string, bool) {
@@ -218,19 +220,13 @@ func (d *DashboardState) missingProfileLines() []string {
 	return lines
 }
 
-// wizardSelection is the (profile id, target id) an open wizard has chosen,
-// so an answer that removes one can move the wizard off it. Nil when no
-// wizard is open; the profile id is nil when the wizard's profile index
-// names no offered profile.
-func (d *DashboardState) wizardSelection() *client.DaemonPair[*string, string] {
-	switch mode := d.mode.(type) {
-	case ModeNew:
-		var profile *string
-		if id, ok := d.nthOfferedProfile(mode.profile); ok {
-			profile = &id
-		}
-		return &client.DaemonPair[*string, string]{First: profile, Second: nthKey(d.config.Get().Targets, mode.target)}
-	case ModeResume:
+// resumeWizardSelection is the (profile id, target id) an open resume wizard
+// has chosen, so an answer that removes one can move the wizard off it. The
+// new-session draft keeps its choices by id and reconciles itself; see
+// reconcileNewWizard. Nil when no resume wizard is open; the profile id is
+// nil when the wizard's profile index names no offered profile.
+func (d *DashboardState) resumeWizardSelection() *client.DaemonPair[*string, string] {
+	if mode, ok := d.mode.(ModeResume); ok {
 		var profile *string
 		if profiles := d.resumeWizardProfiles(mode.ResumeWizard); mode.profile >= 0 && mode.profile < len(profiles) {
 			id := profiles[mode.profile].ID
@@ -241,50 +237,30 @@ func (d *DashboardState) wizardSelection() *client.DaemonPair[*string, string] {
 	return nil
 }
 
-// reselectWizard keeps an open wizard on the profile and runtime it had
-// chosen, by id. One that is no longer offered gives way to the first that
-// is, and the wizard returns to that step so the change is seen before
-// anything launches. A launch already submitted keeps its choices and is
-// left to its own preflight. A wizard left with nothing to offer, before it
-// launches, closes with the reason.
-func (d *DashboardState) reselectWizard(selected *client.DaemonPair[*string, string]) {
+// reselectResumeWizard keeps an open resume wizard on the profile and
+// runtime it had chosen, by id. One that is no longer offered gives way to
+// the first that is, and the wizard returns to that step so the change is
+// seen before anything launches. A launch already submitted keeps its
+// choices and is left to its own preflight. A wizard left with nothing to
+// offer, before it launches, closes with the reason.
+func (d *DashboardState) reselectResumeWizard(selected *client.DaemonPair[*string, string]) {
 	if selected == nil {
 		return
 	}
 	profileID, targetID := selected.First, selected.Second
-	var profiles []string
-	var launching bool
-	switch mode := d.mode.(type) {
-	case ModeNew:
-		for id := range d.offeredProfiles() {
-			profiles = append(profiles, id)
-		}
-		launching = mode.step == WizardStepLaunching
-	case ModeResume:
-		for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
-			profiles = append(profiles, profile.ID)
-		}
-		launching = mode.step == WizardStepLaunching
-	default:
+	mode, ok := d.mode.(ModeResume)
+	if !ok {
 		return
 	}
+	var profiles []string
+	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
+		profiles = append(profiles, profile.ID)
+	}
+	launching := mode.step == WizardStepLaunching
 	targetKeys := availabilityTargetKeys(d.config.Get())
 	firstTarget := slices.IndexFunc(targetKeys, d.targetOffered)
 	if !launching && (len(profiles) == 0 || firstTarget < 0) {
-		var reason string
-		if profileID != nil && len(profiles) == 0 {
-			reason = "No profile is available here."
-			if missing, ok := d.profileMissing(*profileID); ok {
-				reason = fmt.Sprintf("No profile is available here. %s: %s", *profileID, missing)
-			}
-		} else {
-			reason = "No runtime is available here."
-			if missing, ok := d.targetMissingLine(targetID); ok {
-				reason = fmt.Sprintf("No runtime is available here. %s: %s", targetID, missing)
-			}
-		}
-		d.mode = ModeDashboard{}
-		d.SetFailureNotice(reason)
+		d.closeWizardWithoutChoices(profileID, targetID, len(profiles) == 0)
 		return
 	}
 	profile := -1
@@ -298,74 +274,214 @@ func (d *DashboardState) reselectWizard(selected *client.DaemonPair[*string, str
 	}
 	lastProfile := max(len(profiles)-1, 0)
 	var gone *WizardStep
-	place := func(step *WizardStep, wizardProfile *int, wizardTarget *int) {
-		if *step == WizardStepLaunching {
-			// Keep pointing at the same choices; the launch carries them.
-			if profile >= 0 {
-				*wizardProfile = profile
-			} else {
-				*wizardProfile = min(*wizardProfile, lastProfile)
-			}
-			if targetIndex >= 0 {
-				*wizardTarget = targetIndex
-			}
-			return
+	if !launching && (profile < 0 || target < 0) {
+		mode.noteDestinationChange()
+	}
+	if launching {
+		// Keep pointing at the same choices; the launch carries them.
+		if profile >= 0 {
+			mode.profile = profile
+		} else {
+			mode.profile = min(mode.profile, lastProfile)
 		}
-		*wizardProfile = max(profile, 0)
+		if targetIndex >= 0 {
+			mode.target = targetIndex
+		}
+	} else {
+		mode.profile = max(profile, 0)
 		switch {
 		case target >= 0:
-			*wizardTarget = target
+			mode.target = target
 		case firstTarget >= 0:
-			*wizardTarget = firstTarget
+			mode.target = firstTarget
 		default:
-			*wizardTarget = 0
+			mode.target = 0
 		}
-		if returned, moved := returnToChangedStep(step, profile < 0, target < 0); moved {
+		if returned, moved := returnToChangedStep(&mode.step, profile < 0, target < 0); moved {
 			gone = &returned
-		}
-	}
-	revealNewProfile := -1
-	switch mode := d.mode.(type) {
-	case ModeNew:
-		before := mode.profile
-		place(&mode.step, &mode.profile, &mode.target)
-		if mode.profile != before || profile < 0 {
-			mode.focusedProvider = nil
-			revealNewProfile = mode.profile
-		}
-	case ModeResume:
-		if !launching && (profile < 0 || target < 0) {
-			mode.noteDestinationChange()
-		}
-		place(&mode.step, &mode.profile, &mode.target)
-	}
-	if revealNewProfile >= 0 {
-		provider := newWizardProviderForProfile(d, revealNewProfile)
-		if wizard, ok := d.mode.(ModeNew); ok && provider != nil {
-			if wizard.expandedProviders == nil {
-				wizard.expandedProviders = map[core.QuotaProvider]struct{}{}
-			}
-			wizard.expandedProviders[provider] = struct{}{}
 		}
 	}
 	if gone != nil {
 		var id string
-		var reason string
-		var known bool
-		if *gone == WizardStepProfile {
-			if profileID != nil {
-				id = *profileID
-			}
-			reason, known = d.profileMissing(id)
-		} else {
-			id = targetID
-			reason, known = d.targetMissingLine(targetID)
+		if profileID != nil {
+			id = *profileID
 		}
-		if known {
-			d.SetFailureNotice(fmt.Sprintf("%s is no longer available: %s", id, reason))
-		} else {
-			d.SetFailureNotice(fmt.Sprintf("%s is no longer available.", id))
+		d.reportWizardChoiceGone(*gone, id, targetID)
+	}
+}
+
+// reconcileNewWizard keeps an open new-session draft on choices that still
+// exist. The draft holds its profile and target by id, so a reload cannot
+// move them onto another row; this checks each against the new
+// configuration and availability, reseats one that is gone on the first that
+// is offered, and returns to the step where the change must be seen.
+// Provider selections still in flight are invalidated here and asked again
+// by TakePrerequisiteCheck only if the draft still asks the same question.
+func (d *DashboardState) reconcileNewWizard() {
+	mode, ok := d.mode.(ModeNew)
+	if !ok {
+		return
+	}
+	wizard := mode.NewWizard
+	pending := wizard.profileSelectionRequest != nil
+	targetID := wizard.target
+	chosen := wizard.profile
+	var resolved *newWizardResolvedProfile
+	if wizard.resolvedProfile != nil {
+		copied := *wizard.resolvedProfile
+		resolved = &copied
+	}
+	if pending {
+		d.invalidateSessionPreflight()
+	}
+	var chosenID *string
+	if !chosen.AutoPrimary {
+		id := chosen.ID
+		chosenID = &id
+	}
+	// A draft in Launching has skipped its review and is waiting on the
+	// checks that precede creation. While the choices it holds are still
+	// configured, a check that now calls one unavailable is left to say so
+	// itself, as for any launch under way (#1370); only a choice the
+	// configuration no longer has is reseated.
+	launching := wizard.step == WizardStepLaunching
+	config := d.config.Get()
+	targetKeys := availabilityTargetKeys(config)
+	firstTarget, haveTarget := "", false
+	for _, id := range targetKeys {
+		if d.targetOffered(id) {
+			firstTarget, haveTarget = id, true
+			break
 		}
+	}
+	if !haveTarget && launching && len(targetKeys) > 0 {
+		firstTarget, haveTarget = targetKeys[0], true
+	}
+	noProfiles := true
+	if launching {
+		for range config.EnabledProfiles() {
+			noProfiles = false
+			break
+		}
+	} else {
+		for range d.offeredProfiles() {
+			noProfiles = false
+			break
+		}
+	}
+	if !haveTarget || noProfiles {
+		d.closeWizardWithoutChoices(chosenID, targetID, noProfiles)
+		return
+	}
+	var profileGone bool
+	switch {
+	case !launching:
+		_, profileFound := d.newWizardProfileRow(chosen)
+		profileGone = !profileFound
+	case chosen.AutoPrimary:
+		profileGone = !d.newWizardHasAutoPrimary()
+	default:
+		_, enabled := config.EnabledProfile(chosen.ID)
+		profileGone = !enabled
+	}
+	// A provider's pick must still belong to the provider it was made for.
+	resolvedStale := !launching && resolved != nil &&
+		newWizardProviderForProfile(d, resolved.id) != resolved.provider
+	var targetGone bool
+	if launching {
+		_, present := config.Targets[targetID]
+		targetGone = !present
+	} else {
+		targetGone = !d.targetOffered(targetID)
+	}
+	var replacement *ProfileChoice
+	if profileGone {
+		if choice, ok := d.newWizardChoiceAt(0); ok {
+			replacement = &choice
+		}
+	}
+	var revealed core.QuotaProvider
+	if replacement != nil && !replacement.AutoPrimary {
+		revealed = newWizardProviderForProfile(d, replacement.ID)
+	}
+	if replacement != nil {
+		wizard.setProfileChoice(*replacement)
+	} else if resolvedStale {
+		wizard.resolvedProfile = nil
+	}
+	if revealed != nil {
+		if wizard.expandedProviders == nil {
+			wizard.expandedProviders = map[core.QuotaProvider]struct{}{}
+		}
+		wizard.expandedProviders[revealed] = struct{}{}
+	}
+	if targetGone {
+		wizard.target = firstTarget
+	}
+	changed := profileGone || resolvedStale || targetGone
+	if changed {
+		// A new-session draft in Launching has only skipped its review:
+		// creation is submitted by closing the wizard, so no launch has been
+		// accepted yet. Any check still running described the old choices;
+		// its reply is refused by the generation bump below and the review
+		// asks again.
+		if wizard.step == WizardStepLaunching {
+			wizard.step = WizardStepReview
+		}
+		wizard.remoteRepositories = nil
+		wizard.remotePreflightInFlight = false
+		wizard.remotePreflightError = nil
+	}
+	gone, moved := returnToChangedStep(&wizard.step, profileGone || resolvedStale, targetGone)
+	if changed {
+		d.invalidateSessionPreflight()
+	}
+	if moved {
+		id := ""
+		if chosenID != nil {
+			id = *chosenID
+		}
+		d.reportWizardChoiceGone(gone, id, targetID)
+	}
+}
+
+// closeWizardWithoutChoices closes a wizard whose configuration left
+// nothing to choose, saying why.
+func (d *DashboardState) closeWizardWithoutChoices(profileID *string, targetID string, noProfiles bool) {
+	var reason string
+	switch {
+	case profileID != nil && noProfiles:
+		reason = "No profile is available here."
+		if missing, ok := d.profileMissing(*profileID); ok {
+			reason = fmt.Sprintf("No profile is available here. %s: %s", *profileID, missing)
+		}
+	case noProfiles:
+		reason = "No profile is available here."
+	default:
+		reason = "No runtime is available here."
+		if missing, ok := d.targetMissingLine(targetID); ok {
+			reason = fmt.Sprintf("No runtime is available here. %s: %s", targetID, missing)
+		}
+	}
+	d.mode = ModeDashboard{}
+	d.SetFailureNotice(reason)
+}
+
+// reportWizardChoiceGone tells the person which choice a reload removed.
+func (d *DashboardState) reportWizardChoiceGone(step WizardStep, profileID string, targetID string) {
+	var id, reason string
+	var known bool
+	if step == WizardStepProfile {
+		id = profileID
+		reason, known = d.profileMissing(profileID)
+	} else {
+		id = targetID
+		reason, known = d.targetMissingLine(targetID)
+	}
+	if known {
+		d.SetFailureNotice(fmt.Sprintf("%s is no longer available: %s", id, reason))
+	} else {
+		d.SetFailureNotice(fmt.Sprintf("%s is no longer available.", id))
 	}
 }
 

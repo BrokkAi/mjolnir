@@ -918,12 +918,20 @@ fn an_expanded_tool_header_shows_when_the_call_ran() {
         entry.tool_ended_at_ms = ended_at_ms;
         line_text(render_transcript_entry_expanded(&entry, 80)).remove(0)
     };
-    let start = format_event_time(Some(started)).unwrap();
-    let end = format_event_time(Some(started + 5 * 60_000)).unwrap();
+    let local = |ms| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+    };
+    let start = local(started).format("%Y-%m-%d %H:%M");
+    let end = local(started + 5 * 60_000).format("%H:%M");
+    let later = started + 24 * 60 * 60_000;
+    let dated_end = local(later).format("%Y-%m-%d %H:%M");
 
     assert!(header(Some(started + 59_999)).ends_with(&format!(" · {start}")));
     assert!(header(None).ends_with(&format!(" · {start}")));
     assert!(header(Some(started + 5 * 60_000)).ends_with(&format!(" · {start}–{end}")));
+    assert!(header(Some(later)).ends_with(&format!(" · {start}–{dated_end}")));
 
     // A compact summary row stays without a time.
     let mut entry = completed_tool(2, "cargo test").with_recorded_at(Some(started));
@@ -933,12 +941,15 @@ fn an_expanded_tool_header_shows_when_the_call_ran() {
         80,
         TranscriptRenderMode::Rich,
     ));
-    assert!(!summary[0].contains(&start), "{summary:?}");
+    assert!(!summary[0].contains(&start.to_string()), "{summary:?}");
 }
 
 #[test]
-fn user_and_agent_headers_show_first_event_time_as_local_hours_and_minutes() {
-    let expected = format_event_time(Some(0)).unwrap();
+fn user_and_agent_headers_show_the_local_date_and_time_of_the_first_event() {
+    let expected = chrono::DateTime::from_timestamp_millis(0)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M");
     let runtime = |text| RuntimeEvent::SessionUpdate {
         update: serde_json::json!({
             "sessionUpdate": "agent_message_chunk",
@@ -4487,6 +4498,42 @@ fn golden_rich_transcript_tool_presentation() {
         &[],
     );
 
+    chat.render_mode = TranscriptRenderMode::Rich;
+    let rows = crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 100, 24));
+    click_rendered_text(&mut chat, &rows, "git add");
+    append_transcript_golden_state(
+        &mut output,
+        "expanded generic title keeps the command argument",
+        100,
+        24,
+        &crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 100, 24)),
+        &[],
+    );
+
+    let mut chat = ChatState::new(&snapshot(), &[]);
+    let command = "mj ec2 create --help\r\nprintf '%s\\n' '**done**'";
+    chat.apply_session_update(
+        1,
+        &serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "shell-2",
+            "title": command,
+            "kind": "execute",
+            "status": "completed",
+            "rawInput": {"CommandLine": command}
+        }),
+    );
+    let rows = crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 80, 24));
+    click_rendered_text(&mut chat, &rows, "mj ec2");
+    append_transcript_golden_state(
+        &mut output,
+        "expanded multiline command title appears once",
+        80,
+        24,
+        &crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 80, 24)),
+        &[],
+    );
+
     let mut chat = ChatState::new(&snapshot(), &[]);
     chat.apply_session_update(
         1,
@@ -5400,6 +5447,11 @@ fn golden_rich_transcript_tool_presentation() {
             .with_recorded_at(Some(delivery_time)),
     );
     incoming.latest_seq = 3;
+    let (narrow_receipt, _) =
+        render_disclosure_entry(&incoming.entries[1], 16, &BTreeSet::new()).unwrap();
+    let narrow_receipt = line_text(narrow_receipt);
+    assert_eq!(narrow_receipt[1].trim(), "2026-10-09");
+    assert_eq!(narrow_receipt[2].trim(), "15:00");
     let rows = crate::golden::buffer_lines(&golden_chat_buffer(&mut incoming, 44, 36));
     append_transcript_golden_state(
         &mut output,

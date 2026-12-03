@@ -11564,7 +11564,7 @@ fn antigravity_connected_with_hook_publishes_steering_and_enables_automatic_stee
             protocol_version: Some(ProtocolVersion::V1),
             capabilities: Some(Box::new(AgentCapabilities::default())),
             agent_info: Some(Implementation::new("antigravity", "1.5.11")),
-            steering_supported: Some(false),
+            steering_supported: Some(true),
         },
     )
     .unwrap();
@@ -11601,16 +11601,24 @@ fn antigravity_connected_with_hook_publishes_steering_and_enables_automatic_stee
     let claimed = locked.claim_pending_commands(true).unwrap();
     assert_eq!(claimed.len(), 1);
     submit(&mut locked, "agy-connected-steer", "steer me");
-    assert!(locked.claim_pending_commands(true).unwrap().is_empty());
+    let claimed = locked.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(
+        claimed[0]
+            .steering_prompt
+            .as_ref()
+            .unwrap()
+            .queued_command_id,
+        "agy-connected-steer"
+    );
     let drained = locked.drain_mailbox("PostToolBatch", None).unwrap();
     assert!(matches!(
         drained,
         mj_core::relay::RelayResponsePayload::MailboxDrained {
-            lease_id: Some(_),
-            text: Some(ref t),
-            count: 1,
+            lease_id: None,
+            count: 0,
             ..
-        } if t.contains("steer me")
+        }
     ));
 }
 

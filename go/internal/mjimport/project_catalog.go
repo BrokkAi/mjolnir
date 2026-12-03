@@ -242,10 +242,14 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 				}
 			}
 			if !cataloged {
-				var sessions []*core.SessionRecord
+				var sessions []sessionCheckout
 				for session := range state.Sessions.Values() {
 					if session.BundleID == id && hasNoRecordedCheckoutDirectory(&state, session) {
-						sessions = append(sessions, session)
+						checkout, err := state.Checkout(session.ID)
+						if err != nil {
+							continue
+						}
+						sessions = append(sessions, sessionCheckout{session: session, checkout: checkout})
 					}
 				}
 				if err := migrateMemory(&project, &bundle, sessions); err != nil {
@@ -355,15 +359,6 @@ func historicalDiscoveryError(result error, path string) *string {
 	return &message
 }
 
-// catalogCanonicalize is Rust's fs::canonicalize.
-func catalogCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
-}
-
 func refresh(executor core.CommandExecutor, retry bool) ([]string, error) {
 	var errs []string
 	config, err := core.ConfigLoad()
@@ -385,7 +380,7 @@ func refresh(executor core.CommandExecutor, retry bool) ([]string, error) {
 		if !profile.Enabled {
 			continue
 		}
-		home, err := catalogCanonicalize(profile.Home)
+		home, err := core.Canonicalize(profile.Home)
 		if err != nil {
 			home = profile.Home
 		}
@@ -485,7 +480,10 @@ func refresh(executor core.CommandExecutor, retry bool) ([]string, error) {
 			if executor.CancellationRequested() {
 				return nil, errProjectDiscoveryCancelled
 			}
-			discoveredDirectory := change.Directory
+			discoveredDirectory := ""
+			if change.Directory != nil {
+				discoveredDirectory = *change.Directory
+			}
 			result := discoverChange(&config, &change, executor, &discoveredDirectory)
 			if executor.CancellationRequested() {
 				return nil, errProjectDiscoveryCancelled
@@ -519,15 +517,29 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 		return err
 	}
 	known, hasKnown := storedState.Sessions.Get(change.SessionID)
-	path := change.Directory
+	var found *string
 	if checkout, err := storedState.Checkout(change.SessionID); err == nil {
 		switch checkout := checkout.(type) {
 		case core.CheckoutManagedWorktree:
-			path = checkout.Worktree.SourceProjectDirectory
+			found = &checkout.Worktree.SourceProjectDirectory
 		case core.CheckoutAttached:
-			path = checkout.Path
+			found = &checkout.Path
+		default:
+			found = change.Directory
 		}
 	}
+	// The session can be gone before discovery runs; the change still names
+	// its source project.
+	if found == nil && change.ManagedWorktree != nil {
+		found = &change.ManagedWorktree.SourceProjectDirectory
+	}
+	if found == nil {
+		found = change.Directory
+	}
+	if found == nil {
+		return errors.New("session records no project directory to discover")
+	}
+	path := *found
 	*discoveredDirectory = path
 	var recorded core.TargetTemplate
 	if hasKnown && known.TargetRuntime != nil {
@@ -561,7 +573,11 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 		}
 	}
 	if hasKnown && known.Project == nil {
-		if err := migrateMemory(&project, nil, []*core.SessionRecord{&known}); err != nil {
+		checkout, err := storedState.Checkout(known.ID)
+		if err != nil {
+			checkout = known.RecordCheckout()
+		}
+		if err := migrateMemory(&project, nil, []sessionCheckout{{session: &known, checkout: checkout}}); err != nil {
 			return err
 		}
 	}
@@ -574,9 +590,15 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 	return nil
 }
 
+// sessionCheckout is a session and the checkout State resolved for it.
+type sessionCheckout struct {
+	session  *core.SessionRecord
+	checkout core.Checkout
+}
+
 // migrateMemory merges the project memory of a configured bundle's legacy
 // key and of sessions' legacy keys into project's canonical store.
-func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBundle, sessions []*core.SessionRecord) error {
+func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBundle, sessions []sessionCheckout) error {
 	identity, err := project.MemoryIdentity()
 	if err != nil {
 		return err
@@ -612,8 +634,8 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 		}
 		legacy = append(legacy, key)
 	}
-	for _, session := range sessions {
-		identity, err := core.ProjectMemoryIdentityForLegacySession(session, bundle, nil)
+	for _, entry := range sessions {
+		identity, err := core.ProjectMemoryIdentityForLegacySession(entry.session, entry.checkout, bundle, nil)
 		if err != nil {
 			return err
 		}

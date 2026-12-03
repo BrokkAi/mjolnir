@@ -761,6 +761,8 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 		t.Fatal(err)
 	}
 	stale.LastProfile = "destination"
+	destinationTeam := "destination-team"
+	stale.StagedAwsProfile = &destinationTeam
 	stale.State = core.SessionStateProvisioning
 	moveTestSaveSession(t, path, &stale)
 	state, err := LoadStateFrom(path)
@@ -779,6 +781,9 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 	}
 	if current.LastProfile != "destination" {
 		t.Fatalf("profile = %q", current.LastProfile)
+	}
+	if current.StagedAwsProfile == nil || *current.StagedAwsProfile != "destination-team" {
+		t.Fatalf("staged AWS profile = %v", current.StagedAwsProfile)
 	}
 
 	// A no-op Move's omitted choices cannot overwrite a settings edit.

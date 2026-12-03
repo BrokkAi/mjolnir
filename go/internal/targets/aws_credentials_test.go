@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -70,11 +71,7 @@ func awsTestContainer() *core.TargetsTargetLocator {
 	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: strings.Repeat("c", 64)}
 }
 
-// An unreadable provider configuration is unknown, not "not Bedrock": a
-// profile with a role stays managed by the sync, whose mint reads the file
-// when it runs and fails closed on an error, while launch (which resolves it
-// at once) fails. Nothing is captured in the sync's source.
-func TestAnUnreadableCodexConfigurationFailsLaunchAndTheMintButLeavesTheSyncManaged(t *testing.T) {
+func TestAnUnreadableLegacyCodexConfigurationFailsLaunchButKeepsWithdrawal(t *testing.T) {
 	home := t.TempDir()
 	config := filepath.Join(home, "config.toml")
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
@@ -88,39 +85,29 @@ func TestAnUnreadableCodexConfigurationFailsLaunchAndTheMintButLeavesTheSyncMana
 	if _, err := Source(&profile, container, none); err == nil {
 		t.Fatal("launch resolved an unreadable configuration")
 	}
-	synced, err := SyncSource(&profile, container, none)
+	synced, err := SyncSource(&profile, container, none, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if synced == nil {
 		t.Fatal("still managed")
 	}
-	if synced.Role == nil || !synced.Mints {
+	if synced.Role == nil || synced.Mints {
 		t.Fatalf("synced source = %v, mints %v", synced, synced.Mints)
 	}
-	_, err = Resolve(synced)
-	if err == nil || !strings.Contains(err.Error(), "TOML parse error") {
-		t.Fatalf("resolve error = %v", err)
-	}
 
-	// Repaired, and it selects an AWS profile: the same source, with nothing
-	// rebuilt, resolves to it at the next mint.
 	if err := os.WriteFile(config, []byte("model_provider = \"amazon-bedrock-runtime\"\n[model_providers.amazon-bedrock-runtime.aws]\nprofile = \"team\"\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	again, err := SyncSource(&profile, container, none)
+	repaired, err := SyncSource(&profile, container, none, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again == nil || !again.Equal(synced) {
-		t.Fatalf("the repaired configuration changed the sync source: %v", again)
+	if repaired == nil {
+		t.Fatal("the repaired configuration is not managed")
 	}
-	resolved, err := Resolve(synced)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := resolved.Environment["AWS_PROFILE"]; got != "team" {
-		t.Fatalf("resolved AWS_PROFILE = %q", got)
+	if got := repaired.Environment["AWS_PROFILE"]; got != "team" {
+		t.Fatalf("repaired sync AWS_PROFILE = %q", got)
 	}
 	selected, err := SelectedSource(&profile)
 	if err != nil {
@@ -130,9 +117,52 @@ func TestAnUnreadableCodexConfigurationFailsLaunchAndTheMintButLeavesTheSyncMana
 		t.Fatalf("selected AWS_PROFILE = %q", got)
 	}
 
+	for _, withRole := range []bool{true, false} {
+		if !withRole {
+			profile.AWS = nil
+		}
+		profile.Environment.Insert("AWS_PROFILE", "edited-env")
+		for _, contents := range []string{
+			"model_provider = \"amazon-bedrock-runtime\"\n[model_providers.amazon-bedrock-runtime.aws]\nprofile = \"edited-file\"",
+			"model_provider = [unterminated",
+		} {
+			if err := os.WriteFile(config, []byte(contents), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			pinned := "original"
+			launch, err := SourceForStagedProfile(&profile, container, none, &pinned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launch == nil {
+				t.Fatalf("no launch source (role %v, %q)", withRole, contents)
+			}
+			sync, err := SyncSource(&profile, container, none, &pinned)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sync == nil {
+				t.Fatalf("no sync source (role %v, %q)", withRole, contents)
+			}
+			if !launch.Equal(sync) {
+				t.Fatalf("launch %v differs from sync %v", launch, sync)
+			}
+			if got := launch.Environment["AWS_PROFILE"]; got != "original" {
+				t.Fatalf("pinned AWS_PROFILE = %q", got)
+			}
+			if (launch.Role != nil) != withRole {
+				t.Fatalf("launch role %v, want role %v", launch.Role, withRole)
+			}
+			if !launch.Mints {
+				t.Fatal("a pinned source mints")
+			}
+		}
+	}
+
+	profile.AWS = synced.Role
 	// A raw local session has no credentials of Mjolnir's to manage.
 	raw := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/home/me/.local/share/hel/workers/s"}
-	if source, err := SyncSource(&profile, raw, none); err != nil || source != nil {
+	if source, err := SyncSource(&profile, raw, none, nil); err != nil || source != nil {
 		t.Fatalf("raw local sync source = %v, %v", source, err)
 	}
 	// Without a role it is the unscoped path, as before role scoping.
@@ -140,7 +170,7 @@ func TestAnUnreadableCodexConfigurationFailsLaunchAndTheMintButLeavesTheSyncMana
 	if err := os.WriteFile(config, []byte("model_provider = [unterminated"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if source, err := SyncSource(&profile, container, none); err != nil || source != nil {
+	if source, err := SyncSource(&profile, container, none, nil); err != nil || source != nil {
 		t.Fatalf("unscoped sync source = %v, %v", source, err)
 	}
 }
@@ -155,7 +185,7 @@ func TestARoleOnAProfileThatIsNotBedrockManagesItsSessionsWithoutMinting(t *test
 	container := awsTestContainer()
 	none := map[string]string{}
 
-	source, err := SyncSource(&profile, container, none)
+	source, err := SyncSource(&profile, container, none, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +197,7 @@ func TestARoleOnAProfileThatIsNotBedrockManagesItsSessionsWithoutMinting(t *test
 	}
 	// Bedrock again: minted.
 	profile.Environment.Insert("CLAUDE_CODE_USE_BEDROCK", "1")
-	source, err = SyncSource(&profile, container, none)
+	source, err = SyncSource(&profile, container, none, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,4 +411,16 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 	if !ok || !strings.Contains(notice, "profile's environment sets its own AWS credentials") {
 		t.Fatalf("notice = %q", notice)
 	}
+}
+
+// cloneAwsCredentialSource is Rust's derived Clone: a source whose
+// environment and role the copy owns.
+func cloneAwsCredentialSource(source *core.AwsCredentialSource) core.AwsCredentialSource {
+	clone := *source
+	clone.Environment = maps.Clone(source.Environment)
+	if clone.Environment == nil {
+		clone.Environment = map[string]string{}
+	}
+	clone.Role = awsCloneRole(source.Role)
+	return clone
 }

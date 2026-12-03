@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // failSecondDirectory fails creating the Nx volume, the second directory.
@@ -26,7 +27,7 @@ func (f *failSecondDirectory) executor() *funcExecutor {
 			case command.Program == "uname":
 				return output(0, "Linux x86_64\n", ""), nil
 			case command.Program == "sh" && command.Purpose == "probe mount source filesystem":
-				return output(0, "ext4\n", ""), nil
+				return output(0, "ext4\next4\n", ""), nil
 			case command.Program == "mkdir" && len(command.Args) > 0 && strings.HasSuffix(command.Args[len(command.Args)-1], "/.nx"):
 				return output(1, "", "fixture Nx volume is unavailable"), nil
 			case command.Program == "mkdir":
@@ -58,7 +59,8 @@ func (m *macHost) executor() *funcExecutor {
 		case command.Program == "uname":
 			stdout = "Darwin arm64\n"
 		case command.Program == "sh" && command.Purpose == "probe mount source filesystem":
-			stdout = "apfs\n"
+			// One answer per directory, after the script and its label.
+			stdout = strings.Repeat("apfs\n", len(command.Args)-3)
 		case command.Program == "mkdir":
 		default:
 			return core.CommandOutput{}, errors.New("unexpected preparation program " + command.Program)
@@ -96,7 +98,7 @@ func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
 
 	// Its containers run Linux in a VM that these host paths do not describe.
 	container := &macHost{}
-	if ToolCachePrepare(&config, "podman", &mounts, container.executor()) != nil {
+	if ToolCachePrepare(&config, "docker", &mounts, container.executor()) != nil {
 		t.Fatal("a container on a Mac must not get native caches")
 	}
 	if len(mounts) != 0 {
@@ -134,5 +136,141 @@ func TestFailedCachePreparationCannotPublishAPartialMountSet(t *testing.T) {
 		return strings.Contains(notice, "fixture Nx volume is unavailable")
 	}) {
 		t.Fatalf("notices = %v", executor.notices)
+	}
+}
+
+// remoteHost is an SSH host that answers each kind of command by its purpose
+// and keeps the remote command lines it was given.
+type remoteHost struct {
+	// filesystems are those of the cache directory and of `.nx`, in that
+	// order.
+	filesystems [2]string
+	mu          sync.Mutex
+	lines       [][2]string
+	notices     []string
+}
+
+func (r *remoteHost) purposes() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	purposes := []string{}
+	for _, line := range r.lines {
+		purposes = append(purposes, line[0])
+	}
+	return purposes
+}
+
+func (r *remoteHost) executor(t *testing.T) *funcExecutor {
+	return &funcExecutor{
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program != "ssh" {
+				t.Errorf("%+v", command)
+			}
+			line := ""
+			if len(command.Args) > 0 {
+				line = command.Args[len(command.Args)-1]
+			}
+			r.mu.Lock()
+			r.lines = append(r.lines, [2]string{command.Purpose, line})
+			r.mu.Unlock()
+			var stdout []byte
+			switch command.Purpose {
+			case "detect build cache host platform and home":
+				stdout = targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
+					{Name: "platform", Status: 0, Stdout: "Linux x86_64", Stderr: ""},
+					{Name: "home", Status: 0, Stdout: "/home/builder", Stderr: ""},
+				})
+			case "create shared native build cache":
+			case "probe mount source filesystem":
+				stdout = []byte(r.filesystems[0] + "\n" + r.filesystems[1] + "\n")
+			default:
+				return core.CommandOutput{}, errors.New("unexpected preparation command " + command.Purpose)
+			}
+			return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+		},
+		notice: func(notice string) {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.notices = append(r.notices, notice)
+		},
+	}
+}
+
+func remoteConfig(t *testing.T) core.Config {
+	t.Helper()
+	config := core.DefaultConfig().WithLocalTargets()
+	template, err := core.UnmarshalTargetTemplateJSON([]byte(
+		`{"kind": "ssh-podman", "host": "tools.test", "user": "builder", "image": "fixture"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["remote"] = template
+	return config
+}
+
+func TestAnSSHHostPreparesBothNativeCachesInThreeRoundTrips(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	host := &remoteHost{filesystems: [2]string{"ext4", "xfs"}}
+	var mounts []core.AdditionalMount
+	config := remoteConfig(t)
+	placement := ToolCachePrepare(&config, "remote", &mounts, host.executor(t))
+	if placement == nil {
+		t.Fatalf("no placement: %q", host.notices)
+	}
+	if placement.Directory != "/home/builder/.cache/mjolnir/build" {
+		t.Fatal(placement.Directory)
+	}
+	if len(mounts) != 2 {
+		t.Fatalf("%v", mounts)
+	}
+	// Platform and home together, one `mkdir` for both directories, and one
+	// filesystem probe for both, where each used to be a call of its own.
+	if got := host.purposes(); !slices.Equal(got, []string{
+		"detect build cache host platform and home",
+		"create shared native build cache",
+		"probe mount source filesystem",
+	}) {
+		t.Fatalf("%q", got)
+	}
+	for _, directory := range []string{"/home/builder/.cache/mjolnir/build", "/home/builder/.nx"} {
+		if !strings.Contains(host.lines[1][1], directory) {
+			t.Fatal(host.lines[1][1])
+		}
+		if !strings.Contains(host.lines[2][1], directory) {
+			t.Fatal(host.lines[2][1])
+		}
+	}
+}
+
+func TestANetworkFilesystemUnderEitherDirectoryOrAnOverlappingMountRefusesBeforeAnyMount(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	// The second directory's filesystem is the one that is refused.
+	host := &remoteHost{filesystems: [2]string{"ext4", "nfs"}}
+	var mounts []core.AdditionalMount
+	config := remoteConfig(t)
+	if ToolCachePrepare(&config, "remote", &mounts, host.executor(t)) != nil {
+		t.Fatal("a network filesystem is refused")
+	}
+	if len(mounts) != 0 {
+		t.Fatalf("a refused cache leaves no mount behind: %v", mounts)
+	}
+	if !slices.ContainsFunc(host.notices, func(notice string) bool {
+		return strings.Contains(notice, "/home/builder/.nx needs a local filesystem")
+	}) {
+		t.Fatalf("%q", host.notices)
+	}
+
+	// A mount over the second cache is refused before the host is changed.
+	host = &remoteHost{filesystems: [2]string{"ext4", "ext4"}}
+	original := []core.AdditionalMount{{Source: "/data", Destination: "/home/hel/.nx/shared", Access: core.MountAccessRo}}
+	mounts = slices.Clone(original)
+	if ToolCachePrepare(&config, "remote", &mounts, host.executor(t)) != nil {
+		t.Fatal("an overlapping mount is refused")
+	}
+	if !slices.Equal(mounts, original) {
+		t.Fatalf("%v", mounts)
+	}
+	if got := host.purposes(); !slices.Equal(got, []string{"detect build cache host platform and home"}) {
+		t.Fatalf("nothing was created on the host: %q", got)
 	}
 }

@@ -15,6 +15,34 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// reserveIdleAfterAntigravityRefresh validates the authoritative scan and
+// reserves its idle state under one lock: a reservation not already
+// answered is refused unless a scan synchronized to the current hook epoch
+// was accepted. syncedEpoch is that scan's epoch, or nil.
+func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayRequestEnvelope, syncedEpoch *uint64) core.RelayResponseEnvelope {
+	if body := r.envelopeRejection(&envelope); body != nil {
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            body,
+		}
+	}
+	reserve, ok := envelope.Request.(core.RelayRequestReserveIdle)
+	if !ok {
+		panic("unreachable: idle reservation only")
+	}
+	if !r.hasHandledCommand(reserve.CommandID) &&
+		(syncedEpoch == nil ||
+			(r.backgroundWork == BackgroundWorkPolicyAntigravityTasks && *syncedEpoch != r.AntigravityHookEpoch())) {
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{}},
+		}
+	}
+	return r.Handle(envelope)
+}
+
 func (r *DurableRelay) Handle(envelope core.RelayRequestEnvelope) core.RelayResponseEnvelope {
 	return r.handleWithAntigravityStopBaseline(envelope, nil)
 }
@@ -161,7 +189,7 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = answer
 	case core.RelayRequestReleaseInPlaceMoveDispatch:
-		answer, refusal, err := r.releaseInPlaceMoveDispatch(request.OperationID, request.ExpectedStoreID)
+		answer, refusal, err := r.releaseInPlaceMoveDispatch(request.OperationID, request.ExpectedStoreID, request.ExpectedHarnessRestarted)
 		if err != nil {
 			return nil, err
 		}
@@ -292,9 +320,11 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = core.RelayResponsePayloadPromptContextInstalled{}
 	case core.RelayRequestAttachmentPresent, core.RelayRequestInstallAttachment, core.RelayRequestReadAttachment,
+		core.RelayRequestFileAttachmentPresent, core.RelayRequestInstallFileAttachment, core.RelayRequestReadFileAttachment,
 		core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestAwsCredentialsState,
 		core.RelayRequestInstallAwsCredentials, core.RelayRequestRemoveAwsCredentials, core.RelayRequestAwsCredentialsScope,
 		core.RelayRequestSlopcopLoginState, core.RelayRequestInstallSlopcopLogin, core.RelayRequestRemoveSlopcopLogin,
+		core.RelayRequestReadRetiredLogins, core.RelayRequestAckRetiredLogin,
 		core.RelayRequestReadCredentials, core.RelayRequestInstallCredentials, core.RelayRequestSkillsState,
 		core.RelayRequestInstallSkills, core.RelayRequestGithubTokenState, core.RelayRequestInstallGithubToken,
 		core.RelayRequestRemoveGithubToken, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer,

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -377,7 +378,6 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 		"create managed harness preparation staging",
 		"remove stale private worker staging",
 		"link shared Mjolnir worker into session",
-		"collect unused Mjolnir worker binaries",
 		"stage managed harness launch configuration",
 		"prepare exact managed harness",
 		"remove managed harness preparation staging",
@@ -1078,5 +1078,256 @@ func TestSessionStateInstructionsAreAppendedOnceForEveryHarness(t *testing.T) {
 		if !strings.HasPrefix(actual, "existing\n") || strings.Count(actual, "## Keeping your work across suspend and move") != 1 || !strings.Contains(actual, text) {
 			t.Fatalf("%v\n%s", harness, actual)
 		}
+	}
+}
+
+// mbxStagingRecorder records every command with its input, and answers
+// `--version` as the container would.
+type mbxStagingRecorder struct {
+	mu               sync.Mutex
+	commands         []core.CommandSpec
+	containerVersion string
+}
+
+func newMbxStagingRecorder(containerVersion string) *mbxStagingRecorder {
+	return &mbxStagingRecorder{containerVersion: containerVersion}
+}
+
+func (r *mbxStagingRecorder) executor() *workerTestExecutor {
+	return &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.commands = append(r.commands, *command)
+		line := command.Program + " " + strings.Join(command.Args, " ")
+		stdout := ""
+		if strings.Contains(line, "--version") {
+			stdout = "mbx " + r.containerVersion
+		}
+		return commandOutputOf(0, stdout, ""), nil
+	}}
+}
+
+func (r *mbxStagingRecorder) recorded() []core.CommandSpec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.commands)
+}
+
+func (r *mbxStagingRecorder) lines() []string {
+	var lines []string
+	for _, command := range r.recorded() {
+		lines = append(lines, command.Program+" "+strings.Join(command.Args, " "))
+	}
+	return lines
+}
+
+const mbxSessionWorkerRoot = "/var/lib/hel/workers/0123456789abcdef0123456789abcdef"
+
+func sshPodmanLocator() core.TargetsTargetLocator {
+	return core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshPodman,
+		SSH:         &core.SshTarget{Destination: "builder@container-host.test", SSHArgs: []string{}},
+		ContainerID: "hel-session",
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
+		},
+	}
+}
+
+func TestALocalContainerMbxIsCopiedCheckedAndOnlyThenPublished(t *testing.T) {
+	recorder := newMbxStagingRecorder("1.30.0")
+	locator := core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorLocalPodman,
+		ContainerID: "hel-session",
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
+		},
+	}
+
+	installed, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := filepath.Join(mbxSessionWorkerRoot, "mbx"); installed != want {
+		t.Fatalf("installed %s, want %s", installed, want)
+	}
+	lines := recorder.lines()
+	if len(lines) == 0 {
+		t.Fatal("nothing ran")
+	}
+	words := strings.Fields(lines[0])
+	staged, ok := strings.CutPrefix(words[len(words)-1], "hel-session:")
+	if !ok {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasPrefix(staged, mbxSessionWorkerRoot+"/.mbx.mj-mbx-") {
+		t.Fatal(staged)
+	}
+	if !strings.HasPrefix(lines[0], "podman cp /home/dev/.local/bin/mbx ") {
+		t.Fatalf("%q", lines)
+	}
+	if len(lines) < 5 {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.Contains(lines[1], "chown") {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasSuffix(lines[2], "chmod 755 "+staged) {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasSuffix(lines[3], "hel-session "+staged+" --version") {
+		t.Fatalf("%q", lines)
+	}
+	if !strings.HasSuffix(lines[4], "mv -f -- "+staged+" "+installed) {
+		t.Fatalf("the executable is verified before it takes the stable path: %q", lines)
+	}
+	if len(lines) != 5 {
+		t.Fatalf("%q", lines)
+	}
+}
+
+func TestAContainerMbxThatReportsAnotherVersionNeverReplacesTheStablePath(t *testing.T) {
+	recorder := newMbxStagingRecorder("1.29.0")
+	locator := core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorLocalPodman,
+		ContainerID: "hel-session",
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
+		},
+	}
+
+	_, err := StageContainerMbx(recorder.executor(), &locator, mbxSessionWorkerRoot, "/home/dev/.local/bin/mbx", "1.30.0")
+	if err == nil {
+		t.Fatal("a mismatched mbx was published")
+	}
+
+	if !strings.Contains(err.Error(), "container reports mbx 1.29.0") {
+		t.Fatal(err)
+	}
+	lines := recorder.lines()
+	for _, line := range lines {
+		if strings.Contains(line, "'mv'") || strings.Contains(line, " mv ") {
+			t.Fatalf("%q", lines)
+		}
+	}
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "rm") || !strings.Contains(last, ".mbx.mj-mbx-") {
+		t.Fatalf("the failed staging file is removed: %q", lines)
+	}
+	if strings.Contains(last, "/home/dev/.local/bin/mbx") {
+		t.Fatal(last)
+	}
+}
+
+func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
+	const caseVariable = "MJ_TEST_WORKER_URL_BUILD_PIN"
+	testCase, ok := os.LookupEnv(caseVariable)
+	if !ok {
+		for _, testCase := range []string{"valid", "missing", "malformed"} {
+			directory := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName(testsModule, "TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum")).
+				IsolatedStore(directory).
+				Env(caseVariable, testCase).
+				EnvRemove("MJ_WORKER_BINARY").
+				EnvRemove("MJ_WORKER_DIR").
+				Env("MJ_WORKER_URL", "https://example.invalid/{target}").
+				EnvRemove("MJ_WORKER_SHA256")
+			if testCase != "missing" {
+				checksum := "invalid"
+				if testCase == "valid" {
+					checksum = strings.Repeat("a", 64)
+				}
+				test = test.Env("MJ_WORKER_SHA256", checksum)
+			}
+			test.Run()
+		}
+		return
+	}
+	directory := t.TempDir()
+	cache := filepath.Join(directory, "cache")
+	source := filepath.Join(directory, "source")
+	writeFixture(t, source, StampedWorker([]byte("cached worker")))
+	WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityLocal{Path: source, Source: "installed"}, nil
+	})
+	result, err := workerBinaryPrerequisiteWithCache("x86_64", WorkerBinaryRequirementPortableLinux,
+		filepath.Join(directory, "missing-controller"), isFile, core.VerifyWorkerBuild, &cache)
+	switch testCase {
+	case "valid":
+		if err != nil {
+			t.Fatal(err)
+		}
+		if remote, ok := result.(WorkerBinaryAvailabilityRemote); !ok || remote.SHA256 != strings.Repeat("a", 64) {
+			t.Fatalf("result %#v", result)
+		}
+	case "missing":
+		requireErrorContains(t, err, "MJ_WORKER_URL requires MJ_WORKER_SHA256")
+	case "malformed":
+		if err == nil {
+			t.Fatalf("result %#v", result)
+		}
+	default:
+		t.Fatal("unknown test case")
+	}
+}
+
+func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "test-session")
+	home := filepath.Join(dir, "home")
+	stage := filepath.Join(dir, "stage")
+	for _, path := range []string{root, home, stage} {
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		writeFixture(t, filepath.Join(root, name), []byte("live"))
+	}
+	writeFixture(t, filepath.Join(home, "config.toml"), []byte("live profile"))
+	writeFixture(t, filepath.Join(stage, "config.toml"), []byte("candidate profile"))
+	launch := filepath.Join(dir, "launch.json")
+	manifest := filepath.Join(dir, "manifest.json")
+	writeFixture(t, launch, []byte("candidate"))
+	writeFixture(t, manifest, []byte("manifest"))
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	if err := InstallReloadCandidate(core.ProcessExecutor{}, &locator, "test-session", root, "candidate", manifest, StagedWorkerProfile{
+		Launch:      launch,
+		Ownership:   launch,
+		Profile:     stage,
+		SharedLogin: nil,
+		SharedPaths: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	for _, name := range []string{"launch.json", "ownership.json", "manifest.json", "profile/config.toml"} {
+		info, err := os.Stat(filepath.Join(candidate, name))
+		if err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		if got := readFixture(t, filepath.Join(root, name)); got != "live" {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+	if got := readFixture(t, filepath.Join(home, "config.toml")); got != "live profile" {
+		t.Fatal(got)
+	}
+	for _, unsafeID := range []string{"..", "/", "", "../worker", "a/b", "a\\b"} {
+		if err := RemoveReloadCandidate(core.ProcessExecutor{}, &locator, root, unsafeID); err == nil {
+			t.Fatalf("removed %q", unsafeID)
+		}
+	}
+	if err := RemoveReloadCandidate(core.ProcessExecutor{}, &locator, root, "candidate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+		t.Fatalf("the candidate is still there: %v", err)
+	}
+	if got := readFixture(t, filepath.Join(root, "launch.json")); got != "live" {
+		t.Fatal(got)
 	}
 }

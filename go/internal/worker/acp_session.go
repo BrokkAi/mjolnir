@@ -50,7 +50,7 @@ const clientName = "brokk-mj-worker"
 
 // recordPromptUse records possible native history only when the prompt is
 // ready to be sent.
-func recordPromptUse(ctx context.Context, opened *Shared[*OpenedSession], events chan<- core.RuntimeEvent) error {
+func recordPromptUse(ctx context.Context, opened *Shared[*OpenedSession], events *runtimeEventQueue) error {
 	// Mark before sending: even a failed reply cannot prove the agent did
 	// not receive and persist this prompt.
 	firstUse := false
@@ -89,7 +89,7 @@ func acceptLiveHistory(liveHistoryEnabled *atomic.Bool) {
 // callback is its only writer for `session/load`. A failed load decides
 // nothing: the caller owns that error path. boundary is the connection's
 // transport tap, which runs the callback in that order (responseTap).
-func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events chan<- core.RuntimeEvent, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
+func loadAtReplayBoundary(ctx context.Context, connection *acp.Connection, request schema.LoadSessionRequest, events *runtimeEventQueue, nativeChildren bool, liveHistoryEnabled *atomic.Bool, boundary *responseTap) (schema.LoadSessionResponse, error) {
 	decided := make(chan error, 1)
 	boundary.expect("session/load", func(success bool) {
 		if success {
@@ -245,7 +245,7 @@ type servedSession struct {
 	connection         *acp.Connection
 	spec               *LaunchSpec
 	requests           <-chan CommandRequest
-	events             chan<- core.RuntimeEvent
+	events             *runtimeEventQueue
 	terminals          *TerminalRegistry
 	pending            *PendingElicitations
 	planSlot           *PlanImplementationSlot
@@ -284,7 +284,7 @@ func (s *servedSession) sessionModesConfigured() error {
 	return s.emit(core.RuntimeEventSessionModesConfigured{Modes: cloneModes(s.modes)})
 }
 
-func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	emit := func(event core.RuntimeEvent) error { return emitRuntimeEvent(ctx, events, event) }
 	harness := spec.Harness
 	meta := jsonvalue.Object{
@@ -761,9 +761,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		nativeSessionUsed: nativeSessionUsed,
 	}
 	unlockOpened()
-	if resolved := takePendingReloadAck(sessionOpen.pendingReloadAck); resolved != nil {
-		sendResolution(resolved, nil)
-	}
 	// Drop anything the worker queued for the bridge this one replaced. The
 	// worker dispatches only while it believes the session is configured; it
 	// clears that flag on `HarnessRestarting` and sets it again only after
@@ -860,6 +857,10 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	if err := session.sessionConfigured(); err != nil {
 		return nil, err
 	}
+	if resolved := takePendingReloadAck(sessionOpen.pendingReloadAck); resolved != nil {
+		resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+	}
+
 	if err := session.sessionModesConfigured(); err != nil {
 		return nil, err
 	}
@@ -961,7 +962,7 @@ func (s *servedSession) serve() (SessionRestart, error) {
 			prompt, err := resolveAttachments(attachments.Root, attachments.Prompt)
 			if err != nil {
 				if err := s.reject(core.OutcomeReasonCommandFailed, attachments.RequestID,
-					"could not load attached images: "+err.Error()); err != nil {
+					"could not load prompt attachments: "+err.Error()); err != nil {
 					return nil, err
 				}
 				continue
@@ -1059,6 +1060,30 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		return nil, false, s.setSessionMode(request)
 	case CommandRequestCancelTurnFor:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+	case CommandRequestCancelUnpromptedTurn:
+		var outcome error
+		owned := false
+		if s.spec.TerminalOwner != nil {
+			if owner := s.spec.TerminalOwner.Value(); owner != nil {
+				relay := owner.Lock()
+				// Keep the relay's turn identity pinned until the ACP
+				// notification is sent. The coordinator may settle this turn
+				// while the request is waiting in the ACP inbox.
+				if relay.OwnsUnpromptedInterrupt(request.Target) {
+					owned = true
+					outcome = cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
+				}
+				relay.Unlock()
+			}
+		}
+		if !owned {
+			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+		}
+		s.pending.endWithdrawal()
+		if err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
+			return nil, true, err
+		}
+		return nil, false, nil
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
@@ -1083,18 +1108,22 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
 		var resumeSession *string
-		if request.LaunchConfig.Harness == spec.Harness {
-			nativeSessionID := string(s.sessionID)
+		if request.LaunchConfig.NativeSessionID != nil {
+			nativeSessionID := *request.LaunchConfig.NativeSessionID
 			resumeSession = &nativeSessionID
 		}
 		return SessionRestartReloadLaunchConfig{
 			LaunchConfig:          request.LaunchConfig,
+			SubagentMCPSocket:     request.SubagentMCPSocket,
+			ClaudeMCPSocket:       request.ClaudeMCPSocket,
+			ManagedSubagent:       request.ManagedSubagent,
 			Environment:           request.Environment,
 			Command:               request.Command,
 			Args:                  request.Args,
 			AdditionalDirectories: request.AdditionalDirectories,
 			SupervisorSpec:        request.SupervisorSpec,
 			Leases:                request.Leases,
+			OnRestart:             request.OnRestart,
 			ResumeSession:         resumeSession,
 			Resolved:              request.Resolved,
 		}, true, nil
@@ -1611,6 +1640,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 				cancelDeadline = time.NewTimer(cancelAckTimeout)
+			case CommandRequestCancelUnpromptedTurn:
+				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
+					"The requested turn is no longer running"); err != nil {
+					return nil, true, err
+				}
 			case CommandRequestSteer:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil || !s.steeringSupported {
 					message := "The requested turn is no longer available for steering"
@@ -1751,8 +1785,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestStopBackgroundTask:
 				resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, command.Target, command.Resolved)
 			case CommandRequestReloadLaunchConfig:
-				sendResolution(command.Resolved, errors.New("cannot reload launch configuration while a turn is active"))
-				releaseReloadLeases(command.Leases)
+				command.refuse("cannot reload launch configuration while a turn is active")
 			}
 		case turnModeRestored:
 			modeRestoration = nil

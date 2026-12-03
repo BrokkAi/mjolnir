@@ -68,7 +68,7 @@ pub(crate) fn confirmation_buttons(
             preflight: Some(preflight),
             ..
         } => {
-            let untracked = preflight.untracked_count();
+            let untracked = preflight.untracked_discard_count();
             if untracked > 0 {
                 vec![
                     Cow::Borrowed("Cancel"),
@@ -80,7 +80,7 @@ pub(crate) fn confirmation_buttons(
             } else if preflight.has_warnings() {
                 borrowed(&["Cancel", "Continue anyway"])
             } else {
-                borrowed(&["Cancel", "Suspend session"])
+                borrowed(&["Cancel", "Suspend"])
             }
         }
         Confirmation::InterruptWork { restart: false, .. } => borrowed(&["Cancel", "Suspend now"]),
@@ -1685,16 +1685,15 @@ pub(crate) fn confirmation_body(
                     }
                     let untracked_paths = preflight.untracked_display_paths();
                     if !untracked_paths.is_empty() {
+                        let count = untracked_paths.len();
+                        let noun = if count == 1 { "file" } else { "files" };
+                        let outcome = if preflight.raw {
+                            "stay in the raw checkout"
+                        } else {
+                            "will not be kept (ignored files are never kept)"
+                        };
                         lines.push(Line::styled(
-                            format!(
-                                "{} untracked {} will not be kept (ignored files are never kept):",
-                                untracked_paths.len(),
-                                if untracked_paths.len() == 1 {
-                                    "file"
-                                } else {
-                                    "files"
-                                }
-                            ),
+                            format!("{count} untracked {noun} {outcome}:"),
                             Style::default().fg(theme::palette().warning),
                         ));
                         let limit = if *viewing_all_untracked {

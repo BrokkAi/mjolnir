@@ -144,6 +144,9 @@ func TagsTestingIsolatedIndex(t testing.TB) *store.Connection {
 		t.Fatalf("open a fresh index: %v", err)
 	}
 	t.Cleanup(func() { connection.Close() })
+	if _, err := brokksessionwiki.SetTokenizerSpec(connection, targetTokenizer); err != nil {
+		t.Fatalf("set runtime tokenizer: %v", err)
+	}
 	return connection
 }
 

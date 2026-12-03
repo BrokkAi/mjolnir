@@ -5,6 +5,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,7 +29,7 @@ const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profil
     AND json_extract(u.body, '$.completed_at_ms') <= ?2
     AND (?3 IS NULL OR s.profile=?3)`
 
-const reportActiveSQL = `SELECT m.session_id FROM materialized_sessions m
+const reportActiveSQL = `SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
         AND s.command_id=json_extract(m.active_turn_json, '$.command_id')
     WHERE m.active_turn_json IS NOT NULL
@@ -294,6 +295,27 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		core.UsageAgentRoleSubagent: {},
 		core.UsageAgentRoleReviewer: {},
 	}
+	// Keyed by each turn's own retained profile, not its parent's.
+	type profileKey struct {
+		present bool
+		name    string
+	}
+	profileGroups := map[profileKey]*core.ProfileUsageEstimate{}
+	profileGroup := func(profile *string) *core.ProfileUsageEstimate {
+		key := profileKey{}
+		var owned *string
+		if profile != nil {
+			key = profileKey{present: true, name: *profile}
+			name := *profile
+			owned = &name
+		}
+		group, ok := profileGroups[key]
+		if !ok {
+			group = &core.ProfileUsageEstimate{Profile: owned}
+			profileGroups[key] = group
+		}
+		return group
+	}
 	type turnRow struct {
 		member      string
 		body        string
@@ -339,6 +361,13 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 				bar = int(hour)
 			}
 		}
+		// Both coverages count the same turns, so a profile's `+` agrees
+		// with the sessions it covers.
+		var group *core.ProfileUsageEstimate
+		if inRows {
+			group = profileGroup(row.turnProfile)
+			group.Coverage.RecordedTurns++
+		}
 		if inRows {
 			entry.estimate.Coverage.RecordedTurns++
 		}
@@ -347,6 +376,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		case usage != nil && usage.Scope == core.UsageScopeTurn:
 			if inRows {
 				entry.estimate.Coverage.FullTurnReports++
+			}
+			if group != nil {
+				group.Coverage.FullTurnReports++
 			}
 			var role *core.UsageAgentRole
 			if inRows {
@@ -362,13 +394,13 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if err := attribute(usage, row.selection, &attributed); err != nil {
 				return core.SessionUsageReport{}, err
 			}
-			for _, group := range attributed {
-				selection := group.selection
+			for _, attributedGroup := range attributed {
+				selection := attributedGroup.selection
 				if selection.Model != nil {
 					priced := catalogs.PricedModel(row.turnProfile, *selection.Model)
 					selection.Model = &priced
 				}
-				cost, err := estimateModelCost(usage, selection.Model, group.totals)
+				cost, err := estimateModelCost(usage, selection.Model, attributedGroup.totals)
 				if err != nil {
 					return core.SessionUsageReport{}, err
 				}
@@ -386,13 +418,22 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 				if role == nil {
 					continue
 				}
+				if group != nil {
+					turnCost := core.CostUsdTicks{Unknown: true}
+					if cost != nil {
+						turnCost = core.KnownCost(*cost)
+					}
+					if group.CostUsdTicks, err = core.AddCost(group.CostUsdTicks, turnCost); err != nil {
+						return core.SessionUsageReport{}, errors.New("profile cost overflow")
+					}
+				}
 				roleGroup := roleGroups[*role]
 				if roleGroup == nil {
 					roleGroup = usageModelGroups{}
 					roleGroups[*role] = roleGroup
 				}
 				for _, groups := range []usageModelGroups{entry.models, roleGroup} {
-					if err := groups.add(selection.Model, cost, group.totals); err != nil {
+					if err := groups.add(selection.Model, cost, attributedGroup.totals); err != nil {
 						return core.SessionUsageReport{}, err
 					}
 				}
@@ -401,25 +442,43 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if inRows {
 				entry.estimate.Coverage.LastRequestReports++
 			}
+			if group != nil {
+				group.Coverage.LastRequestReports++
+			}
 		case usage != nil:
 			if inRows {
 				entry.estimate.Coverage.UnspecifiedReports++
+			}
+			if group != nil {
+				group.Coverage.UnspecifiedReports++
 			}
 		default:
 			if inRows {
 				entry.estimate.Coverage.MissingReports++
 			}
+			if group != nil {
+				group.Coverage.MissingReports++
+			}
 		}
 	}
 	// A turn already running at the start of the window can still consume
 	// in it.
-	active, err := committedStrings(tx, reportActiveSQL, untilMs, wanted)
+	type runningTurn struct {
+		member  string
+		profile *string
+	}
+	running, err := valuesQueryMap(tx, reportActiveSQL, []any{untilMs, wanted}, func(rows *sql.Rows) (runningTurn, error) {
+		var turn runningTurn
+		err := rows.Scan(&turn.member, &turn.profile)
+		return turn, err
+	})
 	if err != nil {
 		return core.SessionUsageReport{}, err
 	}
-	for _, member := range active {
-		if index, ok := owners[member]; ok {
+	for _, turn := range running {
+		if index, ok := owners[turn.member]; ok {
 			entries[index].estimate.Coverage.UnfinishedTurns++
+			profileGroup(turn.profile).Coverage.UnfinishedTurns++
 		}
 	}
 	report.Hours = hours
@@ -445,6 +504,24 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			return order
 		}
 		return strings.Compare(a.SessionID, b.SessionID)
+	})
+	report.ProfileUsage = make([]core.ProfileUsageEstimate, 0, len(profileGroups))
+	for _, group := range profileGroups {
+		report.ProfileUsage = append(report.ProfileUsage, *group)
+	}
+	slices.SortStableFunc(report.ProfileUsage, func(a, b core.ProfileUsageEstimate) int {
+		if order := core.DescendingCost(a.CostUsdTicks, b.CostUsdTicks); order != 0 {
+			return order
+		}
+		switch {
+		case a.Profile == nil && b.Profile == nil:
+			return 0
+		case a.Profile == nil:
+			return -1
+		case b.Profile == nil:
+			return 1
+		}
+		return strings.Compare(*a.Profile, *b.Profile)
 	})
 	for _, role := range usageAgentRoles {
 		groups, ok := roleGroups[role]

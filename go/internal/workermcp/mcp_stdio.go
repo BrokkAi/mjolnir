@@ -49,8 +49,11 @@ type MCPCall func(params any, present bool, progress *Progress) (structured any,
 
 // MCPServer is one hand-rolled MCP server (Rust's McpServer<F>).
 type MCPServer struct {
-	Name  string
-	Tools []any
+	Name string
+	// Instructions, when set, is the `instructions` the server sends in its
+	// initialize result.
+	Instructions *string
+	Tools        []any
 	// ProgressInterval is how often an in-flight call may report progress.
 	// Tests shorten it; in production it is the package's ProgressInterval.
 	ProgressInterval time.Duration
@@ -157,7 +160,7 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 				if !ok {
 					protocolVersion = "2025-03-26"
 				}
-				response = mcpRPCResult(id, jsonvalue.Object{
+				result := jsonvalue.Object{
 					{Key: "protocolVersion", Value: protocolVersion},
 					{Key: "capabilities", Value: jsonvalue.Object{
 						{Key: "tools", Value: jsonvalue.Object{{Key: "listChanged", Value: false}}},
@@ -166,7 +169,11 @@ func Serve(reader io.Reader, writer io.Writer, server MCPServer) error {
 						{Key: "name", Value: server.Name},
 						{Key: "version", Value: core.PackageVersion},
 					}},
-				})
+				}
+				if server.Instructions != nil {
+					result.Set("instructions", *server.Instructions)
+				}
+				response = mcpRPCResult(id, result)
 			case "ping":
 				response = mcpRPCResult(id, jsonvalue.Object{})
 			case "tools/list":
@@ -365,7 +372,7 @@ func SocketRequest[A any](socket string, request any, what string, replyTimeout 
 		return nil, fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)
 	}
 	defer stream.Close()
-	connection := timeoutConn{conn: stream, read: replyTimeout}
+	connection := timeoutConn{conn: stream, read: replyTimeout, write: replyTimeout}
 	body, err := jsonvalue.Marshal(request)
 	if err != nil {
 		return nil, err

@@ -84,7 +84,15 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 	entry := core.ChatEntryPlain(2, core.ChatRoleSystem, fmt.Sprintf(
 		"Mailbox events:\n%s\n  - Child task Check parser finished: failed\n    支持 Unicode and <script>literal text</script>.\n    - A report bullet stays in this event.",
 		batch))
-	browser := BrowserTranscript([]core.ChatEntry{entry}, 2, 0, nil)
+	notice, err := os.ReadFile("testdata/fixtures/review-override-notice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noticeEntry := core.ChatEntryPlain(3, core.ChatRoleSystem, string(notice))
+	longNotice := core.ChatEntryPlain(4, core.ChatRoleSystem, fmt.Sprintf(
+		"Before-push review override requested by the agent. The agent declined to fix these findings:\n- Finding: [P2] Keep long review context\n  Reason: This finding is outside scope.\nOverridden synthesis (review long-review):\n%s\n%sEND_OF_LONG_REVIEW\nRepositories:\n/workspace/mjolnir: abc123..def456",
+		strings.Repeat("Review detail. ", 400), strings.Repeat("Additional review detail.\n", 30)))
+	browser := BrowserTranscript([]core.ChatEntry{entry, noticeEntry, longNotice}, 4, 0, nil)
 	assertRestGolden(t, "mailbox-browser-transcript", transcriptPretty(t, transcriptEncode(t, browser)))
 }
 

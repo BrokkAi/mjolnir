@@ -260,7 +260,10 @@ impl Controller {
                     .as_deref()
                     .cloned()
                     .unwrap_or_else(|| {
-                        mj_core::state::TargetRuntimeSettings::from(&target_template)
+                        mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                            &target_template,
+                            &self.config.guardian,
+                        )
                     });
                 runtime.tool_cache = record
                     .target_runtime

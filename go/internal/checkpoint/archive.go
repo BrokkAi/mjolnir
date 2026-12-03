@@ -54,67 +54,90 @@ const zstdLevel = 1
 // 4.4.5); archive/zip only names Store and Deflate.
 const zipMethodZstd uint16 = 93
 
-type RepositorySnapshot struct {
+// repositoryPayloadBody is what a repository payload is held as: its bytes,
+// or a stagedPayload that may name the file holding them. Rust makes the
+// snapshot types generic over it with Vec<u8> as the default; Go has no
+// default type arguments, so each generic type is named ...Of and the plain
+// name is the []byte instance.
+type repositoryPayloadBody interface {
+	[]byte | stagedPayload
+}
+
+// RepositorySnapshot is a RepositorySnapshotOf whose payloads are in memory.
+type RepositorySnapshot = RepositorySnapshotOf[[]byte]
+
+type RepositorySnapshotOf[T repositoryPayloadBody] struct {
 	// OriginDeltaPack is the file holding an origin-delta snapshot's pack,
 	// when origin does not supply every object. Only an origin-delta
 	// repository (Metadata.OriginDelta set) may have one.
 	OriginDeltaPack *string
 	Metadata        core.RepositoryMetadata
-	CommittedBundle []byte
-	StagedPatch     []byte
-	UnstagedPatch   []byte
-	UntrackedTar    []byte
+	CommittedBundle T
+	StagedPatch     T
+	UnstagedPatch   T
+	UntrackedTar    T
 	// OperationPayloads is present exactly when Metadata.GitOperation is.
-	OperationPayloads *GitOperationPayloads
+	OperationPayloads *GitOperationPayloadsOf[T]
 	// LinkedWorktrees are linked worktrees inside the checkout, parents
 	// before children.
-	LinkedWorktrees []LinkedWorktreeSnapshot
+	LinkedWorktrees []LinkedWorktreeSnapshotOf[T]
 }
 
-// LinkedWorktreeSnapshot is what a linked worktree holds beyond the commits
-// in the repository's bundle: the same dirty state the checkout itself
-// captures.
-type LinkedWorktreeSnapshot struct {
+// LinkedWorktreeSnapshot is a LinkedWorktreeSnapshotOf whose payloads are in
+// memory.
+type LinkedWorktreeSnapshot = LinkedWorktreeSnapshotOf[[]byte]
+
+// LinkedWorktreeSnapshotOf is what a linked worktree holds beyond the
+// commits in the repository's bundle: the same dirty state the checkout
+// itself captures.
+type LinkedWorktreeSnapshotOf[T repositoryPayloadBody] struct {
 	Metadata      core.LinkedWorktreeMetadata
-	StagedPatch   []byte
-	UnstagedPatch []byte
-	UntrackedTar  []byte
+	StagedPatch   T
+	UnstagedPatch T
+	UntrackedTar  T
 	// OperationPayloads is present exactly when Metadata.GitOperation is.
-	OperationPayloads *GitOperationPayloads
+	OperationPayloads *GitOperationPayloadsOf[T]
 }
 
-// GitOperationPayloads are the files of an unfinished Git operation that are
-// not index entries.
-type GitOperationPayloads struct {
+// GitOperationPayloads is a GitOperationPayloadsOf whose payloads are in
+// memory.
+type GitOperationPayloads = GitOperationPayloadsOf[[]byte]
+
+// GitOperationPayloadsOf are the files of an unfinished Git operation that
+// are not index entries.
+type GitOperationPayloadsOf[T repositoryPayloadBody] struct {
 	// ConflictedWorktreeTar holds the working-tree files of the unmerged paths.
-	ConflictedWorktreeTar []byte
+	ConflictedWorktreeTar T
 	// StateTar holds the operation's state files, named as
 	// `git rev-parse --git-path` names them.
-	StateTar []byte
+	StateTar T
 }
 
-type ArchiveInput struct {
+// ArchiveInput is an ArchiveInputOf whose repository payloads are in memory.
+type ArchiveInput = ArchiveInputOf[[]byte]
+
+type ArchiveInputOf[T repositoryPayloadBody] struct {
 	Session          core.SessionManifest
 	Target           core.TargetManifest
 	Bundle           core.BundleManifest
 	CanonicalSession core.CanonicalSessionSnapshot
 	NativeArtifacts  []core.NativeArtifact
-	Repositories     []RepositorySnapshot
+	Repositories     []RepositorySnapshotOf[T]
 }
 
 // archiveInputView is an ArchiveInput whose parts the caller owns separately.
-type archiveInputView struct {
+type archiveInputView[T repositoryPayloadBody] struct {
 	session          *core.SessionManifest
 	target           *core.TargetManifest
 	bundle           *core.BundleManifest
 	canonicalSession *core.CanonicalSessionSnapshot
 	nativeArtifacts  []core.NativeArtifact
-	repositories     []RepositorySnapshot
+	repositories     []RepositorySnapshotOf[T]
 }
 
 // view is Rust's From<&ArchiveInput> for ArchiveInputView.
-func (input *ArchiveInput) view() archiveInputView {
-	return archiveInputView{
+func (input *ArchiveInputOf[T]) view() archiveInputView[T] {
+	return archiveInputView[T]{
 		session:          &input.Session,
 		target:           &input.Target,
 		bundle:           &input.Bundle,
@@ -172,22 +195,6 @@ type VerifiedArchiveMetadata struct {
 	Manifest         core.ArchiveManifest
 	CanonicalSession core.CanonicalSessionSnapshot
 	ArchiveSha256    string
-}
-
-// VerifiedRepositoryBundle is repository state retained by the resume source
-// preflight. The rest of the archive is still streamed, hashed, and validated
-// without being held in memory.
-type VerifiedRepositoryBundle struct {
-	Metadata        core.RepositoryMetadata
-	CommittedBundle []byte
-}
-
-type VerifiedRepositoryBundles struct {
-	ArchiveSha256 string
-	// PrimaryRepository is the id, within Repositories, of the repository the
-	// session's work is primarily in.
-	PrimaryRepository string
-	Repositories      []VerifiedRepositoryBundle
 }
 
 type CheckpointRepositoryBundle struct {
@@ -327,7 +334,11 @@ type pendingPayload struct {
 // the target. Failure leaves an existing destination untouched whenever the
 // failure occurs before the final same-directory rename.
 func WriteArchiveAtomic(path string, input *ArchiveInput) (VerifiedArchiveMetadata, error) {
-	if err := writeArchiveInstalled(path, input); err != nil {
+	return writeArchiveAtomicWithPayloads(path, input)
+}
+
+func writeArchiveAtomicWithPayloads[T repositoryPayloadBody](path string, input *ArchiveInputOf[T]) (VerifiedArchiveMetadata, error) {
+	if _, err := writeArchiveInstalledView(path, input.view(), payloadPartBytes); err != nil {
 		return VerifiedArchiveMetadata{}, err
 	}
 	verified, err := VerifyArchiveStreaming(path)
@@ -378,7 +389,20 @@ func WriteArchiveHashedBorrowedWithManifest(
 	nativeArtifacts []core.NativeArtifact,
 	repositories []RepositorySnapshot,
 ) (string, core.ArchiveManifest, error) {
-	return writeArchiveHashedViewWithManifest(path, archiveInputView{
+	return writeArchiveHashedRepositoryPayloads(path, session, target, bundle, canonicalSession,
+		nativeArtifacts, repositories)
+}
+
+func writeArchiveHashedRepositoryPayloads[T repositoryPayloadBody](
+	path string,
+	session *core.SessionManifest,
+	target *core.TargetManifest,
+	bundle *core.BundleManifest,
+	canonicalSession *core.CanonicalSessionSnapshot,
+	nativeArtifacts []core.NativeArtifact,
+	repositories []RepositorySnapshotOf[T],
+) (string, core.ArchiveManifest, error) {
+	return writeArchiveHashedViewWithManifest(path, archiveInputView[T]{
 		session:          session,
 		target:           target,
 		bundle:           bundle,
@@ -388,12 +412,12 @@ func WriteArchiveHashedBorrowedWithManifest(
 	})
 }
 
-func writeArchiveHashedView(path string, input archiveInputView) (string, error) {
+func writeArchiveHashedView(path string, input archiveInputView[[]byte]) (string, error) {
 	digest, _, err := writeArchiveHashedViewWithManifest(path, input)
 	return digest, err
 }
 
-func writeArchiveHashedViewWithManifest(path string, input archiveInputView) (string, core.ArchiveManifest, error) {
+func writeArchiveHashedViewWithManifest[T repositoryPayloadBody](path string, input archiveInputView[T]) (string, core.ArchiveManifest, error) {
 	manifest, err := writeArchiveInstalledView(path, input, payloadPartBytes)
 	if err != nil {
 		return "", core.ArchiveManifest{}, err
@@ -410,16 +434,7 @@ func writeArchiveHashedViewWithManifest(path string, input archiveInputView) (st
 	return digest, manifest, nil
 }
 
-func writeArchiveInstalled(path string, input *ArchiveInput) error {
-	return writeArchiveInstalledWithPartSize(path, input, payloadPartBytes)
-}
-
-func writeArchiveInstalledWithPartSize(path string, input *ArchiveInput, partBytes int) error {
-	_, err := writeArchiveInstalledView(path, input.view(), partBytes)
-	return err
-}
-
-func writeArchiveInstalledView(path string, input archiveInputView, partBytes int) (core.ArchiveManifest, error) {
+func writeArchiveInstalledView[T repositoryPayloadBody](path string, input archiveInputView[T], partBytes int) (core.ArchiveManifest, error) {
 	manifest, payloads, err := prepareArchiveViewWithPartSize(input, partBytes)
 	if err != nil {
 		return core.ArchiveManifest{}, err
@@ -507,12 +522,35 @@ func readArchiveForRestore(path string) (VerifiedArchive, error) {
 }
 
 func readArchiveRepositories(path string) (VerifiedArchive, error) {
-	return readArchiveRetaining(path, payloadRetentionRepositories)
+	return readArchiveRepositoriesUnless(path, nil)
 }
 
-// readArchiveRetaining is the shared body of readArchiveForRestore and
-// readArchiveRepositories, which open the archive for its digest without
-// naming the path in the error.
+// readArchiveRepositoriesUnless is readArchiveRepositories that stops on any
+// physical read once probe returns true.
+func readArchiveRepositoriesUnless(path string, probe ArchivePurgeCancel) (VerifiedArchive, error) {
+	contents, err := readVerifiedZipCancellable(path, payloadRetentionRepositories, nil, probe)
+	if err != nil {
+		return VerifiedArchive{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return VerifiedArchive{}, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return VerifiedArchive{}, err
+	}
+	reader := &archiveFile{probe: probe, file: file, len: uint64(info.Size())}
+	digest, err := digestReader(reader.reader())
+	if err != nil {
+		return VerifiedArchive{}, err
+	}
+	return VerifiedArchive{Manifest: contents.manifest, Payloads: contents.payloads, ArchiveSha256: digest}, nil
+}
+
+// readArchiveRetaining is the body of readArchiveForRestore, which opens the
+// archive for its digest without naming the path in the error.
 func readArchiveRetaining(path string, retention payloadRetention) (VerifiedArchive, error) {
 	contents, err := readVerifiedZip(path, retention)
 	if err != nil {
@@ -547,7 +585,14 @@ func CheckpointPayloadReaderOpen(path string) (*CheckpointPayloadReader, error) 
 }
 
 func (r *CheckpointPayloadReader) CopyPayload(descriptor *core.PayloadDescriptor, writer io.Writer) error {
-	return copyPayloadFromArchive(r.archive, descriptor, writer)
+	return copyPayloadFromArchive(r.archive, descriptor, writer, nil)
+}
+
+// CopyPayloadUnless is CopyPayload, stopping with ArchiveReadCancelled once
+// cancelled returns true. The probe runs before every write, so a large
+// payload stops promptly.
+func (r *CheckpointPayloadReader) CopyPayloadUnless(descriptor *core.PayloadDescriptor, writer io.Writer, cancelled func() bool) error {
+	return copyPayloadFromArchive(r.archive, descriptor, writer, cancelled)
 }
 
 // Close releases the archive file. (Rust closes it when the reader drops.)
@@ -555,8 +600,8 @@ func (r *CheckpointPayloadReader) Close() error {
 	return r.archive.close()
 }
 
-func copyPayloadFromArchive(archive *archiveZip, descriptor *core.PayloadDescriptor, writer io.Writer) error {
-	output := &payloadDestination{writer: writer, digest: sha256.New()}
+func copyPayloadFromArchive(archive *archiveZip, descriptor *core.PayloadDescriptor, writer io.Writer, cancelled func() bool) error {
+	output := &payloadDestination{writer: writer, cancelled: cancelled, digest: sha256.New()}
 	copyEntry := func(name string) error {
 		entry, err := archive.byName(name)
 		if err != nil {
@@ -592,12 +637,16 @@ func copyPayloadFromArchive(archive *archiveZip, descriptor *core.PayloadDescrip
 
 // payloadDestination digests and counts exactly the bytes its writer took.
 type payloadDestination struct {
-	writer io.Writer
-	digest hash.Hash
-	size   uint64
+	writer    io.Writer
+	cancelled func() bool
+	digest    hash.Hash
+	size      uint64
 }
 
 func (d *payloadDestination) Write(data []byte) (int, error) {
+	if d.cancelled != nil && d.cancelled() {
+		return 0, ArchiveReadCancelled{}
+	}
 	count, err := d.writer.Write(data)
 	d.digest.Write(data[:count])
 	d.size += uint64(count)
@@ -671,51 +720,6 @@ func verifyArchiveStreamingProbed(path string, cancelled *atomic.Bool, probe Arc
 		return VerifiedArchiveMetadata{}, err
 	}
 	return VerifiedArchiveMetadata{Manifest: contents.manifest, CanonicalSession: contents.canonicalSession, ArchiveSha256: digest}, nil
-}
-
-// VerifyRepositoryBundlesStreaming verifies an archive while retaining only
-// its Git bundle payloads.
-//
-// Resume uses this before provisioning to prove that the configured sources
-// still provide every prerequisite of each thin bundle. Native artifacts and
-// patches can be very large, so they stay on the streaming path.
-func VerifyRepositoryBundlesStreaming(path string) (VerifiedRepositoryBundles, error) {
-	contents, err := readVerifiedZip(path, payloadRetentionCanonicalAndGitBundles)
-	if err != nil {
-		return VerifiedRepositoryBundles{}, err
-	}
-	repositories := make([]VerifiedRepositoryBundle, 0, len(contents.manifest.Repositories))
-	for index := range contents.manifest.Repositories {
-		repository := &contents.manifest.Repositories[index]
-		descriptor, err := committedBundleDescriptor(&contents.manifest, repository)
-		if err != nil {
-			return VerifiedRepositoryBundles{}, err
-		}
-		committedBundle, ok := contents.payloads[descriptor.Path]
-		if !ok {
-			return VerifiedRepositoryBundles{}, fmt.Errorf(
-				"verified committed bundle for repository %s was not retained",
-				archiveDebugString(repository.Metadata.ID))
-		}
-		repositories = append(repositories, VerifiedRepositoryBundle{
-			Metadata:        repository.Metadata,
-			CommittedBundle: committedBundle,
-		})
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return VerifiedRepositoryBundles{}, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer file.Close()
-	digest, err := digestReader(file)
-	if err != nil {
-		return VerifiedRepositoryBundles{}, err
-	}
-	return VerifiedRepositoryBundles{
-		ArchiveSha256:     digest,
-		PrimaryRepository: contents.manifest.Bundle.PrimaryRepository,
-		Repositories:      repositories,
-	}, nil
 }
 
 // committedBundleDescriptor is the descriptor of repository's committed
@@ -945,7 +949,7 @@ func readCheckpointEntry(archive *archiveZip, path string, expectedSize uint64, 
 	return body, nil
 }
 
-func prepareArchiveViewWithPartSize(input archiveInputView, partBytes int) (core.ArchiveManifest, []pendingPayload, error) {
+func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputView[T], partBytes int) (core.ArchiveManifest, []pendingPayload, error) {
 	if partBytes <= 0 {
 		return core.ArchiveManifest{}, nil, errors.New("archive payload part size is zero")
 	}
@@ -1087,7 +1091,7 @@ func prepareArchiveViewWithPartSize(input archiveInputView, partBytes int) (core
 
 // prepareRepository validates one repository snapshot, pushes its payloads,
 // and returns its manifest entry.
-func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapshot, repositoryIDs map[string]struct{}) (core.RepositoryManifest, error) {
+func prepareRepository[T repositoryPayloadBody](payloads *[]pendingPayload, repository *RepositorySnapshotOf[T], repositoryIDs map[string]struct{}) (core.RepositoryManifest, error) {
 	metadata := &repository.Metadata
 	if err := ValidateComponent(metadata.ID, "repository id"); err != nil {
 		return core.RepositoryManifest{}, err
@@ -1129,21 +1133,24 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 			metadata.ReviewBaselineRef != nil ||
 			len(metadata.SavedRefs) > 0 ||
 			len(metadata.StashStack) > 0 ||
-			metadata.GitOperation != nil ||
-			len(repository.CommittedBundle) > 0 ||
-			len(repository.StagedPatch) > 0 ||
-			len(repository.UnstagedPatch) > 0 ||
-			len(repository.UntrackedTar) > 0 ||
-			repository.OperationPayloads != nil {
+			metadata.GitOperation != nil {
+			return core.RepositoryManifest{}, fmt.Errorf("repository '%s' is a plain directory but carries Git state", metadata.ID)
+		}
+		empty, err := repositoryPayloadsEmpty(repository)
+		if err != nil {
+			return core.RepositoryManifest{}, err
+		}
+		if !empty || repository.OperationPayloads != nil {
 			return core.RepositoryManifest{}, fmt.Errorf("repository '%s' is a plain directory but carries Git state", metadata.ID)
 		}
 	}
 	root := "repositories/" + metadata.ID
 	if metadata.OriginDelta != nil {
-		if len(repository.CommittedBundle) > 0 ||
-			len(repository.StagedPatch) > 0 ||
-			len(repository.UnstagedPatch) > 0 ||
-			len(repository.UntrackedTar) > 0 ||
+		empty, err := repositoryPayloadsEmpty(repository)
+		if err != nil {
+			return core.RepositoryManifest{}, err
+		}
+		if !empty ||
 			repository.OperationPayloads != nil ||
 			len(repository.LinkedWorktrees) > 0 {
 			return core.RepositoryManifest{}, errors.New("origin delta repository has legacy Git payloads")
@@ -1173,20 +1180,11 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 	if repository.OriginDeltaPack != nil {
 		return core.RepositoryManifest{}, errors.New("legacy repository has an origin delta pack")
 	}
-	if err := validateUntrackedTar(repository.UntrackedTar); err != nil {
-		return core.RepositoryManifest{}, err
-	}
-	var operation *GitOperationPayloads
+	var operation *GitOperationPayloadsOf[T]
 	switch {
 	case metadata.GitOperation == nil && repository.OperationPayloads == nil:
 	case metadata.GitOperation != nil && repository.OperationPayloads != nil:
 		if err := validateSavedGitOperation(metadata.GitOperation); err != nil {
-			return core.RepositoryManifest{}, err
-		}
-		if err := validateConflictedWorktreeTar(repository.OperationPayloads.ConflictedWorktreeTar); err != nil {
-			return core.RepositoryManifest{}, err
-		}
-		if err := validateOperationStateTar(repository.OperationPayloads.StateTar); err != nil {
 			return core.RepositoryManifest{}, err
 		}
 		operation = repository.OperationPayloads
@@ -1203,7 +1201,7 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 	}
 	for _, payload := range []struct {
 		path string
-		data []byte
+		data T
 		kind core.PayloadRoleKind
 	}{
 		{manifest.CommittedBundlePath, repository.CommittedBundle, core.PayloadRoleGitBundle},
@@ -1211,7 +1209,7 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 		{manifest.UnstagedPatchPath, repository.UnstagedPatch, core.PayloadRoleGitUnstagedPatch},
 		{manifest.UntrackedTarPath, repository.UntrackedTar, core.PayloadRoleGitUntrackedTar},
 	} {
-		if err := pushPayload(payloads, payload.path, payload.data, 0o600,
+		if err := pushRepositoryPayload(payloads, payload.path, payload.data,
 			core.PayloadRole{Kind: payload.kind, RepositoryID: metadata.ID}); err != nil {
 			return core.RepositoryManifest{}, err
 		}
@@ -1219,11 +1217,11 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 	if operation != nil {
 		worktreePath := root + "/conflicted-worktree.tar"
 		statePath := root + "/operation-state.tar"
-		if err := pushPayload(payloads, worktreePath, operation.ConflictedWorktreeTar, 0o600,
+		if err := pushRepositoryPayload(payloads, worktreePath, operation.ConflictedWorktreeTar,
 			core.PayloadRole{Kind: core.PayloadRoleGitConflictedWorktreeTar, RepositoryID: metadata.ID}); err != nil {
 			return core.RepositoryManifest{}, err
 		}
-		if err := pushPayload(payloads, statePath, operation.StateTar, 0o600,
+		if err := pushRepositoryPayload(payloads, statePath, operation.StateTar,
 			core.PayloadRole{Kind: core.PayloadRoleGitOperationStateTar, RepositoryID: metadata.ID}); err != nil {
 			return core.RepositoryManifest{}, err
 		}
@@ -1243,9 +1241,6 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 				metadata.ID, worktree.Metadata.Path)
 		}
 		worktreePaths[key] = struct{}{}
-		if err := validateUntrackedTar(worktree.UntrackedTar); err != nil {
-			return core.RepositoryManifest{}, err
-		}
 		worktreeRoot := fmt.Sprintf("%s/worktrees/%08d", root, index)
 		worktreeIndex := uint32(index)
 		linked := core.LinkedWorktreeManifest{
@@ -1256,14 +1251,14 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 		}
 		for _, payload := range []struct {
 			path string
-			data []byte
+			data T
 			kind core.PayloadRoleKind
 		}{
 			{linked.StagedPatchPath, worktree.StagedPatch, core.PayloadRoleGitLinkedWorktreeStagedPatch},
 			{linked.UnstagedPatchPath, worktree.UnstagedPatch, core.PayloadRoleGitLinkedWorktreeUnstagedPatch},
 			{linked.UntrackedTarPath, worktree.UntrackedTar, core.PayloadRoleGitLinkedWorktreeUntrackedTar},
 		} {
-			if err := pushPayload(payloads, payload.path, payload.data, 0o600,
+			if err := pushRepositoryPayload(payloads, payload.path, payload.data,
 				core.PayloadRole{Kind: payload.kind, RepositoryID: metadata.ID, Worktree: worktreeIndex}); err != nil {
 				return core.RepositoryManifest{}, err
 			}
@@ -1272,19 +1267,13 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 		case worktree.Metadata.GitOperation == nil && worktree.OperationPayloads == nil:
 		case worktree.Metadata.GitOperation != nil && worktree.OperationPayloads != nil:
 			operation := worktree.OperationPayloads
-			if err := validateConflictedWorktreeTar(operation.ConflictedWorktreeTar); err != nil {
-				return core.RepositoryManifest{}, err
-			}
-			if err := validateOperationStateTar(operation.StateTar); err != nil {
-				return core.RepositoryManifest{}, err
-			}
 			worktreePath := worktreeRoot + "/conflicted-worktree.tar"
 			statePath := worktreeRoot + "/operation-state.tar"
-			if err := pushPayload(payloads, worktreePath, operation.ConflictedWorktreeTar, 0o600,
+			if err := pushRepositoryPayload(payloads, worktreePath, operation.ConflictedWorktreeTar,
 				core.PayloadRole{Kind: core.PayloadRoleGitLinkedWorktreeConflictedWorktreeTar, RepositoryID: metadata.ID, Worktree: worktreeIndex}); err != nil {
 				return core.RepositoryManifest{}, err
 			}
-			if err := pushPayload(payloads, statePath, operation.StateTar, 0o600,
+			if err := pushRepositoryPayload(payloads, statePath, operation.StateTar,
 				core.PayloadRole{Kind: core.PayloadRoleGitLinkedWorktreeOperationStateTar, RepositoryID: metadata.ID, Worktree: worktreeIndex}); err != nil {
 				return core.RepositoryManifest{}, err
 			}
@@ -1301,41 +1290,14 @@ func prepareRepository(payloads *[]pendingPayload, repository *RepositorySnapsho
 }
 
 // digestPendingPayload fills in a payload's whole digest and, for a
-// compressible payload over partBytes, its parts. A payload read from a file
-// is read once, part by part.
+// compressible payload over partBytes, its parts.
 func digestPendingPayload(payload *pendingPayload, partBytes int) error {
-	if payload.source == nil {
-		payload.descriptor.Sha256 = digestBytes(payload.data)
-		payload.descriptor.Parts = planPayloadParts(payload.descriptor.Path, payload.data,
-			payloadCompression(&payload.descriptor.Role), partBytes)
-		return nil
+	if payload.source != nil {
+		return hashFilePayload(payload, partBytes)
 	}
-	source, err := os.Open(*payload.source)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	whole := sha256.New()
-	buffer := make([]byte, partBytes)
-	split := payloadCompression(&payload.descriptor.Role) != zip.Store && payload.descriptor.Size > uint64(partBytes)
-	for index := 0; ; index++ {
-		count, err := io.ReadFull(source, buffer)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return err
-		}
-		if count == 0 {
-			break
-		}
-		whole.Write(buffer[:count])
-		if split {
-			payload.descriptor.Parts = append(payload.descriptor.Parts, core.PayloadPartDescriptor{
-				Path:   payloadPartPath(payload.descriptor.Path, index),
-				Sha256: digestBytes(buffer[:count]),
-				Size:   uint64(count),
-			})
-		}
-	}
-	payload.descriptor.Sha256 = core.LowerHex(whole.Sum(nil))
+	payload.descriptor.Sha256 = digestBytes(payload.data)
+	payload.descriptor.Parts = planPayloadParts(payload.descriptor.Path, payload.data,
+		payloadCompression(&payload.descriptor.Role), partBytes)
 	return nil
 }
 
@@ -1369,6 +1331,153 @@ func pushPayload(payloads *[]pendingPayload, path string, data []byte, mode uint
 		descriptor: core.PayloadDescriptor{Path: path, Size: uint64(len(data)), Mode: normalized, Role: role},
 		data:       data,
 	})
+	return nil
+}
+
+// stagedPayload is a repository payload held in memory (Inline) or in the
+// file that holds it (File), Rust's StagedPayload enum. The zero value is
+// an empty Inline payload, Rust's Default.
+type stagedPayload struct {
+	inline []byte
+	// file names the file holding the payload; nil for an Inline payload.
+	file *string
+}
+
+func inlineStagedPayload(bytes []byte) stagedPayload { return stagedPayload{inline: bytes} }
+
+func fileStagedPayload(path string) stagedPayload { return stagedPayload{file: &path} }
+
+// repositoryPayloadSource is Rust's RepositoryPayload::source: the bytes of
+// an in-memory payload, or the file that holds it.
+func repositoryPayloadSource[T repositoryPayloadBody](payload T) ([]byte, *string) {
+	switch payload := any(payload).(type) {
+	case []byte:
+		return payload, nil
+	case stagedPayload:
+		if payload.file != nil {
+			return nil, payload.file
+		}
+		return payload.inline, nil
+	}
+	panic("unreachable repository payload body")
+}
+
+// repositoryPayloadReader is Rust's RepositoryPayload::reader.
+func repositoryPayloadReader[T repositoryPayloadBody](payload T) (io.ReadCloser, error) {
+	data, path := repositoryPayloadSource(payload)
+	if path == nil {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	}
+	return core.NativeArtifactDataOpenFile(*path)
+}
+
+// repositoryPayloadSize is Rust's RepositoryPayload::size.
+func repositoryPayloadSize[T repositoryPayloadBody](payload T) (uint64, error) {
+	data, path := repositoryPayloadSource(payload)
+	if path == nil {
+		return uint64(len(data)), nil
+	}
+	file, err := core.NativeArtifactDataOpenFile(*path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return uint64(info.Size()), nil
+}
+
+// repositoryPayloadsEmpty is whether a repository's four legacy payloads are
+// all empty.
+func repositoryPayloadsEmpty[T repositoryPayloadBody](repository *RepositorySnapshotOf[T]) (bool, error) {
+	for _, payload := range []T{repository.CommittedBundle, repository.StagedPatch, repository.UnstagedPatch, repository.UntrackedTar} {
+		size, err := repositoryPayloadSize(payload)
+		if err != nil {
+			return false, err
+		}
+		if size != 0 {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// hashFilePayload reads a file-backed payload once, exactly its recorded
+// size, digesting the whole and each part, and refuses a file that grew.
+func hashFilePayload(payload *pendingPayload, partBytes int) error {
+	split := payloadCompression(&payload.descriptor.Role) != zip.Store &&
+		payload.descriptor.Size > uint64(partBytes)
+	whole := sha256.New()
+	remaining := payload.descriptor.Size
+	var parts []core.PayloadPartDescriptor
+	source, err := payload.readerAt(0)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	buffer := make([]byte, 64*1024)
+	for remaining > 0 {
+		size := remaining
+		if split {
+			size = min(remaining, uint64(partBytes))
+		}
+		part := sha256.New()
+		unread := size
+		for unread > 0 {
+			count := int(min(unread, uint64(len(buffer))))
+			if _, err := io.ReadFull(source, buffer[:count]); err != nil {
+				return fmt.Errorf("hash payload '%s': %w", payload.descriptor.Path, err)
+			}
+			whole.Write(buffer[:count])
+			if split {
+				part.Write(buffer[:count])
+			}
+			unread -= uint64(count)
+		}
+		if split {
+			parts = append(parts, core.PayloadPartDescriptor{
+				Path:   payloadPartPath(payload.descriptor.Path, len(parts)),
+				Sha256: core.LowerHex(part.Sum(nil)),
+				Size:   size,
+			})
+		}
+		remaining -= size
+	}
+	var extra [1]byte
+	if count, err := io.ReadFull(source, extra[:]); count != 0 {
+		return fmt.Errorf("payload source '%s' grew during export", payload.descriptor.Path)
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	payload.descriptor.Parts = parts
+	payload.descriptor.Sha256 = core.LowerHex(whole.Sum(nil))
+	return nil
+}
+
+func pushRepositoryPayload[T repositoryPayloadBody](payloads *[]pendingPayload, path string, data T, role core.PayloadRole) error {
+	inline, source := repositoryPayloadSource(data)
+	if err := pushPayload(payloads, path, inline, 0o600, role); err != nil {
+		return err
+	}
+	payload := &(*payloads)[len(*payloads)-1]
+	payload.source = source
+	size, err := repositoryPayloadSize(data)
+	if err != nil {
+		return err
+	}
+	payload.descriptor.Size = size
+	if validate := tarPayloadValidator(&payload.descriptor.Role); validate != nil {
+		reader, err := payload.readerAt(0)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		if err := validate(reader); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1703,7 +1812,6 @@ const (
 	payloadRetentionRestore
 	payloadRetentionRepositories
 	payloadRetentionCanonicalOnly
-	payloadRetentionCanonicalAndGitBundles
 )
 
 type verifiedZipContents struct {
@@ -1864,8 +1972,6 @@ func retainsPayload(retention payloadRetention, role *core.PayloadRole) bool {
 			return false
 		}
 		return true
-	case payloadRetentionCanonicalAndGitBundles:
-		return role.Kind == core.PayloadRoleGitBundle
 	}
 	return false
 }
@@ -2008,7 +2114,7 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 		// omitted sharded bodies in order before returning any trusted
 		// archive state.
 		if len(descriptor.Parts) > 0 && !retainsParts(retention, &descriptor.Role) {
-			if err := copyPayloadFromArchive(archive, descriptor, io.Discard); err != nil {
+			if err := copyPayloadFromArchive(archive, descriptor, io.Discard, nil); err != nil {
 				return verifiedZipContents{}, err
 			}
 		}
@@ -2860,11 +2966,11 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	// The directory that was searched, as the caller spelled it, so a refusal
 	// names somewhere the person can look (#1079).
 	searched := root
-	resolvedRoot, err := archiveCanonicalize(root)
+	resolvedRoot, err := core.Canonicalize(root)
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve session workspace %s: %w", root, err)}
 	}
-	path, err := archiveCanonicalize(filepath.Join(resolvedRoot, relative))
+	path, err := core.Canonicalize(filepath.Join(resolvedRoot, relative))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is not in the session workspace %s", relative, searched))
 	}
@@ -2889,21 +2995,6 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 		return nil, SessionExportErrorFailed{fmt.Errorf("read %s in the session workspace: %w", relative, err)}
 	}
 	return contents, nil
-}
-
-// archiveCanonicalize is fs::canonicalize (realpath): the absolute path with
-// every link resolved, where `..` steps out of the directory a link resolved
-// to rather than undoing the link's name, and an error when a part of it does
-// not exist. filepath.Abs would clean `link/..` away first.
-func archiveCanonicalize(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		directory, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = directory + string(filepath.Separator) + path
-	}
-	return filepath.EvalSymlinks(path)
 }
 
 // payloadRoleDebug writes role as Rust's {:?} does, as in

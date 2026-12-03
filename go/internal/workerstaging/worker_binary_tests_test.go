@@ -65,6 +65,25 @@ func requireErrorContains(t *testing.T, err error, expected ...string) {
 	}
 }
 
+func TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment(t *testing.T) {
+	const child = "MJ_TEST_DAEMON_IMAGE_RUNTIME"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName(testsModule, "TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment")).
+			Env(child, "1").
+			Env(core.DaemonContainerEnv, "test-daemon").
+			Run()
+		return
+	}
+
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/unused"}
+	if policy := HarnessRuntimePolicy(backend); policy != core.HarnessRuntimePolicyManaged {
+		t.Fatalf("harness runtime %v, want managed", policy)
+	}
+	if !WorkerRunsInImage(backend) {
+		t.Fatal("a local worker beside the daemon in its container runs in the image")
+	}
+}
+
 // The worker writes each harness's GitHub CLI approval into a file inside
 // the session's staged profile, so the profile staging allowlist must carry
 // that file from the profile home. A harness that names a new file in
@@ -172,6 +191,15 @@ func TestAStaleWorkerBinaryOverrideFailsInsteadOfFallingBack(t *testing.T) {
 			Run()
 		return
 	}
+	cache := filepath.Join(core.DataDir(), "workers", "pinned")
+	source := filepath.Join(cache, "source")
+	if err := os.MkdirAll(cache, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, source, StampedWorker([]byte("matching cached worker")))
+	WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return WorkerBinaryAvailabilityLocal{Path: source, Source: "test"}, nil
+	})
 	// A matching worker in MJ_WORKER_DIR must not replace the named
 	// override.
 	_, err := WorkerBinaryPrerequisiteForArch("x86_64")

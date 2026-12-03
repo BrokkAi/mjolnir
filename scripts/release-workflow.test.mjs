@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { BUILDS, TARGETS, planRelease } from './plan-release.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 // Exercise the shell shipped in the workflow, so fixtures verify its observable
@@ -57,7 +58,7 @@ for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', '
     const job = `package-${target}`;
     const block = release.split(`  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0];
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(block, 'Package archive')], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_REF_NAME: 'v1.2.3' },
+      cwd: dir, encoding: 'utf8', env: { ...process.env, RELEASE_TAG: 'v1.2.3' },
     });
     assert.equal(result.status, 0, result.stderr);
     const name = `brokk-mjolnir-v1.2.3-${target}`;
@@ -96,7 +97,7 @@ test('a release publishes its version image and leaves :latest to master', () =>
   assert.match(job, /publish_latest: \$\{\{ 'false' \}\}/);
   const releaseJob = release.split('  release:\n')[1];
   assert.match(releaseJob, /needs: \[[^\]]*publish-daemon-image\]/);
-  assert.match(releaseJob, /IMAGE_DIGEST: \$\{\{ needs\.publish-daemon-image\.outputs\.digest \}\}/);
+  assert.match(releaseJob, /IMAGE_DIGEST: \$\{\{ needs\.verify-version\.outputs\.image_digest \|\| needs\.publish-daemon-image\.outputs\.digest \}\}/);
   assert.match(releaseJob, /ghcr\.io\/brokkai\/mjolnir\/daemon:%s@%s/);
   assert.match(releaseJob, /^            daemon-image\.txt$/m);
 });
@@ -177,7 +178,7 @@ esac
         IMAGE: 'ghcr.io/test/mjolnir/daemon',
         EXTRA_TAGS: extraTags,
         PUBLISH_LATEST: publishLatest,
-        GITHUB_SHA: 'abcdef1234567890',
+        REVISION: 'abcdef1234567890',
         GITHUB_OUTPUT: output,
       },
     });
@@ -192,6 +193,116 @@ esac
       assert.ok(!create.includes(`--tag ghcr.io/test/mjolnir/daemon:${tag}`), create);
     }
     assert.match(readFileSync(output, 'utf8'), /digest=sha256:deadbeef/);
+  });
+}
+
+// Publishing makes a release latest by default. A backfill publishes an older
+// tag after newer releases and must leave the latest release where it is.
+for (const { label, backfillTag, expected } of [
+  { label: 'a release', backfillTag: '', expected: 'release edit v1.2.3 --draft=false' },
+  { label: 'a backfill', backfillTag: 'v1.2.3', expected: 'release edit v1.2.3 --draft=false --latest=false' },
+]) {
+  test(`publishing ${label} runs gh ${expected}`, t => {
+    const dir = fixture(t);
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin/gh'), '#!/bin/bash\nprintf \'%s\\n\' "$*" >> "$FIXTURE/args"\n', { mode: 0o755 });
+    const job = release.split('  release:\n')[1];
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(job, 'Publish release')], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+        FIXTURE: dir,
+        RELEASE_TAG: 'v1.2.3',
+        BACKFILL_TAG: backfillTag,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(dir, 'args'), 'utf8'), `${expected}\n`);
+  });
+}
+
+// release.yml runs a build or packaging job only when the plan names it, and
+// the plan reuses artifacts by name, so both sides must name the same jobs and
+// artifacts.
+function jobBlocks(workflow) {
+  const blocks = {};
+  for (const part of workflow.split(/\n  (?=[\w-]+:\n)/).slice(1)) {
+    blocks[part.slice(0, part.indexOf(':'))] = part;
+  }
+  return blocks;
+}
+function uploads(block) {
+  return [...block.matchAll(/uses: actions\/upload-artifact@v\d+\n\s+with:\n\s+name: (.+)/g)].map(match => match[1].trim());
+}
+test('release.yml builds and packages exactly what the release plan names', () => {
+  const planned = {};
+  for (const block of Object.values(jobBlocks(release))) {
+    const build = block.match(/if: contains\(fromJSON\(needs\.verify-version\.outputs\.build\), '([^']+)'\)/);
+    if (build) planned[build[1]] = uploads(block);
+    const pack = block.match(/contains\(fromJSON\(needs\.verify-version\.outputs\.package\), '([^']+)'\)/);
+    if (pack && !block.startsWith('release:')) assert.deepEqual(uploads(block), [`archive-${pack[1]}`]);
+  }
+  const macos = jobBlocks(release)['build-macos'];
+  assert.match(macos, /target: \$\{\{ fromJSON\(needs\.verify-version\.outputs\.macos\) \}\}/);
+  for (const target of ['x86_64-apple-darwin', 'aarch64-apple-darwin']) {
+    planned[`macos-${target}`] = uploads(macos).map(name => name.replace('${{ matrix.target }}', target));
+  }
+  assert.deepEqual(planned, BUILDS);
+  const packaged = Object.keys(jobBlocks(release)).filter(job => job.startsWith('package-')).map(job => job.slice('package-'.length));
+  assert.deepEqual(packaged.sort(), [...TARGETS].sort());
+  assert.deepEqual(uploads(jobBlocks(release)['release-notices']), ['release-notices']);
+});
+
+// Artifact listings of the failed v2.77.0 and v2.78.0 release runs.
+const packagedRun = ['archive-aarch64-apple-darwin', 'archive-aarch64-unknown-linux-gnu', 'archive-x86_64-apple-darwin', 'archive-x86_64-pc-windows-msvc', 'archive-x86_64-unknown-linux-gnu', 'mj-worker-aarch64-apple-darwin', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-apple-darwin', 'mj-worker-x86_64-unknown-linux-musl', 'native-aarch64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-apple-darwin', 'native-x86_64-pc-windows-msvc', 'native-x86_64-unknown-linux-gnu', 'pull-request-reliability-smoke', 'release-notices', 'web-viewer-deterministic'];
+const builtRun = packagedRun.filter(name => !name.startsWith('archive-') && name !== 'release-notices' && name !== 'web-viewer-deterministic');
+const binaries = builtRun.filter(name => name !== 'pull-request-reliability-smoke');
+for (const { label, available, releasePublished, freshNotices = false, expected } of [
+  {
+    label: 'a tag with no earlier run builds and packages everything',
+    available: [],
+    releasePublished: false,
+    expected: { import: [], build: Object.keys(BUILDS), macos: ['x86_64-apple-darwin', 'aarch64-apple-darwin'], notices: true, package: TARGETS, publishRelease: true },
+  },
+  {
+    label: 'a run that built but never packaged is packaged from its builds',
+    available: builtRun,
+    releasePublished: false,
+    expected: { import: binaries.toSorted(), build: [], macos: [], notices: true, package: TARGETS, publishRelease: true },
+  },
+  {
+    // A build uploads both of its outputs, so the leg builds again rather than
+    // importing the one output that survived.
+    label: 'a missing output rebuilds only its own macOS leg',
+    available: builtRun.filter(name => name !== 'mj-worker-aarch64-apple-darwin'),
+    releasePublished: false,
+    expected: { import: binaries.filter(name => !name.endsWith('aarch64-apple-darwin')).toSorted(), build: ['macos-aarch64-apple-darwin'], macos: ['aarch64-apple-darwin'], notices: true, package: TARGETS, publishRelease: true },
+  },
+  {
+    label: 'notices from another script are generated rather than reused',
+    available: [...builtRun, 'release-notices'],
+    releasePublished: false,
+    freshNotices: true,
+    expected: { import: binaries.toSorted(), build: [], macos: [], notices: true, package: TARGETS, publishRelease: true },
+  },
+  {
+    label: 'a run that packaged every archive is only published',
+    available: packagedRun,
+    releasePublished: false,
+    expected: { import: TARGETS.map(target => `archive-${target}`), build: [], macos: [], notices: false, package: [], publishRelease: true },
+  },
+  {
+    label: 'a published release produces nothing',
+    available: builtRun,
+    releasePublished: true,
+    expected: { import: [], build: [], macos: [], notices: false, package: [], publishRelease: false },
+  },
+]) {
+  test(`release plan: ${label}`, () => {
+    const plan = planRelease({ available, releasePublished, freshNotices });
+    assert.deepEqual({ ...plan, import: plan.import.toSorted() }, { ...expected, import: expected.import.toSorted() });
   });
 }
 

@@ -42,7 +42,8 @@ func TestSessionDiffWorkerAcceptsRepeatedLiteralPathsAndExportsAPatch(t *testing
 	}
 	write("-dash.txt", "old dash\n")
 	write("amp & space.txt", "old space\n")
-	sessionDiffGit(t, root, "add", "--", "-dash.txt", "amp & space.txt")
+	write("latin.txt", "caf\xe9\n")
+	sessionDiffGit(t, root, "add", "--", "-dash.txt", "amp & space.txt", "latin.txt")
 	sessionDiffGit(t, root, "commit", "-qm", "base")
 
 	write("-dash.txt", "new dash\n")
@@ -77,6 +78,18 @@ func TestSessionDiffWorkerAcceptsRepeatedLiteralPathsAndExportsAPatch(t *testing
 	if !bytes.Equal(exported.Stdout, []byte(patch.Diff)) {
 		t.Fatalf("exported %q, patch %q", exported.Stdout, patch.Diff)
 	}
+
+	// A patch is the bytes Git wrote; content that is not UTF-8 reaches the
+	// caller unchanged, so `git apply` reproduces it.
+	write("latin.txt", "caf\xe9 \xff\n")
+	exported = diff("--patch")
+	if exported.Status != 0 {
+		t.Fatalf("%s", core.LossyUTF8(exported.Stderr))
+	}
+	if !bytes.Contains(exported.Stdout, []byte("+caf\xe9 \xff\n")) {
+		t.Fatalf("exported %q", exported.Stdout)
+	}
+	write("latin.txt", "caf\xe9\n")
 
 	refused := diff("--path=new.txt")
 	if refused.Status != checkpoint.ExportRefusedExitCode {

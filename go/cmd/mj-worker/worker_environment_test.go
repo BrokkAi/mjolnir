@@ -556,7 +556,7 @@ func TestWorkerGitUsesTheRequestedRepositoryDespiteAPollutedLauncher(t *testing.
 		t.Fatal(err)
 	}
 
-	command := core.NewCommandSpec(workerExecutable, []string{"worker", "diff", "--repository", root, "--base", "HEAD"})
+	command := core.NewCommandSpec(workerExecutable, []string{"worker", "diff", "--repository", root, "--base", "HEAD", "--patch"})
 	command.Env = map[string]string{
 		"HOME":             filepath.Join(root, "wrong-home"),
 		"SHELL":            "/bin/false",

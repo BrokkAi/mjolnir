@@ -537,6 +537,7 @@ mod tests {
                 mj_client::runtime_feed::SessionVerdict {
                     live_dashboard: true,
                     working_children: 1,
+                    working_descendants: 3,
                     ..Default::default()
                 },
             )]
@@ -545,6 +546,6 @@ mod tests {
         );
         crate::dashboard::refresh_subagent_counts(&mut chats, &dashboard);
 
-        assert_eq!(chats["session-1"].subagent_working_count(), 1);
+        assert_eq!(chats["session-1"].subagent_working_count(), 3);
     }
 }

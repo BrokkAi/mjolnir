@@ -10,13 +10,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	// The pure-Go SQLite driver, registered as "sqlite".
 	"modernc.org/sqlite"
@@ -661,10 +665,7 @@ func schemaCacheKey(path string) string {
 	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
 		return path
 	}
-	canonical, err := filepath.Abs(parent)
-	if err == nil {
-		canonical, err = filepath.EvalSymlinks(canonical)
-	}
+	canonical, err := core.Canonicalize(parent)
 	if err != nil {
 		return path
 	}
@@ -819,6 +820,842 @@ func schemaObjects(transaction *Transaction, query string, args ...any) ([]strin
 	return objects, errors.Join(rows.Err(), rows.Close())
 }
 
+// migrationTuningGuard is temporary SQLite tuning active only while
+// migrateSchema runs.
+//
+// The daemon holds ControllerStoreGuard exclusively during startup
+// migrations, so we can raise SQLite's page cache, temp store, mmap ceiling,
+// index-sorter threads, and relax WAL per-step fsyncs for the migration
+// ladder, then restore every setting (and fsync WAL once) before returning.
+type migrationTuningGuard struct {
+	connection          *Connection
+	previousCacheSize   int64
+	previousTempStore   int64
+	previousMmapSize    *int64
+	previousThreads     *int64
+	previousSynchronous int64
+	relaxedSynchronous  bool
+	restored            bool
+}
+
+const (
+	// migrationCacheSizeKiB is a 256 MiB page cache (allocated lazily by
+	// SQLite as pages are touched, so small stores keep minimal heap while
+	// multi-GB migrations avoid thrashing SQLite's 2 MiB default).
+	migrationCacheSizeKiB int64 = -262_144
+	// migrationMmapSizeBytes is a 1 GiB mmap ceiling (SQLite clamps to file
+	// size; avoids read() syscalls during table scans and index builds).
+	migrationMmapSizeBytes int64 = 1_073_741_824
+	// migrationSorterThreads is up to 4 SQLite sorter worker threads for
+	// `CREATE INDEX` (clamped by SQLite to `SQLITE_MAX_WORKER_THREADS`).
+	migrationSorterThreads int64 = 4
+)
+
+// schemaPragmaValue is rusqlite's pragma_query_value: the first column of
+// the pragma's first row, or found false when it returns no row.
+func schemaPragmaValue(connection Queryer, name string, value any) (found bool, err error) {
+	err = connection.QueryRow("PRAGMA " + name).Scan(value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func enterMigrationTuning(connection *Connection) (*migrationTuningGuard, error) {
+	var journalMode string
+	if _, err := schemaPragmaValue(connection, "journal_mode", &journalMode); err != nil {
+		return nil, err
+	}
+	guard := &migrationTuningGuard{connection: connection}
+	if _, err := schemaPragmaValue(connection, "cache_size", &guard.previousCacheSize); err != nil {
+		return nil, err
+	}
+	if _, err := schemaPragmaValue(connection, "temp_store", &guard.previousTempStore); err != nil {
+		return nil, err
+	}
+	// `:memory:` databases return no row for `PRAGMA mmap_size`, and builds
+	// without worker-thread support may return no row for `PRAGMA threads`.
+	var mmapSize, threads int64
+	if found, err := schemaPragmaValue(connection, "mmap_size", &mmapSize); err != nil {
+		return nil, err
+	} else if found {
+		guard.previousMmapSize = &mmapSize
+	}
+	if found, err := schemaPragmaValue(connection, "threads", &threads); err != nil {
+		return nil, err
+	} else if found {
+		guard.previousThreads = &threads
+	}
+	if _, err := schemaPragmaValue(connection, "synchronous", &guard.previousSynchronous); err != nil {
+		return nil, err
+	}
+
+	autocommit := connection.isAutocommit()
+	relaxSynchronous := strings.EqualFold(journalMode, "wal") && guard.previousSynchronous >= 2 && autocommit
+	batch := fmt.Sprintf("PRAGMA cache_size = %d;", migrationCacheSizeKiB)
+	if guard.previousMmapSize != nil {
+		batch += fmt.Sprintf(" PRAGMA mmap_size = %d;", migrationMmapSizeBytes)
+	}
+	if guard.previousThreads != nil {
+		batch += fmt.Sprintf(" PRAGMA threads = %d;", migrationSorterThreads)
+	}
+	if autocommit {
+		batch += " PRAGMA temp_store = MEMORY;"
+	}
+	if relaxSynchronous {
+		batch += " PRAGMA synchronous = NORMAL;"
+	}
+	if _, err := connection.Exec(batch); err != nil {
+		return nil, err
+	}
+	guard.relaxedSynchronous = relaxSynchronous
+	return guard, nil
+}
+
+func (g *migrationTuningGuard) restorePragmas() error {
+	batch := fmt.Sprintf("PRAGMA cache_size = %d;", g.previousCacheSize)
+	if g.previousMmapSize != nil {
+		batch += fmt.Sprintf(" PRAGMA mmap_size = %d;", *g.previousMmapSize)
+	}
+	if g.previousThreads != nil {
+		batch += fmt.Sprintf(" PRAGMA threads = %d;", *g.previousThreads)
+	}
+	if g.connection.isAutocommit() {
+		batch += fmt.Sprintf(" PRAGMA temp_store = %d;", g.previousTempStore)
+		if g.relaxedSynchronous {
+			batch += fmt.Sprintf(" PRAGMA synchronous = %d;", g.previousSynchronous)
+		}
+	}
+	_, err := g.connection.Exec(batch)
+	return err
+}
+
+func (g *migrationTuningGuard) finish() error {
+	g.restored = true
+	if err := g.restorePragmas(); err != nil {
+		return err
+	}
+	if g.relaxedSynchronous && g.connection.isAutocommit() {
+		// One tiny WAL commit under the restored synchronous=FULL flushes
+		// every migration frame in `-wal` to disk without blocking startup
+		// on a full WAL-to-main checkpoint copy.
+		if _, err := g.connection.Exec(`BEGIN IMMEDIATE;
+                 UPDATE schema_compatibility
+                     SET minimum_compatible_version = minimum_compatible_version
+                     WHERE singleton = 1;
+                 COMMIT;`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// release is Rust's Drop: a migration that failed restores the settings
+// it could.
+func (g *migrationTuningGuard) release() {
+	if !g.restored {
+		if err := g.restorePragmas(); err != nil {
+			slog.Warn("could not restore SQLite PRAGMAs after failed migration", "error", err)
+		}
+	}
+}
+
+// hasForeignKeyViolationForTables checks foreign key integrity only for
+// rebuiltTables and tables that declare a foreign key referencing one of
+// them.
+//
+// Unscoped `PRAGMA foreign_key_check` scans every table in the database,
+// including multi-GB tables such as `materialized_transcript_items` and
+// `api_events`, even when rebuilding a small unrelated table.
+func hasForeignKeyViolationForTables(connection Queryer, rebuiltTables []string) (bool, error) {
+	tables, err := schemaStrings(connection, `SELECT name FROM sqlite_schema
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return false, err
+	}
+	rebuilt := func(name string) bool {
+		for _, table := range rebuiltTables {
+			if schemaASCIIEqualFold(table, name) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, table := range tables {
+		referencesRebuilt := rebuilt(table)
+		if !referencesRebuilt {
+			targets, err := schemaStrings(connection, `SELECT "table" FROM pragma_foreign_key_list(?1)`, table)
+			if err != nil {
+				return false, err
+			}
+			for _, target := range targets {
+				if rebuilt(target) {
+					referencesRebuilt = true
+					break
+				}
+			}
+		}
+		if !referencesRebuilt {
+			continue
+		}
+		quoted := strings.ReplaceAll(table, `"`, `""`)
+		violated, err := schemaRowExists(connection, `PRAGMA foreign_key_check("`+quoted+`")`)
+		if err != nil || violated {
+			return violated, err
+		}
+	}
+	return false, nil
+}
+
+// schemaStrings is the first column of every row query returns.
+func schemaStrings(connection Queryer, query string, args ...any) ([]string, error) {
+	rows, err := connection.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, errors.Join(rows.Err(), rows.Close())
+}
+
+// schemaASCIIEqualFold is Rust's str::eq_ignore_ascii_case.
+func schemaASCIIEqualFold(left, right string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range len(left) {
+		a, b := left[i], right[i]
+		if 'A' <= a && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
+// v153OptionalString is what a field read as an optional string held:
+// null (or absent), a string, or another JSON value.
+type v153OptionalString struct {
+	kind int // v153Null, v153Text or v153Other
+	text string
+}
+
+const (
+	v153Null = iota
+	v153Text
+	v153Other
+)
+
+// v153Scanner reads one JSON document in a single pass, as serde_json's
+// Deserializer::from_str does for the visitors of
+// extractV153TranscriptMetadata: values the visitors read are parsed in
+// full (strings decoded and checked, numbers evaluated), and values they
+// ignore are only checked against the JSON grammar, as serde_json's
+// ignore_value does.
+type v153Scanner struct {
+	s string
+	i int
+}
+
+func (p *v153Scanner) whitespace() {
+	for p.i < len(p.s) {
+		switch p.s[p.i] {
+		case ' ', '\n', '\t', '\r':
+			p.i++
+		default:
+			return
+		}
+	}
+}
+
+// peek is the next byte after whitespace, false at the end.
+func (p *v153Scanner) peek() (byte, bool) {
+	p.whitespace()
+	if p.i >= len(p.s) {
+		return 0, false
+	}
+	return p.s[p.i], true
+}
+
+func (p *v153Scanner) ident(word string) bool {
+	if !strings.HasPrefix(p.s[p.i:], word) {
+		return false
+	}
+	p.i += len(word)
+	return true
+}
+
+func v153Hex(s string, at int) (rune, bool) {
+	if at+4 > len(s) {
+		return 0, false
+	}
+	var r rune
+	for _, c := range []byte(s[at : at+4]) {
+		switch {
+		case '0' <= c && c <= '9':
+			r = r<<4 | rune(c-'0')
+		case 'a' <= c && c <= 'f':
+			r = r<<4 | rune(c-'a'+10)
+		case 'A' <= c && c <= 'F':
+			r = r<<4 | rune(c-'A'+10)
+		default:
+			return 0, false
+		}
+	}
+	return r, true
+}
+
+// str reads a string token at p.i (its opening quote). decode reads it in
+// full: escapes decoded and surrogates required to pair, as serde_json's
+// parse_str. Otherwise it is only checked, as ignore_str: control
+// characters and malformed escapes fail, lone surrogates do not.
+func (p *v153Scanner) str(decode bool) (string, bool) {
+	p.i++
+	var out []byte
+	start := p.i
+	for p.i < len(p.s) {
+		c := p.s[p.i]
+		switch {
+		case c == '"':
+			p.i++
+			if !decode {
+				return "", true
+			}
+			if out == nil {
+				return p.s[start : p.i-1], true
+			}
+			return string(out), true
+		case c < 0x20:
+			return "", false
+		case c != '\\':
+			if out != nil {
+				out = append(out, c)
+			}
+			p.i++
+			continue
+		}
+		if decode && out == nil {
+			out = append([]byte{}, p.s[start:p.i]...)
+		}
+		if p.i+1 >= len(p.s) {
+			return "", false
+		}
+		escape := p.s[p.i+1]
+		p.i += 2
+		var decoded byte
+		switch escape {
+		case '"', '\\', '/':
+			decoded = escape
+		case 'b':
+			decoded = '\b'
+		case 'f':
+			decoded = '\f'
+		case 'n':
+			decoded = '\n'
+		case 'r':
+			decoded = '\r'
+		case 't':
+			decoded = '\t'
+		case 'u':
+			r, ok := v153Hex(p.s, p.i)
+			if !ok {
+				return "", false
+			}
+			p.i += 4
+			if !decode {
+				continue
+			}
+			if 0xDC00 <= r && r <= 0xDFFF {
+				return "", false
+			}
+			if 0xD800 <= r && r <= 0xDBFF {
+				if !strings.HasPrefix(p.s[p.i:], `\u`) {
+					return "", false
+				}
+				low, ok := v153Hex(p.s, p.i+2)
+				if !ok || low < 0xDC00 || low > 0xDFFF {
+					return "", false
+				}
+				p.i += 6
+				r = utf16.DecodeRune(r, low)
+			}
+			out = utf8.AppendRune(out, r)
+			continue
+		default:
+			return "", false
+		}
+		if decode {
+			out = append(out, decoded)
+		}
+	}
+	return "", false
+}
+
+// number reads a number token. evaluate parses it as serde_json's
+// deserialize_any does, failing when it is out of range, and reports whether
+// it is non-zero; otherwise it is only checked against the grammar.
+func (p *v153Scanner) number(evaluate bool) (nonZero bool, ok bool) {
+	start := p.i
+	if p.s[p.i] == '-' {
+		p.i++
+	}
+	digits := func() int {
+		begin := p.i
+		for p.i < len(p.s) && '0' <= p.s[p.i] && p.s[p.i] <= '9' {
+			p.i++
+		}
+		return p.i - begin
+	}
+	switch {
+	case p.i < len(p.s) && p.s[p.i] == '0':
+		p.i++
+		if p.i < len(p.s) && '0' <= p.s[p.i] && p.s[p.i] <= '9' {
+			return false, false
+		}
+	case p.i < len(p.s) && '1' <= p.s[p.i] && p.s[p.i] <= '9':
+		digits()
+	default:
+		return false, false
+	}
+	if p.i < len(p.s) && p.s[p.i] == '.' {
+		p.i++
+		if digits() == 0 {
+			return false, false
+		}
+	}
+	if p.i < len(p.s) && (p.s[p.i] == 'e' || p.s[p.i] == 'E') {
+		p.i++
+		if p.i < len(p.s) && (p.s[p.i] == '+' || p.s[p.i] == '-') {
+			p.i++
+		}
+		if digits() == 0 {
+			return false, false
+		}
+	}
+	if !evaluate {
+		return false, true
+	}
+	value, err := strconv.ParseFloat(p.s[start:p.i], 64)
+	if math.IsInf(value, 0) {
+		// serde_json: number out of range.
+		return false, false
+	}
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return false, false
+	}
+	return value != 0, true
+}
+
+// ignore checks one value against the JSON grammar (serde_json's
+// ignore_value; it has no nesting limit).
+func (p *v153Scanner) ignore() bool {
+	var stack []byte
+	for {
+		c, ok := p.peek()
+		if !ok {
+			return false
+		}
+		switch {
+		case c == 'n':
+			ok = p.ident("null")
+		case c == 't':
+			ok = p.ident("true")
+		case c == 'f':
+			ok = p.ident("false")
+		case c == '-' || ('0' <= c && c <= '9'):
+			_, ok = p.number(false)
+		case c == '"':
+			_, ok = p.str(false)
+		case c == '[' || c == '{':
+			p.i++
+			stack = append(stack, c)
+			// An empty container closes at once.
+			next, more := p.peek()
+			if !more {
+				return false
+			}
+			if (c == '[' && next == ']') || (c == '{' && next == '}') {
+				p.i++
+				stack = stack[:len(stack)-1]
+				break
+			}
+			if c == '{' && !p.key() {
+				return false
+			}
+			continue
+		default:
+			return false
+		}
+		if !ok {
+			return false
+		}
+		// After a value: close containers or move to the next member.
+		for {
+			if len(stack) == 0 {
+				return true
+			}
+			next, more := p.peek()
+			if !more {
+				return false
+			}
+			frame := stack[len(stack)-1]
+			switch {
+			case next == ',':
+				p.i++
+				if frame == '{' && !p.key() {
+					return false
+				}
+			case (frame == '[' && next == ']') || (frame == '{' && next == '}'):
+				p.i++
+				stack = stack[:len(stack)-1]
+				continue
+			default:
+				return false
+			}
+			break
+		}
+	}
+}
+
+// key checks an object key and its colon inside an ignored object.
+func (p *v153Scanner) key() bool {
+	if c, ok := p.peek(); !ok || c != '"' {
+		return false
+	}
+	if _, ok := p.str(false); !ok {
+		return false
+	}
+	c, ok := p.peek()
+	if !ok || c != ':' {
+		return false
+	}
+	p.i++
+	return true
+}
+
+// object reads an object whose keys are parsed in full, as serde_json's
+// MapAccess does; member reads each value. It returns false when the input
+// is malformed.
+func (p *v153Scanner) object(member func(key string) bool) bool {
+	p.i++
+	c, ok := p.peek()
+	if !ok {
+		return false
+	}
+	if c == '}' {
+		p.i++
+		return true
+	}
+	for {
+		if c, ok = p.peek(); !ok || c != '"' {
+			return false
+		}
+		key, ok := p.str(true)
+		if !ok {
+			return false
+		}
+		if c, ok = p.peek(); !ok || c != ':' {
+			return false
+		}
+		p.i++
+		if !member(key) {
+			return false
+		}
+		if c, ok = p.peek(); !ok {
+			return false
+		}
+		switch c {
+		case ',':
+			p.i++
+		case '}':
+			p.i++
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// array reads an array whose elements are ignored.
+func (p *v153Scanner) array() bool {
+	p.i++
+	c, ok := p.peek()
+	if !ok {
+		return false
+	}
+	if c == ']' {
+		p.i++
+		return true
+	}
+	for {
+		if !p.ignore() {
+			return false
+		}
+		if c, ok = p.peek(); !ok {
+			return false
+		}
+		switch c {
+		case ',':
+			p.i++
+		case ']':
+			p.i++
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// any reads a value as serde_json's deserialize_any does for a visitor
+// that only notes what kind of value it was: scalars in full, containers
+// with their members ignored (map keys still parsed in full). text is the
+// decoded string when the value was one.
+func (p *v153Scanner) any() (kind int, text string, nonZero bool, ok bool) {
+	c, more := p.peek()
+	if !more {
+		return 0, "", false, false
+	}
+	switch {
+	case c == 'n':
+		return v153Null, "", false, p.ident("null")
+	case c == 't':
+		return v153Other, "", true, p.ident("true")
+	case c == 'f':
+		return v153Other, "", false, p.ident("false")
+	case c == '-' || ('0' <= c && c <= '9'):
+		nonZero, ok = p.number(true)
+		return v153Other, "", nonZero, ok
+	case c == '"':
+		text, ok = p.str(true)
+		return v153Text, text, true, ok
+	case c == '[':
+		return v153Other, "", true, p.array()
+	case c == '{':
+		return v153Other, "", true, p.object(func(string) bool { return p.ignore() })
+	}
+	return 0, "", false, false
+}
+
+// optionalString is the visitor of an optional string field.
+func (p *v153Scanner) optionalString() (v153OptionalString, bool) {
+	kind, text, _, ok := p.any()
+	return v153OptionalString{kind: kind, text: text}, ok
+}
+
+// callStatus reads the `call` value: an object's first `status`, read as
+// an optional string, or null for anything else.
+func (p *v153Scanner) callStatus() (v153OptionalString, bool) {
+	if c, ok := p.peek(); ok && c == '{' {
+		status, found := v153OptionalString{}, false
+		ok := p.object(func(key string) bool {
+			if key == "status" && !found {
+				found = true
+				var ok bool
+				status, ok = p.optionalString()
+				return ok
+			}
+			return p.ignore()
+		})
+		return status, ok
+	}
+	_, _, _, ok := p.any()
+	return v153OptionalString{}, ok
+}
+
+// extractV153TranscriptMetadata is the single-pass extractor for revision
+// 153's transcript metadata.
+//
+// Matches the original SQL (`json_valid` + `json_extract` for `$.kind`,
+// `$.streaming`, and `$.call.status`) while validating and parsing each row
+// once without allocating large payloads (`rawOutput`, `chunks`,
+// `terminal_outputs`).
+func extractV153TranscriptMetadata(bodyJSON string) (string, bool) {
+	p := &v153Scanner{s: bodyJSON}
+	var kind *string
+	var streaming *bool
+	var callStatus *v153OptionalString
+	ok := true
+	if c, more := p.peek(); more && c == '{' {
+		ok = p.object(func(key string) bool {
+			switch {
+			case key == "kind" && kind == nil:
+				value, ok := p.optionalString()
+				text := ""
+				if value.kind == v153Text {
+					text = value.text
+				}
+				kind = &text
+				return ok
+			case key == "streaming" && streaming == nil:
+				_, _, nonZero, ok := p.any()
+				streaming = &nonZero
+				return ok
+			case key == "call" && callStatus == nil:
+				value, ok := p.callStatus()
+				callStatus = &value
+				return ok
+			}
+			return p.ignore()
+		})
+	} else {
+		_, _, _, ok = p.any()
+	}
+	if ok {
+		p.whitespace()
+		ok = p.i == len(p.s)
+	}
+	if !ok {
+		return "", true
+	}
+	meta := struct {
+		kind       string
+		streaming  bool
+		callStatus v153OptionalString
+	}{}
+	if kind != nil {
+		meta.kind = *kind
+	}
+	if streaming != nil {
+		meta.streaming = *streaming
+	}
+	if callStatus != nil {
+		meta.callStatus = *callStatus
+	}
+	settled := true
+	switch meta.kind {
+	case "agent", "thought":
+		settled = !meta.streaming
+	case "tool":
+		switch meta.callStatus.kind {
+		case v153Null:
+			settled = false
+		case v153Text:
+			settled = meta.callStatus.text != "pending" && meta.callStatus.text != "in_progress"
+		case v153Other:
+			settled = true
+		}
+	}
+	return meta.kind, settled
+}
+
+// migrateTranscriptMetadataV153 is revision 153: add spilled-detail pointers
+// and indexed transcript metadata.
+//
+// Extracts `item_kind` and `settled` in a single pass per row instead of
+// running SQLite's `json_valid`/`json_extract` 5–6 times per row over
+// multi-MB tool payloads.
+func migrateTranscriptMetadataV153(connection *Connection) error {
+	const batchRows = 512
+	started := time.Now()
+	transaction, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	if _, err := transaction.Exec(`ALTER TABLE materialized_transcript_items ADD COLUMN detail_offset INTEGER;
+         ALTER TABLE materialized_transcript_items ADD COLUMN detail_len INTEGER;
+         ALTER TABLE materialized_transcript_items ADD COLUMN item_kind TEXT NOT NULL DEFAULT '';
+         ALTER TABLE materialized_transcript_items ADD COLUMN settled INTEGER NOT NULL DEFAULT 1;
+         ALTER TABLE materialized_transcript_items ADD COLUMN update_ordinal INTEGER NOT NULL DEFAULT 0;`); err != nil {
+		return err
+	}
+	var updatedRows uint64
+	if err := func() error {
+		selectRows, err := transaction.Prepare(`SELECT rowid, COALESCE(latest_content_event_ordinal, position), body_json
+             FROM materialized_transcript_items
+             WHERE rowid > ?1
+             ORDER BY rowid
+             LIMIT ?2`)
+		if err != nil {
+			return err
+		}
+		defer selectRows.Close()
+		update, err := transaction.Prepare(`UPDATE materialized_transcript_items
+             SET item_kind = ?1, settled = ?2, update_ordinal = ?3
+             WHERE rowid = ?4`)
+		if err != nil {
+			return err
+		}
+		defer update.Close()
+		type metadata struct {
+			rowid, updateOrdinal int64
+			itemKind             string
+			settled              bool
+		}
+		var lastRowid int64
+		batch := make([]metadata, 0, batchRows)
+		for {
+			batch = batch[:0]
+			rows, err := selectRows.Query(lastRowid, batchRows)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var row metadata
+				var body sql.RawBytes
+				if err := rows.Scan(&row.rowid, &row.updateOrdinal, &body); err != nil {
+					rows.Close()
+					return err
+				}
+				// rusqlite's ValueRef::as_str: the body must be UTF-8 text.
+				if !utf8.Valid(body) {
+					rows.Close()
+					return errors.New("invalid UTF-8 in materialized_transcript_items.body_json")
+				}
+				row.itemKind, row.settled = extractV153TranscriptMetadata(string(body))
+				batch = append(batch, row)
+				lastRowid = row.rowid
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			if len(batch) == 0 {
+				return nil
+			}
+			for _, row := range batch {
+				if _, err := update.Exec(row.itemKind, row.settled, row.updateOrdinal, row.rowid); err != nil {
+					return err
+				}
+			}
+			updatedRows += uint64(len(batch))
+		}
+	}(); err != nil {
+		return err
+	}
+	if _, err := transaction.Exec(`CREATE INDEX materialized_transcript_update_ordinal
+             ON materialized_transcript_items (session_id, update_ordinal, position, stable_id);
+         CREATE INDEX materialized_transcript_unsettled
+             ON materialized_transcript_items (session_id, position, stable_id) WHERE settled = 0;
+         UPDATE schema_compatibility
+             SET minimum_compatible_version = 153 WHERE singleton = 1;
+         INSERT INTO schema_migrations(version, applied_at)
+             VALUES (153, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+         PRAGMA user_version=153;`); err != nil {
+		return err
+	}
+	if err := transaction.Commit(); err != nil {
+		return err
+	}
+	if updatedRows > 0 {
+		slog.Info("backfilled transcript metadata for schema 153",
+			"rows", updatedRows,
+			"elapsed_ms", uint64(time.Since(started).Milliseconds()))
+	}
+	return nil
+}
+
 func migrateSchema(connection *Connection) error {
 	state, err := readSchemaState(connection)
 	if err != nil {
@@ -827,6 +1664,14 @@ func migrateSchema(connection *Connection) error {
 	version := state.revision
 	if version > schemaVersion {
 		return state.ensureSupported()
+	}
+	started := time.Now()
+	var tuning *migrationTuningGuard
+	if version < schemaVersion {
+		if tuning, err = enterMigrationTuning(connection); err != nil {
+			return err
+		}
+		defer tuning.release()
 	}
 	if version == 0 {
 		if err := createBaselineSchema(connection); err != nil {
@@ -3527,43 +4372,7 @@ func migrateSchema(connection *Connection) error {
 	// Revision 153 is breaking: older readers cannot resolve spilled bodies,
 	// and older writers can replace the body without clearing its detail pointer.
 	if version < 153 {
-		if err := func() error {
-			transaction, err := connection.BeginWith(TransactionImmediate)
-			if err != nil {
-				return err
-			}
-			defer transaction.Rollback()
-			if _, err := transaction.Exec(`ALTER TABLE materialized_transcript_items ADD COLUMN detail_offset INTEGER;
-             ALTER TABLE materialized_transcript_items ADD COLUMN detail_len INTEGER;
-             ALTER TABLE materialized_transcript_items ADD COLUMN item_kind TEXT NOT NULL DEFAULT '';
-             ALTER TABLE materialized_transcript_items ADD COLUMN settled INTEGER NOT NULL DEFAULT 1;
-             ALTER TABLE materialized_transcript_items ADD COLUMN update_ordinal INTEGER NOT NULL DEFAULT 0;
-             UPDATE materialized_transcript_items
-             SET update_ordinal = COALESCE(latest_content_event_ordinal, position),
-                 item_kind = CASE WHEN json_valid(body_json)
-                     THEN COALESCE(json_extract(body_json, '$.kind'), '') ELSE '' END,
-                 settled = CASE
-                     WHEN NOT json_valid(body_json) THEN 1
-                     WHEN json_extract(body_json, '$.kind') IN ('agent', 'thought')
-                          AND COALESCE(json_extract(body_json, '$.streaming'), 0) != 0 THEN 0
-                     WHEN json_extract(body_json, '$.kind') = 'tool'
-                          AND COALESCE(json_extract(body_json, '$.call.status'), 'pending')
-                              IN ('pending', 'in_progress') THEN 0
-                     ELSE 1
-                 END;
-             CREATE INDEX materialized_transcript_update_ordinal
-                 ON materialized_transcript_items (session_id, update_ordinal, position, stable_id);
-             CREATE INDEX materialized_transcript_unsettled
-                 ON materialized_transcript_items (session_id, position, stable_id) WHERE settled = 0;
-             UPDATE schema_compatibility
-                 SET minimum_compatible_version = 153 WHERE singleton = 1;
-             INSERT INTO schema_migrations(version, applied_at)
-                 VALUES (153, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-             PRAGMA user_version=153;`); err != nil {
-				return err
-			}
-			return transaction.Commit()
-		}(); err != nil {
+		if err := migrateTranscriptMetadataV153(connection); err != nil {
 			return err
 		}
 	}
@@ -3603,6 +4412,192 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 155 is breaking: older daemons restage sessions without updating
+	// staged_aws_profile, leaving it out of sync with aws-config and AWS_PROFILE.
+	// The restart intent carries that selection until the worker is ready.
+	if version < 155 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if has, err := tableHasColumn(transaction, "sessions", "staged_aws_profile"); err != nil {
+				return err
+			} else if !has {
+				if _, err := transaction.Exec(`ALTER TABLE sessions ADD COLUMN staged_aws_profile TEXT;`); err != nil {
+					return err
+				}
+			}
+			if has, err := tableHasColumn(transaction, "worker_restart_intents", "staged_aws_profile"); err != nil {
+				return err
+			} else if !has {
+				if _, err := transaction.Exec(`ALTER TABLE worker_restart_intents ADD COLUMN staged_aws_profile TEXT;`); err != nil {
+					return err
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility
+                 SET minimum_compatible_version = 155 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (155, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=155;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 156 is breaking: older daemons ignore `region` and
+	// `aws_profile` on ec2_move_grants and would query or reconcile
+	// non-default-region grants against the wrong AWS region/profile.
+	if version < 156 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			for _, column := range []string{"region", "aws_profile"} {
+				if has, err := tableHasColumn(transaction, "ec2_move_grants", column); err != nil {
+					return err
+				} else if !has {
+					if _, err := transaction.Exec("ALTER TABLE ec2_move_grants ADD COLUMN " + column + " TEXT;"); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility
+                 SET minimum_compatible_version = 156 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (156, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=156;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 157 is breaking, for two reasons that ship together.
+	// Recorded target runtimes keep secret-sourced environment entries as
+	// `environment_references`: an older daemon rewrites `target_runtime_json`
+	// without the field, silently dropping those variables at the next launch.
+	// And a managed checkout's path derives from its descriptor, so its
+	// `project_directory` is NULL: an older daemon rejects such a record, and
+	// reads NULL as a bundle workspace.
+	// `target_secret_scrub_pending` marks a store upgraded from an earlier
+	// revision, whose recorded runtimes may hold resolved secrets the daemon
+	// rewrites once at its next start; a new store never gets the row.
+	// Work is O(rows of `subagent_sessions`), two triggers, and four existence
+	// probes; no large blob table is scanned. Existing
+	// `sessions.project_directory` values stay: a legacy sub-agent whose
+	// parent is gone has no other record of its path.
+	if version < 157 {
+		if err := func() error {
+			// The rewrite below frees pages that held resolved secrets: zero
+			// them, and drop the log frames that still hold the earlier page
+			// images. Both cost in proportion to the rows rewritten, unlike a
+			// `VACUUM` of a store that is gigabytes of transcripts. A reader
+			// holding the log leaves the truncation to the repair that
+			// follows this upgrade.
+			secure, err := enableSecureDelete(connection)
+			if err != nil {
+				return err
+			}
+			defer secure.restore()
+			scrubbed, err := func() (int64, error) {
+				transaction, err := connection.BeginWith(TransactionImmediate)
+				if err != nil {
+					return 0, err
+				}
+				defer transaction.Rollback()
+				// Reviewer launches recorded the profile's resolved
+				// environment, which the launch now takes from the live
+				// profile.
+				result, err := transaction.Exec(`UPDATE subagent_sessions
+                SET record_json = json_remove(record_json, '$.reviewer_launch.environment')
+              WHERE json_type(record_json, '$.reviewer_launch.environment') IS NOT NULL`)
+				if err != nil {
+					return 0, err
+				}
+				scrubbed, err := result.RowsAffected()
+				if err != nil {
+					return 0, err
+				}
+				if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS target_secret_scrub_pending (
+                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1)
+             ) STRICT;
+             INSERT OR IGNORE INTO target_secret_scrub_pending(singleton)
+                 SELECT 1 WHERE EXISTS(SELECT 1 FROM sessions)
+                     OR EXISTS(SELECT 1 FROM session_moves)
+                     OR EXISTS(SELECT 1 FROM retained_move_sources)
+                     OR EXISTS(SELECT 1 FROM environments)
+                     OR EXISTS(SELECT 1 FROM environment_workers);
+             DROP TRIGGER IF EXISTS project_discovery_insert;
+             DROP TRIGGER IF EXISTS project_discovery_update;
+             CREATE TRIGGER project_discovery_insert AFTER INSERT ON sessions
+                WHEN NEW.project_directory IS NOT NULL OR NEW.managed_worktree IS NOT NULL BEGIN
+                    INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                    VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                END;
+             CREATE TRIGGER project_discovery_update AFTER UPDATE OF project_directory,managed_worktree,target_template_id ON sessions
+                WHEN (NEW.project_directory IS NOT NULL OR NEW.managed_worktree IS NOT NULL) AND
+                    (NEW.project_directory IS NOT OLD.project_directory
+                    OR NEW.managed_worktree IS NOT OLD.managed_worktree
+                    OR NEW.target_template_id IS NOT OLD.target_template_id) BEGIN
+                    INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                    VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                END;
+             UPDATE schema_compatibility
+                 SET minimum_compatible_version = 157 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (157, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=157;`); err != nil {
+					return 0, err
+				}
+				return scrubbed, transaction.Commit()
+			}()
+			if err != nil {
+				return err
+			}
+			if scrubbed > 0 {
+				if _, err := truncateWAL(connection, "migration 157"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 158 is compatible: additive Move credential authority, ignored
+	// by older readers/writers; existing rows and formats remain unchanged.
+	if version < 158 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS pending_retired_logins (
+                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                 operation_id TEXT NOT NULL CHECK(length(trim(operation_id)) > 0),
+                 source_profile_id TEXT NOT NULL CHECK(length(trim(source_profile_id)) > 0),
+                 harness_kind TEXT NOT NULL CHECK(length(trim(harness_kind)) > 0),
+                 store_id TEXT NOT NULL CHECK(length(trim(store_id)) > 0),
+                 PRIMARY KEY (session_id, operation_id)
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (158, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=158;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
@@ -3614,17 +4609,23 @@ func migrateSchema(connection *Connection) error {
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
 	}
-	if recorded.Valid && recorded.Int64 == schemaVersion && version < schemaVersion {
-		slog.Info("database migrations applied",
-			"from_revision", version,
-			"to_revision", schemaVersion)
-	}
 	if !recorded.Valid || recorded.Int64 != schemaVersion {
 		ledger := "None"
 		if recorded.Valid {
 			ledger = fmt.Sprintf("Some(%d)", recorded.Int64)
 		}
 		return fmt.Errorf("Mjolnir database migration ledger %s does not match schema %d", ledger, schemaVersion)
+	}
+	if tuning != nil {
+		if err := tuning.finish(); err != nil {
+			return err
+		}
+	}
+	if version < schemaVersion {
+		slog.Info("database migrations applied",
+			"from_revision", version,
+			"to_revision", schemaVersion,
+			"elapsed_ms", uint64(time.Since(started).Milliseconds()))
 	}
 	return nil
 }
@@ -3773,9 +4774,11 @@ func schemaWithoutForeignKeys(connection *Connection, migrationContext string, r
 	return nil
 }
 
-// schemaForeignKeysHold is `!PRAGMA foreign_key_check.exists()`.
-func schemaForeignKeysHold(transaction *Transaction) (bool, error) {
-	violated, err := schemaRowExists(transaction, "PRAGMA foreign_key_check")
+// schemaForeignKeysHold is `!has_foreign_key_violation_for_tables(..)`:
+// no foreign key of rebuiltTables, or of a table referencing one, is
+// violated.
+func schemaForeignKeysHold(transaction *Transaction, rebuiltTables ...string) (bool, error) {
+	violated, err := hasForeignKeyViolationForTables(transaction, rebuiltTables)
 	return !violated, err
 }
 
@@ -3854,7 +4857,7 @@ func migrateNitroTargetKind(connection *Connection) error {
              CREATE INDEX environment_worker_identity ON environment_workers(worker_session_id);`); err != nil {
 				return err
 			}
-			if hold, err := schemaForeignKeysHold(transaction); err != nil {
+			if hold, err := schemaForeignKeysHold(transaction, "session_targets", "environment_workers"); err != nil {
 				return err
 			} else if !hold {
 				return errors.New("foreign key violation in the Nitro target-kind migration")
@@ -3918,7 +4921,7 @@ func migrateParkedSessionState(connection *Connection) error {
 						return err
 					}
 				}
-				if hold, err := schemaForeignKeysHold(transaction); err != nil {
+				if hold, err := schemaForeignKeysHold(transaction, "sessions"); err != nil {
 					return err
 				} else if !hold {
 					return errors.New("foreign key violation in the parked-state migration")
@@ -3989,7 +4992,7 @@ func migrateOpencodeHarnessKind(connection *Connection) error {
 					}
 				}
 			}
-			if hold, err := schemaForeignKeysHold(transaction); err != nil {
+			if hold, err := schemaForeignKeysHold(transaction, "sessions", "hidden_native_sessions"); err != nil {
 				return err
 			} else if !hold {
 				return errors.New("foreign key violation in OpenCode migration")
@@ -4056,7 +5059,7 @@ func migrateMimoHarnessKind(connection *Connection) error {
 					}
 				}
 			}
-			if hold, err := schemaForeignKeysHold(transaction); err != nil {
+			if hold, err := schemaForeignKeysHold(transaction, "sessions", "hidden_native_sessions"); err != nil {
 				return err
 			} else if !hold {
 				return errors.New("foreign key violation in MiMo Code migration")
@@ -4125,7 +5128,7 @@ func admitHarnessKind(connection *Connection, previous string, added string, rev
 					}
 				}
 			}
-			if hold, err := schemaForeignKeysHold(transaction); err != nil {
+			if hold, err := schemaForeignKeysHold(transaction, "sessions", "hidden_native_sessions"); err != nil {
 				return err
 			} else if !hold {
 				return fmt.Errorf("foreign key violation while admitting harness %s", added)
@@ -4191,7 +5194,7 @@ func removeHarnessConstraints(connection *Connection) error {
 				}
 			}
 		}
-		if hold, err := schemaForeignKeysHold(transaction); err != nil {
+		if hold, err := schemaForeignKeysHold(transaction, "sessions", "hidden_native_sessions"); err != nil {
 			return err
 		} else if !hold {
 			return errors.New("foreign key violation while removing harness constraints")
@@ -4266,7 +5269,7 @@ func migrateStartupCleanupState(connection *Connection) error {
 						return err
 					}
 				}
-				if hold, err := schemaForeignKeysHold(transaction); err != nil {
+				if hold, err := schemaForeignKeysHold(transaction, "sessions"); err != nil {
 					return err
 				} else if !hold {
 					return errors.New("foreign key violation in the startup-cleanup migration")

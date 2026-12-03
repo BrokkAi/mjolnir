@@ -184,7 +184,7 @@ func reviewerStageTOML(source, home string, edit func(config map[string]any)) er
 		return err
 	}
 	config := map[string]any{}
-	if err := toml.Unmarshal(data, &config); err != nil {
+	if _, err := core.DecodeTOML(string(data), &config); err != nil {
 		return fmt.Errorf("parse staged reviewer TOML configuration: %w", err)
 	}
 	edit(config)

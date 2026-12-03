@@ -504,6 +504,8 @@ const MessageTailBytes = 2 * 1024
 // refused.
 const MaxMessages = 256
 
+const trimMiddleMarkerSuffix = " bytes omitted from the middle of this message ...]\n"
+
 // TrimMiddle keeps the first MessageHeadBytes and last MessageTailBytes of a
 // long message, with the omitted byte count in between.
 func TrimMiddle(text string) string {
@@ -512,8 +514,8 @@ func TrimMiddle(text string) string {
 	}
 	headEnd := agentFloorCharBoundary(text, MessageHeadBytes)
 	tailStart := agentCeilCharBoundary(text, len(text)-MessageTailBytes)
-	return fmt.Sprintf("%s\n[... %d bytes omitted from the middle of this message ...]\n%s",
-		text[:headEnd], tailStart-headEnd, text[tailStart:])
+	return fmt.Sprintf("%s\n[... %d%s%s",
+		text[:headEnd], tailStart-headEnd, trimMiddleMarkerSuffix, text[tailStart:])
 }
 
 func (h *ContextHistory) userBytes() int {

@@ -447,7 +447,7 @@ func missingProgramExecutor() *testExecutor {
 // words, which command could not run, what it would have checked, and why.
 // Hard-won: eea74e3f: Setup and doctor hid why a missing Podman check could not run.
 func TestAMissingPodmanIsReportedAsACommandThatCouldNotRun(t *testing.T) {
-	_, err := VerifyLocalPodman(missingProgramExecutor())
+	_, err := verifyPodman(podmanHost{}, missingProgramExecutor())
 	if err == nil {
 		t.Fatal("verification succeeded without podman")
 	}
@@ -469,22 +469,17 @@ func TestAMissingPodmanIsReportedAsACommandThatCouldNotRun(t *testing.T) {
 	}
 }
 
-func TestPodmanPreflightAcceptsARemoteRootlessPodmanMachine(t *testing.T) {
+func TestLocalPodmanPreflightRefusesMacosWithoutRunningPodman(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS only")
 	}
-	executor := newPodmanPreflightExecutor(
-		podmanOutput("podman version 5.4.2\n"),
-		podmanOutput(rootlessMachineInfo()),
-	)
-
-	preflight, err := VerifyLocalPodman(executor)
-	if err != nil {
-		t.Fatalf("macOS Podman machine is supported: %v", err)
+	executor := newPodmanPreflightExecutor()
+	_, err := VerifyLocalPodman(executor)
+	if !errors.As(err, new(PodmanUnsupportedOnMacos)) {
+		t.Fatalf("%v", err)
 	}
-
-	if preflight.Version != "5.4.2" {
-		t.Fatal(preflight.Version)
+	if len(executor.seen) != 0 {
+		t.Fatalf("%v", executor.seen)
 	}
 }
 
@@ -494,7 +489,7 @@ func TestPodmanPreflightReportsARootfulPodmanAsNotRootless(t *testing.T) {
 		podmanOutput(rootfulPodmanInfo()),
 	)
 
-	_, err := VerifyLocalPodman(executor)
+	_, err := verifyPodman(podmanHost{}, executor)
 
 	if postcondition, ok := FailedPodmanPostcondition(err); !ok || postcondition != PodmanPostconditionRootless {
 		t.Fatalf("%v", err)
@@ -506,7 +501,7 @@ func TestPodmanPreflightReportsARootfulPodmanAsNotRootless(t *testing.T) {
 	if !strings.Contains(message, "reports rootful mode") {
 		t.Fatal(message)
 	}
-	if !strings.Contains(message, "podman machine set --rootful=false") {
+	if !strings.Contains(message, "Run Mjolnir as the ordinary user") {
 		t.Fatal(message)
 	}
 	if strings.Contains(message, "Podman on macOS always uses a Linux VM") {
@@ -520,7 +515,7 @@ func TestPodmanPreflightReportsAnIncompleteUIDMap(t *testing.T) {
 		podmanOutput(podmanInfoJSON(true, false, []uidMapping{{0, 1000, 1}})),
 	)
 
-	_, err := VerifyLocalPodman(executor)
+	_, err := verifyPodman(podmanHost{}, executor)
 
 	if postcondition, ok := FailedPodmanPostcondition(err); !ok || postcondition != PodmanPostconditionUIDMap {
 		t.Fatalf("%v", err)
@@ -543,7 +538,7 @@ func TestPodmanPreflightRejectsARemoteClientOnALinuxHost(t *testing.T) {
 		podmanOutput(rootlessMachineInfo()),
 	)
 
-	_, err := VerifyLocalPodman(executor)
+	_, err := verifyPodman(podmanHost{}, executor)
 
 	if postcondition, ok := FailedPodmanPostcondition(err); !ok || postcondition != PodmanPostconditionRemote {
 		t.Fatalf("%v", err)
@@ -559,7 +554,7 @@ func TestPodmanPreflightReportsUnparsableInfo(t *testing.T) {
 		podmanOutput("not json\n"),
 	)
 
-	_, err := VerifyLocalPodman(executor)
+	_, err := verifyPodman(podmanHost{}, executor)
 
 	if postcondition, ok := FailedPodmanPostcondition(err); !ok || postcondition != PodmanPostconditionInfo {
 		t.Fatalf("%v", err)
@@ -687,7 +682,7 @@ func TestDockerPreflightDistinguishesUnenforceableLimitsFromUnknownCapabilities(
 func TestPodmanPreflightRejectsUnsupportedVersionWithUpgradeRemediation(t *testing.T) {
 	executor := newPodmanPreflightExecutor(podmanOutput("podman version 3.4.7\n"))
 
-	_, err := VerifyLocalPodman(executor)
+	_, err := verifyPodman(podmanHost{}, executor)
 	message := err.Error()
 	if !strings.Contains(message, "Podman 4.0.0 or newer") {
 		t.Fatal(message)
@@ -708,7 +703,7 @@ func TestPodmanPreflightAcceptsSupportedFourSeriesReleases(t *testing.T) {
 			podmanOutput(fmt.Sprintf("podman version %s\n", version)),
 			podmanOutput(rootlessPodmanInfo()),
 		)
-		preflight, err := VerifyLocalPodman(executor)
+		preflight, err := verifyPodman(podmanHost{}, executor)
 		if err != nil {
 			t.Fatalf("Podman %s: %v", version, err)
 		}
@@ -828,34 +823,22 @@ func TestSSHPodmanPreflightWarnsWhenLingerCheckIsUnavailable(t *testing.T) {
 	}
 }
 
-// A Mac reached over SSH runs Podman through its Podman machine, which
-// `podman info` reports as a remote service, and has no `loginctl`. A Linux
-// host that reports a remote service still points at another host's engine.
-// Hard-won: 2096c275d: an SSH Mac's Podman machine was refused as a remote engine.
-func TestSSHPodmanPreflightAcceptsThePodmanMachineOfAMacHostOnly(t *testing.T) {
-	machineOn := func(platform string) *podmanPreflightExecutor {
-		return newPodmanPreflightExecutor(batchedSSHProbes(
-			ProbeFixture{"version", 0, "podman version 6.1.4\n", ""},
-			ProbeFixture{"platform", 0, platform, ""},
-			ProbeFixture{"info", 0, rootlessMachineInfo(), ""},
-			ProbeFixture{"linger", 127, "", "sh: loginctl: command not found\n"},
-		))
-	}
-
+func TestSSHPodmanPreflightRefusesDarwinAndRemoteLinuxEngines(t *testing.T) {
 	ssh := testSSH()
-	preflight, err := VerifySSHPodman(&ssh, machineOn("Darwin\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if preflight.Version != "6.1.4" {
-		t.Fatal(preflight.Version)
-	}
-	if len(preflight.Warnings) != 0 {
-		t.Fatalf("%v", preflight.Warnings)
+	mac := newPodmanPreflightExecutor(batchedSSHProbes(
+		ProbeFixture{"platform", 0, "Darwin\n", ""},
+	))
+	if _, err := VerifySSHPodman(&ssh, mac); !errors.As(err, new(PodmanUnsupportedOnMacos)) {
+		t.Fatalf("%v", err)
 	}
 
-	_, err = VerifySSHPodman(&ssh, machineOn("Linux\n"))
-	if err == nil || !strings.Contains(err.Error(), "serviceIsRemote=true") {
+	linux := newPodmanPreflightExecutor(batchedSSHProbes(
+		ProbeFixture{"platform", 0, "Linux\n", ""},
+		ProbeFixture{"version", 0, "podman version 6.1.4\n", ""},
+		ProbeFixture{"info", 0, rootlessMachineInfo(), ""},
+	))
+	_, err := VerifySSHPodman(&ssh, linux)
+	if postcondition, ok := FailedPodmanPostcondition(err); !ok || postcondition != PodmanPostconditionRemote {
 		t.Fatalf("%v", err)
 	}
 }
@@ -1049,6 +1032,58 @@ func TestBatchedPreflightParserKeepsMultilineAndNoisyProbeOutput(t *testing.T) {
 	}
 	if got := strings.TrimSpace(preflightLossy(info.Stderr)); got != "no trailing newline" {
 		t.Fatal(got)
+	}
+}
+
+func TestTheSharedPreflightProbeHelperFramesLargeNoisyOutputFromARealShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix only")
+	}
+	// Both streams exceed a pipe buffer, so a helper that wrote all of one
+	// before reading the other would deadlock here.
+	script := ProbeHelperSh + "probe big sh -c 'i=0; while [ $i -lt 4000 ]; do echo \"line $i of stdout padding padding\"; echo \"line $i of stderr padding padding\" >&2; i=$((i+1)); done; exit 7'\nprobe after true\nexit 0\n"
+	command := core.NewCommandSpec("sh", []string{"-c", script})
+	output, err := core.ProcessExecutor{}.Execute(&command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatal(output.Status)
+	}
+	if len(output.Stdout) <= 64*1024 {
+		t.Fatal(len(output.Stdout))
+	}
+
+	probes := ParseFramedProbes(output.Stdout, DefaultProbeFrames)
+
+	big, ok := probes["big"]
+	if !ok {
+		t.Fatalf("%v", probes)
+	}
+	if big.Status != 7 {
+		t.Fatal(big.Status)
+	}
+	stdout := preflightLines(preflightLossy(big.Stdout))
+	stderr := preflightLines(preflightLossy(big.Stderr))
+	if len(stdout) != 4000 {
+		t.Fatal(len(stdout))
+	}
+	if len(stderr) != 4000 {
+		t.Fatal(len(stderr))
+	}
+	if got := stdout[len(stdout)-1]; got != "line 3999 of stdout padding padding" {
+		t.Fatal(got)
+	}
+	if got := stderr[len(stderr)-1]; got != "line 3999 of stderr padding padding" {
+		t.Fatal(got)
+	}
+	after, ok := probes["after"]
+	if !ok || after.Status != 0 {
+		t.Fatalf("%v", probes)
+	}
+	// The Podman preflight is this helper plus its own probes.
+	if !strings.HasPrefix(SSHPodmanPreflightScript, "\n"+ProbeHelperSh) {
+		t.Fatalf("%q", SSHPodmanPreflightScript)
 	}
 }
 

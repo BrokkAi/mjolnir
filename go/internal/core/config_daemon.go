@@ -12,8 +12,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 )
 
 // DaemonConfig is the [daemon] table, which selects where the daemon runs.
@@ -81,7 +79,7 @@ func DaemonConfigLoadPlacement(path string) (DaemonConfig, error) {
 		return DaemonConfig{}, fmt.Errorf("read placement %s: %w", path, err)
 	}
 	var document map[string]any
-	metadata, err := toml.Decode(string(contents), &document)
+	metadata, err := DecodeTOML(string(contents), &document)
 	if err != nil {
 		return DaemonConfig{}, fmt.Errorf("parse placement %s: %w", path, err)
 	}

@@ -13,6 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -30,6 +33,9 @@ type sessionConfiguration int
 
 const (
 	sessionConfigurationOpening sessionConfiguration = iota
+	// sessionConfigurationOpeningReload: a committed reload's replacement
+	// harness is opening; any failure is a failure after commit.
+	sessionConfigurationOpeningReload
 	sessionConfigurationReady
 	sessionConfigurationReopening
 )
@@ -60,19 +66,41 @@ func (systemCoordinatorClock) at(deadline time.Time) (<-chan time.Time, func()) 
 type harnessStartup struct {
 	// deadline is zero when no startup is pending.
 	deadline time.Time
+	phase    startupPhase
 	clock    coordinatorClock
 }
+
+// startupPhase is how far the harness has come opening its session; the
+// phases are ordered.
+type startupPhase int
+
+const (
+	startupPhaseLaunching startupPhase = iota
+	startupPhaseInitialized
+	startupPhaseOpened
+)
 
 func newHarnessStartup() harnessStartup {
 	return newHarnessStartupOn(systemCoordinatorClock{})
 }
 
 func newHarnessStartupOn(clock coordinatorClock) harnessStartup {
-	return harnessStartup{deadline: clock.now().Add(core.NativeSessionStartupTimeout), clock: clock}
+	return harnessStartup{
+		deadline: clock.now().Add(core.NativeSessionStartupTimeout),
+		phase:    startupPhaseLaunching,
+		clock:    clock,
+	}
 }
 
-func (s *harnessStartup) observeEvent(restarting, ready bool) {
+// observeEvent takes one recorded event: a restart, the startup milestone
+// it reached (nil for none), and whether the session is now ready.
+func (s *harnessStartup) observeEvent(restarting bool, phase *startupPhase, ready bool) {
+	// The ACP runtime serializes bridge retirement, restart, and milestones
+	// on one event stream. A restart begins the next launch's sequence.
 	if restarting {
+		*s = newHarnessStartupOn(s.clock)
+	} else if !s.deadline.IsZero() && phase != nil && *phase > s.phase {
+		s.phase = *phase
 		s.deadline = s.clock.now().Add(core.NativeSessionStartupTimeout)
 	}
 	if ready {
@@ -82,10 +110,10 @@ func (s *harnessStartup) observeEvent(restarting, ready bool) {
 
 // runRelayCoordinatorWithShells runs the coordinator of a started harness,
 // with the completed-turn classifier this worker resolves for itself.
-func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, kimiTasks *KimiTaskMonitor, antigravityTasks *AntigravityTaskMonitor, capture *WorkObserver, startup harnessStartup) error {
+func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, capture *WorkObserver, startup harnessStartup, antigravityRefresh *antigravityRefreshChannel) error {
 	verdict := verdictClientResolve(ctx, nil)
 	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		&taskMonitors{kimi: kimiTasks, antigravity: antigravityTasks}, verdict, capture, &startup)
+		monitors, verdict, capture, &startup, antigravityRefresh)
 }
 
 // runRelayCoordinatorWithVerdict runs the coordinator with the given
@@ -94,13 +122,69 @@ func runRelayCoordinatorWithShells(ctx context.Context, relay *RelayCell, events
 // arguments.
 func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, kimiTasks *KimiTaskMonitor, verdict *VerdictClient, capture *WorkObserver) error {
 	return runRelayCoordinator(ctx, relay, events, dispatchWakes, commands, userShells,
-		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil)
+		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil, nil)
 }
 
 // taskMonitors are the native task trackers the coordinator serves.
 type taskMonitors struct {
+	// claudeMCP is the utility service's controller, kept across reloads.
+	claudeMCP   *ClaudeMCPController
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
+	// abandonedScans are the scans of Antigravity monitors a reload
+	// replaced, still running. Rust aborts them and never waits; Go has no
+	// drop, so they stay here until a poll tick finds them finished, and
+	// close joins the rest.
+	abandonedScans []*core.JoinHandle[antigravityScan]
+}
+
+// newTaskMonitors are the monitors a harness needs, reading the home of its
+// credential endpoint.
+func newTaskMonitors(harness core.HarnessKind, credentials credentialEndpointResult) *taskMonitors {
+	home := kimiHome{path: credentials.endpoint.Home, err: credentials.err}
+	if credentials.err != nil {
+		home.path = ""
+	}
+	switch harness {
+	case core.HarnessKindKimi:
+		return &taskMonitors{kimi: newKimiTaskMonitor(home)}
+	case core.HarnessKindAntigravity:
+		return &taskMonitors{antigravity: newAntigravityTaskMonitor(home)}
+	}
+	return &taskMonitors{}
+}
+
+// close stops the monitors and joins the scans they started, including
+// those of replaced monitors, as the runtime joins Rust's blocking tasks
+// when the worker exits.
+func (m *taskMonitors) close() {
+	if m.antigravity != nil {
+		m.antigravity.close()
+	}
+	joinAntigravityScans(m.abandonedScans)
+	m.abandonedScans = nil
+}
+
+// replace installs next in place of the current monitors without waiting
+// for them, as Rust drops its monitors: the replaced Antigravity monitor is
+// detached and its scans still running move to abandonedScans, which poll
+// ticks reap and close joins. Every replacement goes through here, so none
+// can lose a scan.
+func (m *taskMonitors) replace(next *taskMonitors) {
+	abandoned := m.abandonedScans
+	if m.antigravity != nil {
+		abandoned = append(abandoned, m.antigravity.release()...)
+	}
+	claudeMCP := m.claudeMCP
+	*m = *next
+	m.claudeMCP = claudeMCP
+	m.abandonedScans = append(m.abandonedScans, abandoned...)
+}
+
+// reapAbandonedScans closes the followers of replaced monitors' scans that
+// have finished.
+func (m *taskMonitors) reapAbandonedScans() {
+	m.abandonedScans = reapAntigravityScans(m.abandonedScans)
 }
 
 func (m *taskMonitors) prepareEvent(ctx context.Context, relay *RelayCell, event *core.RuntimeEvent) error {
@@ -172,10 +256,18 @@ func coordinatorTimerAt(at time.Time) (<-chan time.Time, func()) {
 // runRelayCoordinator records runtime events and dispatches commands until
 // the ACP runtime stops, the harness fails to start, or ctx is cancelled
 // (Rust: the task is aborted).
-func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup) error {
+func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan core.RuntimeEvent, dispatchWakes *dispatchWakeChannel, commands *commandChannel, userShells *UserShellRegistry, monitors *taskMonitors, verdict *VerdictClient, capture *WorkObserver, startup *harnessStartup, antigravityRefresh *antigravityRefreshChannel) error {
 	// The coordinator owns the receiving side of the dispatch wakes: once it
 	// stops, a sender sees the closed channel.
 	defer dispatchWakes.closeReceiver()
+	// The monitors are the coordinator's: it joins their scans on return.
+	defer monitors.close()
+	// It owns the idle reservations' refresh requests the same way.
+	var antigravityRefreshes <-chan chan *uint64
+	if antigravityRefresh != nil {
+		defer antigravityRefresh.closeReceiver()
+		antigravityRefreshes = antigravityRefresh.requests
+	}
 	// Rust moves the user shell registry into the coordinator, so it drops
 	// (cancels the shells still running) when the coordinator returns.
 	if userShells != nil {
@@ -248,18 +340,12 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 	}
 	inFlight := map[string]core.RelayCommand{}
 	configuration := sessionConfigurationOpening
-	var kimiPoll <-chan time.Time
-	if monitors.kimi != nil {
-		ticker := time.NewTicker(kimiTaskPollInterval)
-		defer ticker.Stop()
-		kimiPoll = ticker.C
-	}
-	var antigravityPoll <-chan time.Time
-	if monitors.antigravity != nil {
-		ticker := time.NewTicker(antigravityTaskPollInterval)
-		defer ticker.Stop()
-		antigravityPoll = ticker.C
-	}
+	// An in-place harness reload can replace the monitors, so both tickers
+	// run and each arm waits only while its monitor exists.
+	kimiTicker := time.NewTicker(kimiTaskPollInterval)
+	defer kimiTicker.Stop()
+	antigravityTicker := time.NewTicker(antigravityTaskPollInterval)
+	defer antigravityTicker.Stop()
 	loginReads := make(chan loginReadResult, 1)
 	loginPending := false
 	guard = relay.Lock()
@@ -324,6 +410,9 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 		cutHeld := guard.WorkerWritesHeld()
 		held := cutHeld || guard.ClosePending()
 		guard.Unlock()
+		if held && monitors.antigravity != nil {
+			monitors.antigravity.failIdleWaiters()
+		}
 		if !cutHeld {
 			guard := relay.Lock()
 			pendingSettle := guard.HasPendingAntigravityTurnSettle()
@@ -475,9 +564,18 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			fired, stop := coordinatorTimerAt(stopTimer.wake)
 			stopC, stops = fired, append(stops, stop)
 		}
-		kimiC, antigravityC := kimiPoll, antigravityPoll
-		if held {
-			kimiC, antigravityC = nil, nil
+		var kimiC, antigravityC <-chan time.Time
+		var antigravityScanC <-chan struct{}
+		if !held {
+			if monitors.kimi != nil {
+				kimiC = kimiTicker.C
+			}
+			if monitors.antigravity != nil {
+				antigravityC = antigravityTicker.C
+				antigravityScanC = monitors.antigravity.scanDone()
+			} else if len(monitors.abandonedScans) > 0 {
+				antigravityC = antigravityTicker.C
+			}
 		}
 		var verdictC <-chan verdictTaskResult
 		if verdictPending > 0 && !held {
@@ -506,7 +604,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				}
 				return false, dispatch()
 			}
-			cause := fmt.Sprintf("the harness did not open its session within %ds; use Restart agent to retry in the existing environment",
+			cause := fmt.Sprintf("the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment",
 				int64(core.NativeSessionStartupTimeout/time.Second))
 			guard := relay.Lock()
 			// A control request may have acquired a cut since cutHeld was
@@ -537,6 +635,9 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			// The worker ends here: the runtime owner stops ACP and the exit
 			// record carries the typed failure, so the daemon stops
 			// restarting this harness and reports why.
+			if _, err := reloadFailureResolution(relay, cause); err != nil {
+				return false, err
+			}
 			shutdownVerdicts()
 			return false, core.WorkerHarnessStartupFailure{Message: cause}
 		}
@@ -632,7 +733,31 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, monitors.kimi.refresh(ctx, relay, false)
 		}
 		onAntigravityPoll := func() (bool, error) {
-			return false, monitors.antigravity.refresh(ctx, relay, false)
+			// Each tick also closes the followers of replaced monitors' scans
+			// that have finished, so they hold their connections at most one
+			// tick.
+			monitors.reapAbandonedScans()
+			if monitors.antigravity == nil {
+				return false, nil
+			}
+			return false, monitors.antigravity.startPeriodicPoll(relay)
+		}
+		onAntigravityScan := func() (bool, error) {
+			return false, monitors.antigravity.finishInFlightScan(relay)
+		}
+		onAntigravityRefresh := func(reply chan *uint64) (bool, error) {
+			switch {
+			case held:
+				reply <- nil
+			case monitors.antigravity != nil:
+				return false, monitors.antigravity.requestIdleReservationRefresh(relay, reply)
+			default:
+				guard := relay.Lock()
+				epoch := guard.AntigravityHookEpoch()
+				guard.Unlock()
+				reply <- &epoch
+			}
+			return false, nil
 		}
 		onLoginRead := func(result loginReadResult) (bool, error) {
 			loginPending = false
@@ -740,6 +865,10 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 				action = onStop
 			case <-kimiC:
 				action = onKimiPoll
+			case reply := <-antigravityRefreshes:
+				action = func() (bool, error) { return onAntigravityRefresh(reply) }
+			case <-antigravityScanC:
+				action = onAntigravityScan
 			case <-antigravityC:
 				action = onAntigravityPoll
 			case <-verdictPoll:
@@ -1030,8 +1159,218 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	} else if err := monitors.prepareEvent(ctx, relay, &event); err != nil {
 		return false, err
 	}
+	var reload *HarnessReload
+	if restarting, ok := event.(core.RuntimeEventHarnessRestarting); ok && restarting.Reload != nil {
+		reload, _ = restarting.Reload.(*HarnessReload)
+		restarting.Reload = nil
+		event = restarting
+	}
 	trackUserShellCompletion(userShells, event)
-	return recordRuntimeEventWithStartup(relay, inFlight, event, sessionConfiguration, workFacts, startup)
+	stopped, err := recordRuntimeEventWithStartup(relay, inFlight, event, sessionConfiguration, workFacts, startup)
+	if reload != nil {
+		if transition, applied, ok := reload.take(); ok {
+			var runtime *AppliedReloadRuntime
+			if err == nil {
+				runtime, err = applyHarnessReloadTransition(ctx, relay, monitors, transition)
+			}
+			if err == nil {
+				if runtime != nil {
+					*sessionConfiguration = sessionConfigurationOpeningReload
+					// Overlay and configurators belong to preparation; only
+					// the replacement bridge's startup consumes this
+					// deadline.
+					if startup != nil {
+						*startup = newHarnessStartupOn(startup.clock)
+					}
+				}
+				applied <- reloadOutcome{runtime: runtime}
+				return stopped, nil
+			}
+			resolution, resolveErr := reloadFailureResolution(relay, err.Error())
+			if resolveErr != nil {
+				return false, resolveErr
+			}
+			committed := resolution.Kind == ReloadResolutionFailedAfterCommit
+			applied <- reloadOutcome{failure: &resolution}
+			if committed {
+				return false, core.WorkerHarnessStartupFailure{Message: err.Error()}
+			}
+			return false, err
+		}
+	}
+	return stopped, err
+}
+
+// reloadFailureResolution classifies a reload failure: after the candidate
+// was committed it is recorded on the hold as FailedAfterCommit, before it
+// it is a refusal that leaves the old state standing.
+//
+// The write-ahead record on disk is the commit boundary: once it exists the
+// reload is committed even if the relay never recorded it (a failure
+// persisting Committed, or syncing the record's directory), and recording the
+// failure on the hold is best effort.
+func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution, error) {
+	guard := relay.Lock()
+	defer guard.Unlock()
+	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
+	pendingExists := statErr == nil
+	operation, store, committed := guard.committedReloadOperation()
+	if pendingExists || committed {
+		identified := committed
+		if !committed {
+			state := guard.OperationalState()
+			if state.InPlaceMoveHold != nil && state.StoreID != nil {
+				operation, store, identified = state.InPlaceMoveHold.OperationID, *state.StoreID, true
+			}
+		}
+		if identified {
+			if err := guard.markInPlaceHarnessFailedAfterCommit(operation, store, message); err != nil {
+				slog.Warn("could not persist post-commit reload failure", "error", err)
+			}
+		}
+		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: message}, nil
+	}
+	return ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: message}, nil
+}
+
+// applyHarnessReloadTransition installs an in-place reload's harness state
+// at its HarnessRestarting. With a commit action it first commits and applies
+// a staged candidate (the write-ahead record, then the hold's Committed
+// phase, then the overlay) or publishes a legacy launch, runs the profile
+// configurators and writes the supervisor spec. It then swaps the shared
+// credential endpoint, which drains in-flight Stop hooks, sets the relay
+// policies, retires the old harness's process state, reads the committed
+// login, and replaces the task monitors. The replacement bridge starts only
+// after this returns; the runtime it returns is what that bridge runs with,
+// nil without a commit action.
+func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitors *taskMonitors, transition *HarnessReloadTransition) (*AppliedReloadRuntime, error) {
+	var runtime *AppliedReloadRuntime
+	if action := transition.commit; action != nil {
+		transition.commit = nil
+		setup, ok := action.claim()
+		if !ok {
+			return nil, errors.New("the in-place harness reload was abandoned before it applied")
+		}
+		root := action.root
+		pending := action.pending
+		launchConfig := action.launchConfig
+		environment := action.environment
+		supervisorSpec := action.supervisorSpec
+		staged := pending.CandidateID != ""
+		if staged {
+			// The setup is kept: the committed reload publishes it by name.
+			name := filepath.Base(setup.path)
+			pending.GitSetupName = &name
+			committed, err := core.SpawnBlocking(func() error {
+				return commitPendingReload(root, &pending)
+			}).Join(ctx)
+			if err == nil {
+				err = committed
+			}
+			if err != nil {
+				return nil, err
+			}
+			guard := relay.Lock()
+			err = guard.markInPlaceHarnessCommitted(pending.OperationID, pending.ExpectedStoreID)
+			guard.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			applied, err := core.SpawnBlocking(func() error {
+				if err := syncPendingReloadDir(root); err != nil {
+					return err
+				}
+				_, err := applyCommittedReload(root, &pending)
+				return err
+			}).Join(ctx)
+			if err == nil {
+				err = applied
+			}
+			if err != nil {
+				return nil, err
+			}
+		} else if err := publishGitSetup(root, setup); err != nil {
+			// Rust keeps the setup before it publishes, so a failure leaves it.
+			return nil, err
+		}
+		before := maps.Clone(launchConfig.Environment)
+		// Rust runs the configurators under a fresh cancellation token.
+		registered, boundary, mailbox, err := applyProfileConfiguration(context.WithoutCancel(ctx), root, &launchConfig,
+			action.capabilities, environment, nil)
+		if err != nil {
+			return nil, err
+		}
+		applyProfileEnvironmentDelta(&launchConfig, before, environment, &supervisorSpec)
+		if !staged {
+			if launchConfig.NoGithubCredentials {
+				if err := core.RemoveGithubToken(filepath.Join(root, "github-token")); err != nil {
+					return nil, err
+				}
+			}
+			if err := action.diskLaunch.Write(filepath.Join(root, "launch.json")); err != nil {
+				return nil, err
+			}
+		}
+		supervisorPath := filepath.Join(root, "acp-supervisor.json")
+		written, err := core.SpawnBlocking(func() error {
+			data, err := core.SerdeJSON(&supervisorSpec)
+			if err != nil {
+				return err
+			}
+			return atomicPrivateWrite(supervisorPath, data)
+		}).Join(ctx)
+		if err == nil {
+			err = written
+		}
+		if err != nil {
+			return nil, err
+		}
+		transition.boundaryMailboxHookAvailable = boundary
+		transition.mailboxDeliveryMode = mailbox
+		claudeMCPActive := false
+		if monitors.claudeMCP != nil {
+			if claudeMCPActive, err = monitors.claudeMCP.reconcile(launchConfig.Harness, environment); err != nil {
+				return nil, err
+			}
+		}
+		var claudeSocket *ClaudeMcpSocket
+		if claudeMCPActive {
+			claudeSocket = launchClaudeMcpSocket(root, launchConfig.Harness, registered)
+		}
+		runtime = &AppliedReloadRuntime{
+			committed:         staged,
+			environment:       environment,
+			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
+			claudeMCPSocket:   claudeSocket,
+			managedSubagent:   action.capabilities.managedSubagent,
+		}
+	}
+	// Stop holds the endpoint read guard until it applies its SQLite sample.
+	// Drain those hooks before retiring state they may have just written.
+	transition.sharedCredentials.set(transition.credentials)
+	guard := relay.Lock()
+	guard.SetTurnVerdictHarness(transition.harness)
+	guard.authenticationLoginPath = transition.claudeLoginPath
+	guard.SetSteeringDeliveryMode(transition.harness, transition.boundaryMailboxHookAvailable)
+	guard.updateMailboxDeliveryMode(transition.mailboxDeliveryMode)
+	guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(transition.harness))
+	guard.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(transition.harness))
+	err := guard.retireHarnessProcessState()
+	loginIdentity := guard.loginIdentity
+	guard.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if transition.credentials.err == nil {
+		endpoint := transition.credentials.endpoint
+		if err := observeInitialLogin(ctx, &endpoint, loginIdentity); err != nil {
+			slog.Warn("could not read committed login before harness restart", "error", err)
+		}
+	} else {
+		loginIdentity.observeFile(nil)
+	}
+	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))
+	return runtime, nil
 }
 
 func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, sessionConfiguration *sessionConfiguration, workFacts *core.WorkFacts, startup *harnessStartup) (bool, error) {
@@ -1042,8 +1381,42 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 	case core.RuntimeEventSessionConfigured:
 		configured = true
 	}
+	var milestone *startupPhase
+	switch event := event.(type) {
+	case core.RuntimeEventConnected:
+		if event.ProtocolVersion != nil && event.Capabilities != nil {
+			initialized := startupPhaseInitialized
+			milestone = &initialized
+		}
+	case core.RuntimeEventSessionStarted, core.RuntimeEventContextCleared:
+		opened := startupPhaseOpened
+		milestone = &opened
+	}
+	reloadOpening := *sessionConfiguration == sessionConfigurationOpeningReload
+	if !reloadOpening && !sessionConfiguration.isReady() {
+		guard := relay.Lock()
+		_, _, reloadOpening = guard.committedReloadOperation()
+		guard.Unlock()
+	}
+	if reloadOpening {
+		var message *string
+		switch event := event.(type) {
+		case core.RuntimeEventSessionFault:
+			message = &event.Message
+		case core.RuntimeEventStopped:
+			stopped := "ACP runtime stopped before replacement harness opened"
+			message = &stopped
+		}
+		if message != nil {
+			if _, err := reloadFailureResolution(relay, *message); err != nil {
+				return false, err
+			}
+			return false, core.WorkerHarnessStartupFailure{Message: *message}
+		}
+	}
 	var failure error
-	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil && *sessionConfiguration == sessionConfigurationOpening {
+	if fault, ok := event.(core.RuntimeEventSessionFault); ok && startup != nil &&
+		(*sessionConfiguration == sessionConfigurationOpening || *sessionConfiguration == sessionConfigurationOpeningReload) {
 		cause, diagnostics, _ := strings.Cut(fault.Message, "\n")
 		failure = core.WorkerHarnessStartupFailure{Message: cause}
 		if diagnostics != "" {
@@ -1068,6 +1441,12 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 		return false, failure
 	}
 	if configured {
+		guard := relay.Lock()
+		err := guard.finishCommittedReload()
+		guard.Unlock()
+		if err != nil {
+			return false, err
+		}
 		*sessionConfiguration = sessionConfigurationReady
 	} else if restarting && sessionConfiguration.isReady() {
 		// Allow dispatch again only after the fresh bridge configures
@@ -1083,7 +1462,7 @@ func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.Re
 			guard.Unlock()
 			ready = state.NativeSessionIsReady()
 		}
-		startup.observeEvent(restarting, ready)
+		startup.observeEvent(restarting, milestone, ready)
 	}
 	return stopped, nil
 }
@@ -1254,11 +1633,15 @@ func recordRuntimeEventLocked(relay *RelayGuard, inFlight map[string]core.RelayC
 		return relay.ClaudeTurnResult(&event.ClaudeTurnResult)
 	case core.RuntimeEventElicitationRequested:
 		return observe(core.RelayObservationElicitationRequested{Request: event.Request})
+	case core.RuntimeEventGuardianReviewed:
+		return observe(core.RelayObservationGuardianReviewed{Review: event.Review})
 	case core.RuntimeEventElicitationResolved:
 		return observe(core.RelayObservationElicitationResolved{
-			ElicitationID: event.ElicitationID,
-			Action:        event.Action,
-			Reply:         event.Reply,
+			ElicitationID:      event.ElicitationID,
+			Action:             event.Action,
+			Reply:              event.Reply,
+			Answers:            event.Answers,
+			PermissionDecision: event.PermissionDecision,
 		})
 	case core.RuntimeEventPromptFinished:
 		delete(inFlight, event.RequestID)
@@ -1710,6 +2093,18 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		}
 	case core.RelayCommandCancelTurnFor:
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
+	case core.RelayCommandCancelTurnTarget:
+		switch target := command.Target.(type) {
+		case core.TurnInterruptTargetActivePrompt:
+			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
+		case core.TurnInterruptTargetQueuedRestart:
+			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
+		case core.TurnInterruptTargetCapacityRetry:
+			return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: target.CommandID}
+		case core.TurnInterruptTargetAutonomous, core.TurnInterruptTargetGoalResume:
+			return CommandRequestCancelUnpromptedTurn{RequestID: requestID, Target: target}
+		}
+		return nil
 	case core.RelayCommandApplyQueuedFor:
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
 	case core.RelayCommandCancelTurn:

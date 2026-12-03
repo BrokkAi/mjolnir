@@ -1067,6 +1067,42 @@ Credential bytes travel only in direct controller-to-worker messages. They are
 excluded from the durable event journal and recovery archives. Fingerprints and
 freshness timestamps may appear in logs; credential contents do not.
 
+## MCP servers
+
+A stdio MCP server added with `mj mcp add` is available to every session, not
+one harness profile. This is how a person adds a third-party server such as
+Context7 or a company code index; entries put in a harness profile reach only
+that harness and never Mjolnir's sub-agents or reviewers.
+
+```sh
+mj mcp add context7 -- npx -y @upstash/context7-mcp
+mj mcp add linear --env-from-secret LINEAR_API_KEY -- npx -y mcp-remote https://mcp.linear.app/mcp
+mj mcp list
+mj mcp remove context7
+```
+
+The configuration lives under `[mcp.servers.<name>]` in `config.toml`, with
+`command`, optional `args`, and optional `env`. Environment entries take the
+same literal, `{ from_env = "NAME" }`, and `{ from_secret = "NAME" }` forms as
+a profile, so keys belong in `secrets.toml` rather than the configuration file.
+Names are limited to ASCII letters, digits, `-`, and `_`; `mj-agents`,
+`mj-memory`, `mj-review`, and `mj-claude` are reserved for Mjolnir's servers.
+
+Mjolnir passes a configured server to Codex, DSH, OpenCode, Grok, Muse, and
+Antigravity over ACP, and writes it into the staged `.claude.json` or Kimi
+`mcp.json` for those two harnesses. Sub-agents and reviewer children receive it
+through the same launch configuration. New sessions pick it up automatically;
+apply it to a running session with `mj restart <session>` and to a stopped one
+with `mj resume <session>`. The command must exist on the session's target, so
+a container or SSH session needs the server installed there.
+
+A configured server is the person's, not Mjolnir's: Mjolnir adds no approval
+rule for it. Claude and other harnesses prompt for its tools as they would for
+a server in the profile, and Antigravity does not grant it. Only localhost
+sessions receive the managed `mj` skill, so a container session cannot edit the
+daemon's configuration; make the change from a localhost session or on the
+daemon host.
+
 ## Native session history
 
 A harness writes its own record of a session, such as a Codex rollout under
@@ -1338,7 +1374,7 @@ handoffs; see
   publishes no quota endpoint and its profile shows quota as unavailable. It
   reads permission rules from `opencode.json`; under configured approvals the
   Mjolnir guardian's hook also applies. Its sessions live in a SQLite
-  database, so native import and SessionWiki search do not list them, and it
+  database, so native import and history index search do not list them, and it
   never serves Mjolnir's delegation or utility inference.
 - DSH has no sandbox: commands run directly on the host, and only its file
   tools are confined to the workspace roots. Under configured approvals
@@ -1351,7 +1387,7 @@ handoffs; see
   roots and attached directories. Checkpoints keep the session's
   `sessions/<id>.json`, and a restore at a different workspace path rewrites
   the record's working directory so the session resumes. Native import and
-  SessionWiki search do not support DSH yet. A DSH session can use Mjolnir's
+  history index search do not support DSH yet. A DSH session can use Mjolnir's
   sub-agents, and a DSH profile can run them: it reads the delegation policy
   from its staged `AGENTS.md` and receives the `mj-agents` tools over ACP.
   DSH also has sub-agents of its own, so Native is offered. Mjolnir stages a

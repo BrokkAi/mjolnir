@@ -1209,7 +1209,12 @@ func writeHelp(out io.Writer, cmd *cobra.Command, useLong bool) {
 			width = max(width, displayWidth(sub.Name()))
 		}
 		for _, sub := range subs {
-			fmt.Fprintf(&section, "  %s%s  %s\n", sub.Name(), strings.Repeat(" ", width-displayWidth(sub.Name())), sub.Short)
+			about := sub.Short
+			// A cobra alias is a clap `visible_alias`: help lists it.
+			if len(sub.Aliases) > 0 {
+				about += " [aliases: " + strings.Join(sub.Aliases, ", ") + "]"
+			}
+			fmt.Fprintf(&section, "  %s%s  %s\n", sub.Name(), strings.Repeat(" ", width-displayWidth(sub.Name())), about)
 		}
 		fmt.Fprintf(&section, "  %-*s  %s", width, "help", "Print this message or the help of the given subcommand(s)")
 		sections = append(sections, section.String())

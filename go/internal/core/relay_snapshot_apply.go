@@ -39,7 +39,7 @@ func ObservationChangesState(observation RelayObservation) bool {
 		// A restart ends any turn the harness started on its own, so it now
 		// moves durable state instead of only the frontier.
 		RelayObservationSessionRestarted, RelayObservationHarnessTurnStarted, RelayObservationHarnessTurnSettled,
-		RelayObservationElicitationRequested, RelayObservationElicitationResolved,
+		RelayObservationGuardianReviewed, RelayObservationElicitationRequested, RelayObservationElicitationResolved,
 		RelayObservationElicitationsCleared, RelayObservationClosing, RelayObservationClosed:
 		return true
 	case RelayObservationSessionUpdate:
@@ -319,7 +319,13 @@ func ApplyRelayEvent(snapshot *RelaySnapshot, event *RelayEvent) error {
 		recoveryCancelPending := false
 		if IsRestartContinuation(*id) {
 			for _, dispatch := range snapshot.Dispatches {
-				if _, cancelTurn := dispatch.Command.(RelayCommandCancelTurn); cancelTurn {
+				_, cancelTurn := dispatch.Command.(RelayCommandCancelTurn)
+				if exact, ok := dispatch.Command.(RelayCommandCancelTurnTarget); ok {
+					if target, ok := exact.Target.(TurnInterruptTargetQueuedRestart); ok && target.CommandID == *id {
+						cancelTurn = true
+					}
+				}
+				if cancelTurn {
 					switch dispatch.State {
 					case RelayDispatchStateQueued, RelayDispatchStatePending, RelayDispatchStateInFlight:
 						recoveryCancelPending = true
@@ -562,6 +568,16 @@ func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 		}
 	case RelayObservationNativeAgent:
 		applyNativeAgentEvent(snapshot, observation.Event)
+	case RelayObservationGuardianReviewed:
+		review := observation.Review
+		known := review.ReviewID != nil && slices.ContainsFunc(snapshot.PriorGuardianReviews, func(entry PriorGuardianReview) bool {
+			return entry.ReviewID != nil && *entry.ReviewID == *review.ReviewID
+		})
+		if !known {
+			reviews := append(snapshot.PriorGuardianReviews, DeepClone(review))
+			excess := max(len(reviews)-MaxPriorGuardianReviews, 0)
+			snapshot.PriorGuardianReviews = slices.Clone(reviews[excess:])
+		}
 	case RelayObservationPermissionAutoApproved, RelayObservationElicitationRequested,
 		RelayObservationElicitationResolved, RelayObservationElicitationsCleared, RelayObservationSessionFault,
 		RelayObservationWarning, RelayObservationUserShellOutput, RelayObservationTerminalOutput,
@@ -586,15 +602,26 @@ func applyObservation(snapshot *RelaySnapshot, event *RelayEvent) error {
 		if len(uniqueKeys) != len(lease.Events) {
 			return errors.New("mailbox hook lease repeats an event key")
 		}
-		if !mailboxEventsEqual(snapshot.PendingMailboxEvents, lease.Events) {
-			return errors.New("mailbox hook lease does not claim all pending events in order")
+		pending := snapshot.PendingMailboxEvents
+		if !mailboxEventsEqual(pending, lease.Events) &&
+			!(lease.HookEvent == "PostToolUse" &&
+				mailboxEventsEqual(slices.DeleteFunc(slices.Clone(pending), func(event MailboxEvent) bool {
+					return event.IsParentMessage()
+				}), lease.Events)) {
+			return errors.New("mailbox hook lease does not claim its pending partition in order")
 		}
 		if lease.Steering != nil {
 			if _, err := hookSteeringPrompt(snapshot, lease.Steering); err != nil {
 				return err
 			}
 		}
-		snapshot.PendingMailboxEvents = nil
+		remaining := slices.DeleteFunc(slices.Clone(snapshot.PendingMailboxEvents), func(event MailboxEvent) bool {
+			return uniqueKeys[event.Key]
+		})
+		if len(remaining) == 0 {
+			remaining = nil
+		}
+		snapshot.PendingMailboxEvents = remaining
 		snapshot.MailboxHookLease = &lease
 	case RelayObservationMailboxHookLeaseReturned:
 		lease := snapshot.MailboxHookLease
@@ -719,6 +746,9 @@ func applySessionOpened(snapshot *RelaySnapshot, event *RelayEvent, opened *Rela
 		snapshot.Continuation.QuotaSuppressed = true
 		snapshot.Continuation.WithdrawnOrdinal = &ordinal
 	}
+	// Read this before the id is overwritten. A same-id reopen with no
+	// version-1 evidence still uses the legacy sticky flag.
+	sameID := snapshot.NativeSessionID != nil && *snapshot.NativeSessionID == opened.NativeSessionID
 	nativeSessionID := opened.NativeSessionID
 	snapshot.NativeSessionID = &nativeSessionID
 	snapshot.NativeSessionOpenedOrdinal = &ordinal
@@ -727,20 +757,24 @@ func applySessionOpened(snapshot *RelaySnapshot, event *RelayEvent, opened *Rela
 	snapshot.NativeContinuityLost = opened.NativeContinuityLost
 	snapshot.ReplacedUnusedNativeSessionID = cloneStringPtr(opened.ReplacedUnusedNativeSessionID)
 	// A resumed thread was not created here, so this journal cannot show
-	// everything the thread contains. Once true this never clears: replacing
-	// such a thread would discard native history.
-	if opened.Resumed {
-		snapshot.NativeSessionUsed = true
-	}
+	// everything the thread contains. Replacing it would discard native
+	// history. NativeSessionUsed resets on ContextCleared and on a
+	// non-resumed open of a new native session id.
 	var usage NativeSessionUse
 	switch evidence := snapshot.NativeUseEvidence; {
 	case opened.Resumed:
+		snapshot.NativeSessionUsed = true
 		usage = NativeSessionUseUsed
 	case evidence != nil && evidence.Version == 1 && evidence.NativeSessionID == opened.NativeSessionID:
 		usage = evidence.Usage
-	case snapshot.NativeSessionUsed:
+	case sameID && snapshot.NativeSessionUsed:
+		// Legacy journals proved this same id was used before evidence
+		// existed. Keep that protection.
 		usage = NativeSessionUseUnknown
 	default:
+		// session/new created an empty identity (cross-harness Move, or the
+		// native_continuity_lost replacement).
+		snapshot.NativeSessionUsed = false
 		usage = NativeSessionUseUnused
 	}
 	snapshot.RecordNativeUse(usage)
@@ -802,6 +836,25 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 	case RelayCommandApplyQueuedFor:
 		id := command.ActivePromptID
 		snapshot.CancellingPromptID = &id
+	case RelayCommandCancelTurnTarget:
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetActivePrompt:
+			id := target.CommandID
+			snapshot.CancellingPromptID = &id
+		case TurnInterruptTargetQueuedRestart:
+			id := target.CommandID
+			snapshot.CancellingPromptID = &id
+		case TurnInterruptTargetCapacityRetry:
+			if snapshot.ActivePrompt != nil && snapshot.ActivePrompt.CommandID == target.CommandID {
+				id := target.CommandID
+				snapshot.CancellingPromptID = &id
+			}
+		case TurnInterruptTargetGoalResume, TurnInterruptTargetQuotaRecovery:
+		case TurnInterruptTargetAutonomous:
+			if snapshot.CancellingHarnessTurn == nil || snapshot.CancellingHarnessTurn.FirstOrdinal != target.StartOrdinal {
+				snapshot.CancellingHarnessTurn = &HarnessTurnCancel{FirstOrdinal: target.StartOrdinal}
+			}
+		}
 	case RelayCommandCancel, RelayCommandCancelTurn:
 		snapshot.CancellingPromptID = nil
 		if snapshot.ActivePrompt != nil {
@@ -935,8 +988,9 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 		} else {
 			withdraw()
 		}
-	case RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor,
-		RelayCommandClearContext, RelayCommandRestoreExecutionMode, RelayCommandSetSessionMode:
+	case RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnFor, RelayCommandCancelTurnTarget,
+		RelayCommandApplyQueuedFor, RelayCommandClearContext, RelayCommandRestoreExecutionMode,
+		RelayCommandSetSessionMode:
 		withdraw()
 	}
 	// A quota goal resume is automatic work, not the user taking over.
@@ -1244,6 +1298,16 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 		if _, ok := outcome.(RelayCommandOutcomeGoalControlled); !ok {
 			return incompatible()
 		}
+	case RelayCommandCancelTurnTarget:
+		if _, ok := outcome.(RelayCommandOutcomeCancelled); !ok {
+			return incompatible()
+		}
+		if target, ok := command.Target.(TurnInterruptTargetAutonomous); ok &&
+			snapshot.CancellingHarnessTurn != nil && snapshot.CancellingHarnessTurn.FirstOrdinal == target.StartOrdinal {
+			applied := *snapshot.CancellingHarnessTurn
+			applied.Applied = true
+			snapshot.CancellingHarnessTurn = &applied
+		}
 	case RelayCommandCancelTurnFor, RelayCommandApplyQueuedFor:
 		// A cancel acknowledgement does not end its originating prompt, and
 		// must never retarget cancellation to a later one.
@@ -1500,6 +1564,25 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 	case RelayCommandApplyQueuedFor:
 		if snapshot.CancellingPromptID != nil && *snapshot.CancellingPromptID == command.ActivePromptID {
 			snapshot.CancellingPromptID = nil
+		}
+	case RelayCommandCancelTurnTarget:
+		clearPrompt := func(promptID string) {
+			if snapshot.CancellingPromptID != nil && *snapshot.CancellingPromptID == promptID {
+				snapshot.CancellingPromptID = nil
+			}
+		}
+		switch target := command.Target.(type) {
+		case TurnInterruptTargetActivePrompt:
+			clearPrompt(target.CommandID)
+		case TurnInterruptTargetQueuedRestart:
+			clearPrompt(target.CommandID)
+		case TurnInterruptTargetCapacityRetry:
+			clearPrompt(target.CommandID)
+		case TurnInterruptTargetGoalResume, TurnInterruptTargetQuotaRecovery:
+		case TurnInterruptTargetAutonomous:
+			if stop := snapshot.CancellingHarnessTurn; stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied {
+				snapshot.CancellingHarnessTurn = nil
+			}
 		}
 	case RelayCommandCancel, RelayCommandCancelTurn:
 		snapshot.CancellingPromptID = nil
@@ -1834,6 +1917,9 @@ func applyMailboxEventsDelivered(snapshot *RelaySnapshot, event *RelayEvent, del
 		return errors.New("leased hook delivery is missing its event details")
 	}
 	recordHandbackMailboxAssignments(snapshot, claimed)
+	// Prompt attachment is claimed only after CommandStarted, when the
+	// worker is about to send the owning prompt to the harness.
+	recordDelegatedMailboxInstructions(snapshot, claimed)
 	if delivered.Path == MailboxDeliveryPathToolHook && delivered.LeaseID != nil {
 		snapshot.MailboxHookLease = nil
 	} else {
@@ -1972,8 +2058,9 @@ func ValidateRelaySnapshotFrontiers(snapshot *RelaySnapshot) error {
 // automated recovery.
 func cancelsCapacityRetry(command RelayCommand) bool {
 	switch command.(type) {
-	case RelayCommandPrompt, RelayCommandCancel, RelayCommandCancelTurn, RelayCommandSetConfig,
-		RelayCommandRestoreExecutionMode, RelayCommandGoalControl, RelayCommandSetSessionMode, RelayCommandClose:
+	case RelayCommandPrompt, RelayCommandCancel, RelayCommandCancelTurn, RelayCommandCancelTurnTarget,
+		RelayCommandSetConfig, RelayCommandRestoreExecutionMode, RelayCommandGoalControl,
+		RelayCommandSetSessionMode, RelayCommandClose:
 		return true
 	}
 	return false
@@ -1988,6 +2075,117 @@ func recordHandbackMailboxAssignments(snapshot *RelaySnapshot, events []MailboxE
 		assignmentID := id
 		snapshot.HandbackChecks.AssignmentID = &assignmentID
 		handbackContext(snapshot).HandbackUser(id, []acpschema.ContentBlock{relayTextBlock(text)})
+	}
+}
+
+// SeedLegacyDelegatedParentInstructions restores delivered parent
+// authorization from the handback window saved by workers that did not yet
+// keep a dedicated Guardian projection.
+func SeedLegacyDelegatedParentInstructions(snapshot *RelaySnapshot) {
+	if len(snapshot.DelegatedParentInstructions) != 0 {
+		return
+	}
+	if snapshot.HandbackChecks.Context == nil {
+		if snapshot.ManagedSubagent && snapshot.LatestPromptAcceptedOrdinal != nil {
+			snapshot.DelegatedParentInstructionsOmitted = true
+		}
+		return
+	}
+	context := DeepClone(*snapshot.HandbackChecks.Context)
+
+	// /clear reset the conversation, but kept lifetime handback assignments.
+	// Only a retained receipt can prove that a legacy snapshot had a clear.
+	var clearedThrough *uint64
+	for _, receipt := range snapshot.HandledCommands {
+		if _, cleared := receipt.Outcome.(RelayCommandOutcomeContextCleared); !cleared || receipt.TerminalOrdinal == nil {
+			continue
+		}
+		if clearedThrough == nil || *receipt.TerminalOrdinal > *clearedThrough {
+			ordinal := *receipt.TerminalOrdinal
+			clearedThrough = &ordinal
+		}
+	}
+
+	if !context.AuthorizationComplete {
+		snapshot.DelegatedParentInstructionsOmitted = true
+	}
+	for _, message := range context.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		rawID, ok := strings.CutPrefix(message.ID, "user:")
+		if !ok {
+			continue
+		}
+		var id string
+		var kind DelegatedParentInstructionKind
+		if key, parent := strings.CutPrefix(rawID, handbackParentMailboxPrefix); parent {
+			if clearedThrough != nil {
+				ordinal, delivered := snapshot.DeliveredMailboxEventKeys[key]
+				if !delivered {
+					snapshot.DelegatedParentInstructionsOmitted = true
+					continue
+				}
+				if ordinal <= *clearedThrough {
+					continue
+				}
+			}
+			id, kind = "parent-mailbox:"+key, DelegatedParentInstructionKindParentMessage
+		} else if producer, generated := GeneratedPromptOf(rawID); clearedThrough == nil && generated && producer == GeneratedPromptSubagentSpawn {
+			id, kind = rawID, DelegatedParentInstructionKindSpawnBrief
+		} else {
+			continue
+		}
+		// A head/tail trim did not change the legacy completeness flag, and
+		// assistant eviction does not say whether a parent entry was lost.
+		if strings.Contains(message.Text, trimMiddleMarkerSuffix) {
+			snapshot.DelegatedParentInstructionsOmitted = true
+		}
+		recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{ID: id, Kind: kind, Text: message.Text})
+	}
+}
+
+func recordDelegatedParentInstruction(snapshot *RelaySnapshot, instruction DelegatedParentInstruction) {
+	if slices.ContainsFunc(snapshot.DelegatedParentInstructions, func(input DelegatedParentInstruction) bool {
+		return input.ID == instruction.ID
+	}) {
+		return
+	}
+	if len(instruction.ID) > UserBytes {
+		snapshot.DelegatedParentInstructionsOmitted = true
+		return
+	}
+	textBudget := UserBytes - len(instruction.ID)
+	if len(instruction.Text) > textBudget {
+		instruction.Text = instruction.Text[:floorCharBoundary(instruction.Text, textBudget)]
+		snapshot.DelegatedParentInstructionsOmitted = true
+	}
+	// Published snapshots may share the old slice, so append to a copy.
+	instructions := append(slices.Clone(snapshot.DelegatedParentInstructions), instruction)
+	bytes, retained := 0, 0
+	for index := len(instructions) - 1; index >= 0 && retained < MaxMessages; index-- {
+		bytes += len(instructions[index].ID) + len(instructions[index].Text)
+		if bytes > UserBytes {
+			break
+		}
+		retained++
+	}
+	if removed := len(instructions) - retained; removed > 0 {
+		instructions = slices.Clone(instructions[removed:])
+		snapshot.DelegatedParentInstructionsOmitted = true
+	}
+	snapshot.DelegatedParentInstructions = instructions
+}
+
+func recordDelegatedMailboxInstructions(snapshot *RelaySnapshot, events []MailboxEvent) {
+	for i := range events {
+		if body, ok := events[i].Body.(MailboxEventBodyParentMessage); ok {
+			recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{
+				ID:   "parent-mailbox:" + events[i].Key,
+				Kind: DelegatedParentInstructionKindParentMessage,
+				Text: body.Text,
+			})
+		}
 	}
 }
 
@@ -2054,7 +2252,9 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 		id := *delivered
 		dispatch, known := snapshot.Dispatches[id]
 		if wake, ok := dispatch.Command.(RelayCommandMailboxWake); known && ok && !IsRestartContinuation(id) {
-			recordHandbackMailboxAssignments(snapshot, slices.Clone(wake.Events))
+			events := slices.Clone(wake.Events)
+			recordHandbackMailboxAssignments(snapshot, events)
+			recordDelegatedMailboxInstructions(snapshot, events)
 		}
 		if prompt, ok := relayDispatchPrompt(snapshot, id); ok {
 			// The initial assignment can be queued before the worker records
@@ -2071,6 +2271,21 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 			}
 			if snapshot.HandbackChecks.Context != nil {
 				snapshot.HandbackChecks.Context.HandbackUser(id, prompt)
+			}
+			_, started := event.Observation.(RelayObservationCommandStarted)
+			_, isPrompt := snapshot.Dispatches[id].Command.(RelayCommandPrompt)
+			if started && generated && producer == GeneratedPromptSubagentSpawn && isPrompt {
+				var texts []string
+				for _, block := range prompt {
+					if block.Kind == acpschema.ContentBlockKindText && block.Text != nil {
+						texts = append(texts, block.Text.Text)
+					}
+				}
+				recordDelegatedParentInstruction(snapshot, DelegatedParentInstruction{
+					ID:   id,
+					Kind: DelegatedParentInstructionKindSpawnBrief,
+					Text: strings.Join(texts, "\n"),
+				})
 			}
 		}
 		switch dispatch.Command.(type) {
@@ -2101,7 +2316,23 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 				snapshot.CancellingPromptID = &id
 			}
 		}
+		pendingRequest := snapshot.PendingElicitations[observation.ElicitationID]
 		delete(snapshot.PendingElicitations, observation.ElicitationID)
+		if input, ok := TrustedUserInputFromElicitation(
+			// Legacy bridges could reuse IDs. The ordinal distinguishes their
+			// answers.
+			fmt.Sprintf("elicitation:%d:%s", event.Ordinal, observation.ElicitationID),
+			observation.ElicitationID,
+			pendingRequest,
+			observation.Action,
+			observation.PermissionDecision,
+			observation.Reply,
+			observation.Answers,
+		); ok {
+			inputs := append(snapshot.TrustedUserInputs, input)
+			retained := TrustedUserInputsRetainedCount(inputs)
+			snapshot.TrustedUserInputs = slices.Clone(inputs[len(inputs)-retained:])
+		}
 		if observation.Reply != nil {
 			clearNotifications(snapshot, event.Ordinal)
 			editAssessmentContext(snapshot, func(context *ContextHistory) { context.SetAsideReplies(true) })
@@ -2155,6 +2386,10 @@ func applyAssessmentContext(snapshot *RelaySnapshot, event *RelayEvent) {
 		case RelayCommandOutcomeContextCleared:
 			context := DefaultContextHistory()
 			snapshot.AssessmentContext = &context
+			snapshot.TrustedUserInputs = nil
+			snapshot.DelegatedParentInstructions = nil
+			snapshot.DelegatedParentInstructionsOmitted = false
+			snapshot.PriorGuardianReviews = nil
 			snapshot.Assessment = nil
 			// The conversation that held any open request is gone, so fence
 			// it like person input; a fresh conversation inherits no

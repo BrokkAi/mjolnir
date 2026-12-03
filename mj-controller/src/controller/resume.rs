@@ -2403,19 +2403,22 @@ impl Controller {
             && let Some(project_directory) = previous_project_directory.as_deref()
         {
             let checkout = self.state.checkout(session_id)?;
+            let recorded = archive_manifest
+                .repositories
+                .first()
+                .map(|repository| &repository.metadata);
             match raw_checkout_position_with_checkout(
                 &previous,
                 &checkout,
                 &self.config,
                 project_directory,
+                // Origin-delta checkpoints store the full symbolic ref.
+                recorded.is_some_and(|metadata| metadata.origin_delta.is_some()),
                 executor,
             ) {
                 Ok(live) => resume_notices.extend(raw_checkout_divergence_notice(
                     project_directory,
-                    archive_manifest
-                        .repositories
-                        .first()
-                        .map(|repository| &repository.metadata),
+                    recorded,
                     &live,
                 )),
                 // Informational only: a resume must not fail because Mjolnir could
@@ -2535,11 +2538,14 @@ impl Controller {
         record.last_profile = profile_id.to_string();
         record.target_template_id = target_id.to_string();
         record.target_runtime = Some(
-            self.config
-                .targets
-                .get(target_id)
-                .context("resume target disappeared")?
-                .into(),
+            mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                self.config
+                    .targets
+                    .get(target_id)
+                    .context("resume target disappeared")?,
+                &self.config.guardian,
+            )
+            .into(),
         );
         record.machine_id = self.config.template_machine_id(target_id);
         record.resource_allocation = resource_allocation;

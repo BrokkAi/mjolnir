@@ -225,7 +225,7 @@ func NativeProjectDirectory(
 			cwd, present = importJSONPointer(record, "payload", "record", "workspace_root")
 		}
 		if text, ok := importJSONStr(cwd, present); ok {
-			if !filepath.IsAbs(text) {
+			if !core.IsAbsoluteOnHostOrTarget(text) {
 				return "", errors.New("native project directory is not absolute")
 			}
 			return text, nil
@@ -402,18 +402,7 @@ func importExists(path string) bool {
 // every link resolved, which must exist. `..` steps out of the directory a
 // link resolved to, as realpath does.
 func importCanonicalize(path string) (string, error) {
-	if path == "" {
-		// realpath("") fails rather than naming the working directory.
-		return "", importIOError(&os.PathError{Op: "canonicalize", Path: path, Err: syscall.ENOENT})
-	}
-	if !filepath.IsAbs(path) {
-		directory, err := os.Getwd()
-		if err != nil {
-			return "", importIOError(err)
-		}
-		path = directory + string(filepath.Separator) + path
-	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := core.Canonicalize(path)
 	if err != nil {
 		return "", importIOError(err)
 	}

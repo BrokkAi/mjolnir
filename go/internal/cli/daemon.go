@@ -25,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -102,15 +105,18 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		argv = append(argv, "--instance", instance)
 	}
 	argv = append(argv, args...)
-	var sshArgs []string
-	if interactive {
-		sshArgs = append(sshArgs, "-t")
-	}
-	sshArgs = append(sshArgs, placement.SSHArgs...)
-	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
-	status, err := core.RunInherited(exec.Command("ssh", sshArgs...))
-	if err != nil {
-		return false, err
+	var status *os.ProcessState
+	stdoutTTY, stderrTTY := term.IsTerminal(os.Stdout.Fd()), term.IsTerminal(os.Stderr.Fd())
+	if runtime.GOOS == "windows" && !interactive && (!stdoutTTY || !stderrTTY) {
+		status, err = client.RunRemoteForwarded(ctx, placement, host, argv, stdoutTTY, stderrTTY)
+		if err != nil {
+			return false, fmt.Errorf("run SSH command: %w", err)
+		}
+	} else {
+		status, err = runRemoteInherited(placement, host, argv, interactive)
+		if err != nil {
+			return false, err
+		}
 	}
 	if status.ExitCode() == 127 {
 		fmt.Fprintf(os.Stderr, "[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release)\n",
@@ -124,6 +130,16 @@ func runWhereDaemonLives(ctx context.Context, args []string, interactive bool) (
 		os.Exit(code)
 	}
 	return true, nil
+}
+
+func runRemoteInherited(placement core.DaemonConfig, host string, argv []string, interactive bool) (*os.ProcessState, error) {
+	var sshArgs []string
+	if interactive {
+		sshArgs = append(sshArgs, "-t")
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	return core.RunInherited(exec.Command("ssh", sshArgs...))
 }
 
 const devRestartStaleDaemonEnv = "MJ_DEV_RESTART_STALE_DAEMON"
@@ -397,10 +413,14 @@ func connectOrStartLocal(ctx context.Context) (*client.DaemonClient, error) {
 // again. The guard is taken only so the requirement is visible at every call
 // site.
 func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*client.DaemonClient, error) {
-	if err := maybeReplaceStaleDevelopmentDaemon(ctx, startup); err != nil {
+	return connectOrStartPrepared(ctx, startup, &preparedDaemonLaunch{})
+}
+
+func connectOrStartPrepared(ctx context.Context, startup *daemonStartGuard, launch *preparedDaemonLaunch) (*client.DaemonClient, error) {
+	if err := maybeReplaceStaleDevelopmentDaemon(ctx, startup, launch); err != nil {
 		return nil, err
 	}
-	prepared, err := prepareExistingDaemon(ctx, startup)
+	prepared, err := prepareExistingDaemon(ctx, startup, launch)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +454,7 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 			}
 			// A daemon started outside this client's startup lock may be
 			// becoming ready.
-			prepared, err := prepareExistingDaemon(ctx, startup)
+			prepared, err := prepareExistingDaemon(ctx, startup, launch)
 			if err != nil {
 				return nil, err
 			}
@@ -453,7 +473,7 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 	}
 
 	logPath := filepath.Join(core.DataDir(), "daemon.log")
-	launched, err := launchDaemon(ctx, logPath, priorUnpublished)
+	launched, err := launchDaemon(ctx, logPath, priorUnpublished, launch)
 	if err != nil {
 		return nil, err
 	}
@@ -463,23 +483,32 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 
 	outcome := waitForReadyDaemon(ctx,
 		launched.isAlive,
-		func(ctx context.Context) (*client.DaemonClient, error) {
+		func(ctx context.Context) (readyLaunch, error) {
 			if launched.container != nil {
-				return connectReadyContainer(ctx, &launched.container.metadata)
+				daemon, err := connectReadyContainer(ctx, &launched.container.metadata)
+				if err != nil {
+					return readyLaunch{}, err
+				}
+				identity, err := requestDaemonIdentity(ctx, daemon)
+				if err != nil {
+					daemon.Close()
+					return readyLaunch{}, err
+				}
+				return readyLaunch{client: daemon, identity: &identity}, nil
 			}
 			daemon, err := client.ConnectExisting(ctx)
 			if err != nil {
-				return nil, err
+				return readyLaunch{}, err
 			}
 			if err := pingDaemon(ctx, daemon); err != nil {
 				daemon.Close()
-				return nil, err
+				return readyLaunch{}, err
 			}
 			if err := checkStoreReadiness(ctx); err != nil {
 				daemon.Close()
-				return nil, err
+				return readyLaunch{}, err
 			}
-			return daemon, nil
+			return readyLaunch{client: daemon}, nil
 		},
 		func(waited time.Duration) {
 			startupNotice(fmt.Sprintf("Mjolnir daemon %s has been starting for %ds; still waiting.", label, int64(waited/time.Second)))
@@ -488,14 +517,27 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 	var reason string
 	switch outcome.kind {
 	case startupOutcomeReady:
-		if launched.container != nil {
-			if err := writeLauncherMetadata(&launched.container.metadata); err != nil {
-				outcome.ready.Close()
+		ready := outcome.ready
+		if container := launched.container; container != nil && ready.identity != nil {
+			if container.apiAddress != nil && container.apiToken != nil {
+				if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+					Address:         *container.apiAddress,
+					Token:           *container.apiToken,
+					Pid:             0,
+					InstanceID:      ready.identity.InstanceID,
+					ProtocolVersion: container.metadata.ProtocolVersion,
+				}); err != nil {
+					ready.Close()
+					return nil, err
+				}
+			}
+			if err := writeLauncherMetadata(&container.metadata); err != nil {
+				ready.Close()
 				return nil, err
 			}
 		}
 		slog.Info("the launched daemon is ready", "daemon", label, "ready_ms", time.Since(launchedAt).Milliseconds())
-		return outcome.ready, nil
+		return ready.client, nil
 	// A daemon that fails to initialize explains itself in its log and
 	// exits without ever publishing an endpoint. That explanation is the
 	// answer; the client's own failure to reach the absent endpoint is not.
@@ -508,6 +550,20 @@ func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*cli
 	}
 	outputPath, output := launched.outputSinceLaunch(ctx, logPath)
 	return nil, launched.failure(reason, output, outputPath)
+}
+
+// readyLaunch is a launched daemon's first ready connection, with the
+// identity a container daemon reported on it.
+type readyLaunch struct {
+	client   *client.DaemonClient
+	identity *client.DaemonIdentity
+}
+
+// Close drops the connection of a ready answer nobody took.
+func (r readyLaunch) Close() {
+	if r.client != nil {
+		r.client.Close()
+	}
 }
 
 func startupWaitFailure(label string, lastError error, probePending bool) string {
@@ -694,6 +750,67 @@ func daemonRunsThisBuild(identity *client.DaemonIdentity) (*bool, error) {
 	return &runs, nil
 }
 
+// preparedDaemonLaunch holds the launch prerequisites resolved before a
+// healthy daemon is released. The placement is kept too: container image
+// probing must not run again after handoff.
+type preparedDaemonLaunch struct {
+	placement        *preparedPlacement
+	loginEnvironment *preparedLoginEnvironment
+}
+
+// preparedPlacement is the daemon configuration and where it places the
+// daemon.
+type preparedPlacement struct {
+	daemon    core.DaemonConfig
+	placement configuredPlacement
+}
+
+// preparedLoginEnvironment is a discovered login environment, found false
+// when the client runs outside a session (Rust: the inner Option).
+type preparedLoginEnvironment struct {
+	environment map[string]string
+	found       bool
+}
+
+// hostLoginDiscovery discovers the host daemon's login environment, as
+// hostDaemonLoginEnvironment does.
+type hostLoginDiscovery func() (environment map[string]string, found bool, err error)
+
+// resolve resolves the placement, then, for a host daemon, the login
+// environment, each only once.
+func (p *preparedDaemonLaunch) resolve(ctx context.Context, discover hostLoginDiscovery) error {
+	if p.placement == nil {
+		daemon, err := loadDaemonConfig(ctx)
+		if err != nil {
+			daemon = core.DefaultDaemonConfig()
+		}
+		placement, err := resolvePlacement(ctx, &daemon)
+		if err != nil {
+			return err
+		}
+		p.placement = &preparedPlacement{daemon: daemon, placement: placement}
+	}
+	if _, host := p.placement.placement.(configuredPlacementHost); host && p.loginEnvironment == nil {
+		type discovered struct {
+			environment map[string]string
+			found       bool
+			err         error
+		}
+		result, joinErr := core.SpawnBlocking(func() discovered {
+			environment, found, err := discover()
+			return discovered{environment, found, err}
+		}).Join(ctx)
+		if joinErr != nil {
+			return fmt.Errorf("prepare host daemon login environment task failed: %w", joinErr)
+		}
+		if result.err != nil {
+			return result.err
+		}
+		p.loginEnvironment = &preparedLoginEnvironment{environment: result.environment, found: result.found}
+	}
+	return nil
+}
+
 // hostDaemonLoginEnvironment reconstructs the account's login environment
 // when this client runs inside a session (found false otherwise). A session
 // is an overlay on that environment; rebuilding the base avoids keeping a
@@ -731,11 +848,11 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	// Resolve against the client's cwd before the child changes directory.
 	// ConfigDir/DataDir own override and named-instance precedence.
-	config, err := absolutePath(core.ConfigDir())
+	config, err := core.AbsolutePath(core.ConfigDir())
 	if err != nil {
 		return err
 	}
-	data, err := absolutePath(core.DataDir())
+	data, err := core.AbsolutePath(core.DataDir())
 	if err != nil {
 		return err
 	}
@@ -766,54 +883,22 @@ func removeCommandEnv(environment []string, name string) []string {
 	return kept
 }
 
-// absolutePath is std::path::absolute: a relative path is joined to the
-// current directory without touching the filesystem. `.` components and
-// repeated separators go; `..` components stay, as POSIX resolution would
-// need the filesystem to remove them.
-func absolutePath(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("cannot make an empty path absolute")
-	}
-	if !filepath.IsAbs(path) {
-		directory, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = directory + string(filepath.Separator) + path
-	}
-	if runtime.GOOS == "windows" {
-		return filepath.Abs(path)
-	}
-	var kept []string
-	for _, component := range strings.Split(path, "/") {
-		if component == "" || component == "." {
-			continue
-		}
-		kept = append(kept, component)
-	}
-	absolute := "/" + strings.Join(kept, "/")
-	if strings.HasSuffix(path, "/") && absolute != "/" {
-		absolute += "/"
-	}
-	return absolute, nil
-}
-
 // launchDaemon starts `mj daemon-run` where `[daemon] runtime` says: a
 // detached process on this computer, or a process in this instance's daemon
 // container. Either way the caller follows the launched process until the
 // daemon answers.
-func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.ContainerDaemonRecord) (*launchedDaemon, error) {
+func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.ContainerDaemonRecord, prepared *preparedDaemonLaunch) (*launchedDaemon, error) {
 	retireLegacyNode()
 	// An unreadable file is the daemon's to report: it refuses to start and
 	// says why, which is the answer this launch then shows.
-	daemon, err := loadDaemonConfig(ctx)
-	if err != nil {
-		daemon = core.DefaultDaemonConfig()
-	}
-	placement, err := resolvePlacement(ctx, &daemon)
-	if err != nil {
+	if err := prepared.resolve(ctx, hostDaemonLoginEnvironment); err != nil {
 		return nil, err
 	}
+	if prepared.placement == nil {
+		panic("launch placement prepared")
+	}
+	daemon, placement := prepared.placement.daemon, prepared.placement.placement
+	prepared.placement = nil
 	switch resolved := placement.(type) {
 	case configuredPlacementHost:
 		if resolved.reason != nil {
@@ -833,16 +918,20 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		return &launchedDaemon{pid: 0, logOffset: 0, container: launched}, nil
 	}
 	if priorUnpublished != nil {
-		if err := client.RemoveContainerOwnerIfMatching(priorUnpublished.Address, priorUnpublished.Token); err != nil {
+		if err := clearContainerOwner(priorUnpublished); err != nil {
 			return nil, err
 		}
 	}
+	if prepared.loginEnvironment == nil {
+		panic("host environment prepared")
+	}
+	login := *prepared.loginEnvironment
 	// Everything the daemon writes from here on belongs to this launch.
 	var logOffset uint64
 	if info, err := os.Stat(logPath); err == nil {
 		logOffset = uint64(info.Size())
 	}
-	command, err := hostDaemonCommand()
+	command, err := hostDaemonCommand(maps.Clone(login.environment), login.found)
 	if err != nil {
 		return nil, err
 	}
@@ -866,21 +955,17 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 	return &launchedDaemon{pid: pid, logOffset: logOffset}, nil
 }
 
-func hostDaemonCommand() (*exec.Cmd, error) {
+func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cmd, error) {
 	executable, err := daemonLaunchExecutable()
 	if err != nil {
 		return nil, err
 	}
-	exitDir, err := absolutePath(core.DaemonExitsDir(core.DataDir()))
+	exitDir, err := core.AbsolutePath(core.DaemonExitsDir(core.DataDir()))
 	if err != nil {
 		return nil, err
 	}
 	args := []string{"daemon-wait-exit", "--exit-dir", exitDir, "--"}
 
-	loginEnvironment, found, err := hostDaemonLoginEnvironment()
-	if err != nil {
-		return nil, err
-	}
 	systemdRun, runtimeDir, scoped := daemonScopeLauncher(loginEnvironment, found)
 	command := exec.Command(executable)
 	if err := configureHostDaemonEnvironment(command, loginEnvironment, found); err != nil {
@@ -895,7 +980,7 @@ func hostDaemonCommand() (*exec.Cmd, error) {
 		if !ok {
 			instance = "default"
 		}
-		launcher, err := absolutePath(systemdRun)
+		launcher, err := core.AbsolutePath(systemdRun)
 		if err != nil {
 			return nil, err
 		}
@@ -1015,48 +1100,6 @@ func pingDaemon(ctx context.Context, daemon *client.DaemonClient) error {
 		return fmt.Errorf("unexpected startup reply %s", client.DaemonReplyDebug(reply))
 	}
 	return nil
-}
-
-// WaitForWebAccess waits for the web access publication that owns all local
-// API connection details: advertised URL, listener address, and certificate
-// pin. It answers only client.WebViewerAccessReady.
-func WaitForWebAccess(ctx context.Context, daemon *client.DaemonClient) (client.WebViewerAccess, error) {
-	return waitForWebAccessWithTimeout(ctx, daemon, startTimeout)
-}
-
-// errWebViewerTimeout is the error of a web viewer that did not become
-// ready in time (Rust's Elapsed under its context).
-var errWebViewerTimeout = errors.New("timed out waiting for the web viewer to become ready: deadline has elapsed")
-
-func waitForWebAccessWithTimeout(ctx context.Context, daemon *client.DaemonClient, timeout time.Duration) (client.WebViewerAccess, error) {
-	timed, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	elapsed := func(err error) error {
-		if ctx.Err() == nil && errors.Is(timed.Err(), context.DeadlineExceeded) {
-			return errWebViewerTimeout
-		}
-		return err
-	}
-	for {
-		access, err := daemon.WebAccess(timed)
-		if err != nil {
-			return nil, elapsed(err)
-		}
-		switch access := access.(type) {
-		case client.WebViewerAccessReady:
-			return access, nil
-		case client.WebViewerAccessStarting:
-			if err := sleepContext(timed, client.RetryDelay); err != nil {
-				return nil, elapsed(err)
-			}
-		case client.WebViewerAccessFailed:
-			return nil, fmt.Errorf("the web viewer failed to start: %s", access.Message)
-		case client.WebViewerAccessUnavailable:
-			return nil, fmt.Errorf("the web viewer is unavailable: %s", access.Message)
-		default:
-			return nil, fmt.Errorf("unexpected web viewer access %s", access)
-		}
-	}
 }
 
 // daemonBuild is how the running daemon's build stands against this
@@ -1454,7 +1497,7 @@ type preparedDaemon struct {
 // report that none is running yet. A recorded daemon that does not answer is
 // waited for until it answers or provably exits; starting another beside it
 // could leave two daemons serving one instance.
-func prepareExistingDaemon(ctx context.Context, startup *daemonStartGuard) (preparedDaemon, error) {
+func prepareExistingDaemon(ctx context.Context, startup *daemonStartGuard, prepared *preparedDaemonLaunch) (preparedDaemon, error) {
 	asked := time.Now()
 	noticeAt := asked.Add(startNoticeDelay)
 	for {
@@ -1490,7 +1533,7 @@ func prepareExistingDaemon(ctx context.Context, startup *daemonStartGuard) (prep
 					"client_protocol", client.ProtocolVersion,
 					"daemon_build", existing.metadata.BuildVersion)
 			}
-			if err := replaceDaemon(ctx, startup, &existing.metadata, &existing.placement); err != nil {
+			if err := replaceDaemon(ctx, startup, &existing.metadata, &existing.placement, prepared); err != nil {
 				return preparedDaemon{}, err
 			}
 		case existingDaemonUnanswered:
@@ -1596,6 +1639,17 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 	switch outcome.kind {
 	case startupOutcomeReady:
 		identity := outcome.ready
+		if record.APIAddress != nil && record.APIToken != nil {
+			if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+				Address:         *record.APIAddress,
+				Token:           *record.APIToken,
+				Pid:             0,
+				InstanceID:      identity.InstanceID,
+				ProtocolVersion: metadata.ProtocolVersion,
+			}); err != nil {
+				return 0, err
+			}
+		}
 		published := metadata
 		published.Placement = daemonPlacement(&metadata, &identity.Placement)
 		published.BuildVersion = identity.BuildVersion
@@ -1706,7 +1760,7 @@ func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record
 	switch {
 	case status.kind == containerDaemonExited && !status.containerRunning:
 		// A stopped or absent container cannot start a delayed exec.
-		if err := client.RemoveContainerOwnerIfMatching(record.Address, record.Token); err != nil {
+		if err := clearContainerOwner(record); err != nil {
 			return false, err
 		}
 		return false, nil
@@ -1714,7 +1768,7 @@ func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record
 		if err := stopContainer(ctx, record.Runtime, record.ContainerID); err != nil {
 			return false, err
 		}
-		if err := client.RemoveContainerOwnerIfMatching(record.Address, record.Token); err != nil {
+		if err := clearContainerOwner(record); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -1753,7 +1807,11 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 		return RestartedDaemon{}, err
 	}
 	defer startup.release()
+	prepared := &preparedDaemonLaunch{}
 	for attempt := 1; attempt <= restartAttempts; attempt++ {
+		if err := prepared.resolve(ctx, hostDaemonLoginEnvironment); err != nil {
+			return RestartedDaemon{}, err
+		}
 		if _, err := client.ReadMetadataAny(); err != nil && isDaemonNotRunning(err) {
 			record, err := client.ReadContainerOwner()
 			if err != nil {
@@ -1790,7 +1848,7 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 				return RestartedDaemon{}, err
 			}
 		}
-		daemon, err := connectOrStartHolding(ctx, startup)
+		daemon, err := connectOrStartPrepared(ctx, startup, prepared)
 		if err != nil {
 			return RestartedDaemon{}, err
 		}
@@ -2229,7 +2287,7 @@ func developmentWorkersChangedSince(
 	return false, nil
 }
 
-func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup *daemonStartGuard) error {
+func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup *daemonStartGuard, prepared *preparedDaemonLaunch) error {
 	if _, set := os.LookupEnv(devRestartStaleDaemonEnv); !set {
 		return nil
 	}
@@ -2277,7 +2335,7 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup *daemonStar
 			return nil
 		}
 		startupNotice(fmt.Sprintf("Mjolnir daemon %d is using an older development build; restarting it.", metadata.Pid))
-		return replaceDaemon(ctx, startup, &metadata, &identity.Placement)
+		return replaceDaemon(ctx, startup, &metadata, &identity.Placement, prepared)
 	}()
 	if err != nil {
 		return err
@@ -2289,12 +2347,19 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup *daemonStar
 // replaceDaemon hands the daemon off to this build. Automatic upgrades have
 // no authority to cancel work, even when a daemon is slow or temporarily
 // unreachable. Explicit restart uses stopDaemon.
-func replaceDaemon(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement) error {
+func replaceDaemon(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch) error {
+	return replaceDaemonWithResolver(ctx, startup, metadata, placement, prepared, hostDaemonLoginEnvironment)
+}
+
+func replaceDaemonWithResolver(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch, discover hostLoginDiscovery) error {
 	if err := core.EnsureMayControlStore(core.DataDir(),
 		fmt.Sprintf("replace Mjolnir daemon %d (build %s)", metadata.Pid, metadata.BuildVersion)); err != nil {
 		return err
 	}
 	if err := ensureConfigLoads(core.ConfigPath(), "replaced"); err != nil {
+		return err
+	}
+	if err := prepared.resolve(ctx, discover); err != nil {
 		return err
 	}
 	if err := ensureContainerOwnerRecorded(ctx, startup, metadata, placement); err != nil {
@@ -2496,13 +2561,44 @@ func handoffOwnerChange(ctx context.Context, metadata *client.DaemonMetadata) (h
 // clearExitedDaemon removes the exited daemon's records. The caller holds
 // the startup lock across the compare and removal.
 func clearExitedDaemon(metadata *client.DaemonMetadata) error {
+	var owner *client.ContainerDaemonRecord
+	if metadata.Pid == 0 {
+		var err error
+		if owner, err = matchingContainerOwner(metadata); err != nil {
+			return err
+		}
+	}
+	if owner != nil {
+		if err := removeContainerAPIEndpoint(owner); err != nil {
+			return err
+		}
+	}
 	if _, err := removeMatchingMetadata(metadata); err != nil {
 		return err
 	}
-	if metadata.Pid == 0 {
-		return client.RemoveContainerOwnerIfMatching(metadata.Address, metadata.Token)
+	if owner != nil {
+		return client.RemoveContainerOwnerIfMatching(owner.Address, owner.Token)
 	}
 	return nil
+}
+
+// removeContainerAPIEndpoint removes the api-endpoint.json record's
+// container daemon published, leaving another owner's alone.
+func removeContainerAPIEndpoint(record *client.ContainerDaemonRecord) error {
+	if record.APIAddress == nil || record.APIToken == nil {
+		return nil
+	}
+	address, token := *record.APIAddress, *record.APIToken
+	return client.RemoveAPIEndpointIfMatching(func(endpoint *client.APIEndpointMetadata) bool {
+		return endpoint.Pid == 0 && endpoint.Address == address && endpoint.Token == token
+	})
+}
+
+func clearContainerOwner(record *client.ContainerDaemonRecord) error {
+	if err := removeContainerAPIEndpoint(record); err != nil {
+		return err
+	}
+	return client.RemoveContainerOwnerIfMatching(record.Address, record.Token)
 }
 
 func removeMatchingMetadata(previous *client.DaemonMetadata) (bool, error) {
@@ -2766,13 +2862,12 @@ func (e stopAborted) Error() string { return e.err.Error() }
 // record. The caller holds the startup lock and has explicitly forced
 // legacy recovery.
 func clearUnreachableContainerRecord(ctx context.Context, metadata *client.DaemonMetadata) (bool, error) {
-	record, err := matchingContainerOwner(metadata)
-	unreadable := false
-	switch {
-	case err == nil && record != nil:
+	otherOwner, ownerErr := client.ReadContainerOwner()
+	if ownerErr != nil {
+		otherOwner = nil
+	}
+	if otherOwner != nil && otherOwner.Matches(metadata) {
 		return false, nil
-	case err != nil:
-		unreadable = true
 	}
 	connecting, cancel := context.WithTimeout(ctx, 2*time.Second)
 	daemon, err := connectReadyContainer(connecting, metadata)
@@ -2788,8 +2883,15 @@ func clearUnreachableContainerRecord(ctx context.Context, metadata *client.Daemo
 	if !removed {
 		return false, errors.New("The daemon.json record changed while stopping the Mjolnir daemon. Run the stop command again.")
 	}
+	if err := client.RemoveAPIEndpointIfMatching(func(endpoint *client.APIEndpointMetadata) bool {
+		return endpoint.Pid == 0 && !(otherOwner != nil &&
+			otherOwner.APIAddress != nil && *otherOwner.APIAddress == endpoint.Address &&
+			otherOwner.APIToken != nil && *otherOwner.APIToken == endpoint.Token)
+	}); err != nil {
+		return false, err
+	}
 	fmt.Fprintf(os.Stderr, "Cleared the stale container daemon record in %s.\n", client.MetadataPath())
-	if unreadable {
+	if ownerErr != nil {
 		if err := clearUnreadableContainerOwner(); err != nil {
 			return false, err
 		}
@@ -2977,17 +3079,18 @@ func observeAttachment(ctx context.Context, clientID string) (DaemonPresence, er
 		return nil, err
 	}
 	defer daemon.Close()
-	reply, err := daemon.RequestSingle(ctx, client.DaemonActionAttach{ClientID: clientID})
+	api, err := daemon.HTTP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	switch reply.(type) {
-	case client.DaemonReplyDone:
-		return DaemonPresenceAttached{}, nil
-	case client.DaemonReplyUpgradePending:
-		return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
+	attached, err := api.TryAttach(ctx, clientID)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("unexpected attach reply %s", client.DaemonReplyDebug(reply))
+	if attached {
+		return DaemonPresenceAttached{}, nil
+	}
+	return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
 }
 
 // UpgradeTarget is the newer build an upgraded daemon runs.

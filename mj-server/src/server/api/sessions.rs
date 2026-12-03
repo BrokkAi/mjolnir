@@ -743,7 +743,7 @@ pub(super) async fn wiki_sync_request(
         .map_err(|error| {
             ApiFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("SessionWiki sync failed: {error:#}"),
+                format!("session history sync failed: {error:#}"),
             )
         })
 }
@@ -765,7 +765,7 @@ pub(super) async fn wiki_sync_watch(
         biased;
         () = state.shutdown.cancelled() => Err(ApiFailure::shutdown(&state)),
         result = backend.wiki_sync_watch(query.epoch, query.after) => result.map(Json)
-            .map_err(|error| ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("SessionWiki sync watch failed: {error:#}"))),
+            .map_err(|error| ApiFailure::new(StatusCode::INTERNAL_SERVER_ERROR, format!("session history sync watch failed: {error:#}"))),
     }
 }
 
@@ -784,7 +784,7 @@ pub(super) async fn wiki_search(
         .map_err(|error| {
             ApiFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("SessionWiki search failed: {error:#}"),
+                format!("session history search failed: {error:#}"),
             )
         })?;
     Ok(Json(page))
@@ -800,7 +800,9 @@ pub(super) async fn wiki_session(
     let info = backend
         .wiki_session(wiki_id.clone())
         .await
-        .map_err(|error| ApiFailure::unavailable(format!("SessionWiki lookup failed: {error:#}")))?
+        .map_err(|error| {
+            ApiFailure::unavailable(format!("session history lookup failed: {error:#}"))
+        })?
         .ok_or_else(|| ApiFailure::not_found(format!("no indexed session {wiki_id}")))?;
     Ok(Json(info))
 }
@@ -819,7 +821,7 @@ pub(super) async fn wiki_brief(
         .wiki_brief(wiki_id.clone(), max_chars)
         .await
         .map_err(|error| {
-            ApiFailure::unavailable(format!("SessionWiki briefing failed: {error:#}"))
+            ApiFailure::unavailable(format!("session history briefing failed: {error:#}"))
         })?
         .ok_or_else(|| ApiFailure::not_found(format!("no indexed session {wiki_id}")))?;
     Ok(Json(WikiBriefResponse { markdown }))
@@ -848,7 +850,7 @@ pub(super) async fn wiki_hits(
         )
         .await
         .map_err(|error| {
-            ApiFailure::unavailable(format!("SessionWiki transcript hits failed: {error:#}"))
+            ApiFailure::unavailable(format!("session history transcript hits failed: {error:#}"))
         })?
         .ok_or_else(|| ApiFailure::not_found(format!("no indexed session {wiki_id}")))?;
     Ok(Json(transcript))

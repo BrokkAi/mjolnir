@@ -123,19 +123,10 @@
               },
               {
                 "path": [
-                  "quota"
-                ],
-                "label": "Quota checks",
-                "help": "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.",
-                "control": "page",
-                "summary": "Host"
-              },
-              {
-                "path": [
                   "sessionwiki"
                 ],
-                "label": "SessionWiki",
-                "help": "Sessions are always indexed into SessionWiki. This page sets archiving; the row below shows what it frees.",
+                "label": "Session History",
+                "help": "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts.",
                 "control": "page",
                 "summary": "Keeps every session"
               },
@@ -498,19 +489,10 @@
               },
               {
                 "path": [
-                  "quota"
-                ],
-                "label": "Quota checks",
-                "help": "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.",
-                "control": "page",
-                "summary": "Host"
-              },
-              {
-                "path": [
                   "sessionwiki"
                 ],
-                "label": "SessionWiki",
-                "help": "Sessions are always indexed into SessionWiki. This page sets archiving; the row below shows what it frees.",
+                "label": "Session History",
+                "help": "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts.",
                 "control": "page",
                 "summary": "Keeps every session"
               },
@@ -877,19 +859,10 @@
               },
               {
                 "path": [
-                  "quota"
-                ],
-                "label": "Quota checks",
-                "help": "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.",
-                "control": "page",
-                "summary": "Host"
-              },
-              {
-                "path": [
                   "sessionwiki"
                 ],
-                "label": "SessionWiki",
-                "help": "Sessions are always indexed into SessionWiki. This page sets archiving; the row below shows what it frees.",
+                "label": "Session History",
+                "help": "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts.",
                 "control": "page",
                 "summary": "Keeps every session"
               },

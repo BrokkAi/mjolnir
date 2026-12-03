@@ -5,12 +5,13 @@
 package buildcache
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -78,244 +79,212 @@ func TestNativeProbePrefersPathThenUserBinsAndCanonicalizesSymlinks(t *testing.T
 	}
 }
 
-func TestCacheCopyRefreshIsAtomicAndSkipsUnchangedBinaries(t *testing.T) {
-	requireLinux(t)
-	root := t.TempDir()
-	source := filepath.Join(root, "native mbx")
-	nativeBin := filepath.Join(root, "native-bin")
-	home := filepath.Join(root, "home")
-	cache := filepath.Join(root, "cache with spaces")
-	mkdirAll(t, nativeBin, home)
-	install := func(version string) { writeExecutable(t, source, fakeMbxScript(version)) }
-	native := func(version string) *NativeMbx { return &NativeMbx{Program: source, Version: version} }
-	symlink(t, source, filepath.Join(nativeBin, "mbx"))
-	executor := processWithEnv(map[string]string{
-		"PATH": nativeBin + ":/usr/bin:/bin",
-		"HOME": home,
-	})
+// -- one SSH round trip per host -------------------------------------
 
-	install("1.22.0")
-	first, err := SyncMbxBinaryFromNative(CacheHost{}, native("1.22.0"), cache, executor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	copyPath := first.Path
-	if copyPath != pathJoin(cache, ".mjolnir/bin/mbx") {
-		t.Fatal(copyPath)
-	}
-	if readText(t, copyPath) != readText(t, source) {
-		t.Fatal("the copy differs from its source")
-	}
-	info, err := os.Stat(copyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o755 {
-		t.Fatalf("mode = %o", info.Mode().Perm())
-	}
-	originalInode := inode(t, copyPath)
-
-	unchanged, err := SyncMbxBinaryFromNative(CacheHost{}, native("1.22.0"), cache, executor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unchanged.Path != copyPath {
-		t.Fatal(unchanged.Path)
-	}
-	if inode(t, copyPath) != originalInode {
-		t.Fatal("an unchanged binary was copied again")
-	}
-
-	install("1.23.0")
-	if _, err := SyncMbxBinaryFromNative(CacheHost{}, native("1.23.0"), cache, executor); err != nil {
-		t.Fatal(err)
-	}
-	if inode(t, copyPath) == originalInode {
-		t.Fatal("a changed binary was not republished")
-	}
-	versionCommand := core.NewCommandSpec(copyPath, []string{"--version"})
-	version, err := executor.Execute(&versionCommand)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lossyTrim(version.Stdout) != "mbx 1.23.0" {
-		t.Fatal(lossyTrim(version.Stdout))
-	}
-	entries, err := os.ReadDir(filepath.Join(cache, ".mjolnir/bin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 2 {
-		t.Fatalf("publication leaves only the copy and its cross-process lock file: %v", entries)
-	}
+// fakeSSHHost is an SSH host that is a directory on this machine: its `HOME`,
+// its `mbx` and its `uname` are fakes, and every `ssh` command runs its
+// remote line in a real shell, exactly as the remote side would.
+type fakeSSHHost struct {
+	home     string
+	path     string
+	mu       sync.Mutex
+	recorded []string
 }
 
-func TestCacheSyncWithoutFlockRechecksAfterRenameAndResynchronizes(t *testing.T) {
-	requireLinux(t)
+func newFakeSSHHost(t *testing.T, config *string) *fakeSSHHost {
+	t.Helper()
 	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	bin := filepath.Join(home, ".local/bin")
+	mkdirAll(t, bin)
+	fake := func(directory, name, body string) {
+		writeExecutable(t, filepath.Join(directory, name), "#!/bin/sh\n"+body+"\n")
+	}
+	fake(bin, "mbx", fmt.Sprintf(
+		"case \"$1\" in --version) echo 'mbx %s' ;; cache) echo '{\"version\":1,\"store\":\"%s/actions\"}' ;; esac",
+		MbxVersion, filepath.Join(root, "cache")))
 	tools := filepath.Join(root, "tools")
-	home := filepath.Join(root, "home")
-	cache := filepath.Join(root, "cache")
-	oldSource := filepath.Join(root, "mbx-1.22.0")
-	newSource := filepath.Join(root, "mbx-1.23.0")
-	nativePath := filepath.Join(tools, "mbx")
-	flipped := filepath.Join(root, "flipped")
-	mkdirAll(t, tools, home)
-
-	for _, name := range []string{"sh", "dirname", "mkdir", "readlink", "mktemp", "chmod", "wc", "mv", "rm", "ln"} {
-		symlink(t, lookPath(t, name), filepath.Join(tools, name))
+	mkdirAll(t, tools)
+	fake(tools, "uname", "echo 'Linux x86_64'")
+	if config != nil {
+		mkdirAll(t, filepath.Join(home, ".config/mbx"))
+		if err := os.WriteFile(filepath.Join(home, ".config/mbx/config.toml"), []byte(*config), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	realCP := lookPath(t, "cp")
-	writeExecutable(t, filepath.Join(tools, "cp"), `#!/bin/sh
-"$MBX_TEST_REAL_CP" "$@" || exit $?
-if [ ! -e "$MBX_TEST_FLIPPED" ]; then
-    : > "$MBX_TEST_FLIPPED"
-    rm -f -- "$MBX_TEST_NATIVE"
-    ln -s -- "$MBX_TEST_NEW_SOURCE" "$MBX_TEST_NATIVE"
-fi`)
-	writeExecutable(t, oldSource, fakeMbxScript("1.22.0"))
-	writeExecutable(t, newSource, fakeMbxScript("1.23.0"))
-	symlink(t, oldSource, nativePath)
-
-	executor := processWithEnv(map[string]string{
-		"PATH":                tools,
-		"HOME":                home,
-		"MBX_TEST_REAL_CP":    realCP,
-		"MBX_TEST_FLIPPED":    flipped,
-		"MBX_TEST_NATIVE":     nativePath,
-		"MBX_TEST_NEW_SOURCE": newSource,
-	})
-
-	binary, err := SyncMbxBinaryFromNative(CacheHost{}, &NativeMbx{Program: oldSource, Version: "1.22.0"}, cache, executor)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !exists(flipped) {
-		t.Fatal("the test copy did not switch host versions")
-	}
-	if binary.Version != "1.23.0" {
-		t.Fatal(binary.Version)
-	}
-	copied := mustRun(t, core.NewCommandSpec(binary.Path, []string{"--version"}))
-	if lossyTrim(copied.Stdout) != "mbx 1.23.0" {
-		t.Fatal(lossyTrim(copied.Stdout))
+	return &fakeSSHHost{
+		// Only system directories, so this machine's own mbx stays out.
+		path: tools + ":/usr/bin:/bin",
+		home: home,
 	}
 }
 
-func TestCrossProcessCacheSyncCannotPublishAStaleHostBinaryLast(t *testing.T) {
-	requireLinux(t)
-	root := t.TempDir()
-	sourceDir := filepath.Join(root, "sources")
-	nativeBin := filepath.Join(root, "native-bin")
-	wrapperBin := filepath.Join(root, "wrapper-bin")
-	home := filepath.Join(root, "home")
-	cache := filepath.Join(root, "cache")
-	lock := filepath.Join(cache, ".mjolnir/bin/.mbx.lock")
-	ready := filepath.Join(root, "lock-ready")
-	release := filepath.Join(root, "release-lock")
-	mkdirAll(t, sourceDir, nativeBin, wrapperBin, home, filepath.Dir(lock))
+func (f *fakeSSHHost) purposes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.recorded)
+}
 
-	oldSource := filepath.Join(sourceDir, "mbx-1.22.0")
-	newSource := filepath.Join(sourceDir, "mbx-1.23.0")
-	writeExecutable(t, oldSource, fakeMbxScript("1.22.0"))
-	writeExecutable(t, newSource, fakeMbxScript("1.23.0"))
-	nativePath := filepath.Join(nativeBin, "mbx")
-	symlink(t, oldSource, nativePath)
-
-	// Mark the old process as soon as it reaches flock, then delegate to the
-	// real utility. This proves it is waiting on the held lock before the
-	// native install path changes.
-	writeExecutable(t, filepath.Join(wrapperBin, "flock"),
-		"#!/bin/sh\n[ -z \"${MBX_TEST_FLOCK_MARKER:-}\" ] || : > \"$MBX_TEST_FLOCK_MARKER\"\nexec /usr/bin/flock \"$@\"\n")
-
-	pathValue := wrapperBin + ":" + nativeBin + ":/usr/bin:/bin"
-	holderScript := `set -eu
-exec 9>"$1"
-flock -x 9
-: > "$2"
-while [ ! -e "$3" ]; do sleep 0.01; done`
-	holder := core.NewCommandSpec("sh", []string{"-c", holderScript, "mbx-lock-holder", lock, ready, release}).
-		WithPurpose("hold test mbx lock")
-	holder.Env = map[string]string{"PATH": pathValue, "HOME": home}
-	type result struct {
-		output core.CommandOutput
-		err    error
-	}
-	run := func(command core.CommandSpec, done func()) <-chan result {
-		finished := make(chan result, 1)
-		go func() {
-			output, err := core.ProcessExecutor{}.Execute(&command)
-			if done != nil {
-				done()
-			}
-			finished <- result{output, err}
-		}()
-		return finished
-	}
-	holderDone := run(holder, nil)
-
-	waitFor := func(path string) bool {
-		deadline := time.Now().Add(3 * time.Second)
-		for !exists(path) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
+func (f *fakeSSHHost) executor(t *testing.T) *funcExecutor {
+	return &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		f.mu.Lock()
+		f.recorded = append(f.recorded, command.Purpose)
+		f.mu.Unlock()
+		if command.Program != "ssh" {
+			t.Errorf("%+v", command)
 		}
-		return exists(path)
-	}
-	if !waitFor(ready) {
-		os.WriteFile(release, []byte("release"), 0o666)
-		<-holderDone
-		t.Fatal("the test lock holder did not acquire flock")
-	}
+		// The last argument is the whole remote command line.
+		if len(command.Args) == 0 {
+			t.Fatal("ssh remote command")
+		}
+		remote := command.Args[len(command.Args)-1]
+		shell := core.NewCommandSpec("/bin/sh", []string{"-c", remote})
+		shell.ClearEnv = true
+		shell.Env = map[string]string{"PATH": f.path, "HOME": f.home}
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+}
 
-	makeSync := func(source, version string) core.CommandSpec {
-		command := core.NewCommandSpec("sh", []string{
-			"-c", syncMbxBinaryScript, "test-mbx-sync", source, CacheBinaryPath(cache), version, NativeVersionScript,
-		}).WithPurpose("run cross-process mbx sync test")
-		command.ClearEnv = true
-		command.Env = map[string]string{"PATH": pathValue, "HOME": home}
-		return command
-	}
+func TestAnSSHHostAnswersEveryDiscoveryQuestionInOneCommand(t *testing.T) {
+	isolated(t)
+	// Final newlines are the file's own and the container must get them.
+	// Larger than a pipe buffer, so the framed output crosses one.
+	config := strings.Repeat("# padding\n", 20_000) + "[gc]\nmax_total_size = \"90GB\"\n\n"
+	host := newFakeSSHHost(t, &config)
+	executor := host.executor(t)
+	cacheHost := sshHost()
 
-	oldMarker := filepath.Join(root, "old-reached-flock")
-	oldCommand := makeSync(oldSource, "1.22.0")
-	oldCommand.Env["MBX_TEST_FLOCK_MARKER"] = oldMarker
-	var oldFinished atomic.Bool
-	oldDone := run(oldCommand, func() { oldFinished.Store(true) })
-	oldWaited := waitFor(oldMarker) && !oldFinished.Load()
-
-	if err := os.Remove(nativePath); err != nil {
+	facts, err := gatherHostFacts(cacheHost, discoveryScopeInspection, executor)
+	if err != nil {
 		t.Fatal(err)
 	}
-	symlink(t, newSource, nativePath)
-	newDone := run(makeSync(newSource, "1.23.0"), nil)
-	time.Sleep(40 * time.Millisecond)
-	if err := os.WriteFile(release, []byte("release"), 0o666); err != nil {
+	platform, err := facts.platform()
+	if err != nil {
 		t.Fatal(err)
 	}
+	if platform != HostPlatformLinux {
+		t.Fatal(platform)
+	}
+	native, err := facts.native()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if native == nil {
+		t.Fatal("the host's mbx is found")
+	}
+	if want := (NativeMbx{Program: canonical(t, filepath.Join(host.home, ".local/bin/mbx")), Version: MbxVersion}); *native != want {
+		t.Fatalf("got %#v, want %#v", *native, want)
+	}
+	directory, err := facts.cacheDirectory(native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(directory) != "cache" {
+		t.Fatal(directory)
+	}
+	text, err := facts.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text == nil || *text != config {
+		t.Fatalf("config = %v", text)
+	}
+	if got := host.purposes(); !slices.Equal(got, []string{"discover the container host's build cache"}) {
+		t.Fatalf("%q", got)
+	}
 
-	holderResult, oldResult, newResult := <-holderDone, <-oldDone, <-newDone
-	for _, finished := range []result{holderResult, oldResult, newResult} {
-		if finished.err != nil {
-			t.Fatal(finished.err)
-		}
+	// A host with no configuration file reports none rather than failing.
+	bare := newFakeSSHHost(t, nil)
+	facts, err = gatherHostFacts(cacheHost, discoveryScopeInspection, bare.executor(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if holderResult.output.Status != 0 {
-		t.Fatalf("%#v", holderResult.output)
+	text, err = facts.config()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !oldWaited {
-		t.Fatal("the stale synchronizer did not wait on flock")
+	if text != nil {
+		t.Fatal(*text)
 	}
-	if oldResult.output.Status != 75 {
-		t.Fatalf("status %d: %s", oldResult.output.Status, oldResult.output.Stderr)
+	if got := len(bare.purposes()); got != 1 {
+		t.Fatal(got)
 	}
-	if newResult.output.Status != 0 {
-		t.Fatalf("status %d: %s", newResult.output.Status, newResult.output.Stderr)
-	}
+}
 
-	version := mustRun(t, core.NewCommandSpec(CacheBinaryPath(cache), []string{"--version"}))
-	if got := strings.TrimSpace(lossy(version.Stdout)); got != "mbx 1.23.0" {
+func TestALaunchingSessionReadsTheHostsMbxAndConfigurationInOneCommand(t *testing.T) {
+	config := "cache_dir = \"/elsewhere\"\n[gc]\nmax_size = \"1GB\"\n"
+	host := newFakeSSHHost(t, &config)
+	target := &core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshPodman,
+		SSH:         &core.SshTarget{Destination: "builder@discover.test", SSHArgs: []string{}},
+		ContainerID: "session-container",
+	}
+	targetRoot := "/mnt/fast/mbx-cache/targets"
+	cache := &core.SessionBuildCache{
+		Host:       "ssh:builder@discover.test",
+		Directory:  "/mnt/fast/mbx-cache",
+		TargetRoot: &targetRoot,
+	}
+	configuration, native, err := NativeMbxAndConfigForContainer(target, cache, host.executor(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The host's `cache_dir` is pinned to the mounted one; other settings
+	// pass through.
+	var document map[string]any
+	if _, err := core.DecodeTOML(configuration, &document); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := document["cache_dir"].(string); !ok || got != "/mnt/fast/mbx-cache" {
+		t.Fatalf("%v", document["cache_dir"])
+	}
+	gc, _ := document["gc"].(map[string]any)
+	if got, ok := gc["max_size"].(string); !ok || got != "1GB" {
+		t.Fatalf("%v", document["gc"])
+	}
+	ready, ok := native.(NativeMbxLookupReady)
+	if !ok {
+		t.Fatalf("%#v", native)
+	}
+	if ready.Value.Version != MbxVersion {
+		t.Fatal(ready.Value.Version)
+	}
+	if got := host.purposes(); !slices.Equal(got, []string{"read the container host's mbx and its configuration"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestAHostWithoutMbxStillHandsOverItsConfigurationForALegacyContainer(t *testing.T) {
+	isolated(t)
+	config := "[gc]\nmax_size = \"1GB\"\n"
+	host := newFakeSSHHost(t, &config)
+	if err := os.Remove(filepath.Join(host.home, ".local/bin/mbx")); err != nil {
+		t.Fatal(err)
+	}
+	target := &core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshDocker,
+		SSH:         &core.SshTarget{Destination: "builder@discover.test", SSHArgs: []string{}},
+		ContainerID: "session-container",
+	}
+	cache := &core.SessionBuildCache{
+		Host:      "ssh:builder@discover.test",
+		Directory: "/mnt/fast/mbx-cache",
+	}
+	configuration, native, err := NativeMbxAndConfigForContainer(target, cache, host.executor(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(configuration, "1GB") {
+		t.Fatal(configuration)
+	}
+	unavailable, ok := native.(NativeMbxLookupUnavailable)
+	if !ok {
+		t.Fatalf("%#v", native)
+	}
+	if !strings.Contains(unavailable.Value, "mbx is not installed on the container host") {
+		t.Fatal(unavailable.Value)
+	}
+	if got := len(host.purposes()); got != 1 {
 		t.Fatal(got)
 	}
 }

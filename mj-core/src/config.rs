@@ -11,6 +11,7 @@
 //! * `keys` -- the `[keys]` section: the prefix key and every bindable action.
 //! * `machines` -- hosts, the stored runtime shape, and the conversion
 //!   between them and [`TargetTemplate`].
+//! * `mcp` -- the `[mcp]` section: stdio MCP servers every session gets.
 //! * `targets` -- projects, containers and [`TargetTemplate`].
 //! * `ui` -- terminal appearance settings.
 //! * `layout` -- every path under the data and configuration directories and
@@ -28,6 +29,7 @@ mod keys;
 mod layout;
 mod loading;
 mod machines;
+mod mcp;
 pub mod migration_paths;
 mod secrets;
 mod targets;
@@ -41,6 +43,7 @@ pub use keys::*;
 pub use layout::*;
 pub use loading::*;
 pub use machines::*;
+pub use mcp::*;
 pub use secrets::*;
 pub use targets::*;
 pub use ui::*;
@@ -61,6 +64,13 @@ pub struct GuardianConfig {
     /// available; false keeps Stage-1 inference on CPU.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub use_gpu: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<u32>,
+    #[serde(
+        default = "guardian_default_yolo",
+        skip_serializing_if = "guardian_is_yolo"
+    )]
+    pub container_permissions: PermissionMode,
 }
 
 impl Default for GuardianConfig {
@@ -69,8 +79,18 @@ impl Default for GuardianConfig {
             enabled: true,
             local_classifier: true,
             use_gpu: true,
+            gpu_device: None,
+            container_permissions: PermissionMode::Yolo,
         }
     }
+}
+
+fn guardian_default_yolo() -> PermissionMode {
+    PermissionMode::Yolo
+}
+
+fn guardian_is_yolo(mode: &PermissionMode) -> bool {
+    *mode == PermissionMode::Yolo
 }
 
 impl GuardianConfig {
@@ -1211,7 +1231,7 @@ impl Config {
 /// persistent SSH machine with a container runtime.
 pub const LEGACY_EC2_TARGET_NOTICE: &str = "Per-session EC2 targets were removed. Choose a persistent Podman target, or create one with `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`.";
 
-pub const CONFIG_VERSION: u32 = 24;
+pub const CONFIG_VERSION: u32 = 25;
 /// The page that documents config.toml, schema version included.
 pub const CONFIGURATION_DOCUMENTATION_URL: &str = "https://mjolnir.brokk.ai/configuration/";
 pub const PRODUCT_DIR: &str = "mjolnir";
@@ -1462,6 +1482,8 @@ pub struct Config {
     pub profiles: BTreeMap<String, HarnessProfile>,
     pub bundles: BTreeMap<String, ProjectBundle>,
     pub images: ImagesConfig,
+    /// Stdio MCP servers every session receives in addition to Mjolnir's own.
+    pub mcp: McpConfig,
     /// The hosts runtimes run on. `local` is implied even when it is absent.
     pub machines: BTreeMap<MachineId, Machine>,
     pub targets: BTreeMap<String, TargetTemplate>,
@@ -1567,6 +1589,8 @@ struct StoredConfig {
     bundles: BTreeMap<String, ProjectBundle>,
     #[serde(default, skip_serializing_if = "ImagesConfig::is_default")]
     images: ImagesConfig,
+    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
+    mcp: McpConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     machines: BTreeMap<MachineId, Machine>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1743,6 +1767,7 @@ impl TryFrom<StoredConfig> for Config {
             mut profiles,
             mut bundles,
             images,
+            mcp,
             mut machines,
             targets,
         } = stored;
@@ -1814,8 +1839,9 @@ impl TryFrom<StoredConfig> for Config {
             // `enabled` to runtimes; 20 adds `[daemon]`; 21 adds review counts;
             // 22 adds the session GitHub credential default; 23 adds
             // target-specific sub-agent choices; 24 generalizes [subagents]
-            // into multi-pair category lists and drops [subagents.yolo.*].
-            version: if matches!(version, 1..=23) {
+            // into multi-pair category lists and drops [subagents.yolo.*];
+            // 25 adds configured MCP servers under [mcp.servers].
+            version: if matches!(version, 1..=24) {
                 CONFIG_VERSION
             } else {
                 version
@@ -1836,6 +1862,7 @@ impl TryFrom<StoredConfig> for Config {
             profiles,
             bundles,
             images,
+            mcp,
             machines,
             targets: resolved,
             default_targets: BTreeSet::new(),
@@ -1901,6 +1928,7 @@ impl From<Config> for StoredConfig {
             profiles: config.profiles,
             bundles: config.bundles,
             images: config.images,
+            mcp: config.mcp,
             machines,
             targets,
         }
@@ -1931,6 +1959,7 @@ impl Default for Config {
             profiles: BTreeMap::new(),
             bundles: BTreeMap::new(),
             images: ImagesConfig::default(),
+            mcp: McpConfig::default(),
             machines: BTreeMap::new(),
             targets: BTreeMap::new(),
             default_targets: BTreeSet::new(),
@@ -2207,6 +2236,12 @@ impl Config {
                 self.version
             );
         }
+        ensure!(
+            self.guardian
+                .gpu_device
+                .is_none_or(|id| i32::try_from(id).is_ok()),
+            "guardian.gpu_device exceeds the supported device index"
+        );
         self.phone.validate()?;
         for (id, profile) in &self.profiles {
             profile.validate(id)?;
@@ -2220,6 +2255,7 @@ impl Config {
             bundle.validate(id)?;
         }
         self.images.validate(&self.bundles)?;
+        self.mcp.validate()?;
         machines::validate_machines(&self.machines)?;
         for (id, target) in &self.targets {
             target.validate(id)?;

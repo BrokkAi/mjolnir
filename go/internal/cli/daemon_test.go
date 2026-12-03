@@ -21,11 +21,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -375,33 +379,51 @@ func TestAttachmentReportsUpgradeRefusalWithinTheSameRefresh(t *testing.T) {
 	}
 	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
 	defer listener.Close()
+	identity := testDaemonIdentity(metadata.BuildVersion)
+	metadata.InstanceID = identity.InstanceID
 	writeMetadata(t, &metadata)
+	api, err := net.Listen("tcp", "127.0.0.1:0")
+	check(t, err)
+	check(t, client.WriteAPIEndpoint(&client.APIEndpointMetadata{
+		Address:         netip.MustParseAddrPort(api.Addr().String()),
+		Token:           "attachment-test",
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: client.ProtocolVersion,
+	}))
+	refusing := make(chan struct{})
+	routes := http.NewServeMux()
+	routes.HandleFunc("POST /api/v1/terminal-clients/display-client/attach", func(response http.ResponseWriter, _ *http.Request) {
+		<-refusing
+		response.Header().Set("Content-Type", "application/json")
+		response.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = response.Write([]byte(`{"code":"daemon_handoff","error":"handoff in progress"}`))
+	})
+	server := &http.Server{Handler: routes}
+	go func() { _ = server.Serve(api) }()
+	control := core.Spawn(func() error {
+		// One identity check for the running build and one for the HTTP endpoint.
+		for range 2 {
+			stream, err := listener.Accept()
+			if err != nil {
+				return err
+			}
+			request, err := client.ReadFrame[client.RequestEnvelope](stream)
+			if err != nil {
+				stream.Close()
+				return err
+			}
+			if _, isIdentity := request.Action.(client.DaemonActionIdentity); !isIdentity {
+				stream.Close()
+				return fmt.Errorf("expected Identity, got %#v", request.Action)
+			}
+			answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: identity}))
+			stream.Close()
+		}
+		return nil
+	})
 	cancellation, cancel := context.WithCancel(context.Background())
 	attachment := MaintainAttachment(cancellation, "display-client")
-	// The whole exchange has four seconds, as Rust's timeout around it.
-	deadline := time.Now().Add(4 * time.Second)
-	tcp := listener.(*net.TCPListener)
-	check(t, tcp.SetDeadline(deadline))
-	stream, err := listener.Accept()
-	check(t, err)
-	defer stream.Close()
-	check(t, stream.SetDeadline(deadline))
-	request, err := client.ReadFrame[client.RequestEnvelope](stream)
-	check(t, err)
-	if _, identity := request.Action.(client.DaemonActionIdentity); !identity {
-		t.Fatalf("expected Identity, got %#v", request.Action)
-	}
-	answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: testDaemonIdentity(metadata.BuildVersion)}))
-
-	attach, err := listener.Accept()
-	check(t, err)
-	defer attach.Close()
-	check(t, attach.SetDeadline(deadline))
-	request, err = client.ReadFrame[client.RequestEnvelope](attach)
-	check(t, err)
-	if action, ok := request.Action.(client.DaemonActionAttach); !ok || action.ClientID != "display-client" {
-		t.Fatalf("expected Attach for display-client, got %#v", request.Action)
-	}
 	changed := attachment.Presence.Changed()
 	select {
 	case <-changed:
@@ -411,15 +433,19 @@ func TestAttachmentReportsUpgradeRefusalWithinTheSameRefresh(t *testing.T) {
 	if presence := attachment.Presence.Borrow(); presence != (DaemonPresenceAttached{}) {
 		t.Fatalf("presence = %#v", presence)
 	}
-	answer(t, attach, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyUpgradePending{}))
+	close(refusing)
 	select {
 	case <-changed:
-	case <-time.After(time.Until(deadline)):
-		t.Fatal("the keep-alive did not report the refusal within 4s")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the keep-alive did not report the refusal within 2s")
 	}
 	if presence := attachment.Presence.Borrow(); presence != (DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}) {
 		t.Fatalf("presence = %#v", presence)
 	}
+	controlErr, err := control.Join(context.Background())
+	check(t, err)
+	check(t, controlErr)
+	server.Close()
 	cancel()
 	_, err = attachment.Task.Join(context.Background())
 	check(t, err)
@@ -738,62 +764,37 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 	<-serving
 }
 
-// viewerFixture is a daemon that answers WebViewerAccess with statuses in
-// turn, and once they run out leaves the next request unanswered until the
-// client closes the connection.
-func viewerFixture(t *testing.T, statuses []client.WebViewerAccess) (*client.DaemonClient, func()) {
+// viewerFixture is a daemon HTTP API that answers the web viewer access
+// route with statuses in turn, and once they run out leaves the next request
+// unanswered until the client gives up.
+func viewerFixture(t *testing.T, statuses []client.WebViewerAccess) (*client.HttpDaemonClient, func()) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	check(t, err)
-	metadata := client.DaemonMetadata{
-		ProtocolVersion: client.ProtocolVersion,
-		Pid:             1,
-		Address:         listenerAddress(listener),
-		Token:           "test",
-		StartedAt:       "test",
-		BuildVersion:    core.PackageVersion,
-		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer listener.Close()
-		stream, err := listener.Accept()
-		if err != nil {
-			t.Errorf("accept: %v", err)
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/api/v1/terminal/web-viewer/access" {
+			http.NotFound(writer, request)
 			return
 		}
-		defer stream.Close()
-		next := 0
-		for {
-			request, err := client.ReadFrame[client.RequestEnvelope](stream)
-			if err != nil {
-				return
-			}
-			if _, access := request.Action.(client.DaemonActionWebViewerAccess); !access {
-				t.Errorf("expected WebViewerAccess, got %#v", request.Action)
-			}
-			if next == len(statuses) {
-				// An exhausted script deliberately leaves this request
-				// unanswered. The timed-out client closes it; no response
-				// write can race with that expected disconnect.
-				expectClosed(t, stream, 10*time.Second)
-				return
-			}
-			answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyWebViewerAccess{Access: statuses[next]}))
-			next++
+		mu.Lock()
+		if len(statuses) == 0 {
+			mu.Unlock()
+			<-request.Context().Done()
+			return
 		}
-	}()
-	daemon, err := client.DaemonClientConnect(context.Background(), metadata)
+		access := statuses[0]
+		statuses = statuses[1:]
+		mu.Unlock()
+		body, err := core.SerdeJSON(access)
+		if err != nil {
+			t.Errorf("encode %s: %v", access, err)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write(body)
+	}))
+	daemon, err := client.NewHttpDaemonClient(server.URL, "test")
 	check(t, err)
-	return daemon, func() {
-		t.Helper()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the viewer fixture did not finish")
-		}
-	}
+	return daemon, server.Close
 }
 
 func TestApiWaitsForTheViewerWithoutARetryCommand(t *testing.T) {
@@ -813,7 +814,6 @@ func TestApiWaitsForTheViewerWithoutARetryCommand(t *testing.T) {
 	if !ok || ready.ViewerURL != "http://127.0.0.1:1234" {
 		t.Fatalf("access = %s", access)
 	}
-	daemon.Close()
 	wait()
 }
 
@@ -828,7 +828,6 @@ func TestViewerStartupReportsFailureAndBoundsAStalledStart(t *testing.T) {
 	if _, err := WaitForWebAccess(context.Background(), daemon); err == nil || !strings.Contains(err.Error(), "port unavailable") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	daemon.Close()
 	wait()
 	daemon, wait = viewerFixture(t, nil)
 	start := time.Now()
@@ -839,7 +838,6 @@ func TestViewerStartupReportsFailureAndBoundsAStalledStart(t *testing.T) {
 	if elapsed := time.Since(start); elapsed < timeout {
 		t.Fatalf("gave up after %s", elapsed)
 	}
-	daemon.Close()
 	wait()
 }
 
@@ -848,6 +846,47 @@ func listenerAddressOf(t *testing.T, text string) netip.AddrPort {
 	address, err := netip.ParseAddrPort(text)
 	check(t, err)
 	return address
+}
+
+// Hard-won: 2.75.0: failed login discovery stopped a healthy daemon.
+func TestFailedHostLoginPreparationNeverRequestsHandoff(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_HOST_LOGIN_PREFLIGHT_FAILURE") {
+		return
+	}
+	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
+	defer listener.Close()
+	startup, err := acquireStartGuard(context.Background(), filepath.Join(core.DataDir(), "daemon-start.lock"))
+	check(t, err)
+	defer startup.release()
+	prepared := &preparedDaemonLaunch{}
+	err = replaceDaemonWithResolver(context.Background(), startup, &metadata,
+		&client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}, prepared,
+		func() (map[string]string, bool, error) {
+			return nil, false, errors.New("simulated login discovery failure")
+		})
+	if err == nil || !strings.Contains(err.Error(), "simulated login discovery failure") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	expectNoConnection(t, listener, 100*time.Millisecond)
+}
+
+// Hard-won: 2.75.0: discovery ran only after handoff and could fail there.
+func TestHostLaunchReusesPreparedLoginEnvironment(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_HOST_LOGIN_PREFLIGHT_REUSE") {
+		return
+	}
+	prepared := &preparedDaemonLaunch{}
+	check(t, prepared.resolve(context.Background(), func() (map[string]string, bool, error) {
+		return map[string]string{"MJ_TEST_PREPARED_LOGIN": "restored"}, true, nil
+	}))
+	check(t, prepared.resolve(context.Background(), func() (map[string]string, bool, error) {
+		panic("login environment discovered twice")
+	}))
+	command, err := hostDaemonCommand(prepared.loginEnvironment.environment, prepared.loginEnvironment.found)
+	check(t, err)
+	if !slices.Contains(command.Env, "MJ_TEST_PREPARED_LOGIN=restored") {
+		t.Fatalf("environment %q", command.Env)
+	}
 }
 
 // Hard-won: #1524: a session-launched daemon inherited staged profile homes.
@@ -1206,5 +1245,47 @@ func TestDevelopmentRefreshDetectsWorkersInstalledOrRebuiltAfterStartup(t *testi
 	check(t, err)
 	if !changed {
 		t.Fatal("a worker rebuilt after the daemon started reads as unchanged")
+	}
+}
+
+// WaitForWebAccess (Rust: #[cfg(test)]) waits for the viewer readiness
+// publication over the terminal HTTP API. It answers only
+// client.WebViewerAccessReady.
+func WaitForWebAccess(ctx context.Context, daemon *client.HttpDaemonClient) (client.WebViewerAccess, error) {
+	return waitForWebAccessWithTimeout(ctx, daemon, startTimeout)
+}
+
+// errWebViewerTimeout is the error of a web viewer that did not become
+// ready in time (Rust's Elapsed under its context).
+var errWebViewerTimeout = errors.New("timed out waiting for the web viewer to become ready: deadline has elapsed")
+
+func waitForWebAccessWithTimeout(ctx context.Context, daemon *client.HttpDaemonClient, timeout time.Duration) (client.WebViewerAccess, error) {
+	timed, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	elapsed := func(err error) error {
+		if ctx.Err() == nil && errors.Is(timed.Err(), context.DeadlineExceeded) {
+			return errWebViewerTimeout
+		}
+		return err
+	}
+	for {
+		access, err := daemon.WebAccess(timed)
+		if err != nil {
+			return nil, elapsed(err)
+		}
+		switch access := access.(type) {
+		case client.WebViewerAccessReady:
+			return access, nil
+		case client.WebViewerAccessStarting:
+			if err := sleepContext(timed, client.RetryDelay); err != nil {
+				return nil, elapsed(err)
+			}
+		case client.WebViewerAccessFailed:
+			return nil, fmt.Errorf("the web viewer failed to start: %s", access.Message)
+		case client.WebViewerAccessUnavailable:
+			return nil, fmt.Errorf("the web viewer is unavailable: %s", access.Message)
+		default:
+			return nil, fmt.Errorf("unexpected web viewer access %s", access)
+		}
 	}
 }

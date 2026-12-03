@@ -134,14 +134,14 @@ func startupSubmit(t *testing.T, relay *RelayCell, commandID string, command cor
 	}
 }
 
-func startupReady(events chan<- core.RuntimeEvent) {
-	events <- core.RuntimeEventSessionStarted{NativeSessionID: "native"}
-	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+func startupReady(events *runtimeEventQueue) {
+	sendTestEvent(events, core.RuntimeEventSessionStarted{NativeSessionID: "native"})
+	sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 }
 
 // startupConsumed waits until the coordinator has taken every queued event
 // or stopped.
-func startupConsumed(t *testing.T, events chan core.RuntimeEvent, coordinator *core.JoinHandle[error]) {
+func startupConsumed(t *testing.T, events <-chan core.RuntimeEvent, coordinator *core.JoinHandle[error]) {
 	t.Helper()
 	limit := time.Now().Add(ioTimeout)
 	for len(events) > 0 {
@@ -172,11 +172,13 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 		checkpointExpiry    arrival = "CheckpointExpiry"
 		checkpointReady     arrival = "CheckpointReady"
 		closeAtReleasedCut  arrival = "CloseAtReleasedCut"
+		advancesThenStalls  arrival = "AdvancesThenStalls"
 	)
 	allowance := core.NativeSessionStartupTimeout
 	for _, arrival := range []arrival{
 		readyThenClear, readyThenRestart, expiryFirst, readyQueuedAtExpiry,
 		batchedRestart, checkpointExpiry, checkpointReady, closeAtReleasedCut,
+		advancesThenStalls,
 	} {
 		t.Run(string(arrival), func(t *testing.T) {
 			temp := t.TempDir()
@@ -223,21 +225,24 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			guard.Unlock()
 			clock := newManualCoordinatorClock()
 			startup := newHarnessStartupOn(clock)
-			events := make(chan core.RuntimeEvent, 16)
+			eventsQueue := newRuntimeEventQueue(16)
+			events := eventsQueue.receiver()
 			wakes := newDispatchWakeChannel()
 			commands := newCommandChannel(1)
-			shellEvents := make(chan core.RuntimeEvent, 1)
-			shells := NewUserShellRegistry(temp, map[string]string{}, shellEvents)
+			shellEventsQueue := newRuntimeEventQueue(1)
+			shells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
 			if arrival == checkpointReady {
 				// Readiness arrived before expiry while the cut held writes;
 				// the owner cannot process that queued prefix until release.
-				startupReady(events)
+				startupReady(eventsQueue)
 			}
 			switch arrival {
 			case readyThenClear, readyThenRestart, batchedRestart:
 				clock.advance(allowance - time.Second)
 			case readyQueuedAtExpiry:
 				clock.advance(allowance)
+			case advancesThenStalls:
+				clock.advance(allowance / 2)
 			default:
 				clock.advance(allowance + time.Second)
 			}
@@ -248,10 +253,10 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			case readyThenClear, readyThenRestart, readyQueuedAtExpiry, batchedRestart:
 				// Already received readiness wins an uncommitted expiry,
 				// including a tie, to avoid failing a usable harness.
-				startupReady(events)
+				startupReady(eventsQueue)
 			}
 			if arrival == batchedRestart {
-				events <- core.RuntimeEventHarnessRestarting{Message: "restart"}
+				sendTestEvent(eventsQueue, core.RuntimeEventHarnessRestarting{Message: "restart"})
 			}
 			if arrival == checkpointReady {
 				startupSubmit(t, relay, "release-startup-cut", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "startup-cut"})
@@ -259,7 +264,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			coordinatorCtx, abort := context.WithCancel(context.Background())
 			defer abort()
 			coordinator := core.Spawn(func() error {
-				return runRelayCoordinator(coordinatorCtx, relay, events, wakes, commands, shells, &taskMonitors{}, nil, nil, &startup)
+				return runRelayCoordinator(coordinatorCtx, relay, events, wakes, commands, shells, &taskMonitors{}, nil, nil, &startup, nil)
 			})
 			nativeReady := func() bool {
 				guard := relay.Lock()
@@ -267,9 +272,46 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 				state := guard.OperationalState()
 				return state.NativeSessionIsReady()
 			}
+			notFinished := func(description string) {
+				t.Helper()
+				time.Sleep(10 * time.Millisecond)
+				select {
+				case <-coordinator.Done():
+					result, _ := coordinator.Join(context.Background())
+					t.Fatalf("%s: the coordinator stopped: %v", description, result)
+				default:
+				}
+			}
 			switch arrival {
+			case advancesThenStalls:
+				initialized := core.RuntimeEventConnected{
+					ProtocolVersion: new(acpschema.ProtocolVersion(1)),
+					Capabilities:    &acpschema.AgentCapabilities{},
+				}
+				opened := core.RuntimeEventSessionStarted{NativeSessionID: "native"}
+				beforeDeadline := allowance - time.Second
+				// Each forward milestone re-arms the deadline from its
+				// arrival; wait for the coordinator to arm it, as the
+				// single-threaded Rust test sees before it advances.
+				sendTestEvent(eventsQueue, initialized)
+				startupConsumed(t, events, coordinator)
+				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
+				clock.advance(beforeDeadline)
+				notFinished("after initialization")
+				sendTestEvent(eventsQueue, opened)
+				startupConsumed(t, events, coordinator)
+				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
+				clock.advance(beforeDeadline)
+				notFinished("after the session opened")
+				// Neither a stale phase nor a duplicate opening extends the
+				// stall window.
+				sendTestEvent(eventsQueue, initialized)
+				sendTestEvent(eventsQueue, opened)
+				startupConsumed(t, events, coordinator)
+				time.Sleep(10 * time.Millisecond)
+				clock.advance(time.Second)
 			case checkpointExpiry:
-				events <- core.RuntimeEventConnected{}
+				sendTestEvent(eventsQueue, core.RuntimeEventConnected{})
 				startupConsumed(t, events, coordinator)
 				guard := relay.Lock()
 				// Hard-won: 8d32fbf09 review: expiry wrote faults through a held checkpoint cut.
@@ -360,9 +402,9 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 					}
 				}
 				if arrival == readyThenClear {
-					events <- core.RuntimeEventContextClearing{RequestID: "clear-startup"}
+					sendTestEvent(eventsQueue, core.RuntimeEventContextClearing{RequestID: "clear-startup"})
 				} else {
-					events <- core.RuntimeEventHarnessRestarting{Message: "restart"}
+					sendTestEvent(eventsQueue, core.RuntimeEventHarnessRestarting{Message: "restart"})
 				}
 				startupConsumed(t, events, coordinator)
 				clock.waitForDeadline(t, clock.now().Add(allowance), coordinator)
@@ -612,10 +654,11 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		t.Fatalf("submit: %#v", submitResponse.Body)
 	}
 	relay := NewRelayCell(durable)
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	userShells := NewUserShellRegistry(temp, map[string]string{}, events)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, eventsQueue)
 	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
 	if err != nil {
 		t.Fatal(err)
@@ -660,7 +703,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 			return false
 		}
 	}
-	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	sendTestEvent(eventsQueue, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	select {
 	case command := <-commands.receiver():
 		if _, ok := command.(CommandRequestPrompt); !ok {
@@ -677,8 +720,8 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 			t.Fatal("the child's prompt is no longer active")
 		}
 	}
-	events <- core.RuntimeEventSessionUpdate{Update: json.RawMessage(`{"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":"Waiting for my agent to finish."}}`)}
-	events <- core.RuntimeEventPromptFinished{RequestID: "prompt-1", StopReason: "end_turn"}
+	sendTestEvent(eventsQueue, core.RuntimeEventSessionUpdate{Update: json.RawMessage(`{"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":"Waiting for my agent to finish."}}`)})
+	sendTestEvent(eventsQueue, core.RuntimeEventPromptFinished{RequestID: "prompt-1", StopReason: "end_turn"})
 	if action == whileClassifyingChild {
 		waitUntilState("child completion", func(state core.RelayOperationalState) bool { return state.ActivePrompt == nil })
 		if requestedBy(1100 * time.Millisecond) {
@@ -700,7 +743,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		if handback == nil {
 			t.Error("the handback check has no classifier")
 		}
-		events <- core.RuntimeEventStopped{}
+		sendTestEvent(eventsQueue, core.RuntimeEventStopped{})
 		joinCoordinator("child coordinator shutdown")
 		// The server never got a request: closing its listener ends it.
 		_ = listener.Close()
@@ -729,7 +772,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		return string(log)
 	}
 	if action == whileClassifyingStop {
-		events <- core.RuntimeEventStopped{}
+		sendTestEvent(eventsQueue, core.RuntimeEventStopped{})
 		joinCoordinator("classifier coordinator shutdown")
 		dropRelease()
 		if err := <-server; err != nil {
@@ -816,7 +859,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 			t.Error("a session with background tasks is quiet")
 		}
 		// Autonomous output starts a real harness turn and clears the guess.
-		events <- core.RuntimeEventSessionUpdate{Update: json.RawMessage(`{"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":"The agent finished."}}`)}
+		sendTestEvent(eventsQueue, core.RuntimeEventSessionUpdate{Update: json.RawMessage(`{"sessionUpdate":"agent_message_chunk", "content":{"type":"text", "text":"The agent finished."}}`)})
 		waitUntilState("the new autonomous harness turn", func(state core.RelayOperationalState) bool { return state.HarnessTurn != nil })
 	case action == whileClassifyingKeepCurrent:
 		expected := core.StatusAssessed
@@ -837,7 +880,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 	if activity := state(); activity.ActivityState().Kind == core.ActivityStateExpecting {
 		t.Error("the turn is still expected to continue")
 	}
-	events <- core.RuntimeEventStopped{}
+	sendTestEvent(eventsQueue, core.RuntimeEventStopped{})
 	joinCoordinator("classifier coordinator shutdown")
 	log := readLog()
 	for _, expected := range []string{"GLiDE classification requested", "summary_bytes=", verdictTestsSessionID} {
@@ -1067,10 +1110,11 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 		}
 	}
 	relay := NewRelayCell(durable)
-	events := make(chan core.RuntimeEvent, 4)
+	eventsQueue := newRuntimeEventQueue(4)
+	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	userShells := NewUserShellRegistry(temp, map[string]string{}, events)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, eventsQueue)
 	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
 	if err != nil {
 		t.Fatal(err)
@@ -1081,7 +1125,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, wakes, commands, userShells, nil, client, nil)
 	})
 	if failed == nil {
-		events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+		sendTestEvent(eventsQueue, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 		select {
 		case command := <-commands.receiver():
 			if _, ok := command.(CommandRequestPrompt); !ok {
@@ -1091,10 +1135,10 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 			t.Fatal("the prompt was not dispatched")
 		}
 		if quota == quotaCasePausedGoal {
-			events <- core.RuntimeEventSessionUpdate{Update: json.RawMessage(`{"sessionUpdate":"session_info_update","_meta":{"goal":{"objective":"Build it","createdAt":1,"status":"paused"}}}`)}
+			sendTestEvent(eventsQueue, core.RuntimeEventSessionUpdate{Update: json.RawMessage(`{"sessionUpdate":"session_info_update","_meta":{"goal":{"objective":"Build it","createdAt":1,"status":"paused"}}}`)})
 		}
 		// The harness can use QuotaLimit even for a prose-only diagnosis.
-		events <- core.RuntimeEventPromptFinished{RequestID: "prompt-1", StopReason: core.QuotaStopReason, Diagnostic: diagnostic}
+		sendTestEvent(eventsQueue, core.RuntimeEventPromptFinished{RequestID: "prompt-1", StopReason: core.QuotaStopReason, Diagnostic: diagnostic})
 	}
 	expectedStatus := core.StatusDeferred
 	switch quota {
@@ -1176,7 +1220,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 			t.Fatalf("recovered = %#v", recovered)
 		}
 	}
-	events <- core.RuntimeEventStopped{}
+	sendTestEvent(eventsQueue, core.RuntimeEventStopped{})
 	if err := testSupportWaitFor("quota coordinator shutdown", func() error {
 		err, joinErr := coordinator.Join(context.Background())
 		return errors.Join(err, joinErr)

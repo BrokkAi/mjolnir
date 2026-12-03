@@ -850,11 +850,12 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	// independently.
 	if sizes[1].size == core.PaneSizeMinimized {
 		focused := dashboard.Focus() == FocusTargets
+		pressed := registerMinimizedTitleMenu(dashboard, SupportPaneTargets, targetsArea)
 		maximizable := dashboard.paneMaximizeEnabled(SupportPaneTargets)
 		frame.RenderWidget(
 			chat.Panel(focused).
 				WithBorders(chat.BordersTop).
-				WithTitle(minimizedTargetsLine(dashboard, paneTitleContentWidth(targetsArea.Dx(), maximizable), focused)).
+				WithTitle(minimizedTargetsLine(dashboard, paneTitleContentWidth(targetsArea.Dx(), maximizable), pressed)).
 				WithTitle(minimizedPaneSizeControls(focused, maximizable)),
 			targetsArea,
 		)
@@ -864,11 +865,12 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	if sizes[2].size == core.PaneSizeMinimized {
 		focused := dashboard.Focus() == FocusQuota
+		pressed := registerMinimizedTitleMenu(dashboard, SupportPaneQuota, quotaArea)
 		maximizable := dashboard.paneMaximizeEnabled(SupportPaneQuota)
 		frame.RenderWidget(
 			chat.Panel(focused).
 				WithBorders(chat.BordersTop).
-				WithTitle(minimizedQuotaLine(dashboard, paneTitleContentWidth(quotaArea.Dx(), maximizable), focused, epochSeconds())).
+				WithTitle(minimizedQuotaLine(dashboard, paneTitleContentWidth(quotaArea.Dx(), maximizable), pressed, epochSeconds())).
 				WithTitle(minimizedPaneSizeControls(focused, maximizable)),
 			quotaArea,
 		)

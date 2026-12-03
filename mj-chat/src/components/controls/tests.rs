@@ -361,6 +361,42 @@ fn clipped_list_click_selects_the_visible_row_after_scrolling() {
     assert_eq!(click(&mut form, 1, 0), Some(Interaction::Select(1, 17)));
 }
 
+#[test]
+fn windowed_list_maps_clicks_to_scrolled_rows_and_formats_only_the_viewport() {
+    let mut form = Form::new();
+    form.declare(
+        1,
+        ControlKind::ChoiceList {
+            len: 20,
+            selected: 19,
+        },
+    );
+    form.end_frame(1);
+    let mut formatted = Vec::new();
+    let mut terminal = Terminal::new(TestBackend::new(15, 3)).unwrap();
+    terminal
+        .draw(|frame| {
+            form.begin_frame();
+            ChoiceList::render_windowed(
+                frame,
+                frame.area(),
+                20,
+                19,
+                |index| {
+                    formatted.push(index);
+                    Line::raw(format!("row {index}"))
+                },
+                &mut form,
+                1,
+            );
+            form.end_frame(1);
+        })
+        .unwrap();
+    assert_eq!(formatted, [17, 18, 19]);
+    assert_eq!(form.list_offset(1), 17);
+    assert_eq!(click(&mut form, 1, 0), Some(Interaction::Select(1, 17)));
+}
+
 // The fixed renderer needs each visible control and viewport option together.
 #[allow(clippy::too_many_arguments)]
 fn combobox_golden_buffer(

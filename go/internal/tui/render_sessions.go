@@ -269,11 +269,8 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				nowEpochSeconds: nowEpochSeconds,
 				attention:       attention,
 			}
-			primaryBusy := dashboard.sessionIsWorking(session.ID)
-			// Review work is independent of the session's primary
-			// lifecycle. A review can keep animating while the session is
-			// stopped or unreachable, so do not gate it on either.
-			busy := primaryBusy || client.AnyWorking(sessionsReviewViews(reviews))
+			busy := dashboard.sessionIsWorking(session.ID)
+			workingDescendants := dashboard.verdict(session.ID).WorkingDescendants
 			var spinner *string
 			if busy {
 				frame := chat.CompactFrame(config.Spinner, animationMs)
@@ -364,11 +361,11 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				}
 			case SessionRowFormExpanded:
 				expandedSessionLines(&lines, session, displayName, detail, reviews, unreachable, diskFull,
-					attention, waitingChild, operation, nowEpochSeconds, target, cpu, permission, width,
+					attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission, width,
 					titleWidth, prefix, spinner, config.Advanced.DetailedActivityClocks, git)
 			case SessionRowFormCompact:
 				compactSessionLines(&lines, prefix, session, displayName, detail, reviews, unreachable,
-					diskFull, attention, waitingChild, operation, nowEpochSeconds, target, cpu, permission,
+					diskFull, attention, waitingChild, workingDescendants, operation, nowEpochSeconds, target, cpu, permission,
 					spinner, width, titleWidth)
 			}
 			if presentation.outsideFilter {
@@ -525,6 +522,7 @@ func expandedSessionLines(
 	diskFull bool,
 	attention AttentionLevel,
 	waitingChild *core.SubagentKind,
+	workingDescendants int,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
 	target string,
@@ -545,7 +543,7 @@ func expandedSessionLines(
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, name, style, git, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
-			operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks))
+			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, detailedActivityClocks))
 
 	label, message, hasMessage, muted := "", "", false, false
 	if detail != nil {
@@ -641,6 +639,7 @@ func sessionActivityLine(
 	diskFull bool,
 	attention AttentionLevel,
 	waitingChild *core.SubagentKind,
+	workingDescendants int,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
 	target string,
@@ -707,7 +706,12 @@ func sessionActivityLine(
 		case lastKnownActivity(core.ActivityStateExpecting):
 			status = "expecting the agent to continue"
 		case facts.state.IsActive():
-			status = facts.clock(detailedActivityClocks)
+			if workingDescendants > 0 &&
+				(detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt)) {
+				status = counted(workingDescendants, "subagent", "subagents")
+			} else {
+				status = facts.clock(detailedActivityClocks)
+			}
 		default:
 			status = facts.state.GoString()
 		}
@@ -826,6 +830,7 @@ func compactSessionLines(
 	diskFull bool,
 	attention AttentionLevel,
 	waitingChild *core.SubagentKind,
+	workingDescendants int,
 	operation *SessionOperationDisplay,
 	nowEpochSeconds uint64,
 	target string,
@@ -849,7 +854,7 @@ func compactSessionLines(
 	*lines = append(*lines,
 		chat.LineFrom(sessionTitleSpans(prefix, name, style, nil, cpu, titleWidth)...),
 		sessionActivityLine("  ", session, detail, reviews, unreachable, diskFull, attention, waitingChild,
-			operation, nowEpochSeconds, target, permission, spinner, width, false))
+			workingDescendants, operation, nowEpochSeconds, target, permission, spinner, width, false))
 }
 
 // SessionRowFacts is the shared state used to derive a session's status,
@@ -1104,7 +1109,7 @@ func (p RowPresentation) height() int {
 
 func rowPresentation(dashboard *DashboardState, session *core.SessionRecord, expanded bool, minimized bool, heading bool) RowPresentation {
 	var form SessionRowForm
-	if _, issue := session.ConfigurationIssue(dashboard.config.Get()); issue {
+	if _, issue := dashboard.state.Get().ConfigurationIssue(session, dashboard.config.Get()); issue {
 		form = SessionRowFormRepair{Hint: expanded && !minimized}
 	} else if kind := dashboard.TransitionKind(session.ID); kind != nil {
 		form = SessionRowFormTransition{Kind: *kind, Failed: false}

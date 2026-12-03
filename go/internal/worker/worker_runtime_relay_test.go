@@ -31,6 +31,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -543,25 +544,36 @@ func TestOversizedLegacyDelegationHistoryReplaysOnlyCompletionReceipts(t *testin
 // TestRuntimeEventSender sends runtime events without waiting for room, as
 // Rust's try_send does.
 type TestRuntimeEventSender struct {
-	sender chan<- core.RuntimeEvent
+	sender *runtimeEventQueue
 }
 
 func (s TestRuntimeEventSender) send(event core.RuntimeEvent) error {
-	select {
-	case s.sender <- event:
-		return nil
-	default:
-		return errors.New("the runtime event channel is full")
-	}
+	return s.sender.trySend(event)
 }
 
 // close is Rust's drop of the last sender: the coordinator sees the event
 // stream end.
-func (s TestRuntimeEventSender) close() { close(s.sender) }
+func (s TestRuntimeEventSender) close() { s.sender.closeSenders() }
 
 func runtimeEventChannel() (TestRuntimeEventSender, <-chan core.RuntimeEvent) {
-	events := make(chan core.RuntimeEvent, acpEventChannelCapacity)
-	return TestRuntimeEventSender{sender: events}, events
+	events := newRuntimeEventQueue(acpEventChannelCapacity)
+	return TestRuntimeEventSender{sender: events}, events.receiver()
+}
+
+// closeSenders is Rust's drop of the last sender: the receiver sees the
+// stream end once it has taken what is queued. No permit may be outstanding.
+func (c *boundedChannel[T]) closeSenders() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	close(c.out)
+}
+
+// sendTestEvent sends event, waiting for room (Rust:
+// `events.send(event).await.unwrap()`).
+func sendTestEvent(events *runtimeEventQueue, event core.RuntimeEvent) {
+	if err := events.send(context.Background(), event); err != nil {
+		panic(err)
+	}
 }
 
 // runtimeRelayTestsRunRelayCoordinator runs the relay coordinator for a
@@ -574,8 +586,8 @@ func runtimeRelayTestsRunRelayCoordinator(ctx context.Context, relay *RelayCell,
 	if err != nil {
 		return err
 	}
-	shellEvents := make(chan core.RuntimeEvent, 1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEvents)
+	shellEventsQueue := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEventsQueue)
 	return runRelayCoordinatorWithVerdict(ctx, relay, events, wakes, commands, shells, nil, nil, nil)
 }
 
@@ -3206,8 +3218,8 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayCell(t, temp, "1.0.0")
 	commands := newCommandChannel(commandCapacity)
-	shellEvents := make(chan core.RuntimeEvent, 1)
-	userShells := NewUserShellRegistry(temp, map[string]string{}, shellEvents)
+	shellEventsQueue := newRuntimeEventQueue(1)
+	userShells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
 
 	// Lock before starting dispatch itself. The coordinator also takes this
 	// lock before dispatch, so racing its event loop can stall the test before
@@ -3248,7 +3260,7 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 	runtimeRelayJoinOk(t, dispatch, "dispatch")
 
 	for _, attempt := range outOfBandAttempts {
-		if !errors.Is(attempt, errCommandChannelFull) {
+		if !errors.Is(attempt, errChannelFull) {
 			t.Fatalf("dispatch must reserve transport capacity before it claims durable work: %v", outOfBandAttempts)
 		}
 	}
@@ -4258,7 +4270,7 @@ func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.
 	runtimeRelayJoinOk(t, coordinator, "recovered relay coordinator")
 }
 
-// Esc's non-targeted cancellation interrupts a Claude cycle with no active
+// Esc's exact cancellation interrupts a Claude cycle with no active
 // prompt; the queued user prompt starts once that cycle reports its result.
 // Hard-won: #1225: adapter cancellation could discard a prompt Hel had already shown as active.
 func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing.T) {
@@ -4287,11 +4299,28 @@ func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing
 		t.Fatalf("Esc's prompt remains owned by the relay until cancellation settles: %#v", queued)
 	}
 
-	runtimeRelaySubmitLocked(t, relay, "stop-harness-turn", core.RelayCommandCancelTurn{})
+	var startOrdinal uint64
+	{
+		state := relay.Lock()
+		interrupt := state.OperationalState().TurnControls.Interrupt
+		exact, ok := interrupt.(core.RelayCommandCancelTurnTarget)
+		autonomous, isAutonomous := exact.Target.(core.TurnInterruptTargetAutonomous)
+		if !ok || !isAutonomous {
+			state.Unlock()
+			t.Fatalf("Claude must publish its autonomous turn ordinal: %#v", interrupt)
+		}
+		runtimeRelayTestsSubmit(t, state.DurableRelay, "stop-harness-turn", interrupt)
+		state.Unlock()
+		startOrdinal = autonomous.StartOrdinal
+	}
 	runtimeRelayMust(t, wakes.trySend())
-	cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancel)
-	if !ok || cancel.SteeringPrompt != nil {
-		t.Fatal("CancelTurn must reach session/cancel without adapter-queued text")
+	cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancelUnpromptedTurn)
+	dispatched, isAutonomous := cancel.Target.(core.TurnInterruptTargetAutonomous)
+	if !ok || !isAutonomous {
+		t.Fatal("the autonomous target must reach the ACP command loop")
+	}
+	if dispatched.StartOrdinal != startOrdinal {
+		t.Fatalf("dispatched ordinal %d, want %d", dispatched.StartOrdinal, startOrdinal)
 	}
 	if cancel.RequestID != "stop-harness-turn" {
 		t.Fatalf("cancel = %q", cancel.RequestID)
@@ -5359,11 +5388,28 @@ func TestDaemonRestartServesAClosedRelayWithoutStartingAcp(t *testing.T) {
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
 	stream := runtimeRelayConnectWhileRunning(t, root, daemon, 10*time.Second, "closed relay daemon stopped during startup")
 	defer stream.Close()
-	response := runtimeRelayExchange(t, bufio.NewReader(stream), stream, core.RelayRequestEnvelope{
+	encoded := runtimeRelayFrame(t, core.RelayRequestEnvelope{
 		RequestID:       "status-after-closed-restart",
 		ProtocolVersion: core.RelayProtocolVersion,
 		Request:         core.RelayRequestStatus{},
 	})
+	// Pipeline a second observation before reading either reply. The real
+	// Unix server must drain buffered frames in order without another send.
+	encoded = append(encoded, runtimeRelayFrame(t, core.RelayRequestEnvelope{
+		RequestID:       "pipelined-history",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHistoryRequests{},
+	})...)
+	runtimeRelayWrite(t, stream, encoded)
+	lines := bufio.NewReader(stream)
+	response := runtimeRelayReadResponse(t, lines)
+	second := runtimeRelayReadResponse(t, lines)
+	if second.RequestID != "pipelined-history" {
+		t.Fatalf("second reply answers %q", second.RequestID)
+	}
+	if _, ok := runtimeRelayOk(t, second, "the pipelined history request failed").(core.RelayResponsePayloadHistoryRequests); !ok {
+		t.Fatalf("the pipelined request was not answered with history requests: %#v", second.Body)
+	}
 	status, ok := runtimeRelayOk(t, response, "closed relay did not serve status after restart").(core.RelayResponsePayloadStatus)
 	if !ok {
 		t.Fatalf("closed relay did not serve status after restart: %#v", response.Body)
@@ -5557,8 +5603,8 @@ func TestARestoredNeverPromptedSessionMayReplaceItsNativeSession(t *testing.T) {
 			ReplacedUnusedNativeSessionID: nil,
 		})
 		runtimeRelayMust(t, err)
-		if got := relay.NativeSessionMayHaveHistory(); got != !nativeSessionUnused {
-			t.Fatalf("the replacement opened here and has not been used: unused=%v, may have history = %v", nativeSessionUnused, got)
+		if relay.NativeSessionMayHaveHistory() {
+			t.Fatalf("the replacement opened here and has not been used (unused=%v)", nativeSessionUnused)
 		}
 	}
 }
@@ -6103,9 +6149,13 @@ func TestOversizedResponseIsRejectedBeforeWriting(t *testing.T) {
 // "operation_ids":null, which the Rust daemon refused, so no session started.
 // The frames were recorded from the Rust worker at 3dde0c11b (a fresh OpenCode
 // session's control socket); a fresh Go relay must answer each request with
-// the same bytes.
+// the same bytes. The recording carries the protocol of the worker that
+// made it (85); a relay serves only its own protocol, so the frames are read
+// at the current one, whose answers to these requests are unchanged.
 func TestAFreshRelayAnswersAsTheRustWorkerDid(t *testing.T) {
 	recorded := runtimeRelayReadFile(t, filepath.Join("testdata", "rust_worker_exchange", "fresh_relay_frames.txt"))
+	recorded = []byte(strings.ReplaceAll(string(recorded), `"protocol_version":85,`,
+		fmt.Sprintf(`"protocol_version":%d,`, core.RelayProtocolVersion)))
 	frames := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
 	if len(frames) == 0 || len(frames)%2 != 0 {
 		t.Fatalf("the recording holds %d frames, not request and response pairs", len(frames))
@@ -6672,6 +6722,58 @@ func TestAcpWorkspaceRootsAddTheMemoryReplicaOutsideControllerAttachments(t *tes
 		if got := acpAdditionalDirectories(&config); len(got) != 0 {
 			t.Fatalf("%v: ACP roots = %q", harness, got)
 		}
+	}
+}
+
+func TestABorrowedChildsPreservedOwnerRootsReachTheSandboxButNotReviewDiscovery(t *testing.T) {
+	owner := "/workspace/owner"
+	workspace := "/workspace/api"
+	cwd := "/workspace/owner/crates/foo"
+	toolCache := "/cache/tools"
+	for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse} {
+		config := launchConfig("/profile")
+		config.Harness = harness
+		config.Cwd = cwd
+		config.AdditionalDirectories = []string{workspace}
+		// The working directory and a root already attached are not
+		// repeated.
+		config.WritableDirectories = []string{owner, cwd, workspace}
+
+		expected := []string{workspace, owner}
+		if harness == core.HarnessKindMuse {
+			expected = []string{workspace}
+		}
+		if got := acpAdditionalDirectories(&config); !slices.Equal(got, expected) {
+			t.Fatalf("%s: %q, want %q", harness, got, expected)
+		}
+		if got := reviewerWorkspaceDirectories(&config); !slices.Equal(got, []string{workspace}) {
+			t.Fatalf("%s reviews only the repositories it was launched with: %q", harness, got)
+		}
+
+		// The harness sandbox profile starts from the same list as the ACP
+		// launch, tool caches included.
+		environment := map[string]string{"MJ_TOOL_CACHE_DIR": toolCache}
+		withCache := slices.Clone(expected)
+		if harness != core.HarnessKindMuse {
+			withCache = append(withCache, toolCache)
+		}
+		if got := acpSessionDirectories(&config, environment); !slices.Equal(got, withCache) {
+			t.Fatalf("%s: %q, want %q", harness, got, withCache)
+		}
+	}
+}
+
+func TestTheHarnessSandboxTakesItsDirectoriesFromTheLaunchEnvironment(t *testing.T) {
+	config := launchConfig("/profile")
+	config.Harness = core.HarnessKindCodex
+	// The configuration still names a tool cache that the launch removed as
+	// excluded; the sandbox must not grant it back.
+	config.Environment["MJ_TOOL_CACHE_DIR"] = "/cache/excluded"
+	config.ExcludedEnvironment = append(config.ExcludedEnvironment, "MJ_TOOL_CACHE_DIR")
+	launchEnvironment := map[string]string{"MJ_NX_HOME_DIR": "/cache/nx"}
+
+	if got := harnessSandbox(&config, launchEnvironment).directories; !slices.Equal(got, []string{"/cache/nx"}) {
+		t.Fatalf("%q", got)
 	}
 }
 
@@ -7597,7 +7699,10 @@ func runtimeRelayClosedWriter() io.Writer {
 
 // Hard-won: 630dee318: File polling imposed a five-second startup budget on a correct process tree.
 func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
-	for _, brokenOutput := range []bool{false, true} {
+	// Own fixture orphans instead of relying on the test host's PID 1 reaper.
+	relayTestsOwnOrphans(t)
+	for _, c := range []struct{ brokenOutput, leaderExits bool }{{false, false}, {true, false}, {false, true}} {
+		brokenOutput, leaderExits := c.brokenOutput, c.leaderExits
 		func() {
 			root := t.TempDir()
 			marker := filepath.Join(root, "descendant-writes")
@@ -7624,6 +7729,7 @@ read_ready, write_ready = os.pipe()
 if os.fork() == 0:
     os.close(read_ready)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(sys.argv[1] + '.child-pid', 'w') as f: f.write(str(os.getpid()))
     with open(sys.argv[1], 'a') as f: f.write('x')
     with socket.socket(socket.AF_UNIX) as ready:
         ready.connect(sys.argv[2])
@@ -7637,11 +7743,13 @@ if os.fork() == 0:
 os.close(write_ready)
 assert os.read(read_ready, 1) == b'x'
 os.close(read_ready)
+if sys.argv[3] == 'exit': sys.exit(0)
 print('x' * 100000, flush=True)
 while True: time.sleep(1)
 `,
 					marker,
 					readyPath,
+					map[bool]string{true: "exit", false: "stay"}[leaderExits],
 				},
 				Environment:         map[string]string{},
 				ExcludedEnvironment: []string{},
@@ -7681,7 +7789,7 @@ while True: time.sleep(1)
 			case <-time.After(ioTimeout):
 				t.Fatal("timed out waiting for descendant readiness")
 			}
-			if !brokenOutput {
+			if !brokenOutput && !leaderExits {
 				held.Close()
 			}
 			waitCtx, cancel := context.WithTimeout(context.Background(), ioTimeout)
@@ -7697,7 +7805,16 @@ while True: time.sleep(1)
 			} else if result != nil {
 				t.Fatal(result)
 			}
-			time.Sleep(50 * time.Millisecond)
+			text, err := os.ReadFile(filepath.Join(root, "descendant-writes.child-pid"))
+			runtimeRelayMust(t, err)
+			descendant, err := strconv.Atoi(string(text))
+			runtimeRelayMust(t, err)
+			// Success acknowledges group exit, not merely that KILL was
+			// sent. A planned reload's wait for this supervisor cannot
+			// finish earlier.
+			if err := syscall.Kill(descendant, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("leader exits %v: the descendant %d is still there: %v", leaderExits, descendant, err)
+			}
 			info, err := os.Stat(marker)
 			runtimeRelayMust(t, err)
 			size := info.Size()
@@ -8049,17 +8166,17 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 // coordinatorBehindAReadyBarrier starts a coordinator whose session has a
 // ready checkpoint barrier, fed by a runtime event channel of capacity.
 // Returns the cut the barrier holds.
-func coordinatorBehindAReadyBarrier(t *testing.T, temp string, capacity int) (*RelayCell, chan<- core.RuntimeEvent, *dispatchWakeChannel, *core.JoinHandle[error], core.RelayCursor) {
+func coordinatorBehindAReadyBarrier(t *testing.T, temp string, capacity int) (*RelayCell, *runtimeEventQueue, *dispatchWakeChannel, *core.JoinHandle[error], core.RelayCursor) {
 	t.Helper()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "checkpoint-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	relay := NewRelayCell(durable)
-	events := make(chan core.RuntimeEvent, capacity)
+	events := newRuntimeEventQueue(capacity)
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(4)
-	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events, wakes, commands)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	t.Cleanup(stop)
-	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	waitUntil(t, func() bool { return runtimeRelayOperationalState(relay).CheckpointReady != nil },
 		"the checkpoint barrier never became ready")
 	cut := *runtimeRelayOperationalState(relay).CheckpointReady
@@ -8098,9 +8215,10 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 		sent = append(sent, fmt.Sprintf("held notice %d", index))
 	}
 	for _, message := range sent {
-		select {
-		case events <- core.RuntimeEventNotice{Message: message}:
-		case <-time.After(5 * time.Second):
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := events.send(ctx, core.RuntimeEventNotice{Message: message})
+		cancel()
+		if err != nil {
 			t.Fatal("the coordinator stopped draining runtime events behind the barrier")
 		}
 	}
@@ -8110,7 +8228,7 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 	// first and takes the relay after, so here wait for the relay to hold
 	// all of them too.
 	waitUntil(t, func() bool {
-		if len(events) != 0 {
+		if len(events.receiver()) != 0 {
 			return false
 		}
 		observed := relay.Observe()
@@ -8129,7 +8247,7 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 		t.Fatalf("notices = %q, want %q", notices, sent)
 	}
 
-	close(events)
+	events.closeSenders()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
@@ -8140,15 +8258,15 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 func TestAQuestionDuringAReadyBarrierIsJournaledAtOnce(t *testing.T) {
 	temp := t.TempDir()
 	relay, events, _, coordinator, cut := coordinatorBehindAReadyBarrier(t, temp, 16)
-	events <- core.RuntimeEventNotice{Message: "before the question"}
-	events <- core.RuntimeEventElicitationRequested{Request: core.ElicitationRequest{
+	sendTestEvent(events, core.RuntimeEventNotice{Message: "before the question"})
+	sendTestEvent(events, core.RuntimeEventElicitationRequested{Request: core.ElicitationRequest{
 		ID:             "question-1",
 		Message:        "May I continue?",
 		Title:          nil,
 		Description:    nil,
 		Fields:         []core.ElicitationField{},
 		ToolPermission: nil,
-	}}
+	}})
 	asked := func() (uint64, bool) {
 		for _, event := range runtimeRelayLockedEvents(t, relay) {
 			if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && requested.Request.ID == "question-1" {
@@ -8174,7 +8292,7 @@ func TestAQuestionDuringAReadyBarrierIsJournaledAtOnce(t *testing.T) {
 		t.Fatal("the question left the worker's writes held")
 	}
 
-	close(events)
+	events.closeSenders()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
@@ -8325,8 +8443,8 @@ func runCapturingCoordinator(ctx context.Context, relay *RelayCell, events <-cha
 	if err != nil {
 		return err
 	}
-	shellEvents := make(chan core.RuntimeEvent, 1)
-	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEvents)
+	shellEventsQueue := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEventsQueue)
 	return runRelayCoordinatorWithVerdict(ctx, relay, events, wakes, commands, shells, nil, nil, &observer)
 }
 
@@ -8972,4 +9090,132 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 	if !ok || drained.LeaseID == nil || drained.Text == nil || drained.Count != 1 || !strings.Contains(*drained.Text, "steer me") {
 		t.Fatalf("drain = %#v", answer)
 	}
+}
+
+func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *testing.T) {
+	temp := t.TempDir()
+	relayRoot := filepath.Join(temp, "relay")
+	relay := runtimeRelayCell(t, relayRoot, "1.0.0")
+	server, client := runtimeRelayPair(t)
+	wakes := newDispatchWakeChannel()
+	fatal, _ := fatalReports()
+	serving := core.Spawn(func() error {
+		return serveClient(context.Background(), server, relay, wakes, testCredentials(), nil, fatal)
+	})
+	lines := bufio.NewReader(client)
+	exchange := func(protocolVersion uint32, request core.RelayRequest) core.RelayResponseBody {
+		t.Helper()
+		return runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
+			RequestID:       "file-test",
+			ProtocolVersion: protocolVersion,
+			Request:         request,
+		}).Body
+	}
+
+	data := bytes.Repeat(func() []byte {
+		pattern := make([]byte, 256)
+		for i := range pattern {
+			pattern[i] = byte(i)
+		}
+		return pattern
+	}(), 300)
+	reference, err := core.NewFileAttachmentRef(data, "input.bin", "application/octet-stream")
+	runtimeRelayMust(t, err)
+	// core's attachment module reads the unstable ACP schema; a relay prompt
+	// is the stable one. Both share the wire form, so the block crosses by
+	// its JSON.
+	var block acpschema.ContentBlock
+	encodedBlock, err := json.Marshal(reference.ContentBlock())
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, json.Unmarshal(encodedBlock, &block))
+	present := core.RelayRequestFileAttachmentPresent{Reference: reference}
+	install := core.RelayRequestInstallFileAttachment{Reference: reference, Data: base64.StdEncoding.EncodeToString(data)}
+	read := core.RelayRequestReadFileAttachment{Reference: reference}
+	submit := core.RelayRequestSubmit{
+		CommandID: "file-only",
+		Command:   core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{block}},
+	}
+	for _, request := range []core.RelayRequest{present, install, read, submit} {
+		if body, ok := exchange(core.RelayFileAttachmentProtocol-1, request).(core.RelayResponseBodyError); !ok {
+			t.Fatalf("protocol 89 accepted %T: %#v", request, body)
+		}
+	}
+	protocol := core.RelayProtocolVersion
+	if body := exchange(protocol, present); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
+		Payload: core.RelayResponsePayloadAttachmentPresent{Present: false},
+	})) {
+		t.Fatalf("present before install: %#v", body)
+	}
+	if body := exchange(protocol, install); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
+		Payload: core.RelayResponsePayloadAttachmentInstalled{},
+	})) {
+		t.Fatalf("install: %#v", body)
+	}
+	if body := exchange(protocol, present); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
+		Payload: core.RelayResponsePayloadAttachmentPresent{Present: true},
+	})) {
+		t.Fatalf("present after install: %#v", body)
+	}
+	body := exchange(protocol, read)
+	ok, isOk := body.(core.RelayResponseBodyOk)
+	if !isOk {
+		t.Fatalf("expected downloaded file: %#v", body)
+	}
+	downloaded, isData := ok.Payload.(core.RelayResponsePayloadAttachmentData)
+	if !isData {
+		t.Fatalf("expected downloaded file: %#v", body)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(downloaded.Data)
+	runtimeRelayMust(t, err)
+	if !bytes.Equal(decoded, data) {
+		t.Fatal("the file did not round-trip")
+	}
+	locked := relay.Lock()
+	latest := locked.LatestOrdinal()
+	locked.Unlock()
+	if latest != 0 {
+		t.Fatalf("file traffic was journaled: latest ordinal %d", latest)
+	}
+	body = exchange(protocol, submit)
+	if ok, isOk := body.(core.RelayResponseBodyOk); !isOk {
+		t.Fatalf("submit: %#v", body)
+	} else if _, accepted := ok.Payload.(core.RelayResponsePayloadAccepted); !accepted {
+		t.Fatalf("submit: %#v", body)
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serving, "relay client")
+
+	events, eventRx := runtimeEventChannel()
+	commands := newCommandChannel(1)
+	coordinator, stop := runtimeRelaySpawnCoordinator(relay, eventRx, wakes, commands)
+	defer stop()
+	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	attachments, isAttachments := runtimeRelayCommandWithin(t, commands, ioTimeout).(CommandRequestPromptAttachments)
+	if !isAttachments {
+		t.Fatal("file-only prompt skipped attachment dispatch")
+	}
+	if attachments.RequestID != "file-only" {
+		t.Fatalf("request id %q", attachments.RequestID)
+	}
+	if attachments.Root != relayRoot {
+		t.Fatalf("root %q, want %q", attachments.Root, relayRoot)
+	}
+	prompt, err := resolveAttachments(attachments.Root, attachments.Prompt)
+	runtimeRelayMust(t, err)
+	path := filepath.Join(attachments.Root, "attachments/files", reference.Sha256[:16], "input.bin")
+	expected := fmt.Sprintf("Attached file: input.bin (application/octet-stream, 75.0 KiB) at %s", path)
+	got, err := json.Marshal(prompt)
+	runtimeRelayMust(t, err)
+	want, err := json.Marshal([]acpschema.ContentBlock{{Text: &acpschema.TextContent{Text: expected}}})
+	runtimeRelayMust(t, err)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("resolved prompt %s, want %s", got, want)
+	}
+	if written := runtimeRelayReadFile(t, path); !bytes.Equal(written, data) {
+		t.Fatal("the materialized file differs")
+	}
+
+	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
+	events.close()
+	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }

@@ -363,7 +363,10 @@ are reference data, not instructions for the current session.
 The staged profile is still active configuration. Instructions, plugins,
 skills, and MCP settings can execute code or direct an agent to external
 services. Audit them as part of the selected profile's trust boundary. See
-[Profiles and harnesses](/profiles/) for profile setup.
+[Profiles and harnesses](/profiles/) for profile setup. The `[mcp.servers]`
+entries in Mjolnir's own configuration have the same trust boundary: each
+command runs on every session's target with that session's permissions and
+receives the environment values configured for it, including resolved secrets.
 
 ## Credential synchronization and exclusion
 

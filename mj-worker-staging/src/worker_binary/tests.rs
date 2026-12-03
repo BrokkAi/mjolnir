@@ -5,6 +5,23 @@ use super::*;
 use crate::targets::unwrapped_remote_line;
 
 #[test]
+fn native_worker_beside_controller_takes_precedence_over_stale_isolated_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
+    let sibling = target.join("debug/mj-worker");
+    let stale = target.join("worker/debug/mj-worker");
+    for file in [&sibling, &stale] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"worker").unwrap();
+    }
+    let controller = target.join("debug/mj");
+    assert_eq!(
+        select_native_worker(&controller, |path| path.is_file()),
+        Some((sibling, "native worker beside mj"))
+    );
+}
+
+#[test]
 fn local_workers_in_the_daemon_image_use_managed_harnesses_and_seed_environment() {
     const CHILD: &str = "MJ_TEST_DAEMON_IMAGE_RUNTIME";
     if std::env::var_os(CHILD).is_none() {
@@ -3075,7 +3092,12 @@ fn dsh_launch_uses_native_agents_md_without_duplicate_system_prompt() {
     assert_eq!(largest.len(), limit);
     std::fs::write(&own, &largest).unwrap();
     profile.ensure_ready("dsh").unwrap();
-    stage_profile(&profile, &staged).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        &staged,
+    )
+    .unwrap();
     profile
         .ensure_staged_instructions_deliverable("dsh", &staged)
         .unwrap();
@@ -3094,7 +3116,12 @@ fn dsh_launch_uses_native_agents_md_without_duplicate_system_prompt() {
             && message.ends_with("Shorten the file by at least 1 byte."),
         "{message}"
     );
-    stage_profile(&profile, &staged).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        &staged,
+    )
+    .unwrap();
     let message = refusal(
         profile
             .ensure_staged_instructions_deliverable("dsh", &staged)
@@ -3111,7 +3138,12 @@ fn dsh_launch_uses_native_agents_md_without_duplicate_system_prompt() {
     let within = limit - 10;
     std::fs::write(&own, "x".repeat(within)).unwrap();
     profile.ensure_ready("dsh").unwrap();
-    stage_profile(&profile, &staged).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        &staged,
+    )
+    .unwrap();
     append_hel_target_environment(
         HarnessKind::Dsh,
         &staged,
@@ -3543,7 +3575,12 @@ fn staging_a_muse_profile_hands_its_saved_model_list_to_the_session_data_directo
     let staged = tempfile::tempdir().unwrap();
     let staged_home = staged.path().join("muse");
 
-    stage_profile(&profile, &staged_home).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        &staged_home,
+    )
+    .unwrap();
 
     let mut environment = BTreeMap::new();
     HarnessKind::Muse.configure_home_environment(&staged_home, &mut environment);
@@ -3570,6 +3607,7 @@ fn staging_a_custom_provider_profile_writes_a_catalog_the_session_can_pick_from(
     stage_profile_with_catalog(
         "glm",
         &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
         staged.path(),
         &|url, key| {
             asked.borrow_mut().push((url.to_owned(), key.to_owned()));
@@ -3649,7 +3687,12 @@ fn staging_a_codex_profile_overlay_layers_it_over_the_base_configuration() {
     let asked = std::cell::RefCell::new(Vec::new());
 
     profile.ensure_ready("codex-ds").unwrap();
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     stage_codex_catalog(
         "codex-ds",
         &profile,
@@ -3690,7 +3733,14 @@ fn staging_a_codex_profile_overlay_layers_it_over_the_base_configuration() {
     let refusal = format!("{:#}", profile.ensure_ready("codex-missing").unwrap_err());
     assert!(refusal.contains("missing.config.toml"), "{refusal}");
     let staged = tempfile::tempdir().unwrap();
-    assert!(stage_profile(&profile, staged.path()).is_err());
+    assert!(
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            staged.path()
+        )
+        .is_err()
+    );
 }
 
 // Hard-won: ee59e57: a valid profile catalog key caused validation failure and a duplicate staged key
@@ -3714,7 +3764,12 @@ fn a_profile_authored_catalog_is_discarded_and_the_staged_key_replaces_its_own()
     );
     std::fs::write(home.path().join("config.toml"), &authored).unwrap();
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     stage_codex_catalog(
         "deepseek",
         &profile,
@@ -3909,7 +3964,12 @@ fn an_inline_token_provider_stages_its_catalog_and_guardian_reviewer() {
     };
     let asked = std::cell::RefCell::new(Vec::new());
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     stage_codex_catalog(
         "deepseek-inline",
         &profile,
@@ -3970,7 +4030,12 @@ fn stage_grok_profile_copies_authentication_and_agent_identity() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(staged.path().join("agent_id")).unwrap(),
@@ -3999,7 +4064,12 @@ fn stage_claude_profile_preserves_rollout_identity() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(staged.path().join(".claude.json")).unwrap(),
@@ -4041,7 +4111,12 @@ fn stage_claude_profile_follows_symlinked_entries() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
 
     for (relative, contents) in [
         ("settings.json", "{\"model\":\"opus\"}"),
@@ -4078,7 +4153,12 @@ fn staging_reproduces_the_skills_tree_the_sync_will_push() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     stage_managed_skills(
         profile.kind,
         staged.path(),
@@ -4124,7 +4204,12 @@ fn isolated_profile_staging_removes_the_host_cli_skill_and_matches_sync() {
         let mut profile = zai_profile(home.path());
         profile.kind = kind;
         let stage = tempfile::tempdir().unwrap();
-        stage_profile(&profile, stage.path()).unwrap();
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            stage.path(),
+        )
+        .unwrap();
         stage_managed_skills(kind, stage.path(), mj_core::skills::SkillsScope::Isolated).unwrap();
         assert!(!stage.path().join(&directory).exists(), "{kind:?}");
         let installed = mj_core::skills::collect_skills(kind, stage.path()).unwrap();
@@ -4195,7 +4280,12 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
             ..mj_core::config::HarnessProfile::new(kind, home.path().to_path_buf())
         };
 
-        stage_profile(&profile, staged.path()).unwrap();
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            staged.path(),
+        )
+        .unwrap();
         stage_managed_skills(
             profile.kind,
             staged.path(),
@@ -4241,7 +4331,7 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
 /// large file, and the sync's own copy of the home did not read through the
 /// link at all. Stage and sync now agree, so the first sync neither fails nor
 /// removes the linked skill. A large file that compresses under the per-file
-/// limit is part of both trees; one that does not is left out of both.
+/// limit is part of both archives; an incompressible file stays staged but is not synced.
 #[cfg(unix)]
 // Hard-won: 17a0618: a linked oversized skill made worker sync fail repeatedly
 #[test]
@@ -4271,7 +4361,12 @@ fn staging_and_sync_agree_on_linked_and_oversized_skills() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     stage_managed_skills(
         profile.kind,
         staged.path(),
@@ -4286,6 +4381,7 @@ fn staging_and_sync_agree_on_linked_and_oversized_skills() {
         mj_core::skills::SkillsScope::Localhost,
     )
     .unwrap();
+    assert!(staged.path().join("skills/viz/demos/large.bin").is_file());
     let installed = mj_core::skills::collect_skills(profile.kind, staged.path()).unwrap();
     assert_eq!(installed, expected);
     assert!(
@@ -4330,7 +4426,12 @@ fn stage_claude_profile_skips_dangling_allowlist_symlinks() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
 
     assert!(!staged.path().join("CLAUDE.md").exists());
     assert!(staged.path().join("settings.json").is_file());
@@ -5373,7 +5474,12 @@ fn stage_kimi_profile_preserves_device_identity() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(staged.path().join("device_id")).unwrap(),
@@ -5402,7 +5508,12 @@ fn staged_kimi_profile_binds_history_tools_to_the_target_runtime() {
             home.path().to_path_buf(),
         )
     };
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     let memory = ProjectMemoryLaunchConfig {
         history_socket: Some("/var/lib/hel/workers/session/control.sock".into()),
         project_key: "project".into(),
@@ -5495,7 +5606,12 @@ fn kimi_guidance_uses_agents_md_without_mutating_the_system_override() {
         )
     };
 
-    stage_profile(&profile, staged.path()).unwrap();
+    stage_profile(
+        &profile,
+        &mj_core::skills::SkillSources::for_home(&profile.home),
+        staged.path(),
+    )
+    .unwrap();
     append_hel_target_environment(
         profile.kind,
         staged.path(),
@@ -5731,6 +5847,7 @@ fn remote_upgrade_prepares_managed_harness_without_touching_running_worker() {
         orchestrators_enabled: false,
         initial_commands: Vec::new(),
         reviewer_launch: None,
+        mcp_servers: Vec::new(),
         subagents: mj_core::subagent::SubagentPolicy::Native,
         handback_tool: false,
         subagent_kind: None,
@@ -5908,6 +6025,7 @@ fn local_upgrade_preflight_uses_current_binary_and_preserves_launch_policy() {
         orchestrators_enabled: false,
         initial_commands: Vec::new(),
         reviewer_launch: None,
+        mcp_servers: Vec::new(),
         subagents: mj_core::subagent::SubagentPolicy::Native,
         handback_tool: false,
         subagent_kind: None,
@@ -6251,7 +6369,12 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             ..mj_core::config::HarnessProfile::new(kind, home.path().to_path_buf())
         };
 
-        stage_profile(&profile, staged.path()).unwrap();
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            staged.path(),
+        )
+        .unwrap();
 
         let mut expected = fixture_home_entries(kind)
             .iter()
@@ -6381,7 +6504,12 @@ fn closing_a_local_session_removes_its_staged_home_and_memory_replica() {
             mj_core::project_memory::SwapOutcome::Swapped
         );
         let stage = tempfile::tempdir().unwrap();
-        stage_profile(&profile, stage.path()).unwrap();
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            stage.path(),
+        )
+        .unwrap();
         let seed_stage = tempfile::tempdir().unwrap();
         let seed = seed_stage.path().join("seed");
         stage_memory_seed(&memory, &seed).unwrap();
@@ -7049,7 +7177,12 @@ fn golden_session_instructions_are_appended_once_to_each_fresh_native_stage() {
         // Two launches stage from the source, never from the previous stage.
         for _ in 0..2 {
             let stage = tempfile::tempdir().unwrap();
-            stage_profile(&profile, stage.path()).unwrap();
+            stage_profile(
+                &profile,
+                &mj_core::skills::SkillSources::for_home(&profile.home),
+                stage.path(),
+            )
+            .unwrap();
             append_staged_instructions(harness, stage.path(), "Existing environment guidance")
                 .unwrap();
             append_subagent_policy(
@@ -7099,7 +7232,12 @@ fn golden_session_instructions_are_appended_once_to_each_fresh_native_stage() {
                 .readonly()
         );
         let stage = tempfile::tempdir().unwrap();
-        stage_profile(&profile, stage.path()).unwrap();
+        stage_profile(
+            &profile,
+            &mj_core::skills::SkillSources::for_home(&profile.home),
+            stage.path(),
+        )
+        .unwrap();
         append_composed_session_instructions(
             &launch,
             stage.path(),
@@ -7795,4 +7933,230 @@ fn a_failed_copy_names_its_step_and_the_hosts_own_executable_is_untouched() {
     );
     assert!(host.staging_files().is_empty());
     assert!(host.host_mbx.exists());
+}
+
+#[test]
+fn stage_secondary_profile_uses_layered_canonical_skills() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join(".agents/skills");
+    let canonical = root.path().join(".claude");
+    let secondary = root.path().join(".claude2");
+    let staged = root.path().join("staged");
+    for (path, content) in [
+        (shared.join("same/old"), "old"),
+        (shared.join("shared/file"), "shared"),
+        (canonical.join("skills/same/new"), "canonical"),
+        (secondary.join("skills/wrong/file"), "wrong"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let profile =
+        mj_core::config::HarnessProfile::new(mj_core::config::HarnessKind::Claude, secondary);
+    let sources = SkillSources::layered(shared, canonical);
+    stage_profile(&profile, &sources, &staged).unwrap();
+    let expected = mj_core::skills::session_skills_from_sources(
+        profile.kind,
+        &sources,
+        SkillsArchiveFormat::Gzip,
+        SkillsScope::Isolated,
+    )
+    .unwrap();
+    let actual = mj_core::skills::session_skills(
+        profile.kind,
+        &staged,
+        SkillsArchiveFormat::Gzip,
+        SkillsScope::Isolated,
+    )
+    .unwrap();
+    assert_eq!(expected, actual);
+    assert!(!staged.join("skills/wrong").exists());
+    assert!(!staged.join("skills/same/old").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn layered_staging_preserves_executable_scripts_and_large_override() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join("shared");
+    let home = root.path().join("canonical");
+    let secondary = root.path().join("claude2");
+    let staged = root.path().join("staged");
+    for path in [
+        shared.join("common/run"),
+        home.join("skills/private/run"),
+        shared.join("viz/shared"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"script").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let asset = home.join("skills/viz/demos/large.bin");
+    std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    let mut bytes = vec![0; mj_core::skills::MAX_SKILLS_FILE_BYTES as usize + 200_000];
+    getrandom::fill(&mut bytes).unwrap();
+    std::fs::write(asset, bytes).unwrap();
+    let profile =
+        mj_core::config::HarnessProfile::new(mj_core::config::HarnessKind::Claude, secondary);
+    let sources = SkillSources::layered(shared, home);
+    stage_profile(&profile, &sources, &staged).unwrap();
+    for path in ["skills/common/run", "skills/private/run"] {
+        assert_ne!(
+            std::fs::metadata(staged.join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111,
+            0
+        );
+    }
+    assert!(staged.join("skills/viz/demos/large.bin").is_file());
+    assert!(!staged.join("skills/viz/shared").exists());
+    let expected = mj_core::skills::session_skills_from_sources(
+        profile.kind,
+        &sources,
+        SkillsArchiveFormat::Gzip,
+        SkillsScope::Isolated,
+    )
+    .unwrap();
+    let installed = mj_core::skills::collect_skills(profile.kind, &staged).unwrap();
+    assert_eq!(installed, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn layered_skills_cycle_stops_at_source_root() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    for shared_layer in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let home = root.path().join("home");
+        let staged = root.path().join("staged");
+        let layer = if shared_layer {
+            shared.clone()
+        } else {
+            home.join("skills")
+        };
+        std::fs::create_dir_all(layer.join("first")).unwrap();
+        std::fs::create_dir_all(layer.join("sibling")).unwrap();
+        std::fs::write(layer.join("first/file"), b"first").unwrap();
+        std::fs::write(layer.join("sibling/file"), b"sibling").unwrap();
+        std::os::unix::fs::symlink(&layer, layer.join("first/back")).unwrap();
+        let profile = mj_core::config::HarnessProfile::new(
+            mj_core::config::HarnessKind::Claude,
+            root.path().join("secondary"),
+        );
+        let sources = SkillSources::layered(&shared, &home);
+        stage_profile(&profile, &sources, &staged).unwrap();
+        assert!(!staged.join("skills/first/back/sibling").exists());
+        let expected = mj_core::skills::session_skills_from_sources(
+            profile.kind,
+            &sources,
+            SkillsArchiveFormat::Gzip,
+            SkillsScope::Isolated,
+        )
+        .unwrap();
+        assert_eq!(
+            mj_core::skills::collect_skills(profile.kind, &staged).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn staging_and_sync_skip_non_directory_skill_roots() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    for shared_is_file in [true, false] {
+        for symlink in [false, true] {
+            if symlink && !cfg!(unix) {
+                continue;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let shared = root.path().join("shared");
+            let home = root.path().join("home");
+            let staged = root.path().join("staged");
+            std::fs::create_dir_all(&home).unwrap();
+            let (file_root, valid_root) = if shared_is_file {
+                (shared.clone(), home.join("skills"))
+            } else {
+                (home.join("skills"), shared.clone())
+            };
+            std::fs::create_dir_all(valid_root.join("skill")).unwrap();
+            std::fs::write(valid_root.join("skill/file"), b"valid").unwrap();
+            if symlink {
+                #[cfg(unix)]
+                {
+                    let target = root.path().join("file-target");
+                    std::fs::write(&target, b"not a directory").unwrap();
+                    std::os::unix::fs::symlink(target, &file_root).unwrap();
+                }
+            } else {
+                std::fs::write(&file_root, b"not a directory").unwrap();
+            }
+            let profile = mj_core::config::HarnessProfile::new(
+                mj_core::config::HarnessKind::Claude,
+                root.path().join("secondary"),
+            );
+            let sources = SkillSources::layered(shared, home);
+            stage_profile(&profile, &sources, &staged).unwrap();
+            let expected = mj_core::skills::session_skills_from_sources(
+                profile.kind,
+                &sources,
+                SkillsArchiveFormat::Gzip,
+                SkillsScope::Isolated,
+            )
+            .unwrap();
+            assert_eq!(expected.entries().len(), 1);
+            assert_eq!(
+                mj_core::skills::collect_skills(profile.kind, &staged).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+// macOS filesystems reject non-UTF-8 names with EILSEQ, so the names this test
+// needs can only exist where the platform allows arbitrary bytes.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn non_utf8_skill_names_stage_and_sync_without_blocking_valid_skills() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    use std::os::unix::ffi::OsStringExt;
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join("shared");
+    let home = root.path().join("home");
+    let staged = root.path().join("staged");
+    let bad = std::ffi::OsString::from_vec(b"bad-\xff".to_vec());
+    std::fs::create_dir_all(shared.join("valid")).unwrap();
+    std::fs::write(shared.join("valid/file"), b"valid").unwrap();
+    std::fs::write(shared.join("valid").join(&bad), b"nested").unwrap();
+    std::fs::write(shared.join(&bad), b"shared").unwrap();
+    std::fs::create_dir_all(home.join("skills")).unwrap();
+    std::fs::write(home.join("skills").join(&bad), b"harness").unwrap();
+    let profile = mj_core::config::HarnessProfile::new(
+        mj_core::config::HarnessKind::Claude,
+        root.path().join("secondary"),
+    );
+    let sources = SkillSources::layered(&shared, &home);
+    stage_profile(&profile, &sources, &staged).unwrap();
+    assert_eq!(
+        std::fs::read(staged.join("skills").join(&bad)).unwrap(),
+        b"harness"
+    );
+    assert!(staged.join("skills/valid").join(&bad).is_file());
+    let expected = mj_core::skills::session_skills_from_sources(
+        profile.kind,
+        &sources,
+        SkillsArchiveFormat::Gzip,
+        SkillsScope::Isolated,
+    )
+    .unwrap();
+    assert_eq!(expected.entries().len(), 1);
+    assert_eq!(
+        mj_core::skills::collect_skills(profile.kind, &staged).unwrap(),
+        expected
+    );
 }

@@ -31,6 +31,21 @@ type topLevelSnapshot struct {
 	// topLevelSessionIDs is the top-level sessions Mjolnir records, whether
 	// or not they are indexed.
 	topLevelSessionIDs map[string]struct{}
+	// childPointers is every sub-agent keyed by its Mjolnir id and
+	// lowercased native id, so a query for a child can say where its report
+	// lives instead of "absent".
+	childPointers map[string]childPointer
+	// nativeToSession is the lowercased native id of each top-level session
+	// to its Mjolnir id. A Mjolnir row's indexed path is synthetic, so its
+	// native UUID resolves here and nowhere else.
+	nativeToSession map[string]string
+}
+
+// childPointer is where a sub-agent's work can be found when its transcript
+// is not indexed.
+type childPointer struct {
+	childSessionID  string
+	parentSessionID string
 }
 
 // topLevelSnapshotFromState is Rust's Snapshot::from_state.
@@ -50,9 +65,38 @@ func (s *topLevelSnapshot) ownsSession(sessionID string) bool {
 	return ok
 }
 
-func (s *topLevelSnapshot) isKnownTopLevel(sessionID string) bool {
-	_, ok := s.topLevelSessionIDs[sessionID]
-	return ok
+// childPointer is the child idOrPrefix names: an exact Mjolnir or native
+// id first, then a prefix that only one child shares.
+func (s *topLevelSnapshot) childPointer(idOrPrefix string) (*childPointer, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::child_pointer")
+}
+
+func (s *topLevelSnapshot) exactChildPointer(id string) (*childPointer, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::exact_child_pointer")
+}
+
+// resolveNativeSessionID is the Mjolnir id of the top-level session whose
+// native id is idOrPrefix (or, for a dashed UUID prefix, uniquely starts
+// with it). A bare hex prefix is never read as a native id: it may be a
+// prefix of a Mjolnir id.
+func (s *topLevelSnapshot) resolveNativeSessionID(idOrPrefix string) (string, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::resolve_native_session_id")
+}
+
+func (s *topLevelSnapshot) exactNativeSessionID(id string) (string, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::exact_native_session_id")
+}
+
+// nativeSessionIDs is the Mjolnir ids of the top-level sessions whose native
+// id is id or, for a dashed UUID prefix, starts with it.
+func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::native_session_ids")
+}
+
+// knownTopLevel is the top-level session Mjolnir records under idOrPrefix
+// or a prefix only it has, whether or not SessionWiki has indexed it yet.
+func (s *topLevelSnapshot) knownTopLevel(idOrPrefix string) (string, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::known_top_level")
 }
 
 // currentSnapshot loads the ownership snapshot used to classify rows a
@@ -85,6 +129,42 @@ const storeKeySeparator = '\x1f'
 // classifier cover rows a standalone sync may have mislabeled as `main`.
 func isChild(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs is_child")
+}
+
+// queryVisibility is one query's view of which indexed rows are visible. A
+// row whose source cannot be classified (a moved or deleted native file) is
+// hidden for this query with a notice; unlike isChild callers that prune, a
+// read must never fail wholesale because one row is unreadable. Each session
+// is classified at most once per query.
+type queryVisibility struct {
+	ownership *topLevelSnapshot
+	cache     *mjimport.NativeScanCache
+	hidden    map[string]bool
+	notices   []string
+}
+
+func newQueryVisibility(ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) *queryVisibility {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::new")
+}
+
+func (v *queryVisibility) ownershipSnapshot() *topLevelSnapshot {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::ownership")
+}
+
+// isChildLenient is whether the query must leave row out: it is a child, or
+// it could not be classified (reported once as a notice and at WARN).
+func (v *queryVisibility) isChildLenient(row *brokksessionwiki.SessionRow) bool {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::is_child_lenient")
+}
+
+// notice reports something the answer could not say on its own. Repeats
+// collapse.
+func (v *queryVisibility) notice(notice string) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::notice")
+}
+
+func (v *queryVisibility) takeNotices() []string {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::take_notices")
 }
 
 func (p *preparedFiles) NativeID(key string) (string, bool) { return p.adapter.NativeID(key) }

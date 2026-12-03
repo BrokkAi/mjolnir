@@ -525,7 +525,7 @@ fn staged_sizes(config: &ReceiverConfig, stage: &Stage) -> Result<(u64, u64, u64
         .checked_add(staged_file_bytes(&sessionwiki_pending_path(
             &config.sessionwiki_db,
         ))?)
-        .context("staged SessionWiki sizes exceed u64")?;
+        .context("staged session history index sizes exceed u64")?;
     Ok((data, config_bytes, wiki))
 }
 
@@ -933,7 +933,7 @@ fn validate_scope_path(scope: TransferScope, rel_path: &Path, writing: bool) -> 
         TransferScope::SessionWiki => ensure!(
             matches!(rel_path.to_str(), Some(WIKI_DB | WIKI_WAL))
                 || (!writing && rel_path == Path::new(WIKI_SHM)),
-            "only the SessionWiki index and its WAL are transferred: {}",
+            "only the session history index and its WAL are transferred: {}",
             rel_path.display()
         ),
         TransferScope::Config | TransferScope::Home => {}
@@ -1401,7 +1401,7 @@ fn publish(
                             .push("the destination was already activated".to_owned());
                     }
                     Err(error) => summary.warnings.push(format!(
-                        "the destination was already activated; the migrated SessionWiki index \
+                        "the destination was already activated; the migrated session history index \
                          could not be put in place and staging is kept for a retry: {error:#}"
                     )),
                 }
@@ -1632,7 +1632,7 @@ fn publish(
             install_pending_sessionwiki(config, &pending.pending_path, pending._in_use.is_some())
         {
             summary.warnings.push(format!(
-                "the migrated SessionWiki index is waiting at {}: {error:#}",
+                "the migrated session history index is waiting at {}: {error:#}",
                 pending.pending_path.display()
             ));
             keep_stage = true;
@@ -1799,8 +1799,8 @@ fn ensure_no_sessionwiki(db: &Path) -> Result<()> {
     for path in std::iter::once(db.to_path_buf()).chain(sessionwiki_sidecar_paths(db)) {
         ensure!(
             !exists(&path)?,
-            "the destination already has SessionWiki files ({}); remove them or pass \
-             --overwrite-sessionwiki to replace the index",
+            "the destination already has session history index files ({}); remove them or pass \
+             --overwrite-history to replace the index",
             path.display()
         );
     }
@@ -1816,13 +1816,13 @@ fn fold_staged_sessionwiki(raw: &Path, staged: &Path) -> Result<()> {
             staged,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .context("open the staged SessionWiki index")?;
+        .context("open the staged session history index")?;
         let (busy, _, _): (i64, i64, i64) = connection
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
-            .context("fold the staged SessionWiki WAL")?;
-        ensure!(busy == 0, "the staged SessionWiki index is busy");
+            .context("fold the staged session history WAL")?;
+        ensure!(busy == 0, "the staged session history index is busy");
         drop(connection);
         remove_path(&raw.join(WIKI_WAL))?;
         remove_path(&raw.join(WIKI_SHM))?;
@@ -1830,7 +1830,7 @@ fn fold_staged_sessionwiki(raw: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Stage the migrated SessionWiki index beside its destination path, to be
+/// Stage the migrated session history index beside its destination path, to be
 /// renamed into place after the activation commit. Until then the destination
 /// path is untouched: an index the user asked to overwrite stays as it is,
 /// exclusively locked, and a fresh destination stays empty, so nothing can
@@ -1847,7 +1847,7 @@ fn publish_sessionwiki(
     let db = &config.sessionwiki_db;
     let parent = db
         .parent()
-        .context("the SessionWiki index has no directory")?;
+        .context("the session history index has no directory")?;
     let in_use = if request.overwrite_sessionwiki {
         if exists(db)? {
             Some(lock_existing_sessionwiki(db)?)
@@ -1876,7 +1876,10 @@ fn publish_sessionwiki(
         }
     }
     if !installed {
-        ensure!(exists(&staged)?, "the staged SessionWiki index is missing");
+        ensure!(
+            exists(&staged)?,
+            "the staged session history index is missing"
+        );
         fold_staged_sessionwiki(&raw, &staged)?;
         std::fs::create_dir_all(parent)?;
         publish_entry_no_replace(&staged, &pending, PublishMode::Move, &mut || {
@@ -1914,7 +1917,7 @@ fn install_pending_sessionwiki(
         for path in sessionwiki_sidecar_paths(db) {
             ensure!(
                 !exists(&path)?,
-                "stale SessionWiki file at the destination: {}",
+                "stale session history index file at the destination: {}",
                 path.display()
             );
         }
@@ -1933,7 +1936,7 @@ fn install_pending_sessionwiki(
 fn lock_existing_sessionwiki(path: &Path) -> Result<rusqlite::Connection> {
     let in_use = |error: &dyn std::fmt::Display| {
         anyhow::anyhow!(
-            "destination SessionWiki index is currently in use by another process; stop \
+            "destination session history index is currently in use by another process; stop \
              standalone sessionwiki or retry ({error})"
         )
     };
@@ -1960,7 +1963,7 @@ fn lock_existing_sessionwiki(path: &Path) -> Result<rusqlite::Connection> {
             .map_err(|error| in_use(&error))?;
         ensure!(
             !next.eq_ignore_ascii_case("wal"),
-            "destination SessionWiki index is currently in use by another process; stop \
+            "destination session history index is currently in use by another process; stop \
              standalone sessionwiki or retry"
         );
         connection

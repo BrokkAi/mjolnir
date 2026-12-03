@@ -157,12 +157,23 @@ type NewWizard struct {
 	workspaceID string
 	step        WizardStep
 
-	profile           int
+	// profile is the chosen profile row, by identity. Row positions come
+	// from the picker's current contents, so a configuration reload cannot
+	// shift the choice onto another profile.
+	profile           ProfileChoice
 	expandedProviders map[core.QuotaProvider]struct{}
 	// focusedProvider is nil when no provider header has focus.
 	focusedProvider core.QuotaProvider
+	// profileSelectionRequest: only this background selection may advance
+	// the profile page, and only while it still describes the draft and the
+	// configuration it was made on.
+	profileSelectionRequest *ProviderSelection
+	// resolvedProfile: provider placement still validates and accounts for
+	// this named choice at Create.
+	resolvedProfile *newWizardResolvedProfile
 	bundle          int
-	target          int
+	// target is the chosen target template, by id.
+	target string
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -202,6 +213,38 @@ type NewWizard struct {
 	form                    chat.Dialog[WizardControl]
 }
 
+// ProfileChoice is what the profile page has chosen, apart from a provider
+// group: the configured primary list (AutoPrimary) or a profile id. Two
+// choices are equal when both fields are.
+type ProfileChoice struct {
+	// AutoPrimary: the configured primary list picks the profile.
+	AutoPrimary bool
+	// ID is the chosen profile when AutoPrimary is false.
+	ID string
+}
+
+// profileChoiceAutoPrimary is Rust's ProfileChoice::AutoPrimary.
+func profileChoiceAutoPrimary() ProfileChoice { return ProfileChoice{AutoPrimary: true} }
+
+// profileChoiceProfile is Rust's ProfileChoice::Profile(id).
+func profileChoiceProfile(id string) ProfileChoice { return ProfileChoice{ID: id} }
+
+// ProviderSelection is a provider selection in flight: the daemon's answer
+// is accepted only for the configuration generation it was asked under, and
+// only while the draft still asks the same question.
+type ProviderSelection struct {
+	Generation uint64
+	Request    client.ProviderProfileSelectionRequest
+}
+
+// providerSelectionRequestsEqual is Rust's derived PartialEq of
+// ProviderProfileSelectionRequest: the provider and both optional ids.
+func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest) bool {
+	return a.Provider == b.Provider &&
+		wizardOptionalStringsEqual(a.ProfileID, b.ProfileID) &&
+		wizardOptionalStringsEqual(a.TargetTemplateID, b.TargetTemplateID)
+}
+
 // ProfilePickerItem is one row of the new-session profile picker:
 // [ProfilePickerItemAuto], [ProfilePickerItemProvider], or
 // [ProfilePickerItemProfile].
@@ -216,8 +259,7 @@ type ProfilePickerItemProvider struct {
 }
 
 type ProfilePickerItemProfile struct {
-	ProfileIndex int
-	ID           string
+	ID string
 }
 
 func (ProfilePickerItemAuto) isProfilePickerItem()     {}
@@ -230,28 +272,22 @@ func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaPro
 	if hasAuto {
 		items = append(items, ProfilePickerItemAuto{})
 	}
-	type member struct {
-		profileIndex int
-		id           string
-	}
 	var providers []core.QuotaProvider
-	groups := map[core.QuotaProvider][]member{}
-	index := 0
+	groups := map[core.QuotaProvider][]string{}
 	for id, profile := range dashboard.offeredProfiles() {
 		provider := profileProvider(id, &profile, &dashboard.quotaProviders)
 		if _, seen := groups[provider]; !seen {
 			providers = append(providers, provider)
 		}
-		groups[provider] = append(groups[provider], member{profileIndex: index + wizardBoolIndex(hasAuto), id: id})
-		index++
+		groups[provider] = append(groups[provider], id)
 	}
 	// Rust walks the groups as a BTreeMap, in provider order.
 	slices.SortFunc(providers, compareQuotaProviders)
 	for _, provider := range providers {
 		items = append(items, ProfilePickerItemProvider{Provider: provider})
 		if _, open := expanded[provider]; open {
-			for _, member := range groups[provider] {
-				items = append(items, ProfilePickerItemProfile{ProfileIndex: member.profileIndex, ID: member.id})
+			for _, id := range groups[provider] {
+				items = append(items, ProfilePickerItemProfile{ID: id})
 			}
 		}
 	}
@@ -278,22 +314,52 @@ func (w *NewWizard) toggleProvider(provider core.QuotaProvider) {
 }
 
 // newWizardProviderForProfile is NewWizard::provider_for_profile: the
-// provider of the profile row at profileIndex, nil for the Auto row.
-func newWizardProviderForProfile(dashboard *DashboardState, profileIndex int) core.QuotaProvider {
-	hasAuto := dashboard.newWizardHasAutoPrimary()
-	if hasAuto && profileIndex == 0 {
-		return nil
-	}
-	offeredIndex := profileIndex - wizardBoolIndex(hasAuto)
-	if offeredIndex < 0 {
-		return nil
-	}
-	index := 0
+// provider group an offered profile belongs to now, nil when it is not
+// offered.
+func newWizardProviderForProfile(dashboard *DashboardState, profileID string) core.QuotaProvider {
 	for id, profile := range dashboard.offeredProfiles() {
-		if index == offeredIndex {
+		if id == profileID {
 			return profileProvider(id, &profile, &dashboard.quotaProviders)
 		}
-		index++
+	}
+	return nil
+}
+
+// setProfileChoice chooses a profile row; whatever hung from the previous
+// choice goes.
+func (w *NewWizard) setProfileChoice(choice ProfileChoice) {
+	w.profile = choice
+	w.focusedProvider = nil
+	w.profileSelectionRequest = nil
+	w.resolvedProfile = nil
+}
+
+// providerOfChoice is the provider group of the chosen profile, if it names
+// one.
+func (w *NewWizard) providerOfChoice(dashboard *DashboardState) core.QuotaProvider {
+	if w.profile.AutoPrimary {
+		return nil
+	}
+	return newWizardProviderForProfile(dashboard, w.profile.ID)
+}
+
+// providerSelectionRequest is the question the daemon must answer before
+// this page can advance, or nil when the page needs no provider resolution.
+// The one place that decides it: a reply is valid only while it equals the
+// current answer.
+func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.ProviderProfileSelectionRequest {
+	switch w.step {
+	case WizardStepProfile:
+		if provider := w.selectedProvider(dashboard); provider != nil {
+			return &client.ProviderProfileSelectionRequest{Provider: provider}
+		}
+	case WizardStepTarget:
+		if resolved := w.resolvedProfile; resolved != nil {
+			id, target := resolved.id, w.target
+			return &client.ProviderProfileSelectionRequest{
+				Provider: resolved.provider, ProfileID: &id, TargetTemplateID: &target,
+			}
+		}
 	}
 	return nil
 }
@@ -339,28 +405,48 @@ func (w *NewWizard) selectedProfileID(dashboard *DashboardState) (string, bool) 
 	if w.selectedProvider(dashboard) != nil {
 		return "", true
 	}
-	return dashboard.newWizardProfileID(w.profile)
+	if resolved := w.resolvedProfile; resolved != nil {
+		return resolved.id, true
+	}
+	if w.profile.AutoPrimary {
+		return "", true
+	}
+	return w.profile.ID, true
 }
 
 func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	if provider := w.selectedProvider(dashboard); provider != nil {
 		return "Auto (" + provider.DisplayName() + ")"
 	}
-	return dashboard.newWizardProfileLabel(w.profile)
+	if resolved := w.resolvedProfile; resolved != nil {
+		return resolved.id
+	}
+	if w.profile.AutoPrimary {
+		return "Auto (Primary)"
+	}
+	return w.profile.ID
 }
 
-// effectiveExpandedProviders are the expanded provider groups for rendering
-// and event handling. Whenever focus is on a concrete profile rather than a
-// provider header, its current provider is expanded so the selected profile
-// is never hidden after asynchronous provider resolution.
+// newWizardResolvedProfile is the profile the daemon chose for a provider,
+// with that provider (Rust's `(String, QuotaProvider)`).
+type newWizardResolvedProfile struct {
+	id       string
+	provider core.QuotaProvider
+}
+
+// effectiveExpandedProviders moves explicitly expanded resolving groups to
+// their resolved providers. A collapsed group stays collapsed during
+// discovery.
 func (w *NewWizard) effectiveExpandedProviders(dashboard *DashboardState) map[core.QuotaProvider]struct{} {
 	expanded := maps.Clone(w.expandedProviders)
 	if expanded == nil {
 		expanded = map[core.QuotaProvider]struct{}{}
 	}
-	if w.effectiveFocusedProvider(dashboard) == nil {
-		if provider := newWizardProviderForProfile(dashboard, w.profile); provider != nil {
-			expanded[provider] = struct{}{}
+	for id, profile := range dashboard.offeredProfiles() {
+		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName() + " (resolving)"}
+		if _, found := w.expandedProviders[resolving]; found {
+			delete(expanded, resolving)
+			expanded[profileProvider(id, &profile, &dashboard.quotaProviders)] = struct{}{}
 		}
 	}
 	return expanded
@@ -376,6 +462,8 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		w.profile == other.profile &&
 		maps.Equal(w.expandedProviders, other.expandedProviders) &&
 		w.focusedProvider == other.focusedProvider &&
+		wizardProviderSelectionsEqual(w.profileSelectionRequest, other.profileSelectionRequest) &&
+		wizardOptionalEqual(w.resolvedProfile, other.resolvedProfile) &&
 		w.bundle == other.bundle &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
@@ -399,6 +487,14 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		wizardRemoteRepositoriesEqual(w.remoteRepositories, other.remoteRepositories) &&
 		w.remotePreflightInFlight == other.remotePreflightInFlight &&
 		wizardOptionalStringsEqual(w.remotePreflightError, other.remotePreflightError)
+}
+
+// wizardProviderSelectionsEqual compares two `Option<ProviderSelection>`.
+func wizardProviderSelectionsEqual(left, right *ProviderSelection) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.Generation == right.Generation && providerSelectionRequestsEqual(&left.Request, &right.Request)
 }
 
 // wizardOptionalEqual compares two Rust `Option<T>` values of a comparable T.
@@ -569,22 +665,22 @@ func (m *MountWizard) equal(other *MountWizard) bool {
 		wizardOptionalEqual(m.editingMount, other.editingMount)
 }
 
-func (w *NewWizard) selectedWorktreeOptions(config *core.Config) (core.ManagedWorktreeOptions, bool) {
-	options, _, ok := w.selectedDirectoryCheck(config)
+func (w *NewWizard) selectedWorktreeOptions() (core.ManagedWorktreeOptions, bool) {
+	options, _, ok := w.selectedDirectoryCheck()
 	return options, ok
 }
 
 // selectedReviewTurnsOff reports whether creating this session turns its
 // review off.
-func (w *NewWizard) selectedReviewTurnsOff(config *core.Config) bool {
-	_, reviewTurnsOff, ok := w.selectedDirectoryCheck(config)
+func (w *NewWizard) selectedReviewTurnsOff() bool {
+	_, reviewTurnsOff, ok := w.selectedDirectoryCheck()
 	return ok && reviewTurnsOff
 }
 
 // selectedDirectoryCheck is the directory check, only while it still
 // matches the selection.
-func (w *NewWizard) selectedDirectoryCheck(config *core.Config) (core.ManagedWorktreeOptions, bool, bool) {
-	targetID := nthKey(config.Targets, w.target)
+func (w *NewWizard) selectedDirectoryCheck() (core.ManagedWorktreeOptions, bool, bool) {
+	targetID := w.target
 	check := w.worktreeOptions
 	if check == nil || check.TargetID != targetID || check.Directory != strings.TrimSpace(w.projectDirectory.Value()) {
 		return core.ManagedWorktreeOptions{}, false, false

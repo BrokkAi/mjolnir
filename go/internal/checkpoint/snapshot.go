@@ -1599,10 +1599,35 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 			temporary.remove()
 			return snapshotTempFile{}, err
 		}
+		// Git trusts an entry whose file stat matches only when the entry is
+		// older than the index file; an entry as new as the index is
+		// "racily clean" and gets its content compared. A fresh copy is newer
+		// than every entry, so without the original's time an edit made in
+		// the same timestamp tick as the entry, to a file of the same size,
+		// looks unchanged and its content is left out of the snapshot.
+		if err := snapshotCopyModified(index, temporary.path); err != nil {
+			temporary.remove()
+			return snapshotTempFile{}, err
+		}
 	} else if err := os.Remove(temporary.path); err != nil {
 		return snapshotTempFile{}, err
 	}
 	return temporary, nil
+}
+
+// snapshotCopyModified sets destination's modification time to source's,
+// leaving its access time alone, as Rust's File::set_modified does.
+func snapshotCopyModified(source, destination string) error {
+	file, err := os.OpenFile(destination, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	file.Close()
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	return os.Chtimes(destination, time.Time{}, info.ModTime())
 }
 
 func workingState(runner GitCommandRunner, checkout string, skipped bool) (*string, error) {
@@ -1735,11 +1760,11 @@ func resolveRemotePath(checkout string, remote string) (string, error) {
 	if !snapshotIsAbsolute(remote) && !relativeLocalRemote(remote) {
 		return remote, nil
 	}
-	absolute, err := snapshotAbsolute(gitJoin(checkout, remote))
+	absolute, err := core.AbsolutePath(gitJoin(checkout, remote))
 	if err != nil {
 		return "", err
 	}
-	canonical, err := archiveCanonicalize(absolute)
+	canonical, err := core.Canonicalize(absolute)
 	switch {
 	case err == nil:
 		absolute = canonical
@@ -1762,7 +1787,7 @@ func absoluteConfigURL(checkout string, value string) (string, error) {
 	// prefix.
 	anchor := checkout
 	if !snapshotIsAbsolute(checkout) {
-		absolute, err := snapshotAbsolute(checkout)
+		absolute, err := core.AbsolutePath(checkout)
 		if err != nil {
 			return "", err
 		}
@@ -2226,10 +2251,10 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if err != nil {
 		return none, err
 	}
-	if canonical, err := archiveCanonicalize(checkoutCommon); err == nil {
+	if canonical, err := core.Canonicalize(checkoutCommon); err == nil {
 		checkoutCommon = canonical
 	}
-	if canonical, err := archiveCanonicalize(remoteCommon); err == nil {
+	if canonical, err := core.Canonicalize(remoteCommon); err == nil {
 		remoteCommon = canonical
 	}
 	if !checkpointPathEqual(checkoutCommon, remoteCommon) {
@@ -2536,7 +2561,7 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 		revisions.WriteString(oid)
 		revisions.WriteByte('\n')
 	}
-	base, err := snapshotAbsolute(base)
+	base, err := core.AbsolutePath(base)
 	if err != nil {
 		return "", err
 	}
@@ -3128,11 +3153,11 @@ func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership Checko
 	if err != nil {
 		return false, err
 	}
-	commonCanonical, err := archiveCanonicalize(common)
+	commonCanonical, err := core.Canonicalize(common)
 	if err != nil {
 		return false, err
 	}
-	checkoutCanonical, err := archiveCanonicalize(checkout)
+	checkoutCanonical, err := core.Canonicalize(checkout)
 	if err != nil {
 		return false, err
 	}
@@ -3513,11 +3538,11 @@ func keepRelative(repository RepositoryInput) (string, bool, error) {
 	if repository.KeepDir == nil {
 		return "", false, nil
 	}
-	root, err := snapshotAbsolute(repository.Checkout)
+	root, err := core.AbsolutePath(repository.Checkout)
 	if err != nil {
 		return "", false, err
 	}
-	keep, err := snapshotAbsolute(gitJoin(root, *repository.KeepDir))
+	keep, err := core.AbsolutePath(gitJoin(root, *repository.KeepDir))
 	if err != nil {
 		return "", false, err
 	}
@@ -3712,7 +3737,7 @@ func RequireManagedSnapshotWithoutConsent(runner GitCommandRunner, repository Re
 }
 
 func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
-	checkoutRoot, err := archiveCanonicalize(checkout)
+	checkoutRoot, err := core.Canonicalize(checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -3720,7 +3745,7 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	gitRoot, err := archiveCanonicalize(gitDir)
+	gitRoot, err := core.Canonicalize(gitDir)
 	if err != nil {
 		return nil, err
 	}
@@ -3782,7 +3807,7 @@ func localFileOriginRoute(address string) (string, error) {
 }
 
 func originRouteIsRemoved(route string, roots []string, inspected map[string]bool) (bool, error) {
-	route, err := snapshotAbsolute(route)
+	route, err := core.AbsolutePath(route)
 	if err != nil {
 		return false, err
 	}
@@ -3794,7 +3819,7 @@ func originRouteIsRemoved(route string, roots []string, inspected map[string]boo
 	prefix := ""
 	for _, component := range checkpointComponents(route) {
 		prefix = snapshotPushComponent(prefix, component)
-		canonical, err := archiveCanonicalize(prefix)
+		canonical, err := core.Canonicalize(prefix)
 		switch {
 		case err == nil:
 			if slices.ContainsFunc(roots, func(root string) bool { return checkpointPathStartsWith(canonical, root) }) {
@@ -3863,7 +3888,7 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 	var missing []string
 	var canonical string
 	for {
-		resolved, err := archiveCanonicalize(cursor)
+		resolved, err := core.Canonicalize(cursor)
 		if err == nil {
 			canonical = resolved
 			break
@@ -4125,7 +4150,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	}
 	providerCache := map[string][]string{}
 	for _, candidate := range candidates {
-		absolute, err := snapshotAbsolute(candidate.route)
+		absolute, err := core.AbsolutePath(candidate.route)
 		if err != nil {
 			return err
 		}
@@ -4183,7 +4208,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			if !depends {
 				continue
 			}
-			canonicalOrigin, err := archiveCanonicalize(absolute)
+			canonicalOrigin, err := core.Canonicalize(absolute)
 			if err != nil {
 				return err
 			}
@@ -5053,45 +5078,6 @@ func snapshotIsAbsolute(path string) bool { return filepath.IsAbs(path) }
 func snapshotValidUTF8(text string) bool {
 	_, err := gitDecodeUTF8([]byte(text))
 	return err == nil
-}
-
-// snapshotAbsolute is Rust's std::path::absolute. On Unix a relative path is
-// joined to the current directory, `.` components and repeated separators
-// are dropped, `..` components and a trailing separator are kept, and the
-// filesystem is not consulted. Windows resolves the path as
-// GetFullPathNameW does.
-func snapshotAbsolute(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("cannot make an empty path absolute")
-	}
-	if runtime.GOOS == "windows" {
-		return filepath.Abs(path)
-	}
-	var absolute string
-	rest := path
-	switch {
-	case strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///"):
-		absolute = "//"
-		rest = path[2:]
-	case strings.HasPrefix(path, "/"):
-		absolute = "/"
-	default:
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		absolute = cwd
-	}
-	for _, part := range strings.Split(rest, "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		absolute = gitJoin(absolute, part)
-	}
-	if strings.HasSuffix(path, "/") && !strings.HasSuffix(absolute, "/") {
-		absolute += "/"
-	}
-	return absolute, nil
 }
 
 // snapshotPushComponent is PathBuf::push of one component's text.

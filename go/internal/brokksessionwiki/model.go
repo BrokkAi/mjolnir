@@ -1,6 +1,6 @@
-// Port of brokk-sessionwiki 0.34.28 src/model.rs.
+// Port of brokk-sessionwiki 0.34.30 src/model.rs.
 //
-// Mjolnir never serializes Message, EditEvent or Session itself (it builds
+// Mjolnir never serializes Message or Session itself (it builds
 // its own JSON from their fields), so they carry no JSON encoding yet; the
 // crate's Serialize forms are only used by the standalone command.
 
@@ -105,27 +105,6 @@ type ToolSummary struct {
 	Lines   *int
 }
 
-// EditKind is the write tool behind one file edit. Serialized in lowercase.
-type EditKind string
-
-const (
-	EditKindEdit         EditKind = "edit"
-	EditKindWrite        EditKind = "write"
-	EditKindMultiEdit    EditKind = "multiedit"
-	EditKindNotebookEdit EditKind = "notebookedit"
-)
-
-// AsStr is the stable lowercase token stored in the index.
-func (k EditKind) AsStr() string { return string(k) }
-
-// EditEvent is one concrete edit a session made to one file.
-type EditEvent struct {
-	Path    string
-	Kind    EditKind
-	Snippet string
-	Ts      *time.Time
-}
-
 // Session is one parsed session.
 type Session struct {
 	// ID is a short stable id derived from the file path (FNV-1a hash, hex).
@@ -149,8 +128,4 @@ type Session struct {
 	// session.
 	Subagent bool
 	Messages []Message
-	// Touched is the files the session edited or created.
-	Touched []string
-	// Edits is the concrete edits behind Touched, per file.
-	Edits []EditEvent
 }

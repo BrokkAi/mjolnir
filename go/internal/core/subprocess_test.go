@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,182 @@ func TestCaptureDrainsBothPipesBeyondPipeCapacity(t *testing.T) {
 	}
 	if !output.Status.Success() {
 		t.Fatalf("status %v", output.Status)
+	}
+	if !bytes.Equal(output.Stdout, bytes.Repeat([]byte{'o'}, 262144)) {
+		t.Fatalf("stdout %d bytes", len(output.Stdout))
+	}
+	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
+		t.Fatalf("stderr %d bytes", len(output.Stderr))
+	}
+}
+
+func TestCaptureWithInputFeedsStdinWhileBothOutputsFillTheirPipes(t *testing.T) {
+	// The child fills stdout and stderr before it reads any input, so the
+	// parent can only finish by draining output while it writes.
+	input := make([]byte, 512*1024)
+	for index := range input {
+		input[index] = byte(index % 251)
+	}
+	output, err := CaptureWithInput(context.Background(), exec.Command("python3", "-c",
+		"import os, sys\n"+
+			"os.write(1, b'o'*262144); os.write(2, b'e'*262144)\n"+
+			"data = sys.stdin.buffer.read()\n"+
+			"os.write(1, data)"), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !output.Status.Success() {
+		t.Fatalf("status %v", output.Status)
+	}
+	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
+		t.Fatalf("stderr %d bytes", len(output.Stderr))
+	}
+	if len(output.Stdout) != 262144+len(input) {
+		t.Fatalf("stdout %d bytes", len(output.Stdout))
+	}
+	if !bytes.Equal(output.Stdout[:262144], bytes.Repeat([]byte{'o'}, 262144)) {
+		t.Fatal("stdout does not start with the child's own output")
+	}
+	if !bytes.Equal(output.Stdout[262144:], input) {
+		t.Fatal("stdout does not end with the input")
+	}
+}
+
+func TestCaptureWithInputIgnoresAChildThatNeverReadsStdin(t *testing.T) {
+	input := bytes.Repeat([]byte{'x'}, 512*1024)
+	output, err := CaptureWithInput(context.Background(), exec.Command("sh", "-c", "echo done"), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !output.Status.Success() {
+		t.Fatalf("status %v", output.Status)
+	}
+	if string(output.Stdout) != "done\n" {
+		t.Fatalf("stdout %q", output.Stdout)
+	}
+}
+
+func TestCaptureWithInputCancellationKillsItsProcessGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := CaptureWithInput(ctx, exec.Command("sh", "-c",
+			"sleep 60 & echo $$ $! > \"$1\"; cat >/dev/null; wait",
+			"capture-input-fixture", pidFile), bytes.Repeat([]byte{'x'}, 1024))
+		result <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	var pids []int
+	for {
+		if body, err := os.ReadFile(pidFile); err == nil {
+			pids = pids[:0]
+			for _, field := range strings.Fields(string(body)) {
+				if pid, err := strconv.Atoi(field); err == nil {
+					pids = append(pids, pid)
+				}
+			}
+			if len(pids) == 2 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fixture never wrote both process IDs")
+		}
+		runtime.Gosched()
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the capture was not cancelled: %v", err)
+		}
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("the cancelled capture did not return")
+	}
+	for _, pid := range pids {
+		// An orphan in a PID namespace can stay a zombie for a while; it is
+		// dead for this purpose.
+		for {
+			state, present := detachedTestProcessState(uint32(pid))
+			if !present || state == 'Z' {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("process %d survived", pid)
+			}
+			runtime.Gosched()
+		}
+	}
+}
+
+func TestForwardedStderrArrivesBeforeChildExitAndSpooledStdoutIsReplayed(t *testing.T) {
+	const stderrFileVariable = "MJ_TEST_FORWARDED_STDERR_FILE"
+	if path, ok := os.LookupEnv(stderrFileVariable); ok {
+		command := exec.Command("python3", "-c", `
+import os, pathlib, sys, time
+
+progress = b'a' * 131072 + b'b' * 131072
+os.write(1, b'\n' + b'o' * 131072 + b'\n')
+os.write(2, progress)
+stderr_file = pathlib.Path(sys.argv[1])
+deadline = time.monotonic() + 10
+while stderr_file.stat().st_size < len(progress):
+    if time.monotonic() >= deadline:
+        sys.exit('stderr did not reach its destination while the child was alive')
+    time.sleep(0.01)
+sys.exit(23)
+`, path)
+		status, err := RunForwardedWithOptionalStdoutFile(context.Background(), command, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := status.ExitCode(); code != 23 {
+			t.Fatalf("exit code %d", code)
+		}
+		return
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrFile := filepath.Join(t.TempDir(), "stderr")
+	launcher := exec.Command("sh", "-c", `exec "$1" -test.run "^$2$" -test.v 2>"$MJ_TEST_FORWARDED_STDERR_FILE"`, "sh",
+		executable, "TestForwardedStderrArrivesBeforeChildExitAndSpooledStdoutIsReplayed")
+	launcher.Env = append(os.Environ(), stderrFileVariable+"="+stderrFile)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	output, err := Capture(ctx, launcher)
+	if err != nil {
+		t.Fatalf("forwarded subprocess did not finish: %v", err)
+	}
+	stderr, err := os.ReadFile(stderrFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !output.Status.Success() {
+		t.Fatalf("%s", stderr[max(len(stderr)-1024, 0):])
+	}
+	want := append(bytes.Repeat([]byte{'a'}, 131072), bytes.Repeat([]byte{'b'}, 131072)...)
+	if !bytes.Equal(stderr, want) {
+		t.Fatalf("stderr %d bytes", len(stderr))
+	}
+	expected := bytes.Repeat([]byte{'o'}, 131072)
+	if !slices.ContainsFunc(bytes.Split(output.Stdout, []byte{'\n'}), func(line []byte) bool { return bytes.Equal(line, expected) }) {
+		t.Fatalf("stdout lacks the spooled line: %d bytes", len(output.Stdout))
+	}
+}
+
+func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
+	output, err := CaptureWithStdoutFile(context.Background(), exec.Command("python3", "-c",
+		"import os, sys; os.write(1, b'o'*262144); os.write(2, b'e'*262144); sys.exit(23)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := output.Status.ExitCode(); code != 23 {
+		t.Fatalf("exit code %d", code)
 	}
 	if !bytes.Equal(output.Stdout, bytes.Repeat([]byte{'o'}, 262144)) {
 		t.Fatalf("stdout %d bytes", len(output.Stdout))

@@ -881,20 +881,20 @@ fn golden_dashboard_dialogs() {
         writeln!(output, "action: {action:?}").unwrap();
     }
 
-    // Suspend dialog with untracked files, in-progress operation, and raw checkout.
+    let untracked: Vec<_> = (1..=7)
+        .map(|i| mj_core::suspend_consent::UntrackedPath {
+            checkout: mj_core::suspend_consent::CheckoutKey::default(),
+            path: std::path::PathBuf::from(format!("scratch-{i}.txt")),
+            bytes: 128,
+            identity: mj_core::suspend_consent::FileIdentity::new(format!("id-{i}")),
+        })
+        .collect();
     for (label, preflight) in [
         (
             "suspend dialog with untracked files",
             mj_core::suspend_consent::SuspendPreflight {
                 session_id: "session-1".into(),
-                untracked: (1..=7)
-                    .map(|i| mj_core::suspend_consent::UntrackedPath {
-                        checkout: mj_core::suspend_consent::CheckoutKey::default(),
-                        path: std::path::PathBuf::from(format!("scratch-{i}.txt")),
-                        bytes: 128,
-                        identity: mj_core::suspend_consent::FileIdentity::new(format!("id-{i}")),
-                    })
-                    .collect(),
+                untracked: untracked.clone(),
                 ..Default::default()
             },
         ),
@@ -914,6 +914,7 @@ fn golden_dashboard_dialogs() {
             mj_core::suspend_consent::SuspendPreflight {
                 session_id: "session-1".into(),
                 raw: true,
+                untracked,
                 ..Default::default()
             },
         ),
@@ -958,6 +959,24 @@ fn golden_dashboard_dialogs() {
         );
         let lines = drawn(&mut dashboard, 100, 28);
         append_dialog_render(&mut output, label, 100, 28, &lines);
+        if label == "suspend dialog with raw checkout" {
+            dashboard.handle_key(key(KeyCode::Char('v')));
+            append_dialog_render(
+                &mut output,
+                "raw checkout files expanded",
+                100,
+                28,
+                &drawn(&mut dashboard, 100, 28),
+            );
+            let action = dashboard.handle_key(key(KeyCode::Char('s')));
+            assert_eq!(
+                action,
+                DashboardAction::Suspend {
+                    session_id: "session-1".into(),
+                    consent: Default::default(),
+                }
+            );
+        }
         if label == "suspend dialog with blockers" {
             dashboard.handle_key(key(KeyCode::Char('v')));
             let lines = drawn(&mut dashboard, 100, 28);
@@ -2656,6 +2675,13 @@ fn suspend_safe_fix_enters_pending_state_and_refresh_requires_confirmation() {
     assert!(
         matches!(&dashboard.mode, Mode::Confirm(dialog) if matches!(&dialog.confirmation, Confirmation::SuspendSession { resolving_blockers: false,
                         confirming_history_only: false, preflight: Some(_), .. }))
+    );
+    let Mode::Confirm(dialog) = &dashboard.mode else {
+        panic!("confirmation");
+    };
+    assert_eq!(
+        confirmation_buttons(&dialog.confirmation),
+        vec!["Cancel", "Suspend"]
     );
 }
 

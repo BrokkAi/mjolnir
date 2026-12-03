@@ -211,7 +211,7 @@ func scopedRepositories(cwd string, discovered []string, paths []string) ([]stri
 		if !utf8.Valid(output) {
 			return "", errors.New("Git common directory is not UTF-8")
 		}
-		path, err := workerRuntimeCanonicalize(strings.TrimSpace(string(output)))
+		path, err := core.Canonicalize(strings.TrimSpace(string(output)))
 		if err != nil {
 			return "", fmt.Errorf("resolve Git common directory for %s: %w", root, err)
 		}

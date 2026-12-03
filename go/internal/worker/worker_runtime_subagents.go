@@ -133,6 +133,7 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 			servers = object
 		}
 		defer func() { config.Set("mcpServers", servers) }()
+		servers.SwapDelete(core.ClaudeMCPServer)
 		if role == nil {
 			servers.SwapDelete(core.SubagentMCPServer)
 			servers.SwapDelete(core.ReviewMCPServer)
@@ -262,10 +263,10 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 
 // configureKimiSubagentMCP binds stdio servers to a runtime through Kimi's
 // private MCP profile.
-func configureKimiSubagentMCP(root string, sessionID string, home string, role core.SubagentMcpRole, reviewTools bool) error {
+func configureKimiSubagentMCP(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool) error {
 	path := filepath.Join(home, "mcp.json")
 	if !(filepath.IsAbs(root) && privateStagedHome(root, sessionID, home) && regularFileOrAbsent(path)) {
-		return fmt.Errorf("cannot register the Kimi %s tools outside a private staged profile", role.ID())
+		return errors.New("cannot register the Kimi session tools outside a private staged profile")
 	}
 	command := filepath.Join(root, "hel")
 	socket := filepath.Join(root, SubagentSocket)
@@ -273,6 +274,18 @@ func configureKimiSubagentMCP(root string, sessionID string, home string, role c
 		servers, err := subagentsObjectEntry(config, "mcpServers", "Kimi mcpServers must be an object")
 		if err != nil {
 			return err
+		}
+		servers.Set(core.ClaudeMCPServer, jsonvalue.Object{
+			{Key: "transport", Value: "stdio"},
+			{Key: "command", Value: command},
+			{Key: "args", Value: subagentsStringArray(core.ClaudeMcpServerArgs(filepath.Join(root, ClaudeMCPSocket), core.HarnessKindKimi))},
+			{Key: "runtime_id", Value: "local"},
+		})
+		if role == nil {
+			servers.SwapDelete(core.SubagentMCPServer)
+			servers.SwapDelete(core.ReviewMCPServer)
+			config.Set("mcpServers", servers)
+			return nil
 		}
 		servers.Set(core.SubagentMCPServer, jsonvalue.Object{
 			{Key: "transport", Value: "stdio"},
@@ -381,8 +394,8 @@ func privateStagedHome(root string, sessionID string, home string) bool {
 	parent, hasParent := workerRuntimePathParent(home)
 	localProfile := false
 	if hasName && name == "profile" && hasParent {
-		canonicalParent, parentErr := workerRuntimeCanonicalize(parent)
-		canonicalRoot, rootErr := workerRuntimeCanonicalize(root)
+		canonicalParent, parentErr := core.Canonicalize(parent)
+		canonicalRoot, rootErr := core.Canonicalize(root)
 		localProfile = parentErr == nil && rootErr == nil && canonicalParent == canonicalRoot
 	}
 	var stagedDirectories []string
@@ -671,7 +684,7 @@ func excludeDefaultClaudeInstructions(root string, sessionID string, home string
 	})
 }
 
-func configureCodexMCPProfile(root string, sessionID string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool) (bool, error) {
+func configureCodexMCPProfile(root string, sessionID string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, sandbox *gitHarnessSandbox) (bool, error) {
 	if !privateStagedHome(root, sessionID, home) {
 		return false, nil
 	}
@@ -682,7 +695,7 @@ func configureCodexMCPProfile(root string, sessionID string, home string, role *
 	if err != nil {
 		return false, err
 	}
-	changed, err := configureCodexMCPServers(config, path, root, role, policy, subtleSubagents, reviewTools)
+	changed, err := configureCodexMCPServers(config, path, root, role, policy, subtleSubagents, reviewTools, true)
 	if err != nil {
 		return false, err
 	}
@@ -692,6 +705,13 @@ func configureCodexMCPProfile(root string, sessionID string, home string, role *
 			return false, err
 		}
 		changed = disabled || changed
+	}
+	if sandbox != nil {
+		permitted, err := configureCodexPermissions(config, path, policy, sandbox)
+		if err != nil {
+			return false, err
+		}
+		changed = permitted || changed
 	}
 	if changed {
 		text, err := core.TOMLTableToString(config)
@@ -761,21 +781,45 @@ func disableCodexSubagentFeatures(config map[string]any, path string) (bool, err
 }
 
 // configureCodexMCPServers returns whether the configuration changed.
-func configureCodexMCPServers(config map[string]any, path string, root string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool) (bool, error) {
+func configureCodexMCPServers(config map[string]any, path string, root string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, claudeMCP bool) (bool, error) {
 	name := core.SubagentMCPServer
-	if _, ok := config["mcp_servers"]; role == nil && !ok {
+	if _, ok := config["mcp_servers"]; role == nil && !claudeMCP && !ok {
 		return false, nil
 	}
 	servers, ok := stagedTOMLTable(config, "mcp_servers")
 	if !ok {
 		return false, fmt.Errorf("mcp_servers in %s must be a table", path)
 	}
+	before, err := core.TOMLTableToString(servers)
+	if err != nil {
+		return false, err
+	}
+	if claudeMCP {
+		worker, err := os.Executable()
+		if err != nil {
+			return false, err
+		}
+		server := map[string]any{
+			"command": worker,
+			"args":    subagentsStringArray(core.ClaudeMcpServerArgs(filepath.Join(root, ClaudeMCPSocket), core.HarnessKindCodex)),
+		}
+		if policy == core.ExecutionPolicyConfiguredApprovals {
+			server["default_tools_approval_mode"] = "approve"
+		}
+		servers[core.ClaudeMCPServer] = server
+	} else {
+		delete(servers, core.ClaudeMCPServer)
+	}
 	if role == nil {
 		_, removedAgents := servers[name]
 		_, removedReview := servers[core.ReviewMCPServer]
 		delete(servers, name)
 		delete(servers, core.ReviewMCPServer)
-		return removedAgents || removedReview, nil
+		after, err := core.TOMLTableToString(servers)
+		if err != nil {
+			return false, err
+		}
+		return removedAgents || removedReview || after != before, nil
 	}
 	worker, err := os.Executable()
 	if err != nil {
@@ -854,11 +898,11 @@ func configureCodexMCPServers(config map[string]any, path string, root string, r
 	return true, nil
 }
 
-func configureCodexProfile(root string, sessionID string, home string, environment map[string]string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool) (bool, error) {
+func configureCodexProfile(root string, sessionID string, home string, environment map[string]string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, sandbox *gitHarnessSandbox) (bool, error) {
 	if err := configureCodexMailboxHook(root, environment); err != nil {
 		return false, err
 	}
-	return configureCodexMCPProfile(root, sessionID, home, role, policy, subtleSubagents, reviewTools, managedSubagent)
+	return configureCodexMCPProfile(root, sessionID, home, role, policy, subtleSubagents, reviewTools, managedSubagent, sandbox)
 }
 
 // configureCodexMailboxHook puts the mailbox hook in codex-acp's per-thread

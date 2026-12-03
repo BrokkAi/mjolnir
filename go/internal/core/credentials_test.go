@@ -1282,3 +1282,19 @@ func TestARejectedLoginIsJudgedAgainstTheLoginTheRenewerWrites(t *testing.T) {
 		t.Fatalf("answer %v", answer)
 	}
 }
+
+func TestCopiedLoginWithANonDirectoryParentIsAbsent(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "credentials"), []byte("malformed credential directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{root, filepath.Join(root, "credentials")} {
+		bytes, err := ReadCopiedLogin(HarnessKindKimi, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes != nil {
+			t.Fatalf("read %q from %s", bytes, home)
+		}
+	}
+}

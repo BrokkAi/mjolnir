@@ -281,8 +281,7 @@ pub const CHOICE_UNAVAILABLE_CODE: &str = "subagent_choice_unavailable";
 
 /// How a choice is matched to a profile. Surface-neutral, so it can follow
 /// any message from [`SubagentOptions::validate`].
-const ELIGIBILITY_NOTE: &str =
-    "Mjolnir chooses an enabled profile offering that selection by remaining quota.";
+const ELIGIBILITY_NOTE: &str = "Mjolnir does not substitute another model, effort, or login; it chooses an enabled profile offering that selection by remaining quota.";
 
 /// Choices before a parent session exists, using the same eligibility as spawn.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -967,6 +966,12 @@ pub enum SubagentKind {
 }
 
 impl SubagentKind {
+    /// Whether this kind is hidden from agent callers.
+    #[must_use]
+    pub fn is_hidden_from_agents(self) -> bool {
+        matches!(self, Self::Reviewer | Self::Oracle)
+    }
+
     /// Maximum report length, counted in Unicode characters.
     #[must_use]
     pub fn max_handback_chars(self) -> usize {
@@ -1696,7 +1701,9 @@ pub const FAILED_CHILD_CLOSE_GUIDANCE: &str =
 /// What a parent is told about a profile whose login the provider refused.
 #[must_use]
 pub fn login_invalid_reason(profile_id: &str) -> String {
-    format!("the login is no longer valid; run `mj login --profile {profile_id}` and spawn again")
+    format!(
+        "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile {profile_id}`, then spawn again"
+    )
 }
 
 /// What a caller knows of the processes a child's last turn left running.
@@ -3097,7 +3104,7 @@ mod tests {
 
         assert_eq!(
             login_invalid_reason("codex4"),
-            "the login is no longer valid; run `mj login --profile codex4` and spawn again"
+            "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile codex4`, then spawn again"
         );
     }
 

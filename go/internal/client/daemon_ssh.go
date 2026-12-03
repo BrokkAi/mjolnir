@@ -6,12 +6,15 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -20,6 +23,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -32,6 +36,151 @@ const (
 	DiscoveryIntentExisting
 )
 
+// hasLogOption reports whether the user's ssh arguments already name a log
+// file with -E. Option values are skipped, so "-o -Evalue" is not -E.
+func hasLogOption(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		options, ok := strings.CutPrefix(args[i], "-")
+		if !ok || options == "" || strings.HasPrefix(options, "-") {
+			break
+		}
+		for j, option := range options {
+			if option == 'E' {
+				return true
+			}
+			// OpenSSH consumes the rest of the option group or the next
+			// argument as the value of these options.
+			if strings.ContainsRune("BbcDeFIiJLlmOoPpQRSWw", option) {
+				if j+1 == len(options) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+// redirectClientLog is, on Windows, the -E arguments that send the ssh
+// client's own log to a new temporary file, and that file's path; nothing
+// elsewhere or when the user already passed -E. The caller removes the file.
+func redirectClientLog(sshArgs []string) ([]string, string, error) {
+	if runtime.GOOS != "windows" || hasLogOption(sshArgs) {
+		return nil, "", nil
+	}
+	// Inbox Win32 OpenSSH 9.5p2 can hang logging a connection error to
+	// piped stderr (PowerShell/Win32-OpenSSH#2448). Close the temporary
+	// file handle before ssh opens it with -E.
+	file, err := os.CreateTemp("", "mj-ssh-*.log")
+	if err != nil {
+		return nil, "", fmt.Errorf("create OpenSSH client log: %w", err)
+	}
+	path := file.Name()
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, "", fmt.Errorf("create OpenSSH client log: %w", err)
+	}
+	return []string{"-E", core.OpenSSHLocalPath(path)}, path, nil
+}
+
+// removeClientLog removes a client log redirectClientLog created, as
+// dropping Rust's TempPath does.
+func removeClientLog(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Debug("could not remove the OpenSSH client log", "path", path, "error", err)
+	}
+}
+
+func mergeDiagnostics(stderr, clientLog string) string {
+	var parts []string
+	for _, text := range []string{strings.TrimSpace(stderr), strings.TrimSpace(clientLog)} {
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// sshDiagnostics is ssh's stderr, merged on Windows with the client log
+// redirectClientLog captured (logPath empty for none).
+func sshDiagnostics(stderr []byte, logPath string) string {
+	lossy := strings.ToValidUTF8(string(stderr), "\uFFFD")
+	if runtime.GOOS != "windows" {
+		return lossy
+	}
+	var log []byte
+	if logPath != "" {
+		log, _ = os.ReadFile(logPath)
+	}
+	return mergeDiagnostics(lossy, strings.ToValidUTF8(string(log), "\uFFFD"))
+}
+
+// RunRemoteForwarded runs a remote daemon command, forwarding stderr and
+// console stdout live.
+func RunRemoteForwarded(ctx context.Context, placement core.DaemonConfig, host string, argv []string, inheritStdout, inheritStderr bool) (*os.ProcessState, error) {
+	if strings.HasPrefix(host, "-") {
+		return nil, errors.New("[daemon] host cannot be an SSH option")
+	}
+	var sshArgs []string
+	clientLog := ""
+	if !inheritStderr {
+		logArgs, path, err := redirectClientLog(placement.SSHArgs)
+		if err != nil {
+			return nil, err
+		}
+		defer removeClientLog(path)
+		sshArgs, clientLog = logArgs, path
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	status, err := core.RunForwardedWithOptionalStdoutFile(ctx, exec.Command("ssh", sshArgs...), inheritStdout, inheritStderr)
+	if clientLog != "" {
+		if log, _ := os.ReadFile(clientLog); len(log) > 0 {
+			if !bytes.HasSuffix(log, []byte("\n")) {
+				log = append(log, '\n')
+			}
+			if _, writeErr := os.Stderr.Write(log); writeErr != nil {
+				return nil, fmt.Errorf("write OpenSSH client log to stderr: %w", writeErr)
+			}
+		}
+	}
+	return status, err
+}
+
+func captureRemote(ctx context.Context, placement core.DaemonConfig, host string, argv []string, batchMode bool) (core.ProcessOutput, error) {
+	if strings.HasPrefix(host, "-") {
+		return core.ProcessOutput{}, errors.New("[daemon] host cannot be an SSH option")
+	}
+	logArgs, clientLog, err := redirectClientLog(placement.SSHArgs)
+	if err != nil {
+		return core.ProcessOutput{}, err
+	}
+	defer removeClientLog(clientLog)
+	sshArgs := logArgs
+	if batchMode {
+		sshArgs = append(sshArgs, "-o", "BatchMode=yes")
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	command := exec.Command("ssh", sshArgs...)
+	if runtime.GOOS != "windows" {
+		return core.Capture(ctx, command)
+	}
+	output, err := core.CaptureWithStdoutFile(ctx, command)
+	if err != nil {
+		return core.ProcessOutput{}, err
+	}
+	merged := sshDiagnostics(output.Stderr, clientLog)
+	if merged != "" {
+		merged += "\n"
+	}
+	output.Stderr = []byte(merged)
+	return output, nil
+}
+
 // Discover discovers process-private remote credentials. No client-side
 // daemon or store is consulted. Cancelling ctx cancels the SSH process
 // group.
@@ -42,9 +191,6 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 		return DaemonEndpoint{}, errors.New("[daemon] host is required for SSH placement")
 	}
 	host := *placement.Host
-	if strings.HasPrefix(host, "-") {
-		return DaemonEndpoint{}, errors.New("[daemon] host cannot be an SSH option")
-	}
 	args := []string{placement.RemoteCommandOrDefault()}
 	if remoteInstance != nil {
 		args = append(args, "--instance", *remoteInstance)
@@ -53,18 +199,16 @@ func Discover(ctx context.Context, placement core.DaemonConfig, remoteInstance *
 	if intent == DiscoveryIntentExisting {
 		args = append(args, "--existing")
 	}
-	sshArgs := append([]string{"-o", "BatchMode=yes"}, placement.SSHArgs...)
-	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(args))
-	output, err := core.Capture(ctx, exec.Command("ssh", sshArgs...))
+	output, err := captureRemote(ctx, placement, host, args, true)
 	if err != nil {
 		return DaemonEndpoint{}, fmt.Errorf("discover SSH daemon: %w", err)
 	}
-	stderr := strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD"))
-	if output.Status.ExitCode() == 127 {
-		return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release). SSH: %s",
-			sshDebugString(placement.RemoteCommandOrDefault()), host, stderr)
-	}
 	if !output.Status.Success() {
+		stderr := strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD"))
+		if output.Status.ExitCode() == 127 {
+			return DaemonEndpoint{}, fmt.Errorf("[daemon] remote_command %s was not found on %s; install mj remotely with scripts/install.sh (or install the same release). SSH: %s",
+				sshDebugString(placement.RemoteCommandOrDefault()), host, stderr)
+		}
 		return DaemonEndpoint{}, fmt.Errorf("SSH daemon discovery failed (%s): %s", daemonExitStatus(output.Status), stderr)
 	}
 	var endpoint DaemonEndpoint
@@ -126,33 +270,65 @@ func sshLines(text string) []string {
 // SshLease is process-private transport ownership. Closing the lease stops
 // and reaps SSH; it never stops the remote daemon.
 type SshLease struct {
-	LocalAddr netip.AddrPort
-	Endpoint  DaemonEndpoint
+	LocalAddr    netip.AddrPort
+	localAPIAddr *netip.AddrPort
+	endpoint     DaemonEndpoint
+	// httpProxy holds the remote HTTP API token; the lease's endpoint no
+	// longer does once the proxy runs.
+	httpProxy *SshHttpProxy
 	child     *core.SupervisedChild
+	// clientLog is the Windows ssh client log (redirectClientLog); empty
+	// elsewhere.
+	clientLog string
+}
+
+// APIEndpoint is the lease's HTTP proxy's base URL and process-private
+// bearer token, ok false when the remote daemon publishes no HTTP API.
+func (l *SshLease) APIEndpoint() (baseURL, token string, ok bool) {
+	if l.httpProxy == nil {
+		return "", "", false
+	}
+	baseURL, token = l.httpProxy.endpoint()
+	return baseURL, token, true
+}
+
+// remoteConfigPath is the remote daemon's config.toml, when it named one.
+func (l *SshLease) remoteConfigPath() *string {
+	return l.endpoint.ConfigPath
 }
 
 // Metadata is the credentials for the forwarded connection, never persisted
 // to disk. PID zero deliberately carries no local process authority.
 func (l *SshLease) Metadata() DaemonMetadata {
 	return DaemonMetadata{
-		ProtocolVersion: l.Endpoint.ProtocolVersion,
+		ProtocolVersion: l.endpoint.ProtocolVersion,
 		Pid:             0,
 		Address:         l.LocalAddr,
-		Token:           l.Endpoint.Token,
-		BuildVersion:    l.Endpoint.BuildVersion,
-		InstanceID:      l.Endpoint.InstanceID,
+		Token:           l.endpoint.Token,
+		BuildVersion:    l.endpoint.BuildVersion,
+		InstanceID:      l.endpoint.InstanceID,
 		Placement:       DaemonPlacement{Kind: DaemonPlacementKindHost},
 	}
 }
 
 func (l *SshLease) Terminate(ctx context.Context) error {
+	if proxy := l.httpProxy; proxy != nil {
+		l.httpProxy = nil
+		proxy.stop()
+	}
 	_, err := l.child.Terminate(ctx)
 	return err
 }
 
-// Close stops and reaps SSH, as dropping the Rust lease does.
+// Close stops the HTTP proxy and stops and reaps SSH, as dropping the Rust
+// lease does.
 func (l *SshLease) Close() {
+	if proxy := l.httpProxy; proxy != nil {
+		l.httpProxy = nil
+		proxy.stop()
+	}
 	l.child.Close()
+	removeClientLog(l.clientLog)
 }
 
 // Open discovers and authenticates a supervised tunnel. Cancellation (ctx,
@@ -175,7 +351,7 @@ func Open(
 		case <-opening.Done():
 		}
 	}()
-	lease, err := openWithPort(opening, placement, remoteInstance, intent, selectPort)
+	lease, err := openWithPorts(opening, placement, remoteInstance, intent, selectPorts)
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(context.Cause(opening), errCancelled) {
 			return nil, errCancelled
@@ -204,32 +380,72 @@ func forwardDestination(address netip.AddrPort) string {
 	return fmt.Sprintf("[%s]:%d", ip, address.Port())
 }
 
-func selectPort() (uint16, error) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+// selectPorts picks a free local port for the control forward and, when
+// needAPI, another for the HTTP forward.
+func selectPorts(needAPI bool) (uint16, *uint16, error) {
+	control, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	defer listener.Close()
-	return uint16(listener.Addr().(*net.TCPAddr).Port), nil
+	defer control.Close()
+	var apiPort *uint16
+	if needAPI {
+		// Keep both listeners alive until both ports have been selected.
+		api, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, nil, err
+		}
+		defer api.Close()
+		port := uint16(api.Addr().(*net.TCPAddr).Port)
+		apiPort = &port
+	}
+	return uint16(control.Addr().(*net.TCPAddr).Port), apiPort, nil
 }
 
-func openWithPort(
+// distinctPorts selects until the control and HTTP ports differ.
+func distinctPorts(ctx context.Context, needAPI bool, selectPorts func(bool) (uint16, *uint16, error)) (uint16, *uint16, error) {
+	for {
+		control, api, err := selectPorts(needAPI)
+		if err != nil {
+			return 0, nil, err
+		}
+		if api == nil || *api != control {
+			return control, api, nil
+		}
+		// Back off as in the readiness loop so a failing selector cannot spin.
+		if err := daemonSleep(ctx, 100*time.Millisecond); err != nil {
+			return 0, nil, err
+		}
+	}
+}
+
+// sshRemoteAPI is the remote HTTP API the endpoint publishes, with its token.
+type sshRemoteAPI struct {
+	address netip.AddrPort
+	token   string
+}
+
+func openWithPorts(
 	ctx context.Context,
 	placement core.DaemonConfig,
 	remoteInstance *string,
 	intent DiscoveryIntent,
-	port func() (uint16, error),
+	selectPorts func(needAPI bool) (uint16, *uint16, error),
 ) (*SshLease, error) {
 	endpoint, err := Discover(ctx, placement, remoteInstance, intent)
 	if err != nil {
 		return nil, err
 	}
 	for {
-		selected, err := port()
+		var remoteAPI *sshRemoteAPI
+		if endpoint.APIAddress != nil && endpoint.APIToken != nil && *endpoint.APIToken != "" {
+			remoteAPI = &sshRemoteAPI{address: *endpoint.APIAddress, token: *endpoint.APIToken}
+		}
+		controlPort, apiPort, err := distinctPorts(ctx, remoteAPI != nil, selectPorts)
 		if err != nil {
 			return nil, err
 		}
-		localAddr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), selected)
+		localAddr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), controlPort)
 		if placement.Host == nil {
 			return nil, errors.New("missing SSH host")
 		}
@@ -237,30 +453,48 @@ func openWithPort(
 		// connection the master would own the listener, and stopping this
 		// child would not remove the forward. OpenSSH keeps the first value of
 		// an option, so these override the user's `ssh_args` and ssh_config.
-		args := []string{
+		logArgs, clientLog, err := redirectClientLog(placement.SSHArgs)
+		if err != nil {
+			return nil, err
+		}
+		args := append(logArgs,
 			"-N",
 			"-o", "ControlMaster=no",
 			"-o", "ControlPath=none",
 			"-o", "ExitOnForwardFailure=yes",
 			"-o", "BatchMode=yes",
+		)
+		forward := []string{"-L", fmt.Sprintf("127.0.0.1:%d:%s", localAddr.Port(), forwardDestination(endpoint.ControlAddress))}
+		var localAPIAddr *netip.AddrPort
+		if remoteAPI != nil {
+			if apiPort == nil {
+				removeClientLog(clientLog)
+				return nil, errors.New("SSH port selector omitted the HTTP port")
+			}
+			forward = append(forward, "-L", fmt.Sprintf("127.0.0.1:%d:%s", *apiPort, forwardDestination(remoteAPI.address)))
+			address := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), *apiPort)
+			localAPIAddr = &address
 		}
-		args = append(args, placement.SSHArgs...)
-		args = append(args,
-			"-L", fmt.Sprintf("127.0.0.1:%d:%s", localAddr.Port(), forwardDestination(endpoint.ControlAddress)),
-			*placement.Host)
+		if runtime.GOOS == "windows" {
+			args = append(append(args, forward...), placement.SSHArgs...)
+		} else {
+			args = append(append(args, placement.SSHArgs...), forward...)
+		}
+		args = append(args, *placement.Host)
 		child, err := core.SupervisedChildSpawn(exec.Command("ssh", args...))
 		if err != nil {
+			removeClientLog(clientLog)
 			return nil, err
 		}
-		lease := &SshLease{LocalAddr: localAddr, Endpoint: endpoint, child: child}
-		fresh, exited, err := sshTunnelReady(ctx, placement, remoteInstance, intent, lease)
+		lease := &SshLease{LocalAddr: localAddr, localAPIAddr: localAPIAddr, endpoint: endpoint, child: child, clientLog: clientLog}
+		fresh, exited, err := sshTunnelReady(ctx, placement, remoteInstance, intent, lease, remoteAPI)
 		if err != nil {
 			lease.Close()
 			return nil, err
 		}
 		switch {
 		case exited != nil:
-			stderr := strings.ToValidUTF8(string(lease.child.Stderr()), "\uFFFD")
+			stderr := sshDiagnostics(lease.child.Stderr(), lease.clientLog)
 			collision := false
 			var shown []string
 			for _, line := range sshLines(stderr) {
@@ -279,16 +513,43 @@ func openWithPort(
 			return nil, fmt.Errorf("SSH daemon tunnel exited (%s): %s", daemonExitStatus(exited), strings.Join(shown, "\n"))
 		case fresh != nil:
 			// The daemon was replaced after discovery: the new endpoint is
-			// the state change that restarts the tunnel.
-			if err := lease.Terminate(ctx); err != nil {
+			// the state change that restarts the tunnel. Rust drops the
+			// lease on both paths, releasing the child and the client log.
+			err := lease.Terminate(ctx)
+			lease.Close()
+			if err != nil {
 				return nil, err
 			}
 			endpoint = *fresh
 		default:
-			// An unreachable lease stops and reaps its SSH, as dropping the
-			// last Rust Arc does; a replaced lease stays alive while any
-			// client still holds it.
-			runtime.AddCleanup(lease, func(child *core.SupervisedChild) { child.Close() }, lease.child)
+			// The lease never keeps the remote API token: it goes to the
+			// proxy or nowhere (Rust's `api_token.take()` runs whether or
+			// not there is a local API address).
+			token := lease.endpoint.APIToken
+			lease.endpoint.APIToken = nil
+			if lease.localAPIAddr != nil && token != nil {
+				proxy, err := startSshHTTPProxy(*lease.localAPIAddr, *token)
+				if err != nil {
+					lease.Close()
+					return nil, err
+				}
+				lease.httpProxy = proxy
+			}
+			// An unreachable lease stops its HTTP proxy and stops and reaps
+			// its SSH, as dropping the last Rust Arc does; a replaced lease
+			// stays alive while any client still holds it.
+			type owned struct {
+				proxy     *SshHttpProxy
+				child     *core.SupervisedChild
+				clientLog string
+			}
+			runtime.AddCleanup(lease, func(owned owned) {
+				if owned.proxy != nil {
+					owned.proxy.stop()
+				}
+				owned.child.Close()
+				removeClientLog(owned.clientLog)
+			}, owned{lease.httpProxy, lease.child, lease.clientLog})
 			return lease, nil
 		}
 	}
@@ -298,8 +559,8 @@ func openWithPort(
 // discovered daemon, the daemon turns out to have been replaced (fresh), or
 // ssh exits (exited), whichever comes first; the other wait is cancelled.
 //
-// Readiness sends no token: proveListener sends only a nonce and checks the
-// daemon's HMAC over it. There is no deadline. A silent listener that is not
+// Each forward proves possession of its token without the client sending
+// it. There is no deadline. A silent listener that is not
 // ssh ends when ssh exits on its failed bind, and a slow link only makes the
 // proof slower.
 func sshTunnelReady(
@@ -308,6 +569,7 @@ func sshTunnelReady(
 	remoteInstance *string,
 	intent DiscoveryIntent,
 	lease *SshLease,
+	remoteAPI *sshRemoteAPI,
 ) (fresh *DaemonEndpoint, exited *os.ProcessState, err error) {
 	waiting, stop := context.WithCancel(ctx)
 	defer stop()
@@ -317,7 +579,7 @@ func sshTunnelReady(
 	}
 	ready := make(chan readiness, 1)
 	go func() {
-		fresh, err := sshProbeUntilReady(waiting, placement, remoteInstance, intent, lease)
+		fresh, err := sshProbeUntilReady(waiting, placement, remoteInstance, intent, lease, remoteAPI)
 		ready <- readiness{fresh: fresh, err: err}
 	}()
 	type exit struct {
@@ -352,12 +614,16 @@ func sshProbeUntilReady(
 	remoteInstance *string,
 	intent DiscoveryIntent,
 	lease *SshLease,
+	remoteAPI *sshRemoteAPI,
 ) (*DaemonEndpoint, error) {
 	// Bounds only the pause between probes, never the work.
 	const maxProbeDelay = 2 * time.Second
 	delay := 100 * time.Millisecond
 	for {
-		proven, err := proveListener(ctx, lease.LocalAddr, lease.Endpoint.Token)
+		proven, err := proveListener(ctx, lease.LocalAddr, lease.endpoint.Token)
+		if err == nil && proven && lease.localAPIAddr != nil && remoteAPI != nil {
+			proven, err = proveHTTPListener(ctx, *lease.localAPIAddr, remoteAPI.token)
+		}
 		switch {
 		case err == nil && proven:
 			return nil, nil
@@ -375,7 +641,9 @@ func sshProbeUntilReady(
 			if err != nil {
 				return nil, err
 			}
-			if fresh.InstanceID != lease.Endpoint.InstanceID || fresh.ControlAddress != lease.Endpoint.ControlAddress {
+			if fresh.InstanceID != lease.endpoint.InstanceID || fresh.ControlAddress != lease.endpoint.ControlAddress ||
+				!sshOptionEqual(fresh.APIAddress, lease.endpoint.APIAddress) ||
+				!sshOptionEqual(fresh.APIToken, lease.endpoint.APIToken) {
 				return &fresh, nil
 			}
 			delay = min(delay*2, maxProbeDelay)
@@ -419,7 +687,7 @@ func proveStream(ctx context.Context, stream net.Conn, token string) (bool, erro
 	if err != nil {
 		return false, daemonAbandon(ctx, stream, release, err)
 	}
-	response, err := ReadResponse(stream)
+	response, err := ReadFrame[ResponseEnvelope](stream)
 	if err != nil {
 		return false, daemonAbandon(ctx, stream, release, err)
 	}
@@ -432,4 +700,63 @@ func proveStream(ctx context.Context, stream net.Conn, token string) (bool, erro
 		return false, nil
 	}
 	return hmac.Equal(IdentityProof(token, nonce).Sum(nil), proof.Mac), nil
+}
+
+// proveHTTPListener asks the HTTP forward at address to prove it holds
+// token, over a raw connection that carries no credential.
+func proveHTTPListener(ctx context.Context, address netip.AddrPort, token string) (bool, error) {
+	var dialer net.Dialer
+	stream, err := dialer.DialContext(ctx, "tcp", address.String())
+	if err != nil {
+		return false, err
+	}
+	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+	defer stop()
+	nonce, err := proofNonce()
+	if err != nil {
+		return false, err
+	}
+	request := "GET /api/v1/prove?nonce=" + nonce + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+	if _, err := io.WriteString(stream, request); err != nil {
+		return false, sshContextError(ctx, err)
+	}
+	response, err := io.ReadAll(io.LimitReader(stream, maxProofResponseBytes+1))
+	if err != nil {
+		return false, sshContextError(ctx, err)
+	}
+	if len(response) > maxProofResponseBytes || !utf8.Valid(response) {
+		return false, nil
+	}
+	headers, body, found := strings.Cut(string(response), "\r\n\r\n")
+	if !found {
+		return false, nil
+	}
+	statusLine := ""
+	if lines := sshLines(headers); len(lines) > 0 {
+		statusLine = lines[0]
+	}
+	status := strings.Fields(statusLine)
+	if len(status) < 2 || (status[0] != "HTTP/1.0" && status[0] != "HTTP/1.1") || status[1] != "200" {
+		return false, nil
+	}
+	proof, ok := decodeHTTPProof([]byte(body))
+	return ok && VerifyHTTPAPIProof(token, nonce, proof.Mac), nil
+}
+
+// sshContextError is ctx's error when ctx ended, closing the stream under
+// the read or write; err otherwise.
+func sshContextError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+// sshOptionEqual is Rust's Option PartialEq.
+func sshOptionEqual[T comparable](left, right *T) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }

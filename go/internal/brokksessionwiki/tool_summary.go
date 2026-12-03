@@ -1,4 +1,4 @@
-// Port of brokk-sessionwiki 0.34.28 src/tool_summary.rs.
+// Port of brokk-sessionwiki 0.34.30 src/tool_summary.rs.
 
 package brokksessionwiki
 

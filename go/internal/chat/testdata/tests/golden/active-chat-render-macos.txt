@@ -147,13 +147,65 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-Review running · 2 reviewers
 ╭  mic ────────────────────────────────────────────────────────────────────────────── ●··········· ╮
 │> Can you inspect the changes?                                                                    │
 │                                                                                                  │
+│                                                                                                  │
 ╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
-PromptInput rect=(3, 20, 95, 2)
+PromptInput rect=(3, 19, 95, 3)
+
+=== review refusal survives composer edit (100x24) ===
+╭ Conversation · Reviewing ────────────────────────────────────────────────────────────────────────╮
+│ No messages yet — send a prompt to begin.                                                       ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Review request refused: repository is already under review
+╭  mic ────────────────────────────────────────────────────────────────────────────── ●··········· ╮
+│> Continue while the review is open                                                               │
+│                                                                                                  │
+╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
+Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
+
+=== failed review reason remains visible (100x24) ===
+╭ Conversation · Review failed ────────────────────────────────────────────────────────────────────╮
+│ No messages yet — send a prompt to begin.                                                       ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+the review failed: reviewer could not start
+╭  mic ────────────────────────────────────────────────────────────────────────────────────────────╮
+│> Continue while the review is open                                                               │
+│                                                                                                  │
+╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
+Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
 
 === two reviews running (100x24) ===
 ╭ Conversation · Reviewing ────────────────────────────────────────────────────────────────────────╮
@@ -174,13 +226,13 @@ PromptInput rect=(3, 20, 95, 2)
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-a: Reviewing · c: Reviewing
 ╭  mic ────────────────────────────────────────────────────────────────────────────── ●··········· ╮
 │> Anything else to review?                                                                        │
 │                                                                                                  │
+│                                                                                                  │
 ╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
-PromptInput rect=(3, 20, 95, 2)
+PromptInput rect=(3, 19, 95, 3)
 
 === autocomplete popup and hit target (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
@@ -199,7 +251,7 @@ PromptInput rect=(3, 20, 95, 2)
 │/model <value>  — change the active model, queued while the agent is busy [mj]│
 │/effort <value>  — change the active reasoning effort, queued while the agent…│
 │/review <status>  — review committed work now, or report how review is config…│
-│/attach <path>  — add an image file (PNG, JPEG or WebP) to the prompt [mj]    │
+│/attach <path>  — add a file or image to the prompt [mj]                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭  mic ────────────────────────────────────────────────────────────────────────╮
 │> /                                                                           │

@@ -45,7 +45,7 @@ func targetResources(dashboard *DashboardState, wizard WizardDraft) ResourcePick
 		return nil
 	}
 	targets := dashboard.config.Get().Targets
-	id := nthKey(targets, wizard.Target())
+	id := wizard.TargetID(dashboard)
 	if _, rejected := wizard.TargetRejection(dashboard, id); rejected {
 		return nil
 	}

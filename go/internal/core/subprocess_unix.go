@@ -406,3 +406,18 @@ func blockSIGTTOUByIgnoring() func() {
 // setRlimitValue stores value in an rlimit field, which is unsigned on some
 // systems and signed on others.
 func setRlimitValue[T int64 | uint64](field *T, value uint64) { *field = T(value) }
+
+// subprocessAnonymousFile is tempfile::tempfile(): a file in the temporary
+// directory that is unlinked as soon as it is open, so nothing is left
+// behind when it closes.
+func subprocessAnonymousFile() (*os.File, error) {
+	file, err := os.CreateTemp("", ".tmp")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(file.Name()); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}

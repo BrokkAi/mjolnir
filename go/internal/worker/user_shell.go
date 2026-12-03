@@ -65,19 +65,19 @@ type userShellCancellation struct {
 type UserShellRegistry struct {
 	cwd           string
 	environment   map[string]string
-	events        chan<- core.RuntimeEvent
+	events        *runtimeEventQueue
 	cancellations map[string]*userShellCancellation
 	// tasks are the supervisors still to be joined, by request id.
 	tasks map[string]*core.JoinHandle[struct{}]
 	// lifetimes counts every supervisor until its process cleanup is done
 	// (Rust's TaskTracker).
 	lifetimes *sync.WaitGroup
-	// stopped is closed by Close. Rust's coordinator owns both this registry
-	// and the event receiver, so they go away together; a supervisor whose
-	// result can no longer be delivered gives it up when stopped closes, as
-	// Rust's send fails once the receiver is dropped.
-	stopped   chan struct{}
-	closeOnce sync.Once
+	// stopped ends with Close, which calls stop. Rust's coordinator owns
+	// both this registry and the event receiver, so they go away together; a
+	// supervisor whose result can no longer be delivered gives it up when
+	// stopped ends, as Rust's send fails once the receiver is dropped.
+	stopped context.Context
+	stop    context.CancelFunc
 }
 
 // UserShellCancelOutcome is what a cancellation request found.
@@ -89,7 +89,8 @@ const (
 	UserShellCancelOutcomeNotRunning       UserShellCancelOutcome = "NotRunning"
 )
 
-func NewUserShellRegistry(cwd string, environment map[string]string, events chan<- core.RuntimeEvent) *UserShellRegistry {
+func NewUserShellRegistry(cwd string, environment map[string]string, events *runtimeEventQueue) *UserShellRegistry {
+	stopped, stop := context.WithCancel(context.Background())
 	return &UserShellRegistry{
 		cwd:           cwd,
 		environment:   environment,
@@ -97,7 +98,8 @@ func NewUserShellRegistry(cwd string, environment map[string]string, events chan
 		cancellations: map[string]*userShellCancellation{},
 		tasks:         map[string]*core.JoinHandle[struct{}]{},
 		lifetimes:     &sync.WaitGroup{},
-		stopped:       make(chan struct{}),
+		stopped:       stopped,
+		stop:          stop,
 	}
 }
 
@@ -180,7 +182,7 @@ func (r *UserShellRegistry) Completed(requestID string) {
 // be delivered are given up. Wait on completionTracker afterwards for the
 // shells' process cleanup.
 func (r *UserShellRegistry) Close() {
-	r.closeOnce.Do(func() { close(r.stopped) })
+	r.stop()
 	for requestID, cancellation := range r.cancellations {
 		if !cancellation.requested {
 			cancellation.requested = true
@@ -194,14 +196,14 @@ func (r *UserShellRegistry) Close() {
 // output and result on events. lifetimes counts the supervisor until it has
 // stopped the shell's process group. The supervisor closes finished once it
 // no longer listens for cancellation (Rust's dropped oneshot receiver), and
-// gives its result up once stopped closes (Rust's dropped event receiver).
+// gives its result up once stopped ends (Rust's dropped event receiver).
 func spawnUserShell(
 	requestID string,
 	spec UserShellSpec,
 	cancelled <-chan struct{},
 	finished chan<- struct{},
-	events chan<- core.RuntimeEvent,
-	stopped <-chan struct{},
+	events *runtimeEventQueue,
+	stopped context.Context,
 	lifetimes *sync.WaitGroup,
 ) (*core.JoinHandle[struct{}], error) {
 	shell, err := userShellProgram(spec.Environment)
@@ -239,8 +241,8 @@ func superviseUserShell(
 	stdoutPipe *os.File,
 	stderrPipe *os.File,
 	cancelled <-chan struct{},
-	events chan<- core.RuntimeEvent,
-	stopped <-chan struct{},
+	events *runtimeEventQueue,
+	stopped context.Context,
 ) {
 	started := time.Now()
 	stdoutBuffer := &userShellOutput{}
@@ -366,9 +368,7 @@ drain:
 		joined := strings.Join(readErrors, "; ")
 		result.Error = &joined
 	}
-	select {
-	case events <- core.RuntimeEventUserShellFinished{RequestID: requestID, Result: result}:
-	case <-stopped:
+	if events.send(stopped, core.RuntimeEventUserShellFinished{RequestID: requestID, Result: result}) != nil {
 		slog.Warn("user shell result was lost because the relay coordinator stopped",
 			"request_id", requestID, "operation", "user_shell_finished")
 	}
@@ -384,7 +384,7 @@ func userShellDrainPipe(
 	stdout *userShellOutput,
 	stderr *userShellOutput,
 	isStdout bool,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 ) error {
 	chunk := make([]byte, userShellReadChunkBytes)
 	for {
@@ -397,17 +397,14 @@ func userShellDrainPipe(
 			target.append(chunk[:read])
 			stdoutText, stdoutTruncated := stdout.liveText()
 			stderrText, stderrTruncated := stderr.liveText()
-			select {
-			case events <- core.RuntimeEventUserShellOutput{
+			_ = events.trySend(core.RuntimeEventUserShellOutput{
 				RequestID:       requestID,
 				Command:         command,
 				Stdout:          stdoutText,
 				Stderr:          stderrText,
 				StdoutTruncated: stdoutTruncated,
 				StderrTruncated: stderrTruncated,
-			}:
-			default:
-			}
+			})
 		}
 		if errors.Is(err, io.EOF) {
 			return nil

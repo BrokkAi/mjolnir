@@ -1,0 +1,368 @@
+// Port of the Linux-only tests in mj-worker-staging/src/worker_binary/tests.rs
+// (`#[cfg(target_os = "linux")]`), part 5.
+
+package workerstaging
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// sshContainerHost is an SSH container host that is a directory on this
+// machine. Its `ssh` commands run their remote line in a real shell, and its
+// `podman` is a script that treats this machine as the container, with
+// `/var/lib/hel` standing at `hel`. Every `podman` call is logged.
+type sshContainerHost struct {
+	hel                string
+	home               string
+	workerRoot         string
+	reviewerConfigRoot string
+	hostMbx            string
+	log                string
+	path               string
+	mu                 sync.Mutex
+	commands           []core.CommandSpec
+}
+
+const fakePodman = `#!/bin/sh
+nl='
+'
+line=podman
+for a; do
+    case "$a" in *"$nl"*) a='<script>' ;; esac
+    line="$line $a"
+done
+printf '%s\n' "${line# }" | sed 's/^podman //' >> "$FAKE_LOG"
+n=$#
+while [ "$n" -gt 0 ]; do
+    a=$1
+    shift
+    case "$a" in /var/lib/hel/*) a=$FAKE_HEL/${a#/var/lib/hel/} ;; esac
+    set -- "$@" "$a"
+    n=$((n - 1))
+done
+verb=$1
+shift
+case "$verb" in
+    cp) exec cp -- "$1" "${2#*:}" ;;
+    exec)
+        while :; do
+            case "$1" in
+                -i) shift ;;
+                --user) shift 2 ;;
+                *) break ;;
+            esac
+        done
+        shift
+        HOME=$FAKE_HOME exec "$@"
+        ;;
+    *) echo "fake podman: unexpected $verb" >&2; exit 97 ;;
+esac
+`
+
+func newSSHContainerHost(t *testing.T, mbxVersion string) *sshContainerHost {
+	t.Helper()
+	root := t.TempDir()
+	writeScript := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeBin := filepath.Join(root, "fake-bin")
+	writeScript(filepath.Join(fakeBin, "podman"), fakePodman)
+	hostMbx := filepath.Join(root, "host/bin/mbx")
+	writeScript(hostMbx, fmt.Sprintf("#!/bin/sh\necho 'mbx %s'\n", mbxVersion))
+	workerRoot := filepath.Join(root, "hel/workers/0123456789abcdef0123456789abcdef")
+	for _, directory := range []string{filepath.Join(workerRoot, "bin"), filepath.Join(root, "home")} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &sshContainerHost{
+		hel:                filepath.Join(root, "hel"),
+		home:               filepath.Join(root, "home"),
+		reviewerConfigRoot: filepath.Join(root, "reviewer-xdg"),
+		log:                filepath.Join(root, "podman.log"),
+		path:               fakeBin + ":/usr/bin:/bin",
+		workerRoot:         workerRoot,
+		hostMbx:            hostMbx,
+	}
+}
+
+// stage runs StageSSHContainerMbx. A hostMbx with an empty program means
+// this host's own fake mbx.
+func (h *sshContainerHost) stage(t *testing.T, configuration string, hostMbx *HostMbx) (SshContainerMbx, error) {
+	locator := sshPodmanLocator()
+	if hostMbx != nil && hostMbx.Program == "" {
+		hostMbx = &HostMbx{Program: h.hostMbx, Version: hostMbx.Version}
+	}
+	return StageSSHContainerMbx(h.executor(t), &locator, h.workerRoot, configuration, []string{h.reviewerConfigRoot}, hostMbx)
+}
+
+func (h *sshContainerHost) recorded() []core.CommandSpec {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.commands)
+}
+
+func (h *sshContainerHost) podmanCalls() []string {
+	data, _ := os.ReadFile(h.log)
+	var calls []string
+	for line := range strings.Lines(string(data)) {
+		calls = append(calls, strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
+	}
+	return calls
+}
+
+func (h *sshContainerHost) stagingFiles(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(h.workerRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []string{}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".mbx.mj-") {
+			files = append(files, entry.Name())
+		}
+	}
+	return files
+}
+
+func (h *sshContainerHost) executor(t *testing.T) *workerTestExecutor {
+	return &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		h.mu.Lock()
+		h.commands = append(h.commands, *command)
+		h.mu.Unlock()
+		if command.Program != "ssh" {
+			t.Errorf("%+v", command)
+		}
+		shell := core.NewCommandSpec("/bin/sh", []string{"-c", command.Args[len(command.Args)-1]})
+		shell.ClearEnv = true
+		shell.Env = map[string]string{
+			"PATH":      h.path,
+			"HOME":      h.home,
+			"FAKE_HOME": h.home,
+			"FAKE_HEL":  h.hel,
+			"FAKE_LOG":  h.log,
+		}
+		if input, ok := command.SensitiveStdin(); ok {
+			shell = shell.WithSensitiveStdin(slices.Clone(input))
+		}
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+}
+
+const mbxPolicy = "# secret-policy-marker\n[gc]\nmax_total_size = '50GB'\n\n"
+
+func TestAnSSHContainerStagesItsPolicyAndMbxInOneHostCommand(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+	installed, err := host.stage(t, mbxPolicy, &HostMbx{Version: "1.30.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	published := filepath.Join(host.workerRoot, "mbx")
+	if want := (SshContainerMbx{Kind: SshContainerMbxInstalled, Installed: published}); installed != want {
+		t.Fatalf("got %+v, want %+v", installed, want)
+	}
+	// One round trip, and the policy rode its stdin rather than its arguments.
+	commands := host.recorded()
+	if len(commands) != 1 {
+		t.Fatalf("%+v", commands)
+	}
+	if input, ok := commands[0].SensitiveStdin(); !ok || !bytes.Equal(input, []byte(mbxPolicy)) {
+		t.Fatalf("stdin = %q, %v", input, ok)
+	}
+	for _, argument := range commands[0].Args {
+		if strings.Contains(argument, "secret-policy-marker") {
+			t.Fatalf("%q", commands[0].Args)
+		}
+	}
+
+	snapshot := filepath.Join(host.hel, "mbx-config/config.toml")
+	if got := readFixture(t, snapshot); got != mbxPolicy {
+		t.Fatal(got)
+	}
+	if mode := statMode(t, snapshot); mode != 0o600 {
+		t.Fatalf("%o", mode)
+	}
+	for _, link := range []string{
+		filepath.Join(host.home, ".config/mbx/config.toml"),
+		filepath.Join(host.reviewerConfigRoot, "mbx/config.toml"),
+	} {
+		target, err := os.Readlink(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target != snapshot {
+			t.Fatalf("%s -> %s", link, target)
+		}
+	}
+	if mode := statMode(t, published); mode != 0o755 {
+		t.Fatalf("%o", mode)
+	}
+	for _, name := range []string{"cargo", "mbx"} {
+		launcher := readFixture(t, filepath.Join(host.workerRoot, "bin", name))
+		if !strings.Contains(launcher, "# mjolnir-mbx-shim") {
+			t.Fatal(launcher)
+		}
+		if !strings.Contains(launcher, fmt.Sprintf("exec '%s' \"$@\"", published)) {
+			t.Fatal(launcher)
+		}
+	}
+	if files := host.stagingFiles(t); len(files) != 0 {
+		t.Fatalf("%q", files)
+	}
+	// The executable is copied, checked, and only then published.
+	calls := host.podmanCalls()
+	position := func(needle string) int {
+		t.Helper()
+		index := slices.IndexFunc(calls, func(call string) bool { return strings.Contains(call, needle) })
+		if index < 0 {
+			t.Fatalf("no podman call with %q: %q", needle, calls)
+		}
+		return index
+	}
+	if position("cp ") >= position("--version") {
+		t.Fatalf("%q", calls)
+	}
+	if position("--version") >= position("mv -f --") {
+		t.Fatalf("%q", calls)
+	}
+}
+
+func TestALegacyPrivateMbxKeepsItsExecutableAndOnlyGetsThePolicyLink(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+	legacy := filepath.Join(host.workerRoot, "bin/mbx")
+	writeFixture(t, legacy, []byte("legacy copied mbx executable"))
+
+	result, err := host.stage(t, mbxPolicy, &HostMbx{Version: "1.30.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result != (SshContainerMbx{Kind: SshContainerMbxLegacy}) {
+		t.Fatalf("%+v", result)
+	}
+	if got := readFixture(t, legacy); got != "legacy copied mbx executable" {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(host.workerRoot, "mbx")); !os.IsNotExist(err) {
+		t.Fatalf("published: %v", err)
+	}
+	snapshot := filepath.Join(host.hel, "mbx-config/config.toml")
+	if got := readFixture(t, snapshot); got != mbxPolicy {
+		t.Fatal(got)
+	}
+	target, err := os.Readlink(filepath.Join(host.home, ".config/mbx/config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != snapshot {
+		t.Fatal(target)
+	}
+	for _, call := range host.podmanCalls() {
+		if strings.HasPrefix(call, "cp ") {
+			t.Fatalf("no executable was copied: %q", host.podmanCalls())
+		}
+	}
+}
+
+func TestAHostWithoutMbxStillStagesThePolicyAndReportsItMissing(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+
+	result, err := host.stage(t, mbxPolicy, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result != (SshContainerMbx{Kind: SshContainerMbxHostMbxUnavailable}) {
+		t.Fatalf("%+v", result)
+	}
+	if got := readFixture(t, filepath.Join(host.hel, "mbx-config/config.toml")); got != mbxPolicy {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(host.workerRoot, "mbx")); !os.IsNotExist(err) {
+		t.Fatalf("published: %v", err)
+	}
+	for _, call := range host.podmanCalls() {
+		if strings.HasPrefix(call, "cp ") {
+			t.Fatalf("%q", host.podmanCalls())
+		}
+	}
+}
+
+func TestAStagedMbxOfAnotherVersionFailsVisiblyAndLeavesNoFileBehind(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+
+	_, err := host.stage(t, mbxPolicy, &HostMbx{Version: "1.31.0"})
+	if err == nil {
+		t.Fatal("a mismatched mbx was staged")
+	}
+
+	message := err.Error()
+	if !strings.Contains(message, "verify the staged mbx inside the session container failed") {
+		t.Fatal(message)
+	}
+	if !strings.Contains(message, "the container reports mbx 1.30.0, but the staged binary is mbx 1.31.0") {
+		t.Fatal(message)
+	}
+	if _, err := os.Stat(filepath.Join(host.workerRoot, "mbx")); !os.IsNotExist(err) {
+		t.Fatalf("never published: %v", err)
+	}
+	if files := host.stagingFiles(t); len(files) != 0 {
+		t.Fatalf("the staging file was removed: %q", files)
+	}
+	if _, err := os.Stat(filepath.Join(host.workerRoot, "bin/cargo")); !os.IsNotExist(err) {
+		t.Fatalf("no launchers: %v", err)
+	}
+	for _, call := range host.podmanCalls() {
+		if strings.Contains(call, "mv -f --") {
+			t.Fatalf("%q", host.podmanCalls())
+		}
+	}
+}
+
+func TestAFailedCopyNamesItsStepAndTheHostsOwnExecutableIsUntouched(t *testing.T) {
+	host := newSSHContainerHost(t, "1.30.0")
+
+	_, err := host.stage(t, mbxPolicy, &HostMbx{Program: "/nonexistent/host/mbx", Version: "1.30.0"})
+	if err == nil {
+		t.Fatal("a missing host mbx was staged")
+	}
+
+	if message := err.Error(); !strings.Contains(message, "copy the host mbx into the session container failed") {
+		t.Fatal(message)
+	}
+	if files := host.stagingFiles(t); len(files) != 0 {
+		t.Fatalf("%q", files)
+	}
+	if _, err := os.Stat(host.hostMbx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// statMode is a file's permission bits (Rust `metadata(path).permissions().mode() & 0o777`).
+func statMode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Mode().Perm()
+}

@@ -150,6 +150,10 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 		slog.Warn("ready worker did not reach replacement build; releasing failed intent",
 			"session_id", sessionID, "expected", intent.DesiredBuild, "actual", actual)
 	}
+	if !failed && !prepared &&
+		(intent.DesiredBuild == "" || (snapshot.WorkerBuild != nil && *snapshot.WorkerBuild == intent.DesiredBuild)) {
+		return ActivateWorkerRestart(ctx, sessionID, intent.OperationID)
+	}
 	return FinishWorkerRestart(ctx, sessionID, intent.OperationID)
 }
 

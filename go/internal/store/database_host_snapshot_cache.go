@@ -101,6 +101,17 @@ func ListHostSnapshotCacheEntriesForSession(sessionID string) ([]HostSnapshotCac
 		"collect host_snapshot_cache session rows")
 }
 
+// ListAllHostSnapshotCacheEntries lists every cached snapshot entry,
+// whatever its age or host.
+func ListAllHostSnapshotCacheEntries() ([]HostSnapshotCacheEntry, error) {
+	return hostSnapshotCacheList(`SELECT id, session_id, host, sha256, path, written_at
+             FROM host_snapshot_cache
+             ORDER BY written_at ASC, id ASC`, nil,
+		"prepare host_snapshot_cache full list",
+		"query all host_snapshot_cache entries",
+		"collect all host_snapshot_cache rows")
+}
+
 // ListOverdueHostSnapshotCacheEntries lists all cached snapshot entries
 // whose written_at <= cutoffRFC3339.
 func ListOverdueHostSnapshotCacheEntries(cutoffRFC3339 string) ([]HostSnapshotCacheEntry, error) {

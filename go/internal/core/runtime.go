@@ -304,6 +304,13 @@ func SpawnBlocking[T any](work func() T) *JoinHandle[T] {
 // the context).
 type blockingOwnerKey struct{}
 
+// BlockingWorkTracker counts running blocking work (Rust: a TaskTracker,
+// whose tokens Add and Done stand for). *sync.WaitGroup is one.
+type BlockingWorkTracker interface {
+	Add(delta int)
+	Done()
+}
+
 // TrackBlockingWork runs future so that every closure it hands to
 // SpawnBlockingIn with the context it was given is counted by tracker until
 // the closure returns.
@@ -313,14 +320,14 @@ type blockingOwnerKey struct{}
 // future waits on tracker, so nothing the future started is still running
 // when the owner reports it stopped. Tasks the future spawns are their own
 // owners and are not counted.
-func TrackBlockingWork[T any](ctx context.Context, tracker *sync.WaitGroup, future func(ctx context.Context) T) T {
+func TrackBlockingWork[T any](ctx context.Context, tracker BlockingWorkTracker, future func(ctx context.Context) T) T {
 	return future(context.WithValue(ctx, blockingOwnerKey{}, tracker))
 }
 
 // SpawnBlockingIn is SpawnBlocking for work started under ctx: inside
 // TrackBlockingWork the work is counted by that tracker until it returns.
 func SpawnBlockingIn[T any](ctx context.Context, work func() T) *JoinHandle[T] {
-	owner, _ := ctx.Value(blockingOwnerKey{}).(*sync.WaitGroup)
+	owner, _ := ctx.Value(blockingOwnerKey{}).(BlockingWorkTracker)
 	if owner == nil {
 		return SpawnBlocking(work)
 	}
@@ -437,6 +444,22 @@ func (w *Watch[T]) SendReplace(value T) T {
 	}
 	w.subscribers = nil
 	return old
+}
+
+// SendModify changes the value in place and wakes every waiter, whether or
+// not modify changed anything (tokio's send_modify).
+func (w *Watch[T]) SendModify(modify func(*T)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	modify(&w.value)
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
+	for subscriber := range w.subscribers {
+		close(subscriber)
+	}
+	w.subscribers = nil
 }
 
 // Changed is closed at the next SendReplace after this call. Readers share

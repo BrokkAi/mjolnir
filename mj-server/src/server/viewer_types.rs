@@ -502,8 +502,9 @@ impl ViewerSnapshot {
             .map(|(id, target)| ViewerTarget {
                 id: id.to_owned(),
                 kind: target.kind_name().into(),
-                permission_mode: target.permission_mode(),
-                yolo: target.is_yolo(),
+                permission_mode: target.permission_mode_with(config.guardian.container_permissions),
+                yolo: target.execution_policy_with(config.guardian.container_permissions)
+                    == mj_core::config::ExecutionPolicy::Unconstrained,
                 subagents_configured: config.subagents.is_configured(),
                 oracle_configured: config.subagents.oracle_configured(),
                 resource_allocation_kind: target.into(),

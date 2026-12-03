@@ -86,7 +86,7 @@ func ImportNativeSession(
 		return ImportedClaudeSession{}, importIOError(err)
 	}
 	defer os.RemoveAll(nativeSnapshot)
-	var museCapture *string
+	var capturedSource *string
 	for index := range nativeArtifacts {
 		artifact := &nativeArtifacts[index]
 		if control != nil {
@@ -95,14 +95,19 @@ func ImportNativeSession(
 			}
 		}
 		path := filepath.Join(nativeSnapshot, strconv.Itoa(index))
-		original, isFile := artifact.Data.(core.NativeArtifactDataFile)
-		selectedMuseStream := harness == core.HarnessKindMuse && isFile &&
-			importComparePaths(string(original), sourcePath) == 0
+		var selected bool
+		switch harness {
+		case core.HarnessKindMuse, core.HarnessKindDsh:
+			original, isFile := artifact.Data.(core.NativeArtifactDataFile)
+			selected = isFile && importComparePaths(string(original), sourcePath) == 0
+		case core.HarnessKindOpenCode:
+			selected = importComparePaths(artifact.RelativePath, checkpoint.OpencodeDatabase) == 0
+		}
 		if err := copyNativeArtifact(artifact, path, control); err != nil {
 			return ImportedClaudeSession{}, err
 		}
-		if selectedMuseStream {
-			metadata, err := os.Stat(sourcePath)
+		if selected {
+			metadata, err := os.Stat(NativeSourceFile(harness, sourcePath))
 			if err != nil {
 				return ImportedClaudeSession{}, importIOError(err)
 			}
@@ -110,43 +115,56 @@ func ImportNativeSession(
 				return ImportedClaudeSession{}, importIOError(err)
 			}
 			captured := path
-			museCapture = &captured
+			capturedSource = &captured
 		}
 		artifact.Data = core.NativeArtifactDataFile(path)
 	}
 	transcriptForImport := request.Transcript
-	if harness == core.HarnessKindMuse {
+	if harness == core.HarnessKindMuse || harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh {
 		if control != nil {
 			if err := control.checkCancelled(); err != nil {
 				return ImportedClaudeSession{}, err
 			}
 		}
-		if museCapture == nil {
-			return ImportedClaudeSession{}, errors.New("selected Muse log is missing from the capture")
+		if capturedSource == nil {
+			return ImportedClaudeSession{}, fmt.Errorf("selected %s session is missing from the capture", harness.DisplayName())
 		}
-		current, err := readMuseTranscript(*museCapture, sourcePath)
-		if err != nil {
-			return ImportedClaudeSession{}, fmt.Errorf("validate captured Muse session: %w", err)
+		capturedPath := *capturedSource
+		var current ClaudeTranscript
+		var err error
+		switch harness {
+		case core.HarnessKindMuse:
+			if current, err = readMuseTranscript(capturedPath, sourcePath); err != nil {
+				return ImportedClaudeSession{}, fmt.Errorf("validate captured Muse session: %w", err)
+			}
+		case core.HarnessKindOpenCode:
+			if !utf8.ValidString(capturedPath) {
+				return ImportedClaudeSession{}, errors.New("captured OpenCode database path is not UTF-8")
+			}
+			key := capturedPath + "\x1f" + nativeSessionID
+			if current, err = readProjection(harness, key, capturedPath); err != nil {
+				return ImportedClaudeSession{}, fmt.Errorf("validate captured OpenCode session: %w", err)
+			}
+		case core.HarnessKindDsh:
+			if current, err = readProjection(harness, capturedPath, capturedPath); err != nil {
+				return ImportedClaudeSession{}, fmt.Errorf("validate captured DSH session: %w", err)
+			}
 		}
-		// The preview can precede confirmation by minutes. Reject changes
-		// that could invalidate its bundle, safety, or conversation.
-		previewed := request.Transcript
-		if current.Cwd != previewed.Cwd ||
-			!slices.Equal(current.EditedPaths, previewed.EditedPaths) ||
-			!transcriptItemsEqual(current.items, previewed.items) ||
-			!optionalInt64Equal(current.lastActivityAtMs, previewed.lastActivityAtMs) {
-			return ImportedClaudeSession{}, errors.New("native session changed after it was selected; select it again")
-		}
-		recollected, err := checkpoint.CollectImportNativeArtifacts(harness, request.HarnessHome, nativeSessionID, sourcePath)
-		if err != nil {
+		if err := verifyCapturedTranscript(&current, request.Transcript); err != nil {
 			return ImportedClaudeSession{}, err
 		}
-		unchanged, err := nativeImportArtifactsMatch(nativeArtifacts, recollected)
-		if err != nil {
-			return ImportedClaudeSession{}, err
-		}
-		if !unchanged {
-			return ImportedClaudeSession{}, errors.New("native session changed while being imported; stop its harness and retry")
+		if harness == core.HarnessKindMuse {
+			recollected, err := checkpoint.CollectImportNativeArtifacts(harness, request.HarnessHome, nativeSessionID, sourcePath)
+			if err != nil {
+				return ImportedClaudeSession{}, err
+			}
+			unchanged, err := nativeImportArtifactsMatch(nativeArtifacts, recollected)
+			if err != nil {
+				return ImportedClaudeSession{}, err
+			}
+			if !unchanged {
+				return ImportedClaudeSession{}, errors.New("native session changed while being imported; stop its harness and retry")
+			}
 		}
 		transcriptForImport = &current
 	}
@@ -813,6 +831,19 @@ func (r *importProjectRemap) apply(project *core.ProjectBundleSnapshot, reposito
 		for urlIndex := range metadata.PushURLs {
 			remapURL(&metadata.PushURLs[urlIndex])
 		}
+	}
+	return nil
+}
+
+// verifyCapturedTranscript: the preview can precede confirmation by
+// minutes. Reject changes that could invalidate its bundle, safety, or
+// conversation.
+func verifyCapturedTranscript(current *ClaudeTranscript, preview *ClaudeTranscript) error {
+	if current.Cwd != preview.Cwd ||
+		!slices.Equal(current.EditedPaths, preview.EditedPaths) ||
+		!transcriptItemsEqual(current.items, preview.items) ||
+		!optionalInt64Equal(current.lastActivityAtMs, preview.lastActivityAtMs) {
+		return errors.New("native session changed after it was selected; select it again")
 	}
 	return nil
 }

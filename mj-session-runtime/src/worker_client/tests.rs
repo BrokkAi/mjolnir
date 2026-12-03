@@ -967,6 +967,7 @@ for line in sys.stdin:
         profile_id: "codex".into(),
         harness: mj_core::config::HarnessKind::Codex,
         profile_home: std::path::PathBuf::new(),
+        skill_sources: mj_core::skills::SkillSources::for_home(std::path::PathBuf::new()),
         aws_credentials: None,
         skips_login_file_sync: true,
         sync_github_token: true,
@@ -1130,6 +1131,7 @@ async fn publishing_new_targets_starts_reconciliation_without_waiting_for_the_ti
         profile_id: "work".into(),
         harness: mj_core::config::HarnessKind::Codex,
         profile_home: profile.path().to_path_buf(),
+        skill_sources: mj_core::skills::SkillSources::for_home(profile.path()),
         aws_credentials: None,
         skips_login_file_sync: false,
         sync_github_token: false,
@@ -1155,6 +1157,7 @@ async fn publishing_changed_targets_reconciles_only_the_affected_profile() {
         profile_id: profile_id.into(),
         harness: mj_core::config::HarnessKind::Codex,
         profile_home: profile.path().to_path_buf(),
+        skill_sources: mj_core::skills::SkillSources::for_home(profile.path()),
         aws_credentials: None,
         skips_login_file_sync: false,
         sync_github_token: false,
@@ -1676,6 +1679,7 @@ fn codex_sync_target(
         profile_id: "codex4".into(),
         harness: mj_core::config::HarnessKind::Codex,
         profile_home: home.to_path_buf(),
+        skill_sources: mj_core::skills::SkillSources::for_home(home),
         aws_credentials: None,
         skips_login_file_sync: false,
         sync_github_token: false,
@@ -7025,4 +7029,30 @@ async fn readiness_long_poll_keeps_the_worker_hold_in_its_deadline() {
     );
     assert!(client.abandoned.is_none());
     peer.await.unwrap();
+}
+
+#[test]
+fn canonical_skills_for_secondary_profile_uses_layered_sources() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join("shared");
+    let canonical = root.path().join("claude");
+    let secondary = root.path().join("claude2");
+    for path in [
+        shared.join("one/file"),
+        canonical.join("skills/two/file"),
+        secondary.join("skills/wrong/file"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "content").unwrap();
+    }
+    let mut target = super::test_fixtures::skills_sync_target(&secondary);
+    target.harness = mj_core::config::HarnessKind::Claude;
+    target.skill_sources = SkillSources::layered(shared, canonical);
+    let collected = CanonicalSkills::collect(&target);
+    let archive = collected
+        .for_format(SkillsArchiveFormat::Gzip, SkillsScope::Isolated)
+        .unwrap();
+    let paths: Vec<_> = archive.entries().iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, ["skills/one/file", "skills/two/file"]);
 }

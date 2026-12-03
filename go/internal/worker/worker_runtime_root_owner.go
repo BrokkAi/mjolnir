@@ -61,7 +61,7 @@ func WorkerRootOwnerAcquire(root string) (*WorkerRootOwner, error) {
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return nil, fmt.Errorf("create worker root %s: %w", root, err)
 	}
-	root, err := workerRuntimeCanonicalize(root)
+	root, err := core.Canonicalize(root)
 	if err != nil {
 		return nil, err
 	}
@@ -118,18 +118,4 @@ func (o *WorkerRootOwner) Release() {
 	o.file.Drop()
 	o.file = nil
 	file.Close()
-}
-
-// workerRuntimeCanonicalize is Rust's std::fs::canonicalize: the absolute
-// path with every symbolic link resolved. An empty path names no file, as
-// in Rust.
-func workerRuntimeCanonicalize(path string) (string, error) {
-	if path == "" {
-		return "", &fs.PathError{Op: "canonicalize", Path: path, Err: fs.ErrNotExist}
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }

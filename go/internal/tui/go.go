@@ -6,7 +6,6 @@ package tui
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -183,37 +182,39 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 	if mode == nil {
 		return action
 	}
-	revealProfile := -1
+	// The recipe's choices apply where they are still offered; anything
+	// else keeps the wizard's own default.
+	var recipeProfile, recipeTarget *string
+	var revealProvider core.QuotaProvider
+	if recipe := mode.Recipe; recipe != nil {
+		if d.profileOffered(recipe.ProfileID) {
+			recipeProfile = &recipe.ProfileID
+			revealProvider = newWizardProviderForProfile(d, recipe.ProfileID)
+		}
+		if d.targetOffered(recipe.TargetID) {
+			recipeTarget = &recipe.TargetID
+		}
+	}
 	if wizard, ok := d.mode.(ModeNew); ok {
 		// The local source is explicit. A remote bare path is requested
 		// separately after target selection, never guessed from this path.
 		wizard.projectDirectory = chat.PathInputFromValue(mode.Directory)
 		if recipe := mode.Recipe; recipe != nil {
-			config := d.config.Get()
-			wizard.profile = 0
-			position := 0
-			for id := range config.EnabledProfiles() {
-				if id == recipe.ProfileID {
-					wizard.profile = position
-					break
-				}
-				position++
+			if recipeProfile != nil {
+				wizard.setProfileChoice(profileChoiceProfile(*recipeProfile))
 			}
-			wizard.focusedProvider = nil
-			revealProfile = wizard.profile
-			wizard.target = max(slices.Index(slices.Sorted(maps.Keys(config.Targets)), recipe.TargetID), 0)
+			if recipeTarget != nil {
+				wizard.target = *recipeTarget
+			}
 			wizard.createManagedWorktree = recipe.CreateManagedWorktree != nil && *recipe.CreateManagedWorktree
 			wizard.resourceAllocation = recipe.ResourceAllocation
 			wizard.mounts.mounts = slices.Clone(recipe.AdditionalMounts)
-		}
-	}
-	if revealProfile >= 0 {
-		provider := newWizardProviderForProfile(d, revealProfile)
-		if wizard, ok := d.mode.(ModeNew); ok && provider != nil {
-			if wizard.expandedProviders == nil {
-				wizard.expandedProviders = map[core.QuotaProvider]struct{}{}
+			if revealProvider != nil {
+				if wizard.expandedProviders == nil {
+					wizard.expandedProviders = map[core.QuotaProvider]struct{}{}
+				}
+				wizard.expandedProviders[revealProvider] = struct{}{}
 			}
-			wizard.expandedProviders[provider] = struct{}{}
 		}
 	}
 	return action

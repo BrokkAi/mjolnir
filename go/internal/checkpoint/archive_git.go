@@ -212,6 +212,99 @@ const (
 	UntrackedFilesExclude
 )
 
+// capturePayloads is where collection puts each repository payload: in
+// memory (inlinePayloads) or in files of a directory (filePayloads). B is
+// Rust's associated Body type.
+type capturePayloads[B repositoryPayloadBody] interface {
+	git(runner GitCommandRunner, repository string, command GitCommand, action string) (B, error)
+	write(write func(io.Writer) error) (B, error)
+}
+
+type inlinePayloads struct{}
+
+func (inlinePayloads) git(runner GitCommandRunner, repository string, command GitCommand, action string) ([]byte, error) {
+	return gitSuccess(runner, repository, &command, action)
+}
+
+func (inlinePayloads) write(write func(io.Writer) error) ([]byte, error) {
+	var output bytes.Buffer
+	if err := write(&output); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+// filePayloads writes each payload to a new file in its directory.
+type filePayloads string
+
+func (directory filePayloads) git(runner GitCommandRunner, repository string, command GitCommand, action string) (stagedPayload, error) {
+	file, err := os.CreateTemp(string(directory), ".tmp")
+	if err != nil {
+		return stagedPayload{}, err
+	}
+	path := file.Name()
+	output, err := func() (GitOutput, error) {
+		if len(command.Arguments) >= 3 && command.Arguments[0] == "bundle" &&
+			command.Arguments[1] == "create" && command.Arguments[2] == "-" {
+			// git writes the bundle to a lock file and renames it over this
+			// path. Rust's open tempfile handle shares delete access on
+			// Windows (std's default share mode); Go's os handles do not, so
+			// the file is closed first or the rename fails there.
+			if err := file.Close(); err != nil {
+				return GitOutput{}, err
+			}
+			command.Arguments = slices.Clone(command.Arguments)
+			command.Arguments[2] = path
+			output, err := runner.Run(repository, &command)
+			if err != nil {
+				return GitOutput{}, err
+			}
+			if err := restrictArchivePermissions(path); err != nil {
+				return GitOutput{}, err
+			}
+			return output, nil
+		}
+		defer file.Close()
+		return runToFile(runner, repository, &command, file)
+	}()
+	if err == nil && output.Status != 0 {
+		err = gitFailure(action, &output)
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return stagedPayload{}, err
+	}
+	return fileStagedPayload(path), nil
+}
+
+func (directory filePayloads) write(write func(io.Writer) error) (stagedPayload, error) {
+	file, err := os.CreateTemp(string(directory), ".tmp")
+	if err != nil {
+		return stagedPayload{}, err
+	}
+	path := file.Name()
+	err = write(file)
+	if closed := file.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return stagedPayload{}, err
+	}
+	return fileStagedPayload(path), nil
+}
+
+func collectFileBackedGitSnapshot(
+	runner GitCommandRunner,
+	repository string,
+	spec *GitCollectionSpec,
+	untrackedFiles UntrackedFiles,
+	directory string,
+) (RepositorySnapshotOf[stagedPayload], error) {
+	return collectGitSnapshotInto(runner, repository, spec, untrackedFiles,
+		func(GitSnapshotProgress) error { return nil }, capturePayloads[stagedPayload](filePayloads(directory)))
+}
+
 func CollectGitSnapshot(runner GitCommandRunner, repository string, spec *GitCollectionSpec) (RepositorySnapshot, error) {
 	return CollectGitSnapshotWithProgress(runner, repository, spec, UntrackedFilesInclude,
 		func(GitSnapshotProgress) error { return nil })
@@ -227,11 +320,23 @@ func CollectGitSnapshotWithProgress(
 	untrackedFiles UntrackedFiles,
 	progress func(GitSnapshotProgress) error,
 ) (RepositorySnapshot, error) {
+	return collectGitSnapshotInto(runner, repository, spec, untrackedFiles, progress,
+		capturePayloads[[]byte](inlinePayloads{}))
+}
+
+func collectGitSnapshotInto[B repositoryPayloadBody](
+	runner GitCommandRunner,
+	repository string,
+	spec *GitCollectionSpec,
+	untrackedFiles UntrackedFiles,
+	progress func(GitSnapshotProgress) error,
+	payloads capturePayloads[B],
+) (RepositorySnapshotOf[B], error) {
 	if err := ValidateComponent(spec.ID, "repository id"); err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[B]{}, err
 	}
 	if err := validateArchiveRelativePath(spec.RelativeDestination); err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[B]{}, err
 	}
 
 	// A session can work in a subdirectory of its checkout, but its work is
@@ -240,32 +345,32 @@ func CollectGitSnapshotWithProgress(
 	// kept and every path is named from where a restore starts.
 	checkout, err := locateCheckout(runner, repository)
 	if err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[B]{}, err
 	}
 	repository = checkout.topLevel
 	identity, err := collectGitIdentity(runner, repository, spec.OriginOverride)
 	if err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[B]{}, err
 	}
-	var cloneState *cloneRefState
+	var cloneState *cloneRefState[B]
 	if base, ok := spec.History.(GitHistoryModeCloneFrom); ok {
-		state, err := collectCloneRefs(runner, repository, string(base))
+		state, err := collectCloneRefs(runner, repository, string(base), payloads)
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 		cloneState = &state
 	}
 	// Temporary refs made for linked worktrees; removed with the clone's on
 	// every exit path below.
 	var worktreeRefs []string
-	snapshot, captured := func() (RepositorySnapshot, error) {
+	snapshot, captured := func() (RepositorySnapshotOf[B], error) {
 		var history gitHistorySelection
 		if cloneState != nil {
 			history = cloneState.history.clone()
 		} else {
 			selected, err := selectGitHistory(runner, repository, spec.History, identity.headCommit)
 			if err != nil {
-				return RepositorySnapshot{}, err
+				return RepositorySnapshotOf[B]{}, err
 			}
 			history = selected
 		}
@@ -273,44 +378,44 @@ func CollectGitSnapshotWithProgress(
 		if cloneState == nil {
 			refs, err := collectReviewRefs(runner, repository)
 			if err != nil {
-				return RepositorySnapshot{}, err
+				return RepositorySnapshotOf[B]{}, err
 			}
 			reviewRefs = refs
 		}
 		includeReviewHistory(&history, reviewRefs)
 		linked, err := discoverLinkedWorktrees(runner, repository)
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 		linkedDirectories := make(map[string]struct{}, len(linked))
 		for _, worktree := range linked {
 			linkedDirectories[worktree.directory] = struct{}{}
 		}
-		prepared, err := prepareLinkedWorktrees(runner, linked, cloneState != nil, &worktreeRefs)
+		prepared, err := prepareLinkedWorktrees(runner, linked, cloneState != nil, &worktreeRefs, payloads)
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 		if err := includeWorktreeHistory(runner, repository, spec.History, &history, prepared, worktreeRefs); err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 		var unmergedPaths []string
 		if cloneState != nil && cloneState.operation != nil {
 			unmergedPaths = cloneState.operation.unmergedPaths()
 		}
 		snapshot, err := collectGitContents(runner, &checkout, spec, identity, history, unmergedPaths,
-			untrackedFiles, linkedDirectories, progress)
+			untrackedFiles, linkedDirectories, progress, payloads)
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 		snapshot.LinkedWorktrees, err = collectLinkedWorktreeContents(runner, prepared, untrackedFiles,
-			linkedDirectories, progress)
+			linkedDirectories, progress, payloads)
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 		if cloneState == nil && len(reviewRefs) > 0 {
 			scope, err := SessionStartScope(runner, repository)
 			if err != nil {
-				return RepositorySnapshot{}, err
+				return RepositorySnapshotOf[B]{}, err
 			}
 			snapshot.Metadata.ReviewBaselineRef = &scope
 		}
@@ -324,18 +429,18 @@ func CollectGitSnapshotWithProgress(
 	cleanup := removeTemporaryRefs(runner, repository, temporaryRefs)
 	switch {
 	case captured == nil && cleanup != nil:
-		return RepositorySnapshot{}, cleanup
+		return RepositorySnapshotOf[B]{}, cleanup
 	case captured != nil && cleanup == nil:
-		return RepositorySnapshot{}, captured
+		return RepositorySnapshotOf[B]{}, captured
 	case captured != nil && cleanup != nil:
-		return RepositorySnapshot{}, fmt.Errorf("also failed to remove temporary refs: %v: %w", cleanup, captured)
+		return RepositorySnapshotOf[B]{}, fmt.Errorf("also failed to remove temporary refs: %v: %w", cleanup, captured)
 	}
 	if cloneState != nil {
 		for name := range cloneState.savedRefs {
 			if strings.HasPrefix(name, core.MjolnirRefNamespace) {
 				scope, err := SessionStartScope(runner, repository)
 				if err != nil {
-					return RepositorySnapshot{}, err
+					return RepositorySnapshotOf[B]{}, err
 				}
 				snapshot.Metadata.ReviewBaselineRef = &scope
 				break
@@ -357,31 +462,35 @@ func CollectGitSnapshotWithProgress(
 // review ref names and object IDs. The project remains the recovery source
 // for objects and working files.
 func CollectGitMetadataSnapshot(runner GitCommandRunner, repository string, spec *GitCollectionSpec) (RepositorySnapshot, error) {
+	return collectGitMetadataSnapshotWith[[]byte](runner, repository, spec)
+}
+
+func collectGitMetadataSnapshotWith[T repositoryPayloadBody](runner GitCommandRunner, repository string, spec *GitCollectionSpec) (RepositorySnapshotOf[T], error) {
 	if err := ValidateComponent(spec.ID, "repository id"); err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	if err := validateArchiveRelativePath(spec.RelativeDestination); err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	identity, err := collectGitIdentity(runner, repository, spec.OriginOverride)
 	if err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	savedRefs, err := collectReviewRefs(runner, repository)
 	if err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	// Move handoffs omit workspace payloads but still own the immutable base
 	// needed to finalize the independently transferred destination checkout.
 	managedBase, err := RemoteWorkspaceBase(runner, repository)
 	if err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	var reviewBaselineRef *string
 	if len(savedRefs) > 0 {
 		scope, err := SessionStartScope(runner, repository)
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[T]{}, err
 		}
 		reviewBaselineRef = &scope
 	}
@@ -389,7 +498,7 @@ func CollectGitMetadataSnapshot(runner GitCommandRunner, repository string, spec
 	if managedBase != nil {
 		baseCommit = *managedBase
 	}
-	return RepositorySnapshot{
+	return RepositorySnapshotOf[T]{
 		Metadata: core.RepositoryMetadata{
 			// Every capture here is metadata only, whether or not it carries
 			// refs: restore must never check out its commit into a checkout
@@ -417,16 +526,20 @@ func CollectGitMetadataSnapshot(runner GitCommandRunner, repository string, spec
 // still names the directory so an archive describes the shape of the session
 // it belongs to, and it carries no commit, so nothing claims Git provenance.
 func CollectPlainDirectorySnapshot(spec *GitCollectionSpec) (RepositorySnapshot, error) {
+	return collectPlainDirectorySnapshotWith[[]byte](spec)
+}
+
+func collectPlainDirectorySnapshotWith[T repositoryPayloadBody](spec *GitCollectionSpec) (RepositorySnapshotOf[T], error) {
 	if err := ValidateComponent(spec.ID, "repository id"); err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	if err := validateArchiveRelativePath(spec.RelativeDestination); err != nil {
-		return RepositorySnapshot{}, err
+		return RepositorySnapshotOf[T]{}, err
 	}
 	if spec.OriginOverride != nil {
-		return RepositorySnapshot{}, errors.New("a plain project directory has no origin to override")
+		return RepositorySnapshotOf[T]{}, errors.New("a plain project directory has no origin to override")
 	}
-	return RepositorySnapshot{
+	return RepositorySnapshotOf[T]{
 		Metadata: core.RepositoryMetadata{
 			ID:                  spec.ID,
 			RelativeDestination: spec.RelativeDestination,
@@ -751,7 +864,7 @@ func absoluteGitPath(repository string, output []byte) (string, error) {
 		return "", err
 	}
 	// std::path::absolute, which snapshot.rs uses as well.
-	return snapshotAbsolute(gitJoin(repository, path))
+	return core.AbsolutePath(gitJoin(repository, path))
 }
 
 // gitDirectories returns the worktree's own Git directory and the
@@ -778,25 +891,15 @@ func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, 
 }
 
 func sameDirectory(left string, right string) (bool, error) {
-	canonicalLeft, err := gitCanonicalize(left)
+	canonicalLeft, err := core.Canonicalize(left)
 	if err != nil {
 		return false, fmt.Errorf("resolve %s: %w", left, err)
 	}
-	canonicalRight, err := gitCanonicalize(right)
+	canonicalRight, err := core.Canonicalize(right)
 	if err != nil {
 		return false, fmt.Errorf("resolve %s: %w", right, err)
 	}
 	return canonicalLeft == canonicalRight, nil
-}
-
-// gitCanonicalize is Rust's `fs::canonicalize`: an absolute path with every
-// link resolved, which must exist.
-func gitCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }
 
 // scratchIndex is a scratch index of its own for one capture or merge,
@@ -1303,23 +1406,23 @@ func includeReviewHistory(history *gitHistorySelection, refs map[string]string) 
 	history.bundleArguments = slices.Insert(slices.Clip(history.bundleArguments), 3, names...)
 }
 
-type cloneRefState struct {
+type cloneRefState[B repositoryPayloadBody] struct {
 	history       gitHistorySelection
 	savedRefs     map[string]string
 	stashStack    []core.SavedStashEntry
-	operation     *collectedOperation
+	operation     *collectedOperation[B]
 	temporaryRefs []string
 }
 
-func collectCloneRefs(runner GitCommandRunner, repository string, base string) (cloneRefState, error) {
+func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, repository string, base string, payloads capturePayloads[B]) (cloneRefState[B], error) {
 	// An unfinished operation is part of the clone's work: it travels in the
 	// snapshot, and its objects in the bundle, like a stash entry's.
-	operation, err := operationCollect(runner, repository)
+	operation, err := operationCollect(runner, repository, payloads)
 	if err != nil {
-		return cloneRefState{}, err
+		return cloneRefState[B]{}, err
 	}
 	if _, err := gitText(runner, repository, []string{"rev-parse", "--verify", base + "^{commit}"}); err != nil {
-		return cloneRefState{}, fmt.Errorf("managed clone source commit is unavailable: %w", err)
+		return cloneRefState[B]{}, fmt.Errorf("managed clone source commit is unavailable: %w", err)
 	}
 	listRefs := []string{
 		"for-each-ref",
@@ -1334,20 +1437,20 @@ func collectCloneRefs(runner GitCommandRunner, repository string, base string) (
 	}
 	listed, err := gitBytesOwned(runner, repository, listRefs, "list the clone's refs")
 	if err != nil {
-		return cloneRefState{}, err
+		return cloneRefState[B]{}, err
 	}
 	lines, err := trimOutput(listed, "decode the clone's refs")
 	if err != nil {
-		return cloneRefState{}, err
+		return cloneRefState[B]{}, err
 	}
 	var savedRefs map[string]string
 	for _, line := range gitLines(lines) {
 		name, oid, found := strings.Cut(line, " ")
 		if !found {
-			return cloneRefState{}, errors.New("malformed saved Git ref")
+			return cloneRefState[B]{}, errors.New("malformed saved Git ref")
 		}
 		if oid == "" {
-			return cloneRefState{}, fmt.Errorf("saved Git ref %s has no object", name)
+			return cloneRefState[B]{}, fmt.Errorf("saved Git ref %s has no object", name)
 		}
 		if core.IsReviewBaselinePin(name) {
 			continue
@@ -1359,30 +1462,30 @@ func collectCloneRefs(runner GitCommandRunner, repository string, base string) (
 	}
 	stashPresent, err := runGit(runner, repository, []string{"show-ref", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
-		return cloneRefState{}, err
+		return cloneRefState[B]{}, err
 	}
 	var stashStack []core.SavedStashEntry
 	switch stashPresent.Status {
 	case 0:
 		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash"})
 		if err != nil {
-			return cloneRefState{}, err
+			return cloneRefState[B]{}, err
 		}
 		for _, line := range gitLines(reflog) {
 			commit, message, found := strings.Cut(line, "\t")
 			if !found {
-				return cloneRefState{}, errors.New("malformed stash reflog")
+				return cloneRefState[B]{}, errors.New("malformed stash reflog")
 			}
 			stashStack = append(stashStack, core.SavedStashEntry{Commit: commit, Message: message})
 		}
 	case 1:
 	default:
-		return cloneRefState{}, gitFailure("inspect clone stash", &stashPresent)
+		return cloneRefState[B]{}, gitFailure("inspect clone stash", &stashPresent)
 	}
 	var temporaryRefs []string
 	captureID, err := core.NewSessionID()
 	if err != nil {
-		return cloneRefState{}, err
+		return cloneRefState[B]{}, err
 	}
 	refNames := gitSortedKeys(savedRefs)
 	history, staged := func() (gitHistorySelection, error) {
@@ -1436,11 +1539,11 @@ func collectCloneRefs(runner GitCommandRunner, repository string, base string) (
 	}()
 	if staged != nil {
 		if err := removeTemporaryRefs(runner, repository, temporaryRefs); err != nil {
-			return cloneRefState{}, err
+			return cloneRefState[B]{}, err
 		}
-		return cloneRefState{}, staged
+		return cloneRefState[B]{}, staged
 	}
-	return cloneRefState{
+	return cloneRefState[B]{
 		history:       history,
 		savedRefs:     savedRefs,
 		stashStack:    stashStack,
@@ -1534,35 +1637,39 @@ func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	return command
 }
 
-func collectStagedPatch(runner GitCommandRunner, repository string, unmergedPaths []string) ([]byte, error) {
+func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
 	command := patchCommand([]string{"diff", "--binary", "--cached", "--no-ext-diff"}, unmergedPaths)
-	return gitSuccess(runner, repository, &command, "collect staged Git patch")
+	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
-func collectUnstagedPatch(runner GitCommandRunner, repository string, unmergedPaths []string) ([]byte, error) {
+func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
 	command := patchCommand([]string{"diff", "--binary", "--no-ext-diff"}, unmergedPaths)
-	return gitSuccess(runner, repository, &command, "collect unstaged Git patch")
+	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
-func collectUntrackedTar(
+func collectUntrackedTar[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	repository string,
 	untrackedFiles UntrackedFiles,
 	linkedWorktrees map[string]struct{},
 	progress func(GitSnapshotProgress) error,
-) ([]byte, error) {
+	payloads capturePayloads[B],
+) (B, error) {
+	var empty B
 	if untrackedFiles == UntrackedFilesExclude {
-		return nil, nil
+		return empty, nil
 	}
 	untracked, err := gitBytes(runner, repository,
 		[]string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list nonignored untracked files")
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
-	return buildUntrackedTar(repository, untracked, untrackedFiles, linkedWorktrees, progress)
+	return payloads.write(func(output io.Writer) error {
+		return writeUntrackedTar(repository, untracked, linkedWorktrees, progress, output)
+	})
 }
 
-func collectGitContents(
+func collectGitContents[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	checkout *checkoutLocation,
 	spec *GitCollectionSpec,
@@ -1572,33 +1679,37 @@ func collectGitContents(
 	untrackedFiles UntrackedFiles,
 	linkedWorktrees map[string]struct{},
 	progress func(GitSnapshotProgress) error,
-) (RepositorySnapshot, error) {
+	payloads capturePayloads[B],
+) (RepositorySnapshotOf[B], error) {
 	repository := checkout.topLevel
 	// These commands only inspect repository state and produce independent
 	// payloads, so they run at once, including when several repositories are
 	// being collected at once.
-	var committedBundle, stagedPatch, unstagedPatch, untrackedTar []byte
+	var committedBundle, stagedPatch, unstagedPatch, untrackedTar B
 	var bundleErr, stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
 	group.Go(func() {
 		if history.bundleArguments != nil {
-			committedBundle, bundleErr = gitBytesOwned(runner, repository, history.bundleArguments,
-				"create committed delta bundle")
+			committedBundle, bundleErr = payloads.git(runner, repository,
+				GitCommand{Arguments: slices.Clone(history.bundleArguments)}, "create committed delta bundle")
 		}
 	})
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, unmergedPaths) })
-	group.Go(func() { unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, unmergedPaths) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, unmergedPaths, payloads) })
 	group.Go(func() {
-		untrackedTar, untrackedErr = collectUntrackedTar(runner, repository, untrackedFiles, linkedWorktrees, progress)
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, repository, unmergedPaths, payloads)
+	})
+	group.Go(func() {
+		untrackedTar, untrackedErr = collectUntrackedTar(runner, repository, untrackedFiles, linkedWorktrees,
+			progress, payloads)
 	})
 	group.Wait()
 	for _, err := range []error{bundleErr, stagedErr, unstagedErr, untrackedErr} {
 		if err != nil {
-			return RepositorySnapshot{}, err
+			return RepositorySnapshotOf[B]{}, err
 		}
 	}
 
-	return RepositorySnapshot{
+	return RepositorySnapshotOf[B]{
 		Metadata: core.RepositoryMetadata{
 			ID:                   spec.ID,
 			RelativeDestination:  spec.RelativeDestination,
@@ -1627,12 +1738,12 @@ type linkedWorktreeDirectory struct {
 
 // preparedWorktree is a linked worktree whose state has been read and whose
 // commits are held by temporary refs.
-type preparedWorktree struct {
+type preparedWorktree[B repositoryPayloadBody] struct {
 	location   linkedWorktreeDirectory
 	headCommit string
 	branch     *string
 	lockReason *string
-	operation  *collectedOperation
+	operation  *collectedOperation[B]
 }
 
 // unquoteGitPath decodes a Git C-quoted path, including octal-escaped native
@@ -1696,7 +1807,7 @@ func unquoteGitPath(path []byte) (string, error) {
 // registeredWorktreePaths reads registered checkout paths without pruning
 // them. Old-Git path checks apply only inside the requested checkout.
 func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]string, error) {
-	topLevel, err := gitCanonicalize(repository)
+	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
@@ -1788,7 +1899,7 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]stri
 // is gone, holds nothing this checkout's session owns and is left out; this
 // never prunes a registration.
 func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]linkedWorktreeDirectory, error) {
-	topLevel, err := gitCanonicalize(repository)
+	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
@@ -1808,7 +1919,7 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 		if !archivePathStartsWith(path, repository) && !archivePathStartsWith(path, topLevel) {
 			continue
 		}
-		directory, err := gitCanonicalize(path)
+		directory, err := core.Canonicalize(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			// Registered, but the directory is gone: nothing to capture.
 			continue
@@ -1872,12 +1983,13 @@ func linkedWorktreeDirectories(runner GitCommandRunner, repository string) ([]st
 // worktree's commits, including a detached HEAD that no branch holds. Each
 // ref is added to `temporaryRefs` as soon as it exists, so the caller
 // removes it on every path.
-func prepareLinkedWorktrees(
+func prepareLinkedWorktrees[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	worktrees []linkedWorktreeDirectory,
 	captureOperations bool,
 	temporaryRefs *[]string,
-) ([]preparedWorktree, error) {
+	payloads capturePayloads[B],
+) ([]preparedWorktree[B], error) {
 	if len(worktrees) == 0 {
 		return nil, nil
 	}
@@ -1885,7 +1997,7 @@ func prepareLinkedWorktrees(
 	if err != nil {
 		return nil, err
 	}
-	prepared := make([]preparedWorktree, 0, len(worktrees))
+	prepared := make([]preparedWorktree[B], 0, len(worktrees))
 	for index, location := range worktrees {
 		directory := location.directory
 		name := location.relative
@@ -1938,9 +2050,9 @@ func prepareLinkedWorktrees(
 			return nil, err
 		}
 		*temporaryRefs = append(*temporaryRefs, pin)
-		var operation *collectedOperation
+		var operation *collectedOperation[B]
 		if captureOperations {
-			operation, err = operationCollect(runner, directory)
+			operation, err = operationCollect(runner, directory, payloads)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", describe("capture the Git operation"), err)
 			}
@@ -1952,7 +2064,7 @@ func prepareLinkedWorktrees(
 				}
 			}
 		}
-		prepared = append(prepared, preparedWorktree{
+		prepared = append(prepared, preparedWorktree[B]{
 			location:   location,
 			headCommit: headCommit,
 			branch:     branch,
@@ -1966,12 +2078,12 @@ func prepareLinkedWorktrees(
 // includeWorktreeHistory adds every worktree's temporary refs to the
 // committed bundle as tips, with the same exclusions the checkout's own
 // history uses.
-func includeWorktreeHistory(
+func includeWorktreeHistory[B repositoryPayloadBody](
 	runner GitCommandRunner,
 	repository string,
 	mode GitHistoryMode,
 	history *gitHistorySelection,
-	worktrees []preparedWorktree,
+	worktrees []preparedWorktree[B],
 	tips []string,
 ) error {
 	if len(worktrees) == 0 {
@@ -2008,7 +2120,7 @@ func includeWorktreeHistory(
 	if err != nil {
 		return fmt.Errorf("count linked worktree commits: %w", err)
 	}
-	carriesTags := slices.ContainsFunc(worktrees, func(worktree preparedWorktree) bool {
+	carriesTags := slices.ContainsFunc(worktrees, func(worktree preparedWorktree[B]) bool {
 		return worktree.operation != nil && worktree.operation.carriesTags()
 	})
 	if count > 0 || carriesTags {
@@ -2018,23 +2130,24 @@ func includeWorktreeHistory(
 	return nil
 }
 
-func collectLinkedWorktreeContents(
+func collectLinkedWorktreeContents[B repositoryPayloadBody](
 	runner GitCommandRunner,
-	worktrees []preparedWorktree,
+	worktrees []preparedWorktree[B],
 	untrackedFiles UntrackedFiles,
 	linkedWorktrees map[string]struct{},
 	progress func(GitSnapshotProgress) error,
-) ([]LinkedWorktreeSnapshot, error) {
+	payloads capturePayloads[B],
+) ([]LinkedWorktreeSnapshotOf[B], error) {
 	if len(worktrees) == 0 {
 		return nil, nil
 	}
-	snapshots := make([]LinkedWorktreeSnapshot, len(worktrees))
+	snapshots := make([]LinkedWorktreeSnapshotOf[B], len(worktrees))
 	failures := make([]error, len(worktrees))
 	var group sync.WaitGroup
 	for index := range worktrees {
 		group.Go(func() {
 			snapshots[index], failures[index] = collectLinkedWorktreeContent(runner, &worktrees[index],
-				untrackedFiles, linkedWorktrees, progress)
+				untrackedFiles, linkedWorktrees, progress, payloads)
 		})
 	}
 	group.Wait()
@@ -2046,13 +2159,14 @@ func collectLinkedWorktreeContents(
 	return snapshots, nil
 }
 
-func collectLinkedWorktreeContent(
+func collectLinkedWorktreeContent[B repositoryPayloadBody](
 	runner GitCommandRunner,
-	worktree *preparedWorktree,
+	worktree *preparedWorktree[B],
 	untrackedFiles UntrackedFiles,
 	linkedWorktrees map[string]struct{},
 	progress func(GitSnapshotProgress) error,
-) (LinkedWorktreeSnapshot, error) {
+	payloads capturePayloads[B],
+) (LinkedWorktreeSnapshotOf[B], error) {
 	directory := worktree.location.directory
 	var unmergedPaths []string
 	if worktree.operation != nil {
@@ -2066,28 +2180,30 @@ func collectLinkedWorktreeContent(
 		}
 		return progress(event)
 	}
-	var stagedPatch, unstagedPatch, untrackedTar []byte
+	var stagedPatch, unstagedPatch, untrackedTar B
 	var stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
-	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, unmergedPaths) })
-	group.Go(func() { unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, unmergedPaths) })
+	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, directory, unmergedPaths, payloads) })
+	group.Go(func() {
+		unstagedPatch, unstagedErr = collectUnstagedPatch(runner, directory, unmergedPaths, payloads)
+	})
 	group.Go(func() {
 		untrackedTar, untrackedErr = collectUntrackedTar(runner, directory, untrackedFiles, linkedWorktrees,
-			worktreeProgress)
+			worktreeProgress, payloads)
 	})
 	group.Wait()
 	var gitOperation *core.SavedGitOperation
-	var operationPayloads *GitOperationPayloads
+	var operationPayloads *GitOperationPayloadsOf[B]
 	if operation := worktree.operation; operation != nil {
 		metadata, payloads := operation.metadata, operation.payloads
 		gitOperation, operationPayloads = &metadata, &payloads
 	}
 	for _, err := range []error{stagedErr, unstagedErr, untrackedErr} {
 		if err != nil {
-			return LinkedWorktreeSnapshot{}, fmt.Errorf("linked worktree %s: %w", relative, err)
+			return LinkedWorktreeSnapshotOf[B]{}, fmt.Errorf("linked worktree %s: %w", relative, err)
 		}
 	}
-	return LinkedWorktreeSnapshot{
+	return LinkedWorktreeSnapshotOf[B]{
 		Metadata: core.LinkedWorktreeMetadata{
 			Path:         relative,
 			HeadCommit:   worktree.headCommit,
@@ -2547,7 +2663,7 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		return nil, fmt.Errorf("inspect %s: %w", directory, err)
 	}
 
-	canonicalRepository, err := gitCanonicalize(repository)
+	canonicalRepository, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
@@ -3157,17 +3273,17 @@ func (k worktreeTar) label() string {
 	panic(fmt.Sprintf("unknown worktree tar kind %d", int(k)))
 }
 
-// buildUntrackedTar archives the untracked files named in `nulPaths`.
-// `linkedWorktrees` are the directories of this repository's linked
+// writeUntrackedTar archives the untracked files named in `nulPaths` to
+// output. `linkedWorktrees` are the directories of this repository's linked
 // worktrees, which are captured as entries of their own, so a walk skips
 // them instead of refusing them as foreign nested repositories.
-func buildUntrackedTar(
+func writeUntrackedTar(
 	repository string,
 	nulPaths []byte,
-	_ UntrackedFiles,
 	linkedWorktrees map[string]struct{},
 	progress func(GitSnapshotProgress) error,
-) ([]byte, error) {
+	output io.Writer,
+) error {
 	var paths [][]byte
 	for _, path := range bytes.Split(nulPaths, []byte{0}) {
 		if len(path) > 0 {
@@ -3175,57 +3291,55 @@ func buildUntrackedTar(
 		}
 	}
 	total := len(paths)
-	var output bytes.Buffer
-	builder := tar.NewWriter(&output)
+	builder := tar.NewWriter(output)
 	for index, raw := range paths {
 		relative, err := core.FromGitBytes(raw)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := validateWorktreeRelativePath(relative); err != nil {
-			return nil, err
+			return err
 		}
 		if err := progress(GitSnapshotProgressUntrackedFile{Current: index + 1, Total: total, Path: relative}); err != nil {
-			return nil, err
+			return err
 		}
 		source := gitJoin(repository, relative)
 		if err := ensureNoSymlinkAncestors(repository, relative); err != nil {
-			return nil, err
+			return err
 		}
 		metadata, err := os.Lstat(source)
 		if err != nil {
-			return nil, fmt.Errorf("stat untracked path %s: %w", source, err)
+			return fmt.Errorf("stat untracked path %s: %w", source, err)
 		}
 		if len(linkedWorktrees) > 0 && metadata.IsDir() {
-			directory, err := gitCanonicalize(source)
+			directory, err := core.Canonicalize(source)
 			if err != nil {
-				return nil, fmt.Errorf("resolve %s: %w", source, err)
+				return fmt.Errorf("resolve %s: %w", source, err)
 			}
 			if _, linked := linkedWorktrees[directory]; linked {
 				continue
 			}
 		}
 		if err := appendWorktreeEntry(builder, repository, relative, metadata, worktreeTarUntracked); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := builder.Close(); err != nil {
-		return nil, fmt.Errorf("finish untracked-file tar: %w", err)
+		return fmt.Errorf("finish untracked-file tar: %w", err)
 	}
-	return output.Bytes(), nil
+	return nil
 }
 
 // buildConflictedWorktreeTar archives the working-tree files of unmerged
-// paths, and returns the tar and the paths that had no file.
-func buildConflictedWorktreeTar(repository string, paths []string) (tarBytes []byte, missing []string, err error) {
-	var output bytes.Buffer
-	builder := tar.NewWriter(&output)
+// paths to output, and returns the paths that had no file.
+func buildConflictedWorktreeTar(repository string, paths []string, output io.Writer) (missing []string, err error) {
+	builder := tar.NewWriter(output)
 	for _, relative := range paths {
 		if err := validateWorktreeRelativePath(relative); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if err := ensureNoSymlinkAncestors(repository, relative); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		source := gitJoin(repository, relative)
 		metadata, err := os.Lstat(source)
@@ -3234,16 +3348,16 @@ func buildConflictedWorktreeTar(repository string, paths []string) (tarBytes []b
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("stat conflicted path %s: %w", source, err)
+			return nil, fmt.Errorf("stat conflicted path %s: %w", source, err)
 		}
 		if err := appendWorktreeEntry(builder, repository, relative, metadata, worktreeTarConflicted); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	if err := builder.Close(); err != nil {
-		return nil, nil, fmt.Errorf("finish conflicted-file tar: %w", err)
+		return nil, fmt.Errorf("finish conflicted-file tar: %w", err)
 	}
-	return output.Bytes(), missing, nil
+	return missing, nil
 }
 
 func isNestedRepository(source string, metadata fs.FileInfo) (bool, error) {
@@ -3411,10 +3525,6 @@ func validateUntrackedTar(data []byte) error {
 
 func validateUntrackedTarReader(reader io.Reader) error {
 	return validateWorktreeTarReader(reader, worktreeTarUntracked)
-}
-
-func validateConflictedWorktreeTar(data []byte) error {
-	return validateConflictedWorktreeTarReader(bytes.NewReader(data))
 }
 
 func validateConflictedWorktreeTarReader(reader io.Reader) error {
@@ -3705,16 +3815,24 @@ func (d *SessionDiff) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(d))
 }
 
-// gitRequireJSONFields fails as serde does when a JSON object lacks a field
-// without a default.
+// gitRequireJSONFields fails as serde does for a struct whose fields without
+// a default, none of them an Option, are names: on a null where the struct
+// belongs, and on such a field that is absent or null.
 func gitRequireJSONFields(data []byte, names ...string) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return errors.New("invalid type: null, expected a struct")
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 	for _, name := range names {
-		if _, ok := fields[name]; !ok {
+		value, ok := fields[name]
+		if !ok {
 			return fmt.Errorf("missing field `%s`", name)
+		}
+		if string(bytes.TrimSpace(value)) == "null" {
+			return fmt.Errorf("invalid type: null for field `%s`", name)
 		}
 	}
 	return nil
@@ -3747,6 +3865,199 @@ func SessionDiffPatch(runner GitCommandRunner, repository string, base *string, 
 	return details.Diff, nil
 }
 
+// locateSessionBase locates the checkout and names the revision a session
+// export compares against: the caller's base, else the launch base the
+// checkout recorded. A nil base means no base is recorded anywhere.
+func locateSessionBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, *string, SessionExportError) {
+	failed := func(err error) (string, *string, SessionExportError) {
+		return "", nil, SessionExportErrorFailed{Err: err}
+	}
+	checkout, err := locateCheckout(runner, repository)
+	if err != nil {
+		return failed(err)
+	}
+	repository = checkout.topLevel
+	if base != nil {
+		requested := strings.TrimSpace(*base)
+		if requested == "" {
+			return "", nil, SessionExportErrorRefused("diff base must not be empty")
+		}
+		return checkout.topLevel, &requested, nil
+	}
+	recorded, err := RemoteWorkspaceBase(runner, repository)
+	if err != nil {
+		return failed(err)
+	}
+	if branch != nil && recorded == nil {
+		recorded, err = branchCreationCommit(runner, repository, *branch)
+		if err != nil {
+			return failed(err)
+		}
+	}
+	return checkout.topLevel, recorded, nil
+}
+
+// resolveSessionDiffBase locates the checkout and resolves the commit a
+// session diff compares against: the checkout's top level and the base.
+func resolveSessionDiffBase(runner GitCommandRunner, repository string, base *string, branch *string) (string, string, SessionExportError) {
+	topLevel, recorded, exportErr := locateSessionBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return "", "", exportErr
+	}
+	if recorded == nil {
+		return "", "", SessionExportErrorRefused("no session base recorded")
+	}
+	return resolveCommit(runner, topLevel, *recorded)
+}
+
+func resolveCommit(runner GitCommandRunner, topLevel string, base string) (string, string, SessionExportError) {
+	failed := func(err error) (string, string, SessionExportError) {
+		return "", "", SessionExportErrorFailed{Err: err}
+	}
+	resolved, err := runGit(runner, topLevel,
+		[]string{"rev-parse", "--verify", "--end-of-options", base + "^{commit}"}, nil)
+	if err != nil {
+		return failed(err)
+	}
+	if resolved.Status != 0 {
+		return "", "", SessionExportErrorRefused(
+			fmt.Sprintf("diff base %s does not resolve to a commit", gitRustDebugString(base)))
+	}
+	resolvedBase, err := trimOutput(resolved.Stdout, "resolve the session diff base")
+	if err != nil {
+		return failed(err)
+	}
+	return topLevel, resolvedBase, nil
+}
+
+// SessionBundleBytes exports the session's committed history as a native
+// Git bundle.
+//
+// The bundle holds `HEAD`, the local branches and the tags, and the commits
+// they reach beyond the session base. The base is base, else the launch base
+// the checkout recorded; with none recorded and fallbackOrigin set, it is
+// everything `origin` already has. Stashes, operation state and Mjolnir's
+// own refs are not bundled, so the bundle is committed history and nothing
+// else. A session with no commits beyond its base is refused, because Git
+// cannot write an empty bundle and its edits are in the patch export.
+//
+// selectedRefs names exactly the refs to bundle besides `HEAD`, for a
+// checkout whose branches and tags are not all the session's: one rebuilt
+// from a seed repository also holds what the seed gained since. Nil bundles
+// every local branch and tag of a checkout that owns its Git directory. A
+// linked worktree shares branches and tags with its siblings, so it bundles
+// only its own `HEAD` and the branch checked out there.
+func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool, selectedRefs []string) ([]byte, SessionExportError) {
+	failed := func(err error) ([]byte, SessionExportError) {
+		return nil, SessionExportErrorFailed{Err: err}
+	}
+	for _, name := range selectedRefs {
+		if !strings.HasPrefix(name, "refs/") {
+			return failed(fmt.Errorf("%s is not a full ref name", gitRustDebugString(name)))
+		}
+	}
+	topLevel, recorded, exportErr := locateSessionBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return nil, exportErr
+	}
+	var exclusion []string
+	var noneMessage string
+	switch {
+	case recorded != nil:
+		_, resolved, exportErr := resolveCommit(runner, topLevel, *recorded)
+		if exportErr != nil {
+			return nil, exportErr
+		}
+		exclusion = []string{"^" + resolved}
+		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
+	case fallbackOrigin:
+		hasOrigin, err := HasOriginRefs(runner, topLevel)
+		if err != nil {
+			return failed(err)
+		}
+		if !hasOrigin {
+			return nil, SessionExportErrorRefused(
+				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
+		}
+		exclusion = []string{"--not", "--remotes=origin"}
+		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
+	default:
+		return nil, SessionExportErrorRefused("no session base recorded")
+	}
+	gitDir, commonDir, err := gitDirectories(runner, topLevel)
+	if err != nil {
+		return failed(err)
+	}
+	ownsGitDir, err := sameDirectory(gitDir, commonDir)
+	if err != nil {
+		return failed(err)
+	}
+	ownRefs := selectedRefs
+	if selectedRefs == nil && !ownsGitDir {
+		// Git lets one worktree hold a branch, and it names the same commit
+		// as `HEAD`; a detached `HEAD` has none.
+		branch, err := runGit(runner, topLevel, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+		if err != nil {
+			return failed(err)
+		}
+		switch branch.Status {
+		case 0:
+			name, err := trimOutput(branch.Stdout, "read the checked-out branch")
+			if err != nil {
+				return failed(err)
+			}
+			ownRefs = []string{name}
+		case 1:
+			ownRefs = []string{}
+		default:
+			return failed(gitFailure("read the checked-out branch", &branch))
+		}
+	}
+	selection := func(verb ...string) []string {
+		if ownRefs == nil {
+			return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
+		}
+		// A BTreeSet in Rust: each ref once, in byte order.
+		refs := slices.Compact(slices.Sorted(slices.Values(ownRefs)))
+		return slices.Concat(verb, []string{"HEAD"}, refs, exclusion)
+	}
+	counted, err := gitBytesOwned(runner, topLevel, selection("rev-list", "--count"), "count commits beyond the session base")
+	if err != nil {
+		return failed(err)
+	}
+	countText, err := gitDecodeUTF8(counted)
+	if err != nil {
+		return failed(fmt.Errorf("decode the commit count: %w", err))
+	}
+	count, err := gitParseUint(strings.TrimSpace(countText), 64)
+	if err != nil {
+		return failed(fmt.Errorf("parse the commit count: %w", err))
+	}
+	if count == 0 {
+		return nil, SessionExportErrorRefused(noneMessage)
+	}
+	bundle, err := gitBytesOwned(runner, topLevel, selection("bundle", "create", "-"), "create the session bundle")
+	if err != nil {
+		return failed(err)
+	}
+	return bundle, nil
+}
+
+// SessionDiffPatchBytes exports the whole-checkout patch as the exact bytes
+// Git wrote. File content is not required to be UTF-8, so this must not go
+// through a string conversion.
+func SessionDiffPatchBytes(runner GitCommandRunner, repository string, base *string, branch *string) ([]byte, SessionExportError) {
+	repository, resolvedBase, exportErr := resolveSessionDiffBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return nil, exportErr
+	}
+	patch, err := sessionPatchBytes(runner, repository, resolvedBase, nil)
+	if err != nil {
+		return nil, SessionExportErrorFailed{Err: err}
+	}
+	return patch, nil
+}
+
 // sessionDiffWithMode: nil paths select the whole-checkout patch used by
 // export; empty paths the summary.
 func sessionDiffWithMode(runner GitCommandRunner, repository string, base *string, branch *string, paths []string) (SessionDiff, SessionExportError) {
@@ -3756,54 +4067,9 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 	if slices.Contains(paths, "") {
 		return SessionDiff{}, SessionExportErrorRefused("diff paths must not be empty")
 	}
-	checkout, err := locateCheckout(runner, repository)
-	if err != nil {
-		return failed(err)
-	}
-	repository = checkout.topLevel
-	var requested string
-	if base != nil {
-		requested = strings.TrimSpace(*base)
-		if requested == "" {
-			return SessionDiff{}, SessionExportErrorRefused("diff base must not be empty")
-		}
-	} else {
-		var recorded *string
-		var err error
-		if branch != nil {
-			recorded, err = RemoteWorkspaceBase(runner, repository)
-			if err != nil {
-				return failed(err)
-			}
-			if recorded == nil {
-				recorded, err = branchCreationCommit(runner, repository, *branch)
-				if err != nil {
-					return failed(err)
-				}
-			}
-		} else {
-			recorded, err = RemoteWorkspaceBase(runner, repository)
-			if err != nil {
-				return failed(err)
-			}
-		}
-		if recorded == nil {
-			return SessionDiff{}, SessionExportErrorRefused("no session base recorded")
-		}
-		requested = *recorded
-	}
-	resolved, err := runGit(runner, repository,
-		[]string{"rev-parse", "--verify", "--end-of-options", requested + "^{commit}"}, nil)
-	if err != nil {
-		return failed(err)
-	}
-	if resolved.Status != 0 {
-		return SessionDiff{}, SessionExportErrorRefused(
-			fmt.Sprintf("diff base %s does not resolve to a commit", gitRustDebugString(requested)))
-	}
-	resolvedBase, err := trimOutput(resolved.Stdout, "resolve the session diff base")
-	if err != nil {
-		return failed(err)
+	repository, resolvedBase, exportErr := resolveSessionDiffBase(runner, repository, base, branch)
+	if exportErr != nil {
+		return SessionDiff{}, exportErr
 	}
 	head, err := gitText(runner, repository, []string{"rev-parse", "--verify", "HEAD^{commit}"})
 	if err != nil {
@@ -3860,6 +4126,14 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 // sessionPatch is the patch of the given paths, or of the whole checkout
 // when paths is nil.
 func sessionPatch(runner GitCommandRunner, repository string, base string, paths []string) (string, error) {
+	patch, err := sessionPatchBytes(runner, repository, base, paths)
+	if err != nil {
+		return "", err
+	}
+	return core.LossyUTF8(patch), nil
+}
+
+func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
 	arguments := slices.Clone(sessionDiffConfig[:])
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
@@ -3870,11 +4144,7 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 	} else {
 		arguments = append(arguments, ":/")
 	}
-	patch, err := gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
-	if err != nil {
-		return "", err
-	}
-	return core.LossyUTF8(patch), nil
+	return gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
 }
 
 // nulRecords are the non-empty NUL-separated records, each read as lossy

@@ -23,7 +23,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -31,6 +30,12 @@ import (
 // dashboardIoUpdate is everything the dashboard learns from a background
 // job.
 type dashboardIoUpdate interface{ isDashboardIoUpdate() }
+
+type dashboardIoUpdateProviderProfileSelection struct {
+	generation uint64
+	profileID  string
+	err        error
+}
 
 type dashboardIoUpdateRuntimeConfirmationMissing struct{ message string }
 
@@ -549,6 +554,7 @@ type dashboardIoUpdateContainerUpgradePreview struct {
 
 type dashboardIoUpdateSuspendPreflight struct {
 	sessionID string
+	requestID uint64
 	preflight core.SuspendPreflight
 	err       error
 }
@@ -659,6 +665,7 @@ type dashboardIoUpdateClipboardText struct {
 // successful copy is already on screen.
 type dashboardIoUpdateClipboardWritten struct{ err error }
 
+func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()    {}
 func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
@@ -905,7 +912,11 @@ func storedSessionMetadata(ctx context.Context) (dashboardMetadata, error) {
 		return dashboardMetadata{}, err
 	}
 	defer daemonClient.Close()
-	stored, err := daemonClient.StoredSessionMetadata(ctx)
+	api, err := daemonClient.HTTP(ctx)
+	if err != nil {
+		return dashboardMetadata{}, err
+	}
+	stored, err := api.StoredSessionMetadata(ctx)
 	if err != nil {
 		return dashboardMetadata{}, err
 	}
@@ -931,7 +942,7 @@ const runtimeConfirmationMissing = "The operation was saved, but the runtime fee
 
 // awaitingRuntime is Rust's `DashboardIoUpdate::awaiting_runtime`: whether
 // update refers to objects the runtime feed has not delivered yet.
-func awaitingRuntime(update dashboardIoUpdate, ctrl *controller.Controller) bool {
+func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.State) bool {
 	panic("unported: mj-cli/src/dashboard/io.rs awaiting_runtime")
 }
 

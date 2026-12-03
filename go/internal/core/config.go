@@ -2630,9 +2630,10 @@ func (c Config) WithLocalTargets() Config {
 	if HostRunsWorkers {
 		defaults = append(defaults, candidate{"localhost", TargetTemplateLocalBare{}})
 	}
-	defaults = append(defaults,
-		candidate{"podman", TargetTemplateLocalPodman{ContainerTemplate: container}},
-		candidate{"docker", TargetTemplateLocalDocker{ContainerTemplate: container}})
+	if runtime.GOOS != "darwin" {
+		defaults = append(defaults, candidate{"podman", TargetTemplateLocalPodman{ContainerTemplate: container}})
+	}
+	defaults = append(defaults, candidate{"docker", TargetTemplateLocalDocker{ContainerTemplate: container}})
 	if runtime.GOOS == "darwin" {
 		defaults = append(defaults, candidate{"apple-container", TargetTemplateAppleContainer{ContainerTemplate: container}})
 	}
@@ -3277,8 +3278,9 @@ type tomlDocumentError struct {
 
 func (e *tomlDocumentError) Error() string { return e.message }
 
-// tomlErrorOffset is the byte offset a TOML syntax error points at, if any.
-func tomlErrorOffset(err error) (int, bool) {
+// TOMLErrorOffset is the byte offset a TOML syntax error points at, if any
+// (Rust: `toml::de::Error::span().start`).
+func TOMLErrorOffset(err error) (int, bool) {
 	var document *tomlDocumentError
 	if errors.As(err, &document) && document.start >= 0 {
 		return document.start, true
@@ -3289,8 +3291,20 @@ func tomlErrorOffset(err error) (int, bool) {
 // parseTOMLDocument is `text.parse::<toml::Value>()`: the document as
 // generic values (normalizeTOML), with toml's "TOML parse error" wording.
 func parseTOMLDocument(text string) (map[string]any, error) {
+	document, err := decodeRawTOMLDocument(text)
+	if err != nil {
+		return nil, err
+	}
+	return normalizeTOML(document).(map[string]any), nil
+}
+
+// decodeRawTOMLDocument is the document as BurntSushi/toml decodes it, with
+// toml's "TOML parse error" wording. toml's Display also prints the source
+// line with a caret under the column; this text leaves that snippet out, and
+// messages from BurntSushi's own parser are its wording, not toml's.
+func decodeRawTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := DecodeTOML(text, &document); err != nil {
 		var parseError toml.ParseError
 		if errors.As(err, &parseError) {
 			return nil, &tomlDocumentError{
@@ -3304,7 +3318,7 @@ func parseTOMLDocument(text string) (map[string]any, error) {
 	if document == nil {
 		document = map[string]any{}
 	}
-	return normalizeTOML(document).(map[string]any), nil
+	return document, nil
 }
 
 // marshalTOMLPretty is toml::to_string_pretty: value's JSON form written as a
@@ -3321,18 +3335,106 @@ func marshalTOML(value any) (string, error) {
 
 // TOMLTableFromStr is `toml::from_str::<toml::Table>`, for crates above
 // core that edit a TOML document as generic values: tables are
-// map[string]any, arrays []any, integers int64, floats float64, and dates
-// their TOML text (see normalizeTOML).
+// map[string]any, arrays []any, integers int64, floats float64, and
+// datetimes TOMLDatetime, which is not a string, as toml's Datetime is not.
 func TOMLTableFromStr(text string) (map[string]any, error) {
-	return parseTOMLDocument(text)
+	document, err := decodeRawTOMLDocument(text)
+	if err != nil {
+		return nil, err
+	}
+	return tomlTypedTable(document).(map[string]any), nil
 }
 
 // TOMLTableToString is `toml::to_string` of a `toml::Table` (a BTreeMap, so
 // keys are written sorted): values first, then tables and arrays of tables.
-// A float64 keeps its fraction, as toml writes an f64. A date read by
-// TOMLTableFromStr is written back as a string.
+// A float64 keeps its fraction, and inf, -inf, nan and -nan are written as
+// toml writes them; a TOMLDatetime is written unquoted in its TOML form.
 func TOMLTableToString(table map[string]any) (string, error) {
 	return marshalTOML(tomlKeepFloats(table))
+}
+
+// TOMLDatetime is a TOML offset datetime, local datetime, local date or local
+// time (toml's Datetime), held as the text toml writes for it.
+type TOMLDatetime string
+
+// MarshalJSON carries the datetime to marshalTOML as a literal, which writes
+// it unquoted, as toml's serializer does with its private datetime field.
+func (d TOMLDatetime) MarshalJSON() ([]byte, error) {
+	return tomlLiteral(d).MarshalJSON()
+}
+
+// tomlLiteralKey names the one member of the JSON object marshalTOML writes
+// as bare TOML text: a datetime or a float that JSON cannot hold.
+const tomlLiteralKey = "$__mj_toml_literal"
+
+// tomlLiteral is TOML text marshalTOML writes as it is.
+type tomlLiteral string
+
+func (l tomlLiteral) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string{tomlLiteralKey: string(l)})
+}
+
+// isTOMLLiteral is whether value is a tomlLiteral's JSON form.
+func isTOMLLiteral(value *orderedJSON) bool {
+	return value.kind == 'o' && len(value.keys) == 1 && value.keys[0] == tomlLiteralKey &&
+		value.members[0].kind == 's'
+}
+
+// tomlTypedTable is normalizeTOML that keeps datetimes as TOMLDatetime.
+func tomlTypedTable(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		typed := make(map[string]any, len(value))
+		for key, member := range value {
+			typed[key] = tomlTypedTable(member)
+		}
+		return typed
+	case []map[string]any:
+		typed := make([]any, len(value))
+		for i, member := range value {
+			typed[i] = tomlTypedTable(member)
+		}
+		return typed
+	case []any:
+		typed := make([]any, len(value))
+		for i, member := range value {
+			typed[i] = tomlTypedTable(member)
+		}
+		return typed
+	case time.Time:
+		return TOMLDatetime(tomlDatetimeText(value))
+	}
+	return normalizeTOML(value)
+}
+
+// tomlDatetimeText is toml_datetime's Display of what BurntSushi/toml
+// decoded: the local kinds by their marker locations, an offset datetime
+// with `Z` when written so and its numeric offset otherwise, and a fraction
+// of a second with its trailing zeros removed.
+func tomlDatetimeText(value time.Time) string {
+	clock := fmt.Sprintf("%02d:%02d:%02d", value.Hour(), value.Minute(), value.Second())
+	if nanosecond := value.Nanosecond(); nanosecond != 0 {
+		clock += "." + strings.TrimRight(fmt.Sprintf("%09d", nanosecond), "0")
+	}
+	date := fmt.Sprintf("%04d-%02d-%02d", value.Year(), int(value.Month()), value.Day())
+	switch value.Location().String() {
+	case "date-local":
+		return date
+	case "time-local":
+		return clock
+	case "datetime-local":
+		return date + "T" + clock
+	}
+	if value.Location() == time.UTC {
+		return date + "T" + clock + "Z"
+	}
+	_, offset := value.Zone()
+	sign := '+'
+	if offset < 0 {
+		sign, offset = '-', -offset
+	}
+	minutes := offset / 60
+	return fmt.Sprintf("%sT%s%c%02d:%02d", date, clock, sign, minutes/60, minutes%60)
 }
 
 // tomlKeepFloats marks every float64 so its JSON form keeps a fraction or an
@@ -3359,7 +3461,8 @@ func tomlKeepFloats(value any) any {
 		return marked
 	case float64:
 		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return value
+			// JSON has no such number.
+			return tomlLiteral(tomlFloat(value))
 		}
 		text := strconv.FormatFloat(value, 'g', -1, 64)
 		if !strings.ContainsAny(text, ".eE") {
@@ -3472,6 +3575,8 @@ func tomlTableFrom(object *orderedJSON) *tomlTable {
 		switch {
 		case member.kind == 'z':
 			// serde None: the field is skipped.
+		case isTOMLLiteral(member):
+			table.entries = append(table.entries, tomlEntry{key: key, value: member})
 		case member.kind == 'o':
 			table.entries = append(table.entries, tomlEntry{key: key, table: tomlTableFrom(member)})
 		case member.kind == 'a' && len(member.items) > 0 && allObjects(member.items):
@@ -3492,7 +3597,7 @@ func tomlTableFrom(object *orderedJSON) *tomlTable {
 
 func allObjects(items []*orderedJSON) bool {
 	for _, item := range items {
-		if item.kind != 'o' {
+		if item.kind != 'o' || isTOMLLiteral(item) {
 			return false
 		}
 	}
@@ -3631,6 +3736,9 @@ func tomlValue(value *orderedJSON, pretty bool) (string, error) {
 		}
 		return "[" + strings.Join(items, ", ") + "]", nil
 	case 'o':
+		if isTOMLLiteral(value) {
+			return value.members[0].text, nil
+		}
 		var members []string
 		for i, member := range value.members {
 			if member.kind == 'z' {

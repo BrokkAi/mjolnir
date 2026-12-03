@@ -17,10 +17,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -507,12 +509,14 @@ func restoreMissingParentRelay(root string, seed *core.RestoredRelaySeed) (bool,
 	return true, nil
 }
 
-// restoreMissingSqliteFamilies collapses a legacy database/WAL family before
+// restoreSqliteFamilies collapses a legacy database/WAL family before
 // publishing any authoritative file. A retry can then treat a present
 // database as complete, with no receipt or partially published sidecars to
-// reconcile. It returns whether anything changed and the family paths it
-// owns (a Rust BTreeSet<PathBuf>, keyed here by normalized path).
-func restoreMissingSqliteFamilies(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string) (bool, map[string]struct{}, error) {
+// reconcile. A full restore collapses only the databases archived with a
+// sidecar; missing-only recovery collapses every absent database. It
+// returns whether anything changed and the family paths it owns (a Rust
+// BTreeSet<PathBuf>, keyed here by normalized path).
+func restoreSqliteFamilies(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, missingOnly bool) (bool, map[string]struct{}, error) {
 	changed := false
 	families := map[string]struct{}{}
 	harness := archive.Manifest.Session.HarnessKind
@@ -526,18 +530,41 @@ func restoreMissingSqliteFamilies(archive *VerifiedArchive, payloadReader *Check
 			continue
 		}
 		sidecars := sqliteSidecars(relativePath)
+		var archivedSidecars []*core.PayloadDescriptor
+		for j := range archive.Manifest.Payloads {
+			payload := &archive.Manifest.Payloads[j]
+			if payload.Role.Kind == core.PayloadRoleNativeArtifact &&
+				slices.ContainsFunc(sidecars[:], func(sidecar string) bool { return checkpointPathEqual(payload.Role.RelativePath, sidecar) }) {
+				archivedSidecars = append(archivedSidecars, payload)
+			}
+		}
+		if !missingOnly && len(archivedSidecars) == 0 {
+			continue
+		}
+
 		families[checkpointNormalize(relativePath)] = struct{}{}
 		for _, sidecar := range sidecars {
 			families[checkpointNormalize(sidecar)] = struct{}{}
 		}
-		present, err := checkpointTryExists(core.Join(spec.HarnessHome, relativePath))
-		if err != nil {
-			return false, nil, err
+		if missingOnly {
+			present, err := checkpointTryExists(core.Join(spec.HarnessHome, relativePath))
+			if err != nil {
+				return false, nil, err
+			}
+			if present {
+				continue
+			}
+			for _, sidecar := range sidecars {
+				present, err := checkpointTryExists(core.Join(spec.HarnessHome, sidecar))
+				if err != nil {
+					return false, nil, err
+				}
+				if present {
+					return false, nil, errors.New("native database is absent but its sidecar remains; retaining both for recovery")
+				}
+			}
 		}
-		if present {
-			continue
-		}
-		written, err := recoverMissingSqliteFamily(archive, payloadReader, spec, targetCwd, database, sidecars)
+		written, err := restoreSqliteFamily(archive, payloadReader, spec, targetCwd, database, archivedSidecars, missingOnly)
 		if err != nil {
 			return false, nil, err
 		}
@@ -546,22 +573,13 @@ func restoreMissingSqliteFamilies(archive *VerifiedArchive, payloadReader *Check
 	return changed, families, nil
 }
 
-// recoverMissingSqliteFamily is one absent database of
-// restoreMissingSqliteFamilies: its archived database and sidecars are
-// collapsed into one snapshot in a scratch directory, which is then
-// published if the database is still absent.
-func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, database *core.PayloadDescriptor, sidecars [2]string) (bool, error) {
+// restoreSqliteFamily is one database of restoreSqliteFamilies: its
+// archived database and sidecars are collapsed into one snapshot in a
+// scratch directory, which is then published (only while the database is
+// still absent, for missing-only recovery).
+func restoreSqliteFamily(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, targetCwd *string, database *core.PayloadDescriptor, archivedSidecars []*core.PayloadDescriptor, missingOnly bool) (bool, error) {
 	harness := archive.Manifest.Session.HarnessKind
 	relativePath := database.Role.RelativePath
-	for _, sidecar := range sidecars {
-		present, err := checkpointTryExists(core.Join(spec.HarnessHome, sidecar))
-		if err != nil {
-			return false, err
-		}
-		if present {
-			return false, errors.New("native database is absent but its sidecar remains; retaining both for recovery")
-		}
-	}
 	scratch, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
 		return false, err
@@ -575,15 +593,9 @@ func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *Checkpo
 	if _, err := writePrivateWith(scratch, relativePath, database.Mode, copyPayload(database)); err != nil {
 		return false, err
 	}
-	for _, sidecar := range sidecars {
-		for i := range archive.Manifest.Payloads {
-			payload := &archive.Manifest.Payloads[i]
-			if payload.Role.Kind == core.PayloadRoleNativeArtifact && checkpointPathEqual(payload.Role.RelativePath, sidecar) {
-				if _, err := writePrivateWith(scratch, sidecar, payload.Mode, copyPayload(payload)); err != nil {
-					return false, err
-				}
-				break
-			}
+	for _, payload := range archivedSidecars {
+		if _, err := writePrivateWith(scratch, payload.Role.RelativePath, payload.Mode, copyPayload(payload)); err != nil {
+			return false, err
 		}
 	}
 	// The collapsed copy stays a file; only a relocating provider needs its
@@ -593,26 +605,41 @@ func recoverMissingSqliteFamily(archive *VerifiedArchive, payloadReader *Checkpo
 		return false, err
 	}
 	defer removeSqliteSnapshotFile(snapshot)
-	if _, relocates := nativeArtifactRelocation(harness, relativePath); targetCwd == nil || !relocates {
-		return writeMissingPrivateWith(spec.HarnessHome, relativePath, database.Mode, func(file *os.File) error {
-			source, err := os.Open(snapshot.Name())
-			if err != nil {
-				return err
-			}
-			defer source.Close()
-			_, err = io.Copy(file, source)
+	if _, relocates := nativeArtifactRelocation(harness, relativePath); targetCwd != nil && relocates {
+		data, err := os.ReadFile(snapshot.Name())
+		if err != nil {
+			return false, err
+		}
+		complete, err := restoredNativeArtifactBytes(harness, archive.Manifest.Session.NativeSessionID, relativePath, data, targetCwd, spec.HarnessHome)
+		if err != nil {
+			return false, err
+		}
+		if missingOnly {
+			return writeMissingPrivateFile(spec.HarnessHome, relativePath, complete, database.Mode)
+		}
+		if err := writePrivateFile(spec.HarnessHome, relativePath, complete, database.Mode); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	copySnapshot := func(file *os.File) error {
+		source, err := os.Open(snapshot.Name())
+		if err != nil {
 			return err
-		})
+		}
+		defer source.Close()
+		_, err = io.Copy(file, source)
+		return err
 	}
-	data, err := os.ReadFile(snapshot.Name())
-	if err != nil {
+	if missingOnly {
+		return writeMissingPrivateWith(spec.HarnessHome, relativePath, database.Mode, copySnapshot)
+	}
+	if _, err := writePrivateWith(spec.HarnessHome, relativePath, database.Mode, func(file *os.File) (struct{}, error) {
+		return struct{}{}, copySnapshot(file)
+	}); err != nil {
 		return false, err
 	}
-	complete, err := restoredNativeArtifactBytes(harness, relativePath, data, targetCwd, spec.HarnessHome)
-	if err != nil {
-		return false, err
-	}
-	return writeMissingPrivateFile(spec.HarnessHome, relativePath, complete, database.Mode)
+	return true, nil
 }
 
 func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec, nativeState NativeCheckpointState, missingOnly bool) (bool, error) {
@@ -622,46 +649,24 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 		targetCwd = &root
 	}
 	harness := archive.Manifest.Session.HarnessKind
-	changed := false
-	sqliteFamilies := map[string]struct{}{}
-	if missingOnly {
-		var err error
-		if changed, sqliteFamilies, err = restoreMissingSqliteFamilies(archive, payloadReader, spec, targetCwd); err != nil {
-			return false, err
-		}
-	}
-	// A restored database replaces the one in the home, and SQLite would
-	// replay a write-ahead log left beside the old one over it. An archive
-	// from before OpenCode snapshots carries its own log, which the loop
-	// below writes after this.
-	for i := range archive.Manifest.Payloads {
-		descriptor := &archive.Manifest.Payloads[i]
-		if descriptor.Role.Kind != core.PayloadRoleNativeArtifact || !isSqliteNativeDatabase(harness, descriptor.Role.RelativePath) {
-			continue
-		}
-		relativePath := descriptor.Role.RelativePath
-		for _, sidecar := range sqliteSidecars(relativePath) {
-			if !missingOnly {
+	// Remove stale sidecars before replacing any database. Archived sidecars
+	// are replayed in scratch before the restored database is published.
+	if !missingOnly {
+		for i := range archive.Manifest.Payloads {
+			descriptor := &archive.Manifest.Payloads[i]
+			if descriptor.Role.Kind != core.PayloadRoleNativeArtifact || !isSqliteNativeDatabase(harness, descriptor.Role.RelativePath) {
+				continue
+			}
+			for _, sidecar := range sqliteSidecars(descriptor.Role.RelativePath) {
 				if err := removePrivateFile(spec.HarnessHome, sidecar); err != nil {
 					return false, err
 				}
-				continue
-			}
-			sidecarPresent, err := checkpointTryExists(core.Join(spec.HarnessHome, sidecar))
-			if err != nil {
-				return false, err
-			}
-			if !sidecarPresent {
-				continue
-			}
-			databasePresent, err := checkpointTryExists(core.Join(spec.HarnessHome, relativePath))
-			if err != nil {
-				return false, err
-			}
-			if !databasePresent {
-				return false, errors.New("native database is absent but its sidecar remains; retaining both for recovery")
 			}
 		}
+	}
+	changed, sqliteFamilies, err := restoreSqliteFamilies(archive, payloadReader, spec, targetCwd, missingOnly)
+	if err != nil {
+		return false, err
 	}
 	for i := range archive.Manifest.Payloads {
 		descriptor := &archive.Manifest.Payloads[i]
@@ -673,7 +678,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			checkpointPathStartsWith(relativePath, core.ArchiveReportDir) {
 			continue
 		}
-		if _, family := sqliteFamilies[checkpointNormalize(relativePath)]; missingOnly && family {
+		if _, family := sqliteFamilies[checkpointNormalize(relativePath)]; family {
 			continue
 		}
 		copyPayload := func(file *os.File) error { return payloadReader.CopyPayload(descriptor, file) }
@@ -682,9 +687,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			if err != nil {
 				return false, err
 			}
-			// Provider relocation rewrites Kimi/Grok/Muse/DSH records and
-			// agy's SQLite database. Claude and Codex transcripts only remap
-			// paths.
+			// Claude and Codex transcripts need only path remapping.
 			if _, relocates := nativeArtifactRelocation(harness, destination); targetCwd == nil || !relocates {
 				if missingOnly {
 					written, err := writeMissingPrivateWith(spec.HarnessHome, destination, descriptor.Mode, copyPayload)
@@ -733,7 +736,7 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 		if err != nil {
 			return false, err
 		}
-		if nativeData, err = restoredNativeArtifactBytes(harness, relocated, nativeData, targetCwd, spec.HarnessHome); err != nil {
+		if nativeData, err = restoredNativeArtifactBytes(harness, archive.Manifest.Session.NativeSessionID, relocated, nativeData, targetCwd, spec.HarnessHome); err != nil {
 			return false, err
 		}
 		if err := validateRelativePath(relocated); err != nil {
@@ -789,11 +792,11 @@ func restoreRepositoriesFromArchive(
 		inRepository := func(err error) error {
 			return fmt.Errorf("restore repository %s: %w", checkpointDebugString(id), err)
 		}
-		if delta := repository.Metadata.OriginDelta; delta != nil {
+		if repository.Metadata.OriginDelta != nil {
 			if !restoreContents {
 				continue
 			}
-			notices, err := restoreOriginDeltaRepository(archivePath, archive, repository, delta, workspaceRoot,
+			notices, err := restoreOriginDeltaRepository(archivePath, archive, repository, workspaceRoot,
 				primaryRepositoryRoot, git)
 			if err != nil {
 				return nil, err
@@ -832,55 +835,26 @@ func restoreRepositoriesFromArchive(
 }
 
 // restoreOriginDeltaRepository restores one origin-delta repository from
-// its snapshot metadata and its pack, streamed out of the archive into a
+// its snapshot metadata and its pack, spooled out of the archive into a
 // temporary file that is removed afterwards.
 func restoreOriginDeltaRepository(
 	archivePath string,
 	archive *VerifiedArchive,
 	repository *core.RepositoryManifest,
-	delta *core.WorkspaceSnapshotMetadata,
 	workspaceRoot string,
 	primaryRepositoryRoot *string,
 	git GitCommandRunner,
 ) ([]string, error) {
 	id := repository.Metadata.ID
-	snapshot := WorkspaceSnapshot{Metadata: *delta}
-	if packPath := repository.OriginDeltaPackPath; packPath != nil {
-		role := core.PayloadRole{Kind: core.PayloadRoleGitOriginDeltaPack, RepositoryID: id}
-		var descriptor *core.PayloadDescriptor
-		for index := range archive.Manifest.Payloads {
-			payload := &archive.Manifest.Payloads[index]
-			if payload.Path == *packPath && payload.Role == role {
-				descriptor = payload
-				break
-			}
-		}
-		if descriptor == nil {
-			return nil, errors.New("origin delta pack descriptor is missing")
-		}
-		temporary, err := os.CreateTemp("", ".tmp")
-		if err != nil {
-			return nil, fmt.Errorf("create temporary origin delta pack file: %w", err)
-		}
-		defer func() {
-			temporary.Close()
-			os.Remove(temporary.Name())
-		}()
-		reader, err := CheckpointPayloadReaderOpen(archivePath)
-		if err != nil {
-			return nil, err
-		}
-		err = reader.CopyPayload(descriptor, temporary)
-		reader.Close()
-		if err != nil {
-			return nil, fmt.Errorf("stream origin delta pack payload: %w", err)
-		}
-		if err := temporary.Sync(); err != nil {
-			return nil, fmt.Errorf("flush temporary origin delta pack file: %w", err)
-		}
-		pack := temporary.Name()
-		snapshot.Pack = &pack
+	spooled, err := SpoolOriginDeltaSnapshot(archivePath, &archive.Manifest, repository)
+	if err != nil {
+		return nil, err
 	}
+	if spooled == nil {
+		return nil, errors.New("origin delta metadata is missing")
+	}
+	defer spooled.Close()
+	snapshot := spooled.Snapshot()
 	inRepository := func(err error) error {
 		return fmt.Errorf("restore repository %s: %w", checkpointDebugString(id), err)
 	}
@@ -914,7 +888,129 @@ func restoreOriginDeltaRepository(
 	if err := RepairWorkspaceSnapshot(git, snapshot, path); err != nil {
 		return nil, fmt.Errorf("repair repository %s: %w", checkpointDebugString(id), err)
 	}
+	if err := restoreManagedBase(git, path, &repository.Metadata); err != nil {
+		return nil, fmt.Errorf("restore the launch base of repository %s: %w", checkpointDebugString(id), err)
+	}
 	return notices, nil
+}
+
+// SpooledWorkspaceSnapshot is an origin-delta snapshot whose pack is
+// spooled to a temporary file. Close removes the file, so keep the value
+// until the snapshot is applied.
+type SpooledWorkspaceSnapshot struct {
+	snapshot WorkspaceSnapshot
+	pack     *os.File
+}
+
+// Snapshot is the snapshot metadata paired with the spooled pack.
+func (s *SpooledWorkspaceSnapshot) Snapshot() WorkspaceSnapshot {
+	return s.snapshot
+}
+
+// Close removes the spooled pack, as dropping Rust's NamedTempFile does.
+func (s *SpooledWorkspaceSnapshot) Close() {
+	if s.pack != nil {
+		s.pack.Close()
+		os.Remove(s.pack.Name())
+		s.pack = nil
+	}
+}
+
+// SpoolOriginDeltaSnapshot spools one repository's origin-delta pack out of
+// the archive and pairs it with the snapshot metadata. Nil when the
+// repository is not an origin delta. Resume and export both restore through
+// this one spooling path.
+func SpoolOriginDeltaSnapshot(archivePath string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest) (*SpooledWorkspaceSnapshot, error) {
+	return SpoolOriginDeltaSnapshotUnless(archivePath, manifest, repository, func() bool { return false })
+}
+
+// SpoolOriginDeltaSnapshotUnless is SpoolOriginDeltaSnapshot that stops
+// copying the pack with ArchiveReadCancelled once cancelled returns true.
+func SpoolOriginDeltaSnapshotUnless(archivePath string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest, cancelled func() bool) (*SpooledWorkspaceSnapshot, error) {
+	delta := repository.Metadata.OriginDelta
+	if delta == nil {
+		return nil, nil
+	}
+	id := repository.Metadata.ID
+	spooled := &SpooledWorkspaceSnapshot{snapshot: WorkspaceSnapshot{Metadata: *delta}}
+	if packPath := repository.OriginDeltaPackPath; packPath != nil {
+		role := core.PayloadRole{Kind: core.PayloadRoleGitOriginDeltaPack, RepositoryID: id}
+		var descriptor *core.PayloadDescriptor
+		for index := range manifest.Payloads {
+			payload := &manifest.Payloads[index]
+			if payload.Path == *packPath && payload.Role == role {
+				descriptor = payload
+				break
+			}
+		}
+		if descriptor == nil {
+			return nil, errors.New("origin delta pack descriptor is missing")
+		}
+		temporary, err := os.CreateTemp("", ".tmp")
+		if err != nil {
+			return nil, fmt.Errorf("create temporary origin delta pack file: %w", err)
+		}
+		spooled.pack = temporary
+		reader, err := CheckpointPayloadReaderOpen(archivePath)
+		if err != nil {
+			spooled.Close()
+			return nil, err
+		}
+		err = reader.CopyPayloadUnless(descriptor, temporary, cancelled)
+		reader.Close()
+		if err != nil {
+			spooled.Close()
+			return nil, fmt.Errorf("stream origin delta pack payload: %w", err)
+		}
+		if err := temporary.Sync(); err != nil {
+			spooled.Close()
+			return nil, fmt.Errorf("flush temporary origin delta pack file: %w", err)
+		}
+		pack := temporary.Name()
+		spooled.snapshot.Pack = &pack
+	}
+	return spooled, nil
+}
+
+// restoreManagedBase puts the archived launch base back on a managed
+// network workspace.
+//
+// Provisioning marks the fresh clone with its own `HEAD` as the base. The
+// archived base is the one the session started from, so it replaces that
+// when the restored repository has the commit. An archive that recorded none
+// (it predates this, or the checkout was not a managed workspace) and a
+// checkout without the managed marker keep what they have.
+func restoreManagedBase(git GitCommandRunner, repository string, metadata *core.RepositoryMetadata) error {
+	if metadata.BaseCommit == "" {
+		return nil
+	}
+	recorded, err := RemoteWorkspaceBase(git, repository)
+	if err != nil {
+		return err
+	}
+	if recorded == nil {
+		return nil
+	}
+	available, err := ManagedBaseIsAvailable(git, repository, metadata.BaseCommit)
+	if err != nil {
+		return err
+	}
+	if !available {
+		slog.Warn("archived launch base is absent from the restored repository; keeping the provisioned base",
+			"repository", repository, "base_commit", metadata.BaseCommit)
+		return nil
+	}
+	return core.FinalizeManagedCheckout(metadata.BaseCommit, true, func(arguments []string) error {
+		output, err := git.Run(repository, &GitCommand{Arguments: slices.Clone(arguments), Stdin: []byte{}})
+		if err != nil {
+			return err
+		}
+		if output.Status != 0 {
+			return fmt.Errorf("restore the launch base: git %s failed: %s",
+				strings.Join(arguments, " "), strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		}
+		return nil
+	})
 }
 
 // savesMjolnirRefs is whether any saved ref is one of Mjolnir's private
@@ -1097,11 +1193,11 @@ func RestoreSingleRepositoryIntoCheckout(archivePath string, repositoryPath stri
 // archive into a fresh managed clone. It checks out the saved commit on the
 // saved branch name, or as a detached HEAD (with a resume notice) if that
 // branch name already exists pointing at a different commit.
-func RestoreSingleRepositoryIntoClone(archivePath string, repositoryPath string, git GitCommandRunner) ([]string, error) {
+func RestoreSingleRepositoryIntoClone(archivePath string, repositoryPath string, git GitCommandRunner, cancel ArchivePurgeCancel) ([]string, error) {
 	if !checkpointIsDir(repositoryPath) {
 		return nil, errors.New("restore checkout is missing")
 	}
-	archive, err := readArchiveRepositories(archivePath)
+	archive, err := readArchiveRepositoriesUnless(archivePath, cancel)
 	if err != nil {
 		return nil, err
 	}
@@ -1142,10 +1238,29 @@ func restoredNativeRelativePath(harness core.HarnessKind, relativePath string, t
 		root, key = "sessions", kimiWorkspaceKey(cwd)
 	case core.HarnessKindGrok:
 		root, key = "sessions", grokCwdKey(cwd)
+	case core.HarnessKindDsh:
+		if !isDshNativeLogPath(relativePath) {
+			return relativePath, nil
+		}
+		components := checkpointComponents(relativePath)
+		if len(components) < 3 ||
+			components[0] != (checkpointComponent{checkpointComponentNormal, "dsh-home"}) ||
+			components[1] != (checkpointComponent{checkpointComponentNormal, "sessions"}) {
+			return relativePath, nil
+		}
+		projectKey, err := dshProjectKey(cwd)
+		if err != nil {
+			return "", err
+		}
+		rewritten := core.Join(core.Join("dsh-home", "sessions"), projectKey)
+		for _, component := range components[3:] {
+			rewritten = core.Join(rewritten, component.text)
+		}
+		return rewritten, nil
 	default:
-		// OpenCode's database records session directories itself, and
-		// dsh-acp records its directory inside the session file; neither has
-		// a per-workspace path key to rewrite.
+		// OpenCode's database records session directories itself. The
+		// dsh-acp projection records its directory inside the JSON file;
+		// only DSH's native log has a per-workspace path key.
 		return relativePath, nil
 	}
 	components := checkpointComponents(relativePath)
@@ -1173,8 +1288,10 @@ type nativeRelocation int
 
 const (
 	nativeRelocationMuse nativeRelocation = iota
-	nativeRelocationDsh
+	nativeRelocationDshProjection
+	nativeRelocationDshNativeLog
 	nativeRelocationAntigravity
+	nativeRelocationOpenCode
 	nativeRelocationGrokSummary
 	nativeRelocationKimiRegistry
 	nativeRelocationKimiIndex
@@ -1190,12 +1307,19 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 			return nativeRelocationMuse, true
 		}
 	case core.HarnessKindDsh:
+		if isDshNativeLogPath(path) {
+			return nativeRelocationDshNativeLog, true
+		}
 		if checkpointPathStartsWith(path, "sessions") {
-			return nativeRelocationDsh, true
+			return nativeRelocationDshProjection, true
 		}
 	case core.HarnessKindAntigravity:
 		if isSqliteNativeDatabase(harness, path) {
 			return nativeRelocationAntigravity, true
+		}
+	case core.HarnessKindOpenCode:
+		if isSqliteNativeDatabase(harness, path) {
+			return nativeRelocationOpenCode, true
 		}
 	case core.HarnessKindGrok:
 		if isGrokSessionSummary(path) {
@@ -1214,7 +1338,7 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 	return 0, false
 }
 
-func restoredNativeArtifactBytes(harness core.HarnessKind, relativePath string, data []byte, targetCwd *string, harnessHome string) ([]byte, error) {
+func restoredNativeArtifactBytes(harness core.HarnessKind, nativeSessionID string, relativePath string, data []byte, targetCwd *string, harnessHome string) ([]byte, error) {
 	if targetCwd == nil {
 		return slices.Clone(data), nil
 	}
@@ -1226,12 +1350,20 @@ func restoredNativeArtifactBytes(harness core.HarnessKind, relativePath string, 
 	switch relocation {
 	case nativeRelocationMuse:
 		return MuseRelocate(data, cwd)
-	case nativeRelocationDsh:
+	case nativeRelocationDshProjection:
 		return rewriteDshSessionCwd(data, cwd)
+	case nativeRelocationDshNativeLog:
+		return rewriteDshNativeLogCwd(data, nativeSessionID, cwd)
 	case nativeRelocationAntigravity:
 		relocated, err := Relocate(data, cwd)
 		if err != nil {
 			return nil, fmt.Errorf("relocate Antigravity conversation %s to %s: %w", relativePath, cwd, err)
+		}
+		return relocated, nil
+	case nativeRelocationOpenCode:
+		relocated, err := opencodeRelocate(data, nativeSessionID, cwd)
+		if err != nil {
+			return nil, fmt.Errorf("relocate OpenCode session %s to %s: %w", nativeSessionID, cwd, err)
 		}
 		return relocated, nil
 	case nativeRelocationGrokSummary:
@@ -1278,6 +1410,99 @@ func rewriteDshSessionCwd(data []byte, targetCwd string) ([]byte, error) {
 	}
 	record.Set("cwd", targetCwd)
 	return jsonvalue.Marshal(record)
+}
+
+// rewriteDshNativeLogCwd: DSH's native session log starts with its own zstd
+// frame containing exactly one JSON header line. Rewrite that frame and
+// recompress the remaining log separately; merging the frames makes DSH
+// reject the session.
+func rewriteDshNativeLogCwd(data []byte, nativeSessionID string, targetCwd string) ([]byte, error) {
+	decoder, err := zstd.NewReader(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer decoder.Close()
+	unpacked, err := decoder.DecodeAll(data, nil)
+	if err != nil {
+		return nil, fmt.Errorf("decompress native DSH session log: %w", err)
+	}
+	newline := bytes.IndexByte(unpacked, '\n')
+	if newline < 0 {
+		return nil, errors.New("native DSH session log has no header line")
+	}
+	headerLine, rest := unpacked[:newline+1], unpacked[newline+1:]
+	value, err := jsonvalue.Parse(headerLine)
+	if err != nil {
+		return nil, fmt.Errorf("parse native DSH session header: %w", err)
+	}
+	header, ok := value.(jsonvalue.Object)
+	if !ok {
+		return nil, errors.New("native DSH session header is not a JSON object")
+	}
+	if kind, _ := header.Get("type"); kind != "session" {
+		return nil, errors.New("native DSH session log does not start with a session header")
+	}
+	if id, _ := header.Get("id"); id != nativeSessionID {
+		return nil, errors.New("native DSH session header names another session")
+	}
+	if !utf8.ValidString(targetCwd) {
+		return nil, errors.New("native DSH target cwd is not valid UTF-8")
+	}
+	header.Set("cwd", targetCwd)
+	encoded, err := jsonvalue.Marshal(header)
+	if err != nil {
+		return nil, err
+	}
+	encoded = append(encoded, '\n')
+	// Rust's zstd level 0 is the library default, level 3.
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	if err != nil {
+		return nil, err
+	}
+	defer encoder.Close()
+	rewritten := encoder.EncodeAll(encoded, nil)
+	return encoder.EncodeAll(rest, rewritten), nil
+}
+
+// dshProjectKey: DSH names a session-log directory after the UTF-16 code
+// units in its cwd.
+func dshProjectKey(cwd string) (string, error) {
+	if !utf8.ValidString(cwd) {
+		return "", errors.New("native DSH target cwd is not valid UTF-8")
+	}
+	if cwd == "" {
+		return "", errors.New("native DSH target cwd is empty")
+	}
+	var readable strings.Builder
+	separatorRun := false
+	for _, unit := range utf16.Encode([]rune(cwd)) {
+		switch {
+		case unit == '/' || unit == '\\' || unit == ':':
+			if !separatorRun {
+				readable.WriteByte('-')
+			}
+			separatorRun = true
+		case unit < 0x80 && unit != '~' && (isASCIIAlphanumeric(byte(unit)) || unit == '.' || unit == '_' || unit == '-'):
+			readable.WriteByte(byte(unit))
+			separatorRun = false
+		default:
+			fmt.Fprintf(&readable, "~%04X", unit)
+			separatorRun = false
+		}
+	}
+	slug := strings.TrimLeft(readable.String(), "-")
+	if slug == "" {
+		slug = "root"
+	}
+	// The slug is ASCII, so 251 characters are 251 bytes.
+	if len(slug) > 251 {
+		slug = slug[:251]
+	}
+	return "--" + slug + "--", nil
+}
+
+func isASCIIAlphanumeric(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 // restoreSubagentReports puts a checkpoint's sub-agent report files back

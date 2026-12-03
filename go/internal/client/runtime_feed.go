@@ -154,28 +154,32 @@ func (b RuntimeBootstrap) IntoReplica() RuntimeReplica {
 // SessionVerdict is session facts and action offers from the daemon's
 // capture. Every field defaults when absent (serde default).
 type SessionVerdict struct {
-	Transition         *core.SessionTransitionKind `json:"transition"`
-	TransitionFailure  *core.SessionTransitionKind `json:"transition_failure"`
-	LiveDashboard      bool                        `json:"live_dashboard"`
-	NeedsPerson        bool                        `json:"needs_person"`
-	MoveQueueHeld      bool                        `json:"move_queue_held"`
-	Idle               bool                        `json:"idle"`
-	Working            bool                        `json:"working"`
-	ActiveWork         bool                        `json:"active_work"`
-	Unfinished         bool                        `json:"unfinished"`
-	Interrupt          bool                        `json:"interrupt"`
-	InterruptShell     bool                        `json:"interrupt_shell,omitempty"`
-	InterruptMember    bool                        `json:"interrupt_member"`
-	InterruptAll       bool                        `json:"interrupt_all"`
-	InterruptCount     int                         `json:"interrupt_count"`
-	Stop               SessionOffer                `json:"stop"`
-	Restart            SessionOffer                `json:"restart"`
-	MoveSession        SessionOffer                `json:"move_session"`
-	ChangeWorkspace    SessionOffer                `json:"change_workspace"`
-	ContainerSettings  SessionOffer                `json:"container_settings"`
-	Resume             SessionOffer                `json:"resume"`
-	WorkingChildren    int                         `json:"working_children"`
-	UnfinishedChildren int                         `json:"unfinished_children"`
+	Transition        *core.SessionTransitionKind `json:"transition"`
+	TransitionFailure *core.SessionTransitionKind `json:"transition_failure"`
+	LiveDashboard     bool                        `json:"live_dashboard"`
+	NeedsPerson       bool                        `json:"needs_person"`
+	MoveQueueHeld     bool                        `json:"move_queue_held"`
+	Idle              bool                        `json:"idle"`
+	Working           bool                        `json:"working"`
+	// ReviewWorking defaults to false and is omitted when false.
+	ReviewWorking     bool         `json:"review_working,omitempty"`
+	ActiveWork        bool         `json:"active_work"`
+	Unfinished        bool         `json:"unfinished"`
+	Interrupt         bool         `json:"interrupt"`
+	InterruptShell    bool         `json:"interrupt_shell,omitempty"`
+	InterruptMember   bool         `json:"interrupt_member"`
+	InterruptAll      bool         `json:"interrupt_all"`
+	InterruptCount    int          `json:"interrupt_count"`
+	Stop              SessionOffer `json:"stop"`
+	Restart           SessionOffer `json:"restart"`
+	MoveSession       SessionOffer `json:"move_session"`
+	ChangeWorkspace   SessionOffer `json:"change_workspace"`
+	ContainerSettings SessionOffer `json:"container_settings"`
+	Resume            SessionOffer `json:"resume"`
+	WorkingChildren   int          `json:"working_children"`
+	// WorkingDescendants defaults to 0 when absent (serde default).
+	WorkingDescendants int `json:"working_descendants"`
+	UnfinishedChildren int `json:"unfinished_children"`
 }
 
 func (v SessionVerdict) MarshalJSON() ([]byte, error) {
@@ -873,13 +877,14 @@ type RuntimeMetadata struct {
 	// that predates the field sends none, which leaves every target looking
 	// user-written.
 	DefaultTargets sortedStringSet `json:"default_targets"`
-	// LastSubagentPolicies is also read from the legacy
+	// LaunchPreferences is the remembered new-session choices; flattened
+	// (Rust `#[serde(flatten)]`, Go's embedding) so the wire keeps its
+	// per-preference keys. LastSubagentPolicies is also read from the legacy
 	// `last_subagent_policy` (core.DeserializePolicyMap).
-	LastSubagentPolicies map[string]core.SubagentPolicy                   `json:"last_subagent_policies"`
-	WorkspaceNames       map[string]string                                `json:"workspace_names"`
-	Workspaces           []core.WorkspaceRecord                           `json:"workspaces,omitempty"`
-	ContainerSizes       core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
-	LastOracleChoices    map[string]bool                                  `json:"last_oracle_choices,omitempty"`
+	core.LaunchPreferences
+	WorkspaceNames map[string]string                                `json:"workspace_names"`
+	Workspaces     []core.WorkspaceRecord                           `json:"workspaces,omitempty"`
+	ContainerSizes core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes"`
 	// MountHistory is read by the browser directly from the capture. Native
 	// paths may contain bytes JSON cannot represent, so it is never
 	// serialized.

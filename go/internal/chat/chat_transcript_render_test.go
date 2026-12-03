@@ -13,7 +13,7 @@ func transcriptLines(chat *ChatState, width int) []Line {
 		chat.renderMode,
 		chat.toolDisplay,
 		chat.expandedToolCalls,
-		chat.expandedMailboxEvents,
+		chat.expandedDisclosures,
 	)
 	var lines []Line
 	for index := range chat.entries {

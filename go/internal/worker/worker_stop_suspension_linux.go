@@ -54,11 +54,7 @@ func signalVerified(expected *processEntry, signalNumber syscall.Signal, stillOw
 }
 
 func checkoutHolders(checkout string) ([]string, error) {
-	checkout, err := filepath.EvalSymlinks(checkout)
-	if err != nil {
-		return nil, err
-	}
-	checkout, err = filepath.Abs(checkout)
+	checkout, err := core.Canonicalize(checkout)
 	if err != nil {
 		return nil, err
 	}

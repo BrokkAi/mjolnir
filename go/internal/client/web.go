@@ -59,10 +59,10 @@ type BrowserTranscriptEntry struct {
 	// must not repeat the rules.
 	Generated bool     `json:"generated,omitempty"`
 	Lines     []string `json:"lines"`
-	// MailboxEvents are mailbox events split into a header and report
-	// continuation lines, from the same bounded text as Lines. Each event is
-	// a separate disclosure.
-	MailboxEvents [][]string `json:"mailbox_events,omitempty"`
+	// Disclosures are collapsed summaries and complete expanded bodies,
+	// interpreted before line clipping by the same presentation rules the
+	// terminal uses.
+	Disclosures []TranscriptDisclosure `json:"disclosures,omitempty"`
 	// Glyph is the glyph the terminal draws for this role, so both surfaces
 	// read alike without the browser keeping a second copy of the mapping.
 	// Taken from the same entry visual the terminal renders from.

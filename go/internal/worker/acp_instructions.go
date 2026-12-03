@@ -18,7 +18,7 @@ import (
 // module re-exports.
 type InstructionRole = core.InstructionRole
 
-func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events chan<- core.RuntimeEvent) (string, error) {
+func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events *runtimeEventQueue) (string, error) {
 	if core.DeliveredByStaging(spec.Harness) {
 		return "", nil
 	}
@@ -64,7 +64,7 @@ func compose(ctx context.Context, spec *LaunchSpec, mcpAvailable bool, events ch
 // deliver decides how the composed instructions reach the harness: nil when
 // staging delivers them or there are none, or when the adapter has no
 // channel for them (which is reported).
-func deliver(ctx context.Context, spec *LaunchSpec, capabilities *schema.AgentCapabilities, adapterVersion *string, text string, events chan<- core.RuntimeEvent) (SystemPromptAppend, error) {
+func deliver(ctx context.Context, spec *LaunchSpec, capabilities *schema.AgentCapabilities, adapterVersion *string, text string, events *runtimeEventQueue) (SystemPromptAppend, error) {
 	if core.DeliveredByStaging(spec.Harness) || text == "" {
 		return nil, nil
 	}
@@ -87,7 +87,7 @@ func deliver(ctx context.Context, spec *LaunchSpec, capabilities *schema.AgentCa
 	return nil, unsupportedChannel(ctx, spec, events, message)
 }
 
-func unsupportedChannel(ctx context.Context, spec *LaunchSpec, events chan<- core.RuntimeEvent, message string) error {
+func unsupportedChannel(ctx context.Context, spec *LaunchSpec, events *runtimeEventQueue, message string) error {
 	if spec.InstructionRole != nil {
 		switch *spec.InstructionRole {
 		case core.InstructionRoleBriefWriter:

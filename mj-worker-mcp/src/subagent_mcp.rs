@@ -787,13 +787,10 @@ const SPAWN_ONE_TASK_TYPE: &str = "Start a child in your target and filesystem u
 /// The parent's `spawn` tool. With only the straightforward type configured
 /// there is no choice to make, so it has no `task_type`.
 fn spawn_tool(subtle_subagents: bool) -> Value {
-    let (lead, selection) = if subtle_subagents {
-        (
-            SPAWN_TWO_TASK_TYPES,
-            "the task type's configured model and effort",
-        )
+    let lead = if subtle_subagents {
+        SPAWN_TWO_TASK_TYPES
     } else {
-        (SPAWN_ONE_TASK_TYPE, "the configured model and effort")
+        SPAWN_ONE_TASK_TYPE
     };
     let mut properties = json!({
         "no_github_credentials":{"type":"boolean","description":"Withhold GitHub credentials from this child and its descendants. A parent's credential opt-out is always inherited."},
@@ -806,14 +803,14 @@ fn spawn_tool(subtle_subagents: bool) -> Value {
         properties["task_type"] = json!({
             "type":"string",
             "enum":["straightforward","subtle"],
-            "description":"`straightforward` is for bounded work with a single clear path, such as locating and mapping code, running exact build, test, or gate commands, and small mechanical edits. `subtle` gets a smarter, more expensive agent for multi-file implementation, multi-stage operational runs or troubleshooting, ambiguous diagnosis, design choices, or work with a high risk of subtle bugs."
+            "description":"Task complexity tier: straightforward (bounded single path) or subtle (multi-file, ambiguous, or high-risk)."
         });
         required.push("task_type");
     }
     tool(
         "spawn_worker",
         &format!(
-            "{lead} Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Mjolnir selects an enabled profile with the most quota, API-priced profiles last, supporting {selection}. An unavailable model, effort or login is an error, never replaced by another selection. Only children holding processes count against the live children limit; finished children are parked. Close children you no longer need, including failed children after reading the error. Failed-start cleanup must finish before a replacement can use its slot. A child whose record is in error, lost or stopped cannot be re-prompted; a child whose last turn failed can: send_message resumes it. A login the provider has refused stays unavailable until repaired with `mj login`."
+            "{lead} Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Only children holding processes count against the live children limit; finished children are parked."
         ),
         json!({
             "type":"object",
@@ -849,7 +846,7 @@ fn role_tool_definitions(role: SubagentMcpRole, options: ParentTools) -> Vec<Val
             ),
             "list_agents" => read_only(tool(
             "list_agents",
-            "List this parent's Mjolnir child sessions and status, including each resolved effort, pending_messages and recent message_deliveries. Each delivery says whether it used mailbox or turn routing. A failed delivery does not change the child's state. A child whose last turn failed and whose entry has promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped; parking stops the harness and the processes under it, and a detached process may keep running. An entry has facts when Mjolnir recorded what the child's worker observed: facts.finish lists the processes the child's agent had left running and its working tree when its turn ended. The facts are Mjolnir's observation, not the child's claim; read them against its report. A refused login reports failure kind login_invalid; its output names `mj login` and is not about the task.",
+            "List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (mailbox or turn routing; a failed delivery does not change the child's state). A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
             json!({"type":"object","additionalProperties":false}),
         )),
             "list_targets" => read_only(tool(
@@ -1103,7 +1100,7 @@ fn run_review<R: BufRead, W: Write + Send + Sync + 'static>(
 fn send_message_tool() -> Value {
     tool(
         "send_message",
-        "Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Peer mailbox delivery requires a protocol-36 worker. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. Codex using the DeepSeek API receives the message after the current turn ends to preserve provider tool-call ordering. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. Do not poll, and do not resend an acknowledged message.",
+        "Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. Do not poll, and do not resend an acknowledged message.",
         json!({
             "type":"object",
             "properties":{
@@ -1121,7 +1118,7 @@ fn fetch_tool() -> Value {
         "fetch",
         "Copy a file or directory from a Mjolnir session's target into your target's temporary directory, like `mj fetch`. Returns the local path, source path, kind and byte count; directories are saved as zip archives. Set ls to true to return a structured listing with sizes and modification times instead. Relative paths resolve in the source session's working directory; absolute paths must lie in its workspace, sub-agent reports or temporary directory. Symlinks cannot escape those boundaries.",
         json!({"type":"object","properties":{
-            "session_id":{"type":"string","description":"Source session's full ID."},
+            "session_id":{"type":"string","description":"Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of the source Mjolnir session."},
             "path":{"type":"string","description":"File or directory on the source session's target."},
             "ls":{"type":"boolean","description":"List the path instead of copying its content.","default":false}
         },"required":["session_id","path"],"additionalProperties":false}),
@@ -1196,17 +1193,15 @@ mod tests {
         let spawn = spawn_definition(ParentTools::default());
         assert_eq!(
             spawn["description"],
-            "Start a child in your target and filesystem using the task type's configured model and effort. Use `task_type` `straightforward` for bounded work with one clear path: mapping code, running exact build, test, or gate commands, and small mechanical edits. Use `subtle` for multi-file implementation (even from a settled design), multi-stage operational runs or troubleshooting, ambiguous diagnosis, design choices, and work with a high risk of subtle bugs. A subtle task gets a smarter, more expensive agent. Judge by scope and branching, not brief length or command runtime. Escalate stalled or incomplete `straightforward` work to `subtle` after one correction. Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Mjolnir selects an enabled profile with the most quota, API-priced profiles last, supporting the task type's configured model and effort. An unavailable model, effort or login is an error, never replaced by another selection. Only children holding processes count against the live children limit; finished children are parked. Close children you no longer need, including failed children after reading the error. Failed-start cleanup must finish before a replacement can use its slot. A child whose record is in error, lost or stopped cannot be re-prompted; a child whose last turn failed can: send_message resumes it. A login the provider has refused stays unavailable until repaired with `mj login`."
+            "Start a child in your target and filesystem using the task type's configured model and effort. Use `task_type` `straightforward` for bounded work with one clear path: mapping code, running exact build, test, or gate commands, and small mechanical edits. Use `subtle` for multi-file implementation (even from a settled design), multi-stage operational runs or troubleshooting, ambiguous diagnosis, design choices, and work with a high risk of subtle bugs. A subtle task gets a smarter, more expensive agent. Judge by scope and branching, not brief length or command runtime. Escalate stalled or incomplete `straightforward` work to `subtle` after one correction. Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Only children holding processes count against the live children limit; finished children are parked."
         );
         let task_type = &spawn["inputSchema"]["properties"]["task_type"];
         assert_eq!(task_type["enum"], json!(["straightforward", "subtle"]));
         let description = task_type["description"].as_str().unwrap();
-        assert!(
-            description.contains("`straightforward` is for bounded work with a single clear path")
+        assert_eq!(
+            description,
+            "Task complexity tier: straightforward (bounded single path) or subtle (multi-file, ambiguous, or high-risk)."
         );
-        assert!(description.contains(
-            "multi-file implementation, multi-stage operational runs or troubleshooting"
-        ));
         assert!(!description.contains("`orchestrator`"));
     }
 
@@ -2131,27 +2126,6 @@ mod tests {
                 "{error:#}"
             );
         }
-    }
-
-    /// #1160: a parent read a child's failed login as the child's report and
-    /// gave up on the profile. The tools say what a refused login looks like
-    /// and what to do about it.
-    // Hard-won: #1160: a refused provider login was mistaken for a child report.
-    #[test]
-    fn list_and_spawn_say_what_a_refused_login_looks_like() {
-        let description = |name: &str| {
-            tool_definitions(None)
-                .into_iter()
-                .find(|tool| tool["name"] == name)
-                .and_then(|tool| tool["description"].as_str().map(str::to_owned))
-                .unwrap()
-        };
-        let wait = description("list_agents");
-        assert!(wait.contains("failure kind login_invalid"), "{wait}");
-        assert!(wait.contains("`mj login`"), "{wait}");
-        assert!(wait.contains("not about the task"), "{wait}");
-        let spawn = description("spawn_worker");
-        assert!(spawn.contains("login the provider has refused"), "{spawn}");
     }
 
     /// #1161: a child that handed back is parked. The parent has to know

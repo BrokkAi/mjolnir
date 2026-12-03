@@ -2859,3 +2859,96 @@ async fn the_git_cache_cleanup_holds_no_admission_and_a_handoff_cancels_it() {
     assert!(defer_git_cache_gc(&gate, gc, executor).is_none());
     assert!(purposes.lock().unwrap().is_empty());
 }
+
+#[test]
+fn provisioning_permission_changes_respect_target_ownership() {
+    const CHILD: &str = "MJ_PROVISION_PERMISSION_CHANGE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "provisioning_permission_changes_respect_target_ownership",
+        ))
+        .env(CHILD, "1")
+        .env(
+            "MJ_WORKER_BINARY",
+            mj_core::worker_build::test_worker_executable(),
+        )
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    for container in [false, true] {
+        let mut config = ssh_docker_registration_config();
+        if !container {
+            config.targets.insert(
+                "docker".into(),
+                serde_json::from_str(
+                    r#"{"kind":"ssh-bare","host":"builder","permissions":"yolo"}"#,
+                )
+                .unwrap(),
+            );
+        }
+        let mut session =
+            crate::controller::test_support::checkpoint_test_session(PROVISIONED_SESSION);
+        session.state = SessionState::Provisioning;
+        session.target_template_id = "docker".into();
+        session.last_profile = "codex".into();
+        session.target = None;
+        session.target_runtime = Some(
+            mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                &config.targets["docker"],
+                &config.guardian,
+            )
+            .into(),
+        );
+        if container {
+            config.guardian.container_permissions = mj_core::config::PermissionMode::Guardian;
+        } else {
+            config.targets.insert(
+                "docker".into(),
+                serde_json::from_str(
+                    r#"{"kind":"ssh-bare","host":"builder","permissions":"guardian"}"#,
+                )
+                .unwrap(),
+            );
+        }
+        crate::database::save_session(&session).unwrap();
+        let mut controller = Controller {
+            config,
+            state: State {
+                environment_owners: [(session.id.clone(), session.id.clone())]
+                    .into_iter()
+                    .collect(),
+                sessions: [(session.id.clone(), session)].into_iter().collect(),
+                ..State::default()
+            },
+        };
+        let executor = RecordingExecutor::failing("verify SSH connectivity");
+        let error =
+            futures::executor::block_on(crate::controller::test_support::worker_test_scope_async(
+                PROVISIONED_SESSION,
+                controller.provision_session_with_failure_disposition(
+                    PROVISIONED_SESSION,
+                    &executor,
+                    None,
+                    ProvisioningFailureDisposition::Preserve,
+                    RepositorySeed::Restore(None),
+                ),
+            ))
+            .unwrap_err();
+        let detail = format!("{error:#}");
+        if container {
+            assert!(
+                !detail.contains("target access settings changed"),
+                "{detail}"
+            );
+        } else {
+            assert!(
+                detail.contains("target access settings changed before provisioning"),
+                "{detail}"
+            );
+        }
+    }
+}

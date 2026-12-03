@@ -4,10 +4,16 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
@@ -139,5 +145,208 @@ func TestLegacyInlineImageListsAreAcceptedButReferencedListsAreBounded(t *testin
 	reference := attachmentTestReference(t, photo)
 	if _, err := References(attachmentTestBlocks(&reference, 11)); err == nil {
 		t.Fatal("eleven referenced images were accepted")
+	}
+}
+
+func TestFileAttachmentNamesAndMetadataAreSafe(t *testing.T) {
+	for _, c := range []struct{ raw, expected string }{
+		{"../../etc/passwd", "passwd"},
+		{`C:\foo\bar.txt`, "bar.txt"},
+		{"C:relative.txt", "relative.txt"},
+		{" foo\x00\n\u007f.txt ", "foo.txt"},
+		{".", "attachment"},
+		{"..", "attachment"},
+		{"", "attachment"},
+	} {
+		if got := SanitizeFilename(c.raw); got != c.expected {
+			t.Errorf("SanitizeFilename(%q) = %q, want %q", c.raw, got, c.expected)
+		}
+	}
+	long := SanitizeFilename(strings.Repeat("界", 200) + ".pdf")
+	if want := strings.Repeat("界", 41) + ".pdf"; long != want {
+		t.Fatalf("long name %q, want %q", long, want)
+	}
+	reference, err := NewFileAttachmentRef([]byte("abc"), long, " text/plain ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reference.MimeType != "text/plain" {
+		t.Fatalf("MIME type %q", reference.MimeType)
+	}
+	decoded, err := FileAttachmentRefFromURI(reference.URI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded == nil || *decoded != reference {
+		t.Fatalf("round trip %+v, want %+v", decoded, reference)
+	}
+	blocks := make([]acp.ContentBlock, MaxFiles+1)
+	for i := range blocks {
+		blocks[i] = reference.ContentBlock()
+	}
+	if _, err := FileReferences(blocks); err == nil {
+		t.Fatal("more than MaxFiles file references were accepted")
+	}
+	if _, err := FileAttachmentRefFromURI(fileURIPrefix + strings.Repeat("x", 2048)); err == nil {
+		t.Fatal("an oversized reference was accepted")
+	}
+	if reference.Verify([]byte("xyz")) == nil {
+		t.Fatal("other bytes of the same size verified")
+	}
+	if reference.Verify([]byte("abcd")) == nil {
+		t.Fatal("longer bytes verified")
+	}
+	if _, err := NewFileAttachmentRef(nil, "empty", "text/plain\r\n"); err == nil {
+		t.Fatal("a MIME type with control characters was accepted")
+	}
+	bad := reference
+	bad.Sha256 = strings.ToUpper(bad.Sha256)
+	if bad.Validate() == nil {
+		t.Fatal("an uppercase digest validated")
+	}
+	bad = reference
+	bad.Size = MaxFileBytes + 1
+	if bad.Validate() == nil {
+		t.Fatal("an oversized reference validated")
+	}
+}
+
+func TestFileAttachmentCheckpointPreservesBlobsAndResolvesWorkerPath(t *testing.T) {
+	store := AttachmentStoreWorker(t.TempDir())
+	restored := AttachmentStoreWorker(t.TempDir())
+	data := bytes.Repeat([]byte{0xa5}, MaxImageBytes+1)
+	reference, err := NewFileAttachmentRef(data, "input.bin", "application/octet-stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := NewFileAttachmentRef([]byte{}, "empty.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, err := store.ContainsFile(&reference); err != nil || present {
+		t.Fatalf("contains before install: %v, %v", present, err)
+	}
+	if err := store.InstallFile(&reference, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InstallFile(&empty, []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := store.MaterializeFile(&reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, len(data)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.MaterializeFile(&reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != path {
+		t.Fatalf("materialized at %q, then %q", path, again)
+	}
+	if written, err := os.ReadFile(path); err != nil || !bytes.Equal(written, data) {
+		t.Fatalf("materialized file was not repaired: %v", err)
+	}
+
+	artifacts, err := store.ArchiveArtifacts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifacts) != 2 {
+		t.Fatalf("%d artifacts", len(artifacts))
+	}
+	for _, artifact := range artifacts {
+		artifactBytes, err := NativeArtifactDataBytesOf(artifact.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restoredArtifact, err := restored.RestoreArtifact(artifact.RelativePath, artifactBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !restoredArtifact {
+			t.Fatalf("artifact %s was not restored", artifact.RelativePath)
+		}
+	}
+	read, err := restored.ReadFile(&empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read, []byte{}) {
+		t.Fatalf("empty file read %v", read)
+	}
+	prompt := []acp.ContentBlock{reference.ContentBlock()}
+	if !HasReferences(prompt) {
+		t.Fatal("a file reference is not a reference")
+	}
+	if err := restored.Resolve(prompt); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(restored.Root(), "files", reference.Sha256[:16], "input.bin")
+	if prompt[0].Text == nil || !strings.HasSuffix(prompt[0].Text.Text, " at "+path) {
+		t.Fatalf("resolved prompt %+v", prompt[0])
+	}
+	if written, err := os.ReadFile(path); err != nil || !bytes.Equal(written, data) {
+		t.Fatalf("resolved file differs: %v", err)
+	}
+
+	if err := restored.RemoveSessionData(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.ContainsFile(&reference); err == nil {
+		t.Fatal("a deleted store answered contains")
+	}
+	if _, err := restored.ReadFile(&reference); err == nil {
+		t.Fatal("a deleted store answered a read")
+	}
+	if _, err := restored.MaterializeFile(&reference); err == nil {
+		t.Fatal("a deleted store materialized a file")
+	}
+	if err := restored.InstallFile(&reference, data); err == nil {
+		t.Fatal("a deleted store installed a file")
+	}
+	if _, err := os.Stat(restored.Root()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the deleted store's root remains: %v", err)
+	}
+}
+
+// serde refuses null for every member of a file reference; a URI or relay
+// request carrying one must not decode as a zero-sized file.
+func TestFileAttachmentRefsRefuseNullMembersAsSerdeDoes(t *testing.T) {
+	empty := sha256.Sum256(nil)
+	digest := hex.EncodeToString(empty[:])
+	body := `{"sha256":"` + digest + `","filename":"empty","mime_type":"text/plain","size":null}`
+	var reference FileAttachmentRef
+	if err := json.Unmarshal([]byte(body), &reference); err == nil {
+		t.Fatalf("a null size decoded as %+v", reference)
+	}
+	if decoded, err := FileAttachmentRefFromURI(fileURIPrefix + base64.RawURLEncoding.EncodeToString([]byte(body))); err == nil {
+		t.Fatalf("a URI with a null size decoded as %+v", decoded)
+	}
+	valid := strings.Replace(body, `"size":null`, `"size":0`, 1)
+	if err := json.Unmarshal([]byte(valid), &reference); err != nil || reference.Size != 0 || reference.Sha256 != digest {
+		t.Fatalf("the zero-size reference = %+v, %v", reference, err)
+	}
+}
+
+// Rust's URL_SAFE_NO_PAD refuses a line break inside a file reference URI,
+// which Go's decoders would skip.
+func TestFileAttachmentURIsWithALineBreakAreInvalid(t *testing.T) {
+	reference, err := NewFileAttachmentRef([]byte("abc"), "notes.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri := reference.URI()
+	split := len(fileURIPrefix) + 8
+	for _, linebreak := range []string{"\n", "\r\n"} {
+		broken := uri[:split] + linebreak + uri[split:]
+		if decoded, err := FileAttachmentRefFromURI(broken); err == nil {
+			t.Fatalf("a URI with %q decoded as %+v", linebreak, decoded)
+		}
+	}
+	if decoded, err := FileAttachmentRefFromURI(uri); err != nil || *decoded != reference {
+		t.Fatalf("the intact URI = %+v, %v", decoded, err)
 	}
 }

@@ -445,6 +445,95 @@ func (r *ElicitationRequest) FieldIsSecret(field *ElicitationField) bool {
 	return false
 }
 
+// elicitationSubmittedField is one answered field with the title its answer
+// is shown under.
+type elicitationSubmittedField struct {
+	field *ElicitationField
+	title string
+	value ElicitationValue
+}
+
+func (r *ElicitationRequest) submittedFields(content map[string]ElicitationValue) []elicitationSubmittedField {
+	var submitted []elicitationSubmittedField
+	for i := range r.Fields {
+		field := &r.Fields[i]
+		value, ok := content[field.ID]
+		if !ok {
+			continue
+		}
+		title := field.Title
+		if field.CustomAnswerFor != nil {
+			if parent := r.fieldByID(*field.CustomAnswerFor); parent != nil {
+				if _, answered := content[parent.ID]; !answered {
+					title = parent.Title
+				}
+			}
+		}
+		submitted = append(submitted, elicitationSubmittedField{field: field, title: title, value: value})
+	}
+	return submitted
+}
+
+// TrustedAnswers extracts human answers without using harness labels as
+// values.
+func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []TrustedUserAnswerField {
+	answers := []TrustedUserAnswerField{}
+	if response.Action != ElicitationResponseAccept {
+		return answers
+	}
+	for _, submitted := range r.submittedFields(response.Content) {
+		secret := r.FieldIsSecret(submitted.field)
+		offered := func(value string) bool {
+			return slices.ContainsFunc(elicitationSelectOptions(submitted.field.Kind), func(option ElicitationOption) bool {
+				return option.Value == value
+			})
+		}
+		selectedOption := false
+		switch submitted.field.Kind.(type) {
+		case ElicitationFieldKindSingleSelect:
+			if value, ok := submitted.value.(ElicitationValueString); ok {
+				selectedOption = offered(string(value))
+			}
+		case ElicitationFieldKindMultiSelect:
+			if values, ok := submitted.value.(ElicitationValueStringArray); ok {
+				selectedOption = len(values) > 0 && !slices.ContainsFunc(values, func(value string) bool { return !offered(value) })
+			}
+		}
+		value := ""
+		var optionLabel *string
+		if selectedOption {
+			displayed := "[hidden]"
+			if !secret {
+				displayed = submitted.field.replyValueText(submitted.value)
+			}
+			optionLabel = &displayed
+		} else {
+			value = "[hidden]"
+			if !secret {
+				switch typed := submitted.value.(type) {
+				case ElicitationValueString:
+					value = string(typed)
+				case ElicitationValueStringArray:
+					value = strings.Join(typed, ", ")
+				case ElicitationValueInteger:
+					value = strconv.FormatInt(int64(typed), 10)
+				case ElicitationValueNumber:
+					value = elicitationFloatText(float64(typed))
+				case ElicitationValueBoolean:
+					value = strconv.FormatBool(bool(typed))
+				}
+			}
+		}
+		answers = append(answers, TrustedUserAnswerField{
+			FieldLabel:     submitted.title,
+			SelectedOption: selectedOption,
+			Value:          value,
+			OptionLabel:    optionLabel,
+		})
+	}
+	return answers
+}
+
 // ReplyText is the user's reply for conversation history. Mask secrets
 // here, before the runtime event or durable journal can retain them.
 func (r *ElicitationRequest) ReplyText(response *ElicitationResponse) string {
@@ -455,25 +544,12 @@ func (r *ElicitationRequest) ReplyText(response *ElicitationResponse) string {
 	lines := []string{heading, ""}
 	switch response.Action {
 	case ElicitationResponseAccept:
-		for i := range r.Fields {
-			field := &r.Fields[i]
-			value, ok := response.Content[field.ID]
-			if !ok {
-				continue
-			}
-			title := field.Title
-			if field.CustomAnswerFor != nil {
-				if parent := r.fieldByID(*field.CustomAnswerFor); parent != nil {
-					if _, answered := response.Content[parent.ID]; !answered {
-						title = parent.Title
-					}
-				}
-			}
+		for _, submitted := range r.submittedFields(response.Content) {
 			text := "[hidden]"
-			if !r.FieldIsSecret(field) {
-				text = field.replyValueText(value)
+			if !r.FieldIsSecret(submitted.field) {
+				text = submitted.field.replyValueText(submitted.value)
 			}
-			lines = append(lines, title+": "+text)
+			lines = append(lines, submitted.title+": "+text)
 		}
 		if len(lines) == 2 {
 			lines = append(lines, "Accepted")

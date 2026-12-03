@@ -5,7 +5,13 @@
 #   between it and the target still have to be replayed one by one;
 #   go/scripts/rust-replay.py lists them (see "How to work" rule 6 in
 #   .agents/plans/go-port.md and .agents/docs/go-port/replay-brief.md).
-# already-applied: later Rust commits whose go/ changes landed early.
+# already-applied: later Rust commits whose go/ changes landed early. The
+#   replay skips them. None is listed now: 0fc96c573, b1200383e and
+#   e14e4a6fe were taken off on 2026-12-02 because overwriting a copy from a
+#   step's tip can undo an early change, so the replay visits them and
+#   applies the brief's "already there" rule instead; e818721b6 and
+#   8a8ea94d0, behind replayed-through, were checked and completed on
+#   2026-12-02.
 target b8e8ee11276d005b42f09823b7fc899c9e22c93e
-replayed-through 6266b85eb6f4d505a666dd06b6e94a1f577f9334
-already-applied 0fc96c573 b1200383e e14e4a6fe e818721b6 8a8ea94d0
+replayed-through 2b89a99575a9c643fbf741ee9dcd4af9ed903de0
+already-applied

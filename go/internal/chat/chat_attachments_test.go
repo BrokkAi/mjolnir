@@ -47,10 +47,69 @@ func tracked(text string, number uint64, image ClipboardImage) PromptPayload {
 	}
 }
 
+func TestMixedDraftRoundTripsAndEditsAtomicMarkers(t *testing.T) {
+	reference, err := core.NewFileAttachmentRef([]byte("file bytes"), "résumé.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := AttachedFileFromReference(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := PromptPayloadWithImage("   λ ", validAttachmentImage(t))
+	if strings.Contains(payload.EncodeDraft(), `"files"`) {
+		t.Fatal("an image-only draft names files")
+	}
+	cursor := insertFile(&payload.Text, &payload.Images, &payload.Files, 0, 1, file)
+	if cursor != len("[file 1: résumé.txt]") {
+		t.Fatalf("cursor = %d", cursor)
+	}
+	payload.Text += "   "
+	decoded, err := PromptPayloadDecodeDraft(payload.EncodeDraft())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload = decoded.Trimmed()
+	blocks := payload.ContentBlocks()
+	if len(blocks) != 3 || blocks[0].ResourceLink == nil || blocks[1].Text == nil ||
+		blocks[1].Text.Text != "   λ " || blocks[2].Image == nil {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	empty := PromptPayloadText("")
+	_, removed := replaceRange(&payload.Text, &payload.Images, &payload.Files, ByteRange{Start: 1, End: 2}, &empty)
+	removedBlocks, err := json.Marshal(removed.ContentBlocks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBlocks, err := json.Marshal([]schema.ContentBlock{fileReferenceBlock(&reference)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(removedBlocks, wantBlocks) {
+		t.Fatalf("removed blocks %s, want %s", removedBlocks, wantBlocks)
+	}
+	if payload.Text != "   λ [image 1]" {
+		t.Fatalf("text = %q", payload.Text)
+	}
+	oldEnd := len(payload.Text)
+	replaceRange(&payload.Text, &payload.Images, &payload.Files, ByteRange{Start: oldEnd, End: oldEnd}, &removed)
+	replaceRange(&payload.Text, &payload.Images, &payload.Files, ByteRange{Start: 0, End: 0}, &removed)
+	if payload.Text != "[file 2: résumé.txt]   λ [image 1][file 1: résumé.txt]" {
+		t.Fatalf("text = %q", payload.Text)
+	}
+	roundTrip, err := PromptPayloadDecodeDraft(payload.EncodeDraft())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !roundTrip.Equal(&payload) {
+		t.Fatalf("round trip %+v, want %+v", roundTrip, payload)
+	}
+}
+
 func TestUnicodeOffsetsAreBytes(t *testing.T) {
 	text := "λ"
 	var images []PromptImage
-	cursor := insertImage(&text, &images, len(text), 1, attachmentImage("a"))
+	cursor := insertImage(&text, &images, &[]PromptFile{}, len(text), 1, attachmentImage("a"))
 	if text != "λ[image 1]" {
 		t.Fatalf("text = %q", text)
 	}
@@ -63,7 +122,7 @@ func TestUnicodeOffsetsAreBytes(t *testing.T) {
 	insertedText := "é"
 	var insertedImages []PromptImage
 	replacement := PromptPayloadText("x")
-	_, removed := replaceRange(&insertedText, &insertedImages, ByteRange{Start: 0, End: 2}, &replacement)
+	_, removed := replaceRange(&insertedText, &insertedImages, &[]PromptFile{}, ByteRange{Start: 0, End: 2}, &replacement)
 	if removed.Text != "é" {
 		t.Fatalf("removed = %q", removed.Text)
 	}
@@ -79,7 +138,7 @@ func TestDeletingAnyMarkerByteRemovesTheWholeMarker(t *testing.T) {
 	text := payload.Text
 	images := append([]PromptImage(nil), payload.Images...)
 	empty := PromptPayloadText("")
-	_, removed := replaceRange(&text, &images, ByteRange{Start: markerEnd - 1, End: markerEnd}, &empty)
+	_, removed := replaceRange(&text, &images, &[]PromptFile{}, ByteRange{Start: markerEnd - 1, End: markerEnd}, &empty)
 	if text != "ab" {
 		t.Fatalf("text = %q", text)
 	}
@@ -95,7 +154,7 @@ func TestDeletingAnyMarkerByteRemovesTheWholeMarker(t *testing.T) {
 
 	text = payload.Text
 	images = append([]PromptImage(nil), payload.Images...)
-	replaceRange(&text, &images, ByteRange{Start: markerStart, End: markerStart + 1}, &empty)
+	replaceRange(&text, &images, &[]PromptFile{}, ByteRange{Start: markerStart, End: markerStart + 1}, &empty)
 	if text != "ab" {
 		t.Fatalf("text = %q", text)
 	}
@@ -117,7 +176,7 @@ func TestReplacementPreservesBytesAndReassignsYankedNumbers(t *testing.T) {
 	yanked := tracked("[image 1]", 1, attachmentImage("new"))
 	text := current.Text
 	images := current.Images
-	replaceRange(&text, &images, ByteRange{Start: 0, End: 1}, &yanked)
+	replaceRange(&text, &images, &[]PromptFile{}, ByteRange{Start: 0, End: 1}, &yanked)
 	if text != "[image 2][image 1]b" {
 		t.Fatalf("text = %q", text)
 	}
@@ -248,5 +307,31 @@ func TestDraftsRejectMoreThanTenImages(t *testing.T) {
 	}
 	if _, err := PromptPayloadDecodeDraft(payload.EncodeDraft()); err == nil {
 		t.Fatal("a draft with eleven images decoded")
+	}
+}
+
+// Stored drafts are serde_json's bytes: <, >, & and U+2028/U+2029 are written
+// as they are, where encoding/json would escape them.
+func TestDraftsEncodeTextAsSerdeJSONDoes(t *testing.T) {
+	text := ChatDraftPrefix + "<a> & b\u2028c\u2029"
+	payload := PromptPayloadText(text)
+	want := ChatDraftPrefix + `{"text":"` + text + `","images":[]}`
+	if got := payload.EncodeDraft(); got != want {
+		t.Fatalf("draft = %q, want %q", got, want)
+	}
+
+	chat := newTestChat()
+	chat.setInput("<a> & b\u2028c")
+	chat.beginSubmission("pending-1", SubmissionKindPrompt, PromptPayloadText("x<y>&\u2029"), "Sending")
+	saved := chat.Draft()
+	for _, raw := range []string{`{"text":"<a> & b` + "\u2028" + `c","images":[],"pending":[`, `"payload":{"text":"x<y>&` + "\u2029" + `","images":[]}`} {
+		if !strings.Contains(saved, raw) {
+			t.Fatalf("draft %q lacks %q", saved, raw)
+		}
+	}
+	for _, escaped := range []string{"\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"} {
+		if strings.Contains(saved, escaped) {
+			t.Fatalf("draft %q escapes %s", saved, escaped)
+		}
 	}
 }

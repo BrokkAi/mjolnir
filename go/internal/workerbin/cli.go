@@ -606,6 +606,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var restoreCheckpoint workerCommandRestoreCheckpoint
 	var discardQueued workerCommandDiscardQueuedPrompts
 	var installResource workerCommandInstallResource
+	var claudeMcp workerCommandClaudeMcp
 	var memoryMcp workerCommandMemoryMcp
 	mailboxHook := workerCommandMailboxHook{format: mailboxHookFormats[0]}
 	var mailboxRequest workerCommandMailboxRequest
@@ -615,6 +616,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		subtleSubagents:       true,
 	}
 	var diff workerCommandDiff
+	var bundle workerCommandBundle
 	var readFile workerCommandReadFile
 	var fetch workerCommandFetch
 	var storeFetch workerCommandStoreFetch
@@ -717,6 +719,13 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("install-resource", "Install one streamed resource directory on a remote target", false,
 			func(flags *pflag.FlagSet) { path(flags, &installResource.destination, "destination", "") },
 			func() workerCommand { return installResource }),
+		leaf("claude-mcp", "Serve selective worker utility tools over MCP stdio", false,
+			func(flags *pflag.FlagSet) {
+				path(flags, &claudeMcp.socket, "socket", "")
+				addClapArg(flags, clapParsedValue[core.HarnessKind]{&claudeMcp.harness, core.ParseHarnessKind}, clapArgSpec{
+					id: "harness", long: "harness", action: clapSet, required: true,
+				})
+			}, func() workerCommand { return claudeMcp }),
 		leaf("memory-mcp", "Serve project history tools over MCP stdio", false,
 			func(flags *pflag.FlagSet) {
 				addClapArg(flags, clapOptionValue[string]{&memoryMcp.root, parsePathValue}, clapArgSpec{
@@ -779,6 +788,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				})
 				flag(flags, &diff.json, "json", "Include the resolved base and HEAD commit in JSON output", false)
 			}, func() workerCommand { return diff }),
+		leaf("bundle", "Write the session's committed history as a Git bundle to standard output", false,
+			func(flags *pflag.FlagSet) {
+				path(flags, &bundle.repository, "repository", "")
+				optionalText(flags, &bundle.base, "base", "The commit the session started from, when the controller recorded one")
+				optionalText(flags, &bundle.branch, "branch", "The session branch, whose reflog names the commit it was created at")
+			}, func() workerCommand { return bundle }),
 		leaf("read-file", "Write one file from the session workspace to standard output", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &readFile.root, "root", "")

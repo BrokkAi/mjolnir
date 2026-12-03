@@ -20,7 +20,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -245,6 +248,7 @@ func (m *WorkerRunMode) UnmarshalJSON(data []byte) error {
 // WorkerLaunchConfig is serialized with deny_unknown_fields; see its
 // MarshalJSON and UnmarshalJSON for the defaults, aliases and omissions.
 type WorkerLaunchConfig struct {
+	AcceptedReloadOperationID *string
 	// CPUAccounting is chosen from the target locator, never from ambient
 	// container detection.
 	CPUAccounting CpuAccountingMode
@@ -261,7 +265,10 @@ type WorkerLaunchConfig struct {
 	// Resume/Restart; recovery preserves it in the relay.
 	GoalResumeRequest *string
 	RunMode           WorkerRunMode
-	SessionID         string
+	// SuspendCapture is the writer proof for the accepted suspend, performed
+	// before checkpoint recovery. Omitted when nil.
+	SuspendCapture *SuspendCapture
+	SessionID      string
 	// Subagents is the resolved delegation policy; independently controls
 	// MCP exposure and native suppression. Also read as "subagent_tools".
 	Subagents SubagentPolicy
@@ -341,8 +348,15 @@ type WorkerLaunchConfig struct {
 	ExcludedEnvironment   []string
 	Cwd                   string
 	AdditionalDirectories []string
-	NativeSessionID       *string
-	ProjectMemory         *ProjectMemoryLaunchConfig
+	// WritableDirectories is the ancestor and owner workspace roots that
+	// stay writable when a borrowed child's working_directory moves Cwd
+	// below its owner's checkout. The harness sandbox and ACP session grant
+	// them, but they are kept apart from AdditionalDirectories so
+	// multi-repository review discovery and Muse's single-repository check
+	// see only the repositories the session was launched with.
+	WritableDirectories []string
+	NativeSessionID     *string
+	ProjectMemory       *ProjectMemoryLaunchConfig
 	// ExecutionPolicy is target-level policy translated into
 	// harness-specific controls by the worker. Localhost and guardian SSH
 	// targets preserve configured approvals for harnesses that support them.
@@ -369,74 +383,80 @@ type WorkerLaunchConfig struct {
 }
 
 type workerLaunchConfigWireOut struct {
-	CPUAccounting         *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
-	NoGithubCredentials   bool                       `json:"no_github_credentials,omitempty"`
-	InitialCommands       []InitialWorkerCommand     `json:"initial_commands,omitempty"`
-	ReviewerLaunch        *ReviewerLaunchConfig      `json:"reviewer_launch,omitempty"`
-	GoalResumeRequest     *string                    `json:"goal_resume_request,omitempty"`
-	RunMode               WorkerRunMode              `json:"run_mode"`
-	SessionID             string                     `json:"session_id"`
-	Subagents             SubagentPolicy             `json:"subagents"`
-	HandbackTool          bool                       `json:"handback_tool"`
-	SubagentKind          *SubagentKind              `json:"subagent_kind,omitempty"`
-	Orchestrator          bool                       `json:"supervisor,omitempty"`
-	OrchestratorsEnabled  bool                       `json:"supervisors_enabled,omitempty"`
-	AgentMailboxesEnabled bool                       `json:"agent_mailboxes_enabled"`
-	SubtleSubagents       *bool                      `json:"subtle_subagents,omitempty"`
-	Oracle                bool                       `json:"oracle,omitempty"`
-	InitialModel          *string                    `json:"initial_model,omitempty"`
-	ReviewTrigger         ReviewTrigger              `json:"review_trigger"`
-	TargetEnvironment     map[string]string          `json:"target_environment,omitempty"`
-	SeedImageEnvironment  bool                       `json:"seed_image_environment"`
-	Harness               HarnessKind                `json:"harness"`
-	HarnessHome           string                     `json:"harness_home"`
-	AuthenticationMarker  *string                    `json:"authentication_marker,omitempty"`
-	BridgeCommand         string                     `json:"bridge_command"`
-	BridgeArgs            []string                   `json:"bridge_args"`
-	HarnessRuntime        HarnessRuntimePolicy       `json:"harness_runtime,omitempty"`
-	Environment           map[string]string          `json:"environment"`
-	ExcludedEnvironment   []string                   `json:"excluded_environment,omitempty"`
-	Cwd                   string                     `json:"cwd"`
-	AdditionalDirectories []string                   `json:"additional_directories"`
-	NativeSessionID       *string                    `json:"native_session_id"`
-	ProjectMemory         *ProjectMemoryLaunchConfig `json:"project_memory,omitempty"`
-	ExecutionPolicy       ExecutionPolicy            `json:"execution_policy"`
-	ClaudePermissionMode  *ClaudePermissionMode      `json:"claude_permission_mode,omitempty"`
-	MjolnirGuardian       *bool                      `json:"mjolnir_guardian,omitempty"`
+	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id,omitempty"`
+	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
+	NoGithubCredentials       bool                       `json:"no_github_credentials,omitempty"`
+	InitialCommands           []InitialWorkerCommand     `json:"initial_commands,omitempty"`
+	ReviewerLaunch            *ReviewerLaunchConfig      `json:"reviewer_launch,omitempty"`
+	GoalResumeRequest         *string                    `json:"goal_resume_request,omitempty"`
+	RunMode                   WorkerRunMode              `json:"run_mode"`
+	SuspendCapture            *SuspendCapture            `json:"suspend_capture,omitempty"`
+	SessionID                 string                     `json:"session_id"`
+	Subagents                 SubagentPolicy             `json:"subagents"`
+	HandbackTool              bool                       `json:"handback_tool"`
+	SubagentKind              *SubagentKind              `json:"subagent_kind,omitempty"`
+	Orchestrator              bool                       `json:"supervisor,omitempty"`
+	OrchestratorsEnabled      bool                       `json:"supervisors_enabled,omitempty"`
+	AgentMailboxesEnabled     bool                       `json:"agent_mailboxes_enabled"`
+	SubtleSubagents           *bool                      `json:"subtle_subagents,omitempty"`
+	Oracle                    bool                       `json:"oracle,omitempty"`
+	InitialModel              *string                    `json:"initial_model,omitempty"`
+	ReviewTrigger             ReviewTrigger              `json:"review_trigger"`
+	TargetEnvironment         map[string]string          `json:"target_environment,omitempty"`
+	SeedImageEnvironment      bool                       `json:"seed_image_environment"`
+	Harness                   HarnessKind                `json:"harness"`
+	HarnessHome               string                     `json:"harness_home"`
+	AuthenticationMarker      *string                    `json:"authentication_marker,omitempty"`
+	BridgeCommand             string                     `json:"bridge_command"`
+	BridgeArgs                []string                   `json:"bridge_args"`
+	HarnessRuntime            HarnessRuntimePolicy       `json:"harness_runtime,omitempty"`
+	Environment               map[string]string          `json:"environment"`
+	ExcludedEnvironment       []string                   `json:"excluded_environment,omitempty"`
+	Cwd                       string                     `json:"cwd"`
+	AdditionalDirectories     []string                   `json:"additional_directories"`
+	WritableDirectories       []string                   `json:"writable_directories,omitempty"`
+	NativeSessionID           *string                    `json:"native_session_id"`
+	ProjectMemory             *ProjectMemoryLaunchConfig `json:"project_memory,omitempty"`
+	ExecutionPolicy           ExecutionPolicy            `json:"execution_policy"`
+	ClaudePermissionMode      *ClaudePermissionMode      `json:"claude_permission_mode,omitempty"`
+	MjolnirGuardian           *bool                      `json:"mjolnir_guardian,omitempty"`
 }
 
 func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 	out := workerLaunchConfigWireOut{
-		NoGithubCredentials:   c.NoGithubCredentials,
-		InitialCommands:       c.InitialCommands,
-		ReviewerLaunch:        c.ReviewerLaunch,
-		GoalResumeRequest:     c.GoalResumeRequest,
-		RunMode:               c.RunMode,
-		SessionID:             c.SessionID,
-		Subagents:             c.Subagents,
-		HandbackTool:          c.HandbackTool,
-		SubagentKind:          c.SubagentKind,
-		Orchestrator:          c.Orchestrator,
-		OrchestratorsEnabled:  c.OrchestratorsEnabled,
-		AgentMailboxesEnabled: c.AgentMailboxesEnabled,
-		Oracle:                c.Oracle,
-		InitialModel:          c.InitialModel,
-		ReviewTrigger:         c.ReviewTrigger,
-		TargetEnvironment:     c.TargetEnvironment,
-		SeedImageEnvironment:  c.SeedImageEnvironment,
-		Harness:               c.Harness,
-		HarnessHome:           c.HarnessHome,
-		AuthenticationMarker:  c.AuthenticationMarker,
-		BridgeCommand:         c.BridgeCommand,
-		BridgeArgs:            workerLaunchNonNilSlice(c.BridgeArgs),
-		HarnessRuntime:        c.HarnessRuntime,
-		Environment:           workerLaunchNonNilMap(c.Environment),
-		ExcludedEnvironment:   c.ExcludedEnvironment,
-		Cwd:                   c.Cwd,
-		AdditionalDirectories: workerLaunchNonNilSlice(c.AdditionalDirectories),
-		NativeSessionID:       c.NativeSessionID,
-		ProjectMemory:         c.ProjectMemory,
-		ExecutionPolicy:       c.ExecutionPolicy,
+		AcceptedReloadOperationID: c.AcceptedReloadOperationID,
+		NoGithubCredentials:       c.NoGithubCredentials,
+		InitialCommands:           c.InitialCommands,
+		ReviewerLaunch:            c.ReviewerLaunch,
+		GoalResumeRequest:         c.GoalResumeRequest,
+		RunMode:                   c.RunMode,
+		SuspendCapture:            c.SuspendCapture,
+		SessionID:                 c.SessionID,
+		Subagents:                 c.Subagents,
+		HandbackTool:              c.HandbackTool,
+		SubagentKind:              c.SubagentKind,
+		Orchestrator:              c.Orchestrator,
+		OrchestratorsEnabled:      c.OrchestratorsEnabled,
+		AgentMailboxesEnabled:     c.AgentMailboxesEnabled,
+		Oracle:                    c.Oracle,
+		InitialModel:              c.InitialModel,
+		ReviewTrigger:             c.ReviewTrigger,
+		TargetEnvironment:         c.TargetEnvironment,
+		SeedImageEnvironment:      c.SeedImageEnvironment,
+		Harness:                   c.Harness,
+		HarnessHome:               c.HarnessHome,
+		AuthenticationMarker:      c.AuthenticationMarker,
+		BridgeCommand:             c.BridgeCommand,
+		BridgeArgs:                workerLaunchNonNilSlice(c.BridgeArgs),
+		HarnessRuntime:            c.HarnessRuntime,
+		Environment:               workerLaunchNonNilMap(c.Environment),
+		ExcludedEnvironment:       c.ExcludedEnvironment,
+		Cwd:                       c.Cwd,
+		AdditionalDirectories:     workerLaunchNonNilSlice(c.AdditionalDirectories),
+		WritableDirectories:       c.WritableDirectories,
+		NativeSessionID:           c.NativeSessionID,
+		ProjectMemory:             c.ProjectMemory,
+		ExecutionPolicy:           c.ExecutionPolicy,
 	}
 	if !c.CPUAccounting.IsProcessTree() {
 		mode := c.CPUAccounting
@@ -454,48 +474,78 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		guardian := c.MjolnirGuardian
 		out.MjolnirGuardian = &guardian
 	}
-	return json.Marshal(out)
+	return SerdeJSON(out)
 }
 
 type workerLaunchConfigWireIn struct {
-	CPUAccounting         *CpuAccountingMode         `json:"cpu_accounting"`
-	NoGithubCredentials   bool                       `json:"no_github_credentials"`
-	InitialCommands       []InitialWorkerCommand     `json:"initial_commands"`
-	ReviewerLaunch        *ReviewerLaunchConfig      `json:"reviewer_launch"`
-	GoalResumeRequest     *string                    `json:"goal_resume_request"`
-	RunMode               WorkerRunMode              `json:"run_mode"`
-	SessionID             *string                    `json:"session_id"`
-	Subagents             json.RawMessage            `json:"subagents"`
-	SubagentTools         json.RawMessage            `json:"subagent_tools"`
-	HandbackTool          bool                       `json:"handback_tool"`
-	SubagentKind          *SubagentKind              `json:"subagent_kind"`
-	Orchestrator          bool                       `json:"supervisor"`
-	OrchestratorsEnabled  bool                       `json:"supervisors_enabled"`
-	AgentMailboxesEnabled *bool                      `json:"agent_mailboxes_enabled"`
-	SubtleSubagents       *bool                      `json:"subtle_subagents"`
-	Oracle                bool                       `json:"oracle"`
-	InitialModel          *string                    `json:"initial_model"`
-	ReviewCapture         bool                       `json:"review_capture"`
-	ReviewTrigger         *ReviewTrigger             `json:"review_trigger"`
-	TargetEnvironment     map[string]string          `json:"target_environment"`
-	SeedImageEnvironment  bool                       `json:"seed_image_environment"`
-	Harness               *HarnessKind               `json:"harness"`
-	HarnessHome           string                     `json:"harness_home"`
-	AuthenticationMarker  *string                    `json:"authentication_marker"`
-	BridgeCommand         *string                    `json:"bridge_command"`
-	BridgeArgs            *[]string                  `json:"bridge_args"`
-	HarnessRuntime        HarnessRuntimePolicy       `json:"harness_runtime"`
-	Environment           *map[string]string         `json:"environment"`
-	ExcludedEnvironment   []string                   `json:"excluded_environment"`
-	Cwd                   *string                    `json:"cwd"`
-	AdditionalDirectories []string                   `json:"additional_directories"`
-	NativeSessionID       *string                    `json:"native_session_id"`
-	ProjectMemory         *ProjectMemoryLaunchConfig `json:"project_memory"`
-	ExecutionPolicy       json.RawMessage            `json:"execution_policy"`
-	ForceUnrestrictedMode json.RawMessage            `json:"force_unrestricted_mode"`
-	ClaudePermissionMode  *ClaudePermissionMode      `json:"claude_permission_mode"`
-	MjolnirGuardian       *bool                      `json:"mjolnir_guardian"`
-	ObservePolicy         json.RawMessage            `json:"observe_policy"`
+	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id"`
+	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting"`
+	NoGithubCredentials       bool                       `json:"no_github_credentials"`
+	InitialCommands           []InitialWorkerCommand     `json:"initial_commands"`
+	ReviewerLaunch            *ReviewerLaunchConfig      `json:"reviewer_launch"`
+	GoalResumeRequest         *string                    `json:"goal_resume_request"`
+	RunMode                   WorkerRunMode              `json:"run_mode"`
+	SuspendCapture            *SuspendCapture            `json:"suspend_capture"`
+	SessionID                 *string                    `json:"session_id"`
+	Subagents                 json.RawMessage            `json:"subagents"`
+	SubagentTools             json.RawMessage            `json:"subagent_tools"`
+	HandbackTool              bool                       `json:"handback_tool"`
+	SubagentKind              *SubagentKind              `json:"subagent_kind"`
+	Orchestrator              bool                       `json:"supervisor"`
+	OrchestratorsEnabled      bool                       `json:"supervisors_enabled"`
+	AgentMailboxesEnabled     *bool                      `json:"agent_mailboxes_enabled"`
+	SubtleSubagents           *bool                      `json:"subtle_subagents"`
+	Oracle                    bool                       `json:"oracle"`
+	InitialModel              *string                    `json:"initial_model"`
+	ReviewCapture             bool                       `json:"review_capture"`
+	ReviewTrigger             *ReviewTrigger             `json:"review_trigger"`
+	TargetEnvironment         map[string]string          `json:"target_environment"`
+	SeedImageEnvironment      bool                       `json:"seed_image_environment"`
+	Harness                   *HarnessKind               `json:"harness"`
+	HarnessHome               string                     `json:"harness_home"`
+	AuthenticationMarker      *string                    `json:"authentication_marker"`
+	BridgeCommand             *string                    `json:"bridge_command"`
+	BridgeArgs                *[]string                  `json:"bridge_args"`
+	HarnessRuntime            HarnessRuntimePolicy       `json:"harness_runtime"`
+	Environment               *map[string]string         `json:"environment"`
+	ExcludedEnvironment       []string                   `json:"excluded_environment"`
+	Cwd                       *string                    `json:"cwd"`
+	AdditionalDirectories     []string                   `json:"additional_directories"`
+	WritableDirectories       json.RawMessage            `json:"writable_directories"`
+	NativeSessionID           *string                    `json:"native_session_id"`
+	ProjectMemory             *ProjectMemoryLaunchConfig `json:"project_memory"`
+	ExecutionPolicy           json.RawMessage            `json:"execution_policy"`
+	ForceUnrestrictedMode     json.RawMessage            `json:"force_unrestricted_mode"`
+	ClaudePermissionMode      *ClaudePermissionMode      `json:"claude_permission_mode"`
+	MjolnirGuardian           *bool                      `json:"mjolnir_guardian"`
+	ObservePolicy             json.RawMessage            `json:"observe_policy"`
+}
+
+// workerLaunchPathList reads a `#[serde(default)] Vec<PathBuf>`: absent is
+// empty, and serde refuses null for the list and for each path.
+func workerLaunchPathList(raw json.RawMessage, field string) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, fmt.Errorf("invalid type: null for field `%s`, expected a sequence", field)
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, fmt.Errorf("field `%s`: %w", field, err)
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if bytes.Equal(bytes.TrimSpace(entry), []byte("null")) {
+			return nil, fmt.Errorf("invalid type: null in field `%s`, expected a path string", field)
+		}
+		var path string
+		if err := json.Unmarshal(entry, &path); err != nil {
+			return nil, fmt.Errorf("field `%s`: %w", field, err)
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
 }
 
 func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
@@ -518,6 +568,10 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("missing field `environment`")
 	case in.Cwd == nil:
 		return fmt.Errorf("missing field `cwd`")
+	}
+	writableDirectories, err := workerLaunchPathList(in.WritableDirectories, "writable_directories")
+	if err != nil {
+		return err
 	}
 	subagentsRaw := in.Subagents
 	if in.SubagentTools != nil {
@@ -548,41 +602,44 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out := WorkerLaunchConfig{
-		CPUAccounting:         CpuAccountingModeProcessTree,
-		NoGithubCredentials:   in.NoGithubCredentials,
-		InitialCommands:       in.InitialCommands,
-		ReviewerLaunch:        in.ReviewerLaunch,
-		GoalResumeRequest:     in.GoalResumeRequest,
-		RunMode:               in.RunMode,
-		SessionID:             *in.SessionID,
-		Subagents:             subagents,
-		HandbackTool:          in.HandbackTool,
-		SubagentKind:          in.SubagentKind,
-		Orchestrator:          in.Orchestrator,
-		OrchestratorsEnabled:  in.OrchestratorsEnabled,
-		AgentMailboxesEnabled: defaultAgentMailboxesEnabled(),
-		SubtleSubagents:       defaultSubtleSubagents(),
-		Oracle:                in.Oracle,
-		InitialModel:          in.InitialModel,
-		ReviewCapture:         in.ReviewCapture,
-		ReviewTrigger:         ReviewTriggerOff,
-		TargetEnvironment:     in.TargetEnvironment,
-		SeedImageEnvironment:  in.SeedImageEnvironment,
-		Harness:               *in.Harness,
-		HarnessHome:           in.HarnessHome,
-		AuthenticationMarker:  in.AuthenticationMarker,
-		BridgeCommand:         *in.BridgeCommand,
-		BridgeArgs:            *in.BridgeArgs,
-		HarnessRuntime:        in.HarnessRuntime,
-		Environment:           *in.Environment,
-		ExcludedEnvironment:   in.ExcludedEnvironment,
-		Cwd:                   *in.Cwd,
-		AdditionalDirectories: in.AdditionalDirectories,
-		NativeSessionID:       in.NativeSessionID,
-		ProjectMemory:         in.ProjectMemory,
-		ExecutionPolicy:       policy,
-		ClaudePermissionMode:  ClaudePermissionModeAuto,
-		MjolnirGuardian:       true,
+		AcceptedReloadOperationID: in.AcceptedReloadOperationID,
+		CPUAccounting:             CpuAccountingModeProcessTree,
+		NoGithubCredentials:       in.NoGithubCredentials,
+		InitialCommands:           in.InitialCommands,
+		ReviewerLaunch:            in.ReviewerLaunch,
+		GoalResumeRequest:         in.GoalResumeRequest,
+		RunMode:                   in.RunMode,
+		SuspendCapture:            in.SuspendCapture,
+		SessionID:                 *in.SessionID,
+		Subagents:                 subagents,
+		HandbackTool:              in.HandbackTool,
+		SubagentKind:              in.SubagentKind,
+		Orchestrator:              in.Orchestrator,
+		OrchestratorsEnabled:      in.OrchestratorsEnabled,
+		AgentMailboxesEnabled:     defaultAgentMailboxesEnabled(),
+		SubtleSubagents:           defaultSubtleSubagents(),
+		Oracle:                    in.Oracle,
+		InitialModel:              in.InitialModel,
+		ReviewCapture:             in.ReviewCapture,
+		ReviewTrigger:             ReviewTriggerOff,
+		TargetEnvironment:         in.TargetEnvironment,
+		SeedImageEnvironment:      in.SeedImageEnvironment,
+		Harness:                   *in.Harness,
+		HarnessHome:               in.HarnessHome,
+		AuthenticationMarker:      in.AuthenticationMarker,
+		BridgeCommand:             *in.BridgeCommand,
+		BridgeArgs:                *in.BridgeArgs,
+		HarnessRuntime:            in.HarnessRuntime,
+		Environment:               *in.Environment,
+		ExcludedEnvironment:       in.ExcludedEnvironment,
+		Cwd:                       *in.Cwd,
+		AdditionalDirectories:     in.AdditionalDirectories,
+		WritableDirectories:       writableDirectories,
+		NativeSessionID:           in.NativeSessionID,
+		ProjectMemory:             in.ProjectMemory,
+		ExecutionPolicy:           policy,
+		ClaudePermissionMode:      ClaudePermissionModeAuto,
+		MjolnirGuardian:           true,
 	}
 	if in.CPUAccounting != nil {
 		out.CPUAccounting = *in.CPUAccounting
@@ -776,8 +833,9 @@ type ReviewerLaunchConfig struct {
 	Harness       HarnessKind `json:"harness"`
 	BridgeCommand string      `json:"bridge_command"`
 	BridgeArgs    []string    `json:"bridge_args"`
-	// Environment is the harness environment without its home variable: the
-	// worker fills that in from the staged reviewer directory it owns.
+	// Environment is read only, for records written before the launch took
+	// the profile's environment from the live profile. It is never written
+	// again: the values were resolved secrets that the record outlived.
 	Environment map[string]string `json:"environment"`
 	// ExcludedEnvironment is the variables the worker removes from the
 	// reviewer's environment after it adds the target's login environment;
@@ -798,12 +856,16 @@ type ReviewerLaunchConfig struct {
 	MCPServers []ReviewMcpServer `json:"mcp_servers,omitempty"`
 }
 
+// MarshalJSON never writes Environment (serde's skip_serializing).
 func (c ReviewerLaunchConfig) MarshalJSON() ([]byte, error) {
 	type plain ReviewerLaunchConfig
 	value := plain(c)
 	value.BridgeArgs = workerLaunchNonNilSlice(value.BridgeArgs)
-	value.Environment = workerLaunchNonNilMap(value.Environment)
-	return json.Marshal(value)
+	return json.Marshal(struct {
+		plain
+		// Shadows plain's environment member, which is never written.
+		Environment *struct{} `json:"environment,omitempty"`
+	}{plain: value})
 }
 
 func (c *ReviewerLaunchConfig) UnmarshalJSON(data []byte) error {
@@ -1020,19 +1082,42 @@ func (c *WorkerLaunchConfig) Write(path string) error {
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return err
 	}
-	// serde_json::to_vec_pretty: two-space indent, no HTML escapes.
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(c); err != nil {
+	body, err := SerdeJSONPretty(c)
+	if err != nil {
 		return err
 	}
-	body := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
-	if err := os.WriteFile(path, body, 0o666); err != nil {
+	id, err := NewCommandID("write")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	temporary := filepath.Join(parent, ".launch-"+id+".tmp")
+	created := false
+	err = func() error {
+		file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		created = true
+		if _, err := file.Write(body); err != nil {
+			file.Close()
+			return err
+		}
+		if err := file.Sync(); err != nil {
+			file.Close()
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(temporary, path); err != nil {
+			return err
+		}
+		return SyncDirectory(parent)
+	}()
+	if err != nil && created {
+		_ = os.Remove(temporary)
+	}
+	return err
 }
 
 // WorkerExecutableDigest is the content address of a worker executable.
@@ -1173,6 +1258,41 @@ func workerLaunchDecodeStrict(data []byte, v any, required ...string) error {
 	return nil
 }
 
+// workerLaunchRequireExactKeys is deny_unknown_fields over exact member
+// names. Go's decoder matches a member to a field ignoring case, so
+// DisallowUnknownFields alone lets `CLEAR_GITHUB_TOKEN` through where serde
+// refuses it; serde also refuses a null element of a `Vec<String>`, which Go
+// reads as "". stringLists names the members that are string lists.
+func workerLaunchRequireExactKeys(data []byte, structType reflect.Type, stringLists ...string) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return err
+	}
+	known, _ := transcriptFields(structType)
+	names := make([]string, 0, len(object))
+	for name := range object {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !slices.Contains(known, name) {
+			return fmt.Errorf("unknown field `%s`, %s", name, transcriptExpected(known))
+		}
+	}
+	for _, name := range stringLists {
+		var elements []json.RawMessage
+		if err := json.Unmarshal(object[name], &elements); err != nil {
+			continue // not a list: the decoder reports it
+		}
+		for _, element := range elements {
+			if string(bytes.TrimSpace(element)) == "null" {
+				return errors.New("invalid type: null, expected a string")
+			}
+		}
+	}
+	return nil
+}
+
 // workerLaunchNonNilSlice keeps a nil slice serializing as `[]`, as an empty
 // Rust Vec does.
 func workerLaunchNonNilSlice[T any](values []T) []T {
@@ -1189,4 +1309,117 @@ func workerLaunchNonNilMap[K comparable, V any](values map[K]V) map[K]V {
 		return map[K]V{}
 	}
 	return values
+}
+
+// ReloadCandidatesDir is the directory under a worker root that holds staged
+// in-place reload candidates.
+const ReloadCandidatesDir = "reload-candidates"
+
+// PendingReloadFile is the write-ahead record of a committed in-place
+// reload.
+const PendingReloadFile = "pending-reload.json"
+
+// ReloadCandidateManifestFile is the manifest inside a reload candidate.
+const ReloadCandidateManifestFile = "manifest.json"
+
+// ValidateCandidateID refuses a reload candidate ID that could name anything
+// but one directory entry.
+func ValidateCandidateID(candidateID string) error {
+	if candidateID == "" || candidateID == "." || candidateID == ".." || strings.ContainsAny(candidateID, "/\\:\x00") {
+		return errors.New("unsafe reload candidate ID")
+	}
+	return nil
+}
+
+// ReloadSharedLogin is the shared login a reload candidate links, serialized
+// with deny_unknown_fields.
+type ReloadSharedLogin struct {
+	RelativeMarker string `json:"relative_marker"`
+	SourcePath     string `json:"source_path"`
+}
+
+func (l *ReloadSharedLogin) UnmarshalJSON(data []byte) error {
+	type plain ReloadSharedLogin
+	var wire plain
+	// serde refuses null for every field that is not an Option, and an
+	// unknown field (deny_unknown_fields).
+	if err := relayRequireKeys(data, reflect.TypeFor[ReloadSharedLogin](), "relative_marker", "source_path"); err != nil {
+		return err
+	}
+	if err := workerLaunchRequireExactKeys(data, reflect.TypeFor[ReloadSharedLogin]()); err != nil {
+		return err
+	}
+	if err := workerLaunchDecodeStrict(data, &wire); err != nil {
+		return err
+	}
+	*l = ReloadSharedLogin(wire)
+	return nil
+}
+
+// ReloadCandidateManifest describes a staged reload candidate, serialized
+// with deny_unknown_fields.
+type ReloadCandidateManifest struct {
+	OperationID       string             `json:"operation_id"`
+	ExpectedStoreID   string             `json:"expected_store_id"`
+	CandidateID       string             `json:"candidate_id"`
+	Harness           HarnessKind        `json:"harness"`
+	TargetProfileHome string             `json:"target_profile_home"`
+	ClearPaths        []string           `json:"clear_paths"`
+	ProtectedPaths    []string           `json:"protected_paths"`
+	SharedLogin       *ReloadSharedLogin `json:"shared_login,omitempty"`
+	ClearGithubToken  bool               `json:"clear_github_token"`
+}
+
+// MarshalJSON writes empty path lists as [], as serde writes the Vecs.
+func (m ReloadCandidateManifest) MarshalJSON() ([]byte, error) {
+	type plain ReloadCandidateManifest
+	v := plain(m)
+	v.ClearPaths = workerLaunchNonNilSlice(v.ClearPaths)
+	v.ProtectedPaths = workerLaunchNonNilSlice(v.ProtectedPaths)
+	return relayMarshalJSON(v)
+}
+
+func (m *ReloadCandidateManifest) UnmarshalJSON(data []byte) error {
+	type plain ReloadCandidateManifest
+	var wire plain
+	// serde refuses null for every field that is not an Option, and an
+	// unknown field (deny_unknown_fields).
+	if err := relayRequireKeys(data, reflect.TypeFor[ReloadCandidateManifest](), "operation_id", "expected_store_id", "candidate_id", "harness", "target_profile_home", "clear_paths", "protected_paths"); err != nil {
+		return err
+	}
+	if err := workerLaunchRequireExactKeys(data, reflect.TypeFor[ReloadCandidateManifest](), "clear_paths", "protected_paths"); err != nil {
+		return err
+	}
+	if err := workerLaunchDecodeStrict(data, &wire); err != nil {
+		return err
+	}
+	*m = ReloadCandidateManifest(wire)
+	return nil
+}
+
+// PendingInPlaceReload is the write-ahead record of a committed in-place
+// reload, serialized with deny_unknown_fields.
+type PendingInPlaceReload struct {
+	OperationID     string  `json:"operation_id"`
+	ExpectedStoreID string  `json:"expected_store_id"`
+	CandidateID     string  `json:"candidate_id"`
+	GitSetupName    *string `json:"git_setup_name,omitempty"`
+}
+
+func (p *PendingInPlaceReload) UnmarshalJSON(data []byte) error {
+	type plain PendingInPlaceReload
+	var wire plain
+	// serde refuses null for every field that is not an Option, and an
+	// unknown field (deny_unknown_fields).
+	if err := relayRequireKeys(data, reflect.TypeFor[PendingInPlaceReload](), "operation_id", "expected_store_id", "candidate_id"); err != nil {
+		return err
+	}
+	if err := workerLaunchRequireExactKeys(data, reflect.TypeFor[PendingInPlaceReload]()); err != nil {
+		return err
+	}
+	if err := workerLaunchDecodeStrict(data, &wire); err != nil {
+		return err
+	}
+	*p = PendingInPlaceReload(wire)
+	return nil
 }

@@ -201,6 +201,19 @@ func TestPinnedPlanPermissionsWaitForConsentAndSelectExactBridgeOptions(t *testi
 			if got := jsonAt(answer, "result", "outcome", "optionId"); got != step.expected {
 				t.Fatalf("%s %s: selected %v, want %s", harness, step.action, got, step.expected)
 			}
+			var permissionDecision *core.ManualPermissionDecision
+			for found := false; !found; {
+				if event, ok := probe.event().(core.RuntimeEventElicitationResolved); ok && event.ElicitationID == request.ID {
+					permissionDecision, found = event.PermissionDecision, true
+				}
+			}
+			want := core.ManualPermissionDecisionRejected
+			if step.action == "implement" {
+				want = core.ManualPermissionDecisionAllowed
+			}
+			if permissionDecision == nil || *permissionDecision != want {
+				t.Fatalf("%s %s: permission decision %v, want %s", harness, step.action, permissionDecision, want)
+			}
 		}
 		probe.close()
 	}
@@ -524,7 +537,7 @@ func offeredChoices(t *testing.T, request any, policy core.ExecutionPolicy) [][2
 	t.Helper()
 	decoded := decodeAs[schema.RequestPermissionRequest](t, request)
 	var choices [][2]string
-	for _, choice := range permissionChoices(&decoded, planPermissionRecognize(&decoded, core.HarnessKindClaude), claudeEnforcement(policy)).choices {
+	for _, choice := range permissionChoices(&decoded, planPermissionRecognize(&decoded, core.HarnessKindClaude), claudeEnforcement(policy), false).choices {
 		choices = append(choices, [2]string{string(choice.optionID), choice.title})
 	}
 	return choices

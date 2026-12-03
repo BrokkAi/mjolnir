@@ -14,10 +14,18 @@ import (
 )
 
 type TargetRuntimeSettings struct {
-	Kind            string            `json:"kind"`
-	Connection      TargetConnection  `json:"connection"`
-	ExecutionPolicy ExecutionPolicy   `json:"execution_policy"`
-	Environment     map[string]string `json:"environment"`
+	Kind            string           `json:"kind"`
+	Connection      TargetConnection `json:"connection"`
+	ExecutionPolicy ExecutionPolicy  `json:"execution_policy"`
+	// Environment is the literal target environment entries. Values that
+	// name a secret live in EnvironmentReferences, never here.
+	Environment map[string]string `json:"environment"`
+	// EnvironmentReferences is the entries whose value is read from the
+	// daemon's environment or secrets file at launch. Only the reference is
+	// persisted: the resolved secret must not reach SQLite, API responses,
+	// or container metadata, and a rotated secret applies at the next
+	// launch.
+	EnvironmentReferences map[string]EnvironmentValue `json:"environment_references,omitempty"`
 	// ToolCache is the shared native build caches selected when this
 	// environment was created. Container mounts cannot follow subsequent
 	// machine configuration edits.
@@ -32,7 +40,8 @@ func (s *TargetRuntimeSettings) UnmarshalJSON(data []byte) error {
 	type plain TargetRuntimeSettings
 	aux := struct {
 		*plain
-		Connection stateUnionJSON[TargetConnection] `json:"connection"`
+		Connection            stateUnionJSON[TargetConnection] `json:"connection"`
+		EnvironmentReferences json.RawMessage                  `json:"environment_references"`
 	}{plain: (*plain)(s)}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -41,7 +50,43 @@ func (s *TargetRuntimeSettings) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("missing field `connection`")
 	}
 	s.Connection = aux.Connection.V
+	s.EnvironmentReferences = nil
+	if aux.EnvironmentReferences != nil {
+		var raw map[string]json.RawMessage
+		if bytes.Equal(bytes.TrimSpace(aux.EnvironmentReferences), []byte("null")) || json.Unmarshal(aux.EnvironmentReferences, &raw) != nil {
+			return fmt.Errorf("invalid type: %s, expected a map", serdeUnexpected(aux.EnvironmentReferences))
+		}
+		references := make(map[string]EnvironmentValue, len(raw))
+		for _, key := range sortedKeys(raw) {
+			value, err := UnmarshalEnvironmentValueJSON(raw[key])
+			if err != nil {
+				return err
+			}
+			references[key] = value
+		}
+		s.EnvironmentReferences = references
+	}
 	return nil
+}
+
+// LaunchEnvironment is the target environment as a launch delivers it: the
+// literal entries and the current value of every reference. This is the
+// only place a recorded reference becomes a value, so a rotated secret
+// applies at the next launch and a reference that no longer resolves fails
+// by name.
+func (s *TargetRuntimeSettings) LaunchEnvironment() (map[string]string, error) {
+	environment := maps.Clone(s.Environment)
+	if environment == nil {
+		environment = map[string]string{}
+	}
+	if len(s.EnvironmentReferences) > 0 {
+		references := EnvironmentFromSources(maps.Clone(s.EnvironmentReferences))
+		if err := references.EnsureResolved(); err != nil {
+			return nil, err
+		}
+		maps.Copy(environment, references.IntoResolved())
+	}
+	return environment, nil
 }
 
 // IsYolo reports whether the harness runs without approvals here: the
@@ -328,17 +373,25 @@ func TargetRuntimeSettingsFromTemplate(template TargetTemplate) TargetRuntimeSet
 		}
 	}
 	environment := map[string]string{}
+	var environmentReferences map[string]EnvironmentValue
 	if container := template.Container(); container != nil {
-		environment = maps.Clone(container.Environment.Resolved())
-		if environment == nil {
-			environment = map[string]string{}
+		for key, source := range container.Environment.Sources() {
+			if literal, ok := source.(EnvironmentValueLiteral); ok {
+				environment[key] = literal.Value
+				continue
+			}
+			if environmentReferences == nil {
+				environmentReferences = map[string]EnvironmentValue{}
+			}
+			environmentReferences[key] = source
 		}
 	}
 	return TargetRuntimeSettings{
-		Kind:            template.KindName(),
-		Connection:      connection,
-		ExecutionPolicy: template.ExecutionPolicy(),
-		Environment:     environment,
+		Kind:                  template.KindName(),
+		Connection:            connection,
+		ExecutionPolicy:       template.ExecutionPolicy(),
+		Environment:           environment,
+		EnvironmentReferences: environmentReferences,
 	}
 }
 

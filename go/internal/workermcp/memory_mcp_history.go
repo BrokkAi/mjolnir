@@ -241,7 +241,12 @@ func (r *historyShutdownReader) Close() error {
 	return nil
 }
 
-// historyToolDefinitions is the MCP definitions of the history tools.
+// historyToolDefinitions is the MCP definitions of the history tools:
+// `search_history` and `read_session`. `get_session_brief`,
+// `search_sessions`, and `search_session` still dispatch through
+// historyClient.call for resumed transcripts and older workers; retire
+// their variants and handlers once RelayMinProtocolVersion >=
+// RelayReadSessionV2Protocol.
 func historyToolDefinitions() []any {
 	type member = jsonvalue.Member
 	integer := func(members ...member) jsonvalue.Object {
@@ -249,8 +254,7 @@ func historyToolDefinitions() []any {
 	}
 	page := integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 100}, member{Key: "default", Value: 20})
 	chars := integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 64000}, member{Key: "default", Value: 16000})
-	id := jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: "Session ID returned by a history tool."}}
-	text := jsonvalue.Object{{Key: "type", Value: "string"}}
+	id := jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: "A session ID, a unique prefix of one, a native session UUID, or \"self\" for the calling session."}}
 	index := integer(member{Key: "minimum", Value: 0}, member{Key: "default", Value: 0})
 	tool := func(name, description string, properties jsonvalue.Object, required ...string) any {
 		requiredValues := make([]any, len(required))
@@ -272,69 +276,75 @@ func historyToolDefinitions() []any {
 			}},
 		}
 	}
+	str := func(description string) jsonvalue.Object {
+		return jsonvalue.Object{{Key: "type", Value: "string"}, {Key: "description", Value: description}}
+	}
+	searchHistory := tool(
+		"search_history",
+		"Full-text search of earlier coding sessions, across all of them or within chosen ones. Matching is SQLite FTS5 with the `porter unicode61` tokenizer, case-insensitive, never regular expressions. Supported: Porter word stemming (`inventory` finds `inventories`, `retry` finds `retries`); whitespace-separated terms, all of which must match (AND); \"quoted phrases\" matching adjacent tokens in order (still Porter-stemmed, not literal byte-exact: \"retry inventory\" can match \"retries inventories\"); `OR` or `|` between alternatives, which bind tighter than AND (`1591 OR 1589 mbx` means `(1591 OR 1589) AND mbx`); and an explicit trailing `*` for prefixes (`a25b06ab*`, `5992*`, `diff-scop*`), which is how to find a short SHA, a session ID prefix, or a partial word. Not supported: regular expressions, and leading or mid-word wildcards (`*foo`, `foo*bar`). Scope: omit session_ids to search all indexed top-level sessions newest first, excluding the calling session (reported as self_hits_omitted). A global search returns one hit per session first, up to limit, then up to 3 per session, and pages on session boundaries with next_cursor. Pass session_ids (1 to 50 session IDs, unique prefixes, native UUIDs, or \"self\") for an uncapped search inside those sessions only. Sub-agent transcripts are not indexed; they appear in unresolved_sessions with parent_session_id and report_dir. Every hit carries i (message index), excerpt_offset, next_offset (when the excerpt was cut), text_chars, and hits_in_session. To expand a hit, call read_session(session_id, start=max(0, i-2), limit=6), or read_session(session_id, start=i, offset=next_offset) to continue a cut message, or repeat search_history with session_ids=[session_id] for every match in that session. With zero hits, term_counts lists the matches per term, and prefix_hits shows how many a trailing `*` would add. Indexed snapshots can lag live sessions and may omit timestamps or older tool output.",
+		jsonvalue.Object{
+			{Key: "query", Value: str("Terms, \"phrases\", `a OR b` alternatives, and `prefix*` terms. Not a regular expression.")},
+			{Key: "session_ids", Value: jsonvalue.Object{
+				{Key: "type", Value: "array"},
+				{Key: "items", Value: jsonvalue.Object{{Key: "type", Value: "string"}}},
+				{Key: "maxItems", Value: 50},
+				{Key: "description", Value: "Search only these sessions: session IDs, unique prefixes, native UUIDs, or \"self\" for the calling session. Omit to search all sessions."},
+			}},
+			{Key: "role", Value: jsonvalue.Object{
+				{Key: "type", Value: "string"},
+				{Key: "enum", Value: []any{"user", "assistant", "tool", "dialogue"}},
+				{Key: "description", Value: "Match only messages from this role. \"dialogue\" matches user and assistant messages, not tool summaries."},
+			}},
+			{Key: "order", Value: jsonvalue.Object{
+				{Key: "type", Value: "string"},
+				{Key: "enum", Value: []any{"newest", "oldest"}},
+				{Key: "default", Value: "newest"},
+				{Key: "description", Value: "Order sessions and within-session messages newest or oldest first."},
+			}},
+			{Key: "limit", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 50}, member{Key: "default", Value: 20},
+				member{Key: "description", Value: "Hits per page. Context messages do not count."})},
+			{Key: "context_messages", Value: integer(member{Key: "minimum", Value: 0}, member{Key: "maximum", Value: 5}, member{Key: "default", Value: 0},
+				member{Key: "description", Value: "Adjacent messages to return before and after each hit."})},
+			{Key: "max_chars", Value: integer(member{Key: "minimum", Value: 1}, member{Key: "maximum", Value: 64000}, member{Key: "default", Value: 16000},
+				member{Key: "description", Value: "Character budget for the page. A page returns fewer hits plus next_cursor rather than exceed it."})},
+			{Key: "cursor", Value: str("next_cursor from the previous page of the same query, role, and scope.")},
+		},
+		"query",
+	)
 	return []any{
-		tool(
-			"search_sessions",
-			"Find earlier coding sessions across the controller's index. Search specific terms, then read the relevant evidence. Returns IDs and snippets.",
-			jsonvalue.Object{{Key: "query", Value: text}, {Key: "limit", Value: page}},
-			"query",
-		),
-		tool(
-			"get_session_brief",
-			"Read a bounded overview of an indexed session before choosing passages to inspect.",
-			jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "max_chars", Value: chars}},
-			"session_id",
-		),
-		tool(
-			"search_session",
-			"Find case-insensitive literal text in one session, with message indices for read_session. Use next_start to continue.",
-			jsonvalue.Object{
-				{Key: "session_id", Value: id},
-				{Key: "query", Value: text},
-				{Key: "start", Value: index},
-				{Key: "context", Value: integer(member{Key: "minimum", Value: 0}, member{Key: "maximum", Value: 5}, member{Key: "default", Value: 0})},
-				{Key: "limit", Value: page},
-				{Key: "max_chars", Value: chars},
-			},
-			"session_id", "query",
-		),
+		searchHistory,
 		tool(
 			"read_session",
-			"Read a bounded transcript page. Follow next.start/offset to continue inside long messages. role=user produces an outline. Cite session ID and message indices.",
+			"Read a bounded page of an indexed session transcript. The reply names the session (title, tool, project, started, ended, total_messages) and each message carries i, role, text, offset, text_chars, and next_offset when cut. "+
+				"session_id accepts a session ID, a unique prefix, a native session UUID, or \"self\" for the calling session (a sub-agent gets its parent session ID and report_dir instead). "+
+				"Forward: start=max(0, i-2), limit=6 expands a search_history hit; follow next (start, offset) to continue inside a long message. "+
+				"Backward: tail=true reads the last page in chronological order; before=i reads the page ending before message i, and earlier.before gives the next such cursor. "+
+				"Drop tail and before (and pass limit=1) when following next after a cut backward message. tail and before cannot be combined with start or offset. "+
+				"role=\"user\" gives an outline of prompts (sub-agent reports can arrive as user messages); \"assistant\"; \"dialogue\" gives user and assistant turns without tool summaries; \"tool\" gives compact tool summaries, including peer send_message calls. "+
+				"max_message_chars=N skims: it shows at most N characters of each message, pages on whole messages, and 0 means no cap. "+
+				"Indexed snapshots can lag live sessions and may omit timestamps or older tool output. Cite session ID and message indices.",
 			jsonvalue.Object{
 				{Key: "session_id", Value: id},
 				{Key: "start", Value: index},
 				{Key: "offset", Value: index},
+				{Key: "tail", Value: jsonvalue.Object{
+					{Key: "type", Value: "boolean"},
+					{Key: "default", Value: false},
+					{Key: "description", Value: "Read the final page, chronologically. Not with start or offset."},
+				}},
+				{Key: "before", Value: integer(member{Key: "minimum", Value: 0},
+					member{Key: "description", Value: "Read the page that ends before this message index (exclusive). Not with start or offset."})},
 				{Key: "role", Value: jsonvalue.Object{
 					{Key: "type", Value: "string"},
-					{Key: "enum", Value: []any{"user", "assistant", "tool"}},
+					{Key: "enum", Value: []any{"user", "assistant", "tool", "dialogue"}},
+					{Key: "description", Value: "Only messages from this role; \"dialogue\" is user plus assistant."},
 				}},
 				{Key: "limit", Value: page},
 				{Key: "max_chars", Value: chars},
+				{Key: "max_message_chars", Value: integer(member{Key: "minimum", Value: 0}, member{Key: "maximum", Value: 64000},
+					member{Key: "description", Value: "Show at most this many characters of each message; 0 means no cap."})},
 			},
 			"session_id",
-		),
-		tool(
-			"trace_file",
-			"Find sessions that edited a recorded path or repository-relative suffix. Returns matched paths; equal suffixes do not establish repository identity.",
-			jsonvalue.Object{{Key: "path", Value: text}, {Key: "limit", Value: page}},
-			"path",
-		),
-		tool(
-			"session_files",
-			"List recorded files changed by one session, to judge whether its conversation is relevant. Empty evidence does not prove no files changed.",
-			jsonvalue.Object{{Key: "session_id", Value: id}, {Key: "start", Value: index}, {Key: "limit", Value: page}},
-			"session_id",
-		),
-		tool(
-			"blame_file",
-			"Attribute an inclusive range of up to 1000 lines using Git on this target and indexed session evidence. Paths are relative to the session working directory. Confidence is heuristic; inspect candidates' conversations.",
-			jsonvalue.Object{
-				{Key: "path", Value: text},
-				{Key: "start_line", Value: integer(member{Key: "minimum", Value: 1})},
-				{Key: "end_line", Value: integer(member{Key: "minimum", Value: 1})},
-			},
-			"path", "start_line", "end_line",
 		),
 	}
 }

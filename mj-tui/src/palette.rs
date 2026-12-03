@@ -224,9 +224,10 @@ fn session_facts(dashboard: &DashboardState, session: &SessionRecord) -> Vec<Lin
     };
     let total = dashboard.subagent_count_for(&session.id);
     if total > 0 {
+        // `total` counts direct children, so pair it with direct working branches.
         delegation.push_str(&format!(
             " · {} of {total} working",
-            dashboard.working_subagent_count_for(&session.id)
+            dashboard.verdict(&session.id).working_children
         ));
     }
     facts.push(fact("Sub-agents", delegation));

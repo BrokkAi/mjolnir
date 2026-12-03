@@ -132,18 +132,20 @@ pub(crate) fn launch_subagent_policy(
 pub(crate) fn launch_extra_mcp_servers(
     config: &mj_core::worker_launch::WorkerLaunchConfig,
 ) -> Vec<ReviewerMcpServer> {
-    config
-        .reviewer_launch
-        .as_ref()
-        .map(|reviewer| {
-            reviewer
-                .mcp_servers
-                .iter()
-                .cloned()
-                .map(ReviewerMcpServer::new)
-                .collect()
-        })
-        .unwrap_or_default()
+    // Reviewer-specific entries win over a global server of the same name:
+    // the review launch is the more specific configuration.
+    let mut servers = config
+        .mcp_servers
+        .iter()
+        .cloned()
+        .map(|server| (server.name.clone(), server))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if let Some(reviewer) = &config.reviewer_launch {
+        for server in &reviewer.mcp_servers {
+            servers.insert(server.name.clone(), server.clone());
+        }
+    }
+    servers.into_values().map(ReviewerMcpServer::new).collect()
 }
 
 #[cfg(unix)]
@@ -292,7 +294,7 @@ impl LaunchSpec {
 }
 
 /// The project-history server's name.
-const MEMORY_MCP_SERVER: &str = "mj-memory";
+const MEMORY_MCP_SERVER: &str = mj_core::worker_launch::MEMORY_MCP_SERVER;
 
 pub(super) fn project_history_mcp(spec: &LaunchSpec) -> Vec<McpServer> {
     if spec
@@ -459,8 +461,19 @@ pub(super) fn extra_mcp(spec: &LaunchSpec) -> Vec<McpServer> {
             .iter()
             .map(|entry| {
                 let server = &entry.server;
+                let env = server
+                    .env
+                    .iter()
+                    .map(|(name, value)| {
+                        agent_client_protocol::v1::schema::EnvVariable::new(
+                            name.clone(),
+                            value.clone(),
+                        )
+                    })
+                    .collect();
                 let registration = McpServerStdio::new(server.name.clone(), server.command.clone())
-                    .args(server.args.clone());
+                    .args(server.args.clone())
+                    .env(env);
                 McpServer::Stdio(registration)
             })
             .collect()

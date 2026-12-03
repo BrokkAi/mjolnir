@@ -589,3 +589,269 @@ func TestTakenBackupRefusesWithoutChangingEitherHook(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// hookTestPublishUpstream is publish_upstream: another clone publishes a
+// commit to origin/main, and the checkout fetches it.
+func hookTestPublishUpstream(t *testing.T, temp, path string, contents []byte) string {
+	t.Helper()
+	root := filepath.Join(temp, "checkout")
+	other := filepath.Join(temp, "other")
+	if hookTestExists(other) {
+		testsGit(other, "pull", "-q", "--ff-only", "origin", "main")
+	} else {
+		testsGit(temp, "clone", "-q", filepath.Join(temp, "origin.git"), other)
+		testsGit(other, "config", "user.name", "Upstream Test")
+		testsGit(other, "config", "user.email", "upstream@example.test")
+	}
+	hookTestCommitFile(t, other, path, contents)
+	testsGit(other, "push", "-q", "origin", "HEAD:main")
+	testsGit(root, "fetch", "-q", "origin")
+	return testsGit(other, "rev-parse", "HEAD")
+}
+
+func hookTestMergeUpstream(root string) string {
+	testsGit(root, "merge", "-q", "--no-edit", "origin/main")
+	return testsGit(root, "rev-parse", "HEAD")
+}
+
+// hookTestReviewedFeature is reviewed_feature: a reviewed feature commit on
+// the local branch, with the hook installed.
+func hookTestReviewedFeature(t *testing.T) (string, string, string) {
+	t.Helper()
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "feature.txt", []byte("reviewed feature\n"))
+	hookTestCommitFile(t, root, "tracked.txt", []byte("local\n"))
+	hookTestReviewed(t, root)
+	return temp, root, testsGit(root, "rev-parse", "HEAD")
+}
+
+func hookTestRejectedAsUnreviewed(t *testing.T, output checkpoint.GitOutput) {
+	t.Helper()
+	stderr := string(output.Stderr)
+	if output.Status == 0 {
+		t.Fatalf("the push was accepted: %s", stderr)
+	}
+	if !strings.Contains(stderr, "has not been reviewed.") {
+		t.Fatal(stderr)
+	}
+}
+
+func hookTestAcceptedAsACleanMerge(t *testing.T, output checkpoint.GitOutput) {
+	t.Helper()
+	stderr := string(output.Stderr)
+	if output.Status != 0 {
+		t.Fatalf("the push was refused: %s", stderr)
+	}
+	if !strings.Contains(stderr, "cleanly merges reviewed work with upstream history") {
+		t.Fatal(stderr)
+	}
+}
+
+func TestHookExemptsCleanMergesOfReviewedWorkWithUpstreamHistory(t *testing.T) {
+	temp, root, _ := hookTestReviewedFeature(t)
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("first\n"))
+	first := hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	// The merge has no review of its own, yet a second upstream commit still
+	// merges onto it by the same reviewed point.
+	if strings.Contains(testsGit(root, "for-each-ref", "refs/mj/reviewed/"), first) {
+		t.Fatal("the merge was recorded as reviewed")
+	}
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("second\n"))
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	// The destination's own tip may be the merged upstream parent.
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
+func TestHookCleanMergeExemptionChecksEveryRefAndRunsThePreservedHook(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hooks := filepath.Join(root, ".git/hooks")
+	pushTestWrite(t, filepath.Join(hooks, "pre-push"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > hook-arguments\ncat > hook-input\nexit 0\n")
+	if err := os.Chmod(filepath.Join(hooks, "pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "feature.txt", []byte("reviewed feature\n"))
+	hookTestReviewed(t, root)
+	// The branch already exists on the remote when the merge arrives.
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/feature").Status; status != 0 {
+		t.Fatal(status)
+	}
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("upstream\n"))
+	merge := hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	if input := hookTestRead(t, filepath.Join(root, "hook-input")); !strings.HasPrefix(input, fmt.Sprintf("HEAD %s refs/heads/feature ", merge)) {
+		t.Fatal(input)
+	}
+	if arguments := strings.Split(hookTestRead(t, filepath.Join(root, "hook-arguments")), "\n"); arguments[0] != "origin" {
+		t.Fatalf("%q", arguments)
+	}
+	// An exempt ref does not exempt an unreviewed sibling in the same push.
+	if err := os.Remove(filepath.Join(root, "hook-input")); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "checkout", "-q", "-b", "side", "HEAD~")
+	hookTestCommitFile(t, root, "side.txt", []byte("unreviewed\n"))
+	side := testsGit(root, "rev-parse", "HEAD")
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, merge+":refs/heads/merged", side+":refs/heads/side"))
+	if hookTestExists(filepath.Join(root, "hook-input")) {
+		t.Fatal("the preserved hook ran for a refused push")
+	}
+}
+
+func TestHookCleanMergeExemptionRefusesResolutionsAndExtraEdits(t *testing.T) {
+	temp, root, base := hookTestReviewedFeature(t)
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("upstream\n"))
+	for _, edit := range []string{"an extra file", "a mode change"} {
+		testsGit(root, "merge", "-q", "--no-commit", "--no-ff", "origin/main")
+		if edit == "an extra file" {
+			pushTestWrite(t, filepath.Join(root, "extra.txt"), "extra\n")
+			testsGit(root, "add", "extra.txt")
+		} else {
+			testsGit(root, "update-index", "--chmod=+x", "feature.txt")
+		}
+		testsGit(root, "commit", "-qm", "merge with another change")
+		hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+		testsGit(root, "reset", "-q", "--hard", base)
+	}
+	// A conflict resolved by hand is new work.
+	hookTestPublishUpstream(t, temp, "tracked.txt", []byte("upstream\n"))
+	conflicted, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"merge", "-q", "--no-edit", "origin/main"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicted.Status == 0 {
+		t.Fatal("the conflicting merge succeeded")
+	}
+	pushTestWrite(t, filepath.Join(root, "tracked.txt"), "resolved\n")
+	testsGit(root, "add", "tracked.txt")
+	testsGit(root, "commit", "-qm", "resolve the conflict")
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+}
+
+func TestHookCleanMergeExemptionNeedsAReviewedBaselineNotAnOverride(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	head := pushTestCommit(t, root, "overridden feature")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := checkpoint.RecordOverriddenTree(checkpoint.SystemGit{}, root, tree, head); err != nil {
+		t.Fatal(err)
+	}
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("upstream\n"))
+	hookTestMergeUpstream(root)
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	if err := RecordReviewBase(checkpoint.SystemGit{}, root, tree, head); err != nil {
+		t.Fatal(err)
+	}
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+}
+
+func TestHookCleanMergeExemptionRefusesUnprovenParentsAndDestinations(t *testing.T) {
+	temp, root, base := hookTestReviewedFeature(t)
+	branch := testsGit(root, "rev-parse", "--abbrev-ref", "HEAD")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("first\n"))
+	// Unreviewed work between the reviewed point and the merge.
+	hookTestCommitFile(t, root, "unreviewed.txt", []byte("unreviewed\n"))
+	hookTestMergeUpstream(root)
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	testsGit(root, "reset", "-q", "--hard", base)
+	// A local branch from before the reviewed work is not upstream history.
+	first := testsGit(root, "rev-list", "--max-parents=0", "HEAD")
+	testsGit(root, "checkout", "-q", "-b", "side", first)
+	hookTestCommitFile(t, root, "side.txt", []byte("unreviewed\n"))
+	testsGit(root, "checkout", "-q", branch)
+	testsGit(root, "merge", "-q", "--no-edit", "side")
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	testsGit(root, "reset", "-q", "--hard", base)
+	// Three parents are not an ordinary merge, even with the right tree.
+	tree := testsGit(root, "merge-tree", "--write-tree", base, "origin/main")
+	octopus := testsGit(root, "commit-tree", tree, "-p", base, "-p", "origin/main", "-p", first, "-m", "octopus")
+	testsGit(root, "reset", "-q", "--hard", octopus)
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	testsGit(root, "reset", "-q", "--hard", base)
+	// Fetch history says nothing about a different push destination.
+	elsewhere := filepath.Join(temp, "elsewhere.git")
+	testsGit(temp, "init", "--bare", "-q", elsewhere)
+	testsGit(root, "remote", "set-url", "--push", "origin", elsewhere)
+	hookTestMergeUpstream(root)
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	testsGit(root, "config", "--unset", "remote.origin.pushurl")
+	// The merge is fine, but force-pushing it would discard newer upstream
+	// work.
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("second\n"))
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "+HEAD:refs/heads/main"))
+}
+
+func TestHookCleanMergeExemptionRefusesRevertsOfMergedWorkAndAmbiguousBaselines(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	branch := testsGit(root, "rev-parse", "--abbrev-ref", "HEAD")
+	// Reviewed work is published, then upstream builds on it and the local
+	// branch reverts that build before merging newer upstream history.
+	hookTestCommitFile(t, root, "feature.txt", []byte("reviewed feature\n"))
+	hookTestReviewed(t, root)
+	if status := hookTestPush(t, root, true, "HEAD:refs/heads/main").Status; status != 0 {
+		t.Fatal(status)
+	}
+	hookTestPublishUpstream(t, temp, "published.txt", []byte("published\n"))
+	testsGit(root, "merge", "-q", "--ff-only", "origin/main")
+	testsGit(root, "rm", "-q", "published.txt")
+	testsGit(root, "commit", "-qm", "revert the published commit")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("newer\n"))
+	hookTestMergeUpstream(root)
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	// Two incomparable reviewed points do not choose a baseline.
+	testsGit(root, "checkout", "-q", "-b", "left", branch)
+	hookTestCommitFile(t, root, "left.txt", []byte("reviewed left\n"))
+	hookTestReviewed(t, root)
+	testsGit(root, "checkout", "-q", "-b", "right", branch)
+	// Upstream will publish the same change, so this point alone adds
+	// nothing.
+	hookTestCommitFile(t, root, "upstream.txt", []byte("newest\n"))
+	hookTestReviewed(t, root)
+	testsGit(root, "checkout", "-q", "left")
+	testsGit(root, "merge", "-q", "--no-edit", "right")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("newest\n"))
+	hookTestMergeUpstream(root)
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/ambiguous"))
+}
+
+func TestHookCleanMergeExemptionRefusesUnreviewedWorkResolvedToTheUpstreamSide(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "feature.txt", []byte("reviewed feature\n"))
+	hookTestReviewed(t, root)
+	reviewedCommit := testsGit(root, "rev-parse", "HEAD")
+	// Unreviewed work edits a line that upstream also edits; the merge takes
+	// upstream's side, so its tree equals Git's merge of the reviewed point
+	// with upstream.
+	hookTestCommitFile(t, root, "tracked.txt", []byte("unreviewed\n"))
+	upstream := hookTestPublishUpstream(t, temp, "tracked.txt", []byte("upstream\n"))
+	clean := testsGit(root, "merge-tree", "--write-tree", reviewedCommit, upstream)
+	conflicted, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"merge", "-q", "--no-edit", "origin/main"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicted.Status == 0 {
+		t.Fatal("the conflicting merge succeeded")
+	}
+	testsGit(root, "checkout", "--theirs", "tracked.txt")
+	testsGit(root, "add", "tracked.txt")
+	testsGit(root, "commit", "-qm", "take upstream's side")
+	if tree := testsGit(root, "rev-parse", "HEAD^{tree}"); tree != clean {
+		t.Fatalf("merge tree %s, clean merge %s", tree, clean)
+	}
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+}

@@ -276,6 +276,65 @@ func journalTestPromptBlocks(t *testing.T, command core.RelayCommand) []acpschem
 
 // --- tests ---
 
+func TestGuardianReviewsSurviveJournalReplayWithoutDuplicatingPendingVerdicts(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	journalTestRecord(t, relay, core.RelayObservationSessionOpened{NativeSessionID: "original"})
+	review := func(id string) core.PriorGuardianReview {
+		return core.PriorGuardianReview{
+			ReviewID:      &id,
+			Tool:          "Bash",
+			ActionSummary: id,
+			Outcome:       core.OutcomeDeny,
+		}
+	}
+	first := review("one")
+	second := review("two")
+	expected := []core.PriorGuardianReview{first, second}
+	context := relay.TurnContext()
+	for _, review := range expected {
+		context.RecordPriorGuardianReview(core.DeepClone(review))
+	}
+	// Echo the first settled verdict while the second is still in flight.
+	for _, review := range []core.PriorGuardianReview{first, second, second} {
+		journalTestRecord(t, relay, core.RelayObservationGuardianReviewed{Review: core.DeepClone(review)})
+		if got := context.PriorGuardianReviews(); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("live reviews %#v, want %#v", got, expected)
+		}
+	}
+	if got := relay.snapshot.PriorGuardianReviewsClone(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("durable reviews %#v, want %#v", got, expected)
+	}
+
+	relay.Shutdown()
+	if err := os.Remove(filepath.Join(temp, core.RelayStateFile)); err != nil {
+		t.Fatal(err)
+	}
+	relay = journalTestOpen(t, temp, session, "test")
+	if got := relay.TurnContext().PriorGuardianReviews(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("replayed live reviews %#v, want %#v", got, expected)
+	}
+	if got := relay.snapshot.PriorGuardianReviewsClone(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("replayed durable reviews %#v, want %#v", got, expected)
+	}
+
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	submitRelay(relay, "clear-context", core.RelayCommandClearContext{})
+	journalTestClaim(t, relay)
+	journalTestComplete(t, relay, "clear-context", core.RelayCommandOutcomeContextCleared{NativeSessionID: "new-native-session"})
+	if got := relay.TurnContext().PriorGuardianReviews(); len(got) != 0 {
+		t.Fatalf("live reviews after a clear %#v", got)
+	}
+	if got := relay.snapshot.PriorGuardianReviewsClone(); len(got) != 0 {
+		t.Fatalf("durable reviews after a clear %#v", got)
+	}
+	relay.Shutdown()
+	relay = journalTestOpen(t, temp, session, "test")
+	if got := relay.TurnContext().PriorGuardianReviews(); len(got) != 0 {
+		t.Fatalf("reopened live reviews after a clear %#v", got)
+	}
+}
+
 // Hard-won: b62fe3b: later notices evicted the turn facts still read by the process watcher.
 func TestCurrentTurnWorkReceiptSurvivesAcknowledgedControlFloodAndRestart(t *testing.T) {
 	temp := t.TempDir()
@@ -1891,7 +1950,7 @@ func TestRevision29MigratesLivePayloadsAndLegacyReceiptsThroughReplay(t *testing
 	idle.Set("format_version", int64(29))
 	journalTestWriteFile(t, path, []byte(journalTestJSON(t, idle)))
 	relay = journalTestOpen(t, temp, session, "test")
-	if version := persistedRelaySnapshot(t, temp).FormatVersion; version != 30 {
+	if version := persistedRelaySnapshot(t, temp).FormatVersion; version != core.RelayStateVersion {
 		t.Fatalf("persisted format version %d", version)
 	}
 
@@ -1981,7 +2040,7 @@ func TestRevision29MigratesLivePayloadsAndLegacyReceiptsThroughReplay(t *testing
 		t.Fatal(err)
 	}
 	snapshot := persistedRelaySnapshot(t, temp)
-	if snapshot.FormatVersion != 30 {
+	if snapshot.FormatVersion != core.RelayStateVersion {
 		t.Fatalf("format version %d", snapshot.FormatVersion)
 	}
 	if snapshot.LatestOrdinal != tailOrdinal {
@@ -2216,7 +2275,11 @@ func TestPermissionCancellationPreventsRestartContinuationBeforePromptSettles(t 
 
 // Hard-won: 1d399ac64: interrupt during reload left queued recovery running afterwards.
 func TestInterruptQueuedRecoveryFinishesLocallyAcrossPartialCompletion(t *testing.T) {
-	for cut := range 3 {
+	for _, row := range []struct {
+		cut    int
+		legacy bool
+	}{{0, false}, {1, false}, {2, false}, {0, true}} {
+		cut := row.cut
 		temp := t.TempDir()
 		relay := journalTestOpen(t, temp, session, "test")
 		submitRelay(relay, "original-turn", prompt("first task"))
@@ -2224,12 +2287,24 @@ func TestInterruptQueuedRecoveryFinishesLocallyAcrossPartialCompletion(t *testin
 		submitRelay(relay, "later-prompt", prompt("second task"))
 		relay = journalTestOpen(t, temp, session, "test")
 		target := core.RestartContinuationID("original-turn")
+		if relay.isAcpReady() {
+			t.Fatal("the reopened relay has no ACP session yet")
+		}
+		command := relay.OperationalState().TurnControls.Interrupt
+		if !reflect.DeepEqual(command, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetQueuedRestart{CommandID: target},
+		})) {
+			t.Fatalf("cut %d: interrupt %#v", cut, command)
+		}
+		if row.legacy {
+			command = core.RelayCommandCancelTurn{}
+		}
 		if cut == 0 {
-			submitRelay(relay, "interrupt-reload", core.RelayCommandCancelTurn{})
+			submitRelay(relay, "interrupt-reload", command)
 		} else {
 			journalTestAppend(t, relay, "interrupt-reload", core.RelayObservationCommandQueued{
 				CommandID:   "interrupt-reload",
-				Command:     core.RelayCommandCancelTurn{},
+				Command:     command,
 				CreatedAtMs: 1,
 			})
 			if cancelling := relay.snapshot.CancellingPromptID; cancelling == nil || *cancelling != target {

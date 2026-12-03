@@ -124,7 +124,7 @@ func TestAStaleAdoptionFailurePreservesTheConnectedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	surviving := "surviving-native"
-	if err := markSessionWorkerConnectedTo(path, stale.ID, &surviving, "2030-01-01T00:00:00Z"); err != nil {
+	if _, err := markSessionWorkerConnectedTo(path, stale.ID, &surviving, "2030-01-01T00:00:00Z", false); err != nil {
 		t.Fatal(err)
 	}
 	current := loadedSession(recordAdoptionFailureIfCurrentTo(path, &stale, "late failure", "2030-01-01T00:00:01Z"))

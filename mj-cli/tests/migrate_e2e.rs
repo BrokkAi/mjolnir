@@ -444,7 +444,7 @@ fn full_migration_and_dry_run_over_real_sshd() {
     logs_before.sort();
     let dry = world.migrate(&[
         "--dry-run",
-        "--include-sessionwiki",
+        "--include-history",
         "--source-ssh-arg=-o",
         &known_hosts,
     ]);
@@ -472,7 +472,7 @@ fn full_migration_and_dry_run_over_real_sshd() {
         .collect();
     assert_eq!(entries_after, destination_entries);
     success(&world.endpoint(false));
-    let migration = world.migrate(&["--include-sessionwiki", "--source-ssh-arg=-o", &known_hosts]);
+    let migration = world.migrate(&["--include-history", "--source-ssh-arg=-o", &known_hosts]);
     success(&migration);
     assert!(
         String::from_utf8_lossy(&migration.stderr)
@@ -840,8 +840,7 @@ fn activated_publication_with_fresh_sessionwiki_resumes_without_overwrite() {
 
     let hooks = world.b.path().join("hooks");
     fs::create_dir(&hooks).unwrap();
-    let mut cmd =
-        world.migration_command(&["--include-sessionwiki"], Some("migrate_before_unfence"));
+    let mut cmd = world.migration_command(&["--include-history"], Some("migrate_before_unfence"));
     let log = world.a.path().join("wiki-migration-test.log");
     cmd.stdout(Stdio::null())
         .stderr(fs::File::create(&log).unwrap())
@@ -885,7 +884,7 @@ fn activated_publication_with_fresh_sessionwiki_resumes_without_overwrite() {
     .unwrap();
     let stage = world.b.path().join("data/.mj-migrate-stage");
     assert!(stage.join("publication.json").exists());
-    let result = world.migrate(&["--include-sessionwiki"]);
+    let result = world.migrate(&["--include-history"]);
     success(&result);
     assert!(!stage.exists());
     success(&world.endpoint(true));
@@ -1009,13 +1008,14 @@ fn rollback_and_destination_refusals() {
     .unwrap();
     let db = rusqlite::Connection::open(&b_wiki).unwrap();
     db.execute_batch("BEGIN; SELECT * FROM marker;").unwrap();
-    let output = world.migrate(&["--include-sessionwiki", "--overwrite-sessionwiki"]);
+    let output = world.migrate(&["--include-history", "--overwrite-history"]);
     assert!(
         !output.status.success(),
         "a locked index must refuse publication"
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("SessionWiki index is currently in use"),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("session history index is currently in use"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1041,7 +1041,7 @@ fn rollback_and_destination_refusals() {
             .join("data/.mj-migrate-stage/publication.json")
             .is_file()
     );
-    let retry = world.migrate(&["--include-sessionwiki", "--overwrite-sessionwiki"]);
+    let retry = world.migrate(&["--include-history", "--overwrite-history"]);
     success(&retry);
     assert!(String::from_utf8_lossy(&retry.stderr).contains("unfinished migration attempt"));
     success(&world.endpoint(true));
@@ -1075,7 +1075,7 @@ fn rollback_and_destination_refusals() {
     )
     .unwrap();
     drop(db);
-    success(&world.migrate(&["--skip-sessionwiki", "--no-start"]));
+    success(&world.migrate(&["--skip-history", "--no-start"]));
     assert!(!world.wiki_dir(true).join("index.db.bak-v1").exists());
     success(&world.endpoint(true));
     let db = rusqlite::Connection::open(&b_wiki).unwrap();

@@ -13,14 +13,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -76,12 +71,40 @@ func (e *historyEndpoint) retainLive() {
 	}
 }
 
-// Requests are the live queries for the controller, after dropping expired
-// and abandoned ones.
-func (e *historyEndpoint) Requests() []core.HistoryRequest {
+// RequestsForProtocol are the live queries a controller speaking
+// protocolVersion can parse, after dropping expired and abandoned ones. A
+// controller older than a request's feature would fail to deserialize the
+// whole `HistoryRequests` reply or answer with a misleading error, so such
+// requests are failed here and never listed.
+func (e *historyEndpoint) RequestsForProtocol(protocolVersion uint32) []core.HistoryRequest {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.retainLive()
+	for _, id := range slices.Sorted(maps.Keys(e.pending)) {
+		entry := e.pending[id]
+		required, feature := core.HistoryQueryProtocolRequirement(entry.request.Query)
+		if protocolVersion >= required {
+			continue
+		}
+		delete(e.pending, id)
+		message := fmt.Sprintf("%s requires controller relay protocol %d (connected controller uses %d); upgrade or restart the daemon",
+			feature, required, protocolVersion)
+		if required == core.RelayReadSessionV2Protocol {
+			message += `, or retry without tail, before, max_message_chars, role="dialogue", or "self"`
+		}
+		result := core.HistoryResultFailed(id, errors.New(message))
+		delivered := false
+		if !entry.replyClosed() {
+			select {
+			case entry.reply <- result:
+				delivered = true
+			default:
+			}
+		}
+		if !delivered {
+			slog.Debug("history caller disconnected before its response")
+		}
+	}
 	requests := make([]core.HistoryRequest, 0, len(e.pending))
 	for _, id := range slices.Sorted(maps.Keys(e.pending)) {
 		requests = append(requests, e.pending[id].request)
@@ -110,7 +133,7 @@ func (e *historyEndpoint) Complete(result core.HistoryResult) {
 }
 
 // Query queues a history query for the controller and waits for its answer.
-func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery, cwd string) (core.HistoryResult, error) {
+func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery) (core.HistoryResult, error) {
 	if err := query.Validate(); err != nil {
 		return core.HistoryResult{}, err
 	}
@@ -125,20 +148,6 @@ func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery, cw
 		return core.HistoryResult{}, err
 	}
 	deadline := time.Now().Add(e.queryTimeout)
-	var blame *core.BlameEvidence
-	if file, ok := query.(core.HistoryQueryBlameFile); ok {
-		blameContext, cancel := context.WithDeadline(ctx, deadline)
-		evidence, err := captureBlame(blameContext, cwd, file.Path, file.StartLine, file.EndLine)
-		timedOut := errors.Is(blameContext.Err(), context.DeadlineExceeded)
-		cancel()
-		if timedOut {
-			return core.HistoryResult{}, errors.New("target Git blame timed out")
-		}
-		if err != nil {
-			return core.HistoryResult{}, err
-		}
-		blame = &evidence
-	}
 	reply := make(chan core.HistoryResult, 1)
 	closed := make(chan struct{})
 	e.mu.Lock()
@@ -148,7 +157,7 @@ func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery, cw
 		return core.HistoryResult{}, errors.New("too many pending history queries; retry shortly")
 	}
 	e.pending[id] = &historyPending{
-		request: core.HistoryRequest{RequestID: id, Query: query, Blame: blame},
+		request: core.HistoryRequest{RequestID: id, Query: query},
 		expires: deadline,
 		reply:   reply,
 		closed:  closed,
@@ -172,57 +181,4 @@ func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery, cw
 	case <-ctx.Done():
 		return core.HistoryResult{}, ctx.Err()
 	}
-}
-
-func historyGit(ctx context.Context, cwd string, args []string) (string, error) {
-	command := exec.Command("git", append([]string{"--no-pager", "-c", "core.fsmonitor=", "-c", "core.hooksPath="}, args...)...)
-	command.Dir = cwd
-	var environment []string
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "GIT_") {
-			environment = append(environment, entry)
-		}
-	}
-	command.Env = append(environment, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat")
-	output, err := core.RunBounded(ctx, command, core.MaxBlameBytes, 20*time.Second)
-	if err != nil {
-		return "", err
-	}
-	if !output.Status.Success() {
-		return "", fmt.Errorf("git failed: %s", fromUTF8Lossy(output.Stderr))
-	}
-	if !utf8.Valid(output.Stdout) {
-		return "", errors.New("Git output is not UTF-8")
-	}
-	return string(output.Stdout), nil
-}
-
-func captureBlame(ctx context.Context, cwd string, path string, start int, end int) (core.BlameEvidence, error) {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
-	}
-	path, err := workerRuntimeCanonicalize(path)
-	if err != nil {
-		return core.BlameEvidence{}, fmt.Errorf("resolve target file for blame: %w", err)
-	}
-	parent, ok := workerRuntimePathParent(path)
-	if !ok {
-		return core.BlameEvidence{}, errors.New("file has no parent")
-	}
-	root, err := historyGit(ctx, parent, []string{"rev-parse", "--show-toplevel"})
-	if err != nil {
-		return core.BlameEvidence{}, err
-	}
-	repository := strings.TrimSpace(root)
-	relativePath, ok := workerRuntimeStripPrefix(path, repository)
-	if !ok {
-		return core.BlameEvidence{}, errors.New("file is outside Git repository")
-	}
-	porcelain, err := historyGit(ctx, repository, []string{
-		"blame", "--line-porcelain", "-M", "-C", fmt.Sprintf("-L%d,%d", start, end), "--", relativePath,
-	})
-	if err != nil {
-		return core.BlameEvidence{}, err
-	}
-	return core.BlameEvidence{Repository: repository, RelativePath: relativePath, Porcelain: porcelain}, nil
 }

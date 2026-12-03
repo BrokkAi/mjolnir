@@ -22,12 +22,12 @@ func toolsInFlightCall(t *testing.T, id string, status schema.ToolCallStatus) *s
 
 func TestAStatusChangeRestartsTheClockButARepeatDoesNot(t *testing.T) {
 	var tools ToolsInFlight
-	tools.observeAt(toolsInFlightCall(t, "one", schema.ToolCallStatusPending), 1_000)
-	tools.observeAt(toolsInFlightCall(t, "one", schema.ToolCallStatusPending), 5_000)
+	tools.ObserveForOwner(toolsInFlightCall(t, "one", schema.ToolCallStatusPending), 1_000, ForegroundOwnerUnowned{})
+	tools.ObserveForOwner(toolsInFlightCall(t, "one", schema.ToolCallStatusPending), 5_000, ForegroundOwnerUnowned{})
 	if got := tools.Snapshot()[0].StartedAtMs; got != 1_000 {
 		t.Fatalf("started = %d", got)
 	}
-	tools.observeAt(toolsInFlightCall(t, "one", schema.ToolCallStatusInProgress), 9_000)
+	tools.ObserveForOwner(toolsInFlightCall(t, "one", schema.ToolCallStatusInProgress), 9_000, ForegroundOwnerUnowned{})
 	if got := tools.Snapshot()[0].StartedAtMs; got != 9_000 {
 		t.Fatalf("started = %d", got)
 	}

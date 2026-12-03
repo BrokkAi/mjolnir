@@ -255,6 +255,51 @@ func (e *AgentUsageEstimate) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(e), false)
 }
 
+// ProfileUsageEstimate is the usage of the turns recorded on one profile,
+// whichever parent or sub-agent ran them. The zero value is Rust's Default.
+type ProfileUsageEstimate struct {
+	// Profile is the profile each turn recorded when it started; nil for
+	// turns that recorded none.
+	Profile *string `json:"profile"`
+	// Coverage is counted exactly as a session's coverage, over this
+	// profile's turns, so Coverage.IsPartial() says whether the cost is a
+	// lower bound.
+	Coverage UsageCoverage `json:"coverage"`
+	// CostUsdTicks is the sum of the turns' model costs; unknown when any is
+	// unknown.
+	CostUsdTicks CostUsdTicks `json:"cost_usd_ticks"`
+}
+
+func (e *ProfileUsageEstimate) UnmarshalJSON(data []byte) error {
+	type plain ProfileUsageEstimate
+	return transcriptStrictDecode(data, (*plain)(e), false)
+}
+
+// ProfileQuotaUsage is how much of one profile's unscoped weekly quota was
+// consumed during the report's span, as the daemon read it from the
+// profile's quota history. Not a dollar value: it never converts API cost to
+// quota.
+type ProfileQuotaUsage struct {
+	Profile string `json:"profile"`
+	// ConsumedBasisPoints: 10,000 is all of one weekly allowance. An
+	// estimate from the probes the history holds. Nil when no part of the
+	// span could be measured.
+	ConsumedBasisPoints *uint64 `json:"consumed_basis_points"`
+	// Partial: the probes did not cover the whole span (no reading before
+	// the start or after the end, a reset whose earlier use was lost, or an
+	// interval that could not be read), so the figure covers only part of
+	// it.
+	Partial bool `json:"partial" serde:"default"`
+	// MonthlyPriceUsd is the profile's plan price, which weights profiles of
+	// one provider.
+	MonthlyPriceUsd *uint32 `json:"monthly_price_usd"`
+}
+
+func (u *ProfileQuotaUsage) UnmarshalJSON(data []byte) error {
+	type plain ProfileQuotaUsage
+	return transcriptStrictDecode(data, (*plain)(u), false)
+}
+
 type SessionUsageReport struct {
 	// SinceMs and UntilMs are the span Sessions and AgentUsage cover: the
 	// selected hour, or every hour the graph shows.
@@ -271,6 +316,12 @@ type SessionUsageReport struct {
 	// retained role. Children destroyed before kind retention was introduced
 	// remain unclassified.
 	AgentUsage []AgentUsageEstimate `json:"agent_usage" serde:"default"`
+	// ProfileUsage is the same turns grouped by the profile each was
+	// recorded on, which can differ from its parent session's profile.
+	ProfileUsage []ProfileUsageEstimate `json:"profile_usage" serde:"default"`
+	// QuotaUsage is the weekly quota consumed over SinceMs..UntilMs, per
+	// profile; filled by the daemon, not the store.
+	QuotaUsage []ProfileQuotaUsage `json:"quota_usage" serde:"default"`
 	// CostUsdTicks is the sum of Sessions; unknown when any session's cost
 	// is unknown.
 	CostUsdTicks CostUsdTicks `json:"cost_usd_ticks"`

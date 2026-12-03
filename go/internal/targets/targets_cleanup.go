@@ -47,28 +47,6 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 		return WorkerControlPlan{}, errors.New("refusing to operate on a target borrowed from another session; act on the owning session instead")
 	}
 	description := "close Mjolnir session " + sessionID
-	// A remote container closes exactly as the local one does, with every
-	// command run on the host that holds it.
-	if locator.Kind == core.TargetsTargetLocatorSshDocker || locator.Kind == core.TargetsTargetLocatorSshAppleContainer {
-		local := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: locator.ContainerID}
-		if locator.Kind == core.TargetsTargetLocatorSshAppleContainer {
-			local.Kind = core.TargetsTargetLocatorAppleContainer
-		}
-		localPlan, err := closePlanScoped(&local, sessionID, removeSharedCache, nil)
-		if err != nil {
-			return WorkerControlPlan{}, err
-		}
-		commands, err := localPlan.CommandsWithoutStaging()
-		if err != nil {
-			return WorkerControlPlan{}, err
-		}
-		remote := make([]ControlCommand, 0, len(commands))
-		for _, command := range commands {
-			remote = append(remote, ControlCommandFromCommandSpec(commandOverSSH(core.SshTrafficClassControl, command, locator.SSH)))
-		}
-		return NewWorkerControlPlan(description, remote, locator, sessionID)
-	}
-
 	// The engine stops a sandbox's process before it deletes a disk, so
 	// removal needs no more than the sandbox and its two named volumes. A
 	// sandbox has no host Git cache snapshot to remove.
@@ -85,15 +63,12 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 	}
 	sessionProfileHome := ".local/share/hel/profiles/" + sessionID
 	if locator.Kind == core.TargetsTargetLocatorLocalPodman || locator.Kind == core.TargetsTargetLocatorSshPodman {
-		plan, err := podmanCleanupPlan(locator, sessionID)
+		plan, err := podmanCleanupPlan(locator, sessionID, removeSharedCache)
 		if err != nil {
 			return WorkerControlPlan{}, err
 		}
 		var commands []ControlCommand
 		for _, command := range plan.Commands {
-			if !removeSharedCache && command.Stage != nil && command.Stage.Kind == core.ProvisionStageCleaningCache {
-				continue
-			}
 			commands = append(commands, ControlCommandFromCommandSpec(command))
 		}
 		return NewWorkerControlPlan(plan.Description, commands, locator, sessionID)
@@ -131,9 +106,10 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 		command = script.IntoCommand(func(script string) core.CommandSpec {
 			return core.NewCommandSpec("sh", []string{"-c", script}).WithPurpose(purpose)
 		})
-	case core.TargetsTargetLocatorLocalDocker:
+	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
 		script := temporaryVolumeFunctions + "\n" + localDockerCloseScript
-		command = ControlCommandFromCommandSpec(core.NewCommandSpec("sh", []string{
+		endpoint, _ := locator.ContainerEndpoint()
+		command = ControlCommandFromCommandSpec(endpoint.HostCommand(core.SshTrafficClassControl, core.NewCommandSpec("sh", []string{
 			"-c",
 			script,
 			"mj-close",
@@ -141,17 +117,18 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 			sessionID,
 			removeSharedCacheArgument,
 			ContainerTemporaryVolumeName(locator.ContainerID),
-		}).WithPurpose("remove local Docker session container, overlay volumes, and cache state"))
-	case core.TargetsTargetLocatorAppleContainer:
+		}).WithPurpose("remove local Docker session container, overlay volumes, and cache state")))
+	case core.TargetsTargetLocatorAppleContainer, core.TargetsTargetLocatorSshAppleContainer:
 		script := "status=0; container rm --force \"$1\" || status=$?; if [ \"$status\" -eq 0 ] && [ \"$3\" = true ]; then rm -rf -- \"$HOME/.cache/mjolnir/git/sessions/$2\" || status=$?; fi; exit \"$status\""
-		command = ControlCommandFromCommandSpec(core.NewCommandSpec("sh", []string{
+		endpoint, _ := locator.ContainerEndpoint()
+		command = ControlCommandFromCommandSpec(endpoint.HostCommand(core.SshTrafficClassControl, core.NewCommandSpec("sh", []string{
 			"-c",
 			script,
 			"mj-close",
 			locator.ContainerID,
 			sessionID,
 			removeSharedCacheArgument,
-		}).WithPurpose("remove Apple session container and Git cache snapshot"))
+		}).WithPurpose("remove Apple session container and Git cache snapshot")))
 	case core.TargetsTargetLocatorAwsEc2:
 		terminate, err := TerminateEc2InstanceCommand(locator.Profile, locator.Region, locator.InstanceID)
 		if err != nil {
@@ -364,32 +341,26 @@ func StopContainerPlan(locator *core.TargetsTargetLocator, sessionID string) (*c
 	if err != nil || plan != nil {
 		return plan, err
 	}
-	var ssh *core.SshTarget
-	apple := false
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalDocker:
-	case core.TargetsTargetLocatorAppleContainer:
-		apple = true
-	case core.TargetsTargetLocatorSshDocker:
-		ssh = locator.SSH
-	case core.TargetsTargetLocatorSshAppleContainer:
-		ssh, apple = locator.SSH, true
-	default:
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
 		return nil, nil
 	}
-	script := dockerStopContainerScript
-	if apple {
+	var script string
+	switch endpoint.Engine {
+	case "container":
 		// Apple's default list contains only running containers; a stopped
 		// container remains in `list --all`. Stop only the exact recorded ID.
 		// CLI contract: github.com/apple/container/blob/main/docs/command-reference.md
 		script = appleStopContainerScript
+	case "docker":
+		script = dockerStopContainerScript
+	default:
+		return nil, nil
 	}
-	command := core.NewCommandSpec("sh", []string{"-c", script, "mj-stop-container", locator.ContainerID, sessionID}).
+	command := core.NewCommandSpec("sh", []string{"-c", script, "mj-stop-container", endpoint.ContainerID, sessionID}).
 		WithPurpose("confirm owned container writers stopped through the engine").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageStoppingTarget})
-	if ssh != nil {
-		command = commandOverSSH(core.SshTrafficClassControl, command, ssh)
-	}
+	command = endpoint.HostCommand(core.SshTrafficClassControl, command)
 	return &core.CommandPlan{
 		Description: "stop environment container " + sessionID,
 		Commands:    []core.CommandSpec{command},
@@ -426,7 +397,12 @@ else
 fi
 `
 
-func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string) (core.CommandPlan, error) {
+// podmanCleanupPlan removes a stopped Podman session's container and
+// storage, in that order. Over SSH the steps run as one script, so a host far
+// from the daemon costs one round trip instead of four; a step that fails
+// stops the script before the next one, and the error names the step. A
+// local engine runs each step as its own command.
+func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, removeSharedCache bool) (core.CommandPlan, error) {
 	var ssh *core.SshTarget
 	switch locator.Kind {
 	case core.TargetsTargetLocatorLocalPodman:
@@ -447,18 +423,11 @@ case $status in
     *) echo 'could not determine whether the Podman session container was removed' >&2; exit 1 ;;
 esac
 `
-	atHost := func(args []string) core.CommandSpec {
-		if ssh != nil {
-			return core.SSHCommandOwned(core.SshTrafficClassControl, ssh, args)
-		}
-		return core.NewCommandSpec(args[0], args[1:])
-	}
-	commands := []core.CommandSpec{
-		atHost([]string{"sh", "-c", removeContainerScript, "mj-remove-container", containerID, sessionID}).
-			WithPurpose("remove exact stopped Podman session container").
-			WithStage(core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer}).
-			WithWarnOnStderr(),
-	}
+	steps := []podmanCleanupStep{{
+		purpose: "remove exact stopped Podman session container",
+		stage:   core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer},
+		argv:    []string{"sh", "-c", removeContainerScript, "mj-remove-container", containerID, sessionID},
+	}}
 	removingStorage := core.ProvisionStage{Kind: core.ProvisionStageRemovingStorage}
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
@@ -476,10 +445,11 @@ elif ! podman info >/dev/null 2>&1; then
     exit 1
 fi
 `
-		commands = append(commands,
-			atHost([]string{"sh", "-c", script, "mj-remove-volume", workspaceStorage.Name, sessionID}).
-				WithPurpose("remove exact Podman session workspace volume").
-				WithStage(removingStorage))
+		steps = append(steps, podmanCleanupStep{
+			purpose: "remove exact Podman session workspace volume",
+			stage:   removingStorage,
+			argv:    []string{"sh", "-c", script, "mj-remove-volume", workspaceStorage.Name, sessionID},
+		})
 	case core.TargetsPodmanWorkspaceLocatorHostPath:
 		helper := core.JoinRemoteCommand(workspaceStorage.Helper)
 		script := strings.ReplaceAll(`set -eu
@@ -495,25 +465,60 @@ esac
     exit 1
 }
 `, "{helper}", helper)
-		commands = append(commands,
-			atHost([]string{"sh", "-c", script, "mj-remove-host-workspace", workspaceStorage.Resource}).
-				WithPurpose("remove exact helper-managed Podman session workspace").
-				WithStage(removingStorage))
+		steps = append(steps, podmanCleanupStep{
+			purpose: "remove exact helper-managed Podman session workspace",
+			stage:   removingStorage,
+			argv:    []string{"sh", "-c", script, "mj-remove-host-workspace", workspaceStorage.Resource},
+		})
 	}
 	temporaryVolume := ContainerTemporaryVolumeName(containerID)
 	temporaryCleanup := fmt.Sprintf("set -eu\nengine=podman\ntemporary_volume=$1\nsession=$2\n%s\nremove_temporary_volume\n", temporaryVolumeFunctions)
-	commands = append(commands,
-		atHost([]string{"sh", "-c", temporaryCleanup, "mj-remove-temporary-volume", temporaryVolume, sessionID}).
-			WithPurpose("remove exact Podman session temporary volume").
-			WithStage(removingStorage),
-		atHost([]string{"rm", "-rf", "--", ".cache/mjolnir/git/sessions/" + sessionID}).
-			WithPurpose("remove Podman session Git cache snapshot").
-			WithStage(core.ProvisionStage{Kind: core.ProvisionStageCleaningCache}),
-	)
+	steps = append(steps, podmanCleanupStep{
+		purpose: "remove exact Podman session temporary volume",
+		stage:   removingStorage,
+		argv:    []string{"sh", "-c", temporaryCleanup, "mj-remove-temporary-volume", temporaryVolume, sessionID},
+	})
+	if removeSharedCache {
+		steps = append(steps, podmanCleanupStep{
+			purpose: "remove Podman session Git cache snapshot",
+			stage:   core.ProvisionStage{Kind: core.ProvisionStageCleaningCache},
+			argv:    []string{"rm", "-rf", "--", ".cache/mjolnir/git/sessions/" + sessionID},
+		})
+	}
+	var commands []core.CommandSpec
+	if ssh != nil {
+		scripted := make([]core.CommandStep, 0, len(steps))
+		for _, step := range steps {
+			scripted = append(scripted, core.NewCommandStep(step.purpose, step.argv))
+		}
+		commands = []core.CommandSpec{
+			core.SSHCommandOwned(core.SshTrafficClassControl, ssh, core.StepScript(scripted)).
+				WithPurpose("clean up stopped Podman session container and storage").
+				WithStage(core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer}).
+				WithWarnOnStderr(),
+		}
+	} else {
+		for index, step := range steps {
+			command := core.NewCommandSpec(step.argv[0], step.argv[1:]).WithPurpose(step.purpose).WithStage(step.stage)
+			// Only the container's removal reports warnings on success.
+			if index == 0 {
+				command = command.WithWarnOnStderr()
+			}
+			commands = append(commands, command)
+		}
+	}
 	return core.CommandPlan{
 		Description: "clean up stopped Mjolnir session " + sessionID,
 		Commands:    commands,
 	}, nil
+}
+
+// podmanCleanupStep is one removal in podmanCleanupPlan, in the order it must
+// run.
+type podmanCleanupStep struct {
+	purpose string
+	stage   core.ProvisionStage
+	argv    []string
 }
 
 // CleanupTargetIsConfirmedAbsent confirms that a container is absent after
@@ -530,13 +535,22 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 	if core.IsBorrowed(locator) {
 		return false, errors.New("refusing to operate on a target borrowed from another session; act on the owning session instead")
 	}
+	if endpoint, ok := locator.ContainerEndpoint(); ok && endpoint.Engine == "container" {
+		availability, err := AppleContainerAvailability(endpoint, executor, false)
+		if err != nil {
+			return false, err
+		}
+		switch availability {
+		case TargetAvailabilityMissing:
+			return true, nil
+		case TargetAvailabilityReachable:
+			return false, nil
+		default:
+			return false, errors.New("could not confirm Apple session container is absent: SSH connection failed")
+		}
+	}
 	var command core.CommandSpec
-	statusIsAnswer := true
 	switch locator.Kind {
-	case core.TargetsTargetLocatorAppleContainer, core.TargetsTargetLocatorSshAppleContainer:
-		command = core.NewCommandSpec("container", []string{"list", "--all", "--quiet"}).
-			WithPurpose("confirm exact Apple session container is absent")
-		statusIsAnswer = false
 	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
 		command = core.NewCommandSpec("sh", []string{
 			"-c",
@@ -545,6 +559,8 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 			locator.ContainerID,
 			sessionID,
 		}).WithPurpose("confirm exact Docker session resources are absent")
+		endpoint, _ := locator.ContainerEndpoint()
+		command = endpoint.HostCommand(core.SshTrafficClassControl, command)
 	case core.TargetsTargetLocatorLocalPodman:
 		command = podmanAbsenceCommand(nil, locator.ContainerID, &locator.WorkspaceStorage, sessionID)
 	case core.TargetsTargetLocatorSshPodman:
@@ -554,35 +570,17 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 	default:
 		return false, nil
 	}
-	if locator.Kind == core.TargetsTargetLocatorSshDocker || locator.Kind == core.TargetsTargetLocatorSshAppleContainer {
-		command = commandOverSSH(core.SshTrafficClassControl, command, locator.SSH)
-	}
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return false, err
 	}
-	if statusIsAnswer {
-		switch output.Status {
-		case 0:
-			return true, nil
-		case 1:
-			return false, nil
-		}
-		return false, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, lossyText(output.Stderr))
+	switch output.Status {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
 	}
-	if output.Status != 0 {
-		return false, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, lossyText(output.Stderr))
-	}
-	listed, err := libFromUTF8(output.Stdout)
-	if err != nil {
-		return false, fmt.Errorf("decode Apple container list: %w", err)
-	}
-	for _, id := range libLines(listed) {
-		if strings.TrimSpace(id) == locator.ContainerID {
-			return false, nil
-		}
-	}
-	return true, nil
+	return false, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, lossyText(output.Stderr))
 }
 
 func podmanAbsenceCommand(ssh *core.SshTarget, containerID string, workspaceStorage *core.TargetsPodmanWorkspaceLocator, sessionID string) core.CommandSpec {

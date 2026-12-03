@@ -455,6 +455,58 @@ func TestASecondSelfStartedTurnClearsAWaitingRecoveryAndItsEndCanScheduleAgain(t
 	}
 }
 
+func TestWaitingQuotaInterruptCompletesLocallyEvenAfterRestart(t *testing.T) {
+	for _, crashAfterAcceptance := range []bool{false, true} {
+		root := t.TempDir()
+		relay := continuationOpen(t, root)
+		submitRelay(relay, "user-request", prompt("Implement"))
+		continuationCompleted(t, relay, "user-request")
+		later := core.EpochMillis() + 3_600_000
+		schedule := continuationQuotaSchedule(t, relay, &later)
+		submitRelay(relay, "quota-schedule", schedule)
+		command := relay.OperationalState().TurnControls.Interrupt
+		if !reflect.DeepEqual(command, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetQuotaRecovery{CompletedCommandID: "user-request"},
+		})) {
+			t.Fatalf("interrupt %#v", command)
+		}
+		if crashAfterAcceptance {
+			id := "interrupt-quota"
+			if _, err := relay.appendRelayEvent(&id, core.RelayObservationCommandQueued{
+				CommandID:   "interrupt-quota",
+				Command:     command,
+				CreatedAtMs: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			relay = continuationOpen(t, root)
+		} else {
+			submitRelay(relay, "interrupt-quota", command)
+		}
+		c := relay.snapshot.Continuation
+		if c.QuotaRecovery != nil {
+			t.Fatalf("quota recovery = %#v", c.QuotaRecovery)
+		}
+		if !c.QuotaSuppressed {
+			t.Fatal("the interrupt suppresses quota recovery")
+		}
+		if c.WithdrawnOrdinal == nil {
+			t.Fatal("the interrupt records its withdrawal")
+		}
+		if !reflect.DeepEqual(relay.snapshot.HandledCommands["interrupt-quota"].Outcome,
+			core.RelayCommandOutcome(core.RelayCommandOutcomeCancelled{})) {
+			t.Fatalf("outcome %#v", relay.snapshot.HandledCommands["interrupt-quota"].Outcome)
+		}
+		claimed, err := relay.ClaimPendingCommands(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(claimed) != 0 {
+			t.Fatalf("claimed %#v", claimed)
+		}
+	}
+}
+
 func continuationLimitedGoal(relay *DurableRelay, reason string) {
 	controlMethod := "_session/goal"
 	createdAt := int64(100_000)
@@ -525,13 +577,30 @@ func TestAUsersOwnGoalResumeStillTakesOverFromAutomation(t *testing.T) {
 	if len(claimed) == 0 || claimed[0].CommandID != "goal-resume-by-user" {
 		t.Fatalf("claimed %#v", claimed)
 	}
-	submitRelay(relay, "cancel-explicit-resume", core.RelayCommandCancel{})
+	command := relay.OperationalState().TurnControls.Interrupt
+	target := core.TurnInterruptTargetGoalResume{CommandID: "goal-resume-by-user"}
+	if !reflect.DeepEqual(command, core.RelayCommand(core.RelayCommandCancelTurnTarget{Target: target})) {
+		t.Fatalf("interrupt %#v", command)
+	}
+	submitRelay(relay, "cancel-explicit-resume", command)
 	cancel, err := relay.ClaimPendingCommands(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cancel) == 0 || cancel[0].CommandID != "cancel-explicit-resume" {
 		t.Fatalf("claimed %#v", cancel)
+	}
+	if !reflect.DeepEqual(cancel[0].Command, command) {
+		t.Fatalf("claimed %#v", cancel[0].Command)
+	}
+	if !relay.OwnsUnpromptedInterrupt(target) {
+		t.Fatal("the relay owns the in-flight resume")
+	}
+	if _, err := relay.RecordCommandCompleted("goal-resume-by-user", core.RelayCommandOutcomeGoalControlled{}); err != nil {
+		t.Fatal(err)
+	}
+	if relay.OwnsUnpromptedInterrupt(target) {
+		t.Fatal("a finished resume is no longer owned")
 	}
 }
 

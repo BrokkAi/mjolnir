@@ -413,12 +413,22 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "install_attachment"
 	case RelayRequestReadAttachment:
 		return "read_attachment"
+	case RelayRequestFileAttachmentPresent:
+		return "file_attachment_present"
+	case RelayRequestInstallFileAttachment:
+		return "install_file_attachment"
+	case RelayRequestReadFileAttachment:
+		return "read_file_attachment"
 	case RelayRequestCpuUsage:
 		return "cpu_usage"
 	case RelayRequestCredentialState:
 		return "credential_state"
 	case RelayRequestReadCredentials:
 		return "read_credentials"
+	case RelayRequestReadRetiredLogins:
+		return "read_retired_logins"
+	case RelayRequestAckRetiredLogin:
+		return "ack_retired_login"
 	case RelayRequestInstallCredentials:
 		return "install_credentials"
 	case RelayRequestSkillsState:
@@ -484,6 +494,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 // project-memory replacement in protocol 31.
 func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	switch request := request.(type) {
+	case RelayRequestReadRetiredLogins, RelayRequestAckRetiredLogin:
+		return RelayRetiredLoginAndContinuityProtocol
 	case RelayRequestAntigravityStop:
 		return RelayAntigravityStopHookProtocol
 	case RelayRequestAwsCredentialsState, RelayRequestInstallAwsCredentials:
@@ -498,12 +510,17 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return 33
 	case RelayRequestReserveIdle:
 		return 21
-	case RelayRequestHistoryQuery, RelayRequestHistoryRequests, RelayRequestCompleteHistoryRequest:
+	case RelayRequestHistoryQuery:
+		protocol, _ := HistoryQueryProtocolRequirement(request.Query)
+		return protocol
+	case RelayRequestHistoryRequests, RelayRequestCompleteHistoryRequest:
 		return 16
 	case RelayRequestGuardianRequests, RelayRequestCompleteGuardianRequest:
 		return RelayGuardianReviewProtocol
 	case RelayRequestAttachmentPresent, RelayRequestInstallAttachment, RelayRequestReadAttachment:
 		return 8
+	case RelayRequestFileAttachmentPresent, RelayRequestInstallFileAttachment, RelayRequestReadFileAttachment:
+		return RelayFileAttachmentProtocol
 	case RelayRequestStopBackgroundTask:
 		return 9
 	case RelayRequestSubagentRequests, RelayRequestCompleteSubagentRequest:
@@ -1550,8 +1567,12 @@ func (v *RelayRequestSubmitFront) UnmarshalJSON(data []byte) error {
 // Move dispatch hold for OperationID on ExpectedStoreID and resumes queue
 // promotion. Protocol 81.
 type RelayRequestReleaseInPlaceMoveDispatch struct {
-	OperationID     string `json:"operation_id"`
-	ExpectedStoreID string `json:"expected_store_id"`
+	// ExpectedHarnessRestarted, when set, is whether the requester saw the
+	// harness restarted; the release is refused when the reload has since
+	// moved on.
+	ExpectedHarnessRestarted *bool  `json:"expected_harness_restarted,omitempty"`
+	OperationID              string `json:"operation_id"`
+	ExpectedStoreID          string `json:"expected_store_id"`
 }
 
 func (RelayRequestReleaseInPlaceMoveDispatch) isRelayRequest() {}
@@ -1569,6 +1590,7 @@ type RelayRequestRestartHarnessInPlace struct {
 	OperationID     string             `json:"operation_id"`
 	ExpectedStoreID string             `json:"expected_store_id"`
 	LaunchConfig    WorkerLaunchConfig `json:"launch_config"`
+	CandidateID     *string            `json:"candidate_id,omitempty"`
 }
 
 func (RelayRequestRestartHarnessInPlace) isRelayRequest() {}
@@ -1782,6 +1804,43 @@ func (v RelayRequestReadAttachment) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "read_attachment", plain(v))
 }
 
+type RelayRequestFileAttachmentPresent struct {
+	Reference FileAttachmentRef `json:"reference"`
+}
+
+func (RelayRequestFileAttachmentPresent) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestFileAttachmentPresent.
+func (v RelayRequestFileAttachmentPresent) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestFileAttachmentPresent
+	return relayAdjacentJSON("method", "params", "file_attachment_present", plain(v))
+}
+
+type RelayRequestInstallFileAttachment struct {
+	Reference FileAttachmentRef `json:"reference"`
+	Data      string            `json:"data"`
+}
+
+func (RelayRequestInstallFileAttachment) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestInstallFileAttachment.
+func (v RelayRequestInstallFileAttachment) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestInstallFileAttachment
+	return relayAdjacentJSON("method", "params", "install_file_attachment", plain(v))
+}
+
+type RelayRequestReadFileAttachment struct {
+	Reference FileAttachmentRef `json:"reference"`
+}
+
+func (RelayRequestReadFileAttachment) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestReadFileAttachment.
+func (v RelayRequestReadFileAttachment) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestReadFileAttachment
+	return relayAdjacentJSON("method", "params", "read_file_attachment", plain(v))
+}
+
 // Add hidden background context attached to the next real prompt.
 // This mutates only the relay-private snapshot and is never projected as
 // conversation history.
@@ -1942,6 +2001,49 @@ func (RelayRequestReadCredentials) isRelayRequest() {}
 // MarshalJSON writes the serde-tagged form of RelayRequestReadCredentials.
 func (v RelayRequestReadCredentials) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "read_credentials", nil)
+}
+
+type RelayRequestReadRetiredLogins struct {
+	After *string `json:"after,omitempty"`
+}
+
+func (RelayRequestReadRetiredLogins) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestReadRetiredLogins.
+func (v RelayRequestReadRetiredLogins) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestReadRetiredLogins
+	return relayAdjacentJSON("method", "params", "read_retired_logins", plain(v))
+}
+
+type RelayRequestAckRetiredLogin struct {
+	ID          string `json:"id"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (RelayRequestAckRetiredLogin) isRelayRequest() {}
+
+// UnmarshalJSON refuses a null or missing id or fingerprint, as serde does,
+// and reads only exactly named keys.
+func (v *RelayRequestAckRetiredLogin) UnmarshalJSON(data []byte) error {
+	members, err := serdeStructMembers(data, "AckRetiredLogin")
+	if err != nil {
+		return err
+	}
+	var request RelayRequestAckRetiredLogin
+	if err := serdeStructMember(members, "id", &request.ID, true); err != nil {
+		return err
+	}
+	if err := serdeStructMember(members, "fingerprint", &request.Fingerprint, true); err != nil {
+		return err
+	}
+	*v = request
+	return nil
+}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestAckRetiredLogin.
+func (v RelayRequestAckRetiredLogin) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestAckRetiredLogin
+	return relayAdjacentJSON("method", "params", "ack_retired_login", plain(v))
 }
 
 // Install a base64-encoded credential file into this session's harness
@@ -2353,6 +2455,9 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"attachment_present":              relayRequiredVariant[RelayRequestAttachmentPresent, RelayRequest](),
 	"install_attachment":              relayRequiredVariant[RelayRequestInstallAttachment, RelayRequest](),
 	"read_attachment":                 relayRequiredVariant[RelayRequestReadAttachment, RelayRequest](),
+	"file_attachment_present":         relayRequiredVariant[RelayRequestFileAttachmentPresent, RelayRequest](),
+	"install_file_attachment":         relayRequiredVariant[RelayRequestInstallFileAttachment, RelayRequest](),
+	"read_file_attachment":            relayRequiredVariant[RelayRequestReadFileAttachment, RelayRequest](),
 	"install_prompt_context":          relayRequiredVariant[RelayRequestInstallPromptContext, RelayRequest](),
 	"project_memory_snapshot":         relayRequiredVariant[RelayRequestProjectMemorySnapshot, RelayRequest](),
 	"install_project_memory_snapshot": relayRequiredVariant[RelayRequestInstallProjectMemorySnapshot, RelayRequest](),
@@ -2361,6 +2466,8 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"cpu_usage":                       relayRequiredVariant[RelayRequestCpuUsage, RelayRequest](),
 	"credential_state":                relayRequiredVariant[RelayRequestCredentialState, RelayRequest](),
 	"read_credentials":                relayRequiredVariant[RelayRequestReadCredentials, RelayRequest](),
+	"read_retired_logins":             relayRequiredVariant[RelayRequestReadRetiredLogins, RelayRequest](),
+	"ack_retired_login":               relayRequiredVariant[RelayRequestAckRetiredLogin, RelayRequest](),
 	"install_credentials":             relayRequiredVariant[RelayRequestInstallCredentials, RelayRequest](),
 	"skills_state":                    relayRequiredVariant[RelayRequestSkillsState, RelayRequest](),
 	"install_skills":                  relayRequiredVariant[RelayRequestInstallSkills, RelayRequest](),
@@ -3136,6 +3243,57 @@ func (v RelayResponsePayloadCredentials) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "credentials", plain(v))
 }
 
+type RelayResponsePayloadRetiredLogins struct {
+	Logins   []RetiredLoginSnapshot `json:"logins"`
+	HasMore  bool                   `json:"has_more"`
+	Deferred bool                   `json:"deferred"`
+}
+
+func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
+
+// UnmarshalJSON refuses what serde refuses: missing logins, a null field
+// (has_more and deferred default only when absent), and it reads only
+// exactly named keys.
+func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
+	members, err := serdeStructMembers(data, "RetiredLogins")
+	if err != nil {
+		return err
+	}
+	var payload RelayResponsePayloadRetiredLogins
+	if err := serdeStructMember(members, "logins", &payload.Logins, true); err != nil {
+		return err
+	}
+	if err := serdeStructMember(members, "has_more", &payload.HasMore, false); err != nil {
+		return err
+	}
+	if err := serdeStructMember(members, "deferred", &payload.Deferred, false); err != nil {
+		return err
+	}
+	if payload.Logins == nil {
+		payload.Logins = []RetiredLoginSnapshot{}
+	}
+	*v = payload
+	return nil
+}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadRetiredLogins.
+func (v RelayResponsePayloadRetiredLogins) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadRetiredLogins
+	if v.Logins == nil {
+		v.Logins = []RetiredLoginSnapshot{}
+	}
+	return relayAdjacentJSON("type", "data", "retired_logins", plain(v))
+}
+
+type RelayResponsePayloadRetiredLoginAcknowledged struct{}
+
+func (RelayResponsePayloadRetiredLoginAcknowledged) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadRetiredLoginAcknowledged.
+func (v RelayResponsePayloadRetiredLoginAcknowledged) MarshalJSON() ([]byte, error) {
+	return relayAdjacentJSON("type", "data", "retired_login_acknowledged", nil)
+}
+
 // Fingerprint of a session's synced skills trees. Not secret.
 type RelayResponsePayloadSkillsState struct {
 	Present     bool   `json:"present"`
@@ -3405,6 +3563,8 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"credential_state":                         relayVariant[RelayResponsePayloadCredentialState, RelayResponsePayload](false),
 	"aws_credentials_scope":                    relayVariant[RelayResponsePayloadAwsCredentialsScope, RelayResponsePayload](false),
 	"credentials":                              relayVariant[RelayResponsePayloadCredentials, RelayResponsePayload](false),
+	"retired_logins":                           relayVariant[RelayResponsePayloadRetiredLogins, RelayResponsePayload](false),
+	"retired_login_acknowledged":               relayVariant[RelayResponsePayloadRetiredLoginAcknowledged, RelayResponsePayload](false),
 	"skills_state":                             relayVariant[RelayResponsePayloadSkillsState, RelayResponsePayload](false),
 	"github_token_state":                       relayVariant[RelayResponsePayloadGithubTokenState, RelayResponsePayload](false),
 	"elicitation_resolved":                     relayVariant[RelayResponsePayloadElicitationResolved, RelayResponsePayload](false),
@@ -3441,6 +3601,63 @@ type RelayErrorDetail interface {
 	isRelayErrorDetail()
 }
 
+// RelayErrorDetailReloadInProgress: an in-place reload of the operation is
+// already running or has committed and is starting its harness.
+type RelayErrorDetailReloadInProgress struct {
+	OperationID string `json:"operation_id"`
+}
+
+func (RelayErrorDetailReloadInProgress) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of RelayErrorDetailReloadInProgress.
+func (v RelayErrorDetailReloadInProgress) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailReloadInProgress
+	return relayInternalJSON("kind", "reload_in_progress", plain(v))
+}
+
+// UnmarshalJSON requires operation_id, as serde does. A bare null is a
+// no-op, as for any Go Unmarshaler; UnmarshalRelayErrorDetailJSON refuses it
+// before this runs, for want of a "kind".
+func (v *RelayErrorDetailReloadInProgress) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayErrorDetailReloadInProgress](), "operation_id"); err != nil {
+		return err
+	}
+	type plain RelayErrorDetailReloadInProgress
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// RelayErrorDetailReloadFailedAfterCommit: the in-place reload committed the
+// staged candidate, and the destination harness then failed to start.
+type RelayErrorDetailReloadFailedAfterCommit struct {
+	OperationID string `json:"operation_id"`
+}
+
+func (RelayErrorDetailReloadFailedAfterCommit) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of
+// RelayErrorDetailReloadFailedAfterCommit.
+func (v RelayErrorDetailReloadFailedAfterCommit) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailReloadFailedAfterCommit
+	return relayInternalJSON("kind", "reload_failed_after_commit", plain(v))
+}
+
+// UnmarshalJSON requires operation_id, as serde does. A bare null is a
+// no-op, as for any Go Unmarshaler; UnmarshalRelayErrorDetailJSON refuses it
+// before this runs, for want of a "kind".
+func (v *RelayErrorDetailReloadFailedAfterCommit) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayErrorDetailReloadFailedAfterCommit](), "operation_id"); err != nil {
+		return err
+	}
+	type plain RelayErrorDetailReloadFailedAfterCommit
+	return json.Unmarshal(data, (*plain)(v))
+}
+
 type RelayErrorDetailDesynchronized struct {
 	RequestedAfter    uint64 `json:"requested_after"`
 	RequestedDigest   string `json:"requested_digest"`
@@ -3475,8 +3692,10 @@ func (v RelayErrorDetailStoreMismatch) MarshalJSON() ([]byte, error) {
 
 // relayErrorDetailVariants decodes each RelayErrorDetail variant by its wire name.
 var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetail, error){
-	"desynchronized": relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
-	"store_mismatch": relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
+	"reload_in_progress":         relayInternalVariant[RelayErrorDetailReloadInProgress, RelayErrorDetail]("kind", false),
+	"reload_failed_after_commit": relayInternalVariant[RelayErrorDetailReloadFailedAfterCommit, RelayErrorDetail]("kind", false),
+	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
+	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
 }
 
 // UnmarshalRelayErrorDetailJSON decodes the serde-tagged form of RelayErrorDetail.

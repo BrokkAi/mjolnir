@@ -37,6 +37,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -84,20 +85,23 @@ type ClaudeEnvironmentAuth struct {
 	Token string
 }
 
-// ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
-func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
-	// Claude Code interprets these trimmed values case-insensitively.
-	enabled := func(name string) bool {
-		value, ok := environment[name]
-		if !ok {
-			return false
-		}
-		switch asciiLowercase(strings.TrimSpace(value)) {
-		case "1", "true", "yes", "on":
-			return true
-		}
+// ClaudeEnvironmentFlag is whether a Claude Code boolean setting is on.
+// Claude Code interprets the trimmed value case-insensitively.
+func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
+	value, ok := environment[name]
+	if !ok {
 		return false
 	}
+	switch asciiLowercase(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// ClaudeEnvironmentAuthFrom is Rust's claude_environment_auth.
+func ClaudeEnvironmentAuthFrom(environment map[string]string) (ClaudeEnvironmentAuth, bool) {
+	enabled := func(name string) bool { return ClaudeEnvironmentFlag(environment, name) }
 	if enabled("CLAUDE_CODE_USE_BEDROCK") {
 		return ClaudeEnvironmentAuth{Kind: ClaudeEnvironmentAuthBedrock}, true
 	}
@@ -998,7 +1002,7 @@ func ReadLoginUnderNativeLock[T any](ctx context.Context, kind HarnessKind, stor
 		slog.Info("could not take the login lock; the login's identity is unknown", "error", err)
 		return zero, false
 	}
-	value, err := SpawnBlocking(func() T {
+	value, err := SpawnBlockingIn(ctx, func() T {
 		defer guard.Release()
 		return read()
 	}).Join(ctx)
@@ -2180,3 +2184,203 @@ func credentialsValueEqual(left, right reflect.Value) bool {
 	// Functions and channels have no value equality; Rust's types hold none.
 	return false
 }
+
+// CopiedLoginRelativePath is where a copied native login which may rotate a
+// grant lives in a staged home, or false when the harness has none. Paths
+// come from the harness configuration; database exports are push-only.
+func CopiedLoginRelativePath(kind HarnessKind) (string, bool) {
+	switch kind {
+	case HarnessKindOpenCode, HarnessKindDsh:
+		return "", false
+	}
+	return kind.CredentialFileName(), true
+}
+
+// HarvestableLoginBytes reports whether bytes are a copied login worth
+// harvesting: a valid payload which, for a harness whose copies omit the
+// refresh grant, still holds one.
+func HarvestableLoginBytes(kind HarnessKind, bytes []byte) (bool, error) {
+	if _, ok := CopiedLoginRelativePath(kind); !ok {
+		return false, nil
+	}
+	if err := ValidateCredentialPayload(kind, bytes); err != nil {
+		return false, err
+	}
+	return !kind.CopiesOmitRefreshToken() || CredentialHoldsRefreshToken(kind, bytes), nil
+}
+
+// ReadCopiedLogin reads only a copied regular file, never a shared login or
+// linked home. Nil without an error when there is none.
+func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
+	relative, ok := CopiedLoginRelativePath(kind)
+	if !ok {
+		return nil, nil
+	}
+	path := home
+	components := append([]string{""}, strings.Split(relative, "/")...)
+	absent := func(err error) bool {
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	}
+	for index, component := range components {
+		if index > 0 {
+			path = filepath.Join(path, component)
+		}
+		last := index == len(components)-1
+		metadata, err := os.Lstat(path)
+		switch {
+		case err == nil && metadata.Mode()&fs.ModeSymlink != 0:
+			return nil, nil
+		case err == nil && !last && !metadata.IsDir():
+			return nil, nil
+		case err == nil && last && !metadata.Mode().IsRegular():
+			return nil, nil
+		case err == nil:
+		case absent(err):
+			return nil, nil
+		default:
+			return nil, err
+		}
+	}
+	bytes, err := os.ReadFile(path)
+	if absent(err) {
+		return nil, nil
+	}
+	return bytes, err
+}
+
+// ReadHarvestableCopiedLogin: a retired source must still hold a refresh
+// grant when its harness strips grants from ordinary copies. Destination
+// copies may legitimately be stripped.
+func ReadHarvestableCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
+	bytes, err := ReadCopiedLogin(kind, home)
+	if err != nil || bytes == nil {
+		return nil, err
+	}
+	harvestable, err := HarvestableLoginBytes(kind, bytes)
+	if err != nil || !harvestable {
+		return nil, err
+	}
+	return bytes, nil
+}
+
+// PendingRetiredLogin is the daemon-owned authority for one Move's copied
+// source login.
+type PendingRetiredLogin struct {
+	OperationID     string
+	SourceProfileID string
+	HarnessKind     HarnessKind
+	StoreID         string
+}
+
+// RetiredLoginSnapshot is a secret, connection-only retired login. Never put
+// this in relay observations. Bytes serialize as standard base64.
+type RetiredLoginSnapshot struct {
+	ID                string      `json:"id"`
+	ProfileID         string      `json:"profile_id"`
+	Harness           HarnessKind `json:"harness"`
+	StoreID           string      `json:"store_id"`
+	LoginRelativePath string      `json:"login_relative_path"`
+	Bytes             []byte      `json:"bytes"`
+}
+
+func (s RetiredLoginSnapshot) MarshalJSON() ([]byte, error) {
+	type plain RetiredLoginSnapshot
+	return json.Marshal(struct {
+		plain
+		Bytes string `json:"bytes"`
+	}{plain: plain(s), Bytes: base64.StdEncoding.EncodeToString(s.Bytes)})
+}
+
+// UnmarshalJSON refuses what serde refuses: a missing or null field, a key
+// that differs from the field name in case (serde ignores it, so the field
+// is then missing), and bytes that are not canonical standard base64
+// (padding required, no line breaks, zero trailing bits).
+func (s *RetiredLoginSnapshot) UnmarshalJSON(data []byte) error {
+	members, err := serdeStructMembers(data, "RetiredLoginSnapshot")
+	if err != nil {
+		return err
+	}
+	var snapshot RetiredLoginSnapshot
+	var text string
+	for _, field := range []struct {
+		name string
+		into any
+	}{
+		{"id", &snapshot.ID},
+		{"profile_id", &snapshot.ProfileID},
+		{"harness", &snapshot.Harness},
+		{"store_id", &snapshot.StoreID},
+		{"login_relative_path", &snapshot.LoginRelativePath},
+		{"bytes", &text},
+	} {
+		if err := serdeStructMember(members, field.name, field.into, true); err != nil {
+			return err
+		}
+	}
+	bytes, err := retiredLoginBase64Decode(text)
+	if err != nil {
+		return err
+	}
+	snapshot.Bytes = bytes
+	*s = snapshot
+	return nil
+}
+
+// retiredLoginBase64Decode is the base64 crate's STANDARD engine: padded,
+// canonical (zero trailing bits), and with no whitespace, which Go's
+// decoder would otherwise skip.
+func retiredLoginBase64Decode(text string) ([]byte, error) {
+	if index := strings.IndexAny(text, "\r\n"); index >= 0 {
+		return nil, fmt.Errorf("Invalid symbol %d, offset %d.", text[index], index)
+	}
+	return base64.StdEncoding.Strict().DecodeString(text)
+}
+
+// serdeStructMembers reads the members of a JSON object that serde decodes
+// into the struct named name, refusing null and any other non-object.
+func serdeStructMembers(data []byte, name string) (map[string]json.RawMessage, error) {
+	if bytesIsNull(data) {
+		return nil, fmt.Errorf("invalid type: null, expected struct %s", name)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	return members, nil
+}
+
+// serdeStructMember decodes the member named exactly name into into. A
+// null member is refused, as serde refuses null for a field that is not an
+// Option; an absent one is refused when required (no #[serde(default)]).
+func serdeStructMember(members map[string]json.RawMessage, name string, into any, required bool) error {
+	raw, ok := members[name]
+	if !ok {
+		if required {
+			return missingField(name)
+		}
+		return nil
+	}
+	if bytesIsNull(raw) {
+		return fmt.Errorf("invalid type: null for field `%s`", name)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("field `%s`: %w", name, err)
+	}
+	return nil
+}
+
+// String is Rust's Debug, which leaves the login out.
+func (s RetiredLoginSnapshot) String() string {
+	return fmt.Sprintf("RetiredLoginSnapshot { id: %s, profile_id: %s, harness: %s, .. }",
+		RustDebugString(s.ID), RustDebugString(s.ProfileID), harnessKindDebug(s.Harness))
+}
+
+// GoString keeps %#v from printing the login.
+func (s RetiredLoginSnapshot) GoString() string { return s.String() }
+
+// RetiredLoginPageRawBytes: two MiB raw plus JSON metadata expands to at most
+// about 2.7 MiB in base64, leaving ample envelope room under the documented
+// 8 MiB relay frame.
+const RetiredLoginPageRawBytes = MaxFrameBytes / 4
+
+func bytesIsNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null" }

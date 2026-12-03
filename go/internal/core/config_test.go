@@ -1316,29 +1316,50 @@ func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
 	}
 }
 
-// Hard-won: fd9e9238c: an older accepted repository value blocked config load after upgrade.
-func TestBundleKeepsLoadingLegacyRepositoryValues(t *testing.T) {
+func TestBundleRepositorySourcesMustBeNetworkUrlsOrGithubShorthand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	configTestSave(t, configTestSampleConfig(), path)
-	previousConfig := configTestReadFile(t, path)
+	originalConfig := configTestReadFile(t, path)
 
 	for _, source := range []string{
 		"./repo",
 		"~/repo",
 		"owner@host/repo",
 		"file:mirror/repo",
-		"git@github.com:owner/repo",
 		"BrokkAi/hel+fork",
+		"owner/repo?ref=main",
 	} {
-		configTestWrite(t, path, strings.ReplaceAll(previousConfig, "BrokkAi/hel", source))
-		config, err := ConfigLoadFrom(path)
+		config := configTestSampleConfig()
+		configTestSetBundle(&config, func(bundle *ProjectBundle) { bundle.Repositories[0].Github = configTestPtr(source) })
+		if err := config.Validate(); err == nil {
+			t.Fatalf("Config.Validate accepted %q", source)
+		}
+
+		configTestWrite(t, path, strings.ReplaceAll(originalConfig, "BrokkAi/hel", source))
+		if _, err := ConfigLoadFrom(path); err == nil {
+			t.Fatalf("ConfigLoadFrom accepted %q", source)
+		}
+	}
+
+	for _, source := range []string{
+		"git@github.com:owner/repo",
+		"git@gitlab.example:o/r",
+		"https://github.com/BrokkAi/hel",
+		"BrokkAi/hel",
+	} {
+		config := configTestSampleConfig()
+		configTestSetBundle(&config, func(bundle *ProjectBundle) { bundle.Repositories[0].Github = configTestPtr(source) })
+		configTestSave(t, config, path)
+
+		loaded, err := ConfigLoadFrom(path)
 		if err != nil {
 			t.Fatalf("%s: %v", source, err)
 		}
-		if github := config.Bundles["hel"].Repositories[0].Github; github == nil || *github != source {
-			t.Fatalf("%s: github %v", source, github)
+		if !reflect.DeepEqual(loaded.Bundles, config.Bundles) {
+			t.Fatalf("%s: bundles %+v, want %+v", source, loaded.Bundles, config.Bundles)
 		}
-		configTestSave(t, config, path)
+		configTestSave(t, loaded, path)
+		configTestAssertEqual(t, configTestLoad(t, path), loaded)
 	}
 }
 
@@ -2584,6 +2605,19 @@ func TestProfileCannotOverrideItsIsolatedHome(t *testing.T) {
 	profile.Environment.Insert("CODEX_HOME", "/shared-and-racy")
 	config.Profiles["codex-1"] = profile
 	configTestContains(t, configTestValidateError(t, config), "must use `home`")
+}
+
+func TestDshProfileCannotRedirectTheNativeRuntimeHome(t *testing.T) {
+	profile := NewHarnessProfile(HarnessKindDsh, "/home/test/.dsh")
+	profile.Environment = EnvironmentFromMap(map[string]string{"DSH_ACP_DSH_HOME": "/shared-and-racy"})
+	err := profile.validate("dsh")
+	if err == nil {
+		t.Fatal("a DSH profile redirected the native runtime home")
+	}
+	if message := err.Error(); !strings.Contains(message, "must not set DSH_ACP_DSH_HOME") ||
+		!strings.Contains(message, "native DSH state lives under the profile home") {
+		t.Fatal(message)
+	}
 }
 
 // Hard-won: 02e00ba4: named instances collided on the default viewer port and API commands stopped

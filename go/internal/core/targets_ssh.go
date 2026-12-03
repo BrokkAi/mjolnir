@@ -92,12 +92,31 @@ func (r *SshSessionRequest) UnmarshalJSON(data []byte) error {
 // would leave an `ssh` process behind for the whole `ControlPersist` window
 // even though the user asked only for a diagnosis.
 func SSHConnectivityProbe(ssh *SshTarget) CommandSpec {
+	return SSHProbeCommand(ssh, []string{"true"}, "verify SSH connectivity")
+}
+
+// SSHProbeCommand is a read-only remoteArgs command that runs as a probe
+// session on the shared connection, with the overrides of
+// SSHConnectivityProbe: it never prompts and never accepts an unknown host
+// key. A caller that has other read-only questions for the host can ask them
+// in the same round trip as the reachability check.
+func SSHProbeCommand(ssh *SshTarget, remoteArgs []string, purpose string) CommandSpec {
 	args := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"}
 	args = append(args, ssh.SSHArgs...)
-	args = append(args, ssh.Destination, JoinRemoteCommand([]string{"true"}))
+	args = append(args, ssh.Destination, JoinRemoteCommand(remoteArgs))
 	// The socket is named after the target as configured, not after these
 	// probe-only overrides, so the probe finds the daemon's master.
-	return NewCommandSpec("ssh", args).SSHProbeSession(ssh).WithPurpose("verify SSH connectivity")
+	return NewCommandSpec("ssh", args).SSHProbeSession(ssh).WithPurpose(purpose)
+}
+
+// EnsureSSHConnectivity fails with the one message every SSH reachability
+// check reports when the probe command did not exit successfully.
+func EnsureSSHConnectivity(ssh *SshTarget, output *CommandOutput) error {
+	if output.Status != 0 {
+		return fmt.Errorf("SSH connectivity test failed for %s with status %d: %s",
+			ssh.Destination, output.Status, strings.TrimSpace(lossyUTF8(output.Stderr)))
+	}
+	return nil
 }
 
 // SSHCommand builds an `ssh` command running args on the host.
@@ -126,23 +145,24 @@ func SCPUpload(ssh *SshTarget, source string, remote string, recursive bool) Com
 	if recursive {
 		args = append(args, "-r")
 	}
-	args = append(args, scpLocalPath(source), ssh.Destination+":"+remote)
+	args = append(args, OpenSSHLocalPath(source), ssh.Destination+":"+remote)
 	return scpCommand(ssh, args)
 }
 
 // SCPDownload downloads a remote file from the SSH host.
 func SCPDownload(ssh *SshTarget, remote string, local string) CommandSpec {
 	args := scpArgs(ssh)
-	args = append(args, ssh.Destination+":"+remote, scpLocalPath(local))
+	args = append(args, ssh.Destination+":"+remote, OpenSSHLocalPath(local))
 	return scpCommand(ssh, args)
 }
 
-// scpLocalPath is a controller path as `scp` must see it. `scp` reads an
-// argument with a colon before any separator as `host:path`, and Windows
+// OpenSSHLocalPath is a controller path without a Windows verbatim prefix,
+// for OpenSSH arguments. `scp` reads an argument with a colon before any
+// separator as `host:path`, and Windows
 // OpenSSH exempts only a plain drive letter, so a verbatim path from
 // canonicalization (`\\?\C:\...`) would name the host `\\?\C`. Spell it
 // without the verbatim prefix; nothing else about the path changes.
-func scpLocalPath(path string) string {
+func OpenSSHLocalPath(path string) string {
 	if runtime.GOOS != "windows" {
 		return path
 	}
@@ -182,7 +202,11 @@ func scpCommand(ssh *SshTarget, args []string) CommandSpec {
 // its last channel closes. The master is an `ssh` process that outlives the
 // daemon by this long, so it is kept short enough to be unsurprising and
 // long enough to cover a whole provision.
-const controlPersist = "60"
+//
+// A 14.5-hour EC2 daemon audit measured 151 Bulk master reopens per host,
+// with 230–277 s median inter-burst gaps. 600 s spans normal intervals;
+// masterKeepalive (15 s × 4 = 60 s) still cleans up dead hosts.
+const controlPersist = "600"
 
 // masterKeepalive is the master's `ServerAliveInterval` seconds and
 // `ServerAliveCountMax`: a host silent for a minute is gone. Patient enough
@@ -528,12 +552,18 @@ func SSHDirectoryExists(ssh *SshTarget, path string, executor CommandExecutor) (
 	case 1:
 		return false, nil
 	}
-	stderr := sshLossy(output.Stderr)
-	failure := fmt.Errorf("remote directory check failed with status %d: %s", output.Status, strings.TrimSpace(stderr))
+	return false, remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)
+}
+
+// remoteDirectoryCheckFailure is a check that could not answer, as opposed
+// to one that found no directory.
+func remoteDirectoryCheckFailure(ssh *SshTarget, status int, stderrBytes []byte) error {
+	stderr := sshLossy(stderrBytes)
+	failure := fmt.Errorf("remote directory check failed with status %d: %s", status, strings.TrimSpace(stderr))
 	if refusal := hostKeyRefusal(stderr, ssh.SSHArgs); refusal != nil {
-		return false, refusal.Wrap(failure)
+		return refusal.Wrap(failure)
 	}
-	return false, failure
+	return failure
 }
 
 // hostKeyRefusal is what the caller is told when `ssh` refused the host's
@@ -667,23 +697,37 @@ func optionValue(option, keyword string) (string, bool) {
 	return strings.TrimSpace(strings.TrimPrefix(rest, "=")), true
 }
 
+const (
+	missingDirectoryStatus   = 44
+	missingDirectorySentinel = "__mj_missing_dir__"
+	// sshTransportFailureStatus: OpenSSH reports its own failures, such as a
+	// refused connection or host key, with status 255.
+	sshTransportFailureStatus   = 255
+	bareProjectValidationScript = `[ -d "$1" ] || { echo __mj_missing_dir__ >&2; exit 44; }
+exec git -C "$1" rev-parse --verify HEAD
+`
+)
+
 // ValidateBareProjectDirectory verifies that a bare-SSH project path exists
 // and has a committed Git HEAD.
 func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandExecutor) error {
 	if err := ValidateBareProjectPath(path); err != nil {
 		return err
 	}
-	exists, err := SSHDirectoryExists(ssh, path, executor)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return RefusalUnusable(fmt.Sprintf("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination))
-	}
-	command := SSHValidationCommand(ssh, []string{"git", "-C", path, "rev-parse", "--verify", "HEAD"}, "validate bare SSH Git project")
+	// One round trip. The script reports a missing directory with its own
+	// status and a sentinel, so neither Git's failures nor ssh's (255) can be
+	// mistaken for it. The path is a positional argument, never script text.
+	command := SSHValidationCommand(ssh, []string{"sh", "-c", bareProjectValidationScript, "mj-validate-bare-project", path},
+		"validate bare SSH Git project")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
+	}
+	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
+		return RefusalUnusable(fmt.Sprintf("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination))
+	}
+	if output.Status == sshTransportFailureStatus {
+		return remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)
 	}
 	if output.Status != 0 {
 		detail := strings.TrimSpace(sshLossy(output.Stderr))
@@ -2039,6 +2083,47 @@ func pushSessionOptions(args *[]string, socket string, probe bool) {
 	if !probe {
 		*args = append(*args, "-o", "ProxyCommand=false")
 	}
+}
+
+// configureStdinLifetime: an EOF-watched command needs the stdin channel and
+// sshd's non-PTY process group. OpenSSH's dedicated flags can override
+// earlier `-o` values, so conflicting flags are removed even when they
+// appear in a short-option cluster.
+func configureStdinLifetime(args *[]string) {
+	original := *args
+	result := []string{"-o", "RequestTTY=no", "-o", "StdinNull=no", "-o", "ForkAfterAuthentication=no"}
+	for index := 0; index < len(original); index++ {
+		argument := original[index]
+		options, isOption := strings.CutPrefix(argument, "-")
+		if !isOption || options == "" || options == "-" {
+			result = append(result, original[index:]...)
+			break
+		}
+		retained := "-"
+		for at, option := range options {
+			if option == 'n' || option == 'f' || option == 't' {
+				continue
+			}
+			retained += string(option)
+			// ssh(1) short options that take a value. An attached value
+			// consumes the rest of this argument, including any n, f or t.
+			if strings.ContainsRune("BbcDEeFIiJLlmOoPpQRSWw", option) {
+				value := options[at+utf8.RuneLen(option):]
+				retained += value
+				result = append(result, retained)
+				if value == "" && index+1 < len(original) {
+					index++
+					result = append(result, original[index])
+				}
+				retained = "-"
+				break
+			}
+		}
+		if len(retained) > 1 {
+			result = append(result, retained)
+		}
+	}
+	*args = result
 }
 
 // SessionCommandArgs is the command's arguments with the lease's session

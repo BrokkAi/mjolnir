@@ -2042,15 +2042,18 @@ fn targets_row_collapses_when_every_target_is_unavailable() {
 /// while a `[targets.docker]` the user wrote stays, marked unavailable.
 // Hard-won: 9a81ac2b: The runtime-fed dashboard could not distinguish a synthesized Docker candidate and showed it as unavailable on hosts without Docker.
 #[test]
-fn feed_installed_config_hides_default_docker_but_keeps_a_user_written_one() {
-    let docker_missing_row = |user_wrote_docker: bool| {
+fn feed_installed_config_hides_missing_default_and_switched_off_docker() {
+    let docker_missing_row = |configured_docker_enabled: Option<bool>| {
         let mut daemon_config = Config::default();
-        if user_wrote_docker {
+        if let Some(enabled) = configured_docker_enabled {
             let mut docker = Config::default().with_local_targets().targets["docker"].clone();
             if let TargetTemplate::LocalDocker { container } = &mut docker {
                 container.image = "example.test/own:latest".into();
             }
             daemon_config.targets.insert("docker".into(), docker);
+            if !enabled {
+                daemon_config.disabled_targets.insert("docker".into());
+            }
         }
         let daemon_config = daemon_config.with_local_targets();
         let sent = mj_client::runtime_feed::RuntimeMetadata {
@@ -2074,13 +2077,15 @@ fn feed_installed_config_hides_default_docker_but_keeps_a_user_written_one() {
         drawn_dashboard(&mut dashboard, 160)
     };
 
-    let default_only = docker_missing_row(false);
+    let default_only = docker_missing_row(None);
     assert!(!default_only.contains("docker"), "{default_only}");
-    let user_written = docker_missing_row(true);
+    let user_written = docker_missing_row(Some(true));
     assert!(
         user_written.contains("docker (unavailable)"),
         "{user_written}"
     );
+    let switched_off = docker_missing_row(Some(false));
+    assert!(!switched_off.contains("docker"), "{switched_off}");
 }
 
 /// precision-3260: an unreachable session on a full disk read as plain
@@ -4437,9 +4442,18 @@ fn golden_dashboard_resource_panels() {
         .targets
         .insert("localhost".into(), TargetTemplate::LocalBare);
     let mut sandbox = Config::default().with_local_targets().targets["docker"].clone();
-    if let TargetTemplate::LocalDocker { container } = &mut sandbox {
-        container.image = "example.test/own:latest".into();
-    }
+    let container = match &mut sandbox {
+        TargetTemplate::LocalDocker { container } => {
+            container.image = "example.test/own:latest".into();
+            container.clone()
+        }
+        _ => unreachable!("docker is a local Docker target"),
+    };
+    // macOS omits podman from the default targets, but the capacity target
+    // below still lists it; pin it so its permission badge renders everywhere.
+    target_config
+        .targets
+        .insert("podman".into(), TargetTemplate::LocalPodman { container });
     target_config.targets.insert("sandbox".into(), sandbox);
     let mut dashboard = DashboardState::new(
         target_config.with_local_targets(),
@@ -5163,4 +5177,56 @@ fn golden_operator_away_dialog() {
         }
     }
     mj_core::golden::assert_golden(env!("CARGO_MANIFEST_DIR"), "operator-away-dialog", &output);
+}
+
+#[test]
+fn container_session_badge_uses_recorded_policy_after_setting_changes() {
+    use mj_core::config::{ExecutionPolicy, PermissionMode};
+    use mj_core::state::TargetRuntimeSettings;
+
+    let mut config = config();
+    let mut session = stopped_session();
+    session.target_template_id = "podman".into();
+    let mut runtime = TargetRuntimeSettings::from(&config.targets["podman"]);
+    runtime.execution_policy = ExecutionPolicy::ConfiguredApprovals;
+    session.target_runtime = Some(runtime.into());
+    assert_eq!(
+        session_permission_badge(&session, None, &config)
+            .unwrap()
+            .content,
+        "[G]"
+    );
+    config.guardian.container_permissions = PermissionMode::Guardian;
+    std::sync::Arc::make_mut(session.target_runtime.as_mut().unwrap()).execution_policy =
+        ExecutionPolicy::Unconstrained;
+    assert!(session_permission_badge(&session, None, &config).is_none());
+}
+
+#[test]
+fn failed_transition_summary_does_not_render_controls() {
+    let session = running_session();
+    let line = session_transition_line(
+        "",
+        &session,
+        "session",
+        mj_core::state::SessionTransitionKind::Resuming,
+        None,
+        0,
+        "target",
+        120,
+        Some("failed\n\x1b[31mbad\x1b[0m\tend"),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
+    terminal
+        .draw(|frame| frame.render_widget(ratatui::widgets::Paragraph::new(line), frame.area()))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("failed bad end"), "{text}");
+    assert!(!text.chars().any(char::is_control));
 }

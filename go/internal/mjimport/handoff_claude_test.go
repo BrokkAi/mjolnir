@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -34,29 +36,16 @@ func (b *claudeRecordingBackend) Compact(_ context.Context, prompt string) (stri
 	return "<state_snapshot>merged</state_snapshot>", nil
 }
 
-// cancelAfterLine counts the reads the parser makes and cancels once one
-// has returned data (Rust counts fill_buf and cancels on consume).
-type cancelAfterLine struct {
-	inner  *bytes.Reader
-	cancel context.CancelFunc
-	reads  *atomic.Int64
-}
-
-func (r *cancelAfterLine) Read(buffer []byte) (int, error) {
-	r.reads.Add(1)
-	count, err := r.inner.Read(buffer)
-	if count > 0 {
-		r.cancel()
-	}
-	return count, err
-}
-
 func claudeSnapshot(bodies []core.CanonicalTranscriptBody) *core.CanonicalSessionSnapshot {
 	activity := int64(900_000)
 	items := make([]core.CanonicalTranscriptItem, 0, len(bodies))
 	for index, body := range bodies {
+		stableID := fmt.Sprintf("entry-%d", index)
+		if message, ok := body.(core.CanonicalTranscriptBodyMessage); ok {
+			stableID = core.MessageItemID(message.Event.Key)
+		}
 		items = append(items, core.CanonicalTranscriptItem{
-			StableID:        fmt.Sprintf("entry-%d", index),
+			StableID:        stableID,
 			Position:        uint64(index) + 1,
 			CreatedAtMs:     900_000,
 			LastChangedAtMs: 900_000,
@@ -94,21 +83,34 @@ func claudeAgent(text string) core.CanonicalTranscriptBody {
 	return core.CanonicalTranscriptBodyAgent{Chunks: []json.RawMessage{chunk}}
 }
 
-func claudeNative(records []nativeRecord) (*nativeCompaction, []nativeRecord) {
-	return &nativeCompaction{
-		summary:      "prior state",
-		boundaryAtMs: 100,
-		summaryAtMs:  101,
-		beforeRecord: len(records),
-	}, records
+func claudeMailboxMessage() core.CanonicalTranscriptBody {
+	return core.CanonicalTranscriptBodyMessage{Event: &core.MailboxEvent{
+		Key:         "mailbox-1",
+		Source:      "parent_message",
+		Wake:        true,
+		CreatedAtMs: 900_000,
+		Body:        core.MailboxEventBodyParentMessage{Text: "mailbox message"},
+	}}
 }
 
-func nativeUser(text string) nativeRecord { return nativeRecord{kind: nativeRecordUser, text: text} }
-func nativeToolUse(id string) nativeRecord {
-	return nativeRecord{kind: nativeRecordToolUse, id: id}
+func claudeToolExchange(id string) []toolEvent {
+	return []toolEvent{{id: id, isResult: false}, {id: id, isResult: true}}
 }
-func nativeToolResult(id string) nativeRecord {
-	return nativeRecord{kind: nativeRecordToolResult, id: id}
+
+func nativePriorForEvents(t *testing.T, canonical *core.CanonicalSessionSnapshot, preceding, following []toolEvent) *PriorCompaction {
+	t.Helper()
+	parsed := &claudeTranscript{}
+	parsed.events = append(parsed.events, preceding...)
+	parsed.compactions = append(parsed.compactions, nativeCompaction{
+		summary:     "prior state",
+		beforeEvent: len(parsed.events),
+	})
+	parsed.events = append(parsed.events, following...)
+	prior, err := priorCompactionFromTranscript(context.Background(), parsed, canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prior
 }
 
 func claudeLines(lines ...string) string { return strings.Join(lines, "\n") }
@@ -125,7 +127,10 @@ func TestNativeParserKeepsCompletePairsAndTextBlockSummary(t *testing.T) {
 		`{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-01T00:04:00Z"}`,
 		`{"type":"user","timestamp":"2026-01-01T00:04:01Z","message":{"content":"more work"}}`,
 	)
-	parsed, err := parseNativeCompactions(context.Background(), []byte(body))
+	parsed, err := scanTranscript(context.Background(), func(writer io.Writer) error {
+		_, err := writer.Write([]byte(body))
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,34 +140,55 @@ func TestNativeParserKeepsCompletePairsAndTextBlockSummary(t *testing.T) {
 	if parsed.compactions[1].summary != "new state" {
 		t.Fatalf("summary = %q", parsed.compactions[1].summary)
 	}
-	if parsed.compactions[1].beforeRecord != 3 {
-		t.Fatalf("before record = %d", parsed.compactions[1].beforeRecord)
+	if parsed.compactions[1].beforeEvent != 2 {
+		t.Fatalf("before event = %d", parsed.compactions[1].beforeEvent)
 	}
 }
 
-func TestNativeParserObservesCancellationBeforeAndBetweenLargeLines(t *testing.T) {
-	first, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]string{"content": strings.Repeat("x", 70*1024)}})
-	body := fmt.Sprintf("%s\n%s\n", first, `{"message":{"content":"later"},"type":"user"}`)
-	var reads atomic.Int64
-	canceled, cancelNow := context.WithCancel(context.Background())
-	cancelNow()
-	reader := &cancelAfterLine{inner: bytes.NewReader([]byte(body)), cancel: cancelNow, reads: &reads}
-	if _, err := parseNativeCompactionsFrom(canceled, reader); err == nil {
-		t.Fatal("a cancelled parse succeeded")
-	}
-	if reads.Load() != 0 {
-		t.Fatalf("reads = %d", reads.Load())
-	}
+// cancelMidRead hands out at most 4 KiB per read and cancels once 8 KiB
+// have been read.
+type cancelMidRead struct {
+	inner  *bytes.Reader
+	cancel context.CancelFunc
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	reader = &cancelAfterLine{inner: bytes.NewReader([]byte(body)), cancel: cancel, reads: &reads}
-	_, err := parseNativeCompactionsFrom(ctx, reader)
-	if err == nil || !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("error = %v", err)
+func (r *cancelMidRead) position() int64 { return r.inner.Size() - int64(r.inner.Len()) }
+
+func (r *cancelMidRead) Read(buffer []byte) (int, error) {
+	count, err := r.inner.Read(buffer[:min(len(buffer), 4096)])
+	if r.position() >= 8*1024 {
+		r.cancel()
 	}
-	if reads.Load() == 0 {
-		t.Fatal("the parser read nothing")
+	return count, err
+}
+
+func TestNativeParserObservesCancellationBeforeAndDuringALargeLine(t *testing.T) {
+	first, err := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"content": []any{
+		map[string]string{"type": "tool_result", "tool_use_id": "tool-a", "content": strings.Repeat("x", 70*1024)},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf("%s\n", first)
+	canonical := claudeSnapshot(nil)
+	for _, preCancelled := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		if preCancelled {
+			cancel()
+		}
+		reader := &cancelMidRead{inner: bytes.NewReader([]byte(body)), cancel: cancel}
+		_, err := priorCompactionFromReader(ctx, reader, canonical)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatalf("pre-cancelled %t: error = %v", preCancelled, err)
+		}
+		want := int64(8 * 1024)
+		if preCancelled {
+			want = 0
+		}
+		if position := reader.position(); position != want {
+			t.Fatalf("pre-cancelled %t: position = %d, want %d", preCancelled, position, want)
+		}
 	}
 }
 
@@ -177,12 +203,7 @@ func TestNativeToolBarrierReplaysTheSpanningToolAndAgentSuffix(t *testing.T) {
 	})
 	ordinal := uint64(2)
 	canonical.Transcript[1].LatestContentEventOrdinal = &ordinal
-	pair, records := claudeNative([]nativeRecord{
-		nativeUser("implement it"),
-		nativeToolUse("tool-a"),
-		nativeToolResult("tool-a"),
-	})
-	prior := mapCompaction(pair, records, nil, canonical)
+	prior := nativePriorForEvents(t, canonical, claudeToolExchange("tool-a"), nil)
 	if prior == nil {
 		t.Fatal("no prior compaction")
 	}
@@ -194,58 +215,32 @@ func TestNativeToolBarrierReplaysTheSpanningToolAndAgentSuffix(t *testing.T) {
 	}
 }
 
-// Late terminal output can mutate a prior tool without updating its row
-// timestamp.
-func TestTerminalAndControllerPlanAreRetainedWithoutReplayingTheWholeTurn(t *testing.T) {
+func TestNativeBarrierRetainsUnfinishedToolsLateAgentsAndOnlyTheLatestPlan(t *testing.T) {
 	canonical := claudeSnapshot([]core.CanonicalTranscriptBody{
 		claudeUser("work"),
 		claudeTool("tool-a", true),
+		claudeMailboxMessage(),
+		core.CanonicalTranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[]}`)},
+		claudeTool("unfinished", false),
 		core.CanonicalTranscriptBodyPlan{Plan: json.RawMessage(`{"entries":[]}`)},
 		claudeAgent("late update"),
 		claudeTool("tool-b", false),
 	})
 	ordinal := uint64(10)
-	canonical.Transcript[3].LatestContentEventOrdinal = &ordinal
-	pair, records := claudeNative([]nativeRecord{
-		nativeUser("work"),
-		nativeToolUse("tool-a"),
-		nativeToolResult("tool-a"),
-		nativeToolUse("tool-b"),
-		nativeToolResult("tool-b"),
-	})
-	prior := mapCompaction(pair, records, nil, canonical)
-	if prior == nil || prior.ThroughPosition != 4 || !slices.Equal(prior.RetainedPositions, []uint64{2, 3, 4}) {
-		t.Fatalf("prior = %+v", prior)
-	}
-	canonical.Transcript[1].Body = claudeTool("tool-a", false)
-	prior = mapCompaction(pair, records, nil, canonical)
-	if prior == nil || prior.ThroughPosition != 4 || !slices.Equal(prior.RetainedPositions, []uint64{3, 4}) {
+	canonical.Transcript[6].LatestContentEventOrdinal = &ordinal
+	records := claudeToolExchange("tool-a")
+	records = append(records, toolEvent{id: "unfinished", isResult: false})
+	records = append(records, claudeToolExchange("tool-b")...)
+	prior := nativePriorForEvents(t, canonical, records, nil)
+	if prior == nil || prior.ThroughPosition != 7 || !slices.Equal(prior.RetainedPositions, []uint64{5, 6, 7}) {
 		t.Fatalf("prior = %+v", prior)
 	}
 }
 
 func TestRepeatedToolIDAfterBoundaryIsNotASafeAnchor(t *testing.T) {
 	canonical := claudeSnapshot([]core.CanonicalTranscriptBody{claudeUser("work"), claudeTool("tool-a", false)})
-	pair, records := claudeNative([]nativeRecord{
-		nativeUser("work"),
-		nativeToolUse("tool-a"),
-		nativeToolResult("tool-a"),
-	})
-	following := []nativeRecord{nativeToolUse("tool-a")}
-	if prior := mapCompaction(pair, records, following, canonical); prior != nil {
-		t.Fatalf("prior = %+v", prior)
-	}
-}
-
-func TestUnrepresentedUserIsReplayedBeforeTheToolBarrier(t *testing.T) {
-	canonical := claudeSnapshot([]core.CanonicalTranscriptBody{claudeUser("first"), claudeUser("second"), claudeTool("tool-a", false)})
-	pair, records := claudeNative([]nativeRecord{
-		nativeUser("first"),
-		nativeToolUse("tool-a"),
-		nativeToolResult("tool-a"),
-	})
-	prior := mapCompaction(pair, records, nil, canonical)
-	if prior == nil || prior.ThroughPosition != 2 || !slices.Equal(prior.RetainedPositions, []uint64{2}) {
+	following := []toolEvent{{id: "tool-a", isResult: false}}
+	if prior := nativePriorForEvents(t, canonical, claudeToolExchange("tool-a"), following); prior != nil {
 		t.Fatalf("prior = %+v", prior)
 	}
 }
@@ -258,18 +253,13 @@ func TestCurrentContextBoundaryLimitsNativeAnchorSearch(t *testing.T) {
 		claudeTool("tool-a", false),
 	})
 	canonical.Transcript[1].StableID = "context-cleared:2"
-	pair, records := claudeNative([]nativeRecord{
-		nativeUser("duplicate"),
-		nativeToolUse("tool-a"),
-		nativeToolResult("tool-a"),
-	})
-	prior := mapCompaction(pair, records, nil, canonical)
+	prior := nativePriorForEvents(t, canonical, claudeToolExchange("tool-a"), nil)
 	if prior == nil || prior.ThroughPosition != 3 {
 		t.Fatalf("prior = %+v", prior)
 	}
 }
 
-func TestValidatedHiddenHandoffBoundsNativeUserLineage(t *testing.T) {
+func TestValidatedHiddenHandoffBoundsNativeLineage(t *testing.T) {
 	beforeHandoff := claudeSnapshot([]core.CanonicalTranscriptBody{claudeUser("old harness request")})
 	beforeHandoff.EventFrontier = 1
 	state, err := transcript.HandoffStateCapture(beforeHandoff, "generic earlier state")
@@ -290,20 +280,79 @@ func TestValidatedHiddenHandoffBoundsNativeUserLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonical.Session.Configuration.Values = map[string]any{transcript.HandoffStateKey: value}
-	pair, records := claudeNative([]nativeRecord{
-		nativeUser("new request"),
-		nativeToolUse("tool-a"),
-		nativeToolResult("tool-a"),
-	})
-	prior := mapCompaction(pair, records, nil, canonical)
+	prior := nativePriorForEvents(t, canonical, claudeToolExchange("tool-a"), nil)
 	if prior == nil || prior.ThroughPosition != 2 {
 		t.Fatalf("prior = %+v", prior)
+	}
+}
+
+func TestClaudeHomeSearchUsesOnlyRegularPrimaryProjectTranscripts(t *testing.T) {
+	home := t.TempDir()
+	projects := filepath.Join(home, "projects")
+	slug := filepath.Join(projects, "-work")
+	subagents := filepath.Join(projects, "subagents")
+	for _, directory := range []string{slug, subagents} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	transcriptText := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-a"}]}}` +
+		"\n" +
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-a"}]}}` +
+		"\n" +
+		`{"type":"system","subtype":"compaction"}` +
+		"\n" +
+		`{"type":"user","message":{"isCompactSummary":true,"content":"prior state"}}`
+	if err := os.WriteFile(filepath.Join(subagents, "native-1.jsonl"), []byte(transcriptText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	canonical := claudeSnapshot([]core.CanonicalTranscriptBody{claudeUser("work"), claudeTool("tool-a", false)})
+	readPrior := func() *PriorCompaction {
+		t.Helper()
+		prior, err := priorCompactionFromHome(context.Background(), home, "native-1", canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prior
+	}
+
+	if prior := readPrior(); prior != nil {
+		t.Fatalf("a subagent transcript was read: %+v", prior)
+	}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(slug, "native-1.jsonl")
+		if err := os.Symlink(filepath.Join(subagents, "native-1.jsonl"), link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(subagents, filepath.Join(projects, "-linked")); err != nil {
+			t.Fatal(err)
+		}
+		if prior := readPrior(); prior != nil {
+			t.Fatalf("a symlinked transcript was read: %+v", prior)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(slug, "native-1.jsonl"), []byte(transcriptText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prior := readPrior()
+	if prior == nil {
+		t.Fatal("no prior compaction")
+	}
+	if prior.ThroughPosition != 1 {
+		t.Fatalf("through = %d", prior.ThroughPosition)
+	}
+	if prior.Summary != "prior state" {
+		t.Fatalf("summary = %q", prior.Summary)
 	}
 }
 
 func TestVerifiedClaudeCheckpointSuppliesSeedAndRetainedPlanToCompactionPrompt(t *testing.T) {
 	canonical := claudeSnapshot([]core.CanonicalTranscriptBody{
 		claudeUser("work"),
+		claudeMailboxMessage(),
 		core.CanonicalTranscriptBodySystem{Text: "startup notice"},
 		core.CanonicalTranscriptBodyThought{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"private thought"}}`)}},
 		claudeAgent("old agent text"),
@@ -312,17 +361,24 @@ func TestVerifiedClaudeCheckpointSuppliesSeedAndRetainedPlanToCompactionPrompt(t
 		claudeTool("tool-b", false),
 		claudeAgent("new agent text"),
 	})
-	four, eight := uint64(4), uint64(8)
-	canonical.Transcript[3].LatestContentEventOrdinal = &four
-	canonical.Transcript[7].LatestContentEventOrdinal = &eight
+	five, nine := uint64(5), uint64(9)
+	canonical.Transcript[4].LatestContentEventOrdinal = &five
+	canonical.Transcript[8].LatestContentEventOrdinal = &nine
 	native := claudeLines(
-		`{"message":{"content":"work"},"type":"user"}`,
-		`{"message":{"content":[{"id":"tool-a","type":"tool_use"}]},"type":"assistant"}`,
-		`{"message":{"content":[{"tool_use_id":"tool-a","type":"tool_result"}]},"type":"user"}`,
-		`{"message":{"content":[{"id":"tool-b","type":"tool_use"}]},"type":"assistant"}`,
-		`{"message":{"content":[{"tool_use_id":"tool-b","type":"tool_result"}]},"type":"user"}`,
-		`{"subtype":"compact_boundary","timestamp":"2026-01-01T00:00:00Z","type":"system"}`,
-		`{"isCompactSummary":true,"message":{"content":"native prior state"},"timestamp":"2026-01-01T00:00:01Z","type":"user"}`,
+		`{"type":"user","message":{"content":"work"}}`,
+		`{"type":"assistant","message":{"content":[`+
+			`{"type":"thinking","thinking":"`+strings.Repeat("x", 70*1024)+`"},`+
+			`{"type":"tool_use","id":"tool-a","input":{"command":"printf test"}}`+
+			`]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-a"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-b"}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-b"}]}}`,
+		`{"type":"user","message":{"content":"<task-notification>background task done</task-notification>"}}`,
+		`{"type":"user","message":{"content":"mailbox message"}}`,
+		`{"type":"system","subtype":"compact_boundary","timestamp":"2026-01-01T00:00:00.095Z"}`,
+		`{"type":"attachment","attachment":{"type":"queued_command"}}`,
+		`{"type":"user","isMeta":true,"message":{"content":"injected context"}}`,
+		`{"type":"user","isCompactSummary":true,"timestamp":"2026-01-01T00:00:00Z","message":{"content":"native prior state"}}`,
 	)
 	input := checkpoint.ArchiveInput{
 		Session: core.SessionManifest{
@@ -361,11 +417,11 @@ func TestVerifiedClaudeCheckpointSuppliesSeedAndRetainedPlanToCompactionPrompt(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	prior, err := priorCompaction(context.Background(), path, &verified.Manifest, &verified.CanonicalSession)
+	prior, err := priorCompactionFromArchive(context.Background(), path, &verified.Manifest, &verified.CanonicalSession)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prior == nil || prior.ThroughPosition != 6 || !slices.Equal(prior.RetainedPositions, []uint64{6}) {
+	if prior == nil || prior.ThroughPosition != 7 || !slices.Equal(prior.RetainedPositions, []uint64{7}) {
 		t.Fatalf("prior = %+v", prior)
 	}
 	backend := &claudeRecordingBackend{}

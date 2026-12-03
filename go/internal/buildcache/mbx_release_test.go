@@ -49,11 +49,12 @@ func newReleaseSandboxWithUnderSupport(t *testing.T, withMbx, supportsUnder bool
 			usage = "echo 'Usage: mbx clean [--under ROOT] [WORKSPACE]'"
 		}
 		contents = fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'mbx %s'; exit 0; fi\n"+
+			"if [ \"$1\" = settings ]; then exit 0; fi\n"+
 			"if [ \"$1\" = clean ] && [ \"${2:-}\" = --help ]; then\n"+
 			"%s\n"+
 			"exit 0\n"+
 			"fi\n"+
-			"printf '%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
+			"printf '%%s|%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${MBX_TARGET_ROOT:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
 			MbxVersion, usage, sandbox.path("log"))
 	}
 	writeExecutable(t, sandbox.path("bin/mbx"), contents)
@@ -71,7 +72,9 @@ func (s *releaseSandbox) command(release *BuildStateRelease) core.CommandSpec {
 	command.Env["PATH"] = s.path("bin") + ":/usr/bin:/bin"
 	command.Env["HOME"] = s.path("home")
 	command.Env["MBX_CACHE_DIR"] = ""
-	command.Env["XDG_CONFIG_HOME"] = ""
+	command.Env["MBX_TARGET_ROOT"] = ""
+	// The host's own configuration home must reach mbx untouched.
+	command.Env["XDG_CONFIG_HOME"] = "/host/xdg"
 	return command
 }
 
@@ -91,15 +94,14 @@ func (s *releaseSandbox) log() string {
 func (s *releaseSandbox) installLegacyMbx(path string) {
 	mkdirAll(s.t, filepath.Dir(path))
 	writeExecutable(s.t, path, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx 1.19.0'; exit 0; }\n"+
-		"printf '%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n", s.path("log")))
+		"[ \"$1\" = settings ] && exit 0\n"+
+		"printf '%%s|%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${MBX_TARGET_ROOT:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n", s.path("log")))
 }
 
 func sharedRelease(workspaces ...string) *BuildStateRelease {
 	return &BuildStateRelease{
-		host:  CacheHost{},
-		store: releaseStore{shared: true, directory: "/srv/cache"},
-		// Exercise PATH and legacy fallbacks without ever probing a possibly
-		// live cache binary on the test host.
+		host:       CacheHost{},
+		store:      releaseStore{shared: true, directory: "/srv/cache"},
 		workspaces: workspaces,
 	}
 }
@@ -150,7 +152,7 @@ func TestARemovedBareCheckoutIsCleanedByItsPhysicalPath(t *testing.T) {
 
 	requireStatus(t, result, 0)
 	physical := canonical(t, sandbox.path("real"))
-	if got, want := sandbox.log(), fmt.Sprintf("clean %s/clones/gone||\n", physical); got != want {
+	if got, want := sandbox.log(), fmt.Sprintf("clean %s/clones/gone|||/host/xdg\n", physical); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -165,7 +167,7 @@ func TestAManagedCheckoutRootIsCleanedByItsPhysicalPath(t *testing.T) {
 
 	requireStatus(t, result, 0)
 	physical := canonical(t, sandbox.path("real"))
-	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s/clones/gone||\n", physical); got != want {
+	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s/clones/gone|||/host/xdg\n", physical); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -179,7 +181,7 @@ func TestReleaseScriptRecoversFromADeletedStartingDirectory(t *testing.T) {
 	writeExecutable(t, sandbox.path("bin/mbx"), fmt.Sprintf(
 		"#!/bin/sh\nif [ \"$1\" = --version ]; then pwd >/dev/null 2>&1 || exit 1; echo 'mbx %s'; exit 0; fi\n"+
 			"if [ \"$1\" = clean ] && [ \"$2\" = --help ]; then echo 'Usage: mbx clean WORKSPACE'; exit 0; fi\n"+
-			"pwd >> '%s'\nprintf '%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
+			"pwd >> '%s'\nprintf '%%s|%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${MBX_TARGET_ROOT:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
 		MbxVersion, cwdLog, sandbox.path("log")))
 
 	command := sandbox.command(&release)
@@ -206,6 +208,7 @@ func TestMbxOutputIsCapturedAfterCleanCompletes(t *testing.T) {
 	sandbox := newReleaseSandbox(t, true)
 	writeExecutable(t, sandbox.path("bin/mbx"), fmt.Sprintf(
 		"#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx %s'; exit 0; }\n"+
+			"[ \"$1\" = settings ] && exit 0\n"+
 			"echo 'clean output'\necho 'clean warning' >&2\n", MbxVersion))
 
 	result := sandbox.run(sharedRelease("/workspace/abc/app"))
@@ -234,6 +237,7 @@ func TestMbxCleanSurvivesItsInterruptedReleaseAndIsNotConfirmed(t *testing.T) {
 	// behind.
 	writeExecutable(t, sandbox.path("bin/mbx"), fmt.Sprintf(
 		"#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx %s'; exit 0; }\n"+
+			"[ \"$1\" = settings ] && exit 0\n"+
 			": > '%s'\nwaited=0\n"+
 			"while [ ! -e '%s' ] && [ \"$waited\" -lt 3000 ]; do sleep 0.02; waited=$((waited + 1)); done\n"+
 			"printf done > '%s'/completed\nprintf 'mbx output\\n'\nprintf 'mbx warning\\n' >&2\n",
@@ -294,8 +298,8 @@ func TestAContainerWorkspaceIsCleanedAsWrittenWithTheSharedCachePolicy(t *testin
 	result := sandbox.run(sharedRelease("/workspace/abc/app", "/workspace/abc/lib"))
 
 	requireStatus(t, result, 0)
-	want := "clean /workspace/abc/app|/srv/cache|/srv/cache/.mjolnir/config\n" +
-		"clean /workspace/abc/lib|/srv/cache|/srv/cache/.mjolnir/config\n"
+	want := "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n" +
+		"clean /workspace/abc/lib|/srv/cache|/srv/cache/targets|/host/xdg\n"
 	if got := sandbox.log(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -313,7 +317,7 @@ func TestAContainerSessionReleasesEverythingUnderItsWorkspaceRoot(t *testing.T) 
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s|/srv/cache|/srv/cache/.mjolnir/config\n", *session.ContainerWorkspace); got != want {
+	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s|/srv/cache|/srv/cache/targets|/host/xdg\n", *session.ContainerWorkspace); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	remediation := release.remediation()
@@ -336,32 +340,77 @@ func TestOlderMbxFallsBackToEachRepositoryWorkspace(t *testing.T) {
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	want := "clean /workspace/abc/app|/srv/cache|/srv/cache/.mjolnir/config\n" +
-		"clean /workspace/abc/nested/lib|/srv/cache|/srv/cache/.mjolnir/config\n"
+	want := "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n" +
+		"clean /workspace/abc/nested/lib|/srv/cache|/srv/cache/targets|/host/xdg\n"
 	if got := sandbox.log(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
-func TestSharedCacheCleanupPrefersTheRecordedHostMbxPath(t *testing.T) {
+func TestSharedCacheCleanupPassesTheRecordedStoreAndTargetRootOverHostConfiguration(t *testing.T) {
 	sandbox := newReleaseSandbox(t, true)
-	preferred := sandbox.path("preferred/mbx")
-	mkdirAll(t, filepath.Dir(preferred))
-	writeExecutable(t, preferred, fmt.Sprintf(
-		"#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx %s'; exit 0; }\n"+
-			"printf '%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
-		MbxVersion, sandbox.path("preferred.log")))
 	release := sharedRelease("/workspace/abc/app")
-	release.preferredMbx = &preferred
+	release.store = releaseStore{shared: true, directory: "/srv/cache", targetRoot: stringPointer("/mnt/targets")}
 
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := readText(t, sandbox.path("preferred.log")), "clean /workspace/abc/app|/srv/cache|/srv/cache/.mjolnir/config\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/mnt/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
-	if got := sandbox.log(); got != "" {
-		t.Fatal(got)
+	remediation := release.remediation()
+	if !strings.Contains(remediation, "MBX_CACHE_DIR=/srv/cache MBX_TARGET_ROOT=/mnt/targets mbx clean") {
+		t.Fatal(remediation)
+	}
+	if strings.Contains(remediation, "XDG_CONFIG_HOME") {
+		t.Fatal(remediation)
+	}
+}
+
+func TestSharedCacheCleanupAlwaysNamesTheSessionsTargetRootEvenInTheCache(t *testing.T) {
+	sandbox := newReleaseSandbox(t, true)
+	// A root recorded inside the cache releases what the session wrote,
+	// wherever the host's configuration points today.
+	release := sharedRelease("/workspace/abc/app")
+	release.store = releaseStore{shared: true, directory: "/srv/cache", targetRoot: stringPointer("/srv/cache/views")}
+	result := sandbox.run(release)
+	requireStatus(t, result, 0)
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/views|/host/xdg\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if remediation := release.remediation(); !strings.Contains(remediation, "MBX_TARGET_ROOT=/srv/cache/views mbx clean") {
+		t.Fatal(remediation)
+	}
+
+	// A legacy record (a nil target root) honors a configured host
+	// `target.root` inside the cache (such as `views`) and falls back to
+	// `<cache>/targets` when the host root is unset or escapes the cache.
+	for _, row := range [][2]string{
+		{"", "/srv/cache/targets"},
+		{"views", "/srv/cache/views"},
+		{"/srv/cache/views", "/srv/cache/views"},
+		{"/mnt/new-targets", "/srv/cache/targets"},
+		{"../outside", "/srv/cache/targets"},
+		{"/srv/cache/../outside", "/srv/cache/targets"},
+	} {
+		configured, expected := row[0], row[1]
+		legacySandbox := newReleaseSandbox(t, true)
+		writeExecutable(t, legacySandbox.path("bin/mbx"), fmt.Sprintf(
+			"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'mbx %s'; exit 0; fi\n"+
+				"if [ \"$1\" = settings ] && [ \"$2\" = get ] && [ \"$3\" = target.root ]; then printf '%%s\\n' '%s'; exit 0; fi\n"+
+				"printf '%%s|%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${MBX_TARGET_ROOT:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
+			MbxVersion, configured, legacySandbox.path("log")))
+		legacy := sharedRelease("/workspace/abc/app")
+		result := legacySandbox.run(legacy)
+		if result.Status != 0 {
+			t.Fatalf("configured=%q: status %d, stdout %q, stderr %q", configured, result.Status, result.Stdout, result.Stderr)
+		}
+		if got, want := legacySandbox.log(), "clean /workspace/abc/app|/srv/cache|"+expected+"|/host/xdg\n"; got != want {
+			t.Fatalf("configured=%q: got %q, want %q", configured, got, want)
+		}
+		if remediation := legacy.remediation(); !strings.Contains(remediation, "MBX_CACHE_DIR=/srv/cache mbx clean") {
+			t.Fatal(remediation)
+		}
 	}
 }
 
@@ -375,7 +424,7 @@ func TestLegacyLocalCleanupFindsAnyVersionedPrivateBinary(t *testing.T) {
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/.mjolnir/config\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -388,7 +437,7 @@ func TestSharedRemoteCleanupFindsLegacyDigestDirectoryCopies(t *testing.T) {
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/.mjolnir/config\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -527,7 +576,7 @@ func TestANestedLiveRootDisablesPrefixCleanupAndFiltersFallbackPaths(t *testing.
 	result := sandbox.run(kept)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), "clean /workspace/other/lib|/srv/cache|/srv/cache/.mjolnir/config\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/other/lib|/srv/cache|/srv/cache/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -625,7 +674,7 @@ func TestARelativeBareWorkspaceResolvesAgainstHome(t *testing.T) {
 
 	requireStatus(t, result, 0)
 	home := canonical(t, sandbox.path("home"))
-	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s/.local/share/hel/workspaces/gone||\n", home); got != want {
+	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s/.local/share/hel/workspaces/gone|||/host/xdg\n", home); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -647,6 +696,29 @@ func TestBorrowedAndUnmanagedTargetsHaveNoReleaseRoot(t *testing.T) {
 		Workspace: "/home/user/project",
 	}
 	if release := buildStateReleaseForTarget(&unmanaged, &bareBackend, &config); release != nil {
+		t.Fatalf("%#v", release)
+	}
+
+	// A managed checkout records no project directory either, but it is not
+	// a bundle workspace: its root is the checkout, not the bare target's
+	// per-session workspace.
+	managed := store.CheckpointTestSession(id)
+	managed.ProjectDirectory = nil
+	managed.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: "/home/user/project",
+		SourceRepository:       "/home/user/project",
+		WorktreeRoot:           "/home/user/project/.mj/clones/" + id,
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             nil,
+	}
+	workspaceBackend := core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &core.SshTarget{Destination: "builder.test", SSHArgs: []string{}},
+		Workspace: ".local/share/hel/workspaces/" + id,
+	}
+	if release := buildStateReleaseForTarget(&managed, &workspaceBackend, &config); release != nil {
 		t.Fatalf("%#v", release)
 	}
 }

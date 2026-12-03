@@ -897,10 +897,18 @@ type RuntimeEventElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
 }
 
+type RuntimeEventGuardianReviewed struct {
+	Review PriorGuardianReview `json:"review"`
+}
+
 type RuntimeEventElicitationResolved struct {
 	ElicitationID string  `json:"elicitation_id"`
 	Action        string  `json:"action"`
 	Reply         *string `json:"reply,omitempty"`
+	// Answers is the person's submitted values; nil is none, as Rust's
+	// Option.
+	Answers            *[]TrustedUserAnswerField `json:"answers,omitempty"`
+	PermissionDecision *ManualPermissionDecision `json:"permission_decision,omitempty"`
 }
 
 type RuntimeEventPromptFinished struct {
@@ -1026,8 +1034,15 @@ type RuntimeEventCloseApplied struct {
 // after a session was open. The coordinator interrupts in-flight commands;
 // the runtime reloads the native session on a new bridge instead of stopping
 // the worker.
+//
+// Rust's RuntimeEventWithReload<Reload> makes the reload a type parameter
+// (unit in mj-core, the worker's HarnessReload in mj-worker); here it is a
+// value only the worker sets and reads.
 type RuntimeEventHarnessRestarting struct {
 	Message string `json:"message"`
+	// Reload is the worker-local transition, acknowledged before the
+	// replacement spawns; never serialized (serde skip).
+	Reload any `json:"-"`
 }
 
 type RuntimeEventStopped struct{}
@@ -1049,6 +1064,7 @@ func (RuntimeEventClaudeAsyncTaskControlChanged) isRuntimeEvent() {}
 func (RuntimeEventAirTaskChanged) isRuntimeEvent()                {}
 func (RuntimeEventClaudeTurnResult) isRuntimeEvent()              {}
 func (RuntimeEventElicitationRequested) isRuntimeEvent()          {}
+func (RuntimeEventGuardianReviewed) isRuntimeEvent()              {}
 func (RuntimeEventElicitationResolved) isRuntimeEvent()           {}
 func (RuntimeEventPromptFinished) isRuntimeEvent()                {}
 func (RuntimeEventNotice) isRuntimeEvent()                        {}
@@ -1154,6 +1170,11 @@ func (v RuntimeEventClaudeTurnResult) MarshalJSON() ([]byte, error) {
 func (v RuntimeEventElicitationRequested) MarshalJSON() ([]byte, error) {
 	type body RuntimeEventElicitationRequested
 	return agentTaggedJSON("type", "elicitation_requested", body(v))
+}
+
+func (v RuntimeEventGuardianReviewed) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventGuardianReviewed
+	return agentTaggedJSON("type", "guardian_reviewed", body(v))
 }
 
 func (v RuntimeEventElicitationResolved) MarshalJSON() ([]byte, error) {
@@ -1326,6 +1347,8 @@ func UnmarshalRuntimeEvent(data []byte) (RuntimeEvent, error) {
 		return agentDecodeInto[RuntimeEventClaudeTurnResult, RuntimeEvent](data)
 	case "elicitation_requested":
 		return agentDecodeInto[RuntimeEventElicitationRequested, RuntimeEvent](data)
+	case "guardian_reviewed":
+		return agentDecodeInto[RuntimeEventGuardianReviewed, RuntimeEvent](data)
 	case "elicitation_resolved":
 		return agentDecodeInto[RuntimeEventElicitationResolved, RuntimeEvent](data)
 	case "prompt_finished":

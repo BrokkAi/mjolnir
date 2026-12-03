@@ -446,7 +446,7 @@ func acpTestsSpawn(body func(ctx context.Context) (SessionRestart, error)) *acpT
 }
 
 // acpTestsStartDrive spawns drive over transport.
-func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent, opened *Shared[*OpenedSession], replacingPreviousBridge bool) *acpTestsDriver {
+func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) *acpTestsDriver {
 	return acpTestsSpawn(func(ctx context.Context) (SessionRestart, error) {
 		return drive(ctx, transport, spec, requests, events, opened, replacingPreviousBridge)
 	})
@@ -454,7 +454,7 @@ func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests <-chan 
 
 // acpTestsStartRun spawns the whole runtime, as mj_core::runtime::spawn(run(..))
 // does. Aborting it is its shutdown signal.
-func acpTestsStartRun(spec LaunchSpec, requests <-chan CommandRequest, events chan<- core.RuntimeEvent) *acpTestsDriver {
+func acpTestsStartRun(spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) *acpTestsDriver {
 	return acpTestsSpawn(func(ctx context.Context) (SessionRestart, error) {
 		return nil, RunWithShutdown(ctx, spec, requests, events)
 	})
@@ -700,7 +700,8 @@ func codexSessionTitles(t *testing.T, projectMemory *string, prompt []schema.Con
 	prompts := make(chan any, 16)
 	go titlingCodexBridge(t, bridgeStream, prompts)
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := reloadFallbackSpec(core.HarnessKindCodex)
 	spec.ResumeSession = nil
 	if projectMemory != nil {
@@ -711,7 +712,7 @@ func codexSessionTitles(t *testing.T, projectMemory *string, prompt []schema.Con
 			MCPDelivery:  core.ProjectMemoryMcpDeliveryAcp,
 		}
 	}
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	requests <- CommandRequestPrompt{RequestID: "first", Prompt: prompt}
 
 	var titles []string
@@ -876,10 +877,11 @@ func answerToExtRequest(t *testing.T, method string, executionPolicy core.Execut
 	go extRequestBridge(t, bridgeStream, method, answered)
 
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindGrok, "scripted", acpTestsCurrentDir(t))
 	spec.ExecutionPolicy = executionPolicy
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	// Drain events so a full channel can never be mistaken for silence.
 	acpTestsDrain(events, driver)
 	requests <- acpTestsPromptRequest("first", "plan it")
@@ -1006,9 +1008,10 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		elicitationBridge(t, bridgeStream, initializedChannel, answeredChannel, finishBeforeAnswer)
 	})
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	initialized := acpTestsReceive(t, initializedChannel, 5*time.Second, "runtime initializes")
 	if _, ok := acpTestsGet(initialized, "params", "clientCapabilities", "elicitation", "form").(map[string]any); !ok {
 		t.Fatalf("the client must advertise form elicitation: %v", initialized)
@@ -1114,9 +1117,11 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		t.Fatal(err)
 	}
 	if _, err := relay.RecordObservation(core.RelayObservationElicitationResolved{
-		ElicitationID: resolution.ElicitationID,
-		Action:        resolution.Action,
-		Reply:         resolution.Reply,
+		ElicitationID:      resolution.ElicitationID,
+		Action:             resolution.Action,
+		Reply:              resolution.Reply,
+		Answers:            resolution.Answers,
+		PermissionDecision: resolution.PermissionDecision,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1285,7 +1290,8 @@ func policyIsEnforcedBeforeSessionIsReported(t *testing.T, harness core.HarnessK
 	observed := make(chan map[string]any, 1)
 	go modeChangeBridge(t, bridgeStream, modeSurfaceBoth, nil, observed)
 	requests := make(chan CommandRequest, 1)
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
 	spec.ResumeSession = resumeSession
 	if resumeSession != nil {
@@ -1296,7 +1302,7 @@ func policyIsEnforcedBeforeSessionIsReported(t *testing.T, harness core.HarnessK
 	spec.ExecutionPolicy = executionPolicy
 	spec.ApprovalChoices = core.DefaultApprovalChoices()
 	spec.ApprovalChoices.ClaudePermissionMode = claudePermissionMode
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 
 	var expectedMode, expectedLabel string
 	switch {
@@ -1457,12 +1463,12 @@ func guardianMuseOfferingOnlyAllowAllFails(t *testing.T, plan bool) {
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go allowAllOnlyMuseBridge(t, bridgeStream, plan)
 	requests := make(chan CommandRequest, 1)
-	events := make(chan core.RuntimeEvent, 16)
+	eventsQueue := newRuntimeEventQueue(16)
 	spec := acpTestsSpec(core.HarnessKindMuse, "scripted", acpTestsCurrentDir(t))
 	if plan {
 		spec.ContextRestore = &ContextReset{RequestID: "restore", Mode: acpTestsStringPointer("plan")}
 	}
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 
 	_, err := driver.wait(t, 5*time.Second, "the session must stop instead of waiting for prompts")
 	if err == nil {
@@ -1992,9 +1998,10 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	complete := make(chan struct{}, 1)
 	go steeringBridge(t, bridgeStream, observed, complete, steeringOutcome)
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
 	spec := acpTestsSpec(core.HarnessKindCodex, "scripted", acpTestsCurrentDir(t))
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer func() {
 		bridgeStream.Close()
 		driver.abort()
@@ -2256,8 +2263,9 @@ for line in sys.stdin:
 	spec.Cwd = temp
 	spec.Harness = harness
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
-	runtime := acpTestsStartRun(spec, requests, events)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runtime.abort()
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventSessionConfigured)

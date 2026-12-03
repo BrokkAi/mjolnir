@@ -251,15 +251,11 @@ func cachedReport(gate *museGate, key string, now time.Time) (*MuseUsageReport, 
 // gateKey is home with its symlinks resolved, or home itself when that
 // fails (Rust's `canonicalize().unwrap_or_else(...)`).
 func gateKey(home string) string {
-	resolved, err := filepath.EvalSymlinks(home)
+	resolved, err := core.Canonicalize(home)
 	if err != nil {
 		return home
 	}
-	absolute, err := filepath.Abs(resolved)
-	if err != nil {
-		return home
-	}
-	return absolute
+	return resolved
 }
 
 func exponentialBackoff(consecutiveRateLimits uint32) time.Duration {

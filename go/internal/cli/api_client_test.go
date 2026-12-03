@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -21,6 +22,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -680,5 +682,110 @@ func TestRecoveryControlsPreserveCommandIdsInHttpRequests(t *testing.T) {
 	defer requests.Unlock()
 	if !reflect.DeepEqual(requests.bodies, expected) {
 		t.Fatalf("requests = %v, want %v", requests.bodies, expected)
+	}
+}
+
+// routeViewerToLocalSocket (Rust: #[cfg(test)]) preserves a DNS authority for HTTP Host and TLS
+// SNI while sending the connection to the daemon-published local listener.
+func routeViewerToLocalSocket(viewerURL string, localAddress netip.AddrPort) (string, *viewerResolver, error) {
+	parsed, err := url.Parse(viewerURL)
+	if err != nil || parsed.Scheme == "" || !parsed.IsAbs() {
+		if err == nil {
+			err = errors.New("relative URL without a base")
+		}
+		return "", nil, fmt.Errorf("parse web viewer URL: %w", err)
+	}
+	normalizeViewerURL(parsed)
+	port, ok := urlPortOrKnownDefault(parsed)
+	if !ok {
+		return "", nil, errors.New("web viewer URL has no known port")
+	}
+	if port != localAddress.Port() {
+		return "", nil, fmt.Errorf("web viewer URL port %d does not match its local listener port %d", port, localAddress.Port())
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return "", nil, errors.New("web viewer URL has no host")
+	}
+	local := localAddress.Addr()
+	var resolver *viewerResolver
+	if ip, err := netip.ParseAddr(host); err == nil && !strings.Contains(host, "%") {
+		switch {
+		case ip.Is4() && ip.IsUnspecified():
+			if !local.Is4() {
+				return "", nil, errors.New("web viewer wildcard host and local listener use different address families")
+			}
+			setURLIPHost(parsed, local)
+		case ip.Is6() && ip.IsUnspecified():
+			if !local.Is6() {
+				return "", nil, errors.New("web viewer wildcard host and local listener use different address families")
+			}
+			setURLIPHost(parsed, local)
+		default:
+			if local != ip {
+				return "", nil, errors.New("web viewer URL address does not match its local listener address")
+			}
+		}
+	} else {
+		resolver = &viewerResolver{host: host, address: localAddress}
+	}
+	return parsed.String(), resolver, nil
+}
+
+// urlSpecialPorts are the url crate's default ports of the special schemes.
+var urlSpecialPorts = map[string]uint16{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
+
+// normalizeViewerURL serializes a parsed URL as the url crate does: a lower
+// case domain, no default port, `/` for an empty path of a special scheme,
+// and an IPv6 host in its canonical form.
+func normalizeViewerURL(parsed *url.URL) {
+	host := parsed.Hostname()
+	port := parsed.Port()
+	if defaultPort, special := urlSpecialPorts[strings.ToLower(parsed.Scheme)]; special {
+		if port == strconv.Itoa(int(defaultPort)) {
+			port = ""
+		}
+		if parsed.Path == "" && parsed.Opaque == "" {
+			parsed.Path = "/"
+		}
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String()
+		if ip.Is6() {
+			host = "[" + host + "]"
+		}
+	} else {
+		host = strings.ToLower(host)
+	}
+	if port != "" {
+		parsed.Host = host + ":" + port
+	} else {
+		parsed.Host = host
+	}
+}
+
+// urlPortOrKnownDefault is the url crate's `port_or_known_default`.
+func urlPortOrKnownDefault(parsed *url.URL) (uint16, bool) {
+	if text := parsed.Port(); text != "" {
+		port, err := strconv.ParseUint(text, 10, 16)
+		if err != nil {
+			return 0, false
+		}
+		return uint16(port), true
+	}
+	port, ok := urlSpecialPorts[strings.ToLower(parsed.Scheme)]
+	return port, ok
+}
+
+// setURLIPHost is the url crate's `set_ip_host`, keeping the port.
+func setURLIPHost(parsed *url.URL, ip netip.Addr) {
+	host := ip.String()
+	if ip.Is6() {
+		host = "[" + host + "]"
+	}
+	if port := parsed.Port(); port != "" {
+		parsed.Host = host + ":" + port
+	} else {
+		parsed.Host = host
 	}
 }

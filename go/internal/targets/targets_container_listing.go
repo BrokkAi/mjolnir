@@ -116,3 +116,85 @@ func labelValue(labels any, key string) (string, bool) {
 	}
 	return "", false
 }
+
+type TargetAvailability int
+
+const (
+	TargetAvailabilityReachable TargetAvailability = iota
+	TargetAvailabilityMissing
+	TargetAvailabilityUnreachable
+)
+
+// AppleContainerAvailability checks the exact retained Apple container ID.
+// Restart and Resume can start a confirmed retained container. Read-only
+// probes only list containers.
+func AppleContainerAvailability(endpoint core.ContainerEndpoint, executor core.CommandExecutor, start bool) (TargetAvailability, error) {
+	// execute returns the command's stdout; nil when SSH could not reach the
+	// host.
+	execute := func(args []string, purpose string) ([]byte, error) {
+		command := endpoint.HostCommand(core.SshTrafficClassControl,
+			core.NewCommandSpec("container", args).WithPurpose(purpose))
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", command.Purpose, err)
+		}
+		if output.Status == 255 && endpoint.SSH != nil {
+			return nil, nil
+		}
+		if output.Status != 0 {
+			return nil, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status,
+				strings.TrimSpace(lossyText(output.Stderr)))
+		}
+		if output.Stdout == nil {
+			return []byte{}, nil
+		}
+		return output.Stdout, nil
+	}
+	list := func(args []string, purpose string) (TargetAvailability, error) {
+		stdout, err := execute(args, purpose)
+		if err != nil {
+			return 0, err
+		}
+		if stdout == nil {
+			return TargetAvailabilityUnreachable, nil
+		}
+		listed, err := libFromUTF8(stdout)
+		if err != nil {
+			return 0, fmt.Errorf("decode Apple container list: %w", err)
+		}
+		for _, id := range libLines(listed) {
+			if strings.TrimSpace(id) == endpoint.ContainerID {
+				return TargetAvailabilityReachable, nil
+			}
+		}
+		return TargetAvailabilityMissing, nil
+	}
+	retained, err := list([]string{"list", "--all", "--quiet"}, "check retained Apple container")
+	if err != nil || !start || retained != TargetAvailabilityReachable {
+		return retained, err
+	}
+
+	// The default list includes only running containers.
+	running := func() (TargetAvailability, error) {
+		return list([]string{"list", "--quiet"}, "list running Apple containers")
+	}
+	current, err := running()
+	if err != nil || current != TargetAvailabilityMissing {
+		return current, err
+	}
+	started, err := execute([]string{"start", endpoint.ContainerID}, "start retained Apple container")
+	if err != nil {
+		return 0, err
+	}
+	if started == nil {
+		return TargetAvailabilityUnreachable, nil
+	}
+	current, err = running()
+	if err != nil {
+		return 0, err
+	}
+	if current == TargetAvailabilityMissing {
+		return 0, errors.New("retained Apple container did not become running")
+	}
+	return current, nil
+}

@@ -1482,6 +1482,9 @@ impl ApiBackend {
             mj_core::subagent::SubagentToolAction::CloseAgent { child_session_id } => {
                 Some(child_session_id.clone())
             }
+            mj_core::subagent::SubagentToolAction::Fetch { session_id, .. } => {
+                Some(session_id.clone())
+            }
             _ => None,
         }) else {
             return Ok(());
@@ -1495,7 +1498,13 @@ impl ApiBackend {
             let state = Controller::load()?.state;
             subagent_input::resolve_session_target(
                 &state,
-                child_management.then_some(parent_session_id.as_str()),
+                if child_management {
+                    subagent_input::TargetResolutionScope::AgentChild {
+                        owner: &parent_session_id,
+                    }
+                } else {
+                    subagent_input::TargetResolutionScope::AgentPeer
+                },
                 &requested_id,
             )
         })
@@ -1508,6 +1517,9 @@ impl ApiBackend {
                     }
                     | mj_core::subagent::SubagentToolAction::CloseAgent { child_session_id } => {
                         *child_session_id = resolved_id;
+                    }
+                    mj_core::subagent::SubagentToolAction::Fetch { session_id, .. } => {
+                        *session_id = resolved_id
                     }
                     _ => unreachable!("only target-bearing actions are canonicalized"),
                 }
@@ -1678,13 +1690,24 @@ impl ApiBackend {
                 path,
                 ls,
             } => {
-                ensure!(
-                    mj_controller::database::load_subagent(session_id)?.is_none_or(|relation| {
-                        relation.kind != mj_core::subagent::SubagentKind::Oracle
-                            || relation.parent_session_id != parent_session_id
-                    }),
-                    "session {session_id} does not belong to parent {parent_session_id}"
-                );
+                let requested_id = session_id.clone();
+                let target_id = blocking("resolve fetch target", move || {
+                    let state = Controller::load()?.state;
+                    let target_id = subagent_input::resolve_session_target(
+                        &state,
+                        subagent_input::TargetResolutionScope::AgentPeer,
+                        &requested_id,
+                    )?;
+                    if mj_controller::database::load_subagent(&target_id)?
+                        .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+                    {
+                        anyhow::bail!(mj_core::refusal::Refusal::unusable(format!(
+                            "target session {requested_id} does not exist or was destroyed"
+                        )));
+                    }
+                    Ok(target_id)
+                })
+                .await?;
                 let fetch_error = |error| match error {
                     ExportError::Refused(reason) => anyhow!(reason),
                     ExportError::Failed(error) => error,
@@ -1700,14 +1723,14 @@ impl ApiBackend {
                 };
                 if !*ls {
                     // Both sessions on one remote host: the payload stays there.
-                    self.require_live_target(session_id).map_err(fetch_error)?;
+                    self.require_live_target(&target_id).map_err(fetch_error)?;
                     self.require_live_target(parent_session_id)
                         .map_err(fetch_error)?;
                     if let Some(output) = self
                         .exports
                         .try_fetch_same_host(
                             parent_session_id.to_owned(),
-                            session_id.clone(),
+                            target_id.clone(),
                             path.clone(),
                         )
                         .await
@@ -1719,7 +1742,7 @@ impl ApiBackend {
                     }
                 }
                 let fetched = self
-                    .read_file(session_id.clone(), path.clone(), mode)
+                    .read_file(target_id.clone(), path.clone(), mode)
                     .await
                     .map_err(fetch_error)?;
                 if *ls {
@@ -1732,13 +1755,10 @@ impl ApiBackend {
                 }
                 self.require_live_target(parent_session_id)
                     .map_err(fetch_error)?;
-                let output = fetch_transfer::store(
-                    parent_session_id.to_owned(),
-                    session_id.clone(),
-                    fetched,
-                )
-                .await
-                .map_err(fetch_error)?;
+                let output =
+                    fetch_transfer::store(parent_session_id.to_owned(), target_id.clone(), fetched)
+                        .await
+                        .map_err(fetch_error)?;
                 let saved: mj_checkpoint::archive::SavedFetch =
                     serde_json::from_slice(&output).context("decode the saved fetch")?;
                 Ok(serde_json::to_value(saved)?)
@@ -3271,8 +3291,19 @@ impl ApiBackend {
         let requested_id = requested_id.to_owned();
         blocking("resolve sub-agent close target", move || {
             let state = Controller::load()?.state;
-            let child_id =
-                subagent_input::resolve_session_target(&state, Some(&parent_id), &requested_id)?;
+            let child_id = subagent_input::resolve_session_target(
+                &state,
+                subagent_input::TargetResolutionScope::AgentChild { owner: &parent_id },
+                &requested_id,
+            )?;
+            // The state snapshot omits relations with an unavailable parent.
+            if mj_controller::database::load_subagent(&child_id)?
+                .is_some_and(|relation| relation.kind.is_hidden_from_agents())
+            {
+                anyhow::bail!(mj_core::refusal::Refusal::unusable(format!(
+                    "target session {requested_id} does not exist or was destroyed"
+                )));
+            }
             anyhow::ensure!(
                 state.subagents.get(&child_id).is_some_and(|relation| {
                     relation.parent_session_id == parent_id
@@ -5402,6 +5433,19 @@ impl SubagentBackend for ApiBackend {
     /// The store's report plus the weekly quota each enabled quota-bearing
     /// profile consumed over its span. The quota poller's publications give
     /// the identities its history is stored under; nothing is cached here.
+    fn guardian_stats(&self) -> BoxFuture<'_, Result<mj_core::guardian::GuardianStatsResponse>> {
+        Box::pin(async {
+            mj_core::runtime::spawn_blocking(|| {
+                Ok(mj_core::guardian::GuardianStatsResponse {
+                    stats: mj_controller::database::load_guardian_stats()?,
+                    available_gpus: mj_github_relevance::guardian_classifier::discover_gpu_devices(
+                    ),
+                })
+            })
+            .await?
+        })
+    }
+
     fn usage_report(
         &self,
         query: mj_core::usage::SessionUsageQuery,
@@ -6609,7 +6653,11 @@ impl SubagentBackend for ApiBackend {
     fn resolve_message_target(&self, requested_id: String) -> BoxFuture<'_, Result<String>> {
         Box::pin(blocking("resolve the user's message target", move || {
             let state = Controller::load()?.state;
-            subagent_input::resolve_session_target(&state, None, &requested_id)
+            subagent_input::resolve_session_target(
+                &state,
+                subagent_input::TargetResolutionScope::Human,
+                &requested_id,
+            )
         }))
     }
 

@@ -1637,7 +1637,11 @@ func quickBundleForDirectory(ctx context.Context, directory string) (string, err
 		return "", err
 	}
 	defer daemon.Close()
-	created, err := daemon.CreateProject(ctx, []string{directory})
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return "", err
+	}
+	created, err := api.CreateProject(ctx, []string{directory})
 	if err != nil {
 		return "", err
 	}
@@ -1786,16 +1790,19 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		}
 		chosenWorkspace = &id
 	}
-	absoluteOrBundle := args.bundle != nil
-	if args.projectDirectory != nil {
-		absoluteOrBundle = filepath.IsAbs(*args.projectDirectory)
-	}
-	if chosenWorkspace != nil && args.target != nil && (args.profile != nil || args.model != nil) && absoluteOrBundle {
-		connected, err := apiClientConnect(ctx)
+	if chosenWorkspace != nil && args.target != nil && (args.profile != nil || args.model != nil) &&
+		(args.projectDirectory != nil || args.bundle != nil) {
+		connector, err := client.DaemonConnectorShared(ctx)
 		if err != nil {
 			return nil, "", nil, nil, nil, err
 		}
-		return connected, *chosenWorkspace, args.target, args.projectDirectory, nil, nil
+		if args.projectDirectory == nil || newSessionProjectPathIsAbsolute(*args.projectDirectory, connector.IsSSH()) {
+			connected, err := apiClientConnect(ctx)
+			if err != nil {
+				return nil, "", nil, nil, nil, err
+			}
+			return connected, *chosenWorkspace, args.target, args.projectDirectory, nil, nil
+		}
 	}
 	var listed []core.WorkspaceRecord
 	listedOK := false
@@ -1886,10 +1893,7 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 					}
 					path = current
 				}
-				canonical, err := filepath.EvalSymlinks(path)
-				if err == nil {
-					canonical, err = filepath.Abs(canonical)
-				}
+				canonical, err := core.Canonicalize(path)
 				if err != nil {
 					return "", fmt.Errorf("open folder %s: %w", path, err)
 				}
@@ -1967,6 +1971,16 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		return nil, "", nil, nil, nil, errors.New("no workspace was selected")
 	}
 	return connected, *chosenWorkspace, pinnedTarget, chosenDirectory, launch, nil
+}
+
+// newSessionProjectPathIsAbsolute judges a project path as the daemon will:
+// with target POSIX semantics for an SSH daemon, with this machine's
+// otherwise.
+func newSessionProjectPathIsAbsolute(path string, daemonIsSSH bool) bool {
+	if daemonIsSSH {
+		return core.IsAbsolute(path)
+	}
+	return filepath.IsAbs(path)
 }
 
 // writeStartNotice writes a start notice the daemon sent, with terminal
@@ -2169,6 +2183,55 @@ func waitContinuation(session string, request *sessionruntime.WaitRequest, json 
 	return args
 }
 
+// exportContinuation is the whole export again, for a daemon that is a
+// newer build.
+func exportContinuation(args *exportArgs) []string {
+	kind := "patch"
+	switch args.kind {
+	case exportKindArgBranch:
+		kind = "branch"
+	case exportKindArgBundle:
+		kind = "bundle"
+	}
+	arguments := []string{"export", "--session", args.session, "--kind", kind}
+	if args.branch != nil {
+		arguments = append(arguments, "--branch", *args.branch)
+	}
+	if args.out != nil {
+		arguments = append(arguments, "--out", *args.out)
+	}
+	if args.json {
+		arguments = append(arguments, "--json")
+	}
+	return arguments
+}
+
+// exportFollowingHandoffs exports a session's work, following the daemon
+// across automatic upgrades.
+//
+// A handoff ends a patch or bundle export the old daemon was building. Both
+// are reads of the session's work, so the next daemon is asked for the same
+// export. A branch push is not repeated: its handoff error is reported.
+func exportFollowingHandoffs(
+	ctx context.Context,
+	first *apiClient,
+	session string,
+	request *server.ExportRequest,
+	reconnect func(ctx context.Context) (*apiClient, error),
+) (exportResult, error) {
+	api := first
+	for {
+		result, err := api.export(ctx, session, request)
+		if err == nil || request.Kind == server.ExportKindBranch || !isDaemonHandoff(err) {
+			return result, err
+		}
+		fmt.Fprintln(os.Stderr, "The Mjolnir daemon is being replaced by an upgrade; repeating the export on the new daemon.")
+		if api, err = reconnect(ctx); err != nil {
+			return nil, err
+		}
+	}
+}
+
 // eventsContinuation is the rest of an event stream: the same filter, after
 // the last event seen.
 func eventsContinuation(filter *core.ApiEventFilter, afterSeq *uint64) []string {
@@ -2365,6 +2428,9 @@ func waitReportLines(response *server.WaitResponse) []string {
 // one line per entry.
 func sessionReportLines(session *server.ApiSession, nowMS int64) []string {
 	lines := []string{fmt.Sprintf("%s  %s  %s", session.ID, listedState(session), session.Title)}
+	if session.WorkingSubagents > 0 {
+		lines = append(lines, fmt.Sprintf("subagents: %d working (session worker is %s)", session.WorkingSubagents, workerStateLabel(session)))
+	}
 	if operation := session.Operation; operation != nil {
 		kind := map[server.ViewerOperationKind]string{
 			server.ViewerOperationKindCreate:     "create",
@@ -2545,7 +2611,13 @@ func export(ctx context.Context, args exportArgs) error {
 	case exportKindArgBundle:
 		kind = server.ExportKindBundle
 	}
-	result, err := api.export(ctx, args.session, &server.ExportRequest{Kind: kind, Branch: args.branch})
+	// A patch and a bundle are repeatable reads, so a daemon replaced during
+	// a long export is asked again. A branch push changes the remote and is
+	// never repeated.
+	result, err := exportFollowingHandoffs(ctx, api, args.session, &server.ExportRequest{Kind: kind, Branch: args.branch},
+		func(ctx context.Context) (*apiClient, error) {
+			return followHandoff(ctx, exportContinuation(&args))
+		})
 	if err != nil {
 		return err
 	}
@@ -2564,7 +2636,12 @@ func export(ctx context.Context, args exportArgs) error {
 		if args.kind == exportKindArgBundle {
 			format = "bundle"
 		}
-		return writeBytes(result.bytes, args.out, args.json, format)
+		// Standard output may be piped into `git apply`, so the notice
+		// goes to standard error.
+		if result.notice != nil {
+			fmt.Fprintf(os.Stderr, "note: %s\n", core.SanitizeTerminalText(*result.notice))
+		}
+		return writeBytes(result.bytes, args.out, args.json, format, result.notice)
 	}
 	panic(fmt.Sprintf("unknown export result %T", result))
 }
@@ -2783,6 +2860,19 @@ func selectSessions(sessions []server.ApiSession, rows []core.HostCapacityRow, t
 	return selected, nil
 }
 
+func workerStateLabel(session *server.ApiSession) string {
+	if session.IsIdle {
+		return "idle"
+	}
+	computing := session.ActivityState != nil &&
+		session.ActivityState.Kind != core.ActivityStateUnknown &&
+		session.ActivityState.IsComputing(len(session.PendingElicitations) > 0, len(session.BackgroundTasks) > 0)
+	if computing {
+		return "working"
+	}
+	return "not idle"
+}
+
 // listedState is the STATE column: the session's state, and "disk full"
 // when its target cannot take writes. `--session` prints the whole reason.
 func listedState(session *server.ApiSession) string {
@@ -2796,6 +2886,10 @@ func listedState(session *server.ApiSession) string {
 		state += " (failed)"
 	case core.SessionAttentionUnreachable:
 		state += " (unreachable)"
+	}
+	if session.WorkingSubagents > 0 {
+		subagents := core.Counted(session.WorkingSubagents, "subagent", "subagents")
+		state += fmt.Sprintf(" (%s, %s working)", workerStateLabel(session), subagents)
 	}
 	if session.StorageProblem != nil {
 		state += " (disk full)"
@@ -3557,12 +3651,11 @@ func apiToken(ctx context.Context) error {
 		return err
 	}
 	defer daemon.Close()
-	// The daemon sets the credential before it publishes viewer readiness;
-	// a daemon this command just started may not have reached that point.
-	if _, err := WaitForWebAccess(ctx, daemon); err != nil {
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
 		return err
 	}
-	credential, err := daemon.APICredential(ctx)
+	credential, err := api.APICredential(ctx)
 	if err != nil {
 		return err
 	}
@@ -3656,12 +3749,12 @@ func readStdin() (string, error) {
 // named. With `--json` and a file, the confirmation is one JSON object
 // rather than a sentence; without a file the bytes are the output and stay
 // unwrapped.
-func writeBytes(bytes []byte, out *string, json bool, format string) error {
-	return writeBytesTo(os.Stdout, bytes, out, json, format)
+func writeBytes(bytes []byte, out *string, json bool, format string, notice *string) error {
+	return writeBytesTo(os.Stdout, bytes, out, json, format, notice)
 }
 
 // writeBytesTo is writeBytes with standard output given.
-func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format string) error {
+func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format string, notice *string) error {
 	if out == nil {
 		if _, err := stdout.Write(bytes); err != nil {
 			return fmt.Errorf("write the export: %w", err)
@@ -3672,11 +3765,15 @@ func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format
 		return fmt.Errorf("write %s: %w", *out, err)
 	}
 	if json {
-		report, err := core.SerdeJSONPretty(jsonvalue.Object{
+		object := jsonvalue.Object{
 			{Key: "path", Value: *out},
 			{Key: "bytes", Value: len(bytes)},
 			{Key: "format", Value: format},
-		})
+		}
+		if notice != nil {
+			object = append(object, jsonvalue.Member{Key: "notice", Value: *notice})
+		}
+		report, err := core.SerdeJSONPretty(object)
 		if err != nil {
 			return err
 		}
@@ -4035,7 +4132,7 @@ const quotaRefreshWait = 120 * time.Second
 // original connection.
 func pumpQuotaFeed(
 	ctx context.Context,
-	daemon *client.DaemonClient,
+	daemon *client.HttpDaemonClient,
 	cursor *client.RuntimeCursor,
 	metadata client.RuntimeMetadata,
 	deadline time.Time,
@@ -4051,13 +4148,12 @@ func pumpQuotaFeed(
 // flight when it fires is abandoned, which drops the feed's connection.
 func pumpQuotaFeedUntil(
 	ctx context.Context,
-	daemon *client.DaemonClient,
+	daemon *client.HttpDaemonClient,
 	cursor *client.RuntimeCursor,
 	metadata client.RuntimeMetadata,
 	expired <-chan time.Time,
 	done func(*client.RuntimeMetadata) bool,
 ) (*client.RuntimeCursor, client.RuntimeMetadata, error) {
-	defer daemon.Close()
 	type answer struct {
 		frame client.RuntimeFrame
 		err   error
@@ -4079,7 +4175,7 @@ func pumpQuotaFeedUntil(
 		case result = <-answered:
 			cancel()
 		case <-expired:
-			// Cancelling drops the connection, which ends the exchange.
+			// Cancelling abandons the request, which drops its connection.
 			cancel()
 			<-answered
 			return cursor, metadata, nil
@@ -4131,7 +4227,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 		if err := daemon.RefreshQuota(ctx); err != nil {
 			return err
 		}
-		feed, err := client.ConnectExisting(ctx)
+		feed, err := daemon.HTTP(ctx)
 		if err != nil {
 			return err
 		}
@@ -4155,7 +4251,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 			if err := daemon.ProbeQuotaProfiles(ctx, probe, false); err != nil {
 				return err
 			}
-			feed, err := client.ConnectExisting(ctx)
+			feed, err := daemon.HTTP(ctx)
 			if err != nil {
 				return err
 			}

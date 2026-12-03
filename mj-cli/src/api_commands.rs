@@ -1044,18 +1044,17 @@ pub(crate) async fn notices(args: NoticesArgs) -> Result<()> {
 #[command(group(
     clap::ArgGroup::new("resume-subject")
         .required(true)
-        .args(["session", "wiki"])
+        .args(["session", "history"])
 ))]
 pub(crate) struct ResumeArgs {
     /// Suspended, lost, or failed session to resume. It keeps its identity,
     /// transcript, and work.
     #[arg(long)]
     session: Option<String>,
-    /// SessionWiki id of a session to continue, whoever ran it: a Mjolnir
-    /// session is resumed or restored, another tool's session is imported and
-    /// then resumed.
+    /// History ID of a session to continue, whoever ran it: a Mjolnir session is
+    /// resumed or restored, another tool's session is imported and then resumed.
     #[arg(long)]
-    wiki: Option<String>,
+    history: Option<String>,
     /// Profile to resume on. Defaults to the one the session last ran.
     #[arg(long)]
     profile: Option<String>,
@@ -2347,7 +2346,7 @@ pub(crate) async fn sessions(
 ) -> Result<()> {
     let client = ApiClient::connect().await?;
     if let Some(session_id) = &args.session {
-        // An id that names no Mjolnir session may still name a SessionWiki
+        // An id that names no Mjolnir session may still name a session history
         // row, which is what an agent has after a search.
         let Some(session) = client.session_if_known(session_id).await? else {
             return wiki_session(&client, session_id, args.json).await;
@@ -2527,11 +2526,11 @@ fn listed_state(session: &ApiSession) -> String {
     state
 }
 
-/// Report one SessionWiki row for an id that names no Mjolnir session.
+/// Report one session history row for an id that names no Mjolnir session.
 ///
 /// `mine` is a Mjolnir session the daemon still has a record of, `archived`
 /// one whose record the archive job destroyed, and `native` another tool's
-/// session. All three can be continued with `mj resume --wiki <id>`.
+/// session. All three can be continued with `mj resume --history <id>`.
 async fn wiki_session(client: &ApiClient, wiki_id: &str, json: bool) -> Result<()> {
     let info = client.wiki_session(wiki_id).await?.with_context(|| {
         format!("no session {wiki_id}: it names neither a Mjolnir session nor an indexed one")
@@ -2543,7 +2542,7 @@ async fn wiki_session(client: &ApiClient, wiki_id: &str, json: bool) -> Result<(
     Ok(())
 }
 
-/// What `mj sessions --session` prints for a SessionWiki row.
+/// What `mj sessions --session` prints for a session history row.
 fn wiki_session_lines(info: &mj_client::daemon::WikiSessionInfo) -> Vec<String> {
     let status = match info.status {
         WikiSessionStatus::Mine => "mine",
@@ -2559,7 +2558,7 @@ fn wiki_session_lines(info: &mj_client::daemon::WikiSessionInfo) -> Vec<String> 
     }
     lines.push(match info.nothing_to_restore {
         true => "it cannot be continued: it never received a prompt".to_owned(),
-        false => format!("continue it with `mj resume --wiki {}`", info.wiki_id),
+        false => format!("continue it with `mj resume --history {}`", info.wiki_id),
     });
     lines
 }
@@ -2840,10 +2839,15 @@ pub(crate) fn format_suspend_dry_run(
             let _ = writeln!(out, "  - {} ({})", op.kind, op.checkout.repository_id);
         }
     }
-    let lost = preflight.untracked_display_paths();
-    if !lost.is_empty() {
-        let _ = writeln!(out, "would be lost (ignored files are never kept):");
-        for path in &lost {
+    let untracked = preflight.untracked_display_paths();
+    if !untracked.is_empty() {
+        let heading = if preflight.raw {
+            "untracked items staying in the raw checkout:"
+        } else {
+            "would be lost (ignored files are never kept):"
+        };
+        let _ = writeln!(out, "{heading}");
+        for path in &untracked {
             let _ = writeln!(out, "  - {path}");
         }
     }
@@ -2891,8 +2895,8 @@ fn suspend_session_id(args: &SuspendArgs) -> Result<&str> {
 /// `mj wait --session <id>`, which blocks while the resume runs and reports why
 /// it failed if it does.
 pub(crate) async fn resume(args: ResumeArgs) -> Result<()> {
-    if let Some(wiki_id) = args.wiki.clone() {
-        return resume_wiki(args, wiki_id).await;
+    if let Some(history_id) = args.history.clone() {
+        return resume_wiki(args, history_id).await;
     }
     let session = args
         .session
@@ -2932,7 +2936,7 @@ async fn resume_with_warnings(
     Ok(response)
 }
 
-/// Continue the session a SessionWiki id names, whoever ran it.
+/// Continue the session a history ID names, whoever ran it.
 ///
 /// The branch is the daemon's: a Mjolnir session Mjolnir still has a record of
 /// is resumed, one it has archived is restored from the indexed transcript,
@@ -5637,7 +5641,7 @@ mod tests {
     }
 
     /// F-11: a destroyed session that never took a prompt was offered
-    /// `mj resume --wiki`, which then failed with "no prompt to restore from".
+    /// `mj resume --history`, which then failed with "no prompt to restore from".
     // Hard-won: 94305629: a never-prompted archived session was offered a resume that always failed.
     #[test]
     fn an_archived_row_is_offered_a_resume_only_when_it_has_something_to_restore() {
@@ -5657,7 +5661,7 @@ mod tests {
         assert!(
             wiki_session_lines(&row(false))
                 .iter()
-                .any(|line| line.contains("mj resume --wiki w1"))
+                .any(|line| line.contains("mj resume --history w1"))
         );
         let lines = wiki_session_lines(&row(true));
         assert!(

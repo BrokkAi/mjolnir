@@ -46,3 +46,13 @@ func PrepareManagedHarness(ctx context.Context, config core.WorkerLaunchConfig) 
 func RunACPSupervisor(ctx context.Context, spec AcpSupervisorSpec) error {
 	return errors.New("ACP supervision requires Unix")
 }
+
+// HarnessReloadTransition exists only on Unix, where in-place harness
+// restarts run (Rust: cfg(unix)); a reload here never carries one.
+type HarnessReloadTransition struct{}
+
+// reloadPublishGitSetupName does nothing here: a committed reload's Git
+// setup is published only on Unix (Rust: `#[cfg(unix)]`).
+func reloadPublishGitSetupName(root, name string) error {
+	return nil
+}

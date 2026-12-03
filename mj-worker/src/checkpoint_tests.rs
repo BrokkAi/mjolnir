@@ -705,7 +705,7 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     fs::create_dir_all(&keep_dir).unwrap();
     fs::write(keep_dir.join("evidence.txt"), "keep\n").unwrap();
 
-    let spec = mj_core::suspend_consent::WorkerSuspendPreflightSpec {
+    let mut spec = mj_core::suspend_consent::WorkerSuspendPreflightSpec {
         session_id: "s1".to_owned(),
         repositories: vec![mj_core::suspend_consent::WorkerPreflightRepo {
             id: "workspace".to_owned(),
@@ -737,4 +737,76 @@ fn worker_suspend_preflight_reports_untracked_keep_dir_and_dry_run() {
     let dry_run = result.dry_run.expect("dry_run estimate");
     assert_eq!(dry_run.session_state_bytes, None);
     assert!(dry_run.git_delta_bytes.is_some());
+
+    let raw_repo = &mut spec.repositories[0];
+    raw_repo.raw = true;
+    raw_repo.exclude_commits = None;
+    raw_repo.keep_dir = None;
+    spec.dry_run = false;
+    let module_source = temp.path().join("module-source");
+    let module_source = module_source.to_str().unwrap();
+    git(&["clone", ".", module_source]);
+    git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        module_source,
+        "module",
+    ]);
+    let module_file = Path::new("module").join("scratch.txt");
+    fs::write(repo.join(&module_file), "untracked in submodule\n").unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"untracked-\xff");
+        fs::write(repo.join(name), "untracked\n").unwrap();
+    }
+    struct RemoveAfterListing(PathBuf);
+    impl GitCommandRunner for RemoveAfterListing {
+        fn run(&self, repository: &Path, command: &GitCommand) -> anyhow::Result<GitOutput> {
+            let output = SystemGit.run(repository, command)?;
+            if self.0.parent() == Some(repository)
+                && command.arguments.iter().any(|arg| arg == "--others")
+            {
+                fs::remove_file(&self.0)?;
+            }
+            Ok(output)
+        }
+    }
+    let scratch = repo.join("scratch.txt");
+    let result =
+        crate::checkpoint::run_suspend_preflight(&spec, &RemoveAfterListing(scratch.clone()))
+            .unwrap();
+    assert!(result.raw);
+    assert!(!scratch.exists());
+    let json = serde_json::to_value(result).unwrap();
+    assert_eq!(json["untracked"][0]["path"], module_file.to_str().unwrap());
+    assert_eq!(json["untracked"][1]["path"], "scratch.txt");
+    #[cfg(target_os = "linux")]
+    assert_eq!(json["untracked"][2]["path"], r#""untracked-\xFF""#);
+    assert_eq!(
+        json["untracked"].as_array().unwrap().len(),
+        2 + usize::from(cfg!(target_os = "linux"))
+    );
+
+    fs::write(&scratch, "untracked\n").unwrap();
+    let module = repo.join("module");
+    fs::write(module.join(".git"), "gitdir: missing\n").unwrap();
+    let assert_parent_only = || {
+        let result = crate::checkpoint::run_suspend_preflight(&spec, &SystemGit).unwrap();
+        assert_eq!(result.untracked[0].path, Path::new("scratch.txt"));
+        assert_eq!(
+            result.untracked.len(),
+            1 + usize::from(cfg!(target_os = "linux"))
+        );
+    };
+    assert_parent_only();
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(&module).unwrap();
+        std::os::unix::fs::symlink(&repo, &module).unwrap();
+        assert_parent_only();
+    }
 }

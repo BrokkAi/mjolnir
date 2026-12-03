@@ -349,6 +349,7 @@ pub(crate) fn config() -> Config {
     crate::pin_no_color_override_for_test(true);
     Config {
         images: Default::default(),
+        mcp: Default::default(),
         keys: Default::default(),
         jev: Default::default(),
         quota: Default::default(),
@@ -721,6 +722,7 @@ pub(crate) fn set_working(dashboard: &mut DashboardState, session_id: &str) {
         verdict.interrupt_all = true;
         verdict.interrupt_count += 1;
         verdict.working_children += 1;
+        verdict.working_descendants += 1;
         verdict.unfinished_children += 1;
         dashboard.session_verdicts.insert(parent, verdict);
     }

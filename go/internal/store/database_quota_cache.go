@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 )
@@ -68,6 +69,132 @@ func quotaCacheHistorySince(conn Queryer, identity, profileID string, since uint
 			return nil, fmt.Errorf("decode stored quota probe: %w", err)
 		}
 		history = append(history, quota)
+	}
+	return history, nil
+}
+
+// LoadQuotaHistoryBracketing is the probes that measure consumption over
+// since..until (epoch seconds, until exclusive), oldest first: the nearest
+// probe before since that readable accepts, every probe inside the span
+// (readable or not), and the nearest accepted probe at or after until. The
+// caller decides what a readable probe is (a failed probe or one without the
+// reading it needs cannot stand for the state at the span's edge), so no
+// reading semantics live here. Each edge is searched only within edgeReach
+// seconds of the span, on `quota_history_profile_time`, walking outward and
+// stopping at the first accepted probe; the caller states the reach its
+// measurement is meaningful over, so nothing older or newer is read or
+// decoded. An edge with no accepted probe in reach is absent, and the caller
+// treats the span as not bracketed there.
+func LoadQuotaHistoryBracketing(identity, profileID string, since, until, edgeReach uint64, readable func(*client.ProfileQuota) bool) ([]client.ProfileQuota, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return quotaCacheHistoryBracketing(connection, identity, profileID, since, until, edgeReach, readable)
+}
+
+// quotaCacheHistoryBracketing is Rust's quota_cache::history_bracketing.
+func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since, until, edgeReach uint64, readable func(*client.ProfileQuota) bool) ([]client.ProfileQuota, error) {
+	sqliteInteger := func(bound uint64) (int64, error) {
+		if bound > 1<<63-1 {
+			return 0, fmt.Errorf("integer %d is too large to fit into an SQLite INTEGER", bound)
+		}
+		return int64(bound), nil
+	}
+	decode := func(body string) (client.ProfileQuota, error) {
+		var quota client.ProfileQuota
+		if err := json.Unmarshal([]byte(body), &quota); err != nil {
+			return quota, fmt.Errorf("decode stored quota probe: %w", err)
+		}
+		return quota, nil
+	}
+	edge := func(span, order string, bounds [2]uint64) (*client.ProfileQuota, error) {
+		first, err := sqliteInteger(bounds[0])
+		if err != nil {
+			return nil, err
+		}
+		second, err := sqliteInteger(bounds[1])
+		if err != nil {
+			return nil, err
+		}
+		rows, err := conn.Query(fmt.Sprintf(`SELECT body FROM quota_history
+             WHERE profile_id = ?1 AND identity = ?2 AND %s
+             ORDER BY sampled_at_epoch_seconds %s, id %s`, span, order, order), profileID, identity, first, second)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var body string
+			if err := rows.Scan(&body); err != nil {
+				return nil, err
+			}
+			probe, err := decode(body)
+			if err != nil {
+				return nil, err
+			}
+			if readable(&probe) {
+				return &probe, nil
+			}
+		}
+		return nil, rows.Err()
+	}
+	saturatingSub := func(a, b uint64) uint64 {
+		if b > a {
+			return 0
+		}
+		return a - b
+	}
+	saturatingAdd := func(a, b uint64) uint64 {
+		if a > math.MaxUint64-b {
+			return math.MaxUint64
+		}
+		return a + b
+	}
+	before, err := edge("sampled_at_epoch_seconds < ?3 AND sampled_at_epoch_seconds >= ?4", "DESC",
+		[2]uint64{since, saturatingSub(since, edgeReach)})
+	if err != nil {
+		return nil, err
+	}
+	sinceValue, err := sqliteInteger(since)
+	if err != nil {
+		return nil, err
+	}
+	untilValue, err := sqliteInteger(until)
+	if err != nil {
+		return nil, err
+	}
+	within, err := valuesQueryMap(conn, `SELECT body FROM quota_history
+             WHERE profile_id = ?1 AND identity = ?2
+               AND sampled_at_epoch_seconds >= ?3 AND sampled_at_epoch_seconds < ?4
+             ORDER BY sampled_at_epoch_seconds ASC, id ASC`, []any{profileID, identity, sinceValue, untilValue},
+		func(rows *sql.Rows) (string, error) {
+			var body string
+			err := rows.Scan(&body)
+			return body, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	after, err := edge("sampled_at_epoch_seconds >= ?3 AND sampled_at_epoch_seconds <= ?4", "ASC",
+		[2]uint64{until, saturatingAdd(until, edgeReach)})
+	if err != nil {
+		return nil, err
+	}
+	history := []client.ProfileQuota{}
+	if before != nil {
+		history = append(history, *before)
+	}
+	for _, body := range within {
+		probe, err := decode(body)
+		if err != nil {
+			return nil, err
+		}
+		history = append(history, probe)
+	}
+	if after != nil {
+		history = append(history, *after)
 	}
 	return history, nil
 }

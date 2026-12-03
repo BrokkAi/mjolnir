@@ -329,6 +329,115 @@ pub(super) fn configure_kimi_subagent_mcp(
     })
 }
 
+/// Register person-configured `[mcp.servers]` entries in the staged profiles
+/// of the two harnesses that read MCP servers from disk.
+///
+/// Names Mjolnir wrote last time are recorded in a sidecar so a server removed
+/// from the configuration disappears from a harness file that is not restaged
+/// from the canonical profile. A name the sidecar does not hold is left alone:
+/// it may be the person's own entry, and Mjolnir never edits the canonical
+/// profile.
+pub(super) fn configure_extra_mcp_profile(
+    root: &Path,
+    session_id: &str,
+    home: &Path,
+    harness: mj_core::config::HarnessKind,
+    servers: &[mj_core::worker_launch::ReviewMcpServer],
+) -> Result<()> {
+    use mj_core::config::HarnessKind;
+    if !matches!(harness, HarnessKind::Claude | HarnessKind::Kimi) {
+        return Ok(());
+    }
+    let file = match harness {
+        HarnessKind::Claude => ".claude.json",
+        HarnessKind::Kimi => "mcp.json",
+        _ => unreachable!("the harness was checked above"),
+    };
+    let path = home.join(file);
+    let managed_path = home.join(MANAGED_MCP_SERVERS_FILE);
+    if !(root.is_absolute()
+        && private_staged_home(root, session_id, home)
+        && regular_file_or_absent(&path))
+    {
+        tracing::warn!(
+            path = %home.display(),
+            "skipping configured MCP servers: the profile is not a private staged directory"
+        );
+        return Ok(());
+    }
+    let previous = match std::fs::read(&managed_path) {
+        Ok(body) => serde_json::from_slice::<Vec<String>>(&body).unwrap_or_else(|error| {
+            tracing::warn!(
+                path = %managed_path.display(),
+                %error,
+                "ignoring an unreadable MCP server record; previously configured servers may remain"
+            );
+            Vec::new()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("read MCP server record {}", managed_path.display()));
+        }
+    };
+    if servers.is_empty() && previous.is_empty() {
+        return Ok(());
+    }
+    let registered = servers
+        .iter()
+        .map(|server| server.name.clone())
+        .collect::<BTreeSet<_>>();
+    let mut managed = BTreeSet::new();
+    edit_profile_json(&path, "staged MCP configuration", |config| {
+        let entries = config
+            .entry("mcpServers")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+            .as_object_mut()
+            .with_context(|| format!("mcpServers in {} must be a JSON object", path.display()))?;
+        for name in previous.iter().filter(|name| !registered.contains(*name)) {
+            entries.remove(name);
+        }
+        for server in servers {
+            if entries.contains_key(&server.name) && !previous.contains(&server.name) {
+                tracing::warn!(
+                    server = %server.name,
+                    harness = harness.id(),
+                    "the staged profile already defines an MCP server with this name; leaving the profile's entry unchanged"
+                );
+                continue;
+            }
+            let mut entry = serde_json::json!({
+                "command": server.command,
+                "args": server.args,
+            });
+            let object = entry
+                .as_object_mut()
+                .expect("the MCP server entry is a JSON object");
+            if harness == HarnessKind::Kimi {
+                object.insert("transport".into(), "stdio".into());
+                object.insert("runtime_id".into(), "local".into());
+            } else {
+                object.insert("type".into(), "stdio".into());
+            }
+            if !server.env.is_empty() {
+                object.insert("env".into(), serde_json::json!(server.env));
+            }
+            entries.insert(server.name.clone(), entry);
+            managed.insert(server.name.clone());
+        }
+        Ok(())
+    })?;
+    // A BTreeSet iterates in name order, which keeps the sidecar stable.
+    let names = managed.into_iter().collect::<Vec<_>>();
+    let mut body = serde_json::to_vec_pretty(&names)?;
+    body.push(b'\n');
+    mj_core::config::atomic_write(&managed_path, &body)
+        .with_context(|| format!("write MCP server record {}", managed_path.display()))
+}
+
+/// Records the server names Mjolnir last wrote into a staged harness file.
+const MANAGED_MCP_SERVERS_FILE: &str = "mj-managed-mcp-servers.json";
+
 /// Rewrite a staged profile's JSON file, writing only when its content changes.
 /// A missing file starts as an empty object.
 pub(super) fn edit_profile_json(
@@ -4110,6 +4219,72 @@ print(sys.argv[sys.argv.index('--role') + 1])
                 String::from_utf8_lossy(&output.stderr)
             );
             assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), role.id());
+        }
+    }
+
+    #[test]
+    fn configured_mcp_servers_replace_only_the_entries_mjolnir_wrote() {
+        use mj_core::config::HarnessKind;
+        use mj_core::worker_launch::ReviewMcpServer;
+        let server = |name: &str| ReviewMcpServer {
+            name: name.into(),
+            command: "npx".into(),
+            args: vec!["-y".into()],
+            env: BTreeMap::from([("MCP_KEY".into(), "value".into())]),
+        };
+        for (harness, file) in [
+            (HarnessKind::Claude, ".claude.json"),
+            (HarnessKind::Kimi, "mcp.json"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("profile");
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(
+                home.join(file),
+                br#"{"mcpServers":{"person":{"command":"keep"}}}"#,
+            )
+            .unwrap();
+            configure_extra_mcp_profile(
+                root.path(),
+                "session",
+                &home,
+                harness,
+                &[server("context7")],
+            )
+            .unwrap();
+            let config: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(home.join(file)).unwrap()).unwrap();
+            assert_eq!(config["mcpServers"]["person"]["command"], "keep");
+            assert_eq!(config["mcpServers"]["context7"]["command"], "npx");
+            assert_eq!(config["mcpServers"]["context7"]["env"]["MCP_KEY"], "value");
+            if harness == HarnessKind::Kimi {
+                assert_eq!(config["mcpServers"]["context7"]["transport"], "stdio");
+                assert_eq!(config["mcpServers"]["context7"]["runtime_id"], "local");
+            } else {
+                assert_eq!(config["mcpServers"]["context7"]["type"], "stdio");
+            }
+
+            // A later configuration replaces the record instead of leaving
+            // the removed server behind, and the person's entry survives.
+            configure_extra_mcp_profile(
+                root.path(),
+                "session",
+                &home,
+                harness,
+                &[server("playwright")],
+            )
+            .unwrap();
+            let config: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(home.join(file)).unwrap()).unwrap();
+            assert!(config["mcpServers"].get("context7").is_none(), "{config}");
+            assert_eq!(config["mcpServers"]["playwright"]["command"], "npx");
+            assert_eq!(config["mcpServers"]["person"]["command"], "keep");
+
+            configure_extra_mcp_profile(root.path(), "session", &home, harness, &[]).unwrap();
+            let config: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(home.join(file)).unwrap()).unwrap();
+            assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
+            assert_eq!(config["mcpServers"]["person"]["command"], "keep");
         }
     }
 
@@ -8846,7 +9021,9 @@ mod colocated_lifecycle_tests {
     }
 
     async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        // A hang detector, not a latency assertion: a loaded macOS CI runner
+        // runs this whole package's tests in one process.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while !condition() {
             assert!(
                 tokio::time::Instant::now() < deadline,

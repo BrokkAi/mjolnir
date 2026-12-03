@@ -18,20 +18,20 @@
 │                     │   Guardian                        On · local classifier                                      │                     │
 │                     │   Code Review                     Off                                                        │  ───────────────────╯
 │                     │   Sub-agents                      Up to 8 at once                                            │  ───────────────────╮
-│                     │   Quota checks                    Host                                                       │                     │
-│                     │   SessionWiki                     Keeps every session                                        │                     │
-│                     │   Web Access                      On · 127.0.0.1:3765                                        │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │   Display                                                                                    │                     │
-│                     │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │  ───────────────────╯
-│                     │   Notifications                   Terminal                                                   │  ──────────── ▁   ▄ ╮
-│                     │   Advanced                        All off                                                    │                     │
+│                     │   Session History                 Keeps every session                                        │                     │
+│                     │   Web Access                      On · 127.0.0.1:3765                                        │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │   Display                                                                                    │  ──────────── ▁   ▄ ╮
+│                     │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │                     │
+│                     │   Notifications                   Terminal                                                   │  ───────────────────╯
+│                     │   Advanced                        All off                                                    │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │   Privacy                                                                                    │                     │
 │                     │   Jev (hosted service)            On · sends turn text for classification                    │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │   Other                                                                                      │  ──────────── ▁   ▄ ╮
-│                     │   GitHub events                   On · GitHub activity                                       │                     │
+│                     │                                                                                              │                     │
+│                     │   Other                                                                                      │  ───────────────────╯
+│                     │   GitHub events                   On · GitHub activity                                       │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │   Save and Close                                                                             │                     │
@@ -158,8 +158,7 @@ draft paths: theme="light"; interface.theme present=false; keys.prefix="ctrl+b"
   │   Guardian                        On · local classifier                                      │
   │   Code Review                     Off                                                        │
   │   Sub-agents                      Up to 8 at once                                            │
-  │   Quota checks                    Host                                                       │
-  │   SessionWiki                     Keeps every session                                        │
+  │   Session History                 Keeps every session                                        │
   │   Web Access                      On · 127.0.0.1:3765                                        │
   │                                                                                              │
   │   Display                                                                                    │
@@ -167,6 +166,7 @@ draft paths: theme="light"; interface.theme present=false; keys.prefix="ctrl+b"
   │   Notifications                   Terminal                                                   │
   │   Advanced                        All off                                                    │
   │                                                                                              │
+  │   Privacy                                                                                    │
   │   Save and Close                                                                             │
   ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯
 
@@ -356,8 +356,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │   Guardian                        On · local classifier                                      │
   │   Code Review                     Off                                                        │
   │   Sub-agents                      Up to 8 at once                                            │
-  │   Quota checks                    Host                                                       │
-  │   SessionWiki                     Keeps every session                                        │
+  │   Session History                 Keeps every session                                        │
   │   Web Access                      On · 127.0.0.1:3765                                        │
   │                                                                                              │
   │   Display                                                                                    │
@@ -365,6 +364,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │   Notifications                   Terminal                                                   │
   │   Advanced                        All off                                                    │
   │                                                                                              │
+  │   Privacy                                                                                    │
   │   Save and Close                                                                             │
   ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯
 

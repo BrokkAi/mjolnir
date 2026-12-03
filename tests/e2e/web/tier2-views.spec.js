@@ -274,7 +274,7 @@ test('resume confirms a raw-checkout conversion and wiki restores an archive', a
   try {
     await openDashboard(page);
     await page.getByRole('link', { name: 'Resume' }).click();
-    await expect(page.getByRole('heading', { name: 'Resume and SessionWiki' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Resume & History' })).toBeVisible();
 
     // Suspended tab: pick the session, run the preflight, acknowledge, resume.
     await page.getByRole('button', { name: /Suspended one/ }).click();
@@ -303,7 +303,7 @@ test('resume confirms a raw-checkout conversion and wiki restores an archive', a
 
     // Wiki tab: search, open the hit, read the brief, restore.
     await page.goto(`${server.url}/#workspace/w1/resume`);
-    await page.getByRole('tab', { name: 'Session Wiki' }).click();
+    await page.getByRole('tab', { name: 'Session history' }).click();
     await expect(page.getByRole('button', { name: /Archived debugging chat/ })).toBeVisible();
     await page.getByRole('button', { name: /Archived debugging chat/ }).click();
     await expect(page.getByRole('heading', { name: 'Brief', level: 3 })).toBeVisible();

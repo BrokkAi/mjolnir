@@ -89,7 +89,7 @@ func TestSessionKeepDirRefusesSymlinkEscapeAndExportsItsPath(t *testing.T) {
 	if !sessionKeepIsDir(path) || sessionKeepIsSymlink(t, path) {
 		t.Fatalf("%s is not a plain directory", path)
 	}
-	canonicalRepo, err := canonicalizePath(repo)
+	canonicalRepo, err := Canonicalize(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestSessionKeepDirRefusesSymlinkEscapeAndExportsItsPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliased, _ := sessionKeepInstall(t, alias, session)
-	canonicalReal, err := canonicalizePath(real)
+	canonicalReal, err := Canonicalize(real)
 	if err != nil {
 		t.Fatal(err)
 	}

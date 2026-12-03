@@ -133,9 +133,10 @@ func (d *EnvironmentPreparedDestination) UnmarshalJSON(data []byte) error {
 
 func EnvironmentPlacementFromSession(session *core.SessionRecord) EnvironmentPlacement {
 	placement := EnvironmentPlacement{
-		Target:             session.Target,
-		TargetTemplateID:   session.TargetTemplateID,
-		ProjectDirectory:   session.ProjectDirectory,
+		Target:           session.Target,
+		TargetTemplateID: session.TargetTemplateID,
+		// A managed checkout's path derives from its descriptor; keeping a
+		// second copy here would let the two disagree.
 		ContainerWorkspace: session.ContainerWorkspace,
 		BundleID:           session.BundleID,
 	}
@@ -150,6 +151,8 @@ func EnvironmentPlacementFromSession(session *core.SessionRecord) EnvironmentPla
 	if session.ManagedWorktree != nil {
 		worktree := *session.ManagedWorktree
 		placement.ManagedWorktree = &worktree
+	} else {
+		placement.ProjectDirectory = session.ProjectDirectory
 	}
 	if session.Project != nil {
 		repositories := make([]string, 0, len(session.Project.Bundle.Repositories))
@@ -285,6 +288,50 @@ func SessionOwnsEnvironment(sessionID string) (bool, error) {
 		return false, err
 	}
 	return owner != nil && *owner == sessionID, nil
+}
+
+// EnvironmentQuiescenceSessionIDs is the other session IDs to drain when
+// capturing the owner's environment.
+func EnvironmentQuiescenceSessionIDs(ownerSessionID string) ([]string, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return environmentQuiescenceSessionIDsWith(connection, ownerSessionID)
+}
+
+func environmentQuiescenceSessionIDsWith(connection Queryer, ownerSessionID string) ([]string, error) {
+	// StopSubagent can delete a borrower's binding while its physical worker
+	// lease remains in the environment's cleanup inventory.
+	rows, err := connection.Query(`WITH owned_environment AS (
+             SELECT b.environment_id FROM environment_bindings b
+             JOIN environments e USING (environment_id)
+             WHERE b.session_id = ?1 AND e.owner_session_id = ?1
+         ),
+         members AS (
+             SELECT b.session_id FROM environment_bindings b
+             JOIN owned_environment e USING (environment_id)
+             UNION
+             SELECT w.worker_session_id FROM environment_workers w
+             JOIN owned_environment e USING (environment_id)
+             LEFT JOIN environment_bindings b ON b.session_id = w.worker_session_id
+             WHERE b.environment_id IS NULL OR b.environment_id = e.environment_id
+         )
+         SELECT session_id FROM members WHERE session_id <> ?1 ORDER BY session_id`, ownerSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func EnvironmentWorkers(environmentID string) ([]EnvironmentWorker, error) {

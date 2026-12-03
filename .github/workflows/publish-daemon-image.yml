@@ -65,6 +65,11 @@ on:
         description: Whether to move the floating :latest tag, "true" or "false".
         type: string
         default: 'true'
+      # A release backfill runs from master and builds an older tag's commit.
+      commit:
+        description: Commit to build; empty builds the triggering commit.
+        type: string
+        default: ''
     outputs:
       digest:
         description: Digest of the published multi-arch manifest list.
@@ -77,6 +82,9 @@ on:
 permissions:
   contents: read
   packages: write
+
+env:
+  REVISION: ${{ inputs.commit || github.sha }}
 
 jobs:
   build:
@@ -95,6 +103,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REVISION }}
 
       # GHCR rejects uppercase paths, and the owner is mixed case on the
       # upstream repository, so lowercase it here instead of hardcoding it.
@@ -115,7 +125,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          inputs="$(python3 mj-core/worker_build_inputs.py --package-root mj-core --fallback-revision "$GITHUB_SHA")"
+          inputs="$(python3 mj-core/worker_build_inputs.py --package-root mj-core --fallback-revision "$REVISION")"
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
           echo "build=$version+$inputs" >> "$GITHUB_OUTPUT"
@@ -150,14 +160,17 @@ jobs:
           # base and apt layers.
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=registry,ref=${{ steps.image.outputs.name }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ steps.image.outputs.name }}:buildcache-${{ matrix.arch }},mode=max
+          # A backfill builds an older commit, which must not replace the
+          # cache that master's builds read.
+          cache-to: ${{ env.REVISION == github.sha && format('type=registry,ref={0}:buildcache-{1},mode=max', steps.image.outputs.name, matrix.arch) || '' }}
           labels: |
             org.opencontainers.image.title=Mjolnir daemon
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Mjolnir daemon and portable session worker
             org.opencontainers.image.licenses=GPL-3.0-only
+            org.brokk.mjolnir.revision=${{ env.REVISION }}
           build-args: |
-            MJ_BUILD_REVISION=${{ github.sha }}
+            MJ_BUILD_REVISION=${{ env.REVISION }}
             MJ_WORKER_INPUTS_ID=${{ steps.worker.outputs.inputs }}
             MJ_WORKER_BUILD_ID=${{ steps.worker.outputs.build }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
@@ -228,12 +241,12 @@ jobs:
           if [ "$PUBLISH_LATEST" = "true" ]; then
             tags+=(--tag "$IMAGE:latest")
           fi
-          tags+=(--tag "$IMAGE:sha-${GITHUB_SHA:0:7}")
+          tags+=(--tag "$IMAGE:sha-${REVISION:0:7}")
           for tag in $EXTRA_TAGS; do
             tags+=(--tag "$IMAGE:$tag")
           done
           docker buildx imagetools create "${tags[@]}" $(printf "$IMAGE@sha256:%s " *)
-          digest="$(docker buildx imagetools inspect "$IMAGE:sha-${GITHUB_SHA:0:7}" \
+          digest="$(docker buildx imagetools inspect "$IMAGE:sha-${REVISION:0:7}" \
             --format '{{.Manifest.Digest}}')"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -241,4 +254,4 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ steps.image.outputs.name }}
-        run: docker buildx imagetools inspect "$IMAGE:sha-${GITHUB_SHA:0:7}"
+        run: docker buildx imagetools inspect "$IMAGE:sha-${REVISION:0:7}"

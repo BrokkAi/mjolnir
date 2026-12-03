@@ -163,7 +163,7 @@ impl ApiClient {
             daemon_on_client_filesystem: false,
             token,
             busy_retry: BusyRetry::DEFAULT,
-            wait_notice: |line| eprintln!("{line}"),
+            wait_notice: |line| crate::daemon::emit_terminal_notice(line.to_owned()),
             http,
             _ssh_lease: None,
         }
@@ -493,7 +493,7 @@ impl ApiClient {
     }
 
     /// One session, or `None` when the daemon knows no session with that id.
-    /// An id that names nothing here may still name a SessionWiki row.
+    /// An id that names nothing here may still name a session history row.
     pub(crate) async fn session_if_known(&self, session_id: &str) -> Result<Option<ApiSession>> {
         let request = self
             .http
@@ -505,7 +505,7 @@ impl ApiClient {
         }
     }
 
-    /// What the SessionWiki index knows about one row, or `None` when the
+    /// What the session history index knows about one row, or `None` when the
     /// index holds no session with that id.
     pub(crate) async fn wiki_session(
         &self,
@@ -1577,6 +1577,72 @@ mod tests {
             format!("{error:#}").contains("concurrent action limit"),
             "unexpected error: {error:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn busy_retry_notices_follow_terminal_ownership() {
+        let _lock = crate::daemon::NOTICE_TEST_LOCK.lock().await;
+        crate::daemon::capture_notice_stderr();
+        let refusals = Arc::new(Mutex::new(1_usize));
+        let app = Router::new()
+            .route(
+                "/api/v1/sessions/{session_id}/prompt",
+                axum::routing::post(|State(refusals): State<Arc<Mutex<usize>>>| async move {
+                    let mut left = refusals.lock().unwrap();
+                    if *left > 0 {
+                        *left -= 1;
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(serde_json::json!({
+                                "error": "at its concurrent action limit",
+                                "running_actions": 4, "action_limit": 4,
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::ACCEPTED,
+                            Json(serde_json::json!({"turn_id": 7})),
+                        )
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    let mut response = next.run(request).await;
+                    response
+                        .headers_mut()
+                        .insert(API_VERSION_HEADER, "1".parse().unwrap());
+                    response
+                },
+            ))
+            .with_state(refusals.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        mj_core::runtime::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut client = ApiClient::new(url, "secret-token".into()).unwrap();
+        client.busy_retry = BusyRetry {
+            first_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(20),
+            limit: Duration::from_secs(5),
+        };
+        let owner = crate::daemon::TerminalNoticeOwnership::claim();
+        let notices = mj_chat::chat::Notices::default();
+        crate::daemon::route_notices_to_dashboard(notices.clone());
+        client.prompt("session-1", "hello".into()).await.unwrap();
+        assert!(
+            notices
+                .current()
+                .unwrap()
+                .contains("Waiting for the daemon")
+        );
+        drop(owner);
+        *refusals.lock().unwrap() = 1;
+        client.prompt("session-1", "hello".into()).await.unwrap();
+        let stderr = crate::daemon::take_notice_stderr();
+        assert_eq!(stderr.len(), 1);
+        assert!(stderr[0].contains("Waiting for the daemon"));
     }
 
     /// A suspend answers with how many sub-agents it stops and a warning for

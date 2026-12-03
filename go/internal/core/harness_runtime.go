@@ -35,6 +35,13 @@ const (
 // `mj-harness-install/assets/node/runtime.json`.
 const NodeVersion = "24.22.1"
 
+// NodeMinimumVersion is the oldest Node.js a Node-using harness runs on.
+const NodeMinimumVersion = "22.0.0"
+
+// DshACPMinimumNodeVersion is the oldest Node.js dsh-acp's npm package
+// supports.
+const DshACPMinimumNodeVersion = "24.9.0"
+
 // MiseVersion: keep in lockstep with
 // `mj-harness-install/assets/mise/runtime.json`. Static musl binary hashes:
 // https://github.com/jdx/mise/releases/download/v2026.11.9/SHASUMS256.txt
@@ -153,13 +160,87 @@ const (
 	KimiVersion        = "2.6.3"
 	GrokVersion        = "1.0.89"
 	MuseACPPackage     = "@brokkai/muse-acp"
-	MuseACPVersion     = "0.25.0"
-	MuseVersion        = "1.4.23-R8977.1"
+	MuseACPVersion     = "0.26.0"
+	MuseVersion        = "1.4.25-R9361.1"
 	OpencodeVersion    = "2.2.7"
-	DshACPVersion      = "0.7.0"
+	DshACPVersion      = "0.8.0"
 	DshACPPackage      = "@brokkai/dsh-acp"
-	AntigravityVersion = "1.5.11"
+	AntigravityVersion = "1.5.15"
 )
+
+// HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
+func HarnessNodeMinimumVersion(kind HarnessKind) string {
+	if kind == HarnessKindDsh {
+		return DshACPMinimumNodeVersion
+	}
+	return NodeMinimumVersion
+}
+
+// NodeVersionIsAtLeast reports whether a Node.js version (`v24.9.0`, with
+// optional surrounding space and pre-release suffixes) is at least minimum.
+// Missing minor or patch components read as 0; either version failing to
+// parse is false.
+func NodeVersionIsAtLeast(version, minimum string) bool {
+	components := func(version string) ([3]uint64, bool) {
+		version = strings.TrimLeft(strings.TrimSpace(version), "v")
+		parts := strings.Split(version, ".")
+		var result [3]uint64
+		for index := range result {
+			part := "0"
+			if index < len(parts) {
+				part = parts[index]
+			}
+			part, _, _ = strings.Cut(part, "-")
+			value, err := strconv.ParseUint(part, 10, 64)
+			if err != nil {
+				return result, false
+			}
+			result[index] = value
+		}
+		return result, true
+	}
+	have, ok := components(version)
+	if !ok {
+		return false
+	}
+	want, ok := components(minimum)
+	if !ok {
+		return false
+	}
+	for index := range have {
+		if have[index] != want[index] {
+			return have[index] > want[index]
+		}
+	}
+	return true
+}
+
+// NodeVersionCheckScript is a shell expression that succeeds when `node`
+// meets minimum.
+func NodeVersionCheckScript(minimum string) string {
+	return NodeVersionCheckForScript("node", minimum)
+}
+
+// NodeVersionCheckForScript is a shell expression that succeeds when
+// executable meets minimum.
+func NodeVersionCheckForScript(executable, minimum string) string {
+	parts := strings.Split(minimum, ".")
+	var major, minor uint64
+	var majorErr, minorErr error = errors.New("missing"), errors.New("missing")
+	if len(parts) > 0 {
+		major, majorErr = strconv.ParseUint(parts[0], 10, 64)
+	}
+	if len(parts) > 1 {
+		minor, minorErr = strconv.ParseUint(parts[1], 10, 64)
+	}
+	if majorErr != nil || minorErr != nil {
+		panic("Node minimum versions start with numeric major and minor versions")
+	}
+	return fmt.Sprintf(
+		"%s -e 'const [major, minor] = process.versions.node.split(\".\").map(Number); process.exit(major > %d || (major === %d && minor >= %d) ? 0 : 1)'",
+		executable, major, major, minor,
+	)
+}
 
 // OpencodeACPScript is the shell commands that start OpenCode's ACP server
 // with the executable named by `$opencode`, for the managed install and the
@@ -263,16 +344,18 @@ func FindUndeliverableDshInstructions(path string) (UndeliverableDshInstructions
 //
 // dsh-acp reads HarnessKind.AgentInstructionsFile from its data directory,
 // the session working directory and each additional workspace root,
-// rebuilding that prompt whenever a session is opened. The command clears
+// rebuilding that prompt whenever a session is opened. The command points
+// DSH at a private `dsh-home` inside the staged data directory, then clears
 // `DSH_ACP_SYSTEM_PROMPT` so a value from the target's login shell cannot add
 // a second prompt beside the staged file. Without `DSH_ACP_DATA_DIR` dsh-acp
-// would keep its sessions in a `.dsh-acp` directory inside the repository, so
-// the command refuses to start.
+// would keep its sessions in a `.dsh-acp` directory inside the repository and
+// DSH would use the target account's `~/.dsh`, so the command refuses to
+// start.
 func DshACPScript() string {
 	data := HarnessKindDsh.HomeEnv()
 	return fmt.Sprintf(
-		"if [ -z \"${%s:-}\" ]; then echo 'Mjolnir requires %s to keep dsh-acp sessions outside the workspace' >&2; exit 1; fi; DSH_ACP_SYSTEM_PROMPT=; export DSH_ACP_SYSTEM_PROMPT; exec \"$@\"",
-		data, data,
+		"if [ -z \"${%s:-}\" ]; then echo 'Mjolnir requires %s to keep dsh-acp sessions outside the workspace' >&2; exit 1; fi; DSH_ACP_DSH_HOME=\"${%s}/dsh-home\"; export DSH_ACP_DSH_HOME; DSH_ACP_SYSTEM_PROMPT=; export DSH_ACP_SYSTEM_PROMPT; exec \"$@\"",
+		data, data, data,
 	)
 }
 
@@ -326,18 +409,16 @@ func DshACPVersionSupportedScript() string {
 // the target's own `dsh-acp` when its version supports native instruction
 // loading, otherwise the pinned npm package through `npx`, running
 // DshACPScript with the resolved command as its positional arguments. DSH has
-// no managed installation — the npm package bundles the same release binaries
-// — so this one script is the whole launch path for bare and container
-// targets alike, and for the model discovery probe.
+// no managed installation — the npm package bundles the native bridge and
+// pinned DSH runtime — so this one script is the whole launch path for bare
+// and container targets alike, and for the model discovery probe.
 func DshACPLaunchScript() string {
-	return "if command -v dsh-acp >/dev/null 2>&1; then if " + DshACPVersionSupportedScript() + "; then " +
+	nodeCheck := NodeVersionCheckScript(DshACPMinimumNodeVersion)
+	return "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && " + nodeCheck + " && " + DshACPVersionSupportedScript() + "; then " +
 		"set -- dsh-acp; " +
-		"elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then " +
+		"elif command -v node >/dev/null 2>&1 && " + nodeCheck + " && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then " +
 		"set -- npx -y " + DshACPPackage + "@" + DshACPVersion + "; " +
-		"else echo 'Mjolnir requires dsh-acp " + DshACPVersion + " or newer to load AGENTS.md; upgrade it or install Node.js 22+, npm, and npx to use the pinned release' >&2; exit 127; fi; " +
-		"elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then " +
-		"set -- npx -y " + DshACPPackage + "@" + DshACPVersion + "; " +
-		"else echo 'Mjolnir needs dsh-acp or Node.js, npm, and npx on PATH; install one in the target environment' >&2; exit 127; fi; " +
+		"else echo 'Mjolnir requires dsh-acp " + DshACPVersion + " or newer with Node.js " + DshACPMinimumNodeVersion + "+; install or upgrade dsh-acp, Node.js, npm, and npx in the target environment' >&2; exit 127; fi; " +
 		DshACPScript()
 }
 
@@ -487,9 +568,9 @@ type HarnessPin struct {
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.11", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.5.15", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
-		return HarnessPin{InstallID: "muse-acp-0.25.0_muse-1.4.23-R8977.1", DisplayVersion: "muse-acp 0.25.0 + Muse Code 1.4.23-R8977.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
+		return HarnessPin{InstallID: "muse-acp-0.26.0_muse-1.4.25-R9361.1", DisplayVersion: "muse-acp 0.26.0 + Muse Code 1.4.25-R9361.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
 		// pkg2: require a runnable CLI even when npm reports success.
 		return HarnessPin{InstallID: "brokkai-codex-acp-1.15.1_codex-0.170.0_pkg2", DisplayVersion: "@brokkai/codex-acp 1.15.1 + codex 0.170.0", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint}
@@ -504,7 +585,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindOpenCode:
 		return HarnessPin{InstallID: "opencode-2.2.7", DisplayVersion: "OpenCode 2.2.7", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
 	case HarnessKindDsh:
-		return HarnessPin{InstallID: "dsh-acp-0.7.0", DisplayVersion: "dsh-acp 0.7.0", Entrypoint: "dsh-acp", CLIEntrypoint: "dsh-acp"}
+		return HarnessPin{InstallID: "dsh-acp-0.8.0", DisplayVersion: "dsh-acp 0.8.0", Entrypoint: "dsh-acp", CLIEntrypoint: "dsh-acp"}
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", kind))
 }

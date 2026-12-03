@@ -224,6 +224,7 @@ pub(super) fn entry_tool_detail_revision(entry: &ChatEntry) -> Option<ToolDetail
 #[derive(Debug)]
 pub(super) struct TranscriptRenderCache {
     theme: theme::UiTheme,
+    local_day: chrono::NaiveDate,
     /// Whether the rows were drawn with the ASCII symbol set; a change of
     /// set redraws them, like a change of palette.
     ascii: bool,
@@ -547,8 +548,8 @@ fn selection_row(offset: i64) -> usize {
     usize::try_from(SELECTION_BASE_ROW.saturating_add(offset)).unwrap_or(0)
 }
 
-/// Drop rows invalidated by width, rendering mode, tool display, or palette
-/// changes, and size the cache to the current entry count.
+/// Drop rows invalidated by rendering settings or the local day changing, and
+/// size the cache to the current entry count.
 fn prepare_render_cache(
     entries: &[ChatEntry],
     cache: &mut TranscriptRenderCache,
@@ -558,15 +559,18 @@ fn prepare_render_cache(
     expanded_tool_calls: &BTreeSet<u64>,
     expanded_disclosures: &BTreeSet<TranscriptDisclosureId>,
 ) {
+    let local_day = chrono::Local::now().date_naive();
     let mode_changed = cache.mode != mode || cache.tools != tools;
     let collapse_input_fingerprint = collapse_revision_fingerprint(entries);
     if cache.width != width
         || mode_changed
+        || cache.local_day != local_day
         || cache.theme != theme::current()
         || cache.ascii != theme::ascii()
         || cache.expanded_disclosures != *expanded_disclosures
     {
         cache.theme = theme::current();
+        cache.local_day = local_day;
         cache.ascii = theme::ascii();
         cache.width = width;
         cache.mode = mode;
@@ -669,7 +673,10 @@ fn cached_entry_lines<'cache>(
                                 blank..blank,
                                 wrap_styled_line(
                                     Line::styled(
-                                        format!("  {}", sanitize_terminal_text(&notice)),
+                                        format!(
+                                            "  {}",
+                                            mj_core::transcript::sanitize_terminal_line(&notice)
+                                        ),
                                         theme::muted(),
                                     ),
                                     width,
@@ -705,6 +712,7 @@ impl Default for TranscriptRenderCache {
     fn default() -> Self {
         Self {
             theme: theme::current(),
+            local_day: chrono::Local::now().date_naive(),
             ascii: theme::ascii(),
             width: 0,
             mode: TranscriptRenderMode::Rich,
@@ -1262,15 +1270,7 @@ impl ChatState {
             };
         }
         let trailing = self.trailing_entries();
-        prepare_render_cache(
-            &self.entries,
-            &mut self.render_cache,
-            width,
-            self.render_mode,
-            self.tool_display,
-            &self.expanded_tool_calls,
-            &self.expanded_disclosures,
-        );
+        self.prepare_entry_rows_at_width(width);
         let top = AnchorRow { entry: 0, row: 0 };
         if self.entries.is_empty() && trailing.is_empty() {
             return TranscriptViewport {
@@ -1408,7 +1408,7 @@ impl ChatState {
         if let Some(status) = self.submission_status(entry) {
             rows.extend(wrap_styled_line(
                 Line::from(Span::styled(
-                    format!("  {}", sanitize_terminal_text(status)),
+                    format!("  {}", mj_core::transcript::sanitize_terminal_line(status)),
                     theme::muted(),
                 )),
                 width,
@@ -1467,7 +1467,16 @@ impl ChatState {
     /// traversal. A collapsed run can cross hundreds of entries, so doing the
     /// whole collapse pass again for every zero-row member would be quadratic.
     fn prepare_entry_rows(&mut self) {
-        let width = self.render_cache.width;
+        self.prepare_entry_rows_at_width(self.render_cache.width);
+    }
+
+    pub(super) fn transcript_day_changed(&self) -> bool {
+        self.render_cache.width != 0
+            && self.render_cache.local_day != chrono::Local::now().date_naive()
+    }
+
+    fn prepare_entry_rows_at_width(&mut self, width: u16) {
+        let previous_day = self.render_cache.local_day;
         prepare_render_cache(
             &self.entries,
             &mut self.render_cache,
@@ -1477,6 +1486,9 @@ impl ChatState {
             &self.expanded_tool_calls,
             &self.expanded_disclosures,
         );
+        if self.render_cache.local_day != previous_day {
+            self.render_cache_generation = self.render_cache_generation.wrapping_add(1);
+        }
     }
 
     /// Rendered row count for one entry after [`Self::prepare_entry_rows`].

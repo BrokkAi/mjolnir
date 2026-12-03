@@ -173,7 +173,7 @@ func (c *dashboardContext) applyRuntimeRecords(
 	runtimeSessions core.SnapshotMap[string, client.RuntimeSessionView],
 	subagents core.SnapshotMap[string, core.SubagentMetadata],
 	environmentOwners core.SnapshotMap[string, string],
-	lastSubagentPolicies map[string]core.SubagentPolicy,
+	launchPreferences core.LaunchPreferences,
 ) {
 	panic("unported: mj-cli/src/dashboard/drains.rs apply_runtime_records")
 }

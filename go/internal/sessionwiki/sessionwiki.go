@@ -44,9 +44,6 @@ import (
 // instance instead (see MjolnirAdapter.ReconcileScope).
 const mjolnirTool = "mjolnir"
 
-// conversationRoles is Rust's CONVERSATION_ROLES.
-var conversationRoles = []brokksessionwiki.Role{brokksessionwiki.RoleUser, brokksessionwiki.RoleAssistant}
-
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
 // stale exactly once.
@@ -226,7 +223,6 @@ func (a *MjolnirAdapter) newestArchives() (map[string]archiveFile, bool) {
 type indexedTranscript struct {
 	messages []brokksessionwiki.Message
 	title    *string
-	evidence provenanceEvidence
 }
 
 // checkpointArchiveSession is the session a checkpoint file name belongs to,
@@ -287,7 +283,6 @@ type legacyTool struct {
 // the tool row.
 type transcriptIndex[R core.TerminalRecord] struct {
 	messages     []positionedMessage
-	evidence     provenanceEvidence
 	contextStart uint64
 	terminals    *core.TerminalOutputs[R]
 	legacyTools  []legacyTool
@@ -592,8 +587,7 @@ func writeSessionTags(conn *store.Connection, sessionTags map[string]MjTags) err
 // neither trigger a home-directory walk nor add unrelated search results.
 //
 // Kimi Code, Grok Build, Muse, DSH and Antigravity CLI use SessionWiki's
-// public adapters directly, one per enabled profile home. DSH histories are
-// searchable even though Mjolnir does not yet import them for native resume.
+// public adapters directly, one per enabled profile home.
 //
 // Each per-home adapter reports a reconcile scope covering only its own
 // root, so a sync of one install never archives the rows of another.
@@ -1028,9 +1022,31 @@ const MaxWikiLimit = 200
 // DefaultWikiLimit is the page size a caller that names none gets.
 const DefaultWikiLimit = 50
 
-// minFulltextQuery: SessionWiki's full-text index needs three characters;
-// shorter queries fall back to a substring scan.
-const minFulltextQuery = 3
+// targetTokenizer is the FTS5 tokenizer Mjolnir's searches are written for.
+const targetTokenizer = "porter unicode61"
+
+// isTrigramTokenizer is whether spec names SQLite's trigram tokenizer.
+func isTrigramTokenizer(spec string) bool {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs is_trigram_tokenizer")
+}
+
+// ensureSearchTokenizer refuses a search while the index still uses the
+// trigram tokenizer.
+func ensureSearchTokenizer(conn store.Queryer) error {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs ensure_search_tokenizer")
+}
+
+// tokenizerIsMigrating is whether the readable index still uses the
+// trigram tokenizer.
+func tokenizerIsMigrating() (bool, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs tokenizer_is_migrating")
+}
+
+// migrateTokenizer moves a trigram index to targetTokenizer, leaving a
+// custom tokenizer unchanged.
+func migrateTokenizer(conn store.Queryer) error {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs migrate_tokenizer")
+}
 
 // QueryRows is one page of the index, newest first or best match first.
 //
@@ -1052,7 +1068,7 @@ func MjolnirSessionIDs() (map[string]struct{}, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs mjolnir_session_ids")
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs query_rows_from")
 }
 
@@ -1124,28 +1140,8 @@ func TranscriptHits(id string, query string, contextMessages int, perMessageChar
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs transcript_hits")
 }
 
-// hitTranscript is the matching passages of one loaded session, converted to
-// the daemon response shape. Pure, so the conversion can be tested without an
-// index.
-//
-// Tool output never anchors a passage: it is machine chatter the reader did
-// not write, a hit buried in it would open the preview on a wall of command
-// output, and the preview collapses tool runs anyway. Tool messages still
-// appear as context around a real match.
-func hitTranscript(session *brokksessionwiki.Session, query string, contextMessages int, perMessageChars int) client.WikiHitTranscript {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs hit_transcript")
-}
-
-func roleName(role brokksessionwiki.Role) string {
-	switch role {
-	case brokksessionwiki.RoleUser:
-		return "user"
-	case brokksessionwiki.RoleAssistant:
-		return "assistant"
-	case brokksessionwiki.RoleTool:
-		return "tool"
-	}
-	panic(fmt.Sprintf("unknown role %q", string(role)))
+func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs fts_hit_transcript")
 }
 
 // ArchivedSession is what a restore needs from the index: the transcript as

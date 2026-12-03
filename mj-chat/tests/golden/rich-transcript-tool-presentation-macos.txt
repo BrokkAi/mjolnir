@@ -241,6 +241,58 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 ╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
 
+=== expanded generic title keeps the command argument (100x24) ===
+╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Tool · done                                                                                   ▐│
+│ │ Bash                                                                                          ▐│
+│ │ Input arguments                                                                               ▐│
+│ │ command:                                                                                      ▐│
+│ │ git add src && cargo test --workspace | cat                                                   ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭  mic ────────────────────────────────────────────────────────────────────────────────────────────╮
+│> Message the agent, or / for commands                                                            │
+│                                                                                                  │
+│                                                                                                  │
+╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
+Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
+
+=== expanded multiline command title appears once (80x24) ===
+╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ ✓ Tool · done                                                               ▐│
+│ │ mj ec2 create --help                                                      ▐│
+│ │ printf '%s\n' '**done**'                                                  ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭  mic ────────────────────────────────────────────────────────────────────────╮
+│> Message the agent, or / for commands                                        │
+│                                                                              │
+│                                                                              │
+╰─────────────────────────────────────────────────── Enter  send   /  commands ╯
+Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
+
 === message input arrives while running (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ ● Tool · running                                                            ▐│
@@ -333,7 +385,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === restored message includes original arguments (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done · 15:00                                                       ▐│
+│ ✓ Tool · done · 2026-10-09 15:00                                            ▐│
 │ │ mj_send_message                                                           ▐│
 │ │ Input arguments                                                           ▐│
 │ │ session_id:                                                               ▐│
@@ -363,7 +415,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === empty input replaces earlier message arguments (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done · 15:00                                                       ▐│
+│ ✓ Tool · done · 2026-10-09 15:00                                            ▐│
 │ │ mj_send_message                                                           ▐│
 │ │ Input arguments                                                           ▐│
 │ │ {}                                                                        ▐│
@@ -393,20 +445,20 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === streamed terminal output expanded while running (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running · 15:00                                                    ▐│
+│ ● Tool · running · 2026-10-09 15:00                                         ▐│
 │ │ git fetch origin master && git worktree add -b                            ▐│
 │ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
 │ │ origin/master                                                             ▐│
 │ │ Input arguments                                                           ▐│
-│ │ command:                                                                  ▐│
-│ │ git fetch origin master && git worktree add -b                            ▐│
-│ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
-│ │ origin/master                                                             ▐│
-│ │                                                                           ▐│
 │ │ cwd:                                                                      ▐│
 │ │ /home/jonathan/Projects/bifrost                                           ▐│
 │ │ From github.com:BrokkAi/bifrost                                           ▐│
 │ │ fatal: a branch named 'experiment-bbtree-performance' already exists      ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
@@ -423,22 +475,22 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === failed terminal metadata expanded with exit code (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ × Tool · failed · 15:00                                                     ▐│
+│ × Tool · failed · 2026-10-09 15:00                                          ▐│
 │ │ git fetch origin master && git worktree add -b                            ▐│
 │ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
 │ │ origin/master                                                             ▐│
 │ │ Input arguments                                                           ▐│
-│ │ command:                                                                  ▐│
-│ │ git fetch origin master && git worktree add -b                            ▐│
-│ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
-│ │ origin/master                                                             ▐│
-│ │                                                                           ▐│
 │ │ cwd:                                                                      ▐│
 │ │ /home/jonathan/Projects/bifrost                                           ▐│
 │ │ From github.com:BrokkAi/bifrost                                           ▐│
 │ │ fatal: a branch named 'experiment-bbtree-performance' already exists      ▐│
 │ │                                                                           ▐│
 │ │ exited 128                                                                ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
@@ -483,7 +535,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure pending expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running · 15:00                                                    ▐│
+│ ● Tool · running · 2026-10-09 15:00                                         ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -509,7 +561,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure running expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running · 15:00                                                    ▐│
+│ ● Tool · running · 2026-10-09 15:00                                         ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -535,7 +587,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure failed expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ × Tool · failed · 15:00                                                     ▐│
+│ × Tool · failed · 2026-10-09 15:00                                          ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -561,7 +613,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure replayed and reopened (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ × Tool · failed · 15:00                                                     ▐│
+│ × Tool · failed · 2026-10-09 15:00                                          ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -1746,17 +1798,17 @@ Tab pane · Cmd-V paste │ ctrl+b then q detach · : / ? palette
 
 === incoming messages start collapsed between agent replies (44x36) ===
 ╭ Conversation ────────────────────────────╮
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I am checking the report.             ▐│
 │                                         ▐│
-│ ▸ Message from Review agent · 15:00     ▐│
+│ ▸ Message from Review agent             ▐│
+│   2026-10-09 15:00                      ▐│
 │                                         ▐│
-│ ▸ Message from Build agent · 15:00      ▐│
+│ ▸ Message from Build agent              ▐│
+│   2026-10-09 15:00                      ▐│
 │                                         ▐│
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I will address that item.             ▐│
-│                                         ▐│
-│                                         ▐│
 │                                         ▐│
 │                                         ▐│
 │                                         ▐│
@@ -1784,21 +1836,21 @@ ctrl+b then q detach · : / ? palette
 
 === header text opens only one message in a shared delivery (44x36) ===
 ╭ Conversation ────────────────────────────╮
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I am checking the report.             ▐│
 │                                         ▐│
-│ ▾ Message from Review agent · 15:00     ▐│
+│ ▾ Message from Review agent · 2026-10-09▐│
+│   15:00                                 ▐│
 │ │ This report has one item.             ▐│
 │ │ The actual message continues here,    ▐│
 │ │ with markdown and enough words to wrap▐│
 │ │ on a narrow terminal.                 ▐│
 │                                         ▐│
-│ ▸ Message from Build agent · 15:00      ▐│
+│ ▸ Message from Build agent              ▐│
+│   2026-10-09 15:00                      ▐│
 │                                         ▐│
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I will address that item.             ▐│
-│                                         ▐│
-│                                         ▐│
 │                                         ▐│
 │                                         ▐│
 │                                         ▐│
@@ -1822,11 +1874,11 @@ ctrl+b then q detach · : / ? palette
 
 === both incoming messages stay open after update and resize (32x36) ===
 ╭ Conversation ────────────────╮
-│ ● Agent · 15:00             ▐│
+│ ● Agent · 2026-10-09 15:00  ▐│
 │ │ I am checking the report. ▐│
 │                             ▐│
 │ ▾ Message from Review agent ▐│
-│   · 15:00                   ▐│
+│   · 2026-10-09 15:00        ▐│
 │ │ This report has one item. ▐│
 │ │ The actual message        ▐│
 │ │ continues here, with      ▐│
@@ -1835,12 +1887,12 @@ ctrl+b then q detach · : / ? palette
 │ │ terminal.                 ▐│
 │                             ▐│
 │ ▾ Message from Build agent ·▐│
-│   15:00                     ▐│
+│   2026-10-09 15:00          ▐│
 │ │ The checks passed.        ▐│
 │ │ Keep this second message  ▐│
 │ │ visible too.              ▐│
 │                             ▐│
-│ ● Agent · 15:00             ▐│
+│ ● Agent · 2026-10-09 15:00  ▐│
 │ │ I will address that item. ▐│
 │                             ▐│
 │                             ▐│
@@ -1860,20 +1912,20 @@ q detach · : / ? palette
 
 === wrapped message body collapses only that message (32x36) ===
 ╭ Conversation ────────────────╮
-│ ● Agent · 15:00             ▐│
+│ ● Agent · 2026-10-09 15:00  ▐│
 │ │ I am checking the report. ▐│
 │                             ▐│
-│ ▸ Message from Review agent…▐│
+│ ▸ Message from Review agent ▐│
+│   2026-10-09 15:00          ▐│
 │                             ▐│
 │ ▾ Message from Build agent ·▐│
-│   15:00                     ▐│
+│   2026-10-09 15:00          ▐│
 │ │ The checks passed.        ▐│
 │ │ Keep this second message  ▐│
 │ │ visible too.              ▐│
 │                             ▐│
-│ ● Agent · 15:00             ▐│
+│ ● Agent · 2026-10-09 15:00  ▐│
 │ │ I will address that item. ▐│
-│                             ▐│
 │                             ▐│
 │                             ▐│
 │                             ▐│
@@ -1898,23 +1950,23 @@ q detach · : / ? palette
 
 === raw mode keeps complete incoming messages (44x36) ===
 ╭ Conversation · raw source ───────────────╮
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I am checking the report.             ▐│
 │                                         ▐│
-│ ← Message from Review agent · 15:00     ▐│
+│ ← Message from Review agent · 2026-10-09▐│
+│   15:00                                 ▐│
 │ │ This report has one item.             ▐│
 │ │ The actual message continues here,    ▐│
 │ │ with **markdown** and enough words to ▐│
 │ │ wrap on a narrow terminal.            ▐│
 │                                         ▐│
-│ ← Message from Build agent · 15:00      ▐│
+│ ← Message from Build agent · 2026-10-09 ▐│
+│   15:00                                 ▐│
 │ │ The checks passed.                    ▐│
 │ │ Keep this second message visible too. ▐│
 │                                         ▐│
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I will address that item.             ▐│
-│                                         ▐│
-│                                         ▐│
 │                                         ▐│
 │                                         ▐│
 │                                         ▐│
@@ -1936,17 +1988,17 @@ ctrl+b then q detach · : / ? palette
 
 === restored anchor distinguishes messages in one delivery (44x24) ===
 ╭ Conversation ────────────────────────────╮
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I am checking the report.             ▐│
 │                                         ▐│
-│ ▸ Message from Review agent · 15:00     ▐│
+│ ▸ Message from Review agent             ▐│
+│   2026-10-09 15:00                      ▐│
 │                                         ▐│
-│ ▸ Message from Build agent · 15:00      ▐│
+│ ▸ Message from Build agent              ▐│
+│   2026-10-09 15:00                      ▐│
 │                                         ▐│
-│ ● Agent · 15:00                         ▐│
+│ ● Agent · 2026-10-09 15:00              ▐│
 │ │ I will address that item.             ▐│
-│                                         ▐│
-│                                         ▐│
 │                                         ▐│
 │                                         ▐│
 │                                         ▐│
@@ -1963,17 +2015,17 @@ ctrl+b then q detach · : / ? palette
 
 === incoming message ASCII marks (44x36) ===
 + Conversation ----------------------------+
-| * Agent - 15:00                         #|
+| * Agent - 2026-10-09 15:00              #|
 | | I am checking the report.             #|
 |                                         #|
-| ▸ Message from Review agent - 15:00     #|
+| ▸ Message from Review agent             #|
+|   2026-10-09 15:00                      #|
 |                                         #|
-| ▸ Message from Build agent - 15:00      #|
+| ▸ Message from Build agent              #|
+|   2026-10-09 15:00                      #|
 |                                         #|
-| * Agent - 15:00                         #|
+| * Agent - 2026-10-09 15:00              #|
 | | I will address that item.             #|
-|                                         #|
-|                                         #|
 |                                         #|
 |                                         #|
 |                                         #|

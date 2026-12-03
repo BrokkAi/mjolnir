@@ -405,7 +405,12 @@ func RestoreFromSpecFile(path string) error {
 	return checkpoint.RestoreCheckpointWithNativeState(&spec, checkpoint.SystemGit{}, checkpointNativeState{})
 }
 
+// readRestoreSpec reads the restore spec from path, or from standard input
+// for `-`.
 func readRestoreSpec(path string) (checkpoint.CheckpointRestoreSpec, error) {
+	if path == checkpoint.ExportSpecStdin {
+		return readRestoreSpecFrom(os.Stdin)
+	}
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return checkpoint.CheckpointRestoreSpec{}, fmt.Errorf("read checkpoint restore spec %s: %w", path, err)
@@ -414,6 +419,19 @@ func readRestoreSpec(path string) (checkpoint.CheckpointRestoreSpec, error) {
 	if err := json.Unmarshal(body, &spec); err != nil {
 		return checkpoint.CheckpointRestoreSpec{}, fmt.Errorf("parse checkpoint restore spec %s: %w", path, err)
 	}
+	return resolveRestoreSpec(spec)
+}
+
+func readRestoreSpecFrom(reader io.Reader) (checkpoint.CheckpointRestoreSpec, error) {
+	spec, err := checkpoint.ReadJSONFrom[checkpoint.CheckpointRestoreSpec](reader, "checkpoint restore spec")
+	if err != nil {
+		return checkpoint.CheckpointRestoreSpec{}, err
+	}
+	return resolveRestoreSpec(spec)
+}
+
+func resolveRestoreSpec(spec checkpoint.CheckpointRestoreSpec) (checkpoint.CheckpointRestoreSpec, error) {
+	var err error
 	for _, field := range []*string{&spec.ArchivePath, &spec.WorkspaceRoot, &spec.RelayRoot, &spec.HarnessHome} {
 		if *field, err = checkpoint.ResolveTargetPath(*field); err != nil {
 			return checkpoint.CheckpointRestoreSpec{}, err

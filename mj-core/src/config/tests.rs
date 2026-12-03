@@ -860,6 +860,7 @@ fn sample_config() -> Config {
     Config {
         guardian: GuardianConfig::default(),
         images: ImagesConfig::default(),
+        mcp: McpConfig::default(),
         version: CONFIG_VERSION,
         keys: Default::default(),
         sessions_side: Default::default(),
@@ -1083,10 +1084,14 @@ fn configured_approvals_preserve_other_profiles_and_select_guardians() {
         enabled: false,
         local_classifier: false,
         use_gpu: false,
+        gpu_device: Some(2),
+        container_permissions: PermissionMode::Guardian,
     };
     let custom_toml = toml::to_string(&config).expect("serialize custom guardian config");
     let loaded: Config = toml::from_str(&custom_toml).expect("round-trip [guardian] settings");
     assert_eq!(loaded.guardian, config.guardian);
+    config.guardian.gpu_device = Some(i32::MAX as u32 + 1);
+    assert!(config.validate().is_err());
 
     let profile_on = HarnessProfile::new(HarnessKind::Kimi, PathBuf::from("/profiles/kimi"));
     let profile_off = HarnessProfile {
@@ -3260,6 +3265,22 @@ machine = "ec2"
     assert_eq!(runtime_kind_name(&config.targets["ec2-nitro"]), "nitro");
     assert_eq!(config.targets["ec2-nitro"].kind_name(), "ssh-nitro");
     assert!(config.targets["ec2-nitro"].execution_policy() == ExecutionPolicy::Unconstrained);
+    let guardian = GuardianConfig {
+        container_permissions: PermissionMode::Guardian,
+        ..Default::default()
+    };
+    let recorded = crate::state::TargetRuntimeSettings::from_template_with_guardian(
+        &config.targets["ec2-nitro"],
+        &guardian,
+    );
+    assert_eq!(
+        recorded.execution_policy,
+        ExecutionPolicy::ConfiguredApprovals
+    );
+    assert_eq!(
+        crate::state::TargetRuntimeSettings::from(&config.targets["ec2-nitro"]).execution_policy,
+        ExecutionPolicy::Unconstrained
+    );
     assert!(super::container_memory_is_hard_limit(
         &config.targets["ec2-nitro"]
     ));
@@ -3498,7 +3519,10 @@ model = "kimi-k2.5"
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("yolo"), "{saved}");
     assert!(!saved.contains("use_same_on_all_targets"), "{saved}");
-    assert!(saved.contains("version = 24"), "{saved}");
+    assert!(
+        saved.contains(&format!("version = {CONFIG_VERSION}")),
+        "{saved}"
+    );
 }
 
 #[test]
@@ -4060,4 +4084,43 @@ fn quota_provider_reads_harness_configuration() {
         };
         assert_eq!(profile.quota_provider(), expected);
     }
+}
+
+#[test]
+fn mcp_servers_upgrade_from_version_24_and_round_trip_references() {
+    let text = r#"version = 24
+
+[mcp.servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
+"#;
+    let config: Config = toml::from_str(text).unwrap();
+    assert_eq!(config.version, CONFIG_VERSION);
+    assert_eq!(
+        config.mcp.servers["context7"].args,
+        ["-y", "@upstash/context7-mcp"]
+    );
+    assert_eq!(
+        config.mcp.servers["context7"].env.sources()["CONTEXT7_KEY"],
+        EnvironmentValue::FromSecret("MCP_TEST_KEY".into())
+    );
+
+    // A save writes the current version and keeps the reference, not the
+    // secret it resolved to.
+    let saved = toml::to_string(&config).unwrap();
+    assert!(saved.contains("from_secret = \"MCP_TEST_KEY\""), "{saved}");
+    let reparsed: Config = toml::from_str(&saved).unwrap();
+    assert_eq!(reparsed.mcp, config.mcp);
+
+    let mut reserved = Config::default();
+    reserved.mcp.servers.insert(
+        "mj-agents".into(),
+        McpServerConfig {
+            command: "server".into(),
+            ..McpServerConfig::default()
+        },
+    );
+    let error = reserved.validate().unwrap_err().to_string();
+    assert!(error.contains("reserved by Mjolnir"), "{error}");
 }

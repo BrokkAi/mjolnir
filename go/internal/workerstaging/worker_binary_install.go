@@ -8,6 +8,7 @@ package workerstaging
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
@@ -230,35 +231,11 @@ func SharedProfileLogin(profile *core.HarnessProfile, backend *core.TargetsTarge
 	// A relative link would resolve against the worker's home, not the
 	// directory the profile home is relative to; without an absolute path
 	// the worker keeps a copy.
-	file, ok := sharedLoginAbsolutePath(profile.AuthenticationMarker())
-	if !ok {
+	file, err := core.AbsolutePath(profile.AuthenticationMarker())
+	if err != nil {
 		return nil
 	}
 	return &SharedLogin{Name: profile.Kind.CredentialFileName(), File: file}
-}
-
-// sharedLoginAbsolutePath is Rust's std::path::absolute on Unix: a relative path is
-// joined to the current directory without resolving links or `..`, and
-// leading `.` components are dropped. False for an empty path or an
-// unreadable current directory.
-func sharedLoginAbsolutePath(path string) (string, bool) {
-	if path == "" {
-		return "", false
-	}
-	if filepath.IsAbs(path) {
-		return path, true
-	}
-	current, err := os.Getwd()
-	if err != nil {
-		return "", false
-	}
-	for strings.HasPrefix(path, "./") {
-		path = strings.TrimLeft(strings.TrimPrefix(path, "."), "/")
-	}
-	if path == "." || path == "" {
-		return current, true
-	}
-	return strings.TrimSuffix(current, string(filepath.Separator)) + string(filepath.Separator) + path, true
 }
 
 // InstallLocalProfileStage copies a staged home into a home on this machine,
@@ -406,10 +383,7 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 	if !metadata.IsDir() {
 		return nil
 	}
-	canonical, err := filepath.EvalSymlinks(source)
-	if err == nil {
-		canonical, err = filepath.Abs(canonical)
-	}
+	canonical, err := core.Canonicalize(source)
 	if err != nil {
 		return fmt.Errorf("resolve staged profile directory %s: %w", source, rustIOError(err))
 	}
@@ -505,17 +479,25 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 	return append(args, paths...)
 }
 
-// mbxConfigScript links every mbx lookup to the one policy already reachable
-// through the shared cache mount. File symlinks follow atomic replacements at
-// the source.
+// mbxConfigScript writes the session's private mbx policy snapshot, then
+// links every mbx lookup to it. The snapshot is replaced atomically, so a
+// reader sees the whole old or whole new document; links follow the
+// replacement.
 const mbxConfigScript = `set -eu
-source=$1
+directory=$1
 shift
-[ -r "$source/config.toml" ] || { echo 'shared machine mbx configuration is missing' >&2; exit 1; }
+mkdir -p -- "$directory"
+chmod 700 -- "$directory"
+temporary=$(mktemp "$directory/.config.XXXXXX")
+trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+cat > "$temporary"
+chmod 600 -- "$temporary"
+mv -f -- "$temporary" "$directory/config.toml"
+trap - EXIT HUP INT TERM
 for root in "$HOME/.config" "$@"; do
     mkdir -p -- "$root/mbx"
     link="$root/mbx/.config.mj-$$"
-    ln -s -- "$source/config.toml" "$link"
+    ln -s -- "$directory/config.toml" "$link"
     mv -Tf -- "$link" "$root/mbx/config.toml"
 done
 `
@@ -599,18 +581,9 @@ func mbxContainer(locator *core.TargetsTargetLocator) (engine string, containerI
 	return "", "", nil, errors.New("the build cache is only installed into Podman, Docker and Nitro sessions")
 }
 
-// InstallMbxShims installs marked Cargo and mbx launchers pointing at the
-// staged binary. configuration is nil when no shared machine configuration
-// is linked.
-func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, mbxBinary string, configuration *string, configRoots []string) error {
-	if !core.IsAbsoluteOnHostOrTarget(mbxBinary) {
-		return fmt.Errorf("shared cache mbx path is not absolute: %s", mbxBinary)
-	}
-	bin := workerRoot + "/bin"
-	engine, containerID, ssh, err := mbxContainer(locator)
-	if err != nil {
-		return err
-	}
+// mbxShimBodies are the bodies of the marked `cargo` and `mbx` launchers for
+// mbxBinary.
+func mbxShimBodies(mbxBinary string) (cargoBody, mbxBody string) {
 	quotedBinary := core.PosixQuote(mbxBinary)
 	// mbx refuses a mise shim as the real Cargo, and a mise project image
 	// (mj-dev and every `mj image build` image) has Cargo only behind mise's
@@ -618,16 +591,26 @@ func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetL
 	// directory first: it puts the real toolchain on PATH and pins
 	// RUSTUP_TOOLCHAIN the way the shim would, per repository, including
 	// tools that finished installing after the session started.
-	cargoBody := "MBX_CARGO_SHIM_MODE=1\nMBX_CARGO_SHIM_PATH=$(command -v \"$0\")\nexport MBX_CARGO_SHIM_MODE MBX_CARGO_SHIM_PATH\nif command -v mise >/dev/null 2>&1; then\n    eval \"$(mise env -s bash 2>/dev/null)\" || true\nfi\nexec " + quotedBinary + " \"$@\""
-	mbxBody := "exec " + quotedBinary + " \"$@\""
-	args := []string{engine, "exec", containerID, "sh", "-c", installMbxShimsScript, "sh", bin, cargoBody, mbxBody}
-	steps := []core.CommandStep{core.NewCommandStep("install the build-cache mbx shims", core.WithEngineArgv(args))}
-	if configuration != nil {
-		steps = append(steps, core.NewCommandStep("link the shared machine mbx configuration",
-			mbxConfigurationArgv(engine, containerID, *configuration, configRoots)))
+	cargoBody = "MBX_CARGO_SHIM_MODE=1\nMBX_CARGO_SHIM_PATH=$(command -v \"$0\")\nexport MBX_CARGO_SHIM_MODE MBX_CARGO_SHIM_PATH\nif command -v mise >/dev/null 2>&1; then\n    eval \"$(mise env -s bash 2>/dev/null)\" || true\nfi\nexec " + quotedBinary + " \"$@\""
+	mbxBody = "exec " + quotedBinary + " \"$@\""
+	return cargoBody, mbxBody
+}
+
+// InstallMbxShims installs marked Cargo and mbx launchers pointing at the
+// staged binary.
+func InstallMbxShims(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, mbxBinary string) error {
+	if !core.IsAbsoluteOnHostOrTarget(mbxBinary) {
+		return fmt.Errorf("staged mbx path is not absolute: %s", mbxBinary)
 	}
-	command := mbxCommand(ssh, core.StepScript(steps)).
-		WithPurpose("install the shared-cache mbx shims").
+	bin := workerRoot + "/bin"
+	engine, containerID, ssh, err := mbxContainer(locator)
+	if err != nil {
+		return err
+	}
+	cargoBody, mbxBody := mbxShimBodies(mbxBinary)
+	args := core.WithEngineArgv([]string{engine, "exec", containerID, "sh", "-c", installMbxShimsScript, "sh", bin, cargoBody, mbxBody})
+	command := mbxCommand(ssh, args).
+		WithPurpose("install the session mbx shims").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	_, err = targets.ExecuteChecked(executor, command)
 	return err
@@ -657,11 +640,11 @@ func RemoveGeneratedMbxShims(executor core.CommandExecutor, locator *core.Target
 	return err
 }
 
-// VerifyMbxBinary checks that the synchronized mbx inside the session
-// container reports expectedVersion.
+// VerifyMbxBinary checks that the staged mbx inside the session container
+// reports expectedVersion.
 func VerifyMbxBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, mbxBinary string, expectedVersion string) error {
 	if !core.IsAbsoluteOnHostOrTarget(mbxBinary) {
-		return fmt.Errorf("shared cache mbx path is not absolute: %s", mbxBinary)
+		return fmt.Errorf("staged mbx path is not absolute: %s", mbxBinary)
 	}
 	engine, containerID, ssh, err := mbxContainer(locator)
 	if err != nil {
@@ -669,7 +652,7 @@ func VerifyMbxBinary(executor core.CommandExecutor, locator *core.TargetsTargetL
 	}
 	args := core.WithEngineArgv([]string{engine, "exec", containerID, mbxBinary, "--version"})
 	command := mbxCommand(ssh, args).
-		WithPurpose("verify the synchronized mbx inside the session container").
+		WithPurpose("verify the staged mbx inside the session container").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -696,11 +679,127 @@ func reportedMbxVersion(output core.CommandOutput, command *core.CommandSpec) (s
 	return fields[len(fields)-1], nil
 }
 
-// mbxConfigurationArgv upgrades configuration without touching an executable
-// a live build may use.
-func mbxConfigurationArgv(engine string, containerID string, configuration string, configRoots []string) []string {
-	args := []string{engine, "exec", "-i", containerID, "sh", "-c", mbxConfigScript, "mj-mbx-config", configuration}
-	return append(args, configRoots...)
+// SessionMbxPath is where a session keeps its private mbx executable.
+func SessionMbxPath(workerRoot string) string {
+	return core.Join(workerRoot, "mbx")
+}
+
+// ContainerMbxConfigDirectory is where a container keeps its private mbx
+// policy snapshot: in the container's own control root, which no shared mount
+// covers. It belongs to the container, not to one worker. A sub-agent that
+// borrows its parent's container shares `$HOME`, so a link into a worker
+// directory would dangle once that worker's directory is removed.
+const ContainerMbxConfigDirectory = "/var/lib/hel/mbx-config"
+
+// StageMbxConfiguration writes configuration as the container's mbx policy
+// snapshot, and links the container's `$HOME/.config` and every configRoots
+// entry to it. Nothing is written into the shared cache mount.
+func StageMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, configuration string, configRoots []string) (string, error) {
+	if _, _, _, err := mbxContainer(locator); err != nil {
+		return "", err
+	}
+	directory := ContainerMbxConfigDirectory
+	args := []string{"sh", "-c", mbxConfigScript, "mj-mbx-config", directory}
+	args = append(args, configRoots...)
+	command := core.LocatorCommand(core.SshTrafficClassControl, locator, args).
+		WithSensitiveStdin([]byte(configuration)).
+		WithPurpose("stage the session mbx configuration").
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+	if _, err := targets.ExecuteChecked(executor, command); err != nil {
+		return "", err
+	}
+	return directory, nil
+}
+
+// mbxBinaryStageCommands are the commands that copy hostBinary from this
+// machine into staged inside a local container. An SSH container host stages
+// in one command instead (see StageSSHContainerMbx).
+func mbxBinaryStageCommands(locator *core.TargetsTargetLocator, workerRoot string, hostBinary string, staged string) ([]core.CommandSpec, error) {
+	engine, containerID, ssh, err := mbxContainer(locator)
+	if err != nil {
+		return nil, err
+	}
+	if engine == core.MicrovmEngine {
+		return nil, errors.New("Nitro sessions install their own pinned mbx")
+	}
+	if ssh != nil {
+		return nil, errors.New("SSH container hosts stage the mbx with stage_ssh_container_mbx")
+	}
+	commands := []core.CommandSpec{
+		core.NewCommandSpec(engine, []string{"cp", hostBinary, containerID + ":" + staged}).
+			WithPurpose("copy the host mbx into the session container"),
+		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, []string{staged})).
+			WithPurpose("match the staged mbx to the worker directory owner"),
+		core.NewCommandSpec(engine, []string{"exec", containerID, "chmod", "755", staged}).
+			WithPurpose("make the staged mbx executable"),
+	}
+	for index := range commands {
+		commands[index] = commands[index].WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+	}
+	return commands, nil
+}
+
+func mbxContainerCommand(locator *core.TargetsTargetLocator, verbs []string, purpose string) (core.CommandSpec, error) {
+	engine, containerID, ssh, err := mbxContainer(locator)
+	if err != nil {
+		return core.CommandSpec{}, err
+	}
+	args := core.WithEngineArgv(append([]string{engine, "exec", containerID}, verbs...))
+	return mbxCommand(ssh, args).
+		WithPurpose(purpose).
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing}), nil
+}
+
+// StageContainerMbx stages the container host's own hostBinary as
+// `<worker_root>/mbx`.
+//
+// The executable is copied under a unique sibling name by the engine on the
+// host that owns the container, checked there against expectedVersion, and
+// only then renamed over the stable path, so a running launcher always finds
+// a whole executable. The host's hostBinary is only ever read.
+func StageContainerMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, hostBinary string, expectedVersion string) (string, error) {
+	if !core.IsAbsoluteOnHostOrTarget(hostBinary) {
+		return "", fmt.Errorf("host mbx path is not absolute: %s", hostBinary)
+	}
+	destination := SessionMbxPath(workerRoot)
+	id, err := core.NewCommandID("mbx")
+	if err != nil {
+		return "", err
+	}
+	staged := core.Text(core.Join(workerRoot, ".mbx.mj-"+id))
+	stage := func() error {
+		commands, err := mbxBinaryStageCommands(locator, workerRoot, hostBinary, staged)
+		if err != nil {
+			return err
+		}
+		for _, command := range commands {
+			if _, err := targets.ExecuteChecked(executor, command); err != nil {
+				return err
+			}
+		}
+		if err := VerifyMbxBinary(executor, locator, staged, expectedVersion); err != nil {
+			return err
+		}
+		publish, err := mbxContainerCommand(locator, []string{"mv", "-f", "--", staged, destination}, "publish the staged mbx")
+		if err != nil {
+			return err
+		}
+		_, err = targets.ExecuteChecked(executor, publish)
+		return err
+	}
+	if err := stage(); err != nil {
+		// Remove only the private staging name; the host executable is never
+		// part of cleanup.
+		cleanup, cleanupErr := mbxContainerCommand(locator, []string{"rm", "-f", "--", staged}, "remove the failed mbx staging file")
+		if cleanupErr == nil {
+			_, cleanupErr = targets.ExecuteChecked(executor, cleanup)
+		}
+		if cleanupErr != nil {
+			slog.Warn(fmt.Sprintf("could not remove the failed mbx staging file %s: %s", staged, cleanupErr.Error()))
+		}
+		return "", err
+	}
+	return destination, nil
 }
 
 // LinkLegacyMbxConfiguration preserves legacy private mbx installations and
@@ -738,6 +837,230 @@ func LinkLegacyMbxConfiguration(executor core.CommandExecutor, locator *core.Tar
 		return false, nil
 	}
 	return false, fmt.Errorf("container mbx scheme inspection returned unexpected output: %s", lossyText(output.Stdout))
+}
+
+// HostMbx is the container host's own mbx, as an SSH container session
+// stages it.
+type HostMbx struct {
+	Program string
+	Version string
+}
+
+// SshContainerMbxKind names how StageSSHContainerMbx left the session's mbx.
+type SshContainerMbxKind int
+
+const (
+	// SshContainerMbxLegacy: an older private mbx keeps its executable; it
+	// now has the policy.
+	SshContainerMbxLegacy SshContainerMbxKind = iota
+	// SshContainerMbxHostMbxUnavailable: the container host has no mbx to
+	// stage, and no private one is there.
+	SshContainerMbxHostMbxUnavailable
+	// SshContainerMbxInstalled: the host's mbx was staged and verified; its
+	// launchers are installed at Installed.
+	SshContainerMbxInstalled
+)
+
+// SshContainerMbx is how StageSSHContainerMbx left the session's mbx (Rust
+// enum SshContainerMbx). Installed is the staged mbx's path when Kind is
+// SshContainerMbxInstalled.
+type SshContainerMbx struct {
+	Kind      SshContainerMbxKind
+	Installed string
+}
+
+const sshResultPrefix = "mj-mbx-result: "
+
+// sshMbxStepPurposes are the purposes of the steps sshContainerMbxScript
+// runs, which a failed step reports by index. They are the purposes the
+// separate commands had.
+var sshMbxStepPurposes = [8]string{
+	"stage the session mbx configuration",
+	"inspect legacy mbx and relink its shared configuration",
+	"copy the host mbx into the session container",
+	"match the staged mbx to the worker directory owner",
+	"make the staged mbx executable",
+	"verify the staged mbx inside the session container",
+	"publish the staged mbx",
+	"install the session mbx shims",
+}
+
+const removeFailedMbxPurpose = "remove the failed mbx staging file"
+
+// StageSSHContainerMbx stages the session's mbx policy snapshot and
+// executable, and installs its launchers, in one command on the container's
+// SSH host: the work of StageMbxConfiguration, LinkLegacyMbxConfiguration,
+// StageContainerMbx and InstallMbxShims, in that order, which an SSH host
+// used to take a round trip each for. configuration travels on the command's
+// stdin, never in its arguments.
+//
+// A legacy private mbx ends the work after its policy link, as it does
+// there; so does a host with no hostMbx, once the legacy check has had its
+// say.
+func StageSSHContainerMbx(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configuration string, configRoots []string, hostMbx *HostMbx) (SshContainerMbx, error) {
+	engine, containerID, ssh, err := mbxContainer(locator)
+	if err != nil {
+		return SshContainerMbx{}, err
+	}
+	if ssh == nil || (engine != "podman" && engine != "docker") {
+		return SshContainerMbx{}, errors.New("the build cache is staged in one command only on SSH Podman and Docker hosts")
+	}
+	if hostMbx != nil && !core.IsAbsoluteOnHostOrTarget(hostMbx.Program) {
+		return SshContainerMbx{}, fmt.Errorf("host mbx path is not absolute: %s", hostMbx.Program)
+	}
+	id, err := core.NewCommandID("mbx")
+	if err != nil {
+		return SshContainerMbx{}, err
+	}
+	staged := core.Text(core.Join(workerRoot, ".mbx.mj-"+id))
+	destination := SessionMbxPath(workerRoot)
+	script := sshContainerMbxScript(engine, containerID, workerRoot, configRoots, hostMbx, staged, destination)
+	command := core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, []string{"sh", "-c", script, "mj-mbx-stage"}).
+		WithSensitiveStdin([]byte(configuration)).
+		WithPurpose("stage the session mbx in the container").
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return SshContainerMbx{}, err
+	}
+	// Cleanup of the staging file is best effort; its failure is worth a line
+	// in the log even when everything else worked.
+	core.LogCommandWarnings(&command, &output)
+	output, err = targets.CheckOutput(&command, output)
+	if err != nil {
+		return SshContainerMbx{}, err
+	}
+	reported := lossyText(output.Stdout)
+	// Rust's `lines().rev()`: an empty trailing piece cannot match the prefix.
+	lines := strings.Split(reported, "\n")
+	var result *string
+	for index := len(lines) - 1; index >= 0; index-- {
+		if rest, ok := strings.CutPrefix(strings.TrimSuffix(lines[index], "\r"), sshResultPrefix); ok {
+			result = &rest
+			break
+		}
+	}
+	if result != nil {
+		switch *result {
+		case "legacy":
+			return SshContainerMbx{Kind: SshContainerMbxLegacy}, nil
+		case "unavailable":
+			return SshContainerMbx{Kind: SshContainerMbxHostMbxUnavailable}, nil
+		case "staged":
+			return SshContainerMbx{Kind: SshContainerMbxInstalled, Installed: destination}, nil
+		}
+		return SshContainerMbx{}, fmt.Errorf("staging the session mbx reported an unexpected result: %s", *result)
+	}
+	return SshContainerMbx{}, fmt.Errorf("staging the session mbx reported an unexpected result: %s", strings.TrimSpace(reported))
+}
+
+// sshContainerMbxScript is the host-side script behind StageSSHContainerMbx.
+// Every value is quoted into it; the policy snapshot arrives on its stdin.
+// staged and destination are used only with hostMbx.
+//
+// A failed step prints the marker core.StepScriptError decodes, naming the
+// step's purpose, then the script exits with its status. A file staged in the
+// container is removed on every exit before it is published, so no path
+// leaves one behind; the host's own mbx is only ever read.
+func sshContainerMbxScript(engine, containerID, workerRoot string, configRoots []string, hostMbx *HostMbx, staged, destination string) string {
+	quote := core.PosixQuote
+	jsonQuote := func(text string) string {
+		encoded, err := core.SerdeJSON(text)
+		if err != nil {
+			panic(fmt.Sprintf("serialize purpose: %v", err))
+		}
+		return quote(string(encoded))
+	}
+	purpose := func(index int) string { return jsonQuote(sshMbxStepPurposes[index]) }
+	quotedRoots := make([]string, 0, len(configRoots))
+	for _, root := range configRoots {
+		quotedRoots = append(quotedRoots, quote(root))
+	}
+	roots := strings.Join(quotedRoots, " ")
+	configurationDirectory := quote(ContainerMbxConfigDirectory)
+	legacy := purpose(1)
+	script := `mj_engine() {
+    ` + core.EngineShellWords(engine) + ` "$@"
+}
+mj_failed() {
+    printf '\nMJ_STEP_FAILED %s %s %s\n' "$1" "$2" "$3" >&2
+}
+mj_step() {
+    mj_index=$1 mj_label=$2
+    shift 2
+    "$@"
+    mj_code=$?
+    if [ "$mj_code" -ne 0 ]; then
+        mj_failed "$mj_index" "$mj_code" "$mj_label"
+        exit "$mj_code"
+    fi
+}
+container=` + quote(containerID) + `
+mj_staged=
+mj_cleanup() {
+    mj_original=$?
+    trap - EXIT HUP INT TERM
+    if [ -n "$mj_staged" ]; then
+        mj_engine exec "$container" rm -f -- "$mj_staged" || printf '\nMJ_STEP_WARNING 8 %s %s\n' "$?" ` + jsonQuote(removeFailedMbxPurpose) + ` >&2
+    fi
+    exit "$mj_original"
+}
+trap mj_cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mj_step 0 ` + purpose(0) + ` mj_engine exec -i "$container" sh -c ` + quote(mbxConfigScript) + ` mj-mbx-config ` + configurationDirectory + ` ` + roots + `
+mj_scheme=$(mj_engine exec "$container" sh -c ` + quote(checkLegacyMbxAndLinkConfigScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + configurationDirectory + ` ` + roots + `)
+mj_code=$?
+if [ "$mj_code" -ne 0 ]; then
+    mj_failed 1 "$mj_code" ` + legacy + `
+    exit "$mj_code"
+fi
+case "$mj_scheme" in
+    legacy) printf '` + sshResultPrefix + `legacy\n'; exit 0 ;;
+    new) ;;
+    *)
+        printf 'container mbx scheme inspection returned unexpected output: %s\n' "$mj_scheme" >&2
+        mj_failed 1 1 ` + legacy + `
+        exit 1
+        ;;
+esac
+`
+	if hostMbx == nil {
+		return script + "printf '" + sshResultPrefix + "unavailable\\n'\n"
+	}
+	ownershipArgs := ContainerUploadOwnershipArgs(engine, containerID, workerRoot, []string{staged})
+	quotedOwnership := make([]string, 0, len(ownershipArgs))
+	for _, arg := range ownershipArgs {
+		quotedOwnership = append(quotedOwnership, quote(arg))
+	}
+	cargoBody, mbxBody := mbxShimBodies(destination)
+	verify := purpose(5)
+	version := quote(hostMbx.Version)
+	return script + `mj_staged=` + quote(staged) + `
+mj_step 2 ` + purpose(2) + ` mj_engine cp ` + quote(hostMbx.Program) + ` "$container:$mj_staged"
+mj_step 3 ` + purpose(3) + ` mj_engine ` + strings.Join(quotedOwnership, " ") + `
+mj_step 4 ` + purpose(4) + ` mj_engine exec "$container" chmod 755 "$mj_staged"
+mj_reported=$(mj_engine exec "$container" "$mj_staged" --version)
+mj_code=$?
+if [ "$mj_code" -ne 0 ]; then
+    mj_failed 5 "$mj_code" ` + verify + `
+    exit "$mj_code"
+fi
+mj_found=
+set -f
+for mj_word in $mj_reported; do mj_found=$mj_word; done
+set +f
+if [ "$mj_found" != ` + version + ` ]; then
+    printf 'the container reports mbx %s, but the staged binary is mbx %s\n' "$mj_found" ` + version + ` >&2
+    mj_failed 5 1 ` + verify + `
+    exit 1
+fi
+mj_step 6 ` + purpose(6) + ` mj_engine exec "$container" mv -f -- "$mj_staged" ` + quote(destination) + `
+mj_staged=
+mj_step 7 ` + purpose(7) + ` mj_engine exec "$container" sh -c ` + quote(installMbxShimsScript) + ` sh ` + quote(workerRoot+"/bin") + ` ` + quote(cargoBody) + ` ` + quote(mbxBody) + `
+printf '` + sshResultPrefix + `staged\n'
+`
 }
 
 // StagedWorkerProfile is the staged files a worker's profile install
@@ -806,66 +1129,22 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 				return err
 			}
 		}
-	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorAppleContainer:
-		var engine string
-		switch locator.Kind {
-		case core.TargetsTargetLocatorLocalPodman:
-			engine = "podman"
-		case core.TargetsTargetLocatorLocalDocker:
-			engine = "docker"
-		default:
-			engine = "container"
-		}
-		containerID := locator.ContainerID
-		launchInstalled := workerRoot + "/launch.json"
-		ownershipInstalled := workerRoot + "/ownership.json"
-		owned := []string{launchInstalled, ownershipInstalled, profileHome}
-		commands := []core.CommandSpec{
-			core.NewCommandSpec(engine, []string{"exec", containerID, "mkdir", "-p", workerRoot, profileHome}).
-				WithPurpose("create target worker directories"),
-			core.NewCommandSpec(engine, []string{"cp", launchConfig, containerID + ":" + launchInstalled}).
-				WithPurpose("upload worker launch configuration"),
-			core.NewCommandSpec(engine, []string{"cp", ownership, containerID + ":" + ownershipInstalled}).
-				WithPurpose("upload worker ownership marker"),
-			core.NewCommandSpec(engine, []string{"cp", profileStage + "/.", containerID + ":" + profileHome}).
-				WithPurpose("upload harness profile allowlist"),
-			core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, owned)).
-				WithPurpose("match uploaded files to the worker directory owner"),
-			core.NewCommandSpec(engine, []string{"exec", containerID, "chmod", "-R", "go-rwx", profileHome}).
-				WithPurpose("restrict harness profile permissions"),
-		}
-		for _, command := range commands {
-			if _, err := targets.ExecuteChecked(executor, command); err != nil {
-				return err
-			}
-		}
+		return nil
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		if err := InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths); err != nil {
-			return err
-		}
-	case core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker,
-		core.TargetsTargetLocatorSshAppleContainer, core.TargetsTargetLocatorSshNitro:
-		ssh, containerID := locator.SSH, locator.ContainerID
-		engine, ok := locator.ContainerEngine()
-		if !ok {
-			panic("matched a remote container target")
-		}
-		upload := core.RemoteUploadStaging + "/" + sessionID
-		if _, err := targets.ExecuteChecked(executor,
-			core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"mkdir", "-p", upload}).
-				WithPurpose("create remote upload staging")); err != nil {
-			return err
-		}
-		for _, file := range []struct{ source, name string }{
-			{launchConfig, "launch.json"},
-			{ownership, "ownership.json"},
-		} {
-			if err := UploadWorkerFile(executor, ssh, file.source, upload+"/"+file.name, "upload remote container worker file"); err != nil {
-				return err
-			}
-		}
+		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
+	}
+	endpoint, ok := locator.ContainerEndpoint()
+	if !ok {
+		panic("container locator")
+	}
+	engine, ssh, containerID := endpoint.Engine, endpoint.SSH, endpoint.ContainerID
+	upload := ""
+	if ssh != nil {
+		upload = core.RemoteUploadStaging + "/" + sessionID
+		// The profile upload creates `{upload}` (under umask 077); the two
+		// worker files travel with the install script below.
 		stagedProfile := upload + "/profile"
-		if locator.Kind == core.TargetsTargetLocatorSshNitro {
+		if engine == core.MicrovmEngine {
 			// A Nitro guest does not share its profile objects with the
 			// hypervisor account or another guest.
 			if err := uploadLegacyProfileArchive(executor, ssh, profileStage, stagedProfile, nil); err != nil {
@@ -874,56 +1153,136 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		} else if err := uploadProfileArchive(executor, ssh, profileStage, stagedProfile, staged.SharedPaths); err != nil {
 			return err
 		}
-		launchInstalled := workerRoot + "/launch.json"
-		ownershipInstalled := workerRoot + "/ownership.json"
-		owned := []string{launchInstalled, ownershipInstalled, profileHome}
-		remote := [][]string{
-			{engine, "exec", containerID, "mkdir", "-p", workerRoot, profileHome},
-			{engine, "cp", upload + "/launch.json", containerID + ":" + launchInstalled},
-			{engine, "cp", upload + "/ownership.json", containerID + ":" + ownershipInstalled},
-			// Apple's `container cp` copies a relative `dir/.` as `dir`
-			// itself, nesting the profile one level too deep; only an
-			// absolute source copies the contents, as Docker and Podman do
-			// for either form. The staging path is home-relative.
-			{"sh", "-c", fmt.Sprintf(`exec %s cp "$HOME/$1/." "$2"`, core.EngineShellWords(engine)),
-				"mj-profile-copy", upload + "/profile", containerID + ":" + profileHome},
-			append([]string{engine}, ContainerUploadOwnershipArgs(engine, containerID, workerRoot, owned)...),
-			{engine, "exec", containerID, "chmod", "-R", "go-rwx", profileHome},
-			{"rm", "-rf", "--", upload},
+	}
+
+	launchInstalled := workerRoot + "/launch.json"
+	ownershipInstalled := workerRoot + "/ownership.json"
+	copyInto := func(source, destination string) core.CommandSpec {
+		return core.NewCommandSpec(engine, []string{"cp", source, containerID + ":" + destination})
+	}
+	// Apple requires an absolute source for the contents-copy suffix `/.`.
+	// Resolve the home-relative staging path on the SSH host.
+	profileCopy := copyInto(profileStage+"/.", profileHome)
+	if ssh != nil {
+		profileCopy = core.NewCommandSpec("sh", []string{
+			"-c",
+			fmt.Sprintf(`exec %s cp "$HOME/$1/." "$2"`, core.EngineShellWords(engine)),
+			"mj-profile-copy",
+			upload + "/profile",
+			containerID + ":" + profileHome,
+		})
+	}
+	stagedFile := func(file, name string) string {
+		if ssh != nil {
+			return upload + "/" + name
 		}
-		// Staging removal stays a final success-only step, as before.
-		steps := make([]core.CommandStep, 0, len(remote))
-		for _, args := range remote {
-			steps = append(steps, core.NewCommandStep("install remote container worker", core.WithEngineArgv(args)))
+		return file
+	}
+	containerExec := func(args ...string) core.CommandSpec {
+		return core.NewCommandSpec(engine, append([]string{"exec", containerID}, args...))
+	}
+	commands := []core.CommandSpec{
+		containerExec("mkdir", "-p", workerRoot, profileHome).
+			WithPurpose("create target worker directories"),
+		copyInto(stagedFile(launchConfig, "launch.json"), launchInstalled).
+			WithPurpose("upload worker launch configuration"),
+		copyInto(stagedFile(ownership, "ownership.json"), ownershipInstalled).
+			WithPurpose("upload worker ownership marker"),
+		profileCopy.WithPurpose("upload harness profile allowlist"),
+		core.NewCommandSpec(engine, ContainerUploadOwnershipArgs(engine, containerID, workerRoot,
+			[]string{launchInstalled, ownershipInstalled, profileHome})).
+			WithPurpose("match uploaded files to the worker directory owner"),
+		containerExec("chmod", "-R", "go-rwx", profileHome).
+			WithPurpose("restrict harness profile permissions"),
+	}
+	if ssh != nil {
+		// The worker files arrive on the script's stdin, so they cost no SSH
+		// command of their own and stay out of argv. The first step unpacks
+		// them into the staging the profile upload created.
+		workerFiles, err := workerFilesArchive([]workerFile{
+			{"launch.json", launchConfig},
+			{"ownership.json", ownership},
+		})
+		if err != nil {
+			return err
 		}
-		if _, err := targets.ExecuteChecked(executor,
+		stageFiles := core.NewCommandSpec("sh", []string{
+			"-c",
+			`umask 077; mkdir -p -- "$1"; exec tar -xf - --no-same-owner --no-same-permissions -C "$1"`,
+			"mj-stage-worker-files",
+			upload,
+		})
+		// Remove the staging only after all install steps succeed.
+		commands = append([]core.CommandSpec{stageFiles}, commands...)
+		commands = append(commands, core.NewCommandSpec("rm", []string{"-rf", "--", upload}))
+		steps := make([]core.CommandStep, 0, len(commands))
+		for _, command := range commands {
+			steps = append(steps, core.NewCommandStep("install remote container worker",
+				core.WithEngineArgv(append([]string{command.Program}, command.Args...))))
+		}
+		_, err = targets.ExecuteChecked(executor,
 			core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.StepScript(steps)).
-				WithPurpose("install remote container worker")); err != nil {
+				WithPurpose("install remote container worker").
+				WithSensitiveStdin(workerFiles))
+		return err
+	}
+	for _, command := range commands {
+		if _, err := targets.ExecuteChecked(executor, command); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// workerFile is one file of workerFilesArchive: its name in the archive and
+// the file it is read from.
+type workerFile struct {
+	name   string
+	source string
+}
+
+// workerFilesArchive is an uncompressed tar of small private files, each
+// mode 0600, with GNU headers as the tar crate writes them.
+func workerFilesArchive(files []workerFile) ([]byte, error) {
+	var buffer bytes.Buffer
+	archive := tar.NewWriter(&buffer)
+	for _, file := range files {
+		body, err := os.ReadFile(file.source)
+		if err != nil {
+			return nil, fmt.Errorf("read worker upload %s: %w", file.source, rustIOError(err))
+		}
+		if err := archive.WriteHeader(&tar.Header{
+			Name:     file.name,
+			Mode:     0o600,
+			Size:     int64(len(body)),
+			Typeflag: tar.TypeReg,
+			ModTime:  time.Unix(0, 0),
+			Format:   tar.FormatGNU,
+		}); err != nil {
+			return nil, rustIOError(err)
+		}
+		if _, err := archive.Write(body); err != nil {
+			return nil, rustIOError(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		return nil, rustIOError(err)
+	}
+	return buffer.Bytes(), nil
+}
+
 // ClearProfileConfiguration refreshes configuration without removing native
 // history or skills the harness maintains itself. Absent destination
 // settings must not inherit the source's.
 func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, home string, harness core.HarnessKind) error {
-	paths := slices.Clone(ProfileConfigurationPaths(harness))
-	paths = append(paths, harness.CredentialFileName())
-	paths = append(paths, core.AwsCredentialsFiles[:]...)
-	if harness == core.HarnessKindCodex {
-		paths = append(paths, StagedCatalogFile)
-	}
-	slices.Sort(paths)
-	paths = slices.Compact(paths)
+	paths, protectedPaths := ProfileClearSpec(harness)
 	var script strings.Builder
 	script.WriteString("set -eu\n")
 	for _, relative := range paths {
 		path := core.Join(home, relative)
 		quoted := core.PosixQuote(core.Text(path))
 		var protected []string
-		for _, owned := range harness.HarnessOwnedSkillPaths() {
+		for _, owned := range protectedPaths {
 			tail, ok := pathStripPrefix(owned, relative)
 			if !ok {
 				continue
@@ -945,6 +1304,71 @@ func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.Targ
 		return err
 	}
 	_, err = targets.ExecuteChecked(executor, command)
+	return err
+}
+
+// ProfileClearSpec is the shared overlay clearing contract for live refresh
+// and staged reload: the profile paths to clear, and the harness-owned paths
+// under them to keep.
+func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths []string) {
+	paths = slices.Clone(ProfileConfigurationPaths(harness))
+	paths = append(paths, harness.CredentialFileName())
+	paths = append(paths, core.AwsCredentialsFiles[:]...)
+	if harness == core.HarnessKindCodex {
+		paths = append(paths, StagedCatalogFile)
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	protectedPaths = append([]string{}, harness.HarnessOwnedSkillPaths()...)
+	return paths, protectedPaths
+}
+
+// InstallReloadCandidate stages a reload candidate under
+// `<worker_root>/reload-candidates/<candidate_id>`, through the same transfer
+// paths as a worker's own files, with no login links in the private overlay,
+// then uploads its manifest. Live files are not touched.
+func InstallReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, candidateID string, manifest string, staged StagedWorkerProfile) error {
+	if err := core.ValidateCandidateID(candidateID); err != nil {
+		return err
+	}
+	root := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
+	// Reuse the exact transfer paths, with no login links in the private overlay.
+	if err := InstallWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
+		Launch:      staged.Launch,
+		Ownership:   staged.Ownership,
+		Profile:     staged.Profile,
+		SharedLogin: nil,
+		SharedPaths: staged.SharedPaths,
+	}); err != nil {
+		return err
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
+		"sh", "-c", "umask 077; exec cat > \"$1\"", "mj-reload-manifest", root + "/manifest.json",
+	}, "upload reload candidate manifest")
+	if err != nil {
+		return err
+	}
+	input, err := os.Open(manifest)
+	if err != nil {
+		return rustIOError(err)
+	}
+	defer input.Close()
+	output, err := executor.ExecuteWithStdin(&command, input)
+	if err != nil {
+		return err
+	}
+	_, err = core.CheckedCommandOutput(&command, output)
+	return err
+}
+
+// RemoveReloadCandidate removes a staged reload candidate.
+func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, candidateID string) error {
+	if err := core.ValidateCandidateID(candidateID); err != nil {
+		return err
+	}
+	path := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
+	_, err := targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
+		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
 	return err
 }
 
@@ -1295,6 +1719,7 @@ while IFS= read -r key; do
     [ -f "$pins/$key" ] || { mj_profile_stage_missing; exit "$mj_profile_stage_missing_status"; }
 done < "$work/.mj-keys"
 trap 'rm -rf -- "$work" "$pins"' EXIT
+case "$destination" in */*) mkdir -p -- "${destination%/*}";; esac
 cp -RL -- "$work/profile" "$destination" || { echo "could not copy stored profile content into $destination" >&2; exit 1; }
 mj_profile_quiescent`
 

@@ -59,7 +59,7 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := canonicalizePath(directory)
+	canonical, err := Canonicalize(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

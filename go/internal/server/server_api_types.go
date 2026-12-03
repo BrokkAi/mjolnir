@@ -112,7 +112,10 @@ type ApiSession struct {
 	State          string                                 `json:"state"`
 	Lifecycle      sessionruntime.ViewerLifecycleCategory `json:"lifecycle"`
 	ChatPhase      ViewerChatPhase                        `json:"chat_phase"`
-	IsIdle         bool                                   `json:"is_idle"`
+	// IsIdle is whether this session's own worker is idle.
+	IsIdle           bool `json:"is_idle"`
+	SubtreeIdle      bool `json:"subtree_idle" serde:"default"`
+	WorkingSubagents int  `json:"working_subagents" serde:"default"`
 	// ActivityState is what this session is doing, in more detail than
 	// ChatPhase's four values allow: in particular it can say that the
 	// daemon cannot see the worker and report what it last knew, rather than
@@ -150,10 +153,8 @@ type ApiSession struct {
 }
 
 // StopBackgroundTaskRequest is the body of
-// `POST /sessions/{id}/background-tasks/stop`. Rust: deny_unknown_fields.
-type StopBackgroundTaskRequest struct {
-	BackgroundTaskID string `json:"background_task_id"`
-}
+// `POST /sessions/{id}/background-tasks/stop`, shared with the client.
+type StopBackgroundTaskRequest = client.StopBackgroundTaskRequest
 
 // SessionListResponse answers `GET /sessions`.
 type SessionListResponse struct {
@@ -579,6 +580,18 @@ type ExportRequest struct {
 	Branch *string `json:"branch,omitempty" serde:"default"`
 }
 
+// ExportNoticeHeader is the response header carrying ExportPatch.Notice.
+const ExportNoticeHeader = "x-mj-export-notice"
+
+// ExportPatch is a unified patch of the session's tracked work, exactly as
+// Git wrote it. File content need not be UTF-8, so the patch is bytes.
+type ExportPatch struct {
+	Bytes []byte
+	// Notice is one line telling the caller what the patch is relative to,
+	// when that is not the session's launch base.
+	Notice *string
+}
+
 // StartReviewResponse is what `POST /sessions/{id}/review` was accepted as:
 // the review of the turn the session just finished has started.
 type StartReviewResponse struct {
@@ -605,15 +618,11 @@ type FinishedReviewResponse struct {
 
 // WikiRestoreBody is the fields of a start request a restore needs. The
 // archived session decides the rest: its title, and the project it ran in
-// when the caller names none. Rust: deny_unknown_fields.
-type WikiRestoreBody struct {
-	WorkspaceID      *string `json:"workspace_id" serde:"default"`
-	ProfileID        string  `json:"profile_id"`
-	TargetID         string  `json:"target_id"`
-	ProjectDirectory *string `json:"project_directory" serde:"default"`
-	Model            *string `json:"model" serde:"default"`
-	Effort           *string `json:"effort" serde:"default"`
-}
+// when the caller names none. Shared with the client, as is
+// WikiRestoreResponse.
+type WikiRestoreBody = client.WikiRestoreBody
+
+type WikiRestoreResponse = client.WikiRestoreResponse
 
 // LaunchOptions is what a caller may choose when it starts a session, and
 // which pair to use when it chooses nothing.

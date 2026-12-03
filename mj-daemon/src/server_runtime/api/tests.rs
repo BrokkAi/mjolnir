@@ -3009,7 +3009,7 @@ fn a_child_whose_login_was_refused_fails_naming_its_profile_and_the_fix() {
         wake_error: None,
         report_dir: None,
     };
-    let expected = "profile codex4: the login is no longer valid; run `mj login --profile codex4` and spawn again";
+    let expected = "profile codex4: the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile codex4`, then spawn again";
 
     let (state, output, finished) =
         subagent_status(Some(&record), Some(&summary), None, None, false, &progress);
@@ -3558,6 +3558,7 @@ impl ChildLoginReportFixture {
             profile_id: "helper".into(),
             harness: self.profile.kind,
             profile_home: self.profile.home.clone(),
+            skill_sources: mj_core::skills::SkillSources::for_home(&self.profile.home),
             aws_credentials: None,
             skips_login_file_sync: false,
             sync_github_token: false,
@@ -5666,8 +5667,8 @@ async fn send_message_names_the_sender_as_the_session_list_does() {
 }
 
 #[tokio::test]
-async fn send_message_resolves_only_authorized_hex_session_prefixes() {
-    if !isolated_parked_test("send_message_resolves_only_authorized_hex_session_prefixes") {
+async fn resolve_session_target_send_message_fetch_respects_visibility() {
+    if !isolated_parked_test("resolve_session_target_send_message_fetch_respects_visibility") {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
@@ -5704,14 +5705,14 @@ async fn send_message_resolves_only_authorized_hex_session_prefixes() {
     destroyed.state = SessionState::DestroyedWithDataLoss;
     mj_controller::database::save_session(&destroyed).unwrap();
 
-    let save_child = |id: &str, parent_id: &str, title: &str| {
+    let save_child = |id: &str, parent_id: &str, title: &str, kind| {
         let mut record = parent_record(id, "helper");
         record.title = title.into();
         mj_controller::database::save_subagent_session(
             &record,
             &mj_core::subagent::SubagentRecord {
                 resume_with_parent: false,
-                kind: mj_core::subagent::SubagentKind::Worker,
+                kind,
                 reviewer_launch: None,
                 child_session_id: id.into(),
                 parent_session_id: parent_id.into(),
@@ -5732,8 +5733,42 @@ async fn send_message_resolves_only_authorized_hex_session_prefixes() {
         .unwrap();
         record
     };
-    let own_child_record = save_child(OWN_CHILD, CALLER, "own helper");
-    save_child(FOREIGN_CHILD, OTHER_PARENT, "foreign helper");
+    let own_child_record = save_child(
+        OWN_CHILD,
+        CALLER,
+        "own helper",
+        mj_core::subagent::SubagentKind::Worker,
+    );
+    save_child(
+        FOREIGN_CHILD,
+        OTHER_PARENT,
+        "foreign helper",
+        mj_core::subagent::SubagentKind::Worker,
+    );
+    for (id, owner, kind) in [
+        (
+            "deadbeef100000000000000000000003",
+            CALLER,
+            mj_core::subagent::SubagentKind::Reviewer,
+        ),
+        (
+            "deadbeef200000000000000000000004",
+            OTHER_PARENT,
+            mj_core::subagent::SubagentKind::Reviewer,
+        ),
+        (
+            "deadbeef300000000000000000000005",
+            CALLER,
+            mj_core::subagent::SubagentKind::Oracle,
+        ),
+        (
+            "deadbeef400000000000000000000006",
+            OTHER_PARENT,
+            mj_core::subagent::SubagentKind::Oracle,
+        ),
+    ] {
+        save_child(id, owner, "hidden", kind);
+    }
 
     let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
     exports
@@ -5760,6 +5795,126 @@ async fn send_message_resolves_only_authorized_hex_session_prefixes() {
             message: "check the routing result".into(),
         },
     };
+
+    let backend = backend_for(
+        UNIQUE_PEER,
+        ParkingExports::with_modern_worker(SessionState::Running, None, true),
+    );
+    let fetch = |request_id: &str, target: &str| mj_core::subagent::SubagentToolRequest {
+        originating_command_id: None,
+        request_id: request_id.into(),
+        created_at_ms: mj_core::clock::epoch_millis(),
+        action: mj_core::subagent::SubagentToolAction::Fetch {
+            session_id: target.into(),
+            path: Default::default(),
+            ls: true,
+        },
+    };
+    let result = backend
+        .execute_subagent_tool_durable(CALLER.into(), fetch("fetch-prefix", "BC87D30841"))
+        .await
+        .unwrap()
+        .result;
+    assert!(
+        result.message.contains("path must name"),
+        "{}",
+        result.message
+    );
+    let (prepared, _) = mj_controller::database::load_delegation(CALLER, "fetch-prefix")
+        .unwrap()
+        .unwrap();
+    let mj_core::subagent::SubagentToolAction::Fetch { session_id, .. } = prepared.request.action
+    else {
+        panic!("expected fetch")
+    };
+    assert_eq!(session_id, UNIQUE_PEER);
+    let state = Controller::load().unwrap().state;
+    for id in [
+        "deadbeef100000000000000000000003",
+        "deadbeef200000000000000000000004",
+        "deadbeef300000000000000000000005",
+        "deadbeef400000000000000000000006",
+    ] {
+        let prefix = &id[..31];
+        assert_eq!(
+            subagent_input::resolve_session_target(
+                &state,
+                subagent_input::TargetResolutionScope::Human,
+                id
+            )
+            .unwrap(),
+            id
+        );
+        for scope in [
+            subagent_input::TargetResolutionScope::AgentPeer,
+            subagent_input::TargetResolutionScope::AgentChild { owner: CALLER },
+        ] {
+            let error = subagent_input::resolve_session_target(&state, scope, id)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("target session {id} does not exist or was destroyed")
+            );
+        }
+        let closed = backend
+            .execute_subagent_tool(
+                CALLER.into(),
+                mj_core::subagent::SubagentToolRequest {
+                    originating_command_id: None,
+                    request_id: format!("hidden-close-{id}"),
+                    created_at_ms: mj_core::clock::epoch_millis(),
+                    action: mj_core::subagent::SubagentToolAction::CloseAgent {
+                        child_session_id: id.into(),
+                    },
+                },
+            )
+            .await;
+        assert!(
+            closed.is_error
+                && closed.message.contains(&format!(
+                    "target session {id} does not exist or was destroyed"
+                )),
+            "{}",
+            closed.message
+        );
+        assert_eq!(
+            subagent_input::resolve_session_target(
+                &state,
+                subagent_input::TargetResolutionScope::Human,
+                prefix
+            )
+            .unwrap(),
+            id
+        );
+        for target in [id, prefix] {
+            let sent = backend
+                .execute_subagent_tool(CALLER.into(), send("hidden-send", target))
+                .await;
+            assert!(
+                sent.is_error && sent.message.contains("does not exist or was destroyed"),
+                "{}",
+                sent.message
+            );
+            let fetched = backend
+                .execute_subagent_tool(CALLER.into(), fetch("hidden-fetch", target))
+                .await;
+            assert!(
+                fetched.is_error && fetched.message.contains("does not exist or was destroyed"),
+                "{}",
+                fetched.message
+            );
+        }
+    }
+    let ambiguity = subagent_input::resolve_session_target(
+        &state,
+        subagent_input::TargetResolutionScope::AgentPeer,
+        "deadbeef",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(ambiguity.contains(EXACT_PEER) && ambiguity.contains(AMBIGUOUS_PEER));
+    assert!(!ambiguity.contains("hidden"), "{ambiguity}");
 
     let unique_backend = backend_for(
         UNIQUE_PEER,

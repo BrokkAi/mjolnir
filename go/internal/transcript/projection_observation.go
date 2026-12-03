@@ -245,6 +245,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		if mutation.Configuration != nil {
 			keepHandoffState(current, mutation.Configuration)
 		}
+	case core.RelayObservationGuardianReviewed:
 	case core.RelayObservationPermissionAutoApproved:
 		pushSystem(mutation, event, fmt.Sprintf("permission auto-approved: %s (%s)", observation.OptionName, observation.OptionID))
 	case core.RelayObservationElicitationRequested:
@@ -368,6 +369,14 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 		pushSystemWithID(mutation, event,
 			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText)
+		if current.ActiveTurn == nil {
+			start := index.runningTurnStart(current)
+			if start == nil {
+				adopted := index.adoptedAutonomousStart(current, event.Ordinal)
+				start = &adopted
+			}
+			settleForegroundTools(index, mutation, start, event)
+		}
 		// A restart during a turn the harness started on its own leaves
 		// nothing that can finish it. Without this the session stays
 		// Running with open streams, which canonical export refuses.
@@ -397,6 +406,36 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		// harness started on its own settles. The relay keeps the session
 		// Running for it, and so does this: the prompt's own result closes
 		// the streams and stops the clock.
+		var autonomousStart *uint64
+		if turn := observation.Autonomous; turn != nil {
+			start := turn.StartOrdinal
+			autonomousStart = &start
+		}
+		var bounds *[2]uint64
+		if observation.PromptInFlight {
+			if prompt := current.ActiveTurn; prompt != nil {
+				end := index.promptStart(prompt)
+				start := autonomousStart
+				if start == nil {
+					start = index.openAutonomousTurnBefore(current, end)
+				}
+				if start != nil && *start < end {
+					bounds = &[2]uint64{index.adoptedAutonomousStart(current, *start), end}
+				}
+			}
+		} else {
+			var start *uint64
+			if autonomousStart != nil {
+				adopted := index.adoptedAutonomousStart(current, *autonomousStart)
+				start = &adopted
+			} else {
+				start = index.runningTurnStart(current)
+			}
+			if start != nil {
+				bounds = &[2]uint64{*start, event.Ordinal}
+			}
+		}
+		settleForegroundToolsInRange(index, mutation, bounds, event)
 		if observation.PromptInFlight {
 			break
 		}
@@ -455,9 +494,13 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationMailboxHookLeaseCreated, core.RelayObservationMailboxHookLeaseReturned:
 	case core.RelayObservationClosing:
+		// The Closing state drops the autonomous turn clock. Retire its
+		// open calls while the starting marker is still identifiable.
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosing{})
 	case core.RelayObservationClosed:
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
 	case core.RelayObservationManagedSubagentConfigured,
@@ -671,6 +714,12 @@ func projectCommandCompleted(
 	})
 	switch outcome := observation.Outcome.(type) {
 	case core.RelayCommandOutcomeContextCleared:
+		start := index.runningTurnStart(current)
+		if start == nil {
+			adopted := index.adoptedAutonomousStart(current, event.Ordinal)
+			start = &adopted
+		}
+		settleForegroundTools(index, mutation, start, event)
 		mutation.ClearTurnOutcome = true
 		mutation.ClearMailbox = true
 		closeStreams(index, mutation, event.RecordedAtMs)
@@ -693,6 +742,12 @@ func projectCommandCompleted(
 		})
 	case core.RelayCommandOutcomePrompt:
 		if !goalRunning(&current.Configuration) {
+			var start *uint64
+			if current.ActiveTurn != nil && current.ActiveTurn.BelongsTo(commandID) {
+				position := index.promptStart(current.ActiveTurn)
+				start = &position
+			}
+			settleForegroundTools(index, mutation, start, event)
 			closeStreams(index, mutation, event.RecordedAtMs)
 			setExecution(mutation, core.MaterializedExecutionStateIdle{})
 		}
@@ -732,6 +787,7 @@ func projectCommandCompleted(
 			upsert(mutation, item)
 		}
 	case core.RelayCommandOutcomeClosed:
+		settleForegroundTools(index, mutation, index.runningTurnStart(current), event)
 		closeStreams(index, mutation, event.RecordedAtMs)
 		setExecution(mutation, core.MaterializedExecutionStateClosed{})
 	case core.RelayCommandOutcomeQueueChanged:
@@ -865,6 +921,12 @@ func projectCommandFailure(
 	// WorkerRestarted proves the bridge stopped; its last native execution
 	// update cannot keep this interrupted prompt running.
 	bridgeStopped := !failure.rejected && failure.reason != nil && *failure.reason == core.OutcomeReasonWorkerRestarted
+	var start *uint64
+	if active != nil {
+		position := index.promptStart(active)
+		start = &position
+	}
+	settleForegroundTools(index, mutation, start, event)
 	if (active != nil || (current.ActiveTurn == nil && promptWasStarted)) &&
 		(bridgeStopped || !goalRunning(&current.Configuration)) {
 		closeStreams(index, mutation, event.RecordedAtMs)

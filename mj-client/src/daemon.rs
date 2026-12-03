@@ -324,9 +324,9 @@ pub struct ImportedBundle {
     pub bundle: mj_core::config::ProjectBundle,
 }
 
-/// One session in the user's SessionWiki index, as a control surface shows it.
+/// One session in the user's history index, as a control surface shows it.
 ///
-/// It is the daemon's own shape rather than SessionWiki's row: it carries the
+/// It is the daemon's own shape rather than the index's row: it carries the
 /// search snippet that found the row and, for a Mjolnir session this daemon
 /// still holds, the id that resumes it instead of restoring it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,7 +339,7 @@ pub struct WikiRow {
     pub started: Option<String>,
     pub msgs: i64,
     pub preview: Option<String>,
-    /// The tool deleted its own copy and SessionWiki kept the transcript.
+    /// The tool deleted its own copy and the history index kept the transcript.
     pub archived: bool,
     /// The session id the tool that ran it knows it by, when its stored path
     /// carries one. It is what matches a row against an import scan.
@@ -366,7 +366,7 @@ pub struct WikiRow {
     pub harness: Option<String>,
 }
 
-/// How far along the daemon's SessionWiki index is when a search answers.
+/// How far along the daemon's history index is when a search answers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WikiIndexState {
@@ -498,14 +498,14 @@ pub enum WikiSessionStatus {
     Native,
 }
 
-/// One row of the SessionWiki index, with what Mjolnir knows about it.
+/// One row of the history index, with what Mjolnir knows about it.
 ///
 /// This is what `mj resume --wiki` branches on and what `mj sessions
 /// --session` reports when the id names no Mjolnir session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WikiSessionInfo {
-    /// The SessionWiki id of the row.
+    /// The history index id of the row.
     pub wiki_id: String,
     /// The tool that produced the session, as SessionWiki names it.
     pub tool: String,
@@ -535,7 +535,7 @@ pub struct WikiSessionInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WikiRestoreRequest {
-    /// The SessionWiki session id to restore from.
+    /// The history index session id to restore from.
     pub wiki_id: String,
     pub workspace_id: String,
     pub profile_id: String,
@@ -1699,6 +1699,10 @@ impl DaemonClient {
 
     /// The configuration the daemon serves. Clients use this instead of
     /// opening the daemon's `config.toml`.
+    pub async fn guardian_stats(&mut self) -> Result<mj_core::guardian::GuardianStatsResponse> {
+        self.http().await?.guardian_stats().await
+    }
+
     pub async fn config(&mut self) -> Result<Config> {
         self.http().await?.config().await
     }

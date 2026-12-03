@@ -48,6 +48,7 @@ struct Service {
     monitors: Mutex<BTreeMap<String, monitor::Monitor>>,
     jobs: Mutex<BTreeMap<String, cron::Job>>,
     wakeup: Mutex<Option<(u64, JoinHandle<()>)>>,
+    fetch_cache: web_fetch::FetchCache,
 }
 impl Service {
     fn deliver_wake(&self, key: &str, text: String) -> bool {
@@ -69,7 +70,7 @@ impl Service {
     async fn call(self: &Arc<Self>, req: ClaudeMcpRpcRequest) -> Result<Value> {
         let a = req.arguments;
         match req.tool.as_str() {
-            "web_fetch" => web_fetch::fetch(a).await,
+            "web_fetch" => web_fetch::fetch(&self.fetch_cache, a).await,
             "monitor" => monitor::start(self, a),
             "monitor_stop" => monitor::stop(self, &required(&a, "task_id")?).await,
             "monitor_list" => Ok(monitor::list(self)),
@@ -284,6 +285,7 @@ fn start_service(
         monitors: Mutex::new(BTreeMap::new()),
         jobs: Mutex::new(BTreeMap::new()),
         wakeup: Mutex::new(None),
+        fetch_cache: web_fetch::FetchCache::default(),
     });
     let s = service.clone();
     let task=runtime.spawn(async move {

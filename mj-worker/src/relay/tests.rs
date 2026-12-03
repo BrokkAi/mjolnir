@@ -947,14 +947,106 @@ fn automatic_steering_stops_for_a_turn_that_returned_a_steer() {
     assert_eq!(claimed[0].command_id, "prompt-second");
 }
 
+#[test]
+fn antigravity_automatic_steering_waits_for_elicitation_resolution() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = relay_steering_automatically(temp.path());
+    relay.set_turn_verdict_harness(HarnessKind::Antigravity);
+    relay.steering_delivery_mode = SteeringDeliveryMode::AcpWithMailbox;
+    let question = mj_core::elicitation::ElicitationRequest::from_acp_params("question", serde_json::json!({
+        "mode":"form", "sessionId":SESSION, "message":"Which option?", "requestedSchema":{"type":"object","properties":{}}
+    })).unwrap();
+    relay
+        .record_observation(RelayObservation::ElicitationRequested { request: question })
+        .unwrap();
+    queue_prompt(&mut relay, "prompt-second", "also this");
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+    relay
+        .record_observation(RelayObservation::ElicitationResolved {
+            elicitation_id: "question".into(),
+            action: "accept".into(),
+            reply: None,
+            answers: None,
+            permission_decision: None,
+        })
+        .unwrap();
+    claimed_steer_of(
+        &relay.claim_pending_commands(true).unwrap(),
+        "prompt-second",
+    );
+}
+
+#[test]
+fn acp_mailbox_owns_active_prompt_but_hook_drains_autonomous_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay =
+        DurableRelay::open_for_harness(temp.path(), SESSION, "test", HarnessKind::Dsh, &[])
+            .unwrap();
+    relay.set_steering_supported(Some(true));
+    relay.set_automatic_steering(true);
+    queue_prompt(&mut relay, "prompt-first", "work");
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    let event = mailbox_fixture_event("mailbox", true);
+    submit_relay(
+        &mut relay,
+        "mailbox-command",
+        RelayCommand::DeliverMailboxEvent { event },
+    );
+    assert_eq!(drain_mailbox_for_test(&mut relay, "active-hook").1, 0);
+    finish_prompt(&mut relay, "prompt-first");
+    assert_eq!(drain_mailbox_for_test(&mut relay, "autonomous-hook").1, 1);
+}
+
+#[test]
+fn antigravity_autonomous_mailbox_lease_blocks_waking_steer_until_ack() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay =
+        DurableRelay::open_for_harness(temp.path(), SESSION, "test", HarnessKind::Antigravity, &[])
+            .unwrap();
+    relay.set_steering_supported(Some(true));
+    relay.set_automatic_steering(true);
+    queue_prompt(&mut relay, "prompt-first", "work");
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    submit_relay(
+        &mut relay,
+        "first-mail",
+        RelayCommand::DeliverMailboxEvent {
+            event: mailbox_fixture_event("first", false),
+        },
+    );
+    let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "active");
+    assert_eq!(count, 1);
+    let lease = lease.unwrap();
+    submit_relay(
+        &mut relay,
+        "second-mail",
+        RelayCommand::DeliverMailboxEvent {
+            event: mailbox_fixture_event("second", true),
+        },
+    );
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+    assert_eq!(drain_mailbox_for_test(&mut relay, "waking-hook").1, 0);
+    relay.ack_mailbox(&lease).unwrap();
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert!(matches!(claimed.as_slice(), [command] if command.steering_prompt.is_some()));
+}
+
 // Hard-won: #1473: DSH held ready oracle answers until the lead's hours-long turn ended.
 #[test]
 fn dsh_mailbox_uses_durable_steering_and_keeps_returned_input_queued() {
+    exercise_mailbox_steering(HarnessKind::Dsh);
+}
+
+#[test]
+fn antigravity_mailbox_uses_durable_steering_and_keeps_returned_input_queued() {
+    exercise_mailbox_steering(HarnessKind::Antigravity);
+}
+
+fn exercise_mailbox_steering(harness: HarnessKind) {
     for returned in [false, true] {
         let temp = tempfile::tempdir().unwrap();
         let mut relay =
-            DurableRelay::open_for_harness(temp.path(), SESSION, "test", HarnessKind::Dsh, &[])
-                .unwrap();
+            DurableRelay::open_for_harness(temp.path(), SESSION, "test", harness, &[]).unwrap();
         relay.set_steering_supported(Some(true));
         relay.set_automatic_steering(true);
         queue_prompt(&mut relay, "prompt-first", "work continues");
@@ -13986,14 +14078,66 @@ fn restored_schema_15_seed_preserves_load_before_replace_and_used_or_unknown_evi
 }
 
 #[test]
-fn antigravity_hook_steering_and_conversation_id_filtering() {
+fn antigravity_returned_steer_allows_waking_mailbox_at_tool_boundary() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
     relay.set_turn_verdict_harness(HarnessKind::Antigravity);
     relay.set_steering_delivery_mode(HarnessKind::Antigravity, true);
     relay.set_mailbox_delivery_mode(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
     relay.set_acp_ready(true);
-    relay.set_steering_supported(Some(false));
+    relay.set_steering_supported(Some(true));
+    relay.set_automatic_steering(true);
+    submit_relay(&mut relay, "agy-first-prompt", prompt("initial"));
+    relay.claim_pending_commands(true).unwrap();
+    submit_relay(&mut relay, "agy-second-prompt", prompt("steer"));
+    let steer = relay.claim_pending_commands(true).unwrap()[0]
+        .command_id
+        .clone();
+    relay
+        .record_command_completed(
+            &steer,
+            RelayCommandOutcome::SteeringReturned {
+                queued_command_id: "agy-second-prompt".into(),
+            },
+        )
+        .unwrap();
+    submit_relay(
+        &mut relay,
+        "agy-remove-prompt",
+        RelayCommand::RemoveQueuedPrompt {
+            queued_command_id: "agy-second-prompt".into(),
+        },
+    );
+    assert!(relay.snapshot.queued_prompts.is_empty());
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "wake".into(),
+        source: "api".into(),
+        wake: true,
+        created_at_ms: 2,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "wake message".into(),
+        },
+    };
+    submit_relay(
+        &mut relay,
+        "agy-mail-event",
+        RelayCommand::DeliverMailboxEvent { event },
+    );
+    assert!(matches!(
+        relay.drain_mailbox("PostToolBatch", None).unwrap(),
+        RelayResponsePayload::MailboxDrained { count: 1, .. }
+    ));
+}
+
+#[test]
+fn antigravity_acp_steering_and_conversation_id_filtering() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay.set_turn_verdict_harness(HarnessKind::Antigravity);
+    relay.set_steering_delivery_mode(HarnessKind::Antigravity, true);
+    relay.set_mailbox_delivery_mode(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
+    relay.set_acp_ready(true);
+    relay.set_steering_supported(Some(true));
     let automatic = relay.effective_steering_supported() == Some(true);
     relay.set_automatic_steering(automatic);
     relay
@@ -14017,49 +14161,37 @@ fn antigravity_hook_steering_and_conversation_id_filtering() {
         "agy-steer-prompt",
         prompt("change direction now"),
     );
-    // Automatic steering should queue a hook steer without claiming an ACP steer dispatch.
-    let claimed_after_queue = relay.claim_pending_commands(true).unwrap();
-    assert!(claimed_after_queue.is_empty());
-
-    // Mismatched conversation_id (internal sub-agent) must return empty and not consume the lease.
-    let subagent_drain = relay
-        .drain_mailbox("PostToolBatch", Some("agy-subagent-99"))
-        .unwrap();
-    assert!(matches!(
-        subagent_drain,
-        RelayResponsePayload::MailboxDrained {
-            lease_id: None,
-            text: None,
-            count: 0,
-            ..
-        }
-    ));
-
-    // Matching conversation_id drains the steer and acks it to Applied.
-    let root_drain = relay
-        .drain_mailbox("PostToolBatch", Some("agy-conv-1"))
-        .unwrap();
-    let RelayResponsePayload::MailboxDrained {
-        lease_id: Some(lease_id),
-        text: Some(text),
-        count,
-        ..
-    } = root_drain
-    else {
-        panic!("expected Antigravity steer lease, got {root_drain:?}");
-    };
-    assert_eq!(count, 1);
-    assert!(text.contains("change direction now"), "{text}");
-
-    let ack = relay.ack_mailbox(&lease_id).unwrap();
-    assert!(matches!(
-        ack,
-        RelayResponsePayload::MailboxAcknowledged { acknowledged: true }
-    ));
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    let steer = claimed[0].command_id.clone();
     assert_eq!(
-        relay.snapshot.steering.as_ref().map(|s| s.status),
-        Some(mj_core::relay::SteeringStatus::Applied)
+        claimed[0]
+            .steering_prompt
+            .as_ref()
+            .unwrap()
+            .queued_command_id,
+        "agy-steer-prompt"
     );
+    for conversation in ["agy-subagent-99", "agy-conv-1"] {
+        assert!(matches!(
+            relay
+                .drain_mailbox("PostToolBatch", Some(conversation))
+                .unwrap(),
+            RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                count: 0,
+                ..
+            }
+        ));
+    }
+    relay
+        .record_command_completed(
+            &steer,
+            RelayCommandOutcome::Steered {
+                queued_command_id: "agy-steer-prompt".into(),
+            },
+        )
+        .unwrap();
 
     // Finish turn 1 and /clear to a new native_session_id.
     finish_prompt(&mut relay, "agy-initial-prompt");

@@ -43,6 +43,81 @@ func mbxRunScript(t *testing.T, script string, arguments []string) {
 	}
 }
 
+func TestTheSessionPolicySnapshotIsReplacedWholeUnderEveryLinkedLookup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux only, as in Rust")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	reviewer := filepath.Join(root, "reviewer-xdg")
+	directory := filepath.Join(root, "worker/mbx-config")
+	stage := func(text string) {
+		t.Helper()
+		command := core.NewCommandSpec("sh", []string{"-c", mbxConfigScript, "mj-mbx-config", directory, reviewer}).
+			WithSensitiveStdin([]byte(text))
+		if command.Env == nil {
+			command.Env = map[string]string{}
+		}
+		command.Env["HOME"] = home
+		output, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status != 0 {
+			t.Fatalf("status %d: %s", output.Status, lossyText(output.Stderr))
+		}
+	}
+	first := "[gc]\nmax_total_size = '500GiB'\n"
+	stage(first)
+	links := []string{
+		filepath.Join(home, ".config/mbx/config.toml"),
+		filepath.Join(reviewer, "mbx/config.toml"),
+	}
+	for _, link := range links {
+		if text, err := os.ReadFile(link); err != nil || string(text) != first {
+			t.Fatalf("%s = %q, %v", link, text, err)
+		}
+	}
+	// More than a pipe buffer, so the snapshot cannot be truncated by a
+	// reader that stops at 64 KiB.
+	second := "[gc]\nmax_total_size = '100GB'\n# " + strings.Repeat("x", 256*1024) + "\n"
+	stage(second)
+	for _, link := range links {
+		info, err := os.Lstat(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("%s is not a symlink", link)
+		}
+		if text, err := os.ReadFile(link); err != nil || string(text) != second {
+			t.Fatalf("%s holds %d bytes, %v", link, len(text), err)
+		}
+	}
+	file := filepath.Join(directory, "config.toml")
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := directoryInfo.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("directory mode %o", mode)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("mode %o", mode)
+	}
+	leftovers, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 1 {
+		t.Fatalf("no temporary snapshot files remain: %v", leftovers)
+	}
+}
+
 func TestOnlyMarkedMbxShimsAreRemoved(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux only, as in Rust")
@@ -51,8 +126,8 @@ func TestOnlyMarkedMbxShimsAreRemoved(t *testing.T) {
 	generated := filepath.Join(root, "generated")
 	mbxRunScript(t, installMbxShimsScript, []string{
 		generated,
-		"MBX_CARGO_SHIM_MODE=1\nMBX_CARGO_SHIM_PATH=$(command -v \"$0\")\nexport MBX_CARGO_SHIM_MODE MBX_CARGO_SHIM_PATH\nexec /cache/.mjolnir/bin/mbx \"$@\"",
-		"exec /cache/.mjolnir/bin/mbx \"$@\"",
+		"MBX_CARGO_SHIM_MODE=1\nMBX_CARGO_SHIM_PATH=$(command -v \"$0\")\nexport MBX_CARGO_SHIM_MODE MBX_CARGO_SHIM_PATH\nexec /var/lib/hel/workers/session/mbx \"$@\"",
+		"exec /var/lib/hel/workers/session/mbx \"$@\"",
 	})
 	for _, name := range []string{"cargo", "mbx"} {
 		script, err := os.ReadFile(filepath.Join(generated, name))
@@ -163,7 +238,7 @@ func TestLegacyDetectionErrorsAreReturnedToTheCaller(t *testing.T) {
 		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
 			Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer,
 		},
-	}, "/worker", "/cache/.mjolnir/config/mbx", nil)
+	}, "/worker", "/var/lib/hel/workers/session/mbx-config", nil)
 	if err == nil {
 		t.Fatal("a failed inspection succeeded")
 	}

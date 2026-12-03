@@ -585,7 +585,7 @@ func (d *DashboardState) notificationEntry(
 		sessionID: id,
 		level:     level,
 		title:     session.ListedTitle(),
-		project:   session.ProjectName(d.config.Get()),
+		project:   d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get()),
 		recency:   recency,
 		target:    target,
 		published: published,

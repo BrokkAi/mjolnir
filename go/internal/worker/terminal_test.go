@@ -114,13 +114,14 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reports := make(chan core.RuntimeEvent, 16)
+	reportsQueue := newRuntimeEventQueue(16)
+	reports := reportsQueue.receiver()
 	for index := range 4 {
 		registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
 	}
 
 	started := time.Now()
-	registry.Shutdown(context.Background(), reports)
+	registry.Shutdown(context.Background(), reportsQueue)
 	elapsed := time.Since(started)
 
 	if elapsed >= terminalReapTimeout*2 {

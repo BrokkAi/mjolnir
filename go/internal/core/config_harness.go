@@ -890,9 +890,10 @@ func (k HarnessKind) HomeEnv() string {
 	case HarnessKindMuse, HarnessKindOpenCode:
 		return "XDG_CONFIG_HOME"
 	case HarnessKindDsh:
-		// dsh-acp has no home of its own; its data directory holds its
-		// sessions and would otherwise default to `.dsh-acp` inside the
-		// directory it runs in.
+		// Mjolnir gives dsh-acp this data directory and gives the pinned
+		// DSH runtime a private `dsh-home` beneath it. Otherwise dsh-acp
+		// would keep sessions in `.dsh-acp` under its working directory,
+		// and DSH would use the target account's `~/.dsh`.
 		return "DSH_ACP_DATA_DIR"
 	case HarnessKindAntigravity:
 		return "MJ_ANTIGRAVITY_HOME"
@@ -1016,6 +1017,7 @@ func (k HarnessKind) APIKeyVariable() (string, bool) {
 func (k HarnessKind) LaunchOwnedEnvironment() [][2]string {
 	if k == HarnessKindDsh {
 		return [][2]string{
+			{"DSH_ACP_DSH_HOME", "native DSH state lives under the profile home"},
 			{"DSH_ACP_SYSTEM_PROMPT", "put DSH's instructions in AGENTS.md in the profile home"},
 			{"DSH_ACP_PERMISSION_MODE", "the target's permission mode decides it"},
 		}
@@ -1064,9 +1066,9 @@ func (k HarnessKind) AgentInstructionsFile() string {
 // for a profile.
 //
 // Every harness resolves user skills from a `skills/` directory under its
-// home, matching the provisioning allowlist the controller stages. dsh-acp
-// reads no skills; its tree is staged like every other harness's and stays
-// inert.
+// home, matching the provisioning allowlist the controller stages. DSH reads
+// `.agents/skills`, not the generated `skills/` tree; this tree is staged
+// like every other harness's and stays inert.
 func (k HarnessKind) SyncedSkillDirs() []string { return []string{"skills"} }
 
 // HarnessOwnedSkillPaths is the home-relative paths inside a synced skills
@@ -1082,7 +1084,8 @@ func (k HarnessKind) SyncedSkillDirs() []string { return []string{"skills"} }
 // its built-in skills in memory, Grok caches its bundled skills under
 // `bundled/skills/`, Muse writes its own under its data directory
 // (`.data/muse/skills/` in a Mjolnir home), and OpenCode embeds its built-in
-// skill. DSH reads no skills at all.
+// skill. DSH reads `.agents/skills`, which Mjolnir does not manage as part of
+// its generated `skills/` tree.
 func (k HarnessKind) HarnessOwnedSkillPaths() []string {
 	switch k {
 	case HarnessKindClaude:
@@ -1135,7 +1138,7 @@ func (k HarnessKind) InstallAdvice() string {
 	case HarnessKindClaude:
 		return "Install it with `npm install -g @anthropic-ai/claude-code`"
 	case HarnessKindDsh:
-		return "Install it with `npm install -g @brokkai/dsh-acp` (Node.js 22 or newer), or from a release archive at https://github.com/BrokkAi/dsh-acp/releases"
+		return "Install it with `npm install -g @brokkai/dsh-acp` (Node.js 24.9 or newer); the package includes the pinned DSH runtime. A release archive needs @deepseek-ai/dsh 0.2.2-rc.5 installed separately: https://github.com/BrokkAi/dsh-acp/releases"
 	}
 	return fmt.Sprintf("Install the %s CLI", k.DisplayName())
 }
@@ -1431,8 +1434,10 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		return []string{"sessions", "archived_sessions"}
 	case HarnessKindClaude:
 		return []string{"projects", "session-env", "file-history"}
-	case HarnessKindKimi, HarnessKindGrok, HarnessKindDsh:
+	case HarnessKindKimi, HarnessKindGrok:
 		return []string{"sessions"}
+	case HarnessKindDsh:
+		return []string{"sessions", "dsh-home/sessions"}
 	case HarnessKindMuse:
 		return []string{".data/muse/sessions"}
 	case HarnessKindOpenCode:
@@ -1924,10 +1929,8 @@ func installationHome(path string) string {
 	if err != nil {
 		expanded = path
 	}
-	if canonical, err := filepath.EvalSymlinks(expanded); err == nil {
-		if absolute, err := filepath.Abs(canonical); err == nil {
-			return absolute
-		}
+	if canonical, err := Canonicalize(expanded); err == nil {
+		return canonical
 	}
 	// Homes that are not present yet still have a stable lexical identity.
 	separator := string(filepath.Separator)

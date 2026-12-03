@@ -292,6 +292,8 @@ func ServeLatchRelay() {
 		var response core.RelayResponseEnvelope
 		_, reserving := request.Request.(core.RelayRequestReserveIdle)
 		_, operatorAway := request.Request.(core.RelayRequestSetOperatorAway)
+		readRetiredRequest, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
+		ackRetired, acknowledging := request.Request.(core.RelayRequestAckRetiredLogin)
 		restart, restarting := request.Request.(core.RelayRequestRestartHarnessInPlace)
 		switch {
 		case reserving && standInExists(filepath.Join(root, "upgrade-held-reviewer")):
@@ -308,6 +310,35 @@ func ServeLatchRelay() {
 				ProtocolVersion: request.ProtocolVersion,
 				Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: relay.OperationalState()}},
 			}
+		case readRetired || acknowledging:
+			workerRoot := root
+			if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+				workerRoot = string(staged)
+			}
+			var payload core.RelayResponsePayload
+			if readRetired {
+				deferred := relay.inPlaceMoveHoldActive()
+				if !deferred {
+					walPending, err := retiredLoginsDeferred(workerRoot)
+					standInMust(err, "check for a pending reload")
+					deferred = walPending
+				}
+				logins, hasMore := []core.RetiredLoginSnapshot{}, false
+				if !deferred {
+					var err error
+					logins, hasMore, err = readRetiredLoginsPage(workerRoot, readRetiredRequest.After, core.RetiredLoginPageRawBytes)
+					standInMust(err, "read retired logins")
+				}
+				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore, Deferred: deferred}
+			} else {
+				standInMust(ackRetiredLogin(workerRoot, ackRetired.ID, ackRetired.Fingerprint), "acknowledge a retired login")
+				payload = core.RelayResponsePayloadRetiredLoginAcknowledged{}
+			}
+			response = core.RelayResponseEnvelope{
+				RequestID:       request.RequestID,
+				ProtocolVersion: request.ProtocolVersion,
+				Body:            core.RelayResponseBodyOk{Payload: payload},
+			}
 		case restarting:
 			var body core.RelayResponseBody
 			restarted := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}}
@@ -322,11 +353,66 @@ func ServeLatchRelay() {
 				case decision == InPlaceHarnessRestartAlreadyRestarted:
 					body = restarted
 				default:
-					_ = restart.LaunchConfig.Write(filepath.Join(root, "launch.json"))
-					if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
+					workerRoot := root
+					if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+						workerRoot = string(staged)
+					}
+					promoted := func() error {
+						if restart.CandidateID != nil {
+							if _, err := validateReloadCandidate(workerRoot, *restart.CandidateID, restart.OperationID, restart.ExpectedStoreID); err != nil {
+								return err
+							}
+							pending := core.PendingInPlaceReload{
+								OperationID:     restart.OperationID,
+								ExpectedStoreID: restart.ExpectedStoreID,
+								CandidateID:     *restart.CandidateID,
+							}
+							if err := commitPendingReload(workerRoot, &pending); err != nil {
+								return err
+							}
+							if err := relay.markInPlaceHarnessCommitted(restart.OperationID, restart.ExpectedStoreID); err != nil {
+								return err
+							}
+							_, err := applyCommittedReload(workerRoot, &pending)
+							return err
+						}
+						return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
+					}()
+					if promoted != nil {
+						panic(fmt.Sprintf("stand-in candidate promotion failed: %v", promoted))
+					}
+					if standInExists(filepath.Join(root, "fail-in-place-after-commit")) {
+						message := "replacement harness failed after commit"
+						standInMust(relay.markInPlaceHarnessFailedAfterCommit(restart.OperationID, restart.ExpectedStoreID, message),
+							"record the failure after commit")
+						exit, err := json.Marshal(struct {
+							Reason                string `json:"reason"`
+							HarnessStartupFailure struct {
+								Message string `json:"message"`
+							} `json:"harness_startup_failure"`
+						}{Reason: message, HarnessStartupFailure: struct {
+							Message string `json:"message"`
+						}{message}})
+						standInMust(err, "encode the worker exit")
+						standInMust(os.WriteFile(filepath.Join(workerRoot, core.WorkerExitFile), exit, 0o666), "write the worker exit")
+						body = core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal, message, false,
+							core.RelayErrorDetailReloadFailedAfterCommit{OperationID: restart.OperationID})}
+					} else if err := relay.markInPlaceHarnessRestarted(restart.OperationID, restart.ExpectedStoreID); err != nil {
 						body = core.RelayError(core.RelayErrorCodeInternal,
 							fmt.Sprintf("complete in-place harness restart: %v", err), false, nil)
 					} else {
+						lost := filepath.Join(root, "lose-in-place-restart-reply")
+						if standInExists(lost) {
+							standInMust(os.Remove(lost), "remove the lost reply marker")
+							os.Exit(0)
+						}
+						// The reply is still coming when the controller leaves.
+						stalled := filepath.Join(root, "stall-in-place-restart-reply")
+						if standInExists(stalled) {
+							standInMust(os.Remove(stalled), "remove the stalled reply marker")
+							time.Sleep(3 * time.Second)
+							os.Exit(0)
+						}
 						body = restarted
 					}
 				}
@@ -913,7 +999,7 @@ func ServeLeasedRelay() {
 			case err == nil:
 				var pending core.GuardianReviewRequest
 				standInMust(json.Unmarshal(body, &pending), "decode the stand-in guardian request")
-				requests = append(requests, pending)
+				requests = append(requests, pending.ForProtocol(request.ProtocolVersion))
 			case !errors.Is(err, fs.ErrNotExist):
 				panic(fmt.Sprintf("read stand-in guardian queue: %v", err))
 			}
@@ -1157,6 +1243,8 @@ func policyTestOptions() []acpschema.SessionConfigOption {
 func SeedSourceRelay(workerRoot string) string {
 	sourceRelay := filepath.Join(filepath.Dir(workerRoot), "source-relay")
 	standInMust(os.MkdirAll(sourceRelay, 0o777), "create the source relay")
+	standInMust(os.WriteFile(filepath.Join(sourceRelay, "staged-worker-root"), []byte(workerRoot), 0o666),
+		"record the staged worker root")
 	seed, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
 	standInMust(err, "open the source relay")
 	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session", Resumed: true})
@@ -1164,6 +1252,42 @@ func SeedSourceRelay(workerRoot string) string {
 	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	standInMust(err, "record the configured session")
 	return sourceRelay
+}
+
+// SeedInPlaceHold leaves operationID's dispatch hold on the source relay,
+// with its reload started when reloadStarted: what a worker holds after a
+// Move's reply was lost.
+func SeedInPlaceHold(sourceRelay, operationID string, reloadStarted bool) {
+	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
+	standInMust(err, "open the source relay")
+	store := *relay.OperationalState().StoreID
+	held := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "seed-hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestHoldInPlaceMoveDispatch{
+			OperationID:     operationID,
+			ExpectedStoreID: store,
+		},
+	})
+	if _, ok := held.Body.(core.RelayResponseBodyOk); !ok {
+		panic(fmt.Sprintf("hold the in-place move dispatch: %#v", held.Body))
+	}
+	if reloadStarted {
+		if _, refusal := relay.admitInPlaceHarnessRestart(operationID, store); refusal != nil {
+			panic(fmt.Sprintf("admit the in-place harness restart: %#v", refusal))
+		}
+		standInMust(relay.markInPlaceHarnessRestarted(operationID, store), "mark the harness restarted")
+	}
+}
+
+// SeedFailedAfterCommitHold leaves operationID's hold with its reload
+// failed after commit.
+func SeedFailedAfterCommitHold(sourceRelay, operationID string) {
+	SeedInPlaceHold(sourceRelay, operationID, false)
+	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
+	standInMust(err, "open the source relay")
+	store := *relay.OperationalState().StoreID
+	standInMust(relay.markInPlaceHarnessFailedAfterCommit(operationID, store, "startup failed"), "mark the reload failed after commit")
 }
 
 // KeepQuestionLive keeps a stand-in harness's real responder registration

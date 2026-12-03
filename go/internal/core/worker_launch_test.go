@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,9 +92,32 @@ func TestLegacyCPUWireAndLaunchDefaultToProcessTree(t *testing.T) {
 	}
 }
 
+// writable_directories is a #[serde(default)] list of paths: absent reads
+// empty, and serde refuses null for the list and for an entry.
+func TestWritableDirectoriesRefuseNullAsSerdeDoes(t *testing.T) {
+	if launch := workerLaunchMustDecode(t, workerLaunchJSON()); len(launch.WritableDirectories) != 0 {
+		t.Fatalf("%q", launch.WritableDirectories)
+	}
+	listed := workerLaunchJSON()
+	listed["writable_directories"] = []any{"/workspace/owner"}
+	if launch := workerLaunchMustDecode(t, listed); !slices.Equal(launch.WritableDirectories, []string{"/workspace/owner"}) {
+		t.Fatalf("%q", launch.WritableDirectories)
+	}
+	for _, refused := range []any{nil, []any{nil}, []any{"/a", nil}} {
+		launch := workerLaunchJSON()
+		launch["writable_directories"] = refused
+		if _, err := workerLaunchFromValue[WorkerLaunchConfig](t, launch); err == nil {
+			t.Fatalf("%v was accepted", refused)
+		}
+	}
+}
+
 func TestWorkerLaunchRenamedOrchestratorFieldsKeepTheStrictLegacyWireShape(t *testing.T) {
 	launch := workerLaunchMustDecode(t, workerLaunchJSON())
 	baseline := workerLaunchToValue(t, launch)
+	if _, ok := baseline["suspend_capture"]; ok {
+		t.Fatal("an absent suspend capture was written")
+	}
 	for _, flags := range [][2]bool{{true, false}, {false, true}} {
 		orchestrator, enabled := flags[0], flags[1]
 		launch.Orchestrator = orchestrator
@@ -327,6 +351,50 @@ func TestSavedLaunchDropsTheRetiredBifrostBinary(t *testing.T) {
 	_, saved := workerLaunchReadRewrite(t, "bifrost_binary", "/usr/local/bin/bifrost")
 	if _, ok := saved["bifrost_binary"]; ok {
 		t.Fatal("retired Bifrost binary was written")
+	}
+}
+
+// launch.json is read by Rust workers and daemons, so its bytes must be
+// serde_json's: serde escapes only the quote, the backslash and control
+// characters, where encoding/json also escapes <, >, &, U+2028 and U+2029.
+func TestALaunchFileWritesSuspendCaptureTextAsSerdeDoes(t *testing.T) {
+	launch := workerLaunchMustDecode(t, workerLaunchJSON())
+	checkout := "/workspace/a<b>&c\u2028d\u2029"
+	launch.SuspendCapture = &SuspendCapture{Operation: "op<1>&", Checkout: checkout, ChildSessions: []string{"child&<>"}}
+	launch.Environment = map[string]string{"QUERY": "a=1&b=<2>"}
+	path := filepath.Join(t.TempDir(), "launch.json")
+	if err := launch.Write(path); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "  \"suspend_capture\": {\n" +
+		"    \"operation\": \"op<1>&\",\n" +
+		"    \"checkout\": \"" + checkout + "\",\n" +
+		"    \"child_sessions\": [\n" +
+		"      \"child&<>\"\n" +
+		"    ]\n" +
+		"  },\n"
+	if !strings.Contains(string(body), want) {
+		t.Fatalf("suspend capture not written as serde writes it:\n%s", body)
+	}
+	if !strings.Contains(string(body), "\"QUERY\": \"a=1&b=<2>\"") {
+		t.Fatalf("environment not written as serde writes it:\n%s", body)
+	}
+	for _, escape := range []string{"\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"} {
+		if strings.Contains(string(body), escape) {
+			t.Fatalf("launch.json holds %s, which serde never writes:\n%s", escape, body)
+		}
+	}
+	reread, err := WorkerLaunchConfigRead(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reread.SuspendCapture, launch.SuspendCapture) {
+		t.Fatalf("reread %#v", reread.SuspendCapture)
 	}
 }
 

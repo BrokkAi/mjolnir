@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -170,13 +171,15 @@ func TestEmptyNativeArtifactsAllowedOnlyForUnpromptedSessions(t *testing.T) {
 	}
 }
 
-// dsh-acp writes `sessions/<id>.json` atomically through a `.<id>.*.tmp`
-// file and refuses `session/load` from any directory but the one the record
-// names. A checkpoint keeps the record alone, and a restore at another
-// workspace path names that path while keeping the rest of the record as it
-// was.
-func TestDshCheckpointKeepsTheSessionRecordAndRestoresItAtTheNewWorkspace(t *testing.T) {
+// dsh-acp writes an ACP projection at `sessions/<id>.json`, while native DSH
+// writes `dsh-home/sessions/<project-key>/<id>/session.v4.jsonl.zstd`. Both
+// refuse a different workspace path. A checkpoint keeps both records, and a
+// restore rewrites the projection and native log for its new workspace.
+func TestDshCheckpointRelocatesTheProjectionAndNativeLog(t *testing.T) {
 	const dshNative = "dsh-a17182fbf3f34a218842f9d5abb0702f"
+	if key := checkpointMust(dshProjectKey("/tmp/a b😀"))(t); key != "--tmp-a~0020b~D83D~DE00--" {
+		t.Fatalf("project key = %s", key)
+	}
 	// A record as dsh-acp 0.2.0 wrote it, with its system prompt shortened.
 	record := `{
 		"id": "` + dshNative + `",
@@ -210,24 +213,84 @@ func TestDshCheckpointKeepsTheSessionRecordAndRestoresItAtTheNewWorkspace(t *tes
 	checkpointWriteFile(t, filepath.Join(sessions, "."+dshNative+".0f3c.tmp"), []byte(`{"id"`))
 	checkpointWriteFile(t, filepath.Join(sessions, "dsh-another.json"), []byte("{}"))
 	checkpointWriteFile(t, filepath.Join(temp, "AGENTS.md"), []byte("instructions"))
+	nativeHeader := jsonvalue.Object{
+		{Key: "type", Value: "session"},
+		{Key: "version", Value: json.Number("4")},
+		{Key: "id", Value: dshNative},
+		{Key: "createdAt", Value: json.Number("1")},
+		{Key: "cwd", Value: "/old/workspace/project"},
+		{Key: "isSeeded", Value: false},
+		{Key: "delegationDepth", Value: json.Number("0")},
+	}
+	nativeEvents := []byte("{\"type\":\"session/end-seed\",\"seq\":0,\"time\":1,\"data\":{}}\n")
+	oldKey := checkpointMust(dshProjectKey("/old/workspace/project"))(t)
+	nativeRelative := core.Join(core.Join(core.Join(core.Join("dsh-home", "sessions"), oldKey), dshNative), "session.v4.jsonl.zstd")
+	checkpointMkdirAll(t, filepath.Join(temp, filepath.Dir(nativeRelative)))
+	headerLine := checkpointMust(jsonvalue.Marshal(nativeHeader))(t)
+	headerLine = append(headerLine, '\n')
+	encoder := checkpointMust(zstd.NewWriter(nil))(t)
+	defer encoder.Close()
+	nativeLog := encoder.EncodeAll(headerLine, nil)
+	nativeLog = encoder.EncodeAll(nativeEvents, nativeLog)
+	checkpointWriteFile(t, filepath.Join(temp, nativeRelative), nativeLog)
+	otherNative := core.Join(core.Join(core.Join(core.Join("dsh-home", "sessions"), oldKey), "dsh-another"), "session.v4.jsonl.zstd")
+	checkpointMkdirAll(t, filepath.Join(temp, filepath.Dir(otherNative)))
+	checkpointWriteFile(t, filepath.Join(temp, otherNative), []byte("another session"))
 
 	artifacts := checkpointMust(CollectNativeArtifacts(core.HarnessKindDsh, temp, dshNative, false))(t)
-	relative := core.Join("sessions", dshNative+".json")
-	if !checkpointSamePaths(artifactPaths(artifacts), []string{relative}) {
+	projection := core.Join("sessions", dshNative+".json")
+	expectedPaths := []string{projection, nativeRelative}
+	slices.SortFunc(expectedPaths, checkpointPathCompare)
+	if !checkpointSamePaths(artifactPaths(artifacts), expectedPaths) {
 		t.Fatalf("artifacts = %v", artifactPaths(artifacts))
 	}
+	artifactAt := func(relative string) *core.NativeArtifact {
+		t.Helper()
+		for index := range artifacts {
+			if checkpointPathEqual(artifacts[index].RelativePath, relative) {
+				return &artifacts[index]
+			}
+		}
+		t.Fatalf("no artifact at %s", relative)
+		return nil
+	}
 
-	moved := filepath.Join(temp, "moved")
-	if path := checkpointMust(restoredNativeRelativePath(core.HarnessKindDsh, relative, &moved))(t); !checkpointPathEqual(path, relative) {
+	moved := filepath.Join(temp, "moved workspace")
+	if path := checkpointMust(restoredNativeRelativePath(core.HarnessKindDsh, projection, &moved))(t); !checkpointPathEqual(path, projection) {
 		t.Fatalf("relative path = %s", path)
 	}
-	restoredBytes := checkpointMust(restoredNativeArtifactBytes(core.HarnessKindDsh, relative, artifactBytes(t, &artifacts[0]), &moved, temp))(t)
+	restoredBytes := checkpointMust(restoredNativeArtifactBytes(core.HarnessKindDsh, dshNative, projection, artifactBytes(t, artifactAt(projection)), &moved, temp))(t)
 	restored := checkpointMust(jsonvalue.Parse(restoredBytes))(t)
 	expectedValue := checkpointMust(jsonvalue.Parse([]byte(record)))(t)
 	expected := expectedValue.(jsonvalue.Object)
 	expected.Set("cwd", moved)
 	if !jsonvalue.Equal(restored, expected) {
 		t.Fatalf("restored = %s", restoredBytes)
+	}
+
+	movedNative := core.Join(core.Join(core.Join(core.Join("dsh-home", "sessions"), checkpointMust(dshProjectKey(moved))(t)), dshNative), "session.v4.jsonl.zstd")
+	if path := checkpointMust(restoredNativeRelativePath(core.HarnessKindDsh, nativeRelative, &moved))(t); !checkpointPathEqual(path, movedNative) {
+		t.Fatalf("native relative path = %s, want %s", path, movedNative)
+	}
+	restoredNative := checkpointMust(restoredNativeArtifactBytes(core.HarnessKindDsh, dshNative, nativeRelative, artifactBytes(t, artifactAt(nativeRelative)), &moved, temp))(t)
+	decoder := checkpointMust(zstd.NewReader(nil))(t)
+	defer decoder.Close()
+	unpacked := checkpointMust(decoder.DecodeAll(restoredNative, nil))(t)
+	newline := bytes.IndexByte(unpacked, '\n')
+	if newline < 0 {
+		t.Fatalf("restored native log has no header line: %q", unpacked)
+	}
+	header, events := unpacked[:newline], unpacked[newline+1:]
+	headerValue := checkpointMust(jsonvalue.Parse(header))(t)
+	headerObject, ok := headerValue.(jsonvalue.Object)
+	if !ok {
+		t.Fatalf("header = %s", header)
+	}
+	if cwd, _ := headerObject.Get("cwd"); cwd != moved {
+		t.Fatalf("header cwd = %v, want %s", cwd, moved)
+	}
+	if !bytes.Equal(events, nativeEvents) {
+		t.Fatalf("events = %q", events)
 	}
 }
 
@@ -260,7 +323,7 @@ func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
              refresh_token text, token_expiry integer, time_created integer, time_updated integer);
          CREATE TABLE control_account (email text, url text, access_token text, refresh_token text,
              token_expiry integer, active integer, time_created integer, time_updated integer);
-         CREATE TABLE session_v2 (id text PRIMARY KEY, title text);`)
+         CREATE TABLE session_v2 (id text PRIMARY KEY, title text, directory text);`)
 	credential := func(id, key string) {
 		execTestDatabase(t, live,
 			"INSERT INTO credential VALUES (?1, 'deepseek', 'DeepSeek', ?2, NULL, NULL, 1, 1, 1)",
@@ -273,12 +336,12 @@ func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
 	execTestDatabase(t, live,
 		"INSERT INTO control_account VALUES ('me@example.com', 'https://opencode.ai', ?1, ?2, 0, 1, 1, 1)",
 		secrets[1], secrets[2])
-	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_old', 'in the file')")
+	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_old', 'in the file', '/work/app')")
 	// These logins reach the database file itself; the newest login and
 	// session are only in the log.
 	execTestDatabase(t, live, "PRAGMA wal_checkpoint(TRUNCATE);")
 	credential("cred_newer", secrets[3])
-	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_live', 'still in the log')")
+	execTestDatabase(t, live, "INSERT INTO session_v2 VALUES ('ses_live', 'still in the log', '/work/app')")
 	if info := checkpointMust(os.Stat(filepath.Join(data, "opencode.db-wal")))(t); info.Size() == 0 {
 		t.Fatal("the newest pages are not in the log")
 	}
@@ -979,6 +1042,7 @@ func TestRestoreRewritesGrokCwdKeyAndSessionSummaryForTargetWorkspace(t *testing
 
 	summary := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindGrok,
+		native,
 		path,
 		[]byte(`{"info":{"id":"01a00c3a","cwd":"/home/jonathan/Projects/app"},"grok_home":"/home/jonathan/.grok","num_messages":3}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -997,6 +1061,7 @@ func TestRestoreRewritesGrokCwdKeyAndSessionSummaryForTargetWorkspace(t *testing
 	// Transcript files travel unchanged.
 	history := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindGrok,
+		native,
 		"sessions/%2Fworkspace%2Fapp/"+native+"/chat_history.jsonl",
 		[]byte(`{"role":"user"}`+"\n"),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -1055,6 +1120,7 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 	}
 	rewritten := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindGrok,
+		native,
 		summary,
 		[]byte(`{"info":{"id":"`+native+`","cwd":"/old/project/.mj/clones/s1/"},"grok_home":"/old/profile"}`),
 		&launchCwd,
@@ -1075,6 +1141,7 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 	}
 	state := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		native,
 		"sessions/key/session_"+native+"/state.json",
 		[]byte(`{"workDir":"/old"}`),
 		&launchCwd,
@@ -1249,6 +1316,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 	}
 	state := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		checkpointTestNative,
 		path,
 		[]byte(`{"workDir":"/home/jonathan/Projects/kimi-code","cwd":"/home/jonathan/Projects/kimi-code"}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -1262,6 +1330,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 	}
 	registry := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		checkpointTestNative,
 		"workspaces.json",
 		[]byte(`{"version":1,"deleted_workspace_ids":[],"workspaces":{"wd_kimi-code_78153cfca00c":{"root":"/home/jonathan/Projects/kimi-code","name":"kimi-code"}}}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),
@@ -1276,6 +1345,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 
 	index := checkpointMust(restoredNativeArtifactBytes(
 		core.HarnessKindKimi,
+		checkpointTestNative,
 		"session_index.jsonl",
 		[]byte(`{"sessionId":"session_1b6c3192-2480-48e0-8f49-4b8a1572f5b2","workDir":"/home/jonathan/Projects/kimi-code","sessionDir":"/home/jonathan/.kimi-code/sessions/wd_kimi-code_78153cfca00c/session_1b6c3192-2480-48e0-8f49-4b8a1572f5b2"}`),
 		targetPrimaryCwd("app", repositories, "/workspace"),

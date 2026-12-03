@@ -42,7 +42,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 	var help []chat.Line
 	// Only what is there is listed; what is not is named under the table.
 	offered := dashboard.offeredTargetIndices()
-	selectedRow := dashboard.targetRow(wizard.Target())
+	selectedRow := dashboard.targetRow(wizard.Target(dashboard))
 	config := dashboard.config.Get()
 	var rows []PickerChoice
 	for index, id := range wizardsSortedTargetIDs(config) {
@@ -50,7 +50,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 			continue
 		}
 		target := config.Targets[id]
-		selected := index == wizard.Target()
+		selected := index == wizard.Target(dashboard)
 		rejection, rejected := wizard.TargetRejection(dashboard, id)
 		cpu, memory := "—", "—"
 		if allocation := wizard.ResourceAllocation(); allocation != nil && selected && targetIsSized(target) {
@@ -188,7 +188,15 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []Picker
 				arrow = ">"
 			}
 			headingStyle := chat.Style{}.Foreground(providerAccent(item.Provider)).Bold()
-			profileCell, weekly, fiveHour := predictedCells(dashboard.predictedProviderProfile(item.Provider))
+			var profileID string
+			var predicted bool
+			if !expanded && wizard.effectiveFocusedProvider(dashboard) == nil &&
+				wizard.providerOfChoice(dashboard) == item.Provider {
+				profileID, predicted = wizard.profile.ID, !wizard.profile.AutoPrimary
+			} else {
+				profileID, predicted = dashboard.predictedProviderProfile(item.Provider)
+			}
+			profileCell, weekly, fiveHour := predictedCells(profileID, predicted)
 			rows = append(rows, pickerChoiceTable([]PickerCell{
 				pickerCellBlank(),
 				pickerCellStyled(arrow+" "+strings.ToUpper(item.Provider.DisplayName()), headingStyle),
@@ -318,14 +326,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		return
 	}
 	if wizard.step == WizardStepReview {
-		targetID := nthKey(config.Targets, wizard.target)
+		targetID := wizard.target
 		rawProject := core.IsBareProjectTarget(config.Targets[targetID])
 		title := fmt.Sprintf(" New session · %s review ", stepCounter(4, 4, targetHidden, wizard))
 		bundleID := ""
 		if !rawProject {
 			bundleID = nthBundleKey(config, dashboard.launchRecency, wizard.bundle)
 		}
-		options, hasOptions := wizard.selectedWorktreeOptions(config)
+		options, hasOptions := wizard.selectedWorktreeOptions()
 		// Isolated targets always provide the workspace, so the choice only
 		// exists for a bare project directory.
 		var worktree *reviewWizardWorktree
@@ -349,7 +357,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		_, subagentError := wizard.subagents.error()
 		var reviewNotice *string
-		if rawProject && wizard.selectedReviewTurnsOff(config) {
+		if rawProject && wizard.selectedReviewTurnsOff() {
 			notice := core.PlainDirectoryReviewOff
 			reviewNotice = &notice
 		}
@@ -390,7 +398,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		return
 	}
 	if wizard.step == WizardStepMounts {
-		renderMountWizard(frame, area, dashboard, wizard.target, &wizard.mounts, form, " Add attached directory ", surfaces)
+		renderMountWizard(frame, area, dashboard, wizard.Target(dashboard), &wizard.mounts, form, " Add attached directory ", surfaces)
 		form.EndFrame(initial)
 		return
 	}
@@ -526,7 +534,7 @@ func renderNewWizardProjectDirectory(
 ) {
 	form := &wizard.form
 	config := dashboard.config.Get()
-	targetID := nthKey(config.Targets, wizard.target)
+	targetID := wizard.target
 	_, local := config.Targets[targetID].(core.TargetTemplateLocalBare)
 	popup := wizardModal(frame, surfaces, area)
 	width := max(popup.Dx()-4, 0)
@@ -826,8 +834,8 @@ func wizardsContentRaw(content []any) []json.RawMessage {
 
 func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, view ReviewWizardView, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
-	target := config.Targets[view.targetID]
-	canAttach := core.OffersAttachedDirectories(target)
+	target, targetPresent := config.Targets[view.targetID]
+	canAttach := targetPresent && target != nil && core.OffersAttachedDirectories(target)
 	muted := chat.Muted()
 	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error)
@@ -848,7 +856,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.LineFrom(
 			chat.StyledSpan("Target: ", muted),
 			chat.StyledSpan(view.targetID, chat.Style{}.Foreground(chat.ThemePalette().Accent)),
-			chat.StyledSpan(fmt.Sprintf(" (%s)", targetLabel(target)), muted),
+			chat.StyledSpan(reviewTargetLabel(target), muted),
 		),
 		chat.LineFrom(
 			chat.StyledSpan("Compute: ", muted),
@@ -1349,7 +1357,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	var protection string
 	switch target.(type) {
 	case core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer:
-		protection = "Apple Container has no :O overlay mode; each extra bind is read-only."
+		protection = "Apple container mounts copy-on-write attachments read-only. Read-write is available."
 	case core.TargetTemplateLocalPodman, core.TargetTemplateSshPodman:
 		protection = "Podman uses :O copy-on-write overlays; read-only skips the overlay."
 	case core.TargetTemplateLocalDocker, core.TargetTemplateSshDocker:
@@ -1362,6 +1370,9 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		protection = "Nitro sandboxes cannot attach host directories; these are dropped when the session starts."
 	default:
 		panic("bare targets do not attach resources")
+	}
+	if reason, ok := mounts.overlayUnavailable(); ok {
+		protection = reason
 	}
 	lines := []chat.Line{
 		chat.RawLine(fmt.Sprintf("Target: %s (%s)", targetID, targetLabel(target))),
@@ -1702,4 +1713,13 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		&wizard.form,
 		surfaces,
 	)
+}
+
+// reviewTargetLabel is the review's " (label)" after the target id, empty
+// when the target left the configuration.
+func reviewTargetLabel(target core.TargetTemplate) string {
+	if target == nil {
+		return ""
+	}
+	return fmt.Sprintf(" (%s)", targetLabel(target))
 }

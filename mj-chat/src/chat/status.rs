@@ -466,7 +466,8 @@ impl ChatState {
 
     /// Whether the transcript or task clocks differ from the last drawn frame.
     pub fn clock_changed(&self) -> bool {
-        self.last_clock_text.as_deref() != Some(self.clock_text(epoch_seconds()).as_str())
+        self.transcript_day_changed()
+            || self.last_clock_text.as_deref() != Some(self.clock_text(epoch_seconds()).as_str())
     }
 
     pub(crate) fn clock_text(&self, now: u64) -> String {
@@ -644,7 +645,7 @@ impl ChatState {
     }
 
     pub(super) fn set_connection_notice(&mut self, text: impl Into<String>) {
-        self.connection_feedback = Some(sanitize_terminal_text(&text.into()));
+        self.connection_feedback = Some(mj_core::transcript::sanitize_terminal_line(&text.into()));
     }
 
     /// Feedback local to this conversation, independent of dashboard notices.

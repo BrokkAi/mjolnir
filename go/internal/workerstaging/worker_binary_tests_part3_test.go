@@ -85,6 +85,86 @@ func TestASessionWithoutProjectMemoryLaunchesWithoutMemory(t *testing.T) {
 	}
 }
 
+// A borrowed child that moves into a subdirectory (or elsewhere) keeps the
+// directories it left writable, apart from additional directories: review
+// discovery and Muse's single-repository check read that list.
+func TestBorrowedChildWorkingDirectoryKeepsLeftRootsOutOfAdditionalDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	}
+	directory := t.TempDir()
+	project := filepath.Join(directory, "project")
+	makeFixtureDir(t, project)
+	elsewhere := filepath.Join(directory, "elsewhere")
+
+	launch := func(kind core.HarnessKind, workingDirectories []string) (core.WorkerLaunchConfig, error) {
+		t.Helper()
+		sessionID := "00000000000000000000000000000abc"
+		workerRoot := filepath.Join(directory, "workers", sessionID)
+		backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+		profile := core.NewHarnessProfile(kind, filepath.Join(directory, kind.ID()+"-home"))
+		session := store.CheckpointTestSession(sessionID)
+		session.HarnessKind = kind
+		session.LastProfile = kind.ID()
+		session.TargetTemplateID = "localhost"
+		session.ProjectDirectory = &project
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+		settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		config := core.DefaultConfig()
+		launched, _, _, err := WorkerLaunchConfig(&session, &profile, nil, &backend, LaunchWorkspace{
+			SessionID:          sessionID,
+			WorkingDirectories: workingDirectories,
+		}, &settings, &config)
+		return launched, err
+	}
+	mustLaunch := func(kind core.HarnessKind, workingDirectories ...string) core.WorkerLaunchConfig {
+		t.Helper()
+		launched, err := launch(kind, workingDirectories)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launched
+	}
+
+	// Nested relative steps keep the owner root and the intermediate one.
+	launched := mustLaunch(core.HarnessKindCodex, "crates", "foo")
+	if !core.PathEqual(launched.Cwd, filepath.Join(project, "crates/foo")) {
+		t.Fatalf("cwd %s", launched.Cwd)
+	}
+	if want := []string{project, filepath.Join(project, "crates")}; !reflect.DeepEqual(launched.WritableDirectories, want) {
+		t.Fatalf("writable %q, want %q", launched.WritableDirectories, want)
+	}
+	if len(launched.AdditionalDirectories) != 0 {
+		t.Fatalf("additional %q", launched.AdditionalDirectories)
+	}
+
+	// An absolute step leaves the owner root behind; a repeated step adds no
+	// directory twice.
+	launched = mustLaunch(core.HarnessKindClaude, elsewhere, ".", "sub")
+	// Path equality, as Rust compares a PathBuf: `elsewhere/./sub` is it.
+	if !core.PathEqual(launched.Cwd, filepath.Join(elsewhere, "sub")) {
+		t.Fatalf("cwd %s", launched.Cwd)
+	}
+	if want := []string{project, elsewhere}; !reflect.DeepEqual(launched.WritableDirectories, want) {
+		t.Fatalf("writable %q, want %q", launched.WritableDirectories, want)
+	}
+	if len(launched.AdditionalDirectories) != 0 {
+		t.Fatalf("additional %q", launched.AdditionalDirectories)
+	}
+
+	// Muse takes one workspace root, and the preserved ones are not counted
+	// among the roots it refuses.
+	launched = mustLaunch(core.HarnessKindMuse, "crates")
+	if want := []string{project}; !reflect.DeepEqual(launched.WritableDirectories, want) {
+		t.Fatalf("writable %q, want %q", launched.WritableDirectories, want)
+	}
+
+	// A session that did not move owes nothing extra.
+	if launched := mustLaunch(core.HarnessKindCodex); len(launched.WritableDirectories) != 0 {
+		t.Fatalf("writable %q", launched.WritableDirectories)
+	}
+}
+
 func TestProjectMemoryReplicaIsSeparateFromControllerAttachmentDirectories(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")

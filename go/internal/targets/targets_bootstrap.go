@@ -82,6 +82,19 @@ func BootstrapProbePlan(boundary ExecutionBoundary, harness HarnessProbe) (core.
 	return core.CommandPlan{Description: "probe reusable target tools", Commands: commands}, nil
 }
 
+// containerHomeInitSteps are the shell steps that make the configured user's
+// HOME exist with the right owner. They run `mj_home_engine` (the container
+// engine) against `$container`. Container creation on an SSH Podman host
+// runs them inside its own script; InitializeContainerHome runs them after
+// every other way of creating a container. This is the one text of the
+// steps.
+const containerHomeInitSteps = `owner=$(mj_home_engine exec "$container" sh -c 'printf "%s:%s" "$(id -u)" "$(id -g)"')
+# The slash sentinel preserves even a HOME ending with newlines through $().
+home=$(mj_home_engine exec "$container" sh -c 'printf "%s/" "${HOME:?container HOME is unset}"')
+home=${home%/}
+mj_home_engine exec --user 0 "$container" sh -c 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"' mj-home "$home" "$owner"
+`
+
 // InitializeContainerHome completes container creation before clone/profile
 // staging can write HOME. Query as the configured container user, then
 // create/chown as container root. This also handles images whose non-root
@@ -100,18 +113,11 @@ func InitializeContainerHome(locator *core.TargetsTargetLocator, executor core.C
 	if !ok {
 		panic("container target")
 	}
-	script := fmt.Sprintf(`set -eu
-mj_home_engine() { %s "$@"; }
-container=$1
-owner=$(mj_home_engine exec "$container" sh -c 'printf "%%s:%%s" "$(id -u)" "$(id -g)"')
-# The slash sentinel preserves even a HOME ending with newlines through $().
-home=$(mj_home_engine exec "$container" sh -c 'printf "%%s/" "${HOME:?container HOME is unset}"')
-home=${home%%/}
-mj_home_engine exec --user 0 "$container" sh -c 'set -eu; mkdir -p -- "$1"; chown -- "$2" "$1"' mj-home "$home" "$owner"
-`, core.EngineShellWords(engine))
+	script := fmt.Sprintf("set -eu\nmj_home_engine() { %s \"$@\"; }\ncontainer=$1\n", core.EngineShellWords(engine)) +
+		containerHomeInitSteps
 	command := core.NewCommandSpec("sh", []string{"-c", script, "mj-container-home", locator.ContainerID})
 	if ssh != nil {
-		command = commandOverSSH(core.SshTrafficClassControl, command, ssh)
+		command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 	}
 	command = command.WithPurpose("initialize session container home").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageProvisioning})
@@ -132,7 +138,7 @@ func InstallGitPlan(boundary ExecutionBoundary) core.CommandPlan {
 	var script string
 	switch boundary.(type) {
 	case ExecutionBoundaryContainer, ExecutionBoundarySshContainer:
-		script = "set -eu; if ! command -v git >/dev/null 2>&1 || ! command -v gh >/dev/null 2>&1; then SUDO=''; if [ \"$(id -u)\" != 0 ]; then command -v sudo >/dev/null 2>&1 && sudo -n true || { echo 'Git and GitHub CLI installation requires root or passwordless sudo' >&2; exit 1; }; SUDO='sudo -n'; fi; if command -v apt-get >/dev/null 2>&1; then $SUDO apt-get update; $SUDO apt-get install -y git gh ca-certificates curl; elif command -v dnf >/dev/null 2>&1; then $SUDO dnf install -y git gh ca-certificates curl; elif command -v yum >/dev/null 2>&1; then $SUDO yum install -y git gh ca-certificates curl; elif command -v apk >/dev/null 2>&1; then $SUDO apk add --no-cache git github-cli ca-certificates curl; else echo 'Unsupported package manager; install Git and GitHub CLI in the image' >&2; exit 1; fi; fi; git config --global credential.https://github.com.helper '!gh auth git-credential'; git config --global credential.https://gist.github.com.helper '!gh auth git-credential'"
+		script = "set -eu; if ! command -v git >/dev/null 2>&1 || ! gh --version >/dev/null 2>&1; then SUDO=''; if [ \"$(id -u)\" != 0 ]; then command -v sudo >/dev/null 2>&1 && sudo -n true || { echo 'Git and GitHub CLI installation requires root or passwordless sudo' >&2; exit 1; }; SUDO='sudo -n'; fi; if command -v apt-get >/dev/null 2>&1; then $SUDO apt-get update; $SUDO apt-get install -y git gh ca-certificates curl; elif command -v dnf >/dev/null 2>&1; then $SUDO dnf install -y git gh ca-certificates curl; elif command -v yum >/dev/null 2>&1; then $SUDO yum install -y git gh ca-certificates curl; elif command -v apk >/dev/null 2>&1; then $SUDO apk add --no-cache git github-cli ca-certificates curl; else echo 'Unsupported package manager; install Git and GitHub CLI in the image' >&2; exit 1; fi; fi; git config --global credential.https://github.com.helper '!gh auth git-credential'; git config --global credential.https://gist.github.com.helper '!gh auth git-credential'"
 	default:
 		script = "set -eu; if command -v git >/dev/null 2>&1; then exit 0; fi; SUDO=''; if [ \"$(id -u)\" != 0 ]; then command -v sudo >/dev/null 2>&1 && sudo -n true || { echo 'Git installation requires root or passwordless sudo' >&2; exit 1; }; SUDO='sudo -n'; fi; if command -v apt-get >/dev/null 2>&1; then $SUDO apt-get update; $SUDO apt-get install -y git ca-certificates curl; elif command -v dnf >/dev/null 2>&1; then $SUDO dnf install -y git ca-certificates curl; elif command -v yum >/dev/null 2>&1; then $SUDO yum install -y git ca-certificates curl; elif command -v apk >/dev/null 2>&1; then $SUDO apk add --no-cache git ca-certificates curl; else echo 'Unsupported package manager; install Git manually' >&2; exit 1; fi"
 	}

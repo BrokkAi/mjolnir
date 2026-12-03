@@ -14,9 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // isolatedMbx serializes the tests that use the process-wide resolution
@@ -30,9 +32,6 @@ func isolated(t *testing.T) {
 	resolutions.Lock()
 	clear(resolutions.byKey)
 	resolutions.Unlock()
-	applications.Lock()
-	clear(applications.byKey)
-	applications.Unlock()
 }
 
 func clearResolutions() {
@@ -65,6 +64,48 @@ func (p *probeExecutor) ran() []string {
 	return slices.Clone(p.seen)
 }
 
+// answerFor is the canned answer for one question, or a 127 that names it.
+func (p *probeExecutor) answerFor(needle string) (int, string) {
+	for _, answer := range p.answers {
+		if answer.needle == needle {
+			return answer.status, answer.stdout
+		}
+	}
+	return 127, ""
+}
+
+// discovery is what the batched SSH discovery script prints, given the
+// canned answers to the separate questions it replaces and the order in which
+// the script asks them.
+func (p *probeExecutor) discovery(script string) []byte {
+	var probes []targets.ProbeFixture
+	ask := func(name, needle, suffix string) (int, string) {
+		status, stdout := p.answerFor(needle)
+		if status == 0 {
+			stdout += suffix
+		}
+		probes = append(probes, targets.ProbeFixture{Name: name, Status: status, Stdout: stdout})
+		return status, stdout
+	}
+	if strings.Contains(script, "uname -sm") {
+		_, platform := ask("platform", "uname -sm", "")
+		if !strings.HasPrefix(platform, "Linux") {
+			if strings.HasPrefix(platform, "Darwin") {
+				ask("native", `$resolved" --version`, "")
+			}
+			return targets.SSHPodmanProbeFixture(probes)
+		}
+	}
+	native, _ := ask("native", `$resolved" --version`, "")
+	if native == 0 && strings.Contains(script, "cache_dir") {
+		ask("cache_dir", "mbx cache dir --json", "")
+	}
+	if status, _ := ask("config_dir", "XDG_CONFIG_HOME", ""); status == 0 {
+		ask("config", `[ -f "$1" ]`, "x")
+	}
+	return targets.SSHPodmanProbeFixture(probes)
+}
+
 func (p *probeExecutor) answer(command *core.CommandSpec) (core.CommandOutput, error) {
 	line := command.Program + " " + strings.Join(command.Args, " ")
 	p.mu.Lock()
@@ -74,6 +115,9 @@ func (p *probeExecutor) answer(command *core.CommandSpec) (core.CommandOutput, e
 	searchable := line
 	if command.Program == "ssh" {
 		searchable = strings.ReplaceAll(strings.ReplaceAll(line, `'\''`, "'"), "' '", " ")
+	}
+	if strings.Contains(searchable, "hel-mbx-discover") {
+		return core.CommandOutput{Status: 0, Stdout: p.discovery(searchable), Stderr: []byte{}}, nil
 	}
 	if strings.Contains(searchable, "hel-mbx-profile") {
 		return output(0, "preview\n~/.profile\nposix\n/home/jonathan/.local/share/mbx/bin", ""), nil
@@ -235,9 +279,6 @@ func TestDarwinHostsReportNativeMbxWithoutSharingItWithContainers(t *testing.T) 
 				if Resolve(target, executor) != nil {
 					t.Fatal("a Mac's native mbx entered a container")
 				}
-				if err := ApplyMachineBuildCache(machine, []string{"/existing/cache"}, executor); err != nil {
-					t.Fatal(err)
-				}
 				// Only the platform and the native mbx are asked about: no
 				// GNU-only probes and no writes.
 				commands := probes.ran()
@@ -283,55 +324,10 @@ func TestLinuxSshCacheRemainsAvailableOnAnyControllerPlatform(t *testing.T) {
 	if cache.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", cache.Directory)
 	}
-	if optionalText(cache.PreviousConfig) != optionalText(cache.ConfigFile) {
-		t.Fatalf("previous %s, config %s", optionalText(cache.PreviousConfig), optionalText(cache.ConfigFile))
-	}
 	if !all(probes.ran(), func(command string) bool {
 		return strings.HasPrefix(command, "ssh ") && strings.Contains(command, "builder@linux.test")
 	}) {
 		t.Fatalf("%q", probes.ran())
-	}
-}
-
-func TestReconciliationRefreshesActiveMountsWhenCachePolicyIsDisabled(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
-	isolated(t)
-	machine := core.MachineLocal{TargetBuildCache: &core.TargetBuildCache{Enabled: boolPointer(false)}}
-	probes := newProbeExecutor(nativeHost())
-	mounted := "/existing/cache"
-
-	if err := ApplyMachineBuildCache(machine, []string{mounted}, probes.executor()); err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.ContainsFunc(probes.ran(), func(command string) bool {
-		return strings.Contains(command, "source=$1 destination=$2 expected=$3") &&
-			strings.Contains(command, "/existing/cache/.mjolnir/bin/mbx")
-	}) {
-		t.Fatalf("%q", probes.ran())
-	}
-}
-
-func TestRecordedDarwinCacheFailsExplicitlyWithoutWriting(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
-	isolated(t)
-	probes := newProbeExecutor([]probeAnswer{
-		{"uname -sm", 0, "Darwin x86_64"},
-		{`$resolved" --version`, 1, ""},
-	})
-	recorded := &core.SessionBuildCache{Host: "local", Directory: "/existing/cache"}
-	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "saved-container"}
-	config := core.DefaultConfig()
-	_, err := PrepareSessionConfiguration(&config, backend, recorded, probes.executor())
-	if err == nil || !strings.Contains(alternate(err), "Linux in a virtual machine") {
-		t.Fatalf("error = %v", err)
-	}
-	ran := probes.ran()
-	if ran[0] != "uname -sm" {
-		t.Fatalf("%q", ran)
-	}
-	if !all(ran[1:], func(command string) bool { return strings.Contains(command, "--version") }) {
-		t.Fatalf("%q", ran)
 	}
 }
 
@@ -394,16 +390,10 @@ func TestANativeMbxSuppliesTheCacheDirectoryAndItsOwnLimits(t *testing.T) {
 	if resolved.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", resolved.Directory)
 	}
-	// The host's own configuration file carries the budget.
-	limit, err := configurationConfiguredLimit(resolved.ConfigFile, "gc", "max_total_size")
-	if err != nil || limit != nil {
-		t.Fatalf("limit = %s, %v", optionalText(limit), err)
-	}
-	if resolved.TargetRoot != nil {
-		t.Fatalf("target root = %s", *resolved.TargetRoot)
-	}
-	if !strings.Contains(*resolved.ConfigFile, "500GiB") {
-		t.Fatal(*resolved.ConfigFile)
+	// Recorded even though it lies in the cache directory, so the session
+	// keeps it if the host's configuration changes.
+	if resolved.TargetRoot != "/mnt/fast/mbx-cache/targets" {
+		t.Fatalf("target root = %s", resolved.TargetRoot)
 	}
 	if slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.Contains(line, "apply machine") }) {
 		t.Fatal("a host configuration is never rewritten")
@@ -444,65 +434,6 @@ func TestLookingAtTheSettingsPageLetsTheNextSessionSeeARepairedHost(t *testing.T
 	}
 }
 
-// Hard-won: #1614: a cached Unavailable inspection stayed sticky under MemoizedSuccess for 10 minutes
-func TestRepairedReflinksRecoverOnTheNextSessionConfigurationWithoutWaiting(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
-	isolated(t)
-	base := newProbeExecutor(append(nativeHost(), probeAnswer{".mj-apply.lock", 0, ""}))
-	var reflinkAttempts atomic.Int64
-	executor := &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		line := command.Program + " " + strings.Join(command.Args, " ")
-		if strings.Contains(line, "mj-reflink") && reflinkAttempts.Add(1) == 1 {
-			return output(1, "", ""), nil
-		}
-		return base.answer(command)
-	}}
-	recorded := &core.SessionBuildCache{Host: "local", Directory: "/mnt/fast/mbx-cache"}
-	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "saved-container"}
-	config := core.DefaultConfig()
-
-	_, first := PrepareSessionConfiguration(&config, backend, recorded, executor)
-	if first == nil || !strings.Contains(alternate(first), "does not support reflinks") {
-		t.Fatalf("first = %v", first)
-	}
-	if reflinkAttempts.Load() != 1 {
-		t.Fatalf("reflink attempts = %d", reflinkAttempts.Load())
-	}
-
-	second, err := PrepareSessionConfiguration(&config, backend, recorded, executor)
-	if err != nil {
-		t.Fatalf("a repaired host should recover on the next launch inside RESOLUTION_LIFETIME: %v", err)
-	}
-	if second != configurationSharedDirectory(recorded.Directory) {
-		t.Fatalf("second = %s", second)
-	}
-	if reflinkAttempts.Load() != 2 {
-		t.Fatalf("reflink attempts = %d", reflinkAttempts.Load())
-	}
-
-	// A deliberate TurnedOff setting stays memoized under MemoizedSuccess.
-	disabled := core.TargetBuildCache{Enabled: boolPointer(false)}
-	disabledProbes := newProbeExecutor(nativeHost())
-	firstOff, err := inspect(CacheHost{}, &disabled, freshnessMemoizedSuccess, disabledProbes.executor())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := firstOff.preview.OffReason.(core.BuildCacheOffTurnedOff); !ok {
-		t.Fatal(optionalOffReason(firstOff.preview.OffReason))
-	}
-	probesAfterFirst := len(disabledProbes.ran())
-	secondOff, err := inspect(CacheHost{}, &disabled, freshnessMemoizedSuccess, disabledProbes.executor())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := secondOff.preview.OffReason.(core.BuildCacheOffTurnedOff); !ok {
-		t.Fatal(optionalOffReason(secondOff.preview.OffReason))
-	}
-	if len(disabledProbes.ran()) != probesAfterFirst {
-		t.Fatal("TurnedOff should remain memoized under MemoizedSuccess")
-	}
-}
-
 func TestATargetRootThatCannotBeClonedIntoStillGetsTheCache(t *testing.T) {
 	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
@@ -523,20 +454,55 @@ func TestATargetRootThatCannotBeClonedIntoStillGetsTheCache(t *testing.T) {
 	if resolved == nil {
 		t.Fatal("a target root that copies instead of cloning is slower, not unusable")
 	}
-	if optionalText(resolved.TargetRoot) != "/mnt/slow/mbx-targets" {
-		t.Fatalf("target root = %s", optionalText(resolved.TargetRoot))
+	if resolved.TargetRoot != "/mnt/slow/mbx-targets" {
+		t.Fatalf("target root = %s", resolved.TargetRoot)
 	}
 	if !slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.Contains(line, "src=$1") }) {
 		t.Fatalf("the store and the target root are probed as a pair: %q", probes.ran())
 	}
 }
 
-func TestATargetRootInsideTheCacheDirectoryNeedsNoSecondMount(t *testing.T) {
-	if root := relocatedTargetRoot("[target]\nroot = \"targets\"\n", "/cache"); root != nil {
-		t.Fatal(*root)
+func TestTheEffectiveTargetRootIsNormalizedSoDotDotCannotHideAnOutsideRoot(t *testing.T) {
+	effective := func(config string) string { return EffectiveTargetRoot(config, "/cache") }
+	for _, row := range [][2]string{
+		{"", "/cache/targets"},
+		{"[target]\nroot = \"views\"\n", "/cache/views"},
+		{"[target]\nroot = \"/cache/./targets\"\n", "/cache/targets"},
+	} {
+		if got := effective(row[0]); got != row[1] {
+			t.Errorf("EffectiveTargetRoot(%q) = %q, want %q", row[0], got, row[1])
+		}
 	}
-	if root := relocatedTargetRoot("[target]\nroot = \"/cache/targets\"\n", "/cache"); root != nil {
-		t.Fatal(*root)
+	escaping := effective("[target]\nroot = \"../outside\"\n")
+	if escaping != "/outside" {
+		t.Fatal(escaping)
+	}
+	if core.IsWithin(escaping, "/cache") {
+		t.Fatal("/outside is not within /cache")
+	}
+}
+
+func TestATargetRootInsideTheCacheIsRecordedWithoutASecondMount(t *testing.T) {
+	isolated(t)
+	probes := newProbeExecutor(nativeHost())
+	var mounts []core.AdditionalMount
+	session := mbxSession(stringPointer("/workspace/session-1"))
+	buildCache := MbxPrepare(podman(nil), &session, &mounts, probes.executor())
+	if buildCache == nil {
+		t.Fatal("a container session uses the build cache")
+	}
+	if optionalText(buildCache.TargetRoot) != "/mnt/fast/mbx-cache/targets" {
+		t.Fatal(optionalText(buildCache.TargetRoot))
+	}
+	if root, ok := buildCache.MountedTargetRoot(); ok {
+		t.Fatal(root)
+	}
+	var destinations []string
+	for _, mount := range mounts {
+		destinations = append(destinations, mount.Destination)
+	}
+	if !slices.Equal(destinations, []string{"/mnt/fast/mbx-cache"}) {
+		t.Fatalf("%q", destinations)
 	}
 }
 
@@ -589,8 +555,21 @@ func TestACargoInstalledMbxOffThePathIsQueriedWhereItWasFound(t *testing.T) {
 	if resolved.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", resolved.Directory)
 	}
-	if resolved.NativeMbx.Program != "/home/dev/.cargo/bin/mbx" {
-		t.Fatalf("program = %s", resolved.NativeMbx.Program)
+	// Container staging copies the executable the host probe found.
+	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: "saved-container"}
+	lookup, err := NativeMbxForContainer(backend, probes.executor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, ok := lookup.(NativeMbxLookupReady)
+	if !ok {
+		t.Fatalf("the host mbx is compatible: %#v", lookup)
+	}
+	if ready.Value.Program != "/home/dev/.cargo/bin/mbx" {
+		t.Fatalf("program = %s", ready.Value.Program)
+	}
+	if ready.Value.Version != MbxVersion {
+		t.Fatalf("version = %s", ready.Value.Version)
 	}
 }
 
@@ -723,11 +702,7 @@ func TestLocalPodmanAndLocalDockerInspectOneMachineOnce(t *testing.T) {
 
 // resolvedEqual is ResolvedBuildCache's derived PartialEq.
 func resolvedEqual(left, right ResolvedBuildCache) bool {
-	return left.Directory == right.Directory && left.NativeMbx == right.NativeMbx &&
-		optionalStringEqual(left.TargetRoot, right.TargetRoot) &&
-		optionalStringEqual(left.ConfigFile, right.ConfigFile) &&
-		left.ConfigDirectory == right.ConfigDirectory &&
-		optionalStringEqual(left.PreviousConfig, right.PreviousConfig)
+	return left.Directory == right.Directory && left.TargetRoot == right.TargetRoot
 }
 
 func TestThePreviewReportsWhatTheCacheHasAlreadyDone(t *testing.T) {
@@ -780,7 +755,7 @@ func mbxSession(containerWorkspace *string) core.SessionRecord {
 	return record
 }
 
-func TestAContainerSessionMountsTheNativeCacheAndRecordsItsSynchronizedBinary(t *testing.T) {
+func TestAContainerSessionMountsTheNativeCacheAndWritesNothingIntoIt(t *testing.T) {
 	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
@@ -793,8 +768,12 @@ func TestAContainerSessionMountsTheNativeCacheAndRecordsItsSynchronizedBinary(t 
 	if buildCache.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", buildCache.Directory)
 	}
-	if CacheBinaryPath(buildCache.Directory) != "/mnt/fast/mbx-cache/.mjolnir/bin/mbx" {
-		t.Fatal(CacheBinaryPath(buildCache.Directory))
+	// The executable and policy are staged per session at launch; nothing is
+	// published into the shared cache directory.
+	if !all(probes.ran(), func(command string) bool {
+		return !strings.Contains(command, ".mjolnir") && !strings.Contains(command, "cp -- ")
+	}) {
+		t.Fatalf("%q", probes.ran())
 	}
 	want := []core.AdditionalMount{{Source: "/mnt/fast/mbx-cache", Destination: "/mnt/fast/mbx-cache", Access: core.MountAccessRw}}
 	if !slices.Equal(mounts, want) {
@@ -815,7 +794,7 @@ func TestASessionAtTheLegacySharedWorkspaceRunsWithoutTheCache(t *testing.T) {
 	}
 }
 
-func TestAResumedSessionUsesCurrentMachinePolicyInsteadOfItsSavedBudget(t *testing.T) {
+func TestAResumedSessionResolvesTheHostCacheInsteadOfItsSavedBudget(t *testing.T) {
 	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
@@ -839,7 +818,7 @@ func TestAResumedSessionUsesCurrentMachinePolicyInsteadOfItsSavedBudget(t *testi
 	if len(mounts) != 1 {
 		t.Fatalf("mounts = %v", mounts)
 	}
-	if !slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.Contains(line, ".mj-apply.lock") }) {
+	if !slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.Contains(line, "mj-reflink") }) {
 		t.Fatalf("%q", probes.ran())
 	}
 }
@@ -869,8 +848,8 @@ func TestASessionMovedToAnotherHostResolvesItsBuildCacheAgain(t *testing.T) {
 	if buildCache.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", buildCache.Directory)
 	}
-	if buildCache.TargetRoot != nil {
-		t.Fatal(*buildCache.TargetRoot)
+	if optionalText(buildCache.TargetRoot) != "/mnt/fast/mbx-cache/targets" {
+		t.Fatal(optionalText(buildCache.TargetRoot))
 	}
 	var destinations []string
 	for _, mount := range mounts {
@@ -923,77 +902,6 @@ func TestAvailableBytesReadsTheDfAvailableColumn(t *testing.T) {
 	}
 }
 
-func TestCacheSyncReprobesAndRetriesAfterAnotherProcessChangesTheHostBinary(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
-	var syncs atomic.Int64
-	var mu sync.Mutex
-	var purposes []string
-	executor := &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		mu.Lock()
-		purposes = append(purposes, command.Purpose)
-		mu.Unlock()
-		switch command.Purpose {
-		case "synchronize native mbx into the shared cache":
-			if syncs.Add(1) == 1 {
-				return output(75, "", "native mbx changed"), nil
-			}
-			return output(0, "synced\n", ""), nil
-		case "read the container host mbx version":
-			return output(0, "/opt/mbx/current\nmbx 1.23.0", ""), nil
-		}
-		return core.CommandOutput{}, errors.New("unexpected command purpose " + command.Purpose)
-	}}
-
-	binary, err := SyncMbxBinaryFromNative(CacheHost{}, &NativeMbx{Program: "/opt/mbx/old", Version: "1.22.0"},
-		"/tmp/mjolnir-mbx-retry", executor)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if binary.Version != "1.23.0" {
-		t.Fatalf("version = %s", binary.Version)
-	}
-	want := []string{
-		"synchronize native mbx into the shared cache",
-		"read the container host mbx version",
-		"synchronize native mbx into the shared cache",
-	}
-	if !slices.Equal(purposes, want) {
-		t.Fatalf("%q", purposes)
-	}
-}
-
-func TestAbsentOrUnrecognizedNativeMbxLeavesTheExistingCacheCopy(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
-	root := t.TempDir()
-	cache := pathJoin(root, "cache")
-	copyPath := CacheBinaryPath(cache)
-	parent, _ := pathParent(copyPath)
-	if err := os.MkdirAll(parent, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(copyPath, []byte("previous compatible copy"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, answer := range []core.CommandOutput{
-		output(1, "", ""),
-		output(0, "/opt/old/mbx\nmbx unknown", ""),
-	} {
-		executor := &funcExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return answer, nil }}
-		result, err := SyncCurrentMbxBinary(CacheHost{}, cache, executor)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := result.(CachedMbxSyncUnavailable); !ok {
-			t.Fatalf("result = %#v", result)
-		}
-		if readText(t, copyPath) != "previous compatible copy" {
-			t.Fatal("the existing copy changed")
-		}
-	}
-}
-
 func TestThePreviewReportsNativeCacheValuesWithoutCreatingDirectories(t *testing.T) {
 	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
@@ -1027,15 +935,22 @@ func TestThePreviewReportsNativeCacheValuesWithoutCreatingDirectories(t *testing
 	}
 }
 
-// Hard-won: #1597: invalid config silently measured default filesystems.
-func TestStorageConfigRejectsBrokenFiles(t *testing.T) {
+// Hard-won: #1597: broken configuration silently measured default filesystems.
+func TestLocalStorageConfigReportsBrokenFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if text, err := readLocalStorageConfig(path); err != nil || text != nil {
 		t.Fatalf("missing: %v %v", text, err)
 	}
-	for _, text := range []string{"[", "cache_dir = 3", "[target]\nroot = 3", "target = 3"} {
-		if _, err := resolveLocalStoragePaths(stringPointer("/override"), nil, &text, nil); err == nil {
-			t.Fatalf("accepted %q", text)
+	for _, written := range []string{"[", "cache_dir = 3", "[target]\nroot = 3", "target = 3"} {
+		if err := os.WriteFile(path, []byte(written), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		text, err := readLocalStorageConfig(path)
+		if err != nil || text == nil {
+			t.Fatalf("read %q: %v %v", written, text, err)
+		}
+		if _, err := resolveLocalStoragePaths(stringPointer("/override"), nil, text, nil); err == nil {
+			t.Fatalf("accepted %q", written)
 		}
 	}
 	for _, text := range []string{
@@ -1048,12 +963,362 @@ func TestStorageConfigRejectsBrokenFiles(t *testing.T) {
 			t.Fatal(message)
 		}
 	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if runtime.GOOS != "windows" {
-		if err := os.Symlink(path+"-missing", path); err != nil {
+		if err := os.Symlink(filepath.Join(filepath.Dir(path), "missing"), path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), path) {
+		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "dangling symlink") {
 			t.Fatalf("dangling: %v", err)
 		}
+	}
+}
+
+// -- one SSH round trip per host -------------------------------------
+
+func sshHost() CacheHost {
+	return CacheHost{SSH: &core.SshTarget{Destination: "builder@discover.test", SSHArgs: []string{}}}
+}
+
+// gate lets a test hold an inspection inside its first host command.
+type gate struct {
+	started atomic.Int64
+	mu      sync.Mutex
+	isOpen  bool
+	opened  chan struct{}
+}
+
+func newGate() *gate {
+	return &gate{opened: make(chan struct{})}
+}
+
+func (g *gate) startedCount() int {
+	return int(g.started.Load())
+}
+
+func (g *gate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.isOpen {
+		g.isOpen = true
+		close(g.opened)
+	}
+}
+
+func (g *gate) waitUntilStarted(t *testing.T, count int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for g.startedCount() < count {
+		if !time.Now().Before(deadline) {
+			t.Fatal("no inspection started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// gatedExecutor answers like probeExecutor, except that the discovery
+// command waits at the gate, and may panic once it is released.
+type gatedExecutor struct {
+	gate           *gate
+	inner          *probeExecutor
+	cancelled      bool
+	panicAfterGate bool
+	// cancelAfterGate: cancelled once the gate opens: the caller is
+	// cancelled while its inspection is running, and the discovery command
+	// then fails.
+	cancelAfterGate bool
+}
+
+func (g gatedExecutor) isCancelled() bool {
+	if g.cancelled {
+		return true
+	}
+	if !g.cancelAfterGate {
+		return false
+	}
+	g.gate.mu.Lock()
+	defer g.gate.mu.Unlock()
+	return g.gate.isOpen
+}
+
+func (g gatedExecutor) executor() *funcExecutor {
+	return &funcExecutor{
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if strings.HasPrefix(command.Purpose, "discover the container host") {
+				g.gate.started.Add(1)
+				<-g.gate.opened
+				if g.panicAfterGate {
+					panic("the host inspection panicked")
+				}
+				if g.cancelAfterGate {
+					return core.CommandOutput{}, errors.New("cancelled while inspecting the host")
+				}
+			}
+			return g.inner.answer(command)
+		},
+		cancelled: g.isCancelled,
+	}
+}
+
+func ownerRef(gate *gate, inner *probeExecutor) gatedExecutor {
+	return gatedExecutor{gate: gate, inner: inner}
+}
+
+func inspectedDirectory(executor core.CommandExecutor) (*string, error) {
+	inspected, err := inspect(sshHost(), &core.TargetBuildCache{}, freshnessMemoized, executor)
+	if err != nil {
+		return nil, err
+	}
+	if inspected.cache == nil {
+		return nil, nil
+	}
+	directory := inspected.cache.Directory
+	return &directory, nil
+}
+
+// directoryResult is one inspectedDirectory call run on its own goroutine,
+// as the Rust tests run it on a scoped thread: done closes when it returns
+// or panics.
+type directoryResult struct {
+	done      chan struct{}
+	directory *string
+	err       error
+	panicked  any
+}
+
+func spawnInspectedDirectory(executor core.CommandExecutor) *directoryResult {
+	result := &directoryResult{done: make(chan struct{})}
+	go func() {
+		defer close(result.done)
+		defer func() { result.panicked = recover() }()
+		result.directory, result.err = inspectedDirectory(executor)
+	}()
+	return result
+}
+
+func (r *directoryResult) finished() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// join is Rust's `join().unwrap().unwrap()`: the directory, failing the test
+// when the call panicked or returned an error.
+func (r *directoryResult) join(t *testing.T) *string {
+	t.Helper()
+	<-r.done
+	if r.panicked != nil {
+		t.Fatalf("panicked: %v", r.panicked)
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.directory
+}
+
+func requireDirectory(t *testing.T, got *string, want string) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("directory = %v, want %s", got, want)
+	}
+}
+
+func TestConcurrentSessionsShareOneHostInspectionAndACancelledWaiterLeaves(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	owner := ownerRef(gate, probe).executor()
+	waiter := ownerRef(gate, probe).executor()
+	cancelledRef := ownerRef(gate, probe)
+	cancelledRef.cancelled = true
+	cancelled := cancelledRef.executor()
+	t.Cleanup(gate.open)
+
+	first := spawnInspectedDirectory(owner)
+	gate.waitUntilStarted(t, 1)
+	second := spawnInspectedDirectory(waiter)
+	// The waiter that was cancelled leaves at once, without holding up or
+	// corrupting the inspection it was waiting for.
+	started := time.Now()
+	_, err := inspectedDirectory(cancelled)
+	if err == nil || !strings.Contains(alternate(err), "cancelled") {
+		t.Fatalf("%v", err)
+	}
+	if time.Since(started) >= 10*time.Second {
+		t.Fatal(time.Since(started))
+	}
+	// Give the second caller every chance to start a second probe.
+	time.Sleep(400 * time.Millisecond)
+	if second.finished() {
+		t.Fatal("the second caller waits for the first")
+	}
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("the host is asked once: %d", got)
+	}
+	gate.open()
+	requireDirectory(t, first.join(t), "/mnt/fast/mbx-cache")
+	requireDirectory(t, second.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("both callers shared one inspection: %d", got)
+	}
+	// Memoized: a later caller is answered without asking the host.
+	ran := len(probe.ran())
+	directory, err := inspectedDirectory(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directory == nil {
+		t.Fatal("no cache")
+	}
+	if got := len(probe.ran()); got != ran {
+		t.Fatalf("ran %d commands, want %d", got, ran)
+	}
+}
+
+func TestAPanickingInspectionFreesItsSlotForWaitersAndLaterCallers(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	doomedRef := ownerRef(gate, probe)
+	doomedRef.panicAfterGate = true
+	doomed := doomedRef.executor()
+	healthy := ownerRef(gate, probe).executor()
+	t.Cleanup(gate.open)
+
+	first := spawnInspectedDirectory(doomed)
+	gate.waitUntilStarted(t, 1)
+	second := spawnInspectedDirectory(healthy)
+	time.Sleep(300 * time.Millisecond)
+	gate.open()
+	<-first.done
+	if first.panicked == nil {
+		t.Fatal("the first inspection panicked")
+	}
+	// The waiter was not left pending: it asked the host itself.
+	requireDirectory(t, second.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 2 {
+		t.Fatal(got)
+	}
+	resolutions.Lock()
+	defer resolutions.Unlock()
+	for key, resolution := range resolutions.byKey {
+		if resolution.flight != nil {
+			t.Fatalf("%s is still in flight", key)
+		}
+	}
+}
+
+func TestAFreshInspectionReplacesTheAnswerASlowOlderOneWouldPublish(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	stale := newProbeExecutor(nativeHost())
+	var repaired []probeAnswer
+	for _, answer := range nativeHost() {
+		switch answer.needle {
+		case "mbx cache dir --json":
+			answer.stdout = `{"version":1,"store":"/mnt/repaired/actions"}`
+		case "while [ ! -d":
+			answer.stdout = "/mnt/repaired"
+		}
+		repaired = append(repaired, answer)
+	}
+	fresh := newProbeExecutor(repaired)
+	gate := newGate()
+	openGate := newGate()
+	openGate.open()
+	slow := ownerRef(gate, stale).executor()
+	joined := ownerRef(gate, stale).executor()
+	t.Cleanup(gate.open)
+
+	memoized := spawnInspectedDirectory(slow)
+	gate.waitUntilStarted(t, 1)
+	// A session that joined the slow inspection while it ran.
+	waiter := spawnInspectedDirectory(joined)
+	time.Sleep(300 * time.Millisecond)
+	// The settings screen reads the host while the session's inspection is
+	// still running, and its answer wins.
+	screen, err := inspect(sshHost(), &core.TargetBuildCache{}, freshnessFresh, ownerRef(openGate, fresh).executor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if screen.cache == nil || screen.cache.Directory != "/mnt/repaired" {
+		t.Fatalf("%+v", screen.cache)
+	}
+	gate.open()
+	// The session still gets the answer its own inspection found.
+	requireDirectory(t, memoized.join(t), "/mnt/fast/mbx-cache")
+	// The one that joined it is not handed that older answer: it looks again
+	// and finds the fresher one.
+	requireDirectory(t, waiter.join(t), "/mnt/repaired")
+	if got := gate.startedCount(); got != 1 {
+		t.Fatalf("the waiter did not ask the host itself: %d", got)
+	}
+	directory, err := inspectedDirectory(ownerRef(openGate, fresh).executor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directory == nil || *directory != "/mnt/repaired" {
+		t.Fatalf("the slow inspection did not overwrite the fresher answer: %v", directory)
+	}
+}
+
+func TestACancelledInspectionIsNeverRememberedAndItsWaitersAskTheHostThemselves(t *testing.T) {
+	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
+	isolated(t)
+	probe := newProbeExecutor(nativeHost())
+	gate := newGate()
+	healthy := ownerRef(gate, probe).executor()
+	cancelledOwnerRef := ownerRef(gate, probe)
+	cancelledOwnerRef.cancelAfterGate = true
+	cancelledOwner := cancelledOwnerRef.executor()
+	t.Cleanup(gate.open)
+
+	owner := spawnInspectedDirectory(cancelledOwner)
+	gate.waitUntilStarted(t, 1)
+	waiter := spawnInspectedDirectory(healthy)
+	time.Sleep(300 * time.Millisecond)
+	if waiter.finished() {
+		t.Fatal("the waiter waits for the owner")
+	}
+	gate.open()
+	<-owner.done
+	if owner.panicked != nil {
+		t.Fatalf("panicked: %v", owner.panicked)
+	}
+	if owner.err == nil || !strings.Contains(alternate(owner.err), "cancelled") {
+		t.Fatalf("%v", owner.err)
+	}
+	// The waiter was not handed the owner's cancellation: it asked the
+	// healthy host itself.
+	requireDirectory(t, waiter.join(t), "/mnt/fast/mbx-cache")
+	if got := gate.startedCount(); got != 2 {
+		t.Fatal(got)
+	}
+
+	// With nobody waiting, the cancellation is not cached for later callers
+	// either, on the memoized path or the fresh one.
+	for _, freshness := range []freshness{freshnessMemoized, freshnessFresh} {
+		clearResolutions()
+		if _, err := inspect(sshHost(), &core.TargetBuildCache{}, freshness, cancelledOwner); err == nil {
+			t.Fatalf("%v: the cancelled inspection succeeded", freshness)
+		}
+		resolutions.Lock()
+		remembered := len(resolutions.byKey)
+		resolutions.Unlock()
+		if remembered != 0 {
+			t.Fatalf("%v remembered a cancelled caller's failure", freshness)
+		}
+		directory, err := inspectedDirectory(healthy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireDirectory(t, directory, "/mnt/fast/mbx-cache")
 	}
 }

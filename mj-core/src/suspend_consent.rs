@@ -431,17 +431,29 @@ impl SuspendPreflight {
             + self.keep_dir_entries.len()
     }
 
+    pub fn untracked_discard_count(&self) -> usize {
+        // Raw preflight describes a single retained checkout.
+        if self.raw { 0 } else { self.untracked_count() }
+    }
+
     pub fn has_warnings(&self) -> bool {
-        self.untracked_count() > 0
+        self.untracked_discard_count() > 0
             || !self.operations.is_empty()
-            || self.raw
             || self.interrupting
             || !self.children_not_handed_back.is_empty()
             || self.owning_children_to_suspend > 0
     }
 
+    pub fn requires_confirmation(&self) -> bool {
+        self.has_blockers() || self.has_warnings() || self.raw
+    }
+
     pub fn shown_untracked_consent(&self) -> UntrackedConsent {
-        let mut items = Vec::with_capacity(self.untracked_count());
+        let count = self.untracked_discard_count();
+        if count == 0 {
+            return UntrackedConsent::None;
+        }
+        let mut items = Vec::with_capacity(count);
         for entry in &self.untracked {
             items.push(UntrackedItem::Path {
                 checkout: entry.checkout.clone(),
@@ -470,11 +482,7 @@ impl SuspendPreflight {
                 identity: entry.identity.clone(),
             });
         }
-        if items.is_empty() {
-            UntrackedConsent::None
-        } else {
-            UntrackedConsent::Shown(items)
-        }
+        UntrackedConsent::Shown(items)
     }
 
     pub fn shown_operation_consent(&self) -> OperationConsent {
@@ -495,7 +503,7 @@ impl SuspendPreflight {
         }
     }
 
-    /// Displayable list of all untracked/discarded paths for UIs and CLI refusals.
+    /// Displayable list of untracked items for UIs and CLI output.
     pub fn untracked_display_paths(&self) -> Vec<String> {
         let mut paths = Vec::with_capacity(self.untracked_count());
         for entry in &self.untracked {

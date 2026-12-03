@@ -30,7 +30,7 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 	if err := core.ValidateRelativeDestination(relative); err != nil {
 		return 0, refuse(err)
 	}
-	resolvedRoot, err := archiveCanonicalize(root)
+	resolvedRoot, err := core.Canonicalize(root)
 	if err != nil {
 		return 0, SessionExportErrorFailed{fmt.Errorf("resolve session workspace: %w", err)}
 	}

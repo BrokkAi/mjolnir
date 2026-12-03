@@ -7,7 +7,11 @@
 package workerstaging
 
 import (
+	"archive/tar"
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,25 +172,28 @@ func TestNodePreflightExplainsWhenTheTargetHasNoManagedRuntime(t *testing.T) {
 	profile := profileWithPath(core.HarnessKindCodex, directory, directory)
 	err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{})
 	if err == nil || !strings.HasPrefix(err.Error(),
-		"Codex launch preflight failed on local host; provide Node.js 22+ with npm and npx on the target PATH") {
+		"Codex launch preflight failed on local host; provide Node.js 22.0.0+ with npm and npx on the target PATH") {
 		t.Fatalf("%v", err)
 	}
 	requireErrorContains(t, err, "managed Node.js has no artifact")
 }
 
-func TestDshPreflightAcceptsOnlyItsNativeBinaryWithoutNodeOrCurl(t *testing.T) {
+func TestDshPreflightRequiresCompatibleNodeEvenWithACurrentBinary(t *testing.T) {
 	directory := t.TempDir()
 	current := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dsh-acp %s'; fi\n", core.DshACPVersion)
 	core.InstallFakeCommand(directory, "dsh-acp", current)
 	profile := profileWithPath(core.HarnessKindDsh, directory, directory)
 
+	err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{})
+	requireErrorContains(t, err, "provide Node.js 24.9.0+ with npm and npx", "managed Node.js has no artifact")
+
+	core.InstallFakeCommand(directory, "node", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.21.0; fi\nexit 0\n")
+	for _, command := range []string{"npm", "npx"} {
+		core.InstallFakeCommand(directory, command, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.19.0; fi\nexit 0\n")
+	}
 	if err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
-
-	core.InstallFakeCommand(directory, "dsh-acp", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'dsh-acp 0.3.0'; fi\n")
-	err := PreflightHarness(core.TargetTemplateLocalBare{}, &profile, core.ProcessExecutor{})
-	requireErrorContains(t, err, "provide Node.js 22+ with npm and npx", "managed Node.js has no artifact")
 }
 
 // runBridge runs a bridge launch with a clean environment of environment.
@@ -231,8 +238,9 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "fake-bin")
 	makeFixtureDir(t, bin)
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'dsh-acp %s\\n'; exit 0; fi\nprintf '%%s|%%s|%%s' \"$*\" \"$DSH_ACP_SYSTEM_PROMPT\" \"$DSH_ACP_DATA_DIR\"\n", core.DshACPVersion)
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'dsh-acp %s\\n'; exit 0; fi\nprintf '%%s|%%s|%%s|%%s' \"$*\" \"$DSH_ACP_SYSTEM_PROMPT\" \"$DSH_ACP_DATA_DIR\" \"$DSH_ACP_DSH_HOME\"\n", core.DshACPVersion)
 	core.InstallFakeCommand(bin, "dsh-acp", script)
+	core.InstallFakeCommand(bin, "node", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.21.0; fi\nexit 0\n")
 	staged := filepath.Join(root, "staged")
 	makeFixtureDir(t, staged)
 	instructions := "Keep durable results in the repository.\n\nQuote \"this\", `not this`, $HOME and 'that'."
@@ -251,7 +259,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	}
 
 	output := launch(&staged)
-	if !output.Status.Success() || string(output.Stdout) != "||"+staged {
+	if !output.Status.Success() || string(output.Stdout) != "||"+staged+"|"+staged+"/dsh-home" {
 		t.Fatalf("%v %q %q", output.Status, output.Stdout, output.Stderr)
 	}
 
@@ -298,7 +306,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	output = launch(&staged)
-	if !output.Status.Success() || string(output.Stdout) != "||"+staged {
+	if !output.Status.Success() || string(output.Stdout) != "||"+staged+"|"+staged+"/dsh-home" {
 		t.Fatalf("%v %q", output.Status, output.Stdout)
 	}
 	writeFixture(t, own, []byte(largest+"x"))
@@ -365,7 +373,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	output = launch(&staged)
-	if !output.Status.Success() || string(output.Stdout) != "||"+staged {
+	if !output.Status.Success() || string(output.Stdout) != "||"+staged+"|"+staged+"/dsh-home" {
 		t.Fatalf("%v %q", output.Status, output.Stdout)
 	}
 
@@ -399,7 +407,8 @@ func TestDshLaunchDoesNotSelectAPreNativeLoader(t *testing.T) {
 		return runBridge(t, "/bin/sh", arguments, "HOME="+root, "PATH="+path, core.HarnessKindDsh.HomeEnv()+"="+staged)
 	}
 
-	output := launch(legacyBin + string(os.PathListSeparator) + toolsBin)
+	fallbackPath := legacyBin + string(os.PathListSeparator) + toolsBin
+	output := launch(fallbackPath)
 	if !output.Status.Success() || string(output.Stdout) != fmt.Sprintf("npx|-y %s@%s", core.DshACPPackage, core.DshACPVersion) {
 		t.Fatalf("%v %q %q", output.Status, output.Stdout, output.Stderr)
 	}
@@ -408,8 +417,15 @@ func TestDshLaunchDoesNotSelectAPreNativeLoader(t *testing.T) {
 	stderr := lossyText(output.Stderr)
 	if output.Status.Success() ||
 		!strings.Contains(stderr, fmt.Sprintf("requires dsh-acp %s or newer", core.DshACPVersion)) ||
-		!strings.Contains(stderr, "upgrade it or install Node.js 22+, npm, and npx") {
+		!strings.Contains(stderr, "install or upgrade dsh-acp, Node.js, npm, and npx in the target environment") {
 		t.Fatalf("%v %s", output.Status, stderr)
+	}
+
+	core.InstallFakeCommand(toolsBin, "node", "#!/bin/sh\nif [ \"$1\" = -e ]; then exit 1; fi\nexit 0\n")
+	output = launch(fallbackPath)
+	stderr = lossyText(output.Stderr)
+	if output.Status.Success() || !strings.Contains(stderr, "Node.js 24.9.0+") || !strings.Contains(stderr, "npm, and npx") {
+		t.Fatalf("%v %q %q", output.Status, output.Stdout, output.Stderr)
 	}
 }
 
@@ -430,5 +446,124 @@ func TestGrokDefaultBridgeStartsInstalledAcpWithCleanStdout(t *testing.T) {
 		"#!/bin/sh\nprintf '{\"jsonrpc\":\"2.0\",\"args\":\"%s\"}\\n' \"$*\"\n")
 	if stdout != "{\"jsonrpc\":\"2.0\",\"args\":\"agent stdio\"}\n" || stderr != "" {
 		t.Fatalf("%q %q", stdout, stderr)
+	}
+}
+
+// The launch and ownership files reach an SSH container host on the install
+// script's stdin, not in commands of their own or in argv, and the script's
+// first step unpacks them where the later steps copy from.
+func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing.T) {
+	fixture := NewPodmanInstallFixture()
+	defer fixture.Close()
+	writeFixture(t, fixture.LaunchConfig, []byte(`{"launch":"launch-marker-5d1"}`))
+	writeFixture(t, fixture.Ownership, []byte(`{"owner":"ownership-marker-9c2"}`))
+	executor := newSSHHostExecutor()
+	const session = "fedcba9876543210fedcba9876543210"
+	root, err := core.WorkerRoot(&fixture.Locator, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallWorkerFiles(executor, &fixture.Locator, session, root, root+"/profile",
+		WorkerInstallHost{Path: fixture.WorkerBinary}, fixture.LaunchConfig, fixture.Ownership,
+		fixture.ProfileStage, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	commands := executor.recorder.take()
+	var purposes []string
+	for _, command := range commands {
+		purposes = append(purposes, command.Purpose)
+	}
+	for _, removed := range []string{"create remote upload staging", "upload remote container worker file"} {
+		if slices.Contains(purposes, removed) {
+			t.Fatalf("%q", purposes)
+		}
+	}
+	var installs []core.CommandSpec
+	for _, command := range commands {
+		if command.Purpose == "install remote container worker" {
+			installs = append(installs, command)
+		}
+	}
+	if len(installs) != 1 {
+		t.Fatalf("%q", purposes)
+	}
+	install := installs[0]
+	for _, command := range commands {
+		argv := command.Program + " " + strings.Join(command.Args, " ")
+		if strings.Contains(argv, "marker-") {
+			t.Fatalf("worker file bytes in argv: %s", argv)
+		}
+	}
+	archive, ok := install.SensitiveStdin()
+	if !ok {
+		t.Fatal("worker files on stdin")
+	}
+	type archived struct {
+		name  string
+		mode  int64
+		bytes string
+	}
+	var files []archived
+	reader := tar.NewReader(bytes.NewReader(archive))
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, archived{header.Name, header.Mode, string(body)})
+	}
+	want := []archived{
+		{"launch.json", 0o600, readFixture(t, fixture.LaunchConfig)},
+		{"ownership.json", 0o600, readFixture(t, fixture.Ownership)},
+	}
+	if !slices.Equal(files, want) {
+		t.Fatalf("%+v", files)
+	}
+
+	// Run the script as the host's login shell would, against an engine that
+	// records the files it is asked to copy into the container.
+	home := t.TempDir()
+	shim := filepath.Join(home, "shim")
+	if err := os.Mkdir(shim, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(shim, "podman"), []byte("#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */launch.json|*/ownership.json)\n"+
+		"cp -- \"$2\" \"$HOME/seen-${2##*/}\"; ls -l \"$2\" | cut -c1-10 > \"$HOME/mode-${2##*/}\";; esac; fi\n"))
+	if err := os.Chmod(filepath.Join(shim, "podman"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := core.NewCommandSpec("sh", []string{"-c", install.Args[len(install.Args)-1]})
+	run.Cwd = &home
+	run.Env["HOME"] = home
+	run.Env["PATH"] = shim + ":" + os.Getenv("PATH")
+	run = run.WithSensitiveStdin(archive)
+	output, err := core.ProcessExecutor{}.Execute(&run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("status %d: %s", output.Status, output.Stderr)
+	}
+	for _, file := range []struct{ name, original string }{
+		{"launch.json", fixture.LaunchConfig},
+		{"ownership.json", fixture.Ownership},
+	} {
+		if got := readFixture(t, filepath.Join(home, "seen-"+file.name)); got != readFixture(t, file.original) {
+			t.Fatalf("%s = %q", file.name, got)
+		}
+		if got := strings.TrimSpace(readFixture(t, filepath.Join(home, "mode-"+file.name))); got != "-rw-------" {
+			t.Fatalf("%s mode %q", file.name, got)
+		}
+	}
+	// The staging is gone once the install succeeded.
+	if _, err := os.Stat(filepath.Join(home, core.RemoteUploadStaging, session)); err == nil {
+		t.Fatal("the upload staging survived the install")
 	}
 }

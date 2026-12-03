@@ -1000,32 +1000,32 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	appendTranscriptGoldenState(&output, "an expanded event without a report wraps its header once", 44, 24, rows, nil)
 	clickRenderedText(t, mailbox, rows, "CQ07")
 	_ = goldenChatBuffer(mailbox, 60, 36)
-	findMailboxTarget := func(id MailboxDisclosureId) TranscriptClickTarget {
+	findMailboxTarget := func(id TranscriptDisclosureId) TranscriptClickTarget {
 		t.Helper()
 		index := slices.IndexFunc(mailbox.transcriptClickTargets, func(target TranscriptClickTarget) bool {
-			return target.MailboxEvent == id
+			return target.Disclosure == id
 		})
 		if index < 0 {
 			t.Fatalf("no click target for %#v", id)
 		}
 		return mailbox.transcriptClickTargets[index]
 	}
-	secondChild := findMailboxTarget(MailboxDisclosureIdEvent{StartSeq: 2, Index: 12})
+	secondChild := findMailboxTarget(TranscriptDisclosureIdEvent{StartSeq: 2, Index: 12})
 	mailbox.HandleMouse(leftClick(secondChild.Rect.Min.X+10, secondChild.Rect.Min.Y))
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 36))
 	appendTranscriptGoldenState(&output, "only the second repeated event expands after resize", 44, 36, rows, nil)
-	assertMailboxOpen := func(want ...MailboxDisclosureId) {
+	assertMailboxOpen := func(want ...TranscriptDisclosureId) {
 		t.Helper()
-		if len(mailbox.expandedMailboxEvents) != len(want) {
-			t.Fatalf("open events %#v, want %#v", mailbox.expandedMailboxEvents, want)
+		if len(mailbox.expandedDisclosures) != len(want) {
+			t.Fatalf("open events %#v, want %#v", mailbox.expandedDisclosures, want)
 		}
 		for _, id := range want {
-			if _, ok := mailbox.expandedMailboxEvents[id]; !ok {
-				t.Fatalf("open events %#v, want %#v", mailbox.expandedMailboxEvents, want)
+			if _, ok := mailbox.expandedDisclosures[id]; !ok {
+				t.Fatalf("open events %#v, want %#v", mailbox.expandedDisclosures, want)
 			}
 		}
 	}
-	assertMailboxOpen(MailboxDisclosureIdEvent{StartSeq: 2, Index: 12})
+	assertMailboxOpen(TranscriptDisclosureIdEvent{StartSeq: 2, Index: 12})
 	cached := mailbox.renderCache.entries[0]
 	reportStart := slices.IndexFunc(cached.lines, func(line Line) bool {
 		return strings.Contains(rowText(line), "支持 Unicode")
@@ -1050,7 +1050,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	mailbox.entries[0].Revision++
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 36))
 	appendTranscriptGoldenState(&output, "mailbox update retains the open event", 44, 36, rows, nil)
-	firstChild := findMailboxTarget(MailboxDisclosureIdEvent{StartSeq: 2, Index: 10})
+	firstChild := findMailboxTarget(TranscriptDisclosureIdEvent{StartSeq: 2, Index: 10})
 	mailbox.HandleMouse(leftClick(firstChild.Rect.Min.X, firstChild.Rect.Min.Y))
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 48))
 	appendTranscriptGoldenState(&output, "both reports expand independently", 44, 48, rows, nil)
@@ -1059,7 +1059,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	appendTranscriptGoldenState(&output, "mailbox report scrolled before collapse", 44, 24, rows, nil)
 	// Hard-won: d453f1142: delivered-message bodies had no collapse target.
 	clickRenderedText(t, mailbox, rows, "text</script>.")
-	assertMailboxOpen(MailboxDisclosureIdEvent{StartSeq: 2, Index: 10})
+	assertMailboxOpen(TranscriptDisclosureIdEvent{StartSeq: 2, Index: 10})
 	if mailbox.anchor != TranscriptAnchor(TranscriptAnchorRow{Entry: 0, Row: 9}) {
 		t.Fatalf("anchor %#v", mailbox.anchor)
 	}
@@ -1068,7 +1068,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	})
 	appendTranscriptGoldenState(&output, "one report collapsed from wrapped body with ASCII arrows", 44, 48, rows, nil)
 
-	firstReport := mailbox.renderCache.entries[0].mailbox.MailboxEvents[10].Start
+	firstReport := mailbox.renderCache.entries[0].disclosure.Disclosures[10].Start
 	mailbox.anchor = TranscriptAnchorRow{Entry: 0, Row: firstReport + 3}
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 14))
 	if mailbox.anchor != TranscriptAnchor(TranscriptAnchorRow{Entry: 0, Row: firstReport + 3}) {
@@ -1076,8 +1076,8 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	}
 	appendTranscriptGoldenState(&output, "mailbox header scrolled out of view", 44, 14, rows, nil)
 	clickRenderedText(t, mailbox, rows, "verification timed out")
-	if len(mailbox.expandedMailboxEvents) != 0 {
-		t.Fatalf("open events %#v", mailbox.expandedMailboxEvents)
+	if len(mailbox.expandedDisclosures) != 0 {
+		t.Fatalf("open events %#v", mailbox.expandedDisclosures)
 	}
 	if mailbox.anchor != TranscriptAnchor(TranscriptAnchorRow{Entry: 0, Row: firstReport}) {
 		t.Fatalf("anchor %#v", mailbox.anchor)
@@ -1087,6 +1087,36 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	mailbox.renderMode = client.TranscriptRenderModeRaw
 	rows = BufferLines(goldenChatBuffer(mailbox, 60, 48))
 	appendTranscriptGoldenState(&output, "raw mailbox text remains complete", 60, 48, rows, nil)
+
+	notice, err := os.ReadFile("../client/testdata/fixtures/review-override-notice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrides := newTranscriptChat()
+	overrides.entries = append(overrides.entries, core.ChatEntryPlain(3, core.ChatRoleSystem, string(notice)))
+	rows = BufferLines(goldenChatBuffer(overrides, 68, 24))
+	appendTranscriptGoldenState(&output, "review override shows only declined findings", 68, 24, rows, nil)
+	clickRenderedText(t, overrides, rows, "Unicode")
+	if _, ok := overrides.expandedDisclosures[TranscriptDisclosureIdEvent{StartSeq: 3, Index: 0}]; !ok || len(overrides.expandedDisclosures) != 1 {
+		t.Fatalf("open disclosures %#v", overrides.expandedDisclosures)
+	}
+	appendTranscriptGoldenState(&output, "clicking the second finding opens the complete override notice", 68, 48,
+		BufferLines(goldenChatBuffer(overrides, 68, 48)), nil)
+	overrides.entries[0].Revision++
+	rows = BufferLines(goldenChatBuffer(overrides, 44, 52))
+	appendTranscriptGoldenState(&output, "override stays expanded across update and narrow resize", 44, 52, rows, nil)
+	clickRenderedText(t, overrides, rows, "intentional.")
+	if len(overrides.expandedDisclosures) != 0 {
+		t.Fatalf("open disclosures %#v", overrides.expandedDisclosures)
+	}
+	appendTranscriptGoldenState(&output, "override body click restores the finding list", 44, 24,
+		BufferLines(goldenChatBuffer(overrides, 44, 24)), nil)
+	overrides.renderMode = client.TranscriptRenderModeRaw
+	appendTranscriptGoldenState(&output, "raw override text remains complete", 68, 48,
+		BufferLines(goldenChatBuffer(overrides, 68, 48)), nil)
+	if len(overrides.transcriptClickTargets) != 0 {
+		t.Fatalf("raw text left click targets: %#v", overrides.transcriptClickTargets)
+	}
 
 	deliveryTime := time.Date(2026, time.October, 9, 15, 0, 0, 0, time.Local).UnixMilli()
 	incoming := newTranscriptChat()
@@ -1129,9 +1159,9 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	incoming.latestSeq = 3
 	assertIncomingOpen := func(entry int) {
 		t.Helper()
-		id := MailboxDisclosureIdMessage{MessageID: *incoming.entries[entry].MessageID}
-		if _, ok := incoming.expandedMailboxEvents[id]; !ok || len(incoming.expandedMailboxEvents) != 1 {
-			t.Fatalf("open messages %#v, want %#v", incoming.expandedMailboxEvents, id)
+		id := TranscriptDisclosureIdMessage{MessageID: *incoming.entries[entry].MessageID}
+		if _, ok := incoming.expandedDisclosures[id]; !ok || len(incoming.expandedDisclosures) != 1 {
+			t.Fatalf("open messages %#v, want %#v", incoming.expandedDisclosures, id)
 		}
 	}
 	rows = BufferLines(goldenChatBuffer(incoming, 44, 36))

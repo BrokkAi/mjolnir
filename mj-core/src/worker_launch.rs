@@ -150,6 +150,10 @@ pub const SESSION_MESSAGE_MCP_ENV: &str = "MJ_SESSION_MESSAGE_MCP";
 /// installation. The worker consumes this directive before starting a harness.
 pub const SESSION_PROJECT_TOOLS_ROOTS: &str = "MJ_SESSION_PROJECT_TOOLS_ROOTS";
 
+/// The project-history server's name. It is also a reserved name for a
+/// person-configured server in `[mcp.servers]`.
+pub const MEMORY_MCP_SERVER: &str = "mj-memory";
+
 /// Absolute path of this session's scratch directory,
 /// `<checkout>/.mj/keep/<session-id>/`. Move copies that directory; suspend
 /// does not save it. The worker sets it after creating the directory.
@@ -211,6 +215,9 @@ pub struct WorkerLaunchConfig {
     pub initial_commands: Vec<InitialWorkerCommand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_launch: Option<ReviewerLaunchConfig>,
+    /// MCP servers from the global `[mcp]` configuration, in name order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<ReviewMcpServer>,
     /// Unique intent for a user-requested Resume/Restart; recovery preserves it in the relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_resume_request: Option<String>,
@@ -515,12 +522,12 @@ pub struct ReviewerLaunchConfig {
     pub mcp_servers: Vec<ReviewMcpServer>,
 }
 
-/// One stdio MCP server a reviewing agent is given.
+/// One stdio MCP server a session or reviewing agent is given.
 ///
 /// How it reaches the harness depends on the harness: most accept a server in
 /// the ACP `session/new` request, while Claude and Kimi read their own
-/// configuration files, which the controller patches while staging the
-/// reviewer's profile. [`ReviewMcpDelivery`] is the single place that decides.
+/// configuration files, which the controller or worker patches in a staged
+/// profile. [`ReviewMcpDelivery`] is the single place that decides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewMcpServer {
@@ -528,9 +535,14 @@ pub struct ReviewMcpServer {
     pub command: PathBuf,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Resolved environment entries. Secrets are already substituted, so a
+    /// launch file that carries this map is as sensitive as the credential
+    /// itself.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
-/// How a harness learns about a reviewing agent's MCP servers.
+/// How a harness learns about a session's or reviewing agent's MCP servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewMcpDelivery {
     /// Attached to the ACP `session/new` request.

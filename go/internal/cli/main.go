@@ -637,6 +637,10 @@ func runMain(parsed cli) error {
 	if err := core.ApplyInstanceFlag(parsed.instance); err != nil {
 		return err
 	}
+	if parsed.command == nil && !stdinAndStdoutAreTerminals() {
+		printNoninteractiveWelcome()
+		return nil
+	}
 	_, daemonRun := parsed.command.(commandDaemonRun)
 	if daemonRun {
 		// Set this before starting work: the launcher's session checkout can
@@ -734,8 +738,8 @@ type listedSession struct {
 // workspace, read from the runtime feed the dashboard itself follows: each
 // session but a sub-agent whose parent is active, since suspending the
 // parent stops it. A sub-agent left behind by a parent that is not is its
-// own root, as a workspace close counts it. The socket is used rather than
-// the web API so this works with the web viewer disabled.
+// own root, as a workspace close counts it. The loopback API works even
+// when the web viewer is disabled.
 func sessionRoots(ctx context.Context, daemon *client.DaemonClient) (map[string]listedSession, error) {
 	frame, err := daemon.RuntimeChanges(ctx, nil, false)
 	if err != nil {
@@ -1275,11 +1279,15 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 // upgrade and queues it once the person acknowledges the writable-layer
 // loss, or cancels a pending one.
 func upgradeContainer(ctx context.Context, parsed commandUpgradeContainer) error {
-	daemon, err := ConnectOrStart(ctx)
+	connected, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
 	}
-	defer daemon.Close()
+	daemon, err := connected.HTTP(ctx)
+	connected.Close()
+	if err != nil {
+		return err
+	}
 	if parsed.cancel {
 		if err := daemon.CancelContainerUpgrade(ctx, parsed.session); err != nil {
 			return err
@@ -1301,7 +1309,7 @@ func upgradeContainer(ctx context.Context, parsed commandUpgradeContainer) error
 		fmt.Println("Review this preview, then pass --acknowledge-writable-layer-loss to queue the upgrade.")
 		return nil
 	}
-	if err := daemon.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: preview, AcknowledgeWritableLayerLoss: true}); err != nil {
+	if err := daemon.UpgradeContainer(ctx, &core.ContainerUpgradeRequest{Selection: preview, AcknowledgeWritableLayerLoss: true}); err != nil {
 		return err
 	}
 	fmt.Println("container upgrade pending; accepted work will finish first")
@@ -1410,7 +1418,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		// With no policy or model flags, the opt-in only changes the
 		// orchestrator choice in the session's existing policy.
 		if args.orchestrators && args.subagents == nil && args.subagentStraightforward == nil && args.subagentSubtle == nil {
-			record, err := daemon.SessionRecord(ctx, args.session)
+			api, err := daemon.HTTP(ctx)
+			if err != nil {
+				return core.MovePreparation{}, err
+			}
+			record, err := api.SessionRecord(ctx, args.session)
 			if err != nil {
 				return core.MovePreparation{}, err
 			}
@@ -1423,7 +1435,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 				}
 			}
 		}
-		return daemon.PrepareMoveSession(ctx, selection)
+		api, err := daemon.HTTP(ctx)
+		if err != nil {
+			return core.MovePreparation{}, err
+		}
+		return api.PrepareMoveSession(ctx, selection)
 	}()
 	if err != nil {
 		if args.json {
@@ -1461,7 +1477,11 @@ func moveSession(ctx context.Context, args moveArgs) error {
 				return errors.New("container settings replacement cancelled")
 			}
 		}
-		if err := daemon.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: *preview, AcknowledgeWritableLayerLoss: true}); err != nil {
+		api, err := daemon.HTTP(ctx)
+		if err != nil {
+			return err
+		}
+		if err := api.UpgradeContainer(ctx, &core.ContainerUpgradeRequest{Selection: *preview, AcknowledgeWritableLayerLoss: true}); err != nil {
 			return err
 		}
 		if args.json {
@@ -2021,9 +2041,14 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 	panic("unported: mj-cli/src/main.rs run_workspace_dashboard")
 }
 
+func printNoninteractiveWelcome() {
+	fmt.Println("Welcome to Mjolnir")
+	fmt.Println("Run `mj doctor` for non-interactive validation.")
+}
+
 // dashboardStartup is what the dashboard needs before it can draw.
 type dashboardStartup struct {
-	daemon *client.DaemonClient
+	http   *client.HttpDaemonClient
 	goMode *tui.GoMode
 	// loaded is the store as the dashboard first shows it; nil without a
 	// terminal.
@@ -2044,26 +2069,26 @@ func resolveStoreWorkspace(ctx context.Context, requested *string) (string, erro
 		return "", err
 	}
 	defer daemon.Close()
-	workspaces, err := daemon.ListWorkspaces(ctx)
+	api, err := daemon.HTTP(ctx)
+	if err != nil {
+		return "", err
+	}
+	workspaces, err := api.ListWorkspaces(ctx)
 	if err != nil {
 		return "", err
 	}
 	if requested != nil {
 		wanted := strings.ToLower(strings.TrimSpace(*requested))
 		for _, candidate := range workspaces {
-			if strings.ToLower(candidate.Workspace.Name) == wanted {
-				return candidate.Workspace.ID, nil
+			if strings.ToLower(candidate.Name) == wanted {
+				return candidate.ID, nil
 			}
 		}
-		records := make([]core.WorkspaceRecord, 0, len(workspaces))
-		for _, candidate := range workspaces {
-			records = append(records, candidate.Workspace)
-		}
-		return "", unknownWorkspace(*requested, records)
+		return "", unknownWorkspace(*requested, workspaces)
 	}
 	switch len(workspaces) {
 	case 1:
-		return workspaces[0].Workspace.ID, nil
+		return workspaces[0].ID, nil
 	case 0:
 		return "", errors.New("no workspace exists; run `mj` to create one")
 	}
@@ -2104,14 +2129,16 @@ func listedWorkspacesWithoutStarting(ctx context.Context) (workspaces []core.Wor
 	daemon, err := client.ConnectExisting(ctx)
 	if err == nil {
 		defer daemon.Close()
-		listings, err := daemon.ListWorkspaces(ctx)
+		records, err := func() ([]core.WorkspaceRecord, error) {
+			api, err := daemon.HTTP(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return api.ListWorkspaces(ctx)
+		}()
 		if err != nil {
 			slog.Warn("could not list workspaces for the refusal", "error", err.Error())
 			return nil, false
-		}
-		records := make([]core.WorkspaceRecord, 0, len(listings))
-		for _, listing := range listings {
-			records = append(records, listing.Workspace)
 		}
 		return records, true
 	}
@@ -2240,7 +2267,7 @@ func workspaceNameForDirectory(directory string) string {
 // suggestedWorkspaceName is the name of the workspace plain `mj` creates
 // when there is none: the folder's name, or `workspace` for an SSH daemon,
 // numbered past the names already taken.
-func suggestedWorkspaceName(workspaces []client.WorkspaceListing) (string, error) {
+func suggestedWorkspaceName(workspaces []core.WorkspaceRecord) (string, error) {
 	placement, err := core.DaemonConfigLoadPlacement(core.ConfigPath())
 	if err != nil {
 		return "", err
@@ -2257,7 +2284,7 @@ func suggestedWorkspaceName(workspaces []client.WorkspaceListing) (string, error
 	// workspace was required, even while that workspace is not listed.
 	names := map[string]bool{core.DefaultWorkspaceID: true}
 	for _, candidate := range workspaces {
-		names[strings.ToLower(candidate.Workspace.Name)] = true
+		names[strings.ToLower(candidate.Name)] = true
 	}
 	if !names[strings.ToLower(base)] {
 		return base, nil
@@ -2298,15 +2325,31 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		defer daemon.Close()
+		defer func() { daemon.Close() }()
 		if command.command != afkCommandStatus {
 			away := command.command == afkCommandOn
-			reply, err := daemon.Request(ctx, client.DaemonActionSetOperatorAway{Away: away})
+			api, err := daemon.HTTP(ctx)
 			if err != nil {
 				return err
 			}
-			if _, done := reply.(client.DaemonReplyDone); !done {
-				return fmt.Errorf("unexpected operator away reply: %s", client.DaemonReplyDebug(reply))
+			instance, err := api.InstanceID(ctx)
+			if err != nil {
+				return err
+			}
+			if err := api.SetOperatorAway(ctx, away); err != nil {
+				return err
+			}
+			current, err := api.InstanceID(ctx)
+			if err != nil {
+				return err
+			}
+			if (current == nil) != (instance == nil) || (current != nil && *current != *instance) {
+				reconnected, err := client.ConnectExisting(ctx)
+				if err != nil {
+					return err
+				}
+				daemon.Close()
+				daemon = reconnected
 			}
 		}
 		frame, err := daemon.RuntimeChanges(ctx, nil, false)

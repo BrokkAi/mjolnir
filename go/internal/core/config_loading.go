@@ -18,8 +18,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
-
-	"github.com/BurntSushi/toml"
 )
 
 // ConfigVersion is the config.toml schema version this build reads and writes.
@@ -110,7 +108,7 @@ func tomlLocation(contents string, start int) *[2]int {
 // and column of the byte the parser points at.
 func configTOMLError(path, contents string, err error) error {
 	var location *[2]int
-	if start, ok := tomlErrorOffset(err); ok {
+	if start, ok := TOMLErrorOffset(err); ok {
 		location = tomlLocation(contents, start)
 	}
 	return &ConfigLoadErrorToml{Path: path, Location: location, Err: err}
@@ -542,8 +540,8 @@ func EnsureMayControlStore(store, action string) error {
 // when store is the default instance's data directory.
 func developmentBuildControllingDefaultStore(executable, store, defaultStore string) (string, bool) {
 	same := false
-	canonicalStore, errStore := filepath.EvalSymlinks(store)
-	canonicalDefault, errDefault := filepath.EvalSymlinks(defaultStore)
+	canonicalStore, errStore := Canonicalize(store)
+	canonicalDefault, errDefault := Canonicalize(defaultStore)
 	if errStore == nil && errDefault == nil {
 		same = canonicalStore == canonicalDefault
 	} else {
@@ -762,7 +760,7 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 // `text.parse::<toml::Value>()` on a whole file).
 func decodeTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := DecodeTOML(text, &document); err != nil {
 		return nil, err
 	}
 	if document == nil {

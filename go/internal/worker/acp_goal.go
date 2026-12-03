@@ -35,7 +35,7 @@ var errGoalDeadlineElapsed = errors.New("deadline has elapsed")
 // recordResumeSent publishes a native resume to the relay that owns the
 // session's cut and returns its id; nil when the launch has no relay owner
 // (a nil owner, LaunchSpec.TerminalOwner).
-func recordResumeSent(ctx context.Context, owner *weak.Pointer[RelayCell], events chan<- core.RuntimeEvent, goal *core.GoalSnapshot) (*uint64, error) {
+func recordResumeSent(ctx context.Context, owner *weak.Pointer[RelayCell], events *runtimeEventQueue, goal *core.GoalSnapshot) (*uint64, error) {
 	if owner == nil {
 		return nil, nil
 	}
@@ -63,7 +63,7 @@ func recordResumeSent(ctx context.Context, owner *weak.Pointer[RelayCell], event
 }
 
 // recordResumeRejection releases a resume the adapter provably rejected.
-func recordResumeRejection(ctx context.Context, events chan<- core.RuntimeEvent, resumeID *uint64, rejection *acp.RPCError) error {
+func recordResumeRejection(ctx context.Context, events *runtimeEventQueue, resumeID *uint64, rejection *acp.RPCError) error {
 	// SDK outgoing _session/goal publication and lost response failures use
 	// INTERNAL_ERROR (5.0.0 jsonrpc PreparedRequest/block_task). Its local
 	// INVALID_REQUEST constructors handle initialize rewriting/incoming
@@ -139,7 +139,7 @@ func (c *PendingControls) forget(control *PendingControl) {
 func (c *PendingControls) start(
 	ctx context.Context,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	connection *acp.Connection,
 	session schema.SessionId,
 	requestID string,
@@ -187,7 +187,7 @@ func (c *PendingControls) start(
 // outcome to report.
 func (c *PendingControls) run(
 	ctx context.Context,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	connection *acp.Connection,
 	session schema.SessionId,
 	requestID string,
@@ -290,7 +290,7 @@ func goalInfoUpdate(meta any) (schema.SessionUpdate, error) {
 
 // publish applies a goal metadata update to the session's goal state and
 // publishes it as a session update.
-func publish(ctx context.Context, spec *LaunchSpec, events chan<- core.RuntimeEvent, meta any) error {
+func publish(ctx context.Context, spec *LaunchSpec, events *runtimeEventQueue, meta any) error {
 	update, err := goalInfoUpdate(meta)
 	if err != nil {
 		return err
@@ -310,7 +310,7 @@ func publish(ctx context.Context, spec *LaunchSpec, events chan<- core.RuntimeEv
 
 // decisionUpdate persists a goal decision update through the goal journal,
 // or publishes it when the launch has none.
-func decisionUpdate(ctx context.Context, spec *LaunchSpec, events chan<- core.RuntimeEvent, meta any) error {
+func decisionUpdate(ctx context.Context, spec *LaunchSpec, events *runtimeEventQueue, meta any) error {
 	recovery, unlock := spec.GoalRecovery.Lock()
 	journal := recovery.Journal
 	unlock()
@@ -349,7 +349,7 @@ func goalRecoveryContext(spec *LaunchSpec) core.GoalRecoveryContext {
 func prepareControl(
 	ctx context.Context,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	pending **Question,
 	modelPending bool,
 	requestID string,
@@ -420,7 +420,7 @@ func (q *Question) Close() {
 func control(
 	ctx context.Context,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	connection *acp.Connection,
 	session schema.SessionId,
 	goal *core.GoalSnapshot,
@@ -478,7 +478,7 @@ func goalRecover(
 	connection *acp.Connection,
 	session schema.SessionId,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	pendingElicitations PendingElicitations,
 	modelQuestion bool,
 ) (*Question, error) {
@@ -581,7 +581,7 @@ func resolve(
 	connection *acp.Connection,
 	session schema.SessionId,
 	spec *LaunchSpec,
-	events chan<- core.RuntimeEvent,
+	events *runtimeEventQueue,
 	pending **Question,
 	modelPending bool,
 	id string,
@@ -624,15 +624,10 @@ func resolve(
 			return nil, true, err
 		}
 	}
-	reply := question.request.ReplyText(response)
-	question.Close()
-	*pending = nil
-	if err := emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationResolved{
-		ElicitationID: id,
-		Action:        response.ActionName(),
-		Reply:         &reply,
-	}); err != nil {
+	if err := emitElicitationResolution(ctx, events, spec.TurnContext, &question.request.ElicitationRequest, response.ActionName(), response, nil); err != nil {
 		return nil, true, err
 	}
+	question.Close()
+	*pending = nil
 	return nil, true, nil
 }

@@ -538,7 +538,13 @@ impl Controller {
             session.project = Some(placement.project);
             session.bundle_id = placement.bundle_id;
             session.target_template_id = placement.target_id;
-            session.target_runtime = Some(template.into());
+            session.target_runtime = Some(
+                mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                    template,
+                    &self.config.guardian,
+                )
+                .into(),
+            );
             session.machine_id = self.config.template_machine_id(&session.target_template_id);
             session.project_directory = placement.directory;
             session.resource_allocation = placement.allocation;
@@ -748,7 +754,7 @@ fn slot_refusal(live: &[LiveSubagent], maximum: usize) -> String {
         "this session already has {} live sub-agents and the maximum is {maximum}. \
          Live sub-agents: {listed}. A sub-agent frees its slot when it hands back its \
          report (it is then parked and holds no processes until you send it input) or \
-         when you close it.",
+         when you close it. Close unneeded or failed children after reading their error; failed-start cleanup must finish before a replacement can use its slot.",
         live.len()
     )
 }

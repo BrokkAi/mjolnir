@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -379,9 +378,6 @@ type PoolPeriod interface {
 	ordinal() int
 	// label is the period's name in a pool heading.
 	label() string
-	// marker is one character naming the period on timelines and in the
-	// legend.
-	marker() rune
 }
 
 type PoolPeriodWeek struct{}
@@ -410,21 +406,6 @@ func (PoolPeriodWeek) label() string     { return "week" }
 func (PoolPeriodMonth) label() string    { return "Month" }
 func (PoolPeriodFiveHour) label() string { return "5H" }
 func (p PoolPeriodOther) label() string  { return p.Label }
-
-func (PoolPeriodWeek) marker() rune     { return 'W' }
-func (PoolPeriodMonth) marker() rune    { return 'M' }
-func (PoolPeriodFiveHour) marker() rune { return '5' }
-func (p PoolPeriodOther) marker() rune {
-	for _, ch := range p.Label {
-		if unicode.IsLetter(ch) {
-			if ch >= 'a' && ch <= 'z' {
-				return ch - ('a' - 'A')
-			}
-			return ch
-		}
-	}
-	return 'R'
-}
 
 // comparePoolPeriods is PoolPeriod's derived Ord.
 func comparePoolPeriods(a, b PoolPeriod) int {
@@ -465,16 +446,79 @@ func poolPeriodOf(window *client.QuotaWindow) PoolPeriod {
 	return other
 }
 
+// QuotaGroup is a group of Quota pane rows the person can expand: a pool's
+// lanes, or the status rows of a provider without pools. Variant values are
+// comparable, so groups compare with ==.
+type QuotaGroup interface {
+	isQuotaGroup()
+}
+
+// QuotaGroupPool is a pool's lanes.
+type QuotaGroupPool struct{ Key PoolKey }
+
+// QuotaGroupProvider is the status rows of a provider without pools.
+type QuotaGroupProvider struct{ Provider core.QuotaProvider }
+
+func (QuotaGroupPool) isQuotaGroup()     {}
+func (QuotaGroupProvider) isQuotaGroup() {}
+
+// compareQuotaGroups is QuotaGroup's derived Ord: pools before providers,
+// then by the key or provider.
+func compareQuotaGroups(a, b QuotaGroup) int {
+	switch a := a.(type) {
+	case QuotaGroupPool:
+		if b, ok := b.(QuotaGroupPool); ok {
+			return a.Key.compare(b.Key)
+		}
+		return -1
+	case QuotaGroupProvider:
+		if b, ok := b.(QuotaGroupProvider); ok {
+			return compareQuotaProviders(a.Provider, b.Provider)
+		}
+		return 1
+	}
+	panic("quota group")
+}
+
+// quotaGroupsContain reports whether the set expanded holds group.
+func quotaGroupsContain(expanded []QuotaGroup, group QuotaGroup) bool {
+	return slices.Contains(expanded, group)
+}
+
+// quotaGroupsRemove takes group out of the set expanded, reporting whether
+// it was there (BTreeSet::remove).
+func quotaGroupsRemove(expanded *[]QuotaGroup, group QuotaGroup) bool {
+	index := slices.Index(*expanded, group)
+	if index >= 0 {
+		*expanded = slices.Delete(*expanded, index, index+1)
+	}
+	return index >= 0
+}
+
+// quotaGroupsInsert puts group into the set expanded, kept in Rust's
+// BTreeSet order (BTreeSet::insert).
+func quotaGroupsInsert(expanded *[]QuotaGroup, group QuotaGroup) {
+	if quotaGroupsContain(*expanded, group) {
+		return
+	}
+	index, _ := slices.BinarySearchFunc(*expanded, group, compareQuotaGroups)
+	*expanded = slices.Insert(*expanded, index, group)
+}
+
 // QuotaRow is one selectable row of the Quota pane. Variant values are
 // comparable, so rows compare with ==; a nil QuotaRow is Rust's None.
 type QuotaRow interface {
 	isQuotaRow()
-	// pool is the pool the row belongs to; false for a profile row.
+	// pool is the pool the row belongs to; false for a profile or provider
+	// text row.
 	pool() (PoolKey, bool)
 }
 
 // QuotaRowPool is a pool's bar.
 type QuotaRowPool struct{ Key PoolKey }
+
+// QuotaRowProviderText is the status summary of a provider without pools.
+type QuotaRowProviderText struct{ Provider core.QuotaProvider }
 
 // QuotaRowProfile is a profile shown as text, outside any pool.
 type QuotaRowProfile struct{ ID string }
@@ -485,34 +529,94 @@ type QuotaRowLane struct {
 	ID  string
 }
 
-func (QuotaRowPool) isQuotaRow()    {}
-func (QuotaRowProfile) isQuotaRow() {}
-func (QuotaRowLane) isQuotaRow()    {}
+func (QuotaRowPool) isQuotaRow()         {}
+func (QuotaRowProviderText) isQuotaRow() {}
+func (QuotaRowProfile) isQuotaRow()      {}
+func (QuotaRowLane) isQuotaRow()         {}
 
-func (r QuotaRowPool) pool() (PoolKey, bool)  { return r.Key, true }
-func (QuotaRowProfile) pool() (PoolKey, bool) { return PoolKey{}, false }
-func (r QuotaRowLane) pool() (PoolKey, bool)  { return r.Key, true }
+func (r QuotaRowPool) pool() (PoolKey, bool)       { return r.Key, true }
+func (QuotaRowProviderText) pool() (PoolKey, bool) { return PoolKey{}, false }
+func (QuotaRowProfile) pool() (PoolKey, bool)      { return PoolKey{}, false }
+func (r QuotaRowLane) pool() (PoolKey, bool)       { return r.Key, true }
 
-// selectableRows is the Quota pane's rows in drawing order: each pool, its
-// lanes when expanded, then the provider's text rows. expanded is the
-// dashboard's set of open pools (Rust's BTreeSet<PoolKey>, a sorted slice in
-// DashboardState.quotaExpanded).
-func selectableRows(providers []ProviderQuota, expanded []PoolKey) []QuotaRow {
+// providerTextExpanded reports whether a provider's text rows are shown:
+// for a provider without pools when its status group is open, otherwise
+// when any of its pools is.
+func providerTextExpanded(provider *ProviderQuota, expanded []QuotaGroup) bool {
+	if len(provider.Pools) == 0 {
+		return quotaGroupsContain(expanded, QuotaGroupProvider{Provider: provider.Provider})
+	}
+	for p := range provider.Pools {
+		if provider.Pools[p].isExpanded(expanded) {
+			return true
+		}
+	}
+	return false
+}
+
+// selectableRows is the Quota pane's rows in drawing order: a provider's
+// status summary when it has no pools, each pool and its lanes when
+// expanded, then the provider's text rows when expanded. expanded is the
+// dashboard's set of open groups (Rust's BTreeSet<QuotaGroup>, a sorted
+// slice in DashboardState.quotaExpanded).
+func selectableRows(providers []ProviderQuota, expanded []QuotaGroup) []QuotaRow {
 	var rows []QuotaRow
-	for _, provider := range providers {
+	for p := range providers {
+		provider := &providers[p]
+		if header := provider.textHeader(); header != nil {
+			rows = append(rows, header)
+		}
 		for _, pool := range provider.Pools {
 			rows = append(rows, QuotaRowPool{Key: pool.Key})
-			if slices.Contains(expanded, pool.Key) {
+			if pool.isExpanded(expanded) {
 				for _, member := range pool.Members {
 					rows = append(rows, QuotaRowLane{Key: pool.Key, ID: member.ID})
 				}
 			}
 		}
-		for _, text := range provider.Text {
-			rows = append(rows, QuotaRowProfile{ID: text.ID})
+		if providerTextExpanded(provider, expanded) {
+			for _, text := range provider.Text {
+				rows = append(rows, QuotaRowProfile{ID: text.ID})
+			}
 		}
 	}
 	return rows
+}
+
+// profileStatus is a text profile's status as the pane shows it: refreshing
+// while a check runs, otherwise its label.
+func profileStatus(id, label string, refreshing map[string]struct{}) string {
+	if _, ok := refreshing[id]; ok {
+		return "refreshing" + chat.ThemeGlyphs().Ellipsis
+	}
+	return label
+}
+
+// providerStatusSummary is the one row a collapsed provider without pools
+// shows: its only profile's status, or each distinct status with how many
+// profiles have it.
+func providerStatusSummary(provider *ProviderQuota, refreshing map[string]struct{}) string {
+	type count struct {
+		label string
+		count int
+	}
+	var counts []count
+	for _, text := range provider.Text {
+		label := profileStatus(text.ID, text.Text, refreshing)
+		if index := slices.IndexFunc(counts, func(seen count) bool { return seen.label == label }); index >= 0 {
+			counts[index].count++
+		} else {
+			counts = append(counts, count{label, 1})
+		}
+	}
+	if len(provider.Text) == 1 {
+		return counts[0].label
+	}
+	parts := make([]string, len(counts))
+	for i, entry := range counts {
+		parts[i] = fmt.Sprintf("%d %s", entry.count, entry.label)
+	}
+	return strings.Join(parts, " · ")
 }
 
 // ProviderQuota is one provider's pools, and the profiles it can only
@@ -530,6 +634,38 @@ type ProfileText struct {
 	Text string
 }
 
+// textHeader is the status summary row of a provider that has text rows
+// and no pools; nil otherwise.
+func (p *ProviderQuota) textHeader() QuotaRow {
+	if len(p.Pools) == 0 && len(p.Text) > 0 {
+		return QuotaRowProviderText{Provider: p.Provider}
+	}
+	return nil
+}
+
+// firstRow is the provider's first selectable row: its first pool, or its
+// status summary.
+func (p *ProviderQuota) firstRow() QuotaRow {
+	if len(p.Pools) > 0 {
+		return QuotaRowPool{Key: p.Pools[0].Key}
+	}
+	return p.textHeader()
+}
+
+// hasProfile reports whether the provider shows the profile, as text or in
+// a pool.
+func (p *ProviderQuota) hasProfile(id string) bool {
+	if slices.ContainsFunc(p.Text, func(text ProfileText) bool { return text.ID == id }) {
+		return true
+	}
+	for _, pool := range p.Pools {
+		if slices.ContainsFunc(pool.Members, func(member PoolMember) bool { return member.ID == id }) {
+			return true
+		}
+	}
+	return false
+}
+
 // QuotaPool is one pooled allowance and the profiles that draw on it.
 type QuotaPool struct {
 	Key        PoolKey
@@ -538,6 +674,11 @@ type QuotaPool struct {
 	Remaining  uint8
 	Unweighted bool
 	Missing    int
+}
+
+// isExpanded reports whether the pool's lanes are open.
+func (p *QuotaPool) isExpanded(expanded []QuotaGroup) bool {
+	return quotaGroupsContain(expanded, QuotaGroupPool{Key: p.Key})
 }
 
 // reportedMembers is the members whose reading is current.
@@ -602,17 +743,18 @@ type PoolMember struct {
 	AwaitingReading bool
 	// OtherLongBlockedUntil is the latest reset among the profile's other
 	// exhausted unscoped long windows (math.MaxInt64 when one reports no
-	// reset): the lane stays blocked until then.
+	// reset): the other limit blocks use until then.
 	OtherLongBlockedUntil   *int64
 	Banked                  *uint64
 	FiveHour                *client.QuotaWindow
 	FiveHourAwaitingReading bool
 	// ResetText is the provider's reset text, for reports without a reset
 	// timestamp.
-	ResetText    *string
-	FiveHourIdle bool
-	Fable        *uint8
-	Note         *string
+	ResetText            *string
+	FiveHourIdle         bool
+	Fable                *client.QuotaWindow
+	FableAwaitingReading bool
+	Note                 *string
 }
 
 // providerPools groups the enabled profiles' quota readings into one entry
@@ -758,16 +900,16 @@ func providerPools(config *core.Config, quotas map[string]client.ProfileQuota, p
 						member.OtherLongBlockedUntil = &until
 					}
 				}
-				if five := report.FiveHourWindow(); five != nil {
-					if !reflect.DeepEqual(*five, *window) {
-						copied := *five
-						member.FiveHour = &copied
-					}
+				if five := report.FiveHourWindow(); five != nil && !reflect.DeepEqual(*five, *window) {
+					copied := *five
+					member.FiveHour = &copied
 					member.FiveHourAwaitingReading = resetPassed(five.ResetsAtEpochSeconds, quota.RefreshedAtEpochSeconds)
 				}
-				if fable := quota.FableWeeklyWindow(); fable != nil {
-					if percent, ok := quotaRemainingPercent(fable); ok {
-						member.Fable = &percent
+				if _, week := keyPeriod.(PoolPeriodWeek); week {
+					if fable := quota.FableWeeklyWindow(); fable != nil {
+						copied := *fable
+						member.Fable = &copied
+						member.FableAwaitingReading = resetPassed(fable.ResetsAtEpochSeconds, quota.RefreshedAtEpochSeconds)
 					}
 				}
 				var notes []string

@@ -10,6 +10,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,13 +199,11 @@ func githubCLILoginShellCommand(command string) string {
 func restoreMbxLauncher(root string, home *string, environment map[string]string) error {
 	if _, present := environment[core.SessionMbxBinEnv]; !present {
 		if _, cached := environment["MBX_SHIMS_DIR"]; cached {
-			bin := filepath.Join(root, "bin")
+			// Paths join and become absolute as Rust's Path::join and
+			// std::path::absolute do, keeping `..` components rather than
+			// cleaning them away as filepath.Join and filepath.Abs would.
+			bin := core.Join(root, "bin")
 			if info, err := os.Stat(bin); err == nil && info.IsDir() {
-				absolute, err := filepath.Abs(bin)
-				if err != nil {
-					return fmt.Errorf("resolve mbx launcher directory: %w", err)
-				}
-				bin = absolute
 				environment[core.SessionMbxBinEnv] = bin
 			}
 		}
@@ -212,24 +211,31 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 	if bin := environment[core.SessionMbxBinEnv]; bin != "" {
 		if !filepath.IsAbs(bin) {
 			if home != nil && filepath.IsAbs(*home) {
-				bin = filepath.Join(*home, bin)
+				bin = core.Join(*home, bin)
 			} else {
-				bin = filepath.Join(root, "bin")
+				bin = core.Join(root, "bin")
 			}
-			absolute, err := filepath.Abs(bin)
+			absolute, err := core.AbsolutePath(bin)
 			if err != nil {
 				return fmt.Errorf("resolve mbx launcher directory: %w", err)
 			}
 			bin = absolute
 			environment[core.SessionMbxBinEnv] = bin
 		}
+		// Entries compare as paths, as Rust's PathBuf equality does, so a
+		// spelling with a trailing slash is the same directory; joining
+		// refuses an entry holding the separator, as join_paths does.
 		entries := []string{bin}
 		for _, entry := range filepath.SplitList(environment["PATH"]) {
-			if entry != bin {
+			if !workerRuntimePathEqual(entry, bin) {
 				entries = append(entries, entry)
 			}
 		}
-		environment["PATH"] = strings.Join(entries, string(os.PathListSeparator))
+		path, err := toolCacheJoinPaths(entries)
+		if err != nil {
+			return err
+		}
+		environment["PATH"] = path
 	}
 	return nil
 }
@@ -470,6 +476,11 @@ func resolveRelativeHarnessHome(config *core.WorkerLaunchConfig, base string) {
 			config.Environment[key] = filepath.Join(base, value)
 		}
 	}
+	for index, directory := range config.WritableDirectories {
+		if !filepath.IsAbs(directory) {
+			config.WritableDirectories[index] = filepath.Join(base, directory)
+		}
+	}
 	if memory := config.ProjectMemory; memory != nil {
 		if memory.HistorySocket != nil && !filepath.IsAbs(*memory.HistorySocket) {
 			socket := filepath.Join(base, *memory.HistorySocket)
@@ -507,8 +518,20 @@ func reviewerWorkspaceDirectories(config *core.WorkerLaunchConfig) []string {
 	return directories
 }
 
+// acpAdditionalDirectories is the directories one ACP session may write, as
+// the bridge receives them: the launch's workspace roots, a borrowed child's
+// preserved owner roots (WritableDirectories, absent for Muse, which takes a
+// single root), and the project-memory replica.
 func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 	directories := slices.Clone(config.AdditionalDirectories)
+	if config.Harness != core.HarnessKindMuse {
+		for _, directory := range config.WritableDirectories {
+			if !workerRuntimePathEqual(directory, config.Cwd) &&
+				!slices.ContainsFunc(directories, func(existing string) bool { return workerRuntimePathEqual(existing, directory) }) {
+				directories = append(directories, directory)
+			}
+		}
+	}
 	if config.Harness != core.HarnessKindClaude && config.Harness != core.HarnessKindMuse &&
 		config.ProjectMemory != nil && !slices.Contains(directories, config.ProjectMemory.Root) {
 		directories = append(directories, config.ProjectMemory.Root)
@@ -619,4 +642,140 @@ func workerRuntimeStripPrefix(path, base string) (string, bool) {
 // components: `/a/b/` equals `/a//b`, and `a/./b` equals `a/b`.
 func workerRuntimePathEqual(a, b string) bool {
 	return slices.Equal(workerRuntimePathComponents(a), workerRuntimePathComponents(b))
+}
+
+// preparationGate admits one harness preparation at a time and names the
+// one that holds it: its attempt, its current step and when that step began
+// (Rust: unix::PreparationGate, re-exported here; Rust keeps it on Unix
+// only). A held gate is a non-nil activity.
+//
+// The gate is also the owner the worker joins before it stops: a writer
+// keeps it held until the blocking work it detached has exited, and close
+// ends admission and waits for that release in one decision. Rust gets the
+// same join from its process exit (dropping the Tokio runtime waits for every
+// blocking thread); the Go daemon also runs in-process, so it must join the
+// writers itself before its caller removes the files they write.
+type preparationGate struct {
+	mu       sync.Mutex
+	activity *preparationActivity
+	// drained is non-nil once the gate is closed, and is closed when no
+	// writer holds it any more.
+	drained chan struct{}
+}
+
+type preparationActivity struct {
+	attempt   string
+	step      string
+	startedAt time.Time
+}
+
+// setStep records the step the gate's holder is in.
+func (g *preparationGate) setStep(step string, startedAt time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.activity == nil {
+		panic("preparation writer owns the gate")
+	}
+	g.activity.step = step
+	g.activity.startedAt = startedAt
+}
+
+func (g *preparationGate) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	held := g.activity != nil
+	g.activity = nil
+	if held && g.drained != nil {
+		close(g.drained)
+	}
+}
+
+// close admits no further preparation and returns a channel closed once the
+// writer holding the gate, with every blocking step it detached, has
+// released it. Closing again returns the same channel.
+func (g *preparationGate) close() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.drained == nil {
+		g.drained = make(chan struct{})
+		if g.activity == nil {
+			close(g.drained)
+		}
+	}
+	return g.drained
+}
+
+// AppliedReloadRuntime is what the coordinator's application of a reload
+// hands the next bridge: whether a staged candidate was committed, and the
+// environment and sub-agent registration the profile configurators settled
+// (Rust defines it in the Unix runtime, the only place reloads apply).
+type AppliedReloadRuntime struct {
+	committed         bool
+	environment       map[string]string
+	subagentMCPSocket *SubagentMcpSocket
+	claudeMCPSocket   *ClaudeMcpSocket
+	managedSubagent   bool
+}
+
+// reloadOutcome is the coordinator's answer to a HarnessReload (Rust
+// `Result<Option<AppliedReloadRuntime>, ReloadResolution>`): failure when it
+// could not apply it, otherwise runtime, nil for a reload that carried no
+// commit action.
+type reloadOutcome struct {
+	runtime *AppliedReloadRuntime
+	failure *ReloadResolution
+}
+
+// HarnessReload carries an in-place reload's HarnessReloadTransition on its
+// HarnessRestarting event. Runtime events are values that can be copied, but
+// only the coordinator consumes the transition, and acknowledges it in the
+// event order (Rust: an Arc<Mutex<Option<..>>> taken once).
+type HarnessReload struct {
+	mu         sync.Mutex
+	transition *HarnessReloadTransition
+	applied    chan<- reloadOutcome
+}
+
+// newHarnessReload wraps transition with the channel its acknowledgement
+// arrives on.
+func newHarnessReload(transition *HarnessReloadTransition) (*HarnessReload, <-chan reloadOutcome) {
+	applied := make(chan reloadOutcome, 1)
+	return &HarnessReload{transition: transition, applied: applied}, applied
+}
+
+// take hands out the transition and its acknowledgement once.
+func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- reloadOutcome, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.transition == nil {
+		return nil, nil, false
+	}
+	transition, applied := r.transition, r.applied
+	r.transition, r.applied = nil, nil
+	return transition, applied, true
+}
+
+// awaitHarnessReloadApplied sends restarting and waits for the coordinator's
+// typed outcome of its reload. Once the reload is handed to the coordinator,
+// retirement is owned by that decision, so the wait does not end with
+// shutdown; reporting is the runtime's uncancelled reporting context. A
+// coordinator that stops without answering drops the reload, as Rust drops
+// the oneshot sender.
+func awaitHarnessReloadApplied(reporting context.Context, events *runtimeEventQueue, restarting core.RuntimeEventHarnessRestarting, applied <-chan reloadOutcome) (reloadOutcome, error) {
+	if err := emitRuntimeEvent(reporting, events, restarting); err != nil {
+		return reloadOutcome{}, err
+	}
+	select {
+	case outcome := <-applied:
+		return outcome, nil
+	case <-events.closed:
+		// A coordinator that applied the reload before it stopped still
+		// answered.
+		select {
+		case outcome := <-applied:
+			return outcome, nil
+		default:
+		}
+		return reloadOutcome{}, errors.New("coordinator stopped while applying harness reload: channel closed")
+	}
 }

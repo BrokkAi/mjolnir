@@ -50,13 +50,14 @@ console.log(JSON.stringify({ reason: 'compiler-artifact', target: { name: binary
 }
 `, { mode: 0o755 });
 
+  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
   const record = (script, args) => {
     const log = path.join(root, `${script}.jsonl`);
     writeFileSync(log, '');
     const result = spawnSync('/bin/bash', [path.join(scripts, `${script}.sh`), ...args], {
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...baseEnv,
         PATH: `${bin}:${process.env.PATH}`,
         BUILD_LOG: log,
         CARGO_INSTALL_ROOT: path.join(root, 'install-root'),
@@ -84,6 +85,16 @@ for (const extra of [[], ['--release'], ['--profile', 'dev']]) {
       const installed = f.record('install', extra);
       const ran = f.record('run', [...extra, '--', '--version']);
 
+      for (const builds of [installed, ran]) {
+        assert.equal(builds.length, 2);
+        const host = builds.find(args => !args.includes('--target'));
+        const portable = builds.find(args => args.includes('--target'));
+        assert.ok(host && portable);
+        assert.equal(host.includes('--target-dir'), false);
+        assert.deepEqual(host.flatMap((arg, index) => arg === '--bin' ? [host[index + 1]] : []),
+          ['mj-voice-worker', 'mj', 'mj-worker']);
+        assert.equal(portable[portable.indexOf('--target-dir') + 1], 'target/worker');
+      }
       const byKey = (builds) => new Map(builds.flatMap(args => {
         const target = args.includes('--target') ? args[args.indexOf('--target') + 1] : 'host';
         return args.flatMap((arg, index) => arg === '--bin' ? [[`${args[index + 1]}/${target}`, args]] : []);

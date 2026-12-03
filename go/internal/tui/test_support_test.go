@@ -419,6 +419,8 @@ func config() core.Config {
 	pinNoColorOverrideForTest(true)
 	config := core.DefaultConfig()
 	config.Version = core.ConfigVersion
+	// Display fixtures use a fixed address regardless of the test instance.
+	config.Phone.Bind = core.DefaultPhoneBindFor(nil)
 	config.Profiles = map[string]core.HarnessProfile{
 		"claude-1": core.NewHarnessProfile(core.HarnessKindClaude, "/profiles/claude"),
 		"codex-1":  core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/codex"),

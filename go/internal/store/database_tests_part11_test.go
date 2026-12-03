@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -1315,14 +1317,13 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	for _, id := range []string{revisioned, legacy} {
 		sources = append(sources, core.RetiredDetachedDraft{
 			DraftID:  id,
-			Revision: dtMust(readDetachedDraftAt(path, id)).Revision,
+			Revision: dtSome(dtMust(readDetachedDraftAt(path, id))).Revision,
 		})
 	}
 
 	dtOK(t, save(connection, "destination", 3, "merged", slices.Clone(sources)))
 	for _, source := range sources {
-		_, err := readDetachedDraftAt(path, source.DraftID)
-		dtOK(t, err)
+		dtTrue(t, dtMust(readDetachedDraftAt(path, source.DraftID)) != nil)
 	}
 
 	_, err := connection.Exec(`CREATE TEMP TRIGGER refuse_legacy_retirement BEFORE DELETE ON detached_drafts
@@ -1330,8 +1331,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtOK(t, err)
 	dtTrue(t, save(connection, "destination", 4, "merged", slices.Clone(sources)) != nil)
 	for _, source := range sources {
-		_, err := readDetachedDraftAt(path, source.DraftID)
-		dtOK(t, err)
+		dtTrue(t, dtMust(readDetachedDraftAt(path, source.DraftID)) != nil)
 	}
 	dtTrue(t, slices.ContainsFunc(dtMust(listDetachedDraftsAt(path, workspace.ID)), func(draft core.DetachedDraft) bool {
 		return draft.Source == "destination" && draft.Text == "old composer"
@@ -1344,7 +1344,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtOK(t, save(otherTerminal, "original", 3, "newer source edit", nil))
 	dtOK(t, save(connection, "destination", 4, "merged", sources))
 
-	updatedSource := dtMust(readDetachedDraftAt(path, revisioned))
+	updatedSource := dtSome(dtMust(readDetachedDraftAt(path, revisioned)))
 	dtEqual(t, updatedSource.Revision, dtPtr(int64(3)))
 	dtEqual(t, updatedSource.Text, "newer source edit")
 	visible := dtMust(listDetachedDraftsAt(path, workspace.ID))
@@ -1352,8 +1352,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtTrue(t, slices.ContainsFunc(visible, func(draft core.DetachedDraft) bool {
 		return draft.Source == "destination" && draft.Text == "merged"
 	}))
-	_, err = readDetachedDraftAt(path, legacy)
-	dtTrue(t, err != nil)
+	dtTrue(t, dtMust(readDetachedDraftAt(path, legacy)) == nil)
 
 	dtOK(t, save(connection, "destination", 5, "merged with newer edit", []core.RetiredDetachedDraft{{
 		DraftID:  revisioned,
@@ -1368,4 +1367,64 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	var exists bool
 	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = ?1)", legacy).Scan(&exists))
 	dtTrue(t, !exists)
+}
+
+func TestMaterializedForegroundToolSettlesAfterActorReload(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	const sessionID = "tool-settlement"
+	record := session(sessionID, "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	empty := core.MaterializedSessionEmpty(sessionID)
+	dtOK(t, SaveMaterializedSessionTo(path, &empty))
+
+	apply := func(observation core.RelayObservation) {
+		t.Helper()
+		current, _, err := loadMaterializedActorProjectionFrom(path, sessionID)
+		dtOK(t, err)
+		if current == nil {
+			t.Fatal("the session has no materialized projection")
+		}
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV2,
+			Ordinal:        current.AppliedEventOrdinal + 1,
+			PreviousDigest: "",
+			Digest:         "",
+			RecordedAtMs:   100 + int64(current.AppliedEventOrdinal),
+			CommandID:      nil,
+			Observation:    observation,
+		}
+		event.Digest = dtMust(core.RelayEventDigest(&event))
+		projected := dtMust(transcript.ProjectRelayEvent(current, &event))
+		mutation := projected.Mutation
+		_, err = applyProjectionPageTo(path, sessionID, func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+			return page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &mutation)
+		})
+		dtOK(t, err)
+	}
+	apply(core.RelayObservationHarnessTurnStarted{StartedAtMs: 99})
+	inProgress := acpschema.ToolCallStatusInProgress
+	active := acpschema.ToolCall{ToolCallID: "active", Title: "Build", Status: &inProgress}
+	apply(core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &active}})
+	detached := core.FallbackTerminalToolCall("detached", "Build")
+	apply(core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &detached}})
+	type row struct {
+		settled bool
+		status  string
+	}
+	stored := func(stableID string) row {
+		t.Helper()
+		connection := dtRaw(t, path)
+		var stored row
+		dtOK(t, connection.QueryRow(
+			`SELECT settled, json_extract(body_json, '$.call.status')
+                 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`,
+			sessionID, stableID,
+		).Scan(&stored.settled, &stored.status))
+		return stored
+	}
+	dtEqual(t, stored("tool:active"), row{false, "in_progress"})
+	apply(core.RelayObservationSessionRestarted{})
+	dtEqual(t, stored("tool:active"), row{true, "failed"})
+	dtEqual(t, stored("tool:hel-terminal:detached"), row{false, "in_progress"})
 }

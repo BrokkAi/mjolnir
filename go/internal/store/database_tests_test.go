@@ -62,6 +62,14 @@ func dtErr(t testing.TB, err error) error {
 
 func dtPtr[T any](value T) *T { return &value }
 
+// dtSome is Rust's unwrap() on an Option.
+func dtSome[T any](value *T) T {
+	if value == nil {
+		panic("called `Option::unwrap()` on a `None` value")
+	}
+	return *value
+}
+
 // dtTrue is assert!.
 func dtTrue(t testing.TB, condition bool, message ...any) {
 	t.Helper()

@@ -78,15 +78,8 @@ pub fn select_native_worker(
     controller: &Path,
     is_file: impl Fn(&Path) -> bool,
 ) -> Option<(PathBuf, &'static str)> {
-    let directory = controller.parent()?;
-    if let (Some(profile), Some(target_dir)) = (directory.file_name(), directory.parent()) {
-        let development_worker = target_dir.join("worker").join(profile).join("mj-worker");
-        if is_file(&development_worker) {
-            return Some((development_worker, "isolated native development worker"));
-        }
-    }
-    let packaged_worker = directory.join("mj-worker");
-    is_file(&packaged_worker).then_some((packaged_worker, "native worker beside mj"))
+    let worker = controller.parent()?.join("mj-worker");
+    is_file(&worker).then_some((worker, "native worker beside mj"))
 }
 
 /// Choose a worker binary that ships beside the controller or in a development

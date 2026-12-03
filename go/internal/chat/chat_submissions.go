@@ -166,6 +166,7 @@ func (p *PendingSubmission) canResend() bool {
 func (p *PendingSubmission) isContextClear() bool {
 	return p.kind == SubmissionKindPrompt &&
 		len(p.payload.Images) == 0 &&
+		len(p.payload.Files) == 0 &&
 		strings.TrimSpace(p.payload.Text) == "/clear"
 }
 
@@ -342,7 +343,7 @@ func (s *ChatState) prepareReceiptRetry(id string, sessionID string) bool {
 				continue
 			}
 			var prepared ClipboardImage
-			prepared, err = prepareAttachment(ctx, sessionID, attachmentSourceClipboard(payload.Images[index].Image))
+			prepared, err = prepareAttachment(ctx, sessionID, payload.Images[index].Image)
 			if err != nil {
 				break
 			}
@@ -411,6 +412,7 @@ func (s *ChatState) resendSubmission(id string) chatRemoteOperation {
 			CommandID: pending.id,
 			Text:      pending.payload.Text,
 			Images:    slices.Clone(pending.payload.Images),
+			Files:     slices.Clone(pending.payload.Files),
 		}
 	}
 }

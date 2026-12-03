@@ -190,6 +190,7 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 		"operation-fixture",
 		"/workspace/session-fixture",
 		"/var/lib/hel/workers/session-fixture",
+		map[string]struct{}{},
 		retainedInspectionExecutor(retainedInspection(securityOpt)),
 	)
 }
@@ -203,6 +204,36 @@ func TestRetainedPodmanContainerMayCarryTheManagedSecurityOption(t *testing.T) {
 	}
 	if retained.Name != "container-name" {
 		t.Fatal(retained.Name)
+	}
+}
+
+func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *testing.T) {
+	skipOnWindows(t, "Unix only")
+	locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
+	var inspection []map[string]any
+	if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {
+		t.Fatal(err)
+	}
+	inspection[0]["Config"].(map[string]any)["Env"] = []string{"API_KEY=sk-secret-value", "MODE=fast", "PATH=/usr/bin"}
+	encoded, err := json.Marshal(inspection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := InspectRetainedContainer(
+		locator,
+		"session-fixture",
+		"example/image:new",
+		"operation-fixture",
+		"/workspace/session-fixture",
+		"/var/lib/hel/workers/session-fixture",
+		map[string]struct{}{"API_KEY": {}},
+		retainedInspectionExecutor(string(encoded)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"MODE=fast", "PATH=/usr/bin"}; !slices.Equal(retained.environment, want) {
+		t.Fatalf("environment %q, want %q", retained.environment, want)
 	}
 }
 
@@ -387,7 +418,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	}) {
 		t.Fatalf("%q", source.HostConfig.CapAdd)
 	}
-	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "unsupported", workspace, root, core.ProcessExecutor{})
+	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "oversized environment") {
 		t.Fatalf("%v", err)
 	}
@@ -424,7 +455,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	script := fmt.Sprintf("set -eu; mkdir -p '%s/uncheckpointed-cache' '%s'; printf workspace >'%s/uncheckpointed-cache/marker'; printf cache >/cache/marker; printf journal >'%s/journal-marker'; printf manual >/manual-layer-marker",
 		workspace, root, workspace, root)
 	mustChecked(t, &host, "exec", name, "sh", "-c", script)
-	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "test-operation", workspace, root, core.ProcessExecutor{})
+	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +497,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	if !reflect.DeepEqual(upgraded.HostConfig.CapAdd, source.HostConfig.CapAdd) {
 		t.Fatalf("%q %q", upgraded.HostConfig.CapAdd, source.HostConfig.CapAdd)
 	}
-	replacement, err := InspectRetainedContainer(locator, session, plan.TargetImage, "observation", workspace, root, core.ProcessExecutor{})
+	replacement, err := InspectRetainedContainer(locator, session, plan.TargetImage, "observation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +520,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 		t.Fatalf("%v %v", record, err)
 	}
 	// A layout we cannot preserve must fail before any container mutation.
-	if _, err := InspectRetainedContainer(locator, session, plan.TargetImage, "unsupported", "/layer-only-workspace", root, core.ProcessExecutor{}); err == nil {
+	if _, err := InspectRetainedContainer(locator, session, plan.TargetImage, "unsupported", "/layer-only-workspace", root, map[string]struct{}{}, core.ProcessExecutor{}); err == nil {
 		t.Fatal("a layer-only workspace was accepted")
 	}
 	if record := mustInspect(t, &host, plan.Name); record.ID != replacement.SourceID {
@@ -690,7 +721,7 @@ func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t 
 	for _, failing := range []string{"", "stop", "container replace-root apply", "start"} {
 		engine := newFakeNitroEngine(t, session)
 		plan, err := InspectRetainedContainer(locator, session, "example/image:new", "op1",
-			"/workspace/session-fixture", "/var/lib/hel/workers/session-fixture", engine)
+			"/workspace/session-fixture", "/var/lib/hel/workers/session-fixture", map[string]struct{}{}, engine)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -882,7 +882,7 @@ async fn publication_failures_leave_the_destination_fenced_and_a_retry_completes
     );
     assert!(
         !world.b_wiki.exists(),
-        "the migrated SessionWiki index appears only at activation"
+        "the migrated session history index appears only at activation"
     );
 
     // Retry under the same fence resumes and activates.
@@ -1335,7 +1335,10 @@ async fn a_fresh_sessionwiki_index_appears_only_at_activation_and_stale_files_ar
     drop(wal_database(&world.b_wiki, 7));
     let (result, _) = attempt_with(&world, "t4", None, false).await;
     let error = format!("{:#}", result.unwrap_err());
-    assert!(error.contains("already has SessionWiki files"), "{error}");
+    assert!(
+        error.contains("already has session history index files"),
+        "{error}"
+    );
     assert_eq!(count_rows(&world.b_wiki), 7);
     assert!(!pending.exists());
 
@@ -1344,7 +1347,10 @@ async fn a_fresh_sessionwiki_index_appears_only_at_activation_and_stale_files_ar
     write(&wal, b"stale");
     let (result, _) = attempt_with(&world, "t5", None, false).await;
     let error = format!("{:#}", result.unwrap_err());
-    assert!(error.contains("already has SessionWiki files"), "{error}");
+    assert!(
+        error.contains("already has session history index files"),
+        "{error}"
+    );
     assert_eq!(std::fs::read(&wal).unwrap(), b"stale");
 
     // Once the destination is clean the migration completes.

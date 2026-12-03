@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -68,35 +69,8 @@ func ProvisionPlanNamed(
 		}
 	}
 	workspace := core.ContainerWorkspaceRoot(containerWorkspace)
-	if len(additionalMounts) > 0 {
-		switch template.Kind {
-		case core.TargetsTargetTemplateLocalPodman, core.TargetsTargetTemplateLocalDocker,
-			core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshPodman,
-			core.TargetsTargetTemplateSshDocker, core.TargetsTargetTemplateSshAppleContainer,
-			core.TargetsTargetTemplateSshNitro:
-		default:
-			return core.CommandPlan{}, errors.New("additional mounts require a container-backed target")
-		}
-	}
-	// Apple's `container` CLI drives the host's own VM disk image, so the
-	// remote plan is the local one with every command run over SSH; a remote
-	// Docker host provisions exactly as a local one does.
-	if template.Kind == core.TargetsTargetTemplateSshAppleContainer || template.Kind == core.TargetsTargetTemplateSshDocker {
-		if err := core.ValidateSSH(template.SSH); err != nil {
-			return core.CommandPlan{}, err
-		}
-		local := core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalDocker, Container: template.Container}
-		if template.Kind == core.TargetsTargetTemplateSshAppleContainer {
-			local.Kind = core.TargetsTargetTemplateAppleContainer
-		}
-		plan, err := ProvisionPlanNamed(&local, sessionID, bundle, additionalMounts, containerWorkspace, name, options)
-		if err != nil {
-			return core.CommandPlan{}, err
-		}
-		for i, command := range plan.Commands {
-			plan.Commands[i] = commandOverSSH(core.SshTrafficClassBulk, command, template.SSH)
-		}
-		return plan, nil
+	if _, container := template.ContainerEngine(); len(additionalMounts) > 0 && !container {
+		return core.CommandPlan{}, errors.New("additional mounts require a container-backed target")
 	}
 	var commands []core.CommandSpec
 	provisioning := core.ProvisionStage{Kind: core.ProvisionStageProvisioning}
@@ -110,36 +84,49 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := podmanContainerRun(template.Container, name, sessionID, additionalMounts, nil, workspace)
+		run, err := podmanContainerRunGated(template.Container, name, sessionID, additionalMounts, nil, workspace,
+			LaunchImageGateFor(template))
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "podman", ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("podman"))...)
-	case core.TargetsTargetTemplateLocalDocker:
+	case core.TargetsTargetTemplateLocalDocker, core.TargetsTargetTemplateSshDocker,
+		core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshAppleContainer:
+		var ssh *core.SshTarget
+		if template.Kind == core.TargetsTargetTemplateSshDocker || template.Kind == core.TargetsTargetTemplateSshAppleContainer {
+			if err := core.ValidateSSH(template.SSH); err != nil {
+				return core.CommandPlan{}, err
+			}
+			ssh = template.SSH
+		}
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := dockerContainerRun(template.Container, name, sessionID, additionalMounts, workspace)
+		engine, ok := template.ContainerEngine()
+		if !ok {
+			panic("Docker or Apple container")
+		}
+		var run core.CommandSpec
+		var err error
+		if engine == "container" {
+			commands = append(commands, appleImagePrepareCommands(template.Container)...)
+			run, err = containerRun(engine, template.Container, name, sessionID, additionalMounts, workspace)
+		} else {
+			run, err = dockerContainerRun(template.Container, name, sessionID, additionalMounts, workspace)
+		}
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
 		commands = append(commands, run)
-		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "docker", ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("docker"))...)
-	case core.TargetsTargetTemplateAppleContainer:
-		if err := core.ValidateContainerTemplate(template.Container); err != nil {
-			return core.CommandPlan{}, err
+		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: engine, ContainerID: name}).Commands...)
+		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer(engine))...)
+		if ssh != nil {
+			for i, command := range commands {
+				commands[i] = core.CommandOverSSH(core.SshTrafficClassBulk, command, ssh)
+			}
 		}
-		commands = append(commands, appleImagePrepareCommands(template.Container)...)
-		run, err := containerRun("container", template.Container, name, sessionID, additionalMounts, workspace)
-		if err != nil {
-			return core.CommandPlan{}, err
-		}
-		commands = append(commands, run)
-		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "container", ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("container"))...)
 	case core.TargetsTargetTemplateSshBare:
 		ssh := template.SSH
 		if err := core.ValidateSSH(ssh); err != nil {
@@ -175,7 +162,7 @@ func ProvisionPlanNamed(
 		commands = append(commands, run...)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: core.MicrovmEngine, SSH: ssh, ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return commandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, args), ssh)
+			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, args), ssh)
 		})...)
 	case core.TargetsTargetTemplateSshPodman:
 		ssh := template.SSH
@@ -185,14 +172,15 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := podmanContainerRun(template.Container, name, sessionID, additionalMounts, ssh, workspace)
+		run, err := podmanContainerRunGated(template.Container, name, sessionID, additionalMounts, ssh, workspace,
+			LaunchImageGateFor(template))
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: "podman", SSH: ssh, ContainerID: name}).Commands...)
 		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
-			return commandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, args), ssh)
+			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, args), ssh)
 		})...)
 	default:
 		return core.CommandPlan{}, fmt.Errorf("unknown target kind %s", core.RustDebugString(string(template.Kind)))
@@ -303,7 +291,7 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 	}
 
 	var run core.CommandSpec
-	var locator core.TargetsTargetLocator
+	var locator *core.TargetsTargetLocator
 	switch engine {
 	case "podman":
 		run, err = podmanContainerRun(container, name, smokeID, nil, nil, core.ContainerWorkspace)
@@ -314,44 +302,38 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
-		locator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: name, WorkspaceStorage: storage}
+		locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: name, WorkspaceStorage: storage}
 	case "docker":
 		run, err = dockerContainerRun(container, name, smokeID, nil, core.ContainerWorkspace)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
-		locator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
+		locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
 	default:
 		run, err = containerRun(engine, container, name, smokeID, nil, core.ContainerWorkspace)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
-		if ssh, remote := boundary.(ExecutionBoundarySsh); remote {
-			clone := ssh.SSH.Clone()
-			locator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshAppleContainer, SSH: &clone, ContainerID: name}
-		} else {
-			locator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAppleContainer, ContainerID: name}
-		}
 	}
 	exec := []string{engine, "exec", "-i", name, "true"}
-	cleanup, err := RetireMoveTargetPlan(&locator, smokeID)
-	if err != nil {
-		return core.CommandPlan{}, err
-	}
-	cleanupCommands, err := cleanup.CommandsWithoutStaging()
-	if err != nil {
-		return core.CommandPlan{}, err
-	}
-	script := "set -eu\n"
-	for _, command := range cleanupCommands {
-		script += core.JoinRemoteCommand(append([]string{command.Program}, command.Args...)) + "\n"
-	}
-	remove := []string{"sh", "-c", script}
-	if engine == "container" {
-		remove = []string{engine, "rm", "--force", name}
+	remove := []string{engine, "rm", "--force", name}
+	if locator != nil {
+		cleanup, err := RetireMoveTargetPlan(locator, smokeID)
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		cleanupCommands, err := cleanup.CommandsWithoutStaging()
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		script := "set -eu\n"
+		for _, command := range cleanupCommands {
+			script += core.JoinRemoteCommand(append([]string{command.Program}, command.Args...)) + "\n"
+		}
+		remove = []string{"sh", "-c", script}
 	}
 	if ssh, remote := boundary.(ExecutionBoundarySsh); remote {
-		run = commandOverSSH(core.SshTrafficClassControl, run, ssh.SSH)
+		run = core.CommandOverSSH(core.SshTrafficClassControl, run, ssh.SSH)
 	}
 	return core.CommandPlan{
 		Description: description,
@@ -364,119 +346,47 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 }
 
 // RunSetupSmokeTest runs the disposable setup smoke test and always attempts
-// container cleanup after a successful create step.
+// container cleanup after a successful create step. For a Docker target it
+// returns the attachment mode the test verified, so callers need not probe
+// the Docker platform again; nil for other targets.
 //
 // The test runs the target's image, which the engine pulls if it is missing.
 // It holds the image download lock while it runs, so it waits for a daemon
 // that is downloading the same image instead of pulling it a second time at
 // once (J-13).
-func RunSetupSmokeTest(template *core.TargetsTargetTemplate, smokeID string, executor core.CommandExecutor) error {
-	_, err := WithImageReady(template, executor, func() (struct{}, error) {
-		return struct{}{}, runSetupSmokeTestUnlocked(template, smokeID, executor)
-	})
-	return err
-}
-
-func runSetupSmokeTestUnlocked(template *core.TargetsTargetTemplate, smokeID string, executor core.CommandExecutor) error {
-	switch template.Kind {
-	case core.TargetsTargetTemplateLocalDocker:
-		return runDockerOverlaySmokeTest(template.Container, smokeID, executor)
-	case core.TargetsTargetTemplateSshDocker:
-		return runSSHDockerOverlaySmokeTest(template.SSH, template.Container, smokeID, executor)
-	}
-	plan, err := SetupSmokePlan(template, smokeID)
-	if err != nil {
-		return err
-	}
-	if err := executeChecked(executor, &plan.Commands[0]); err != nil {
-		return err
-	}
-	smokeResult := executeChecked(executor, &plan.Commands[1])
-	cleanupResult := executeChecked(executor, &plan.Commands[2])
-	if smokeResult != nil {
-		return smokeResult
-	}
-	return cleanupResult
-}
-
-func runSSHDockerOverlaySmokeTest(ssh *core.SshTarget, container *core.TargetsContainerTemplate, smokeID string, executor core.CommandExecutor) error {
-	if err := core.ValidateSSH(ssh); err != nil {
-		return err
-	}
-	if err := core.ValidateContainerTemplate(container); err != nil {
-		return err
-	}
-	name, err := core.ResourceName(smokeID)
-	if err != nil {
-		return err
-	}
-	prepare := core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c",
-		"set -eu; root=$(mktemp -d /tmp/mj-docker-overlay-smoke.XXXXXXXXXX); printf 'lower\\n' >\"$root/original.txt\"; chmod 777 \"$root\"; chmod 666 \"$root/original.txt\"; printf '%s\\n' \"$root\""}).
-		WithPurpose("create remote Docker OverlayFS smoke source")
-	output, err := executor.Execute(&prepare)
-	if err != nil {
-		return err
-	}
-	if output.Status != 0 {
-		return fmt.Errorf("%s failed on %s: %s", prepare.Purpose, ssh.Destination, lossyText(output.Stderr))
-	}
-	decoded, err := libFromUTF8(output.Stdout)
-	if err != nil {
-		return fmt.Errorf("decode remote smoke directory: %w", err)
-	}
-	lower := strings.TrimSpace(decoded)
-	if !strings.HasPrefix(lower, "/tmp/mj-docker-overlay-smoke.") || strings.ContainsAny(lower, "\n\r") || strings.Contains(lower, "/../") {
-		return fmt.Errorf("unexpected remote smoke directory %s", core.RustDebugString(lower))
-	}
-	mount := core.AdditionalMount{Source: lower, Destination: "/mnt/hel-overlay-smoke", Access: core.MountAccessCow}
-	result := func() error {
-		run, err := dockerContainerRun(container, name, smokeID, []core.AdditionalMount{mount}, core.ContainerWorkspace)
-		if err != nil {
-			return err
-		}
-		create := commandOverSSH(core.SshTrafficClassControl, run, ssh)
-		if err := executeChecked(executor, &create); err != nil {
-			return err
-		}
-		probe := commandOverSSH(core.SshTrafficClassControl,
-			core.ContainerExec("docker", name, []string{"sh", "-c", dockerOverlaySmokeProbe}), ssh).
-			WithPurpose("verify remote Docker OverlayFS copy-on-write attachment")
-		if err := executeChecked(executor, &probe); err != nil {
-			return err
-		}
-		unchanged := core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c",
-			"test \"$(cat \"$1/original.txt\")\" = lower && test ! -e \"$1/container-created.txt\"", "mj-check-smoke-source", lower}).
-			WithPurpose("verify original remote attachment is unchanged")
-		return executeChecked(executor, &unchanged)
-	}()
-	cleanup := func() error {
-		clone := ssh.Clone()
-		plan, err := ClosePlan(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshDocker, SSH: &clone, ContainerID: name}, smokeID)
-		if err != nil {
-			return err
-		}
-		commands, err := plan.CommandsWithoutStaging()
-		if err != nil {
-			return err
-		}
-		for i := range commands {
-			if err := executeChecked(executor, &commands[i]); err != nil {
-				return err
+func RunSetupSmokeTest(template *core.TargetsTargetTemplate, smokeID string, executor core.CommandExecutor) (*DockerAttachmentMode, error) {
+	return WithImageReady(template, executor, func() (*DockerAttachmentMode, error) {
+		switch template.Kind {
+		case core.TargetsTargetTemplateLocalDocker:
+			mode, err := runDockerAttachmentSmokeTest(nil, template.Container, smokeID, executor)
+			if err != nil {
+				return nil, err
 			}
+			return &mode, nil
+		case core.TargetsTargetTemplateSshDocker:
+			mode, err := runDockerAttachmentSmokeTest(template.SSH, template.Container, smokeID, executor)
+			if err != nil {
+				return nil, err
+			}
+			return &mode, nil
 		}
-		// Never remove a lower directory until its container and volumes are
-		// gone.
-		remove := core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"rm", "-rf", "--", lower}).
-			WithPurpose("remove remote Docker smoke source")
-		return executeChecked(executor, &remove)
-	}()
-	switch {
-	case result != nil && cleanup != nil:
-		return fmt.Errorf("remote smoke cleanup also failed: %s: %w", cleanup.Error(), result)
-	case result != nil:
-		return result
-	}
-	return cleanup
+		plan, err := SetupSmokePlan(template, smokeID)
+		if err != nil {
+			return nil, err
+		}
+		if err := executeChecked(executor, &plan.Commands[0]); err != nil {
+			return nil, err
+		}
+		smokeResult := executeChecked(executor, &plan.Commands[1])
+		cleanupResult := executeChecked(executor, &plan.Commands[2])
+		if smokeResult != nil {
+			return nil, smokeResult
+		}
+		if cleanupResult != nil {
+			return nil, cleanupResult
+		}
+		return nil, nil
+	})
 }
 
 const dockerOverlaySmokeProbe = "test \"$(cat /mnt/hel-overlay-smoke/original.txt)\" = lower && printf 'changed\\n' >/mnt/hel-overlay-smoke/original.txt && printf 'created\\n' >/mnt/hel-overlay-smoke/container-created.txt"
@@ -490,9 +400,9 @@ const dockerReadOnlySmokeProbe = "test \"$(cat /mnt/hel-overlay-smoke/original.t
 // returns its path. macOS temporary directories are not normally shared into
 // Docker VMs. The home directory is shared by Colima's default
 // configuration.
-func dockerOverlaySmokeDirectory() (string, error) {
+func dockerOverlaySmokeDirectory(darwin bool) (string, error) {
 	parent := os.TempDir()
-	if runtime.GOOS == "darwin" {
+	if darwin {
 		home, ok := core.UserHome()
 		if !ok {
 			return "", errors.New("locate shared home directory for Docker smoke test")
@@ -506,100 +416,199 @@ func dockerOverlaySmokeDirectory() (string, error) {
 	return directory, nil
 }
 
-func runDockerOverlaySmokeTest(container *core.TargetsContainerTemplate, smokeID string, executor core.CommandExecutor) error {
-	if err := core.ValidateContainerTemplate(container); err != nil {
-		return err
+// dockerSmokeSource is the directory the Docker attachment smoke test
+// mounts: a local temporary directory, or one on the SSH host (host set).
+type dockerSmokeSource struct {
+	host *core.SshTarget
+	path string
+}
+
+func prepareDockerSmokeSource(ssh *core.SshTarget, darwin bool, executor core.CommandExecutor) (dockerSmokeSource, error) {
+	if ssh != nil {
+		template := "/tmp/mj-docker-overlay-smoke.XXXXXXXXXX"
+		if darwin {
+			template = `"$HOME/.mj-docker-overlay-smoke-XXXXXXXXXX"`
+		}
+		script := fmt.Sprintf(`set -eu
+root=$(mktemp -d %s)
+trap 'rm -rf -- "$root"' EXIT
+printf 'lower\n' >"$root/original.txt"
+chmod 777 "$root"
+chmod 666 "$root/original.txt"
+printf '%%s\n' "$root"
+trap - EXIT`, template)
+		prepare := core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c", script}).
+			WithPurpose("create remote Docker attachment smoke source")
+		output, err := executor.Execute(&prepare)
+		if err != nil {
+			return dockerSmokeSource{}, err
+		}
+		if output.Status != 0 {
+			return dockerSmokeSource{}, fmt.Errorf("%s failed on %s: %s", prepare.Purpose, ssh.Destination, lossyText(output.Stderr))
+		}
+		decoded, err := libFromUTF8(output.Stdout)
+		if err != nil {
+			return dockerSmokeSource{}, fmt.Errorf("decode remote smoke directory: %w", err)
+		}
+		path := strings.TrimRight(decoded, "\n")
+		prefix := "mj-docker-overlay-smoke."
+		if darwin {
+			prefix = ".mj-docker-overlay-smoke-"
+		}
+		valid := strings.HasPrefix(path, "/") &&
+			(darwin || strings.HasPrefix(path, "/tmp/")) &&
+			!strings.ContainsAny(path, "\n\r") &&
+			!slices.Contains(strings.Split(path, "/"), "..") &&
+			strings.HasPrefix(path[strings.LastIndex(path, "/")+1:], prefix)
+		if !valid {
+			return dockerSmokeSource{}, fmt.Errorf("unexpected remote smoke directory %s", core.RustDebugString(path))
+		}
+		return dockerSmokeSource{host: ssh, path: path}, nil
 	}
-	lower, err := dockerOverlaySmokeDirectory()
+
+	lower, err := dockerOverlaySmokeDirectory(darwin)
 	if err != nil {
-		return err
+		return dockerSmokeSource{}, err
 	}
-	// The directory goes when this returns, as Rust's TempDir does, unless a
-	// surviving overlay still references it.
-	retained := false
+	// Until it is handed over, the directory goes on failure, as Rust's
+	// TempDir does when it is dropped.
+	prepared := false
 	defer func() {
-		if !retained {
+		if !prepared {
 			if err := os.RemoveAll(lower); err != nil {
 				slog.Warn("could not remove the Docker smoke source", "path", lower, "error", err)
 			}
 		}
 	}()
 	original := filepath.Join(lower, "original.txt")
-	added := filepath.Join(lower, "container-created.txt")
 	if err := os.WriteFile(original, []byte("lower\n"), 0o666); err != nil {
-		return fmt.Errorf("write Docker OverlayFS smoke source: %w", err)
+		return dockerSmokeSource{}, fmt.Errorf("write Docker attachment smoke source: %w", err)
 	}
 	if runtime.GOOS != "windows" {
-		// The disposable probe tests the mount, independently of host/image
-		// UID.
+		// Test the mount independently of host and image UIDs.
 		if err := os.Chmod(lower, 0o777); err != nil {
-			return err
+			return dockerSmokeSource{}, err
 		}
 		if err := os.Chmod(original, 0o666); err != nil {
-			return err
+			return dockerSmokeSource{}, err
 		}
+	}
+	prepared = true
+	return dockerSmokeSource{path: lower}, nil
+}
+
+func (s dockerSmokeSource) verify(executor core.CommandExecutor) error {
+	if s.host == nil {
+		contents, err := os.ReadFile(filepath.Join(s.path, "original.txt"))
+		if err != nil {
+			return fmt.Errorf("read Docker attachment smoke source after container write: %w", err)
+		}
+		_, statErr := os.Stat(filepath.Join(s.path, "container-created.txt"))
+		if string(contents) != "lower\n" || statErr == nil {
+			return errors.New("Docker attachment smoke test changed its source directory")
+		}
+		return nil
+	}
+	check := core.SSHCommand(core.SshTrafficClassControl, s.host, []string{"sh", "-c",
+		`test "$(cat "$1/original.txt")" = lower && test ! -e "$1/container-created.txt"`,
+		"mj-check-smoke-source", s.path}).
+		WithPurpose("verify original remote attachment is unchanged")
+	return executeChecked(executor, &check)
+}
+
+func (s dockerSmokeSource) remove(executor core.CommandExecutor) error {
+	if s.host == nil {
+		if err := os.RemoveAll(s.path); err != nil {
+			return fmt.Errorf("remove Docker smoke source: %w", err)
+		}
+		return nil
+	}
+	remove := core.SSHCommand(core.SshTrafficClassControl, s.host, []string{"rm", "-rf", "--", s.path}).
+		WithPurpose("remove remote Docker smoke source")
+	return executeChecked(executor, &remove)
+}
+
+func runDockerAttachmentSmokeTest(ssh *core.SshTarget, container *core.TargetsContainerTemplate, smokeID string, executor core.CommandExecutor) (DockerAttachmentMode, error) {
+	if ssh != nil {
+		if err := core.ValidateSSH(ssh); err != nil {
+			return DockerAttachmentMode{}, err
+		}
+	}
+	if err := core.ValidateContainerTemplate(container); err != nil {
+		return DockerAttachmentMode{}, err
 	}
 	name, err := core.ResourceName(smokeID)
 	if err != nil {
-		return err
+		return DockerAttachmentMode{}, err
 	}
-	// Test the attachment sessions on this daemon actually get: a VM-hosted
-	// daemon cannot overlay host directories, so they mount read-only there.
-	_, vmShare, err := LocalDockerVMShare(executor)
+	mode, darwin, err := dockerAttachmentMode(ssh, executor)
 	if err != nil {
-		return err
+		return DockerAttachmentMode{}, err
 	}
 	access, probeScript, probePurpose := core.MountAccessCow, dockerOverlaySmokeProbe, "verify Docker OverlayFS copy-on-write attachment"
-	if vmShare {
+	if mode.ReadOnly {
 		access, probeScript, probePurpose = core.MountAccessRo, dockerReadOnlySmokeProbe, "verify Docker read-only attachment"
 	}
-	mount := core.AdditionalMount{Source: lower, Destination: "/mnt/hel-overlay-smoke", Access: access}
-	run, err := dockerContainerRun(container, name, smokeID, []core.AdditionalMount{mount}, core.ContainerWorkspace)
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
+	if ssh != nil {
+		clone := ssh.Clone()
+		locator = core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshDocker, SSH: &clone, ContainerID: name}
+	}
+	plan, err := ClosePlan(&locator, smokeID)
 	if err != nil {
-		return err
+		return DockerAttachmentMode{}, err
 	}
-	create := run.WithPurpose("create disposable Docker attachment smoke container")
-	probe := core.ContainerExec("docker", name, []string{"sh", "-c", probeScript}).WithPurpose(probePurpose)
-	plan, err := ClosePlan(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}, smokeID)
+	cleanupCommands, err := plan.CommandsWithoutStaging()
 	if err != nil {
-		return err
+		return DockerAttachmentMode{}, err
 	}
-	commands, err := plan.CommandsWithoutStaging()
+	source, err := prepareDockerSmokeSource(ssh, darwin, executor)
 	if err != nil {
-		return err
+		return DockerAttachmentMode{}, err
 	}
-	if len(commands) == 0 {
-		return errors.New("Docker OverlayFS smoke cleanup plan is empty")
-	}
-	cleanup := commands[0]
-
-	smokeResult := executeChecked(executor, &create)
-	if smokeResult == nil {
-		smokeResult = executeChecked(executor, &probe)
-	}
-	if cleanupErr := executeChecked(executor, &cleanup); cleanupErr != nil {
-		// A surviving overlay still references its lower directory.
-		retained = true
-		cleanupErr = fmt.Errorf("Docker smoke cleanup failed; retained source at %s: %w", lower, cleanupErr)
-		if smokeResult == nil {
-			return cleanupErr
+	mount := core.AdditionalMount{Source: source.path, Destination: "/mnt/hel-overlay-smoke", Access: access}
+	atHost := func(command core.CommandSpec) core.CommandSpec {
+		if ssh != nil {
+			return core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
 		}
-		return fmt.Errorf("%s: %w", cleanupErr.Error(), smokeResult)
+		return command
 	}
-	if smokeResult != nil {
-		return smokeResult
+	result := func() error {
+		run, err := dockerContainerRun(container, name, smokeID, []core.AdditionalMount{mount}, core.ContainerWorkspace)
+		if err != nil {
+			return err
+		}
+		create := atHost(run).WithPurpose("create disposable Docker attachment smoke container")
+		if err := executeChecked(executor, &create); err != nil {
+			return err
+		}
+		probe := atHost(core.ContainerExec("docker", name, []string{"sh", "-c", probeScript})).WithPurpose(probePurpose)
+		if err := executeChecked(executor, &probe); err != nil {
+			return err
+		}
+		return source.verify(executor)
+	}()
+	var cleanup error
+	for i := range cleanupCommands {
+		if cleanup = executeChecked(executor, &cleanupCommands[i]); cleanup != nil {
+			break
+		}
 	}
-	contents, err := os.ReadFile(original)
-	if err != nil {
-		return fmt.Errorf("read Docker OverlayFS smoke source after container write: %w", err)
+	if cleanup == nil {
+		cleanup = source.remove(executor)
+	} else {
+		// A surviving overlay still references its lower directory.
+		cleanup = fmt.Errorf("Docker smoke cleanup failed; retained source at %s: %w", source.path, cleanup)
 	}
-	if string(contents) != "lower\n" {
-		return errors.New("Docker attachment smoke test changed its source directory")
+	switch {
+	case result != nil && cleanup != nil:
+		return DockerAttachmentMode{}, fmt.Errorf("Docker smoke cleanup also failed: %s: %w", cleanup.Error(), result)
+	case result != nil:
+		return DockerAttachmentMode{}, result
+	case cleanup != nil:
+		return DockerAttachmentMode{}, cleanup
 	}
-	if _, err := os.Stat(added); err == nil {
-		return errors.New("Docker attachment smoke test created a file in its source directory")
-	}
-	return nil
+	return mode, nil
 }
 
 func executeChecked(executor core.CommandExecutor, command *core.CommandSpec) error {

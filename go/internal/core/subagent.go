@@ -1227,6 +1227,19 @@ func (k SubagentKind) RequestKey(key string) string {
 	return string(k) + ":" + key
 }
 
+// StartupRequestKey distinguishes startup groups by role without reusing
+// the colon separator from RequestKey, which relay command IDs reject.
+func (k SubagentKind) StartupRequestKey(key string) string {
+	role := "worker"
+	switch k {
+	case SubagentKindReviewer:
+		role = "reviewer"
+	case SubagentKindOracle:
+		role = "oracle"
+	}
+	return role + "-" + key
+}
+
 // SubagentRecord is durable ownership and launch intent for one child
 // session.
 type SubagentRecord struct {
@@ -1281,6 +1294,14 @@ func (r *SubagentRecord) UnmarshalJSON(data []byte) error {
 
 func (r *SubagentRecord) IsChild(sessionID string) bool {
 	return r.ChildSessionID == sessionID
+}
+
+// StartupGroupID is the stable startup group for this child. The role
+// distinguishes requests that reuse the same caller-provided key, and the
+// hyphenated role name keeps every derived command ID valid in the relay
+// protocol.
+func (r *SubagentRecord) StartupGroupID() string {
+	return GeneratedPromptSubagentSpawnID(r.Kind.StartupRequestKey(r.RequestKey))
 }
 
 // SubagentMetadata is relationship and lifecycle metadata published to

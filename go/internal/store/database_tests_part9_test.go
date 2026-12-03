@@ -94,7 +94,7 @@ func TestMetadataStateSavesPreserveCompleteSubagentLaunchIntent(t *testing.T) {
 		Harness:             core.HarnessKindCodex,
 		BridgeCommand:       "review-bridge",
 		BridgeArgs:          []string{"--private-launch"},
-		Environment:         map[string]string{"PRIVATE_LAUNCH": "retain in the daemon"},
+		Environment:         map[string]string{},
 		ExcludedEnvironment: []string{},
 		ExecutionPolicy:     core.ExecutionPolicyConfiguredApprovals,
 		Model:               dtPtr("review-model"),

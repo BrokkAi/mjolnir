@@ -69,6 +69,91 @@ func prependGithubCLIPath(bin string, environment map[string]string) error {
 	return nil
 }
 
+const (
+	gitSetupPrefix  = "harness-git-"
+	currentGitSetup = "current-git-setup"
+)
+
+// gitSetup is one generation of a launch's Git configuration, shell hooks
+// and launchers: a new directory under the worker root (Rust: a
+// tempfile::TempDir). Its holder removes it, unless publishGitSetup keeps it.
+type gitSetup struct {
+	path string
+}
+
+func newGitSetup(root string) (*gitSetup, error) {
+	path, err := os.MkdirTemp(root, gitSetupPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("create harness Git setup: %w", err)
+	}
+	return &gitSetup{path: path}, nil
+}
+
+// remove deletes a setup no launch accepted, as dropping a TempDir does.
+func (s *gitSetup) remove() {
+	if err := os.RemoveAll(s.path); err != nil {
+		slog.Warn("could not remove an unused harness Git setup", "path", s.path, "error", err)
+	}
+}
+
+// publishGitSetup records setup as the accepted one. An accepted bridge and
+// any existing shells have its path in their environment, so its files are
+// kept for the lifetime of the worker root.
+func publishGitSetup(root string, setup *gitSetup) error {
+	name := filepath.Base(setup.path)
+	if !utf8.ValidString(name) || name == "" || name == "." || name == string(filepath.Separator) {
+		return errors.New("resolve accepted harness Git setup name")
+	}
+	return publishGitSetupName(root, name)
+}
+
+// publishGitSetupName records the setup directory name under root as the
+// accepted one.
+func publishGitSetupName(root, name string) error {
+	if err := core.ValidateCandidateID(name); err != nil {
+		return err
+	}
+	if err := core.AtomicWrite(filepath.Join(root, currentGitSetup), []byte(name)); err != nil {
+		return fmt.Errorf("publish accepted harness Git setup: %w", err)
+	}
+	return nil
+}
+
+// reloadPublishGitSetupName publishes a committed reload's Git setup
+// (Rust: `#[cfg(unix)] publish_git_setup_name`).
+func reloadPublishGitSetupName(root, name string) error {
+	return publishGitSetupName(root, name)
+}
+
+// currentGitSetupPath is the accepted setup of the worker at root.
+func currentGitSetupPath(root string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, currentGitSetup))
+	if errors.Is(err, fs.ErrNotExist) {
+		// Workers from before generation directories laid out Git setup
+		// at the worker root. Branch export also works with those workers.
+		return root, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read accepted harness Git setup: %w", err)
+	}
+	if !utf8.Valid(data) {
+		return "", errors.New("read accepted harness Git setup: stream did not contain valid UTF-8")
+	}
+	name := string(data)
+	if !strings.HasPrefix(name, gitSetupPrefix) || strings.ContainsRune(name, '/') || name == "." || name == ".." {
+		return "", errors.New("invalid harness Git setup name")
+	}
+	setup := filepath.Join(root, name)
+	info, err := os.Lstat(setup)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("accepted harness Git setup is not a directory")
+	}
+	return setup, nil
+}
+
 // SessionSetupGuidance is what a person can do about a broken or missing
 // session Git setup. Every producer of that failure appends this, and the
 // branch-export test matches on it, so the guidance and the tests cannot
@@ -79,12 +164,18 @@ const SessionSetupGuidance = "resume the session to restore its setup"
 // authentication without rewriting it. The wrapper reads the latest token
 // only when Git invokes its helper.
 func AttachSessionGitEnvironment(root string, environment map[string]string, noGithubCredentials bool) error {
-	root, err := gitEnvAbsolute(root)
+	root, err := core.AbsolutePath(root)
 	if err != nil {
 		return fmt.Errorf("resolve session worker root: %w", err)
 	}
-	paths := newGithubCliPaths(root)
+	var setup string
+	var paths GithubCliPaths
 	validate := func() error {
+		var err error
+		if setup, err = currentGitSetupPath(root); err != nil {
+			return err
+		}
+		paths = newGithubCliPaths(setup)
 		info, err := os.Lstat(paths.bin)
 		if err != nil {
 			return err
@@ -127,7 +218,7 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 		}
 	}
 	if noGithubCredentials {
-		credentialFreeEnvironment(root, environment)
+		credentialFreeEnvironment(setup, environment)
 	}
 	return nil
 }
@@ -183,9 +274,9 @@ exec slopcop "$@"
 }
 
 // githubCLITokenWrapper is the `gh` wrapper body of a session with GitHub
-// credentials: it exports the session's latest token.
-const githubCLITokenWrapper = `token_file=$script_dir/../github-token
-if [ -f "$token_file" ]; then
+// credentials, after the line that sets token_file: it exports the
+// session's latest token.
+const githubCLITokenWrapper = `if [ -f "$token_file" ]; then
     IFS= read -r GH_TOKEN < "$token_file"
     export GH_TOKEN
     unset GITHUB_TOKEN
@@ -208,6 +299,19 @@ exec gh "$@"
 // configuration at startup. savedHome and extraGlobalInclude are nil when
 // absent.
 func ConfigureGithubCLI(root string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool) error {
+	token := filepath.Join(root, "github-token")
+	if err := configureGitSetup(root, token, environment, savedHome, extraGlobalInclude, noGithubCredentials); err != nil {
+		return err
+	}
+	if noGithubCredentials {
+		return core.RemoveGithubToken(token)
+	}
+	return nil
+}
+
+// configureGitSetup writes a launch's Git setup at root without mutating
+// the separate session token at tokenPath.
+func configureGitSetup(root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool) error {
 	paths := newGithubCliPaths(root)
 	bin := paths.bin
 	if gitEnvIsSymlink(bin) {
@@ -224,11 +328,8 @@ func ConfigureGithubCLI(root string, environment map[string]string, savedHome, e
 	if gitEnvIsSymlink(wrapper) {
 		return fmt.Errorf("GitHub CLI wrapper %s is a symbolic link", wrapper)
 	}
-	body := githubCLITokenWrapper
+	var body string
 	if noGithubCredentials {
-		if err := core.RemoveGithubToken(filepath.Join(root, "github-token")); err != nil {
-			return err
-		}
 		core.RemoveGithubAuthenticationEnvironment(environment)
 		config := filepath.Join(root, "gh-without-credentials")
 		if err := core.CreateOwnerOnlyDirectory(config); err != nil {
@@ -239,6 +340,12 @@ func ConfigureGithubCLI(root string, environment map[string]string, savedHome, e
 			return fmt.Errorf("remove session-owned GitHub login: %w", err)
 		}
 		body = githubCLICredentialFreeWrapper
+	} else {
+		absolute, err := core.AbsolutePath(tokenPath)
+		if err != nil {
+			return fmt.Errorf("resolve session GitHub token path: %w", err)
+		}
+		body = "token_file=" + core.PosixQuote(absolute) + "\n" + githubCLITokenWrapper
 	}
 	if err := writeExecutable(wrapper, wrapperPreamble+body); err != nil {
 		return err
@@ -478,13 +585,13 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 		} else {
 			return errors.New("resolve HOME for session Git configuration")
 		}
-		home, err := gitEnvAbsolute(home)
+		home, err := core.AbsolutePath(home)
 		if err != nil {
 			return fmt.Errorf("make session HOME absolute: %w", err)
 		}
 		xdgHome := filepath.Join(home, ".config")
 		if configHome := environment["XDG_CONFIG_HOME"]; configHome != "" {
-			if xdgHome, err = gitEnvAbsolute(configHome); err != nil {
+			if xdgHome, err = core.AbsolutePath(configHome); err != nil {
 				return fmt.Errorf("make XDG_CONFIG_HOME absolute: %w", err)
 			}
 		}
@@ -494,7 +601,7 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 		}
 	}
 	if extraGlobalInclude != nil {
-		include, err := gitEnvAbsolute(*extraGlobalInclude)
+		include, err := core.AbsolutePath(*extraGlobalInclude)
 		if err != nil {
 			return fmt.Errorf("make extra session Git config include absolute: %w", err)
 		}
@@ -719,30 +826,6 @@ func escapeGitConfigText(text string) string {
 func gitEnvIsSymlink(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode()&os.ModeSymlink != 0
-}
-
-// gitEnvAbsolute is Rust's std::path::absolute on Unix: a relative path is
-// joined to the current directory, `.` components and repeated separators
-// are dropped, and `..` components are kept, without touching the
-// filesystem.
-func gitEnvAbsolute(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("cannot make an empty path absolute")
-	}
-	if !filepath.IsAbs(path) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = cwd + string(filepath.Separator) + path
-	}
-	var parts []string
-	for _, part := range strings.Split(path, string(filepath.Separator)) {
-		if part != "" && part != "." {
-			parts = append(parts, part)
-		}
-	}
-	return string(filepath.Separator) + strings.Join(parts, string(filepath.Separator)), nil
 }
 
 func gitEnvIsASCIIAlphanumeric(character rune) bool {

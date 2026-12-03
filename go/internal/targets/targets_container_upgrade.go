@@ -421,7 +421,12 @@ func storageUnavailable(message string) core.Refusal {
 // storage-preserving replacement with targetImage, refusing anything the
 // replacement could not reproduce. workspace and workerRoot are target-side
 // paths.
-func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID string, targetImage string, operationID string, workspace string, workerRoot string, executor core.CommandExecutor) (RetainedContainer, error) {
+//
+// referencedEnvironment names the variables whose values the session
+// delivers through launch.json from a secret reference. A container created
+// before that may still carry a copy in its environment; the replacement
+// sheds it rather than preserving a stale secret in the engine's metadata.
+func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID string, targetImage string, operationID string, workspace string, workerRoot string, referencedEnvironment map[string]struct{}, executor core.CommandExecutor) (RetainedContainer, error) {
 	host, name, err := hostAndName(locator)
 	if err != nil {
 		return RetainedContainer{}, err
@@ -480,7 +485,16 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 		strings.HasPrefix(hostConfig.NetworkMode, "container:") {
 		return RetainedContainer{}, storageUnavailable("storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged")
 	}
+	environment := []string{}
 	for _, assignment := range record.Config.Env {
+		if name, _, found := strings.Cut(assignment, "="); found {
+			if _, referenced := referencedEnvironment[name]; referenced {
+				continue
+			}
+		}
+		environment = append(environment, assignment)
+	}
+	for _, assignment := range environment {
 		if err := validateRetainedEnvironment(assignment); err != nil {
 			return RetainedContainer{}, err
 		}
@@ -603,10 +617,6 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 	var pidsLimit int64
 	if hostConfig.PidsLimit != nil {
 		pidsLimit = *hostConfig.PidsLimit
-	}
-	environment := record.Config.Env
-	if environment == nil {
-		environment = []string{}
 	}
 	return RetainedContainer{
 		Locator:              upgradeCloneLocator(locator),

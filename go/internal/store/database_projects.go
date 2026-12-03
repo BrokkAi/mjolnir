@@ -17,8 +17,14 @@ import (
 type ProjectDiscoveryChange struct {
 	Sequence  int64
 	SessionID string
-	Directory string
-	TargetID  string
+	// Directory is the path the session record stores. Nil for a managed
+	// checkout, whose path derives from its descriptor.
+	Directory *string
+	// ManagedWorktree is the managed checkout recorded with the change, which
+	// still names the source project when the session is gone before
+	// discovery runs.
+	ManagedWorktree *core.ManagedWorktree
+	TargetID        string
 }
 
 func ReadProjectCatalog() (core.ProjectCatalogView, error) {
@@ -223,7 +229,7 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 	// Capture the old accepted definition before rebinding its context.
 	// Active workers retain their own replica and repository IDs across this
 	// update.
-	if _, err := tx.Exec(`UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL
+	if _, err := tx.Exec(`UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL
         AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)`, bundleID, snapshot); err != nil {
 		return "", err
 	}
@@ -271,7 +277,7 @@ func retireChangedProject(tx *Transaction, id, newKey string) error {
 		args  []any
 	}{
 		{"INSERT INTO project_catalog(bundle_id,project_key,snapshot_json,hidden) VALUES(?1,?2,?3,1)", []any{retired, "retiring:" + retired, snapshot}},
-		{"UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)", []any{id, snapshot}},
+		{"UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)", []any{id, snapshot}},
 		{"INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id=?1", []any{id}},
 		{"UPDATE session_contexts SET bundle_id=?2 WHERE bundle_id=?1", []any{id, retired}},
 		{"UPDATE project_aliases SET canonical_id=?2 WHERE canonical_id=?1", []any{id, retired}},
@@ -388,16 +394,27 @@ func ProjectDiscoveryChanges(retry bool) ([]ProjectDiscoveryChange, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	changes, err := valuesQueryMap(connection, `SELECT sequence,session_id,directory,target_template_id
+	changes, err := valuesQueryMap(connection, `SELECT sequence,session_id,directory,managed_worktree,target_template_id
         FROM project_discovery_changes WHERE sequence>(SELECT sequence FROM project_discovery_progress WHERE singleton=1)
         OR (?1 AND sequence IN (SELECT sequence FROM project_discovery_failures)) ORDER BY sequence LIMIT CASE WHEN ?1 THEN -1 ELSE 128 END`,
 		[]any{retry}, func(rows *sql.Rows) (ProjectDiscoveryChange, error) {
 			var change ProjectDiscoveryChange
 			var directory []byte
-			if err := rows.Scan(&change.Sequence, &change.SessionID, &directory, &change.TargetID); err != nil {
+			var managedWorktree sql.NullString
+			if err := rows.Scan(&change.Sequence, &change.SessionID, &directory, &managedWorktree, &change.TargetID); err != nil {
 				return ProjectDiscoveryChange{}, err
 			}
-			change.Directory = blobToPath(directory)
+			if directory != nil {
+				path := blobToPath(directory)
+				change.Directory = &path
+			}
+			if managedWorktree.Valid {
+				var worktree core.ManagedWorktree
+				if err := json.Unmarshal([]byte(managedWorktree.String), &worktree); err != nil {
+					return ProjectDiscoveryChange{}, fmt.Errorf("read the managed checkout queued for discovery of %s: %w", change.SessionID, err)
+				}
+				change.ManagedWorktree = &worktree
+			}
 			return change, nil
 		})
 	if err != nil {

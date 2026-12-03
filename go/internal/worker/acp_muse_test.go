@@ -20,11 +20,12 @@ import (
 
 // museRuntime runs the ACP runtime as Rust's `spawn(run(spec, receiver,
 // sender))` does and returns its command and event channels and its result.
-func museRuntime(spec LaunchSpec) (chan CommandRequest, chan core.RuntimeEvent, <-chan error) {
+func museRuntime(spec LaunchSpec) (chan CommandRequest, <-chan core.RuntimeEvent, <-chan error) {
 	commands := make(chan CommandRequest, 16)
-	events := make(chan core.RuntimeEvent, 128)
+	eventsQueue := newRuntimeEventQueue(128)
+	events := eventsQueue.receiver()
 	result := make(chan error, 1)
-	go func() { result <- Run(spec, commands, events) }()
+	go func() { result <- Run(spec, commands, eventsQueue) }()
 	return commands, events, result
 }
 
@@ -284,7 +285,7 @@ func TestMuseSessionsReceiveMcpServersAndSaySoWhenTheHostWithholdsThem(t *testin
 	if !containsString(opened.received[0], "mj-memory") || !containsString(opened.received[0], "mj-agents") {
 		t.Fatalf("received = %v", opened.received)
 	}
-	if !strings.Contains(opened.standing, "search_sessions") || !strings.Contains(opened.standing, "send_message") {
+	if !strings.Contains(opened.standing, "search_history") || !strings.Contains(opened.standing, "send_message") {
 		t.Fatal(opened.standing)
 	}
 
@@ -300,7 +301,7 @@ func TestMuseSessionsReceiveMcpServersAndSaySoWhenTheHostWithholdsThem(t *testin
 	if !containsString(opened.received[0], "mj-memory") || !containsString(opened.received[0], "mj-agents") {
 		t.Fatalf("received = %v", opened.received)
 	}
-	if strings.Contains(opened.standing, "search_sessions") || strings.Contains(opened.standing, "send_message") {
+	if strings.Contains(opened.standing, "search_history") || strings.Contains(opened.standing, "send_message") {
 		t.Fatal(opened.standing)
 	}
 	warned := false
@@ -335,7 +336,7 @@ func TestAMuseHostThatCouldNotStartReportsItsOwnDiagnostic(t *testing.T) {
 }
 
 func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *testing.T) {
-	acpDriveSkipUnlessIgnoredTestsRequested(t, "requires MJ_MUSE_ACP_TEST_BINARY pointing to verified muse-acp 0.25.0")
+	acpDriveSkipUnlessIgnoredTestsRequested(t, "requires MJ_MUSE_ACP_TEST_BINARY pointing to verified muse-acp 0.26.0")
 	adapter, ok := os.LookupEnv("MJ_MUSE_ACP_TEST_BINARY")
 	if !ok {
 		t.Fatal("set adapter path")

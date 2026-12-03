@@ -11,6 +11,7 @@ package core
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -18,9 +19,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -221,7 +224,7 @@ func (s ProvisionStage) Label() string {
 	case ProvisionStageWaitingForSshConnection:
 		return "Waiting for an SSH connection to open"
 	case ProvisionStageWaitingForStartSlot:
-		return "Waiting for a container start slot"
+		return "Waiting for a start slot"
 	case ProvisionStageProvisioning:
 		return "Provision"
 	case ProvisionStageBooting:
@@ -380,6 +383,10 @@ type CommandSpec struct {
 	// cancels this command. The caller must ensure children can complete
 	// without the command process. Executor-local; not serialized.
 	preserveChildrenOnCancel bool
+	// shutdownOnly: run for the supervisor's daemon shutdown only: a
+	// person's cancellation and the operation deadline do not stop it (see
+	// ShutdownOnly). Executor-local behavior, not part of serialized plans.
+	shutdownOnly bool
 	// SSHDestination is the SSH destination this command opens a connection
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
@@ -394,6 +401,11 @@ type CommandSpec struct {
 	// SSHSessionProbe: the session is a fail-fast probe: it is counted on a
 	// shard but never opens a master (see CommandSpec.SSHProbeSession).
 	SSHSessionProbe bool
+	// SSHGzipStdin and SSHGzipStdout compress stdin or stdout on the SSH
+	// wire (GzipSSHStdin, GzipSSHStdout). Always serialized, as serde writes
+	// them without a skip condition.
+	SSHGzipStdin  bool
+	SSHGzipStdout bool
 	// sshStartMarker: the remote command line starts by printing
 	// SSHStartMarker, so the reader of this command's stdout strips it and
 	// the command's start is known from it. Set only by OpenSSHSession, on
@@ -403,8 +415,12 @@ type CommandSpec struct {
 	// part of its arguments, environment, serialized plan, or debug
 	// representation.
 	sensitiveStdin *SensitiveCommandInput
-	streamReply    *StreamReply
-	observer       *CommandObserver
+	// KeepStdinOpen keeps the stdin pipe open after sending the initial
+	// input. On cancellation it is closed first so a cooperating command can
+	// clean up before being killed.
+	KeepStdinOpen bool
+	streamReply   *StreamReply
+	observer      *CommandObserver
 }
 
 // commandSpecWire is CommandSpec's serialized shape, in serde field order.
@@ -423,7 +439,10 @@ type commandSpecWire struct {
 	SSHDestination  *string            `json:"ssh_destination,omitempty"`
 	SSHSession      *SshSessionRequest `json:"ssh_session,omitempty"`
 	SSHSessionProbe bool               `json:"ssh_session_probe,omitempty"`
+	SSHGzipStdin    bool               `json:"ssh_gzip_stdin"`
+	SSHGzipStdout   bool               `json:"ssh_gzip_stdout"`
 	SSHStartMarker  bool               `json:"ssh_start_marker,omitempty"`
+	KeepStdinOpen   bool               `json:"keep_stdin_open,omitempty"`
 }
 
 // MarshalJSON writes the persisted fields only, as serde does.
@@ -434,7 +453,8 @@ func (c CommandSpec) MarshalJSON() ([]byte, error) {
 		ParallelGroup: c.ParallelGroup, CreatesTarget: c.CreatesTarget,
 		Detaches: c.Detaches, SSHDestination: c.SSHDestination,
 		SSHSession: c.SSHSession, SSHSessionProbe: c.SSHSessionProbe,
-		SSHStartMarker: c.sshStartMarker,
+		SSHGzipStdin: c.SSHGzipStdin, SSHGzipStdout: c.SSHGzipStdout,
+		SSHStartMarker: c.sshStartMarker, KeepStdinOpen: c.KeepStdinOpen,
 	}
 	if wire.Args == nil {
 		wire.Args = []string{}
@@ -457,7 +477,8 @@ func (c *CommandSpec) UnmarshalJSON(data []byte) error {
 		ParallelGroup: wire.ParallelGroup, CreatesTarget: wire.CreatesTarget,
 		Detaches: wire.Detaches, SSHDestination: wire.SSHDestination,
 		SSHSession: wire.SSHSession, SSHSessionProbe: wire.SSHSessionProbe,
-		sshStartMarker: wire.SSHStartMarker,
+		SSHGzipStdin: wire.SSHGzipStdin, SSHGzipStdout: wire.SSHGzipStdout,
+		sshStartMarker: wire.SSHStartMarker, KeepStdinOpen: wire.KeepStdinOpen,
 	}
 	if c.Env == nil {
 		c.Env = map[string]string{}
@@ -543,6 +564,63 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 	return c
 }
 
+// GzipSSHStdin compresses stdin on the SSH wire using gzip, after remote
+// admission.
+func (c CommandSpec) GzipSSHStdin() CommandSpec {
+	c.SSHGzipStdin = true
+	return c
+}
+
+// GzipSSHStdout compresses remote stdout on the SSH wire using gzip.
+func (c CommandSpec) GzipSSHStdout() CommandSpec {
+	c.SSHGzipStdout = true
+	return c
+}
+
+// SSHBulkVariant is this Control-lane `ssh` command moved to the Bulk lane,
+// keeping its proxy command; false for a command on no session or already
+// off the Control lane. The variant is a deep copy, as Rust's clone is.
+func (c CommandSpec) SSHBulkVariant() (CommandSpec, bool) {
+	request := c.SSHSession
+	if request == nil || request.Class != SshTrafficClassControl {
+		return CommandSpec{}, false
+	}
+	variant := c.Clone()
+	variant.SSHSession = &SshSessionRequest{Target: request.Target.Clone(), Class: SshTrafficClassBulk}
+	return variant, true
+}
+
+// Clone is Rust's derived Clone: owned fields are copied, so changing the
+// copy's arguments, environment or optional fields leaves c alone. The
+// sensitive input, stream reply and observer are shared, as Rust's Arcs are.
+func (c CommandSpec) Clone() CommandSpec {
+	clonePointer := func(value *string) *string {
+		if value == nil {
+			return nil
+		}
+		copied := *value
+		return &copied
+	}
+	c.arg0 = clonePointer(c.arg0)
+	c.Args = slices.Clone(c.Args)
+	c.Env = maps.Clone(c.Env)
+	c.EnvRemove = slices.Clone(c.EnvRemove)
+	c.Cwd = clonePointer(c.Cwd)
+	if c.Stage != nil {
+		stage := *c.Stage
+		c.Stage = &stage
+	}
+	if c.ParallelGroup != nil {
+		group := *c.ParallelGroup
+		c.ParallelGroup = &group
+	}
+	c.SSHDestination = clonePointer(c.SSHDestination)
+	if c.SSHSession != nil {
+		c.SSHSession = &SshSessionRequest{Target: c.SSHSession.Target.Clone(), Class: c.SSHSession.Class}
+	}
+	return c
+}
+
 // SSHProbeSession records that this command is a fail-fast `ssh` probe, such
 // as a target validation, that joins ssh's shared connection without ever
 // opening a master. Its short timeouts and keepalives belong to the probe
@@ -580,6 +658,12 @@ func (c *CommandSpec) OpenSSHSessionWithoutMarker(executor CommandExecutor, walk
 
 func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, marker bool) (*SessionCommand, error) {
 	if c.SSHSession == nil {
+		if c.SSHGzipStdin || c.SSHGzipStdout {
+			raw := c.Clone()
+			raw.SSHGzipStdin = false
+			raw.SSHGzipStdout = false
+			return &SessionCommand{command: &raw}, nil
+		}
 		return &SessionCommand{command: c}, nil
 	}
 	ssh := &c.SSHSession.Target
@@ -603,6 +687,16 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	command.SSHSession = nil
 	command.SSHSessionProbe = false
 	command.Args = SessionCommandArgs(c.Program, c.Args, ssh, lease)
+	if c.KeepStdinOpen && c.Program == "ssh" {
+		configureStdinLifetime(&command.Args)
+	}
+	if c.Program != "ssh" {
+		command.SSHGzipStdin = false
+		command.SSHGzipStdout = false
+	} else if len(command.Args) > 0 {
+		last := len(command.Args) - 1
+		command.Args[last] = gzipSSHLine(command.Args[last], command.SSHGzipStdin, command.SSHGzipStdout)
+	}
 	// The remote command line is the last argument of every `ssh` session
 	// the builders in targets_ssh.go make; `scp` has none.
 	if marker && c.Program == "ssh" && len(command.Args) > 0 {
@@ -611,6 +705,13 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 		command.sshStartMarker = true
 	}
 	return &SessionCommand{command: &command, lease: lease}, nil
+}
+
+// WithKeepStdinOpen retains the stdin pipe as a lifetime signal after any
+// initial input (Rust: CommandSpec::keep_stdin_open).
+func (c CommandSpec) WithKeepStdinOpen() CommandSpec {
+	c.KeepStdinOpen = true
+	return c
 }
 
 // ExpectsSSHStartMarker reports whether the command's stdout starts with
@@ -631,6 +732,19 @@ func (c CommandSpec) WithCreatesTarget() CommandSpec {
 func (c CommandSpec) PreserveChildrenOnCancel() CommandSpec {
 	c.preserveChildrenOnCancel = true
 	return c
+}
+
+// ShutdownOnly stops this command only for daemon shutdown. Prefer
+// NewShutdownOnly; this is for code that rewrites a command it received
+// from one.
+func (c CommandSpec) ShutdownOnly() CommandSpec {
+	c.shutdownOnly = true
+	return c
+}
+
+// IsShutdownOnly reports whether only daemon shutdown may stop this command.
+func (c *CommandSpec) IsShutdownOnly() bool {
+	return c.shutdownOnly
 }
 
 // WithSensitiveStdin feeds private file content through the shared
@@ -692,14 +806,46 @@ const (
 	DeploymentCapacityKindAwsFleet DeploymentCapacityKind = "aws_fleet"
 )
 
+// HostCapacityConnection is one SSH connection of a HostCapacityIdentity:
+// the target, whether it is a Nitro host, and the template storage paths it
+// measures (Rust's `(SshTarget, bool, Vec<String>)`).
+type HostCapacityConnection struct {
+	SSH   SshTarget
+	Nitro bool
+	Paths []string
+}
+
+func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
+	return c.SSH.Destination == other.SSH.Destination &&
+		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs) &&
+		c.Nitro == other.Nitro &&
+		slices.Equal(c.Paths, other.Paths)
+}
+
+// HostCapacityIdentity is the stable host probe inputs excluding live
+// per-session storage paths. The poller uses this identity for immediate
+// probes and in-flight validity, while executing every live path on
+// periodic, manual and disk-full samples.
+type HostCapacityIdentity struct {
+	Connections        []HostCapacityConnection
+	LocalTemplatePaths []string
+}
+
+// Equal reports whether both identities hold the same connections and paths.
+func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
+	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
+		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
+}
+
 // DeploymentCapacityTarget is one host or AWS fleet whose capacity is
 // probed.
 type DeploymentCapacityTarget struct {
-	ID        string
-	Host      string
-	TargetIDs []string
-	Kind      DeploymentCapacityKind
-	Local     bool
+	StableIdentity *HostCapacityIdentity
+	ID             string
+	Host           string
+	TargetIDs      []string
+	Kind           DeploymentCapacityKind
+	Local          bool
 	// Probes are alternative commands for a host, or one command per live
 	// AWS instance. The local host has none: the host's own statistics give
 	// its CPU and memory, and its storage is measured over
@@ -713,6 +859,28 @@ type DeploymentCapacityTarget struct {
 	// ProbeError prevents a partial AWS fleet sample when one live instance
 	// cannot be probed yet.
 	ProbeError *string
+}
+
+// SameScheduleIdentity reports whether two targets would be probed on the
+// same schedule: when both carry a stable identity, live per-session storage
+// paths and probe commands do not count; otherwise the whole targets must be
+// equal.
+func (t *DeploymentCapacityTarget) SameScheduleIdentity(other *DeploymentCapacityTarget) bool {
+	if t.StableIdentity != nil && other.StableIdentity != nil {
+		return t.ID == other.ID &&
+			t.Host == other.Host &&
+			slices.Equal(t.TargetIDs, other.TargetIDs) &&
+			t.Kind == other.Kind &&
+			t.Local == other.Local &&
+			configOptionalEqual(t.StorageWarning, other.StorageWarning) &&
+			configOptionalEqual(t.ProbeError, other.ProbeError) &&
+			t.StableIdentity.Equal(*other.StableIdentity)
+	}
+	// Rust's derived PartialEq over the whole target. reflect.DeepEqual also
+	// tells a nil slice from an empty one, which Rust's Vec cannot hold; the
+	// controller builds both sides the same way, so it only matters for
+	// hand-built values.
+	return reflect.DeepEqual(t, other)
 }
 
 type HostMemoryUsage struct {
@@ -1080,6 +1248,38 @@ type CommandExecutor interface {
 	PauseDeadline() *DeadlinePause
 }
 
+// CommandFileExecutor is an executor that streams a command's stdout into
+// a file itself. Executors without it get the Rust trait's default
+// execute_to_file through ExecuteCommandToFile.
+type CommandFileExecutor interface {
+	ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error)
+}
+
+// ExecuteCommandToFile writes command's stdout to output and returns its
+// status and stderr (Rust's CommandExecutor::execute_to_file). An executor
+// that streams implements CommandFileExecutor; any other runs Execute and
+// writes the buffered stdout.
+func ExecuteCommandToFile(executor CommandExecutor, command *CommandSpec, output *os.File) (CommandOutput, error) {
+	if streaming, ok := executor.(CommandFileExecutor); ok {
+		return streaming.ExecuteToFile(command, output)
+	}
+	result, err := executor.Execute(command)
+	if err != nil {
+		return result, err
+	}
+	if err := output.Truncate(0); err != nil {
+		return CommandOutput{}, fmt.Errorf("reset command output file: %w", err)
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		return CommandOutput{}, fmt.Errorf("rewind command output file: %w", err)
+	}
+	if _, err := output.Write(result.Stdout); err != nil {
+		return CommandOutput{}, fmt.Errorf("write command output file: %w", err)
+	}
+	result.Stdout = []byte{}
+	return result, nil
+}
+
 // CommandExecutorDefaults provides the Rust trait's default methods that do
 // not call back into the implementer. Embed it in an executor.
 type CommandExecutorDefaults struct{}
@@ -1105,6 +1305,10 @@ type SshStageReporter struct {
 	CommandExecutorDefaults
 	executor CommandExecutor
 	observer *CommandObserver
+}
+
+func (r *SshStageReporter) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return ExecuteCommandToFile(r.executor, command, output)
 }
 
 func (r *SshStageReporter) Execute(command *CommandSpec) (CommandOutput, error) {
@@ -1192,6 +1396,11 @@ func (w *WithoutDeadline) Execute(command *CommandSpec) (CommandOutput, error) {
 	return w.executor.ExecuteWithoutDeadline(command)
 }
 
+func (w *WithoutDeadline) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	// The lifetime pause also covers streamed output.
+	return ExecuteCommandToFile(w.executor, command, output)
+}
+
 func (w *WithoutDeadline) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
 	return w.executor.ExecuteCleanup(command)
 }
@@ -1228,6 +1437,169 @@ func (w *WithoutDeadline) EndResumableWork(label string) error {
 
 func (w *WithoutDeadline) ExecuteWithStdin(command *CommandSpec, input io.Reader) (CommandOutput, error) {
 	return w.executor.ExecuteWithStdinWithoutDeadline(command, input)
+}
+
+// ShutdownOnly is a view of an executor whose commands stop only when the
+// daemon shuts the supervising operation down, never for a person's
+// cancellation or the operation's deadline. Cleanup that must finish after a
+// person cancels an operation runs on this, so a later daemon handoff still
+// interrupts it.
+//
+// It is the same executor, not a replacement: stage reporting, admission
+// callbacks and SSH ownership of the supervisor stay in effect, because each
+// command is only marked (CommandSpec.IsShutdownOnly) and the leaf executor
+// that runs it applies the narrower cancellation. An executor with no
+// cancellation of its own runs such a command as usual. Rust's
+// CommandExecutor::shutdown_only returns this view too.
+type ShutdownOnly struct {
+	executor CommandExecutor
+}
+
+// NewShutdownOnly is the shutdown-only view of executor.
+func NewShutdownOnly(executor CommandExecutor) *ShutdownOnly {
+	return &ShutdownOnly{executor: executor}
+}
+
+func shutdownOnlyMarked(command *CommandSpec) *CommandSpec {
+	marked := command.Clone()
+	marked.shutdownOnly = true
+	return &marked
+}
+
+func (v *ShutdownOnly) Execute(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.Execute(shutdownOnlyMarked(command))
+}
+
+func (v *ShutdownOnly) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return ExecuteCommandToFile(v.executor, shutdownOnlyMarked(command), output)
+}
+
+func (v *ShutdownOnly) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteCleanup(shutdownOnlyMarked(command))
+}
+
+func (v *ShutdownOnly) ExecuteCleanupWithTimeout(command *CommandSpec, timeout time.Duration) (CommandOutput, error) {
+	return v.executor.ExecuteCleanupWithTimeout(shutdownOnlyMarked(command), timeout)
+}
+
+func (v *ShutdownOnly) ExecuteWithStdin(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdin(shutdownOnlyMarked(command), input)
+}
+
+func (v *ShutdownOnly) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteWithoutDeadline(shutdownOnlyMarked(command))
+}
+
+func (v *ShutdownOnly) ExecuteWithStdinWithoutDeadline(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdinWithoutDeadline(shutdownOnlyMarked(command), input)
+}
+
+// CancellationRequested: the view stops for shutdown only, so a person's
+// cancellation and the operation deadline must not read as a reason to stop
+// here either.
+func (v *ShutdownOnly) CancellationRequested() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *ShutdownOnly) CancellationRequestedWithoutDeadline() bool {
+	return v.executor.ShutdownInterrupted()
+}
+
+func (v *ShutdownOnly) PauseDeadline() *DeadlinePause { return DeadlinePauseNone() }
+
+func (v *ShutdownOnly) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
+func (v *ShutdownOnly) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
+func (v *ShutdownOnly) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+
+func (v *ShutdownOnly) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
+	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+}
+
+func (v *ShutdownOnly) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+
+func (v *ShutdownOnly) BeginResumableWork() error { return v.executor.BeginResumableWork() }
+
+func (v *ShutdownOnly) YieldAdmissionIfResumable() bool {
+	return v.executor.YieldAdmissionIfResumable()
+}
+
+func (v *ShutdownOnly) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *ShutdownOnly) EndResumableWork(label string) error {
+	return v.executor.EndResumableWork(label)
+}
+
+// CleanupTimeout is a view of an executor that bounds each command it runs
+// by timeout, as ExecuteCleanupWithTimeout does, and otherwise leaves the
+// executor's cancellation, reporting and admission as they are. Over
+// ShutdownOnly the bound is the only limit besides daemon shutdown. Streamed
+// stdin has no per-command cleanup bound and runs as the executor runs it.
+type CleanupTimeout struct {
+	executor CommandExecutor
+	timeout  time.Duration
+}
+
+// NewCleanupTimeout is the view of executor that bounds each command by
+// timeout, keeping its cancellation, reporting and admission (Rust:
+// CommandExecutor::with_cleanup_timeout).
+func NewCleanupTimeout(executor CommandExecutor, timeout time.Duration) *CleanupTimeout {
+	return &CleanupTimeout{executor: executor, timeout: timeout}
+}
+
+func (v *CleanupTimeout) Execute(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteCleanupWithTimeout(command, v.timeout)
+}
+
+func (v *CleanupTimeout) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
+	return v.Execute(command)
+}
+
+func (v *CleanupTimeout) ExecuteCleanupWithTimeout(command *CommandSpec, timeout time.Duration) (CommandOutput, error) {
+	return v.executor.ExecuteCleanupWithTimeout(command, timeout)
+}
+
+func (v *CleanupTimeout) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return ExecuteCommandToFile(v.executor, command, output)
+}
+
+func (v *CleanupTimeout) ExecuteWithStdin(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdin(command, input)
+}
+
+func (v *CleanupTimeout) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
+	return v.executor.ExecuteWithoutDeadline(command)
+}
+
+func (v *CleanupTimeout) ExecuteWithStdinWithoutDeadline(command *CommandSpec, input io.Reader) (CommandOutput, error) {
+	return v.executor.ExecuteWithStdinWithoutDeadline(command, input)
+}
+
+func (v *CleanupTimeout) CancellationRequested() bool { return v.executor.CancellationRequested() }
+
+func (v *CleanupTimeout) CancellationRequestedWithoutDeadline() bool {
+	return v.executor.CancellationRequestedWithoutDeadline()
+}
+
+func (v *CleanupTimeout) PauseDeadline() *DeadlinePause { return v.executor.PauseDeadline() }
+
+func (v *CleanupTimeout) StageStarted(stage ProvisionStage)  { v.executor.StageStarted(stage) }
+func (v *CleanupTimeout) StageFinished(stage ProvisionStage) { v.executor.StageFinished(stage) }
+func (v *CleanupTimeout) NotifyNotice(notice string)         { v.executor.NotifyNotice(notice) }
+
+func (v *CleanupTimeout) StopBorrowedWorkersBeforeQuiesce(ctx context.Context) error {
+	return v.executor.StopBorrowedWorkersBeforeQuiesce(ctx)
+}
+
+func (v *CleanupTimeout) ReserveMoveDestination() { v.executor.ReserveMoveDestination() }
+
+func (v *CleanupTimeout) BeginResumableWork() error { return v.executor.BeginResumableWork() }
+
+func (v *CleanupTimeout) YieldAdmissionIfResumable() bool {
+	return v.executor.YieldAdmissionIfResumable()
+}
+
+func (v *CleanupTimeout) ShutdownInterrupted() bool { return v.executor.ShutdownInterrupted() }
+
+func (v *CleanupTimeout) EndResumableWork(label string) error {
+	return v.executor.EndResumableWork(label)
 }
 
 // ProvisionStageGuard is a scoped lifecycle-stage report for controller-side
@@ -1284,7 +1656,11 @@ func withSSHRefusalRetry(
 	run func(command *CommandSpec, gate *StartGate) (CommandOutput, error),
 ) (CommandOutput, error) {
 	if command.SSHDestination == nil {
-		return run(command, nil)
+		session, err := command.OpenSSHSession(executor, &SshWalk{})
+		if err != nil {
+			return CommandOutput{}, err
+		}
+		return run(session.Command(), nil)
 	}
 	destination := *command.SSHDestination
 	if isCancelled == nil {
@@ -1302,7 +1678,7 @@ func withSSHRefusalRetry(
 		}
 		refusal, walksOn, refused := noteSessionRefusal(session, &output)
 		if !refused {
-			return output, nil
+			return decodeSSHOutput(session.Command(), output)
 		}
 		stderr := targetsLossyText(output.Stderr)
 		delay, err := retry.Next(refusal, walksOn, destination, command.Purpose, stderr)
@@ -1313,6 +1689,59 @@ func withSSHRefusalRetry(
 			return CommandOutput{}, fmt.Errorf("operation cancelled while %s", command.Purpose)
 		}
 	}
+}
+
+// gzipSSHLine wraps a remote command line so stdin arrives gzip-compressed
+// and is decompressed for it, or its stdout leaves compressed, or both, run
+// by `sh -c`. The line's exit status wins; a failed gzip turns a success
+// into a failure, so a truncated stream never passes for a complete one.
+func gzipSSHLine(line string, stdin bool, stdout bool) string {
+	if stdin {
+		line = `_mj_rc=0; exec 3>&1; _mj_gz=$({ { gzip -d 3>&- 4>&-; printf '%s' "$?" >&4; } | ( ` + line + `
+) >&3 4>&-; } 4>&1) || _mj_rc=$?; exec 3>&-; [ "$_mj_rc" -eq 0 ] || exit "$_mj_rc"; [ "${_mj_gz:-1}" -eq 0 ] || exit "${_mj_gz:-1}"`
+	}
+	if stdout {
+		line = `_mj_gz=0; exec 3>&1; _mj_rc=$({ { ( ` + line + `
+) 3>&- 4>&-; printf '%s' "$?" >&4; } | gzip -c >&3 4>&-; } 4>&1) || _mj_gz=$?; exec 3>&-; [ "${_mj_rc:-1}" -eq 0 ] || exit "${_mj_rc:-1}"; [ "$_mj_gz" -eq 0 ] || exit "$_mj_gz"`
+	}
+	if stdin || stdout {
+		// The wrappers are POSIX sh; the remote login shell may not be.
+		return "sh -c " + PosixQuote(line)
+	}
+	return line
+}
+
+// decodeSSHOutput decompresses the stdout of a command whose stdout left the
+// remote side compressed. A stream that does not decode is an error after a
+// successful exit, and is returned as it came after a failed one, whose
+// stdout may be a plain error.
+func decodeSSHOutput(command *CommandSpec, output CommandOutput) (CommandOutput, error) {
+	if command.SSHGzipStdout && len(output.Stdout) != 0 {
+		// Multi-member decoding also rejects trailing garbage rather than
+		// silently accepting a valid first member followed by corrupt bytes.
+		var decoded bytes.Buffer
+		err := gzipDecodeTo(bytes.NewReader(output.Stdout), &decoded)
+		switch {
+		case err == nil:
+			output.Stdout = decoded.Bytes()
+		case output.Status == 0:
+			return CommandOutput{}, fmt.Errorf("decode SSH gzip stdout: %w", err)
+		}
+	}
+	return output, nil
+}
+
+// gzipDecodeTo is flate2's MultiGzDecoder copied to its end: every member
+// is written to sink, and bytes after the last member that are not one are
+// an error.
+func gzipDecodeTo(compressed io.Reader, sink io.Writer) error {
+	reader, err := gzip.NewReader(compressed)
+	if err != nil {
+		return err
+	}
+	reader.Multistream(true)
+	_, err = io.Copy(sink, reader)
+	return err
 }
 
 // targetsLossyText is Rust's String::from_utf8_lossy for command output.
@@ -1423,6 +1852,10 @@ func (e ProcessExecutor) ExecuteCleanupWithTimeout(command *CommandSpec, _ time.
 	return e.ExecuteCleanup(command)
 }
 
+func (e ProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return NewCancellableProcessExecutor(new(atomic.Bool)).ExecuteToFile(command, output)
+}
+
 func (e ProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
 	running := blockingOperationCommand(command)
 	defer running.End()
@@ -1485,6 +1918,11 @@ func (w *ProgressWriter) Write(data []byte) (int, error) {
 	}
 	return written, nil
 }
+
+// targetsRemoteCancelGrace gives a cooperating remote command time to stop
+// its group and clean up after SSH forwards EOF, even when the transport
+// itself is unresponsive.
+const targetsRemoteCancelGrace = 5 * time.Second
 
 // streamCommandWithStdin streams input into a freshly spawned child and
 // collects its output.
@@ -1604,13 +2042,22 @@ func streamCommandWithStdin(
 				command.observer.reportActivity(CommandActivity{Kind: CommandActivityStdinStarted})
 				progress = &ObservedStdin{observer: command.observer}
 			}
-			writer := &ProgressWriter{stdin: stdin, observer: command.observer}
+			var writer io.Writer = &ProgressWriter{stdin: stdin, observer: command.observer}
+			// Compression starts only now, after the remote admission, so a
+			// refused session reads nothing of input.
+			var encoder *gzip.Writer
+			if command.SSHGzipStdin {
+				encoder, _ = gzip.NewWriterLevel(writer, gzip.BestSpeed)
+				writer = encoder
+			}
 			buffer := make([]byte, 64*1024)
 			for {
 				// Checking before each chunk makes large checkpoint copies
 				// cooperatively cancellable without changing the executor
-				// interface.
+				// interface. Stdin stays open until the child is gone, so a
+				// length-less child never sees EOF after a partial stream.
 				if isCancelled() {
+					<-childDone
 					return inputResult{err: errors.New("operation cancelled")}
 				}
 				count, err := input.Read(buffer)
@@ -1627,6 +2074,18 @@ func streamCommandWithStdin(
 					<-childDone
 					return inputResult{err: fmt.Errorf("read command input: %w", err)}
 				}
+			}
+			if encoder != nil {
+				if err := encoder.Close(); err != nil {
+					return inputResult{err: fmt.Errorf("finish SSH gzip stdin: %w", err)}
+				}
+			}
+			if command.KeepStdinOpen {
+				if progress != nil {
+					progress.end()
+					progress = nil
+				}
+				<-childDone
 			}
 			return inputResult{delivered: true}
 		}()
@@ -1669,10 +2128,36 @@ func streamCommandWithStdin(
 				status = state
 			}
 			if isCancelled() {
-				terminateCancellableChild(child, false)
+				closeStdinFirst := command.KeepStdinOpen && !command.SSHGzipStdin &&
+					(gate == nil || gate.Phase() == StartPhaseStarted)
+				if !closeStdinFirst {
+					terminateCancellableChild(child, false)
+				}
 				markChildDone()
 				if abortStdin != nil {
 					abortStdin()
+				}
+				if closeStdinFirst {
+					// The writer closes stdin once the child is marked done;
+					// give the command the grace to exit on that EOF.
+					deadline := time.Now().Add(targetsRemoteCancelGrace)
+					for {
+						state, err := child.tryWait()
+						if err != nil {
+							slog.Warn("wait for command after closing stdin", "error", err, "purpose", command.Purpose)
+							terminateCancellableChild(child, false)
+							break
+						}
+						if state != nil {
+							break
+						}
+						remaining := time.Until(deadline)
+						if remaining <= 0 {
+							terminateCancellableChild(child, false)
+							break
+						}
+						child.waitExit(min(remaining, 25*time.Millisecond))
+					}
 				}
 				endReply()
 				joinWriter()
@@ -1778,6 +2263,12 @@ type CancellableProcessExecutor struct {
 	CommandExecutorDefaults
 	cancelled *atomic.Bool
 	token     context.Context
+	// shutdown is cancelled when the daemon is stopping the supervising
+	// operation. A person's cancellation and the deadline never set it.
+	shutdown context.Context
+	// shutdownOnly: this executor runs ShutdownOnly commands, so it stops
+	// only for shutdown.
+	shutdownOnly bool
 	// foregroundTerminal is Unix only.
 	foregroundTerminal bool
 	deadline           *ProcessDeadline
@@ -1876,6 +2367,9 @@ func (e CancellableProcessExecutor) ExecuteWithAbortableStdin(command *CommandSp
 }
 
 func (e CancellableProcessExecutor) executeWithStdinInner(command *CommandSpec, input io.Reader, abortStdin func(), observer CommandOutputObserver) (CommandOutput, error) {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin.executeWithStdinInner(command, input, abortStdin, observer)
+	}
 	running := blockingOperationCommand(command)
 	defer running.End()
 	// The stream is not read until the session has started, so a refused
@@ -1883,9 +2377,16 @@ func (e CancellableProcessExecutor) executeWithStdinInner(command *CommandSpec, 
 	// process group so cancellation can kill the whole group, which is what
 	// releases a writer blocked on a full pipe.
 	output, err := withSSHRefusalRetry(command, e, e.IsCancelled, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
-		return streamCommandWithStdin(cancellableCommand(command), command, input, e.IsCancelled, abortStdin, gate, observer)
+		return e.withProcess(command, func(process *exec.Cmd) (CommandOutput, error) {
+			return streamCommandWithStdin(process, command, input, e.IsCancelled, abortStdin, gate, observer)
+		})
 	})
 	return output, e.describeCancellation(command, err)
+}
+
+// CancellationFlag is the flag that cancels this executor.
+func (e CancellableProcessExecutor) CancellationFlag() *atomic.Bool {
+	return e.cancelled
 }
 
 // CancelOnDrop returns a guard that cancels this executor when cancelled.
@@ -1913,7 +2414,43 @@ func (e CancellableProcessExecutor) WithCancellation(ctx context.Context) Cancel
 	return e
 }
 
-// IsCancelled reports cancellation by token, flag or deadline.
+// WithShutdownCancellation names the context the supervising operation
+// cancels when the daemon stops it (Rust: a CancellationToken). ShutdownOnly
+// commands stop for this context alone.
+func (e CancellableProcessExecutor) WithShutdownCancellation(ctx context.Context) CancellableProcessExecutor {
+	e.shutdown = ctx
+	return e
+}
+
+func (e CancellableProcessExecutor) shutdownRequested() bool {
+	return e.shutdown != nil && e.shutdown.Err() != nil
+}
+
+// shutdownOnlyTwin is this executor as it runs a ShutdownOnly command:
+// ignoring a person's cancellation and the operation deadline, sharing
+// everything else, SSH ownership included. False when it already is that.
+func (e CancellableProcessExecutor) shutdownOnlyTwin(command *CommandSpec) (CancellableProcessExecutor, bool) {
+	if !command.shutdownOnly || e.shutdownOnly {
+		return CancellableProcessExecutor{}, false
+	}
+	twin := e
+	twin.cancelled = new(atomic.Bool)
+	twin.token = nil
+	twin.shutdownOnly = true
+	twin.deadline = nil
+	return twin, true
+}
+
+// cleanupExecutor is the executor a cleanup of command bounds with its own
+// deadline.
+func (e CancellableProcessExecutor) cleanupExecutor(command *CommandSpec) CancellableProcessExecutor {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin
+	}
+	return e
+}
+
+// IsCancelled reports cancellation by shutdown, token, flag or deadline.
 func (e CancellableProcessExecutor) IsCancelled() bool {
 	if e.IsCancelledWithoutDeadline() {
 		return true
@@ -1929,7 +2466,7 @@ func (e CancellableProcessExecutor) IsCancelled() bool {
 // IsCancelledWithoutDeadline reports whether the supervisor, not the
 // deadline, has asked to stop.
 func (e CancellableProcessExecutor) IsCancelledWithoutDeadline() bool {
-	return (e.token != nil && e.token.Err() != nil) || e.cancelled.Load()
+	return e.shutdownRequested() || (e.token != nil && e.token.Err() != nil) || e.cancelled.Load()
 }
 
 // CancellableProcessExecutorWithTimeout builds an executor bounded by one
@@ -1946,7 +2483,7 @@ func (e CancellableProcessExecutor) WithDeadline(timeout time.Duration) Cancella
 }
 
 func (e CancellableProcessExecutor) cancellationMessage(purpose string) string {
-	if !e.cancelled.Load() && (e.token == nil || e.token.Err() == nil) && e.deadline != nil {
+	if !e.cancelled.Load() && !e.shutdownRequested() && (e.token == nil || e.token.Err() == nil) && e.deadline != nil {
 		e.deadline.mu.Lock()
 		expired := e.deadline.expired()
 		timeout := e.deadline.timeout
@@ -2347,8 +2884,11 @@ func (e CancellableProcessExecutor) runOnce(command *CommandSpec, gate *StartGat
 // cancellation, process-group, and SSH refusal/start-marker semantics.
 // Returned stdout is empty.
 func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
-	if command.sensitiveStdin != nil {
-		return CommandOutput{}, errors.New("file-output commands cannot carry buffered stdin")
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin.ExecuteToFile(command, output)
+	}
+	if command.KeepStdinOpen || command.sensitiveStdin != nil {
+		return CommandOutput{}, errors.New("file-output commands cannot carry buffered or retained stdin")
 	}
 	running := blockingOperationCommand(command)
 	defer running.End()
@@ -2359,12 +2899,57 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 		if _, err := output.Seek(0, io.SeekStart); err != nil {
 			return CommandOutput{}, fmt.Errorf("rewind command output file: %w", err)
 		}
-		return e.runOnceOutput(command, gate, output)
+		if !command.SSHGzipStdout {
+			return e.runOnceOutput(command, gate, output)
+		}
+		// The compressed stream lands in a file of its own and is decoded
+		// into output once, after the command ends.
+		compressed, err := subprocessAnonymousFile()
+		if err != nil {
+			return CommandOutput{}, fmt.Errorf("create compressed SSH output: %w", err)
+		}
+		defer compressed.Close()
+		result, err := e.runOnceOutput(command, gate, compressed)
+		if err != nil {
+			return CommandOutput{}, err
+		}
+		info, err := compressed.Stat()
+		if err != nil {
+			return CommandOutput{}, err
+		}
+		if info.Size() == 0 {
+			return result, nil
+		}
+		if _, err := compressed.Seek(0, io.SeekStart); err != nil {
+			return CommandOutput{}, err
+		}
+		if decodeErr := gzipDecodeTo(compressed, output); decodeErr != nil {
+			if result.Status == 0 {
+				return CommandOutput{}, fmt.Errorf("decode SSH gzip file output: %w", decodeErr)
+			}
+			// A failed command's stdout may be a plain error: keep it as it
+			// came.
+			if err := output.Truncate(0); err != nil {
+				return CommandOutput{}, err
+			}
+			if _, err := output.Seek(0, io.SeekStart); err != nil {
+				return CommandOutput{}, err
+			}
+			if _, err := compressed.Seek(0, io.SeekStart); err != nil {
+				return CommandOutput{}, err
+			}
+			if _, err := io.Copy(output, compressed); err != nil {
+				return CommandOutput{}, err
+			}
+		}
+		return result, nil
 	})
 	return result, e.describeCancellation(command, err)
 }
 
-func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *StartGate, output *os.File) (CommandOutput, error) {
+// withProcess keeps terminal ownership through child cleanup on every
+// execution path.
+func (e CancellableProcessExecutor) withProcess(command *CommandSpec, run func(*exec.Cmd) (CommandOutput, error)) (CommandOutput, error) {
 	process := cancellableCommand(command)
 	if e.foregroundTerminal && runtime.GOOS != "windows" {
 		foreground, err := foregroundGroupPrepare(process)
@@ -2375,9 +2960,24 @@ func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *St
 			defer foreground.Close()
 		}
 	}
-	if command.sensitiveStdin != nil {
+	return run(process)
+}
+
+func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *StartGate, output *os.File) (CommandOutput, error) {
+	return e.withProcess(command, func(process *exec.Cmd) (CommandOutput, error) {
+		return e.captureProcess(process, command, gate, output)
+	})
+}
+
+func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *CommandSpec, gate *StartGate, output *os.File) (CommandOutput, error) {
+	if command.sensitiveStdin != nil || command.KeepStdinOpen {
 		// Owned bytes, so each attempt gets its own reader.
-		input := bytes.NewReader(command.sensitiveStdin.bytes)
+		var input *bytes.Reader
+		if command.sensitiveStdin != nil {
+			input = bytes.NewReader(command.sensitiveStdin.bytes)
+		} else {
+			input = bytes.NewReader(nil)
+		}
 		return streamCommandWithStdin(process, command, input, e.IsCancelled, nil, gate, nil)
 	}
 	started := time.Now()
@@ -2471,14 +3071,16 @@ func (e CancellableProcessExecutor) CancellationRequestedWithoutDeadline() bool 
 }
 
 func (e CancellableProcessExecutor) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
-	return e.WithDeadline(15 * time.Second).Execute(command)
+	return e.cleanupExecutor(command).WithDeadline(15 * time.Second).Execute(command)
 }
 
 func (e CancellableProcessExecutor) ExecuteCleanupWithTimeout(command *CommandSpec, timeout time.Duration) (CommandOutput, error) {
-	return e.WithDeadline(timeout).Execute(command)
+	return e.cleanupExecutor(command).WithDeadline(timeout).Execute(command)
 }
 
 func (e CancellableProcessExecutor) CancellationRequested() bool { return e.IsCancelled() }
+
+func (e CancellableProcessExecutor) ShutdownInterrupted() bool { return e.shutdownRequested() }
 
 func (e CancellableProcessExecutor) ExecuteWithoutDeadline(command *CommandSpec) (CommandOutput, error) {
 	e.deadline = nil
@@ -2491,6 +3093,9 @@ func (e CancellableProcessExecutor) ExecuteWithStdinWithoutDeadline(command *Com
 }
 
 func (e CancellableProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	if twin, ok := e.shutdownOnlyTwin(command); ok {
+		return twin.Execute(command)
+	}
 	running := blockingOperationCommand(command)
 	defer running.End()
 	output, err := withSSHRefusalRetry(command, e, e.IsCancelled, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
@@ -2551,13 +3156,25 @@ func (e BoundedProcessExecutor) ExecuteWithStdinWithoutDeadline(command *Command
 	return ProcessExecutor{}.ExecuteWithStdin(command, input)
 }
 
-func (e BoundedProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+func (e BoundedProcessExecutor) withProbeTimeout(command *CommandSpec, run func(executor CancellableProcessExecutor) (CommandOutput, error)) (CommandOutput, error) {
 	executor := CancellableProcessExecutorWithTimeout(e.timeout)
-	output, err := executor.Execute(command)
+	output, err := run(executor)
 	if err != nil && executor.IsCancelled() {
 		return output, &CommandTimedOut{Program: command.Program, Purpose: command.Purpose, Timeout: e.timeout}
 	}
 	return output, err
+}
+
+func (e BoundedProcessExecutor) ExecuteToFile(command *CommandSpec, output *os.File) (CommandOutput, error) {
+	return e.withProbeTimeout(command, func(executor CancellableProcessExecutor) (CommandOutput, error) {
+		return executor.ExecuteToFile(command, output)
+	})
+}
+
+func (e BoundedProcessExecutor) Execute(command *CommandSpec) (CommandOutput, error) {
+	return e.withProbeTimeout(command, func(executor CancellableProcessExecutor) (CommandOutput, error) {
+		return executor.Execute(command)
+	})
 }
 
 func (e BoundedProcessExecutor) ExecuteCleanup(command *CommandSpec) (CommandOutput, error) {
@@ -4102,6 +4719,56 @@ func (l TargetsTargetLocator) Equal(other TargetsTargetLocator) bool {
 	default:
 		return false
 	}
+}
+
+// ContainerEndpoint is the engine and host holding a container, borrowed
+// from its locator.
+type ContainerEndpoint struct {
+	Engine string
+	// SSH is the host the engine runs on; nil for this host.
+	SSH         *SshTarget
+	ContainerID string
+}
+
+// HostCommand runs a command on the engine's host.
+func (e ContainerEndpoint) HostCommand(class SshTrafficClass, command CommandSpec) CommandSpec {
+	if e.SSH != nil {
+		return CommandOverSSH(class, command, e.SSH)
+	}
+	return command
+}
+
+// CommandOverSSH moves a command to the remote host without losing its
+// input or lifecycle metadata.
+func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) CommandSpec {
+	remote := append([]string{command.Program}, command.Args...)
+	wrapped := SSHCommandOwned(class, ssh, remote)
+	command.Program = wrapped.Program
+	command.Args = wrapped.Args
+	// The wrapped command now opens an SSH session, so it is admitted and
+	// placed on a shared connection like any other.
+	command.SSHDestination = wrapped.SSHDestination
+	command.SSHSession = wrapped.SSHSession
+	return command
+}
+
+// ContainerEndpoint is the container this locator names and where its
+// engine runs; false for a target without one.
+func (l *TargetsTargetLocator) ContainerEndpoint() (ContainerEndpoint, bool) {
+	var ssh *SshTarget
+	switch l.Kind {
+	case TargetsTargetLocatorLocalPodman, TargetsTargetLocatorLocalDocker, TargetsTargetLocatorAppleContainer:
+	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshDocker, TargetsTargetLocatorSshAppleContainer,
+		TargetsTargetLocatorSshNitro:
+		ssh = l.SSH
+	default:
+		return ContainerEndpoint{}, false
+	}
+	engine, ok := l.ContainerEngine()
+	if !ok {
+		panic("container locator")
+	}
+	return ContainerEndpoint{Engine: engine, SSH: ssh, ContainerID: l.ContainerID}, true
 }
 
 // CPUAccounting: container placement includes borrowed workers: each can

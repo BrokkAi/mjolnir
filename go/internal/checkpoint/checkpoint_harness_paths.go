@@ -104,7 +104,8 @@ func checkpointLines(text string) []string {
 // Build encodes the cwd text it receives, so `<dir>/` and `<dir>` are
 // different storage keys to it; Claude Code and Kimi Code key by the
 // directory itself (Kimi hashes it without the trailing separator even
-// though its registry records the text), and Muse only records it.
+// though its registry records the text). DSH keys its native log by the cwd,
+// while Muse only records it.
 func harnessStorageCwd(harness core.HarnessKind, launchCwd string) string {
 	if harness == core.HarnessKindGrok {
 		return launchCwd

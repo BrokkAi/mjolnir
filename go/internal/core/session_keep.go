@@ -257,7 +257,7 @@ func InterpretCheckoutTopLevelAsGiven(cwd string, status *int, stdout, stderr []
 }
 
 func checkoutTopLevel(cwd string) (string, bool, error) {
-	absolute, err := filepath.Abs(cwd)
+	absolute, err := AbsolutePath(cwd)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve %s: %w", cwd, err)
 	}
@@ -269,7 +269,7 @@ func checkoutTopLevel(cwd string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	canonical, err := canonicalizePath(top)
+	canonical, err := Canonicalize(top)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve checkout top level %s: %w", top, err)
 	}
@@ -302,7 +302,7 @@ func createKeepDirectory(checkout, sessionID string) (string, error) {
 		return "", fmt.Errorf("create session keep directory %s: %w", checkout, err)
 	}
 	defer created.Close()
-	resolved, err := canonicalizePath(created.Path())
+	resolved, err := Canonicalize(created.Path())
 	if err != nil {
 		return "", fmt.Errorf("resolve session keep directory %s: %w", created.Path(), err)
 	}

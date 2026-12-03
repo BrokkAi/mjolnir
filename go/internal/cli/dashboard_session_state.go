@@ -9,7 +9,6 @@ package cli
 
 import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -144,14 +143,6 @@ func (c *dashboardContext) refreshGitStatus() {
 
 func (c *dashboardContext) spawnGitProbe(sessionID string) {
 	panic("unported: mj-cli/src/dashboard/session_state.rs spawn_git_probe")
-}
-
-// liveControllerSnapshot is the sessions as the runtime feed last delivered
-// them, for work that runs off the event loop. The maps are persistent, so
-// this is cheap, and it never opens the store, which only the daemon may
-// read.
-func (c *dashboardContext) liveControllerSnapshot() controller.Controller {
-	panic("unported: mj-cli/src/dashboard/session_state.rs live_controller_snapshot")
 }
 
 func (c *dashboardContext) rememberGoSelection() {

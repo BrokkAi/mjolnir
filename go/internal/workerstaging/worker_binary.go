@@ -16,6 +16,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// rustOS is Rust's `std::env::consts::OS` for this build: Go's GOOS, except
+// that Rust names Darwin "macos".
+func rustOS() string {
+	if runtime.GOOS == "darwin" {
+		return "macos"
+	}
+	return runtime.GOOS
+}
+
 // rustArch is Rust's std::env::consts::ARCH for this build's architecture.
 func rustArch() string {
 	switch runtime.GOARCH {

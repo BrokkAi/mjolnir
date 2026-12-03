@@ -485,6 +485,49 @@ fn every_launch_request_registers_only_acp_delivered_mcp_servers() {
     spec.subagent_mcp_socket.as_mut().unwrap().review_tools = false;
 }
 
+#[test]
+fn a_configured_mcp_server_travels_over_acp_with_its_environment() {
+    use mj_core::worker_launch::ReviewMcpServer;
+    let configured = || {
+        ReviewerMcpServer::new(ReviewMcpServer {
+            name: "context7".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@upstash/context7-mcp".into()],
+            env: BTreeMap::from([("CONTEXT7_API_KEY".into(), "secret".into())]),
+        })
+    };
+    let mut spec = reload_fallback_spec(HarnessKind::Codex);
+    spec.extra_mcp_servers = vec![configured()];
+    let request = serde_json::to_value(new_session_request(&spec, &[], true, None)).unwrap();
+    let server = request["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "context7")
+        .expect("the configured server is offered over ACP");
+    assert_eq!(server["command"], "npx");
+    assert_eq!(
+        server["args"],
+        serde_json::json!(["-y", "@upstash/context7-mcp"])
+    );
+    assert_eq!(server["env"][0]["name"], "CONTEXT7_API_KEY");
+    assert_eq!(server["env"][0]["value"], "secret");
+
+    // Claude is not given ACP servers at all; its staged `.claude.json` is
+    // written by the worker instead.
+    let mut claude = reload_fallback_spec(HarnessKind::Claude);
+    claude.extra_mcp_servers = vec![configured()];
+    let request = serde_json::to_value(new_session_request(&claude, &[], true, None)).unwrap();
+    assert!(
+        !request["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|server| server["name"] == "context7"),
+        "{request}"
+    );
+}
+
 /// OpenCode 2.2.7 titles an MCP call `<server>_<tool>`, and server names may
 /// contain `_`, so another server can produce an owned tool's exact title.
 // Hard-won: 01332d2da: a server named `mj-agents_send` could borrow `send_message`'s approval
@@ -577,6 +620,7 @@ fn antigravity_owned_mcp_servers_are_granted_in_its_project_file() {
         name: "mj-agents_send".into(),
         command: "analyzer".into(),
         args: vec![],
+        env: BTreeMap::new(),
     })];
     stage_antigravity_grants(&spec).unwrap();
     let staged = std::fs::read_to_string(&project).unwrap();
@@ -868,12 +912,14 @@ fn guardian_preapproves_trusted_gh_and_owned_mcp_on_every_session_open() {
                         name: "mj-tools".into(),
                         command: "tool-server".into(),
                         args: vec![],
+                        env: BTreeMap::new(),
                     },
                     // A name resembling our namespace must not imply ownership.
                     ReviewMcpServer {
                         name: "mj-third-party".into(),
                         command: "analyzer".into(),
                         args: vec![],
+                        env: BTreeMap::new(),
                     },
                 ]
                 .into_iter()
@@ -5103,6 +5149,30 @@ async fn acknowledged_cancel_keeps_the_bridge_for_the_next_prompt() {
         "the second prompt must reuse the open session: {methods:?}"
     );
     bridge.abort();
+}
+
+#[tokio::test]
+async fn cancel_notification_outcomes_preserve_events_and_error() {
+    let (events, mut received) = mpsc::channel(2);
+    assert_eq!(
+        report_cancel(&events, "sent".into(), Ok(())).await.unwrap(),
+        None
+    );
+    assert!(
+        matches!(received.recv().await, Some(RuntimeEvent::CancelApplied { request_id }) if request_id == "sent")
+    );
+
+    let error = agent_client_protocol::Error::internal_error();
+    let expected = error.to_string();
+    assert_eq!(
+        report_cancel(&events, "failed".into(), Err(error))
+            .await
+            .unwrap(),
+        Some(expected.clone())
+    );
+    assert!(
+        matches!(received.recv().await, Some(RuntimeEvent::CommandRejected { request_id, message, .. }) if request_id == "failed" && message == format!("cancel ACP prompt: {expected}"))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -10891,4 +10961,346 @@ async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
     peer.abort();
     driver.abort();
     coordinator.abort();
+}
+
+#[tokio::test]
+async fn antigravity_concurrent_prompts_chain_and_sum_usage() {
+    exercise_antigravity_prompt_steering(0).await;
+}
+
+#[tokio::test]
+async fn antigravity_cancel_after_prompt_steering() {
+    exercise_antigravity_prompt_steering(1).await;
+}
+
+#[tokio::test]
+async fn antigravity_steered_prompt_finishes_before_original() {
+    exercise_antigravity_prompt_steering(2).await;
+}
+
+#[tokio::test]
+async fn antigravity_cancelled_handoff_returns_steer() {
+    exercise_antigravity_prompt_steering(3).await;
+}
+
+#[tokio::test]
+async fn antigravity_failed_handoff_rejects_refused_steer() {
+    exercise_antigravity_prompt_steering(4).await;
+}
+
+#[test]
+fn antigravity_original_finishes_during_attachment_preparation() {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(exercise_antigravity_prompt_steering(5));
+}
+
+#[tokio::test]
+async fn antigravity_early_cancelled_steer_waits_for_original() {
+    exercise_antigravity_prompt_steering(6).await;
+}
+
+#[test]
+fn antigravity_cancel_returns_steer_during_attachment_preparation() {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(exercise_antigravity_prompt_steering(7));
+}
+
+async fn exercise_antigravity_prompt_steering(scenario: u8) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (client, server) = tokio::io::duplex(65536);
+    let (finish_tx, mut finish_rx) = mpsc::channel::<()>(1);
+    let (handoff_tx, mut handoff_rx) = mpsc::channel::<()>(1);
+    let (original_tx, mut original_rx) = mpsc::channel::<()>(1);
+    let bridge = mj_core::runtime::spawn(async move {
+        let (read, mut write) = tokio::io::split(server);
+        let mut lines = BufReader::new(read).lines();
+        let mut active = None;
+        let mut refuse_next = scenario == 0;
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Some(line) = line.unwrap() else { break };
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let Some(method) = request["method"].as_str() else { continue };
+                    let id = request["id"].clone();
+                    let response = match method {
+                        "initialize" => Some(serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":1,"agentInfo":{"name":"antigravity","version":"1.5.16"}}})),
+                        "session/new" => Some(serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"agy","modes":{"currentModeId":"auto","availableModes":[{"id":"auto","name":"Auto"}]}}})),
+                        "session/prompt" if active.is_some() && refuse_next => {
+                            refuse_next = false;
+                            Some(serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Can't add this prompt to session agy: the running prompt is waiting for a permission or question answer"}}))
+                        },
+                        "session/prompt" if active.is_some() && (3..=4).contains(&scenario) => {
+                            let old = active.replace(id).unwrap();
+                            let response = serde_json::json!({"jsonrpc":"2.0","id":old,"error":{"code":-32603,"message":"original failed"}});
+                            write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+                            handoff_tx.send(()).await.unwrap();
+                            None
+                        },
+                        "session/prompt" if active.is_some() && (scenario == 2 || scenario == 6) => {
+                            let next = serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":if scenario == 6 { "cancelled" } else { "end_turn" },"usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}});
+                            write.write_all(format!("{next}\n").as_bytes()).await.unwrap();
+                            None
+                        },
+                        "session/cancel" => {
+                            let old = active.take().unwrap();
+                            Some(serde_json::json!({"jsonrpc":"2.0","id":old,"result":{"stopReason":"cancelled","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}))
+                        },
+                        "session/prompt" => {
+                            assert!(!(scenario == 7 && active.is_some()), "cancelled preparation sent a prompt");
+                            if let Some(old) = active.replace(id) {
+                                Some(serde_json::json!({"jsonrpc":"2.0","id":old,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}))
+                            } else { original_tx.send(()).await.unwrap(); None }
+                        },
+                        "session/set_mode" => Some(serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}})),
+                        _ => None,
+                    };
+                    if let Some(response) = response { write.write_all(format!("{response}\n").as_bytes()).await.unwrap(); }
+                }
+                Some(()) = finish_rx.recv() => {
+                    let id = active.take().unwrap();
+                    let response = match scenario {
+                        3 => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"cancelled"}}),
+                        4 => serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"refused"}}),
+                        _ => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn","usage":{"totalTokens":3,"inputTokens":1,"outputTokens":2}}}),
+                    };
+                    write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+                }
+            }
+        }
+    });
+    let (read, write) = tokio::io::split(client);
+    let transport = ByteStreams::new(write.compat_write(), read.compat());
+    let (tx, mut rx) = mpsc::channel(8);
+    let (events, mut event_rx) = mpsc::channel(64);
+    let mut spec = reload_fallback_spec(HarnessKind::Antigravity);
+    spec.resume_session = None;
+    let driver = mj_core::runtime::spawn(async move {
+        drive(
+            transport,
+            spec,
+            &mut rx,
+            events,
+            Arc::new(Mutex::new(None)),
+            false,
+        )
+        .await
+    });
+    wait_for_runtime_event(&mut event_rx, |e| {
+        matches!(
+            e,
+            RuntimeEvent::Connected {
+                steering_supported: Some(true),
+                ..
+            }
+        )
+    })
+    .await;
+    if tx
+        .send(CommandRequest::Prompt {
+            request_id: "first".into(),
+            prompt: vec![ContentBlock::Text(TextContent::new("one"))],
+        })
+        .await
+        .is_err()
+    {
+        panic!("driver stopped: {:?}", driver.await);
+    }
+    original_rx.recv().await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    if scenario == 5 || scenario == 7 {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        mj_core::runtime::spawn_blocking(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        });
+        started_rx.await.unwrap();
+    }
+    if scenario == 0 {
+        tx.send(CommandRequest::Steer {
+            request_id: "refused".into(),
+            active_prompt_id: "first".into(),
+            steering_prompt: ClaimedSteeringPrompt {
+                queued_command_id: "queued-refused".into(),
+                attachment_root: None,
+                prompt: vec![ContentBlock::Text(TextContent::new("refused"))],
+            },
+        })
+        .await
+        .unwrap();
+        wait_for_runtime_event(&mut event_rx, |e| matches!(e, RuntimeEvent::CommandRejected { request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, .. } if request_id == "refused")).await;
+    }
+    let steers: &[&str] = if scenario == 0 {
+        &["second", "third"]
+    } else {
+        &["second"]
+    };
+    for &id in steers {
+        tx.send(CommandRequest::Steer {
+            request_id: id.into(),
+            active_prompt_id: "first".into(),
+            steering_prompt: ClaimedSteeringPrompt {
+                queued_command_id: id.into(),
+                attachment_root: (scenario == 5 || scenario == 7)
+                    .then(|| temp.path().to_path_buf()),
+                prompt: vec![ContentBlock::Text(TextContent::new(id))],
+            },
+        })
+        .await
+        .unwrap();
+        if scenario == 5 || scenario == 7 {
+            tx.send(CommandRequest::Steer {
+                request_id: "blocked".into(),
+                active_prompt_id: "first".into(),
+                steering_prompt: ClaimedSteeringPrompt {
+                    queued_command_id: "blocked".into(),
+                    attachment_root: None,
+                    prompt: vec![ContentBlock::Text(TextContent::new("blocked"))],
+                },
+            })
+            .await
+            .unwrap();
+            wait_for_runtime_event(&mut event_rx, |event| matches!(event, RuntimeEvent::CommandRejected { request_id, .. } if request_id == "blocked")).await;
+            if scenario == 7 {
+                tx.send(CommandRequest::CancelTurnFor {
+                    request_id: "cancel".into(),
+                    active_prompt_id: "first".into(),
+                })
+                .await
+                .unwrap();
+            } else {
+                finish_tx.send(()).await.unwrap();
+            }
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(!matches!(event, RuntimeEvent::SteerApplied { .. }));
+                if matches!(event, RuntimeEvent::SteerReturned { request_id, .. } if request_id == id)
+                {
+                    break;
+                }
+            }
+            let _ = release_tx.send(());
+        } else if scenario == 6 {
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(!matches!(
+                    event,
+                    RuntimeEvent::SteerApplied { .. } | RuntimeEvent::PromptFinished { .. }
+                ));
+                if matches!(
+                    event,
+                    RuntimeEvent::CommandInterrupted {
+                        request_id,
+                        reason: mj_core::event_outcome::OutcomeReason::RequestedCancellation,
+                        ..
+                    } if request_id == id
+                ) {
+                    break;
+                }
+            }
+        } else if scenario >= 3 {
+            handoff_rx.recv().await.unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(!matches!(event, RuntimeEvent::SteerApplied { .. }));
+                if matches!(event, RuntimeEvent::Warning { .. }) {
+                    break;
+                }
+            }
+            finish_tx.send(()).await.unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(
+                    !matches!(event, RuntimeEvent::SteerApplied { .. }),
+                    "premature application: {event:?}"
+                );
+                if matches!(&event, RuntimeEvent::CommandInterrupted { request_id, reason: mj_core::event_outcome::OutcomeReason::RequestedCancellation, .. } if scenario == 3 && request_id == id)
+                    || matches!(&event, RuntimeEvent::CommandRejected { request_id, reason: mj_core::event_outcome::OutcomeReason::CommandFailed, .. } if scenario == 4 && request_id == id)
+                {
+                    break;
+                }
+            }
+        } else {
+            wait_for_runtime_event(
+                &mut event_rx,
+                |e| matches!(e, RuntimeEvent::SteerApplied { request_id, .. } if request_id == id),
+            )
+            .await;
+        }
+    }
+    if scenario == 0 || scenario == 2 || scenario == 6 {
+        if scenario == 2 || scenario == 6 {
+            tx.send(CommandRequest::Steer {
+                request_id: "blocked".into(),
+                active_prompt_id: "first".into(),
+                steering_prompt: ClaimedSteeringPrompt {
+                    queued_command_id: "blocked".into(),
+                    attachment_root: None,
+                    prompt: vec![ContentBlock::Text(TextContent::new("blocked"))],
+                },
+            })
+            .await
+            .unwrap();
+            loop {
+                let event = event_rx.recv().await.unwrap();
+                assert!(
+                    !matches!(event, RuntimeEvent::PromptFinished { .. }),
+                    "original prompt finished before release"
+                );
+                if matches!(event, RuntimeEvent::CommandRejected { request_id, .. } if request_id == "blocked")
+                {
+                    break;
+                }
+            }
+        }
+        finish_tx.send(()).await.unwrap();
+    }
+    if scenario == 1 {
+        tx.send(CommandRequest::CancelTurnFor {
+            request_id: "cancel".into(),
+            active_prompt_id: "first".into(),
+        })
+        .await
+        .unwrap();
+    }
+    let result = wait_for_runtime_event(&mut event_rx, |e| {
+        matches!(e, RuntimeEvent::PromptFinished { .. })
+    })
+    .await;
+    if scenario >= 3 {
+        drop(tx);
+        driver.await.unwrap().unwrap();
+        bridge.abort();
+        return;
+    }
+    let RuntimeEvent::PromptFinished {
+        usage: Some(usage),
+        stop_reason,
+        ..
+    } = result
+    else {
+        panic!("missing usage")
+    };
+    assert_eq!(
+        (usage.total_tokens, usage.input_tokens, usage.output_tokens),
+        if scenario == 0 { (9, 3, 6) } else { (6, 2, 4) }
+    );
+    if scenario == 1 {
+        assert_eq!(stop_reason, "Cancelled");
+    }
+    assert_eq!(usage.scope, mj_core::usage::UsageScope::Turn);
+    drop(tx);
+    driver.await.unwrap().unwrap();
+    bridge.abort();
 }

@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -43,6 +44,42 @@ const (
 	choiceRemoteBack
 	choiceRemoteCancelled
 )
+
+// placementOption is an answer to the placement question.
+type placementOption int
+
+const (
+	placementOptionLocal placementOption = iota
+	placementOptionSsh
+)
+
+// parsePlacementAnswer reads an answer; ok is false for none of the options.
+func parsePlacementAnswer(answer string, preferSSH bool) (option placementOption, ok bool) {
+	switch answer {
+	case "1":
+		return placementOptionLocal, true
+	case "2":
+		return placementOptionSsh, true
+	case "":
+		if preferSSH {
+			return placementOptionSsh, true
+		}
+		return placementOptionLocal, true
+	}
+	return 0, false
+}
+
+// placementPrompt is the two options' lines and the question.
+func placementPrompt(preferSSH bool) (localOption, sshOption, prompt string) {
+	if preferSSH {
+		return "  1) Start a daemon on this computer (experimental on Windows)",
+			"  2) Connect to a daemon on another computer over SSH (recommended)",
+			"Choose 1 or 2 [2]: "
+	}
+	return "  1) Start a daemon on this computer",
+		"  2) Connect to a daemon on another computer over SSH",
+		"Choose 1 or 2 [1]: "
+}
 
 // isFirstLaunch is whether no daemon has ever run on this computer: no
 // `[daemon]` table is set, and there is neither a store nor an endpoint.
@@ -80,23 +117,24 @@ func askWhereDaemonRuns(ctx context.Context) (placementChoice, error) {
 	if !first {
 		return placementChoiceContinue, nil
 	}
+	preferSSH := runtime.GOOS == "windows"
+	localOption, sshOption, prompt := placementPrompt(preferSSH)
 	for {
 		fmt.Println("No Mjolnir daemon has run on this computer. Where should it run?")
-		fmt.Println("  1) Start a daemon on this computer")
-		fmt.Println("  2) Connect to a daemon on another computer over SSH")
-		// Leaving, not the default: the default would start a daemon and a
-		// store, which ends this prompt for good.
-		answer, err := choiceAsk(ctx, "Choose 1 or 2 [1]: ")
+		fmt.Println(localOption)
+		fmt.Println(sshOption)
+		answer, err := choiceAsk(ctx, prompt)
 		if err != nil {
 			return 0, err
 		}
 		if answer.kind != choiceAnswerText {
 			return placementChoiceCancelled, nil
 		}
-		switch answer.text {
-		case "", "1":
+		option, ok := parsePlacementAnswer(answer.text, preferSSH)
+		switch {
+		case ok && option == placementOptionLocal:
 			return placementChoiceContinue, nil
-		case "2":
+		case ok && option == placementOptionSsh:
 			remote, err := connectRemote(ctx)
 			if err != nil {
 				return 0, err

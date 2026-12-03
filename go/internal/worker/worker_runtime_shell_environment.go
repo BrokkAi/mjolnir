@@ -34,13 +34,31 @@ fi
 
 `
 
+const (
+	shellEnvironmentOwned     = "MJ_SESSION_BASH_ENV"
+	shellEnvironmentReference = "${MJ_SESSION_BASH_ENV}"
+)
+
+// shellEnvironmentConfigureIfNeeded leaves the environment alone when Git
+// setup already installed a shell hook, which restores both launcher paths.
+func shellEnvironmentConfigureIfNeeded(path string, environment map[string]string) error {
+	if environment["BASH_ENV"] == shellEnvironmentReference {
+		if owned, ok := environment[shellEnvironmentOwned]; ok {
+			if info, err := os.Stat(owned); err == nil && info.Mode().IsRegular() {
+				return nil
+			}
+		}
+	}
+	return shellEnvironmentConfigure(path, environment)
+}
+
 // shellEnvironmentConfigure installs the session's BASH_ENV hook at `path`
 // and points BASH_ENV at it through MJ_SESSION_BASH_ENV, keeping a
 // user-supplied hook as MJ_ORIGINAL_BASH_ENV.
 func shellEnvironmentConfigure(path string, environment map[string]string) error {
 	const original = "MJ_ORIGINAL_BASH_ENV"
-	const owned = "MJ_SESSION_BASH_ENV"
-	const reference = "${MJ_SESSION_BASH_ENV}"
+	const owned = shellEnvironmentOwned
+	const reference = shellEnvironmentReference
 	if metadata, err := os.Lstat(path); err == nil && metadata.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("session shell environment %s is a symbolic link", path)
 	}

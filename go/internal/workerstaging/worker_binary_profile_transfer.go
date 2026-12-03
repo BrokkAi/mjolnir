@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,57 @@ var profileReceiver string
 
 // profileReceiverProbe is Rust's PROBE: whether the target's Perl has every
 // module the receiver uses.
-const profileReceiverProbe = "perl -MDigest::SHA -MFcntl -MFile::Copy -MFile::Path -MFile::Temp -MJSON::PP -e 1"
+const profileReceiverProbe = "perl -MDigest::SHA -MFcntl -MFile::Basename -MFile::Copy -MFile::Path -MFile::Temp -MJSON::PP -e 1"
+
+// busyRetryCeiling is the longest wait between retries of a `busy` claim.
+// Same-daemon transfers to a host serialize in TryTransfer, so only another
+// daemon's transfer (or a legacy uploader) can collide; start quick and back
+// off to this.
+const busyRetryCeiling = 2 * time.Second
+
+// profileHostKey names a host for its upload generation: this daemon's data
+// directory, the destination and the SSH arguments (NUL-joined: no argument
+// holds a NUL).
+type profileHostKey struct {
+	dataDir     string
+	destination string
+	sshArgs     string
+}
+
+// uploadGenerations is Rust's process-wide generation map.
+var uploadGenerations struct {
+	mu   sync.Mutex
+	byID map[profileHostKey]uint64
+}
+
+func hostKey(ssh *core.SshTarget) profileHostKey {
+	return profileHostKey{
+		dataDir:     core.DataDir(),
+		destination: ssh.Destination,
+		sshArgs:     strings.Join(ssh.SSHArgs, "\x00"),
+	}
+}
+
+// ProfileUploadGeneration is how many launch uploads to this host have sent
+// objects the host lacked. A launch that finds everything present, and any
+// prewarm, leave it alone, so a caller that remembers a value knows the
+// host's shared store has not needed new content since: a launch that did
+// send objects means the store had lost or never had them, and a prewarm
+// taken before it is out of date.
+func ProfileUploadGeneration(ssh *core.SshTarget) uint64 {
+	uploadGenerations.mu.Lock()
+	defer uploadGenerations.mu.Unlock()
+	return uploadGenerations.byID[hostKey(ssh)]
+}
+
+func recordLaunchUpload(ssh *core.SshTarget) {
+	uploadGenerations.mu.Lock()
+	defer uploadGenerations.mu.Unlock()
+	if uploadGenerations.byID == nil {
+		uploadGenerations.byID = map[profileHostKey]uint64{}
+	}
+	uploadGenerations.byID[hostKey(ssh)]++
+}
 
 // manifestEntry is one entry of the materialized profile, serialized in
 // serde's field order.
@@ -123,31 +174,72 @@ func (m *ProfileContentManifest) sortedObjectKeys() []string {
 	return keys
 }
 
-// privateBundle is the private entries as a gzip tar spool, rewound; nil
-// when there are none.
+// privateBundle is the private entries as a tar spool, rewound; nil when
+// there are none. Left uncompressed: the batch's outer gzip stream
+// compresses it once.
 func (m *ProfileContentManifest) privateBundle() (*os.File, error) {
 	if len(m.private) == 0 {
 		return nil, nil
 	}
-	return archive(func(archive *tar.Writer) error {
-		for _, path := range m.private {
-			if err := archiveAppendPath(archive, pathJoin(m.source, path), path); err != nil {
-				return err
-			}
+	file, err := os.CreateTemp("", ".tmp")
+	if err != nil {
+		return nil, fmt.Errorf("create private profile bundle spool: %w", rustIOError(err))
+	}
+	// An anonymous spool, as tempfile::tempfile is.
+	os.Remove(file.Name())
+	fail := func(err error) (*os.File, error) {
+		file.Close()
+		return nil, err
+	}
+	writer := tar.NewWriter(file)
+	for _, path := range m.private {
+		if err := archiveAppendPath(writer, pathJoin(m.source, path), path); err != nil {
+			return fail(err)
 		}
-		return nil
-	})
+	}
+	if err := writer.Close(); err != nil {
+		return fail(rustIOError(err))
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return fail(rustIOError(err))
+	}
+	return file, nil
 }
 
 // TryTransfer transfers to a fresh staging home, or prewarms just the
 // non-secret objects when destination is nil. A false result means the host
 // lacks the receiver runtime. No profile bytes have been sent then.
 func (m *ProfileContentManifest) TryTransfer(executor core.CommandExecutor, ssh *core.SshTarget, destination *string) (bool, error) {
+	// A prewarm of a profile with nothing shareable has nothing to offer.
+	if destination == nil && len(m.objects) == 0 {
+		return true, nil
+	}
 	untimed := core.NewWithoutDeadline(executor)
 	defer untimed.End()
 	ok, err := supported(untimed, ssh)
 	if err != nil || !ok {
 		return false, err
+	}
+	// One transfer per host and shared content set at a time in this
+	// daemon: the receiver would answer a concurrent one over the same
+	// objects `busy` and make it poll. Transfers of other content do not
+	// wait for each other (the legacy upload takes the same gate), and a
+	// launch with nothing shareable takes none. Other daemons still meet the
+	// receiver's claims.
+	if len(m.objects) != 0 {
+		content := sha256.Sum256([]byte(strings.Join(m.sortedObjectKeys(), "\n")))
+		hostSSH := ssh.Clone()
+		host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &hostSSH}
+		holder := "prewarm"
+		if destination != nil {
+			holder = *destination
+		}
+		gate := StoreGateFor(&host, profileContentStore+"/"+core.LowerHex(content[:]))
+		guard, err := LockGate(untimed, gate, holder, "transfer profile content")
+		if err != nil {
+			return false, err
+		}
+		defer guard.Release()
 	}
 	if err := transfer(untimed, ssh, m, destination); err != nil {
 		return false, err
@@ -189,7 +281,7 @@ func (m *ProfileContentManifest) batch(negotiation *negotiation, materialize boo
 			if err != nil {
 				return rustIOError(err)
 			}
-			if err := archiveAppendData(archive, "private.tar.gz", info.Size(), private); err != nil {
+			if err := archiveAppendData(archive, "private.tar", info.Size(), private); err != nil {
 				return err
 			}
 		}
@@ -487,6 +579,7 @@ func transfer(executor core.CommandExecutor, ssh *core.SshTarget, manifest *Prof
 	objectsSent := 0
 	var claimWait, sendTime time.Duration
 	var reused int
+	retryDelay := 250 * time.Millisecond
 	for {
 		queue := newReplyQueue()
 		input := &batchInput{
@@ -527,12 +620,16 @@ func transfer(executor core.CommandExecutor, ssh *core.SshTarget, manifest *Prof
 		}
 		start := time.Now()
 		queued := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageWaitingForWorkerStore})
-		waited := core.SleepUnlessCancelled(250*time.Millisecond, executor.CancellationRequested)
+		waited := core.SleepUnlessCancelled(retryDelay, executor.CancellationRequested)
 		queued.End()
 		if !waited {
 			return errors.New("operation cancelled while waiting for profile content claims")
 		}
+		retryDelay = min(retryDelay*2, busyRetryCeiling)
 		claimWait += time.Since(start)
+	}
+	if destination != nil && objectsSent > 0 {
+		recordLaunchUpload(ssh)
 	}
 	attributes := []any{
 		"bytes_offered", offered, "bytes_sent", bytesSent, "objects_reused", reused,

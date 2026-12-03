@@ -5,6 +5,8 @@ package tui
 import (
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -39,11 +41,19 @@ func TestDoubleClickOnNextCannotSkipAWizardStep(t *testing.T) {
 func TestClickingAProfileRowBelowTheHeadingSelectsThatProfile(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.beginNew()
-	// The heading row sits above the profiles, so the third profile is the
-	// fourth display row; the click has to land on the profile, not the row.
+	wizard, ok := dashboard.mode.(ModeNew)
+	if !ok {
+		t.Fatal("new-session wizard did not open")
+	}
+	if wizard.expandedProviders == nil {
+		wizard.expandedProviders = map[core.QuotaProvider]struct{}{}
+	}
+	wizard.expandedProviders[core.QuotaProviderOpenAI{}] = struct{}{}
+	// The provider heading sits above its profiles, so the third profile
+	// is below the heading rather than on it.
 	position := point(componentEventsDraw(dashboard), "codex-2")
 	componentEventsClick(dashboard, position)
-	if wizard, ok := dashboard.mode.(ModeNew); !ok || wizard.profile != 2 {
+	if wizard, ok := dashboard.mode.(ModeNew); !ok || wizard.profile != profileChoiceProfile("codex-2") {
 		t.Fatalf("mode = %#v: the click did not select the third profile", dashboard.mode)
 	}
 }

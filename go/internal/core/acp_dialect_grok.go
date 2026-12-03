@@ -26,8 +26,8 @@ func GrokHandlesExitPlanMode(harness HarnessKind, method string) bool {
 	return harness == HarnessKindGrok && grokIsExitPlanModeMethod(method)
 }
 
-func GrokPlanReviewID(sequence uint64) string {
-	return fmt.Sprintf("%s%d", grokPlanReviewIDPrefix, sequence)
+func GrokPlanReviewID(bridgeID string, sequence uint64) string {
+	return fmt.Sprintf("%s%s-%d", grokPlanReviewIDPrefix, bridgeID, sequence)
 }
 
 func GrokIsPlanReviewID(id string) bool {

@@ -47,6 +47,9 @@ func (s *ChatState) escapeCommand() core.RelayCommand {
 		}
 		return s.turnControls.Primary.Command
 	}
+	if s.publishesInterruptTargets {
+		return nil
+	}
 	// Older workers publish no availability; expose interruption only.
 	if s.activePromptID != nil && s.targetedTurnControlSupported {
 		return core.RelayCommandCancelTurnFor{ActivePromptID: *s.activePromptID}
@@ -92,18 +95,40 @@ func (s *ChatState) interruptAction() ChatAction {
 	return ChatActionNone{}
 }
 
+// turnControlAwaiting is a submitted turn control waiting for the worker's
+// state to show it (Rust's (String, Option<TurnInterruptTarget>) pair): the
+// command id, and for a protocol-86 interrupt the exact target it named.
+type turnControlAwaiting struct {
+	commandID   string
+	exactTarget core.TurnInterruptTarget
+}
+
 func (s *ChatState) syncTurnControl(state *core.RelayOperationalState) {
 	s.targetedTurnControlSupported = state.SupportsTargetedTurnControl()
+	s.publishesInterruptTargets = state.PublishesInterruptTargets()
 	s.turnControls = turnControlClone(state.TurnControls)
 	changed := !reflect.DeepEqual(s.steering, state.Steering)
-	if id := s.turnControlAwaitingState; id != nil {
-		var activePromptID *string
-		if state.ActivePrompt != nil {
-			activePromptID = &state.ActivePrompt.CommandID
+	if awaiting := s.turnControlAwaitingState; awaiting != nil {
+		var settled bool
+		if awaiting.exactTarget != nil {
+			// Settled once the worker no longer offers this exact target.
+			settled = true
+			if state.TurnControls != nil {
+				if current, ok := state.TurnControls.Interrupt.(core.RelayCommandCancelTurnTarget); ok &&
+					reflect.DeepEqual(current.Target, awaiting.exactTarget) {
+					settled = false
+				}
+			}
+		} else {
+			var activePromptID *string
+			if state.ActivePrompt != nil {
+				activePromptID = &state.ActivePrompt.CommandID
+			}
+			settled = (state.Steering != nil && state.Steering.CommandID == awaiting.commandID) ||
+				(state.CancellingPromptID != nil && s.turnControlTarget != nil && *state.CancellingPromptID == *s.turnControlTarget) ||
+				!turnControlSameID(activePromptID, s.turnControlTarget)
 		}
-		if (state.Steering != nil && state.Steering.CommandID == *id) ||
-			(state.CancellingPromptID != nil && s.turnControlTarget != nil && *state.CancellingPromptID == *s.turnControlTarget) ||
-			!turnControlSameID(activePromptID, s.turnControlTarget) {
+		if settled {
 			s.turnControlAwaitingState = nil
 		}
 	}
@@ -114,8 +139,10 @@ func (s *ChatState) syncTurnControl(state *core.RelayOperationalState) {
 	}
 	s.steering = turnControlClone(state.Steering)
 	s.cancellingPromptID = turnControlClone(state.CancellingPromptID)
+	interruptPending := s.turnControls != nil &&
+		s.turnControls.Status == core.TurnControlStatusPending && s.turnControls.Interrupt == nil
 	feedback := ""
-	if s.cancellingPromptID != nil {
+	if s.cancellingPromptID != nil || interruptPending {
 		feedback = "Interrupting turn…"
 	} else if s.steering != nil {
 		switch s.steering.Status {

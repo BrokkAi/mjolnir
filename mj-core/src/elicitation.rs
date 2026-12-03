@@ -4,7 +4,8 @@
 //! enforce request size limits, reject malformed supported fields with a
 //! reason, and preserve extension formats and harness metadata. The SDK
 //! `StringFormat` is a closed enum, and SDK defaults silently drop malformed
-//! values. Claude and Codex metadata conventions share this one interpretation.
+//! values. Claude, Codex, and Antigravity conventions share this one
+//! interpretation.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -132,10 +133,11 @@ impl ElicitationRequest {
             "elicitation has more than {MAX_FIELDS} fields"
         );
         let required = string_set(schema.get("required"), "requestedSchema.required")?;
-        let fields = properties
+        let mut fields = properties
             .iter()
             .map(|(field_id, schema)| parse_field(field_id, schema, required.contains(field_id)))
             .collect::<Result<Vec<_>>>()?;
+        pair_antigravity_companions(&mut fields);
         Ok(Self {
             id: id.into(),
             message,
@@ -161,12 +163,14 @@ impl ElicitationRequest {
     /// - [`CompanionRole::Alongside`] (claude-agent-acp's "Other") goes beside
     ///   any pick: the bridge joins a multi-select's picks with the text and
     ///   attaches the text to a single pick as a note, so both are forwarded.
-    /// - [`CompanionRole::Alternative`] (codex-acp's note) is the answer in
-    ///   place of a pick. Its text becomes the select's own value, the Air
-    ///   convention codex-acp reads on both its question paths
-    ///   (`typedChoiceAnswer` and the async answer), and a pick sent with it
-    ///   is refused: codex-acp's async path would read the note in place of
-    ///   the pick.
+    /// - [`CompanionRole::Alternative`] (codex-acp's note and Antigravity's
+    ///   `qN_other`) is the answer in place of a pick, so a pick sent with it
+    ///   is refused. On a required select (codex-acp), its text becomes the
+    ///   select's own value — the Air convention codex-acp reads on both its
+    ///   question paths (`typedChoiceAnswer` and the async answer). On an
+    ///   optional select (Antigravity), its text stays under the companion's
+    ///   own key (`qN_other`), because `agy` filters `qN` strictly against
+    ///   option IDs and decodes write-ins only from `qN_other`.
     /// - [`CompanionRole::Detail`] (plan-review feedback on Revise) goes with
     ///   its option.
     ///
@@ -221,11 +225,16 @@ impl ElicitationRequest {
                 }
                 continue;
             }
-            // Detail belongs to its option and never answers the select; text
-            // beside a pick answers an optional select as it is.
+            // Detail belongs to its option and never answers the select; an
+            // optional select's companion answers under its own field id
+            // (Claude's "Other" and Antigravity's `qN_other` both read write-ins
+            // there, while a required select like Codex's `user_note` moves the
+            // text into the select's own field).
             match role {
                 CompanionRole::Detail => continue,
-                CompanionRole::Alongside if !field.required => continue,
+                CompanionRole::Alongside | CompanionRole::Alternative if !field.required => {
+                    continue;
+                }
                 CompanionRole::Alongside | CompanionRole::Alternative => {}
             }
             let Some(ElicitationValue::String(text)) = content.remove(&companion.id) else {
@@ -536,7 +545,8 @@ pub const COMPANION_ALONGSIDE: &str = "\u{1f}alongside";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionRole {
     /// The answer in place of any pick: codex-acp's `user_note`, which its
-    /// async question path reads instead of the pick.
+    /// async question path reads instead of the pick, and Antigravity's
+    /// `qN_other` free-form alternative.
     Alternative,
     /// Beside any pick, or the whole answer when nothing is picked:
     /// claude-agent-acp's "Other" ("Type your own answer, or add a note to
@@ -806,6 +816,65 @@ fn parse_field(field_id: &str, value: &Value, required: bool) -> Result<Elicitat
         custom_answer_option,
         kind,
     })
+}
+
+/// Antigravity's `ask_question` emits optional select fields `q1`, `q2`, ...
+/// paired with `q1_other`, `q2_other`, ... (`title: "Other"`,
+/// `description: "Optional free-form answer to: <question>"`) without `_meta`
+/// markers. Pair each such companion as an [`CompanionRole::Alternative`] of
+/// its select so every surface presents the choices and free-form write-in on
+/// one page, matching Codex.
+fn pair_antigravity_companions(fields: &mut [ElicitationField]) {
+    const ANTIGRAVITY_OTHER_DESCRIPTION_PREFIX: &str = "Optional free-form answer to: ";
+
+    let already_paired: BTreeSet<String> = fields
+        .iter()
+        .filter_map(|field| field.custom_answer_for.clone())
+        .collect();
+    let eligible_selects: BTreeSet<String> = fields
+        .iter()
+        .filter(|field| {
+            !field.required
+                && is_antigravity_question_id(&field.id)
+                && matches!(
+                    field.kind,
+                    ElicitationFieldKind::SingleSelect { .. }
+                        | ElicitationFieldKind::MultiSelect { .. }
+                )
+                && !already_paired.contains(&field.id)
+        })
+        .map(|field| field.id.clone())
+        .collect();
+    if eligible_selects.is_empty() {
+        return;
+    }
+    for field in fields.iter_mut() {
+        if field.required
+            || field.custom_answer_for.is_some()
+            || !matches!(field.kind, ElicitationFieldKind::Text { .. })
+            || field.title != "Other"
+            || !field.description.as_deref().is_some_and(|description| {
+                description.starts_with(ANTIGRAVITY_OTHER_DESCRIPTION_PREFIX)
+            })
+        {
+            continue;
+        }
+        let Some(parent_id) = field.id.strip_suffix("_other") else {
+            continue;
+        };
+        if eligible_selects.contains(parent_id) {
+            field.custom_answer_for = Some(parent_id.to_owned());
+        }
+    }
+}
+
+fn is_antigravity_question_id(id: &str) -> bool {
+    let Some(digits) = id.strip_prefix('q') else {
+        return false;
+    };
+    !digits.is_empty()
+        && !digits.starts_with('0')
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Options labelled "(Recommended)", the way Claude's AskUserQuestion marks
@@ -1291,6 +1360,170 @@ mod tests {
                 .validate_response(&answer(&[("scope", "Only the parser")]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn pairs_antigravity_other_fields_and_preserves_write_in_key() {
+        let request = ElicitationRequest::from_acp_params(
+            "elicit-agy",
+            json!({
+                "sessionId": "session-1",
+                "mode": "form",
+                "message": "The agent has 3 questions.",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "q1": {
+                            "type": "string",
+                            "title": "Which database?",
+                            "oneOf": [
+                                {"const": "opt_pg", "title": "PostgreSQL"},
+                                {"const": "opt_sqlite", "title": "SQLite"}
+                            ]
+                        },
+                        "q1_other": {
+                            "type": "string",
+                            "title": "Other",
+                            "description": "Optional free-form answer to: Which database?"
+                        },
+                        "q2": {
+                            "type": "array",
+                            "title": "Which targets?",
+                            "items": {
+                                "anyOf": [
+                                    {"const": "t_linux", "title": "Linux"},
+                                    {"const": "t_macos", "title": "macOS"}
+                                ]
+                            }
+                        },
+                        "q2_other": {
+                            "type": "string",
+                            "title": "Other",
+                            "description": "Optional free-form answer to: Which targets?"
+                        },
+                        "q3_other": {
+                            "type": "string",
+                            "title": "Any extra notes?"
+                        }
+                    }
+                }
+            }),
+        )
+        .unwrap();
+
+        let field = |id: &str| request.fields.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(field("q1_other").custom_answer_for.as_deref(), Some("q1"));
+        assert_eq!(
+            field("q1_other").companion_role(),
+            CompanionRole::Alternative
+        );
+        assert_eq!(field("q2_other").custom_answer_for.as_deref(), Some("q2"));
+        assert_eq!(
+            field("q2_other").companion_role(),
+            CompanionRole::Alternative
+        );
+        assert_eq!(field("q3_other").custom_answer_for, None);
+
+        // Antigravity filters `qN` strictly against option IDs and reads
+        // write-ins only from `qN_other`, so free-form answers must stay under
+        // `qN_other` instead of being moved into `qN`.
+        let write_in = accept(vec![
+            ("q1_other", ElicitationValue::String("DuckDB".into())),
+            ("q2_other", ElicitationValue::String("FreeBSD".into())),
+        ]);
+        assert_eq!(
+            request.harness_response(write_in.clone()),
+            Ok(write_in.clone())
+        );
+
+        let reply = request.reply_text(&write_in);
+        assert!(reply.contains("Which database?: DuckDB"), "{reply}");
+        assert!(reply.contains("Which targets?: FreeBSD"), "{reply}");
+
+        let trusted = request.trusted_answers(&write_in);
+        assert_eq!(trusted.len(), 2);
+        assert_eq!(trusted[0].field_label, "Which database?");
+        assert!(!trusted[0].selected_option);
+        assert_eq!(trusted[0].value, "DuckDB");
+        assert!(trusted[0].option_label.is_none());
+
+        // Prefilled picks remain valid on their own, while combining a pick
+        // with its alternative or stuffing custom text into `q1` is rejected.
+        let picked = accept(vec![
+            ("q1", ElicitationValue::String("opt_pg".into())),
+            (
+                "q2",
+                ElicitationValue::StringArray(vec!["t_linux".into(), "t_macos".into()]),
+            ),
+        ]);
+        assert_eq!(request.harness_response(picked.clone()), Ok(picked));
+        assert!(
+            request
+                .validate_response(&accept(vec![
+                    ("q1", ElicitationValue::String("opt_pg".into())),
+                    ("q1_other", ElicitationValue::String("DuckDB".into())),
+                ]))
+                .is_err()
+        );
+        assert!(
+            request
+                .validate_response(&accept(vec![(
+                    "q1",
+                    ElicitationValue::String("DuckDB".into())
+                )]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn does_not_pair_unrelated_other_fields_without_antigravity_shape() {
+        let request = ElicitationRequest::from_acp_params(
+            "elicit-unrelated",
+            json!({
+                "sessionId": "session-1",
+                "mode": "form",
+                "message": "Custom form",
+                "requestedSchema": {
+                    "type": "object",
+                    "required": ["q2"],
+                    "properties": {
+                        "q0": {
+                            "type": "string",
+                            "oneOf": [{"const": "a", "title": "A"}]
+                        },
+                        "q0_other": {
+                            "type": "string",
+                            "title": "Other",
+                            "description": "Optional free-form answer to: Q0"
+                        },
+                        "q1": {
+                            "type": "string",
+                            "oneOf": [{"const": "a", "title": "A"}]
+                        },
+                        "q1_other": {
+                            "type": "string",
+                            "title": "Notes",
+                            "description": "Additional context"
+                        },
+                        "q2": {
+                            "type": "string",
+                            "oneOf": [{"const": "a", "title": "A"}]
+                        },
+                        "q2_other": {
+                            "type": "string",
+                            "title": "Other",
+                            "description": "Optional free-form answer to: Q2"
+                        }
+                    }
+                }
+            }),
+        )
+        .unwrap();
+
+        for id in ["q0_other", "q1_other", "q2_other"] {
+            let field = request.fields.iter().find(|f| f.id == id).unwrap();
+            assert_eq!(field.custom_answer_for, None, "{id} should not be paired");
+        }
     }
 
     // Hard-won: #1312: plan-review feedback alone was forwarded as the plan decision

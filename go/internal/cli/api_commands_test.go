@@ -48,6 +48,31 @@ func refused(argv ...string) bool {
 
 func stringPointer(value string) *string { return &value }
 
+func TestNewSessionFastPathUsesSSHDaemonPathSemantics(t *testing.T) {
+	project := "/srv/project"
+	if !newSessionProjectPathIsAbsolute(project, true) {
+		t.Fatal("a POSIX root path is absolute on an SSH daemon")
+	}
+	if newSessionProjectPathIsAbsolute("srv/project", true) {
+		t.Fatal("a relative path is not absolute on an SSH daemon")
+	}
+	if got := newSessionProjectPathIsAbsolute(project, false); got != filepath.IsAbs(project) {
+		t.Fatalf("local judgement %v", got)
+	}
+	if runtime.GOOS == "windows" {
+		if newSessionProjectPathIsAbsolute(project, false) {
+			t.Fatal("a rootless drive path is not absolute on Windows")
+		}
+		drivePath := `C:\srv\project`
+		if !newSessionProjectPathIsAbsolute(drivePath, false) {
+			t.Fatal("a drive path is absolute on Windows")
+		}
+		if newSessionProjectPathIsAbsolute(drivePath, true) {
+			t.Fatal("a drive path is not absolute on an SSH daemon")
+		}
+	}
+}
+
 func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is #[cfg(unix)]")
@@ -444,7 +469,7 @@ func TestStopTaskSendsOpaqueIdsAndAllReportsPartialFailures(t *testing.T) {
 func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "work.patch")
 	var printed bytes.Buffer
-	if err := writeBytesTo(&printed, []byte("diff"), &path, true, "patch"); err != nil {
+	if err := writeBytesTo(&printed, []byte("diff"), &path, true, "patch", nil); err != nil {
 		t.Fatal(err)
 	}
 	var report map[string]any
@@ -460,6 +485,9 @@ func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	if report["path"] != path {
 		t.Errorf("path = %v", report["path"])
 	}
+	if notice, present := report["notice"]; present {
+		t.Errorf("notice = %v", notice)
+	}
 	written, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -469,7 +497,20 @@ func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	}
 
 	printed.Reset()
-	if err := writeBytesTo(&printed, []byte("diff"), &path, false, "patch"); err != nil {
+	notice := "n"
+	if err := writeBytesTo(&printed, []byte("diff"), &path, true, "patch", &notice); err != nil {
+		t.Fatal(err)
+	}
+	report = nil
+	if err := json.Unmarshal(printed.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report["notice"] != "n" {
+		t.Errorf("notice = %v", report["notice"])
+	}
+
+	printed.Reset()
+	if err := writeBytesTo(&printed, []byte("diff"), &path, false, "patch", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(printed.String(), "wrote 4 bytes to ") {
@@ -477,7 +518,7 @@ func TestExportJSONWithOutReportsOneObjectAndTextStaysASentence(t *testing.T) {
 	}
 
 	printed.Reset()
-	if err := writeBytesTo(&printed, []byte("diff"), nil, true, "patch"); err != nil {
+	if err := writeBytesTo(&printed, []byte("diff"), nil, true, "patch", &notice); err != nil {
 		t.Fatal(err)
 	}
 	if printed.String() != "diff" {
@@ -598,6 +639,96 @@ func TestAWaitFollowsTheDaemonAcrossAnUpgradeHandoff(t *testing.T) {
 	}
 	if remaining := asked[0].TimeoutSecs; remaining == nil || *remaining < 3590 || *remaining > 3600 {
 		t.Errorf("the next daemon gets what is left of the budget: %v", remaining)
+	}
+}
+
+// handoffRefusalServer is a daemon being replaced: it refuses every export
+// with the handoff mark.
+func handoffRefusalServer(t *testing.T) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/export") {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set(server.UpgradeHeader, "pending")
+		writer.Header().Set("retry-after", "1")
+		writer.Header().Set("content-type", "application/json")
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		encoded, err := json.Marshal(map[string]any{
+			"error": "the Mjolnir daemon is being replaced by an upgrade; ask again",
+			"code":  server.DaemonHandoffCode,
+		})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = writer.Write(encoded)
+	}))
+}
+
+// A patch or bundle export is a read of the session's work, so a daemon
+// replaced during it is asked again; a branch push changes the remote and is
+// reported instead of repeated.
+func TestOnlyRepeatableExportsFollowTheDaemonAcrossAnUpgradeHandoff(t *testing.T) {
+	old := handoffRefusalServer(t)
+	defer old.Close()
+	replacement := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || !strings.HasSuffix(request.URL.Path, "/export") {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set(server.APIVersionHeader, "1")
+		writer.Header().Set("content-type", "application/octet-stream")
+		_, _ = writer.Write([]byte("bundle bytes"))
+	}))
+	defer replacement.Close()
+	for _, kind := range []server.ExportKind{server.ExportKindPatch, server.ExportKindBundle} {
+		first, err := newAPIClient(old.URL, "token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconnects := 0
+		exported, err := exportFollowingHandoffs(context.Background(), first, "s1",
+			&server.ExportRequest{Kind: kind},
+			func(context.Context) (*apiClient, error) {
+				reconnects++
+				return newAPIClient(replacement.URL, "token")
+			})
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		bytes, ok := exported.(exportResultBytes)
+		if !ok {
+			t.Fatalf("expected bytes for %s, got %T", kind, exported)
+		}
+		if string(bytes.bytes) != "bundle bytes" {
+			t.Errorf("%s: bytes = %q", kind, bytes.bytes)
+		}
+		if reconnects != 1 {
+			t.Errorf("%s: reconnects = %d", kind, reconnects)
+		}
+	}
+
+	first, err := newAPIClient(old.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconnects := 0
+	branch := "work"
+	_, err = exportFollowingHandoffs(context.Background(), first, "s1",
+		&server.ExportRequest{Kind: server.ExportKindBranch, Branch: &branch},
+		func(context.Context) (*apiClient, error) {
+			reconnects++
+			return newAPIClient(replacement.URL, "token")
+		})
+	if err == nil {
+		t.Fatal("a branch push is not repeated")
+	}
+	if !isDaemonHandoff(err) {
+		t.Errorf("not a handoff error: %v", err)
+	}
+	if reconnects != 0 {
+		t.Errorf("reconnects = %d", reconnects)
 	}
 }
 
@@ -1080,6 +1211,49 @@ func TestAFailedTurnReportsTheReasonTheWorkerRecorded(t *testing.T) {
 	finished := waitResponse(t, "finished", map[string]any{"diagnostic": map[string]any{"message": "an older failure"}})
 	if slices.ContainsFunc(waitReportLines(&finished), func(line string) bool { return strings.Contains(line, "an older failure") }) {
 		t.Errorf("a finished turn prints no failure reason: %q", waitReportLines(&finished))
+	}
+}
+
+func TestSessionsReportTheWorkersStateAlongsideWorkingSubagents(t *testing.T) {
+	session := waitResponse(t, "finished", map[string]any{}).Session
+	session.Attention = core.SessionAttentionWorking
+	session.IsIdle = true
+	session.WorkingSubagents = 1
+	if got := listedState(&session); got != "running (idle, 1 subagent working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 1 working (session worker is idle)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.IsIdle = false
+	session.ActivityState = &core.ActivityState{Kind: core.ActivityStateTurn}
+	session.WorkingSubagents = 2
+	if got := listedState(&session); got != "running (working, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is working)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.Attention = core.SessionAttentionNeedsInput
+	if got := listedState(&session); got != "running (needs input) (working, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+
+	since := int64(1)
+	session.ActivityState = &core.ActivityState{Kind: core.ActivityStateExpecting, SinceMs: &since}
+	if got := listedState(&session); got != "running (needs input) (not idle, 2 subagents working)" {
+		t.Fatalf("state = %q", got)
+	}
+	if got := sessionReportLines(&session, 0)[1]; got != "subagents: 2 working (session worker is not idle)" {
+		t.Fatalf("report line = %q", got)
+	}
+
+	session.IsIdle = true
+	session.WorkingSubagents = 1
+	if got := listedState(&session); got != "running (needs input) (idle, 1 subagent working)" {
+		t.Fatalf("state = %q", got)
 	}
 }
 
@@ -1904,34 +2078,21 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 				return err
 			}
 			defer control.Close()
-			feed, err := listener.Accept()
+			request, err := client.ReadFrame[client.RequestEnvelope](control)
 			if err != nil {
 				return err
 			}
-			defer feed.Close()
-			request, err := client.ReadFrame[client.RequestEnvelope](feed)
-			if err != nil {
-				return err
-			}
-			if _, ok := request.Action.(client.DaemonActionRuntimeChanges); !ok {
-				return fmt.Errorf("the feed asked %T", request.Action)
-			}
-			close(received)
-			var one [1]byte
-			if read, err := feed.Read(one[:]); read != 0 || err != io.EOF {
-				return fmt.Errorf("the feed connection stayed open: read %d, %v", read, err)
-			}
-			request, err = client.ReadFrame[client.RequestEnvelope](control)
-			if err != nil {
-				return err
-			}
-			if _, ok := request.Action.(client.DaemonActionProbeQuotaProfiles); !ok {
+			if _, ok := request.Action.(client.DaemonActionIdentity); !ok {
 				return fmt.Errorf("the control connection asked %T", request.Action)
 			}
 			return client.WriteFrame(control, client.ResponseEnvelope{
 				ProtocolVersion: request.ProtocolVersion,
 				RequestID:       request.RequestID,
-				Result:          client.DaemonOk[client.DaemonReply](client.DaemonReplyDone{}),
+				Result: client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentity{Identity: client.DaemonIdentity{
+					InstanceID:   "test",
+					BuildVersion: "test",
+					Placement:    client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+				}}),
 			})
 		}()
 	}()
@@ -1941,10 +2102,43 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Close()
-	feed, err := client.DaemonClientConnect(ctx, metadata)
+	http, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer http.Close()
+	feed, err := client.NewHttpDaemonClient("http://"+http.Addr().String(), "quota-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServed := make(chan error, 1)
+	go func() {
+		httpServed <- func() error {
+			feed, err := http.Accept()
+			if err != nil {
+				return err
+			}
+			defer feed.Close()
+			request := make([]byte, 4096)
+			count, err := feed.Read(request)
+			if err != nil {
+				return err
+			}
+			if !bytes.HasPrefix(request[:count], []byte("POST /api/v1/runtime/changes ")) {
+				return fmt.Errorf("the feed asked %q", request[:count])
+			}
+			close(received)
+			for {
+				read, err := feed.Read(request)
+				if err == io.EOF && read == 0 {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}()
+	}()
 	// The deadline is QUOTA_REFRESH_WAIT away on a clock the test owns:
 	// firing the timer is tokio's paused clock advanced past it.
 	deadline := make(chan time.Time)
@@ -1971,10 +2165,13 @@ func TestQuotaFeedTimeoutPreservesTheControlConnection(t *testing.T) {
 	if observed := (client.RuntimeMetadata{}); !reflect.DeepEqual(result.metadata, observed) {
 		t.Errorf("latest = %+v, want the metadata observed before", result.metadata)
 	}
-	if err := control.ProbeQuotaProfiles(ctx, []string{"disabled"}, false); err != nil {
+	if _, err := control.Identity(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-httpServed; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2107,6 +2304,26 @@ func TestAPIHostsMatchesCLIGolden(t *testing.T) {
 		filesystem("local", "/", 300*gib, 900*gib, core.StorageConditionOk),
 		filesystem("local", "/mnt/optane", 3*gib, 400*gib, core.StorageConditionLow),
 	}
+	// Hard-won: #1597: degraded storage must preserve healthy host readings.
+	encodedLocal, err := core.SerdeJSON(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var localValue map[string]any
+	if err := json.Unmarshal(encodedLocal, &localValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := localValue["storage_warning"]; present {
+		t.Fatalf("a healthy row writes storage_warning: %s", encodedLocal)
+	}
+	degraded := local
+	degraded.Filesystems = slices.Clone(local.Filesystems)
+	degraded.StorageWarning = stringPointer("mbx config: invalid TOML")
+	healthy := core.RenderHostCapacity([]core.HostCapacityRow{local}, now)
+	if warning := core.RenderHostCapacity([]core.HostCapacityRow{degraded}, now); warning != healthy+"\n  mbx config: invalid TOML" {
+		t.Fatalf("warning rendering\n%s\nhealthy\n%s", warning, healthy)
+	}
+
 	build := row("build.example", core.DeploymentCapacityKindHost, "build")
 	build.CPUPercent = nil
 	build.SampledAtEpochSeconds = sampled(now - 600)

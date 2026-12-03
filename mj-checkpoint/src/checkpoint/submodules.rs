@@ -132,6 +132,35 @@ fn gitlinks(runner: &dyn GitCommandRunner, checkout: &Path) -> Result<BTreeSet<P
     Ok(gitlinks)
 }
 
+/// List names for a retained checkout without inspecting the files or
+/// auditing the Git state of its submodules.
+pub(crate) fn untracked_paths_with_submodules(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = crate::archive::git::untracked_paths(runner, checkout)?;
+    for gitlink in gitlinks(runner, checkout)? {
+        let git_dir = gitlink.join(".git");
+        if let Err(error) = crate::archive::git::ensure_no_symlink_ancestors(checkout, &git_dir) {
+            tracing::warn!(checkout = %checkout.display(), submodule = %gitlink.display(), %error, "could not list retained untracked files in submodule");
+            continue;
+        }
+        let directory = checkout.join(&gitlink);
+        if !checkout.join(git_dir).exists() {
+            continue;
+        }
+        match untracked_paths_with_submodules(runner, &directory) {
+            Ok(names) => paths.extend(names.into_iter().map(|path| gitlink.join(path))),
+            Err(error) => {
+                tracing::warn!(submodule = %directory.display(), %error, "could not list retained untracked files in submodule")
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// Submodule paths that `.gitmodules` registers. Git's own submodule commands
 /// read the file from the working tree, and so does this.
 fn registered_submodule_paths(
@@ -350,18 +379,11 @@ fn inspect_snapshot_checkout(
                 path: named.clone(),
                 commit: head.clone(),
             });
-        for path in submodule_git(
-            runner,
-            &directory,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        )?
-        .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
-        {
-            inspection
-                .untracked
-                .push(named.join(mj_core::path_input::from_git_bytes(path)?));
-        }
+        inspection.untracked.extend(
+            crate::archive::git::untracked_paths(runner, &directory)?
+                .into_iter()
+                .map(|path| named.join(path)),
+        );
         if managed {
             inspection.hidden_tracked_edits.extend(
                 crate::archive::hidden_tracked_paths(runner, &directory)?

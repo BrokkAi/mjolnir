@@ -25,20 +25,6 @@ func legacyExec(connection Queryer, batch string) error {
 	return err
 }
 
-// legacyHasRows is rusqlite's Statement::exists: whether the query returns
-// any row.
-func legacyHasRows(connection Queryer, query string) (bool, error) {
-	rows, err := connection.Query(query)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	if rows.Next() {
-		return true, nil
-	}
-	return false, rows.Err()
-}
-
 func migrateToBaseline(connection *Connection) error {
 	var version int64
 	if err := connection.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -730,7 +716,7 @@ func migrateZcodeHarnessKind(connection *Connection) error {
 		}); err != nil {
 			return err
 		}
-		violated, err := legacyHasRows(transaction, "PRAGMA foreign_key_check")
+		violated, err := hasForeignKeyViolationForTables(transaction, []string{"sessions", "hidden_native_sessions"})
 		if err != nil {
 			return err
 		}
@@ -1018,7 +1004,10 @@ func ensureRelayProjectionSchema(connection *Connection) error {
 // foreign keys disabled around it. SQLite cannot widen or narrow a CHECK
 // constraint in place; every child continues to reference the replacement
 // table by the same name.
-func legacyRebuildSessions(connection *Connection, batch, rollbackWarning, migrationContext, violation string) error {
+//
+// rebuiltTables are the tables the batch rebuilt; only they and the tables
+// referencing them are checked for foreign key violations afterwards.
+func legacyRebuildSessions(connection *Connection, batch, rollbackWarning, migrationContext, violation string, rebuiltTables ...string) error {
 	if err := legacyExec(connection, "PRAGMA foreign_keys = OFF;"); err != nil {
 		return err
 	}
@@ -1035,7 +1024,7 @@ func legacyRebuildSessions(connection *Connection, batch, rollbackWarning, migra
 	if foreignKeys != nil {
 		return fmt.Errorf("restore foreign key enforcement after schema migration: %w", foreignKeys)
 	}
-	violated, err := legacyHasRows(connection, "PRAGMA foreign_key_check")
+	violated, err := hasForeignKeyViolationForTables(connection, rebuiltTables)
 	if err != nil {
 		return err
 	}
@@ -1089,7 +1078,7 @@ func migrateDestroyingSessionState(connection *Connection) error {
          INSERT INTO schema_migrations(version, applied_at)
              VALUES (7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
          PRAGMA user_version = 7;
-         COMMIT;`, "could not roll back durable-destroying-session migration", "migrate durable destroying session state", "foreign key violation after migrating durable destroying session state")
+         COMMIT;`, "could not roll back durable-destroying-session migration", "migrate durable destroying session state", "foreign key violation after migrating durable destroying session state", "sessions")
 }
 
 // migrateGrokHarnessKind admits the Grok Build harness. SQLite cannot widen a
@@ -1139,7 +1128,7 @@ func migrateGrokHarnessKind(connection *Connection) error {
          INSERT INTO schema_migrations(version, applied_at)
              VALUES (9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
          PRAGMA user_version = 9;
-         COMMIT;`, "could not roll back Grok harness migration", "migrate sessions table for the Grok Build harness", "foreign key violation after migrating the sessions harness list")
+         COMMIT;`, "could not roll back Grok harness migration", "migrate sessions table for the Grok Build harness", "foreign key violation after migrating the sessions harness list", "sessions")
 }
 
 // migrateStoppedSessionState renames the `archived` lifecycle state to
@@ -1202,7 +1191,7 @@ func migrateStoppedSessionState(connection *Connection) error {
          INSERT INTO schema_migrations(version, applied_at)
              VALUES (10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
          PRAGMA user_version = 10;
-         COMMIT;`, "could not roll back stopped-session migration", "migrate sessions table for the stopped session state", "foreign key violation after migrating the stopped session state")
+         COMMIT;`, "could not roll back stopped-session migration", "migrate sessions table for the stopped session state", "foreign key violation after migrating the stopped session state", "sessions")
 }
 
 // migrateMuseHarnessKind preserves existing data and dependent indexes while
@@ -1231,7 +1220,7 @@ func migrateMuseHarnessKind(connection *Connection) error {
 		}); err != nil {
 			return err
 		}
-		violated, err := legacyHasRows(transaction, "PRAGMA foreign_key_check")
+		violated, err := hasForeignKeyViolationForTables(transaction, []string{"sessions", "hidden_native_sessions"})
 		if err != nil {
 			return err
 		}
@@ -1299,7 +1288,7 @@ func migrateDeepseekHarnessKind(connection *Connection) error {
          INSERT INTO schema_migrations(version, applied_at)
              VALUES (11, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
          PRAGMA user_version = 11;
-         COMMIT;`, "could not roll back DeepSeek harness migration", "migrate sessions table for DeepSeek Harness", "foreign key violation after migrating the DeepSeek Harness list")
+         COMMIT;`, "could not roll back DeepSeek harness migration", "migrate sessions table for DeepSeek Harness", "foreign key violation after migrating the DeepSeek Harness list", "sessions", "hidden_native_sessions")
 }
 
 // ensureSessionDraftInputColumn carries unsent chat input across a detach.

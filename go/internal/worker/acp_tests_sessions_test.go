@@ -69,8 +69,9 @@ for line in sys.stdin:
 	spec.Cwd = temp
 	spec.Harness = core.HarnessKindClaude
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 64)
-	runner := acpTestsStartRun(spec, requests, events)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventSessionConfigured)
@@ -121,8 +122,9 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 	spec.Cwd = t.TempDir()
 	spec.Verdict = nil
 	requests := make(chan CommandRequest, 4)
-	events := make(chan core.RuntimeEvent, 256)
-	runner := acpTestsStartRun(spec, requests, events)
+	eventsQueue := newRuntimeEventQueue(256)
+	events := eventsQueue.receiver()
+	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	next := func() core.RuntimeEvent {
 		t.Helper()
@@ -510,8 +512,8 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 					t.Fatal(err)
 				}
 			}
-			expectedEvents := make(chan core.RuntimeEvent, 256)
-			expected, err := compose(context.Background(), &spec, true, expectedEvents)
+			expectedEventsQueue := newRuntimeEventQueue(256)
+			expected, err := compose(context.Background(), &spec, true, expectedEventsQueue)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -641,8 +643,9 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 				}
 			})
 			requests := make(chan CommandRequest, 4)
-			events := make(chan core.RuntimeEvent, 256)
-			driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+			eventsQueue := newRuntimeEventQueue(256)
+			events := eventsQueue.receiver()
+			driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 			if phase == "unsupported-brief-writer" || phase == "unsupported-reviewer" {
 				for {
 					event, closed, timedOut := acpTestsNext(events, driver, ioTimeout)

@@ -104,6 +104,74 @@ documentation_only_push() {
   empty_tree=$(git hash-object -t tree --stdin < /dev/null) || return 1
   documentation_only "$empty_tree" "$1"
 }
+# The branch the remote's last fetch recorded as its default; never a local branch.
+remote_default_branch() {
+  for cm_candidate in "refs/remotes/$1/HEAD" "refs/remotes/$1/main" "refs/remotes/$1/master"; do
+    git rev-parse --verify --quiet "$cm_candidate^{commit}" 2>/dev/null && return 0
+  done
+  return 1
+}
+# Accept a two-parent merge whose whole tree is exactly what Git makes by merging
+# one reviewed point with upstream history: no resolution or extra edit is present.
+# Arguments: pushed object, its tree, destination tip, remote name, remote URL.
+# The cm_ names keep the caller's loop variables intact. Anything unproven fails.
+clean_upstream_merge_push() {
+  cm_local_sha=$1
+  cm_tree=$2
+  cm_remote_sha=$3
+  cm_remote_name=$4
+  cm_remote_url=$5
+  cm_remote_commit=
+  cm_local_commit=$(git rev-parse --verify --quiet "$cm_local_sha^{commit}" 2>/dev/null) || return 1
+  cm_parents=$(git rev-list --parents -n 1 "$cm_local_commit" 2>/dev/null) || return 1
+  # shellcheck disable=SC2086
+  set -- $cm_parents
+  [ "$#" -eq 3 ] || return 1
+  cm_parent1=$2
+  cm_parent2=$3
+  # An update must keep the destination's history.
+  case "$cm_remote_sha" in
+    *[!0]*)
+      cm_remote_commit=$(git rev-parse --verify --quiet "$cm_remote_sha^{commit}" 2>/dev/null) || return 1
+      git merge-base --is-ancestor "$cm_remote_commit" "$cm_local_commit" 2>/dev/null || return 1
+      ;;
+  esac
+  # The second parent must already be published: the destination's tip, or
+  # history in the default branch last fetched from the same URL.
+  if [ -n "$cm_remote_commit" ] && [ "$cm_parent2" = "$cm_remote_commit" ]; then
+    :
+  elif cm_fetch_url=$(git remote get-url -- "$cm_remote_name" 2>/dev/null) && [ "$cm_fetch_url" = "$cm_remote_url" ]; then
+    cm_default_ref=$(remote_default_branch "$cm_remote_name") || return 1
+    git merge-base --is-ancestor "$cm_parent2" "$cm_default_ref" 2>/dev/null || return 1
+  else
+    return 1
+  fi
+  # The reviewed point is a clean review or a chosen baseline, never an override.
+  # It must lead into the first parent and not yet be part of upstream history.
+  cm_bases=$(git for-each-ref --merged="$cm_parent1" --no-merged="$cm_parent2" \
+    --format='%(objectname)' refs/mj/reviewed/) || return 1
+  [ -n "$cm_bases" ] || return 1
+  # shellcheck disable=SC2086
+  set -- $cm_bases
+  if [ "$#" -gt 1 ]; then
+    cm_bases=$(git merge-base --independent "$@") || return 1
+    # shellcheck disable=SC2086
+    set -- $cm_bases
+  fi
+  [ "$#" -eq 1 ] || return 1
+  cm_reviewed=$1
+  # A conflict exits 1: resolutions are new work that needs review.
+  cm_merged_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
+    "$cm_reviewed" "$cm_parent2" 2>/dev/null) || return 1
+  [ "$cm_merged_tree" = "$cm_tree" ] || return 1
+  # Unreviewed commits between the reviewed point and the first parent must not
+  # have needed a conflict resolution that happens to match upstream's side.
+  if [ "$cm_parent1" != "$cm_reviewed" ]; then
+    cm_actual_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
+      "$cm_parent1" "$cm_parent2" 2>/dev/null) || return 1
+    [ "$cm_actual_tree" = "$cm_tree" ] || return 1
+  fi
+}
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
   while read -r local_ref local_sha remote_ref remote_sha; do
     case "$local_sha" in
@@ -112,6 +180,10 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     esac
     tree=$(git rev-parse --verify "$local_sha^{tree}") || exit 1
     if ! git show-ref --verify --quiet "refs/mj/reviewed/$tree" && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"; then
+      if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2"; then
+        echo "mj: $local_ref cleanly merges reviewed work with upstream history; review is not required." >&2
+        continue
+      fi
       if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2"; then
         echo "mj: $local_ref changes only plain documentation; review is not required." >&2
         continue
@@ -315,7 +387,7 @@ func canonicalHooksDirectory(directory string) (string, error) {
 	ancestor := filepath.Clean(directory)
 	var missing []string
 	for {
-		resolved, err := hookCanonicalize(ancestor)
+		resolved, err := core.Canonicalize(ancestor)
 		if err == nil {
 			for index := len(missing) - 1; index >= 0; index-- {
 				resolved = filepath.Join(resolved, missing[index])
@@ -334,14 +406,4 @@ func canonicalHooksDirectory(directory string) (string, error) {
 		missing = append(missing, name)
 		ancestor = parent
 	}
-}
-
-// hookCanonicalize is Rust's fs::canonicalize: the absolute path with every
-// symbolic link resolved, failing when the path does not exist.
-func hookCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }

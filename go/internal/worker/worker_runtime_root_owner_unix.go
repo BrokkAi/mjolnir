@@ -74,7 +74,7 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 		lock.Drop()
 		file.Close()
 	}
-	root, err := workerRuntimeCanonicalize(root)
+	root, err := core.Canonicalize(root)
 	if err != nil {
 		release()
 		return nil, err

@@ -17,12 +17,39 @@ import (
 // that perform real filesystem, process, or socket I/O. It runs future on its
 // own goroutine and panics when it takes longer than ioTimeout. Tests of
 // application deadlines use their own controlled clock.
+//
+// Rust awaits future on the test's own task, so a panic in it fails the test
+// and unwinds through its cleanup. A panic on another goroutine would end the
+// test binary instead, skipping every cleanup (TempDir removal, process
+// teardown), so future's panic is raised again on the caller's goroutine.
 func testSupportWaitFor[T any](description string, future func() T) T {
-	done := make(chan T, 1)
-	go func() { done <- future() }()
+	type outcome struct {
+		value    T
+		panicked bool
+		payload  any
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		finished := false
+		defer func() {
+			if !finished {
+				// recover is nil only for runtime.Goexit.
+				done <- outcome{panicked: true, payload: recover()}
+			}
+		}()
+		value := future()
+		finished = true
+		done <- outcome{value: value}
+	}()
 	select {
-	case value := <-done:
-		return value
+	case result := <-done:
+		if result.panicked {
+			if result.payload == nil {
+				panic(fmt.Sprintf("waiting for %s: the waiting goroutine exited without a result", description))
+			}
+			panic(result.payload)
+		}
+		return result.value
 	case <-time.After(ioTimeout):
 		panic(fmt.Sprintf("timed out waiting for %s", description))
 	}

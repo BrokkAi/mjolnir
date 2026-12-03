@@ -1680,6 +1680,9 @@ func statePathStripPrefix(path, base string) ([]string, bool) {
 	return parts[len(prefix):], true
 }
 
+// PathEqual is Rust's Path equality: the same components.
+func PathEqual(a, b string) bool { return statePathEqual(a, b) }
+
 // statePathEqual is PathBuf equality, by components.
 func statePathEqual(a, b string) bool {
 	return slices.Equal(statePathComponents(a), statePathComponents(b))
@@ -2073,7 +2076,24 @@ func (w *ManagedWorktree) UsesOriginDeltaSuspend() bool {
 	return false
 }
 
-func (w *ManagedWorktree) validate(sessionID string, projectDirectory *string) error {
+// CheckoutDirectory is where the session's project lives: the worktree
+// root joined with the project's path inside its source repository. The
+// record stores no copy, so this is the one place that path is computed.
+// False only when the source project is outside its repository, which
+// validation rejects.
+func (w *ManagedWorktree) CheckoutDirectory() (string, bool) {
+	relative, inside := statePathStripPrefix(w.SourceProjectDirectory, w.SourceRepository)
+	if !inside {
+		return "", false
+	}
+	separator := "/"
+	if runtime.GOOS == "windows" {
+		separator = `\`
+	}
+	return Join(w.WorktreeRoot, strings.Join(relative, separator)), true
+}
+
+func (w *ManagedWorktree) validate(sessionID string, storedProjectDirectory *string) error {
 	for _, entry := range []struct{ label, path string }{
 		{"source project directory", w.SourceProjectDirectory},
 		{"source repository", w.SourceRepository},
@@ -2083,7 +2103,7 @@ func (w *ManagedWorktree) validate(sessionID string, projectDirectory *string) e
 			return fmt.Errorf("managed worktree %s must be an absolute safe path", entry.label)
 		}
 	}
-	relative, inside := statePathStripPrefix(w.SourceProjectDirectory, w.SourceRepository)
+	_, inside := statePathStripPrefix(w.SourceProjectDirectory, w.SourceRepository)
 	if !inside {
 		return errors.New("managed worktree source directory is outside its repository")
 	}
@@ -2102,9 +2122,11 @@ func (w *ManagedWorktree) validate(sessionID string, projectDirectory *string) e
 	if w.Kind == ManagedCheckoutKindClone && strings.TrimSpace(w.Branch) == "" {
 		return errors.New("managed clone has no starting branch")
 	}
-	expectedProject := append(statePathComponents(w.WorktreeRoot), relative...)
-	if projectDirectory == nil || !slices.Equal(statePathComponents(*projectDirectory), expectedProject) {
-		return errors.New("session project directory does not match its managed worktree")
+	// Records written before the path became derivable also store it.
+	if storedProjectDirectory != nil {
+		if derived, ok := w.CheckoutDirectory(); !ok || !statePathEqual(derived, *storedProjectDirectory) {
+			return errors.New("session project directory does not match its managed worktree")
+		}
 	}
 	if ssh, ok := w.Target.(ManagedWorktreeTargetSsh); ok && strings.TrimSpace(ssh.Destination) == "" {
 		return errors.New("managed SSH worktree has an empty destination")
@@ -2294,14 +2316,29 @@ type SessionBuildCache struct {
 	// MaxSize is read compatibility for old records only. Shared caches use
 	// machine policy and Nitro guests use mbx's automatic budget.
 	MaxSize *string `json:"max_size,omitempty"`
-	// TargetRoot is a [target] root the host's mbx configuration relocates
-	// outside the cache directory, mounted read-write at the same path as well.
+	// TargetRoot is the effective `[target] root` the session's mbx was
+	// provisioned with, recorded for every new shared cache: the host's
+	// configured root, or `<directory>/targets`. A root outside the cache
+	// directory is mounted read-write at the same path as well (see
+	// MountedTargetRoot). Records from before this was recorded hold only an
+	// outside root, or nil.
 	TargetRoot *string `json:"target_root,omitempty"`
 }
 
 func (c *SessionBuildCache) UnmarshalJSON(data []byte) error {
 	type plain SessionBuildCache
 	return stateDecodeStrict(data, (*plain)(c))
+}
+
+// MountedTargetRoot is the recorded target root when it needs a mount of its
+// own, because it lies outside the cache directory. The one owner of that
+// decision, for provisioning, container recovery, and any other code that
+// attaches the cache's mounts.
+func (c *SessionBuildCache) MountedTargetRoot() (string, bool) {
+	if c.TargetRoot == nil || IsWithin(*c.TargetRoot, c.Directory) {
+		return "", false
+	}
+	return *c.TargetRoot, true
 }
 
 // ArchiveSpacePreview is how much disk Mjolnir's own copies of sessions use,
@@ -2566,12 +2603,19 @@ type SessionRecord struct {
 	Title       string      `json:"title"`
 	HarnessKind HarnessKind `json:"harness_kind"`
 	LastProfile string      `json:"last_profile"`
-	BundleID    string      `json:"bundle_id"`
+	// StagedAwsProfile is the AWS profile selected when this worker's AWS
+	// configuration was staged.
+	StagedAwsProfile *string `json:"staged_aws_profile,omitempty"`
+	BundleID         string  `json:"bundle_id"`
 	// Project is the accepted bundle for every target, including a raw
 	// directory's bundle of one.
 	Project *ProjectBundleSnapshot `json:"project,omitempty"`
 	// ProjectDirectory is an existing project directory used directly by a
-	// local or SSH bare target.
+	// local or SSH bare target. Set only for an attached checkout (and,
+	// transiently, while a managed checkout is planned). A managed
+	// checkout's path derives from ManagedWorktree, and a sub-agent's from
+	// its environment owner; both are read through State.Checkout. Records
+	// written before that carry a copy, which is still honored.
 	ProjectDirectory *string `json:"project_directory,omitempty"`
 	// ManagedWorktree is the Git worktree created and owned by Hel for this
 	// raw-project session.
@@ -3119,8 +3163,15 @@ func (r *SessionRecord) StartSelection() StartSelection {
 // checkouts are unknown until a new checkpoint binds an assessment to their
 // exact contents.
 func (r *SessionRecord) PublicationState() (PublicationState, bool) {
+	return r.PublicationStateIn(r.RecordCheckout())
+}
+
+// PublicationStateIn is PublicationState for the checkout State resolved
+// for this session, which is a borrowed one for a sub-agent: it owns no
+// checkout to publish.
+func (r *SessionRecord) PublicationStateIn(checkout Checkout) (PublicationState, bool) {
 	independentClone := false
-	switch checkout := r.RecordCheckout().Effective().(type) {
+	switch checkout := checkout.(type) {
 	case CheckoutManagedWorktree:
 		independentClone = checkout.Worktree.Kind == ManagedCheckoutKindClone
 	case CheckoutManagedWorkspace:
@@ -3181,6 +3232,13 @@ func (r *SessionRecord) PublicError() (string, bool) {
 // entire controller. The diagnostic contains only public identifiers, so
 // both UIs can show it.
 func (r *SessionRecord) ConfigurationIssue(config *Config) (string, bool) {
+	return r.ConfigurationIssueIn(r.RecordCheckout(), config)
+}
+
+// ConfigurationIssueIn is ConfigurationIssue for the checkout State
+// resolved for this session. A sub-agent borrows its owner's checkout,
+// which the record alone cannot name.
+func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) (string, bool) {
 	if !r.State.IsActive() {
 		return "", false
 	}
@@ -3191,7 +3249,7 @@ func (r *SessionRecord) ConfigurationIssue(config *Config) (string, bool) {
 		issues = append(issues, fmt.Sprintf("expects %s, but profile %s is %s",
 			harnessKindDebug(r.HarnessKind), debugString(r.LastProfile), harnessKindDebug(profile.Kind)))
 	}
-	if _, ok := r.RecordCheckout().ProjectDirectory(); !ok && r.ProjectBundle(config) == nil {
+	if _, ok := checkout.ProjectDirectory(); !ok && r.ProjectBundle(config) == nil {
 		issues = append(issues, fmt.Sprintf("missing bundle %s", debugString(r.BundleID)))
 	}
 	if _, ok := config.Targets[r.TargetTemplateID]; r.TargetRuntime == nil && !ok {
@@ -3228,7 +3286,11 @@ func harnessKindDebug(kind HarnessKind) string {
 }
 
 func (r *SessionRecord) ValidateConfiguration(config *Config) error {
-	if issue, ok := r.ConfigurationIssue(config); ok {
+	return r.ValidateConfigurationIn(r.RecordCheckout(), config)
+}
+
+func (r *SessionRecord) ValidateConfigurationIn(checkout Checkout, config *Config) error {
+	if issue, ok := r.ConfigurationIssueIn(checkout, config); ok {
 		return RefusalPrecondition(issue)
 	}
 	return nil
@@ -3649,6 +3711,24 @@ func (p *OperatorPresence) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(p))
 }
 
+// LaunchPreferences is the per-profile choices a new session starts from.
+// The runtime feed flattens this into its metadata and StateState holds the
+// same fields; every copy between them goes through
+// StateState.LaunchPreferences and StateState.ApplyLaunchPreferences, which
+// name every field so a new preference cannot be forgotten at one site.
+//
+// It has no JSON methods of its own, so that embedding it in the runtime
+// metadata flattens its fields as `#[serde(flatten)]` does. The legacy
+// `last_subagent_policy` alias and the policy map's own decoder are applied
+// by the owner that decodes it (client.RuntimeMetadata, StateState).
+type LaunchPreferences struct {
+	// LastSubagentPolicies has alias "last_subagent_policy"; decoded with
+	// DeserializePolicyMap.
+	LastSubagentPolicies map[string]SubagentPolicy `json:"last_subagent_policies"`
+	// LastOracleChoices is the most recent Oracle choice for each profile.
+	LastOracleChoices map[string]bool `json:"last_oracle_choices,omitempty"`
+}
+
 // StateState is state.rs State (prefixed: activity/question_locator also
 // declares State). It is the controller's durable state.
 type StateState struct {
@@ -3752,6 +3832,28 @@ func NewStateState() StateState {
 		MountHistory:         NewSnapshotMap[string, []string](),
 		ContainerSizes:       NewSnapshotMap[string, HostContainerSize](),
 	}
+}
+
+// LaunchPreferences is the remembered launch choices, as the runtime feed
+// carries them.
+func (s *StateState) LaunchPreferences() LaunchPreferences {
+	return LaunchPreferences{
+		LastSubagentPolicies: maps.Clone(s.LastSubagentPolicies),
+		LastOracleChoices:    maps.Clone(s.LastOracleChoices),
+	}
+}
+
+// ApplyLaunchPreferences replaces the remembered launch choices with the
+// feed's. It reports whether anything changed.
+func (s *StateState) ApplyLaunchPreferences(preferences LaunchPreferences) bool {
+	changed := !maps.EqualFunc(s.LastSubagentPolicies, preferences.LastSubagentPolicies,
+		func(a, b SubagentPolicy) bool { return reflect.DeepEqual(a, b) }) ||
+		!maps.Equal(s.LastOracleChoices, preferences.LastOracleChoices)
+	if changed {
+		s.LastSubagentPolicies = preferences.LastSubagentPolicies
+		s.LastOracleChoices = preferences.LastOracleChoices
+	}
+	return changed
 }
 
 // LastSubagentPolicyFor is the remembered choice for a profile, falling
@@ -3876,10 +3978,11 @@ type CheckoutAttached struct {
 // CheckoutManagedWorktree is a raw project worktree or clone created and
 // retired by Mjolnir.
 //
-// ProjectDirectory can be absent only on an incomplete legacy record;
-// ownership still follows the managed-worktree descriptor. For valid
-// records it can be below WorktreeRoot when the project is a subdirectory
-// of its repository.
+// ProjectDir is derived from the descriptor
+// (ManagedWorktree.CheckoutDirectory); a record's own copy, which older
+// versions stored, is used when present. It can be below WorktreeRoot when
+// the project is a subdirectory of its repository, and is absent only for a
+// descriptor that fails validation.
 type CheckoutManagedWorktree struct {
 	Worktree   *ManagedWorktree
 	ProjectDir *string
@@ -3931,7 +4034,13 @@ func (c CheckoutBorrowed) ProjectDirectory() (string, bool)       { return c.Che
 // fields to an ownership kind.
 func deriveRecordCheckout(session *SessionRecord) Checkout {
 	if session.ManagedWorktree != nil {
-		return CheckoutManagedWorktree{Worktree: session.ManagedWorktree, ProjectDir: session.ProjectDirectory}
+		projectDirectory := session.ProjectDirectory
+		if projectDirectory == nil {
+			if derived, ok := session.ManagedWorktree.CheckoutDirectory(); ok {
+				projectDirectory = &derived
+			}
+		}
+		return CheckoutManagedWorktree{Worktree: session.ManagedWorktree, ProjectDir: projectDirectory}
 	}
 	if session.ProjectDirectory != nil {
 		return CheckoutAttached{Path: *session.ProjectDirectory}
@@ -4146,6 +4255,26 @@ func (s *StateState) CheckoutForRecord(sessionID string, session *SessionRecord)
 		return session.RecordCheckout(), nil
 	}
 	return CheckoutBorrowed{OwnerRecord: owner, Checkout: owner.RecordCheckout()}, nil
+}
+
+// ConfigurationIssue is SessionRecord.ConfigurationIssue judged against the
+// checkout this session actually uses, which for a sub-agent is its owner's.
+// A session whose owner is unknown to this projection is judged by its own
+// record.
+func (s *StateState) ConfigurationIssue(session *SessionRecord, config *Config) (string, bool) {
+	checkout, err := s.CheckoutForRecord(session.ID, session)
+	if err != nil {
+		return session.ConfigurationIssue(config)
+	}
+	return session.ConfigurationIssueIn(checkout, config)
+}
+
+// ValidateSessionConfiguration is ConfigurationIssue as a refusal.
+func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config *Config) error {
+	if issue, ok := s.ConfigurationIssue(session, config); ok {
+		return RefusalPrecondition(issue)
+	}
+	return nil
 }
 
 // WorkspaceOwner is the record holding the physical checkout and workspace
@@ -4494,7 +4623,7 @@ func (s *StateState) ValidateAgainstConfig(config *Config) error {
 		return err
 	}
 	for session := range s.Sessions.Values() {
-		if err := session.ValidateConfiguration(config); err != nil {
+		if err := s.ValidateSessionConfiguration(session, config); err != nil {
 			return err
 		}
 	}

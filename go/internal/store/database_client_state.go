@@ -440,33 +440,29 @@ type RecoveredDraft struct {
 // ReadDetachedDraft reads the recoverable draft. Its source stays visible
 // until a terminal commits its destination draft and retires the source in
 // the same save.
-func ReadDetachedDraft(draftID string) (RecoveredDraft, error) {
+func ReadDetachedDraft(draftID string) (*RecoveredDraft, error) {
 	return readDetachedDraftAt(DatabasePath(), draftID)
 }
 
-func readDetachedDraftAt(path, draftID string) (RecoveredDraft, error) {
+func readDetachedDraftAt(path, draftID string) (*RecoveredDraft, error) {
 	connection, err := openReader(path)
 	if err != nil {
-		return RecoveredDraft{}, err
+		return nil, err
 	}
 	defer connection.Close()
-	var sessionID *string
-	var text string
-	var revision *int64
-	var sessionExists bool
-	if err := connection.QueryRow(`SELECT draft.session_id, draft.text, draft.revision,
-                    EXISTS(SELECT 1 FROM sessions WHERE session_id = draft.session_id)
+	var draft RecoveredDraft
+	err = connection.QueryRow(`SELECT draft.session_id, draft.text, draft.revision
                FROM detached_drafts AS draft
-              WHERE draft.draft_id = ?1 AND recovered_at IS NULL AND text <> ''`, draftID).Scan(&sessionID, &text, &revision, &sessionExists); err != nil {
-		return RecoveredDraft{}, fmt.Errorf("find recoverable draft %s: %w", core.RustDebugString(draftID), err)
+               JOIN sessions AS session ON session.session_id = draft.session_id
+              WHERE draft.draft_id = ?1 AND draft.recovered_at IS NULL AND draft.text <> ''`, draftID).
+		Scan(&draft.SessionID, &draft.Text, &draft.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	if sessionID == nil {
-		return RecoveredDraft{}, errors.New("draft is not associated with a session")
+	if err != nil {
+		return nil, fmt.Errorf("find recoverable draft %s: %w", core.RustDebugString(draftID), err)
 	}
-	if !sessionExists {
-		return RecoveredDraft{}, errors.New("draft session no longer exists")
-	}
-	return RecoveredDraft{SessionID: *sessionID, Text: text, Revision: revision}, nil
+	return &draft, nil
 }
 
 // DiscardDetachedDrafts discards one detached draft of a workspace, or all of

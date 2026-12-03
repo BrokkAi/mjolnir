@@ -33,6 +33,7 @@ mod ec2;
 mod go;
 mod hints;
 mod import;
+mod mcp;
 mod migrate;
 mod pollers;
 mod session_presentation;
@@ -239,6 +240,8 @@ enum Command {
     Hosts(api_commands::HostsArgs),
     /// Apply a session configuration setting.
     SetConfig(api_commands::SetConfigArgs),
+    /// Add, list, or remove the MCP servers every session receives.
+    Mcp(mcp::McpArgs),
     /// Removed; kept so the old name says what replaced it.
     #[command(hide = true)]
     Close(RemovedCommandArgs),
@@ -255,7 +258,7 @@ pub(crate) struct WorkspaceName {
     /// Workspace to work in, by name. `mj new` and `mj acp` require it.
     /// `mj sessions` and `mj events` show only that workspace when it is
     /// given, and every workspace when it is not. `mj import`, and `mj resume
-    /// --wiki` when it imports another tool's session, put the session in it,
+    /// --history` when it imports another tool's session, put the session in it,
     /// and need it when the instance has more than one workspace.
     #[arg(long = "workspace", id = "workspace_name", value_name = "NAME")]
     pub(crate) name: Option<String>,
@@ -1036,6 +1039,7 @@ fn command_name(command: Option<&Command>) -> &'static str {
         Some(Command::Quota(_)) => "quota",
         Some(Command::Hosts(_)) => "hosts",
         Some(Command::SetConfig(_)) => "set-config",
+        Some(Command::Mcp(_)) => "mcp",
         Some(Command::Close(_)) => "close",
         Some(Command::CancelTurn(_)) => "cancel-turn",
     }
@@ -1413,6 +1417,7 @@ async fn run_command(
         Some(Command::SetConfig(args)) => api_commands::set_config(args)
             .await
             .map(|()| DashboardExit::Normal),
+        Some(Command::Mcp(args)) => mcp::run(args).map(|()| DashboardExit::Normal),
         Some(Command::ApiToken) => api_commands::api_token()
             .await
             .map(|()| DashboardExit::Normal),
@@ -2208,6 +2213,11 @@ async fn run_workspace_dashboard(
         )
     };
     let (go_mode, go_setup) = go.map_or((None, false), |(mode, setup)| (Some(mode), setup));
+    let mut screen = if interactive && !no_splash && resume.is_none() && splash::wanted() {
+        Some(dashboard::DashboardScreen::enter()?)
+    } else {
+        None
+    };
     let startup = mj_core::runtime::spawn(start_dashboard(
         resume.as_ref().map(|resume| resume.workspace_id.clone()),
         requested_workspace
@@ -2219,8 +2229,7 @@ async fn run_workspace_dashboard(
     ));
     // The splash takes the terminal first and plays while startup runs. A
     // terminal resuming after an upgrade goes straight back to work.
-    let (startup, screen) = if interactive && !no_splash && resume.is_none() && splash::wanted() {
-        let mut screen = dashboard::DashboardScreen::enter()?;
+    let (startup, screen) = if let Some(mut screen) = screen.take() {
         let outcome =
             splash::play_until_loaded(&mut screen, startup, |startup: &DashboardStartup| {
                 startup
@@ -3096,6 +3105,7 @@ pub(crate) use mj_core::state::short_id;
 pub(crate) struct TerminalGuard {
     /// Private so every frame goes through [`TerminalGuard::draw`].
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
+    _notice_ownership: daemon::TerminalNoticeOwnership,
     keyboard_enhancement: bool,
     /// The window title last written, so it is only rewritten when it
     /// changes and cleared on exit only if it was ever set.
@@ -3104,41 +3114,73 @@ pub(crate) struct TerminalGuard {
 
 impl TerminalGuard {
     pub(crate) fn enter() -> Result<Self> {
+        let notice_ownership = daemon::TerminalNoticeOwnership::claim();
         enable_raw_mode().context("enable terminal raw mode")?;
-        // Auto reads this answer whenever it resolves, including after a
-        // switch to Auto in Settings, when crossterm owns the input and the
-        // terminal can no longer be asked. So the first entry asks, before
-        // crossterm reads anything, whatever theme is configured.
-        mj_chat::theme::terminal_background_or_probe(terminal_background::query);
-        let mut stdout = io::stdout();
-        // Legacy terminal input encodes Ctrl+I as the same byte as Tab. Ask
-        // capable terminals to report them distinctly so both bindings work.
-        let keyboard_enhancement = matches!(
-            crossterm::terminal::supports_keyboard_enhancement(),
-            Ok(true)
-        );
-        if keyboard_enhancement {
+        // Restore terminal modes on every error after raw mode is enabled.
+        let mut keyboard_pushed = false;
+        let result = (|| -> Result<_> {
+            // Auto reads this answer whenever it resolves, including after a
+            // switch to Auto in Settings, when crossterm owns the input and the
+            // terminal can no longer be asked. So the first entry asks, before
+            // crossterm reads anything, whatever theme is configured.
+            mj_chat::theme::terminal_background_or_probe(terminal_background::query);
+            let mut stdout = io::stdout();
+            // Legacy terminal input encodes Ctrl+I as the same byte as Tab. Ask
+            // capable terminals to report them distinctly so both bindings work.
+            let keyboard_enhancement = matches!(
+                crossterm::terminal::supports_keyboard_enhancement(),
+                Ok(true)
+            );
+            if keyboard_enhancement {
+                execute!(
+                    stdout,
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                )
+                .context("enable unambiguous terminal key reporting")?;
+                keyboard_pushed = true;
+            }
+            // Capture stays on for every surface: the app owns wheel scrolling
+            // because terminal scrollback repaints whole TUI frames and is
+            // unusably slow on long sessions, and pane-scoped selection needs the
+            // button and drag reports too. Shift+drag still reaches the
+            // terminal's own selection.
             execute!(
                 stdout,
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+                EnterAlternateScreen,
+                EnableMouseCapture,
+                EnableBracketedPaste
             )
-            .context("enable unambiguous terminal key reporting")?;
+            .context("enter alternate screen and enable terminal input modes")?;
+            let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+            Ok((terminal, keyboard_enhancement))
+        })();
+        if result.is_err() {
+            if keyboard_pushed
+                && let Err(error) = execute!(io::stdout(), PopKeyboardEnhancementFlags)
+            {
+                tracing::warn!(%error, "could not restore terminal keyboard enhancement flags");
+            }
+            if let Err(error) = execute!(
+                io::stdout(),
+                DisableBracketedPaste,
+                DisableMouseCapture,
+                LeaveAlternateScreen
+            ) {
+                tracing::warn!(%error, "could not restore terminal screen and input modes");
+            }
+            if let Err(error) = disable_raw_mode() {
+                tracing::warn!(%error, "could not disable terminal raw mode");
+            }
+            if let Err(error) = execute!(io::stdout(), crossterm::cursor::Show) {
+                tracing::warn!(%error, "could not show terminal cursor");
+            }
         }
-        // Capture stays on for every surface: the app owns wheel scrolling
-        // because terminal scrollback repaints whole TUI frames and is
-        // unusably slow on long sessions, and pane-scoped selection needs the
-        // button and drag reports too. Shift+drag still reaches the
-        // terminal's own selection.
-        execute!(
-            stdout,
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste
-        )
-        .context("enter alternate screen and enable terminal input modes")?;
-        let terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+        let (terminal, keyboard_enhancement) = result?;
         Ok(Self {
             terminal,
+            _notice_ownership: notice_ownership,
             keyboard_enhancement,
             title: None,
         })
@@ -3352,7 +3394,7 @@ mod tests {
             vec!["mj", "new", "--workspace", "w", "--project-directory", "/p"],
             vec!["mj", "sessions", "--workspace", "w"],
             vec!["mj", "events", "--workspace", "w"],
-            vec!["mj", "resume", "--wiki", "x", "--workspace", "w"],
+            vec!["mj", "resume", "--history", "x", "--workspace", "w"],
             vec!["mj", "import", "codex", "--latest", "--workspace", "w"],
             vec!["mj", "acp", "--workspace", "w"],
             vec!["mj", "--workspace", "w", "new", "--project-directory", "/p"],

@@ -32,8 +32,6 @@ import (
 
 const quotaFreshSeconds uint64 = 20 * 60
 
-const maxSummaryBytes = 8 * 1024
-
 // MaxPageBytes is the largest page this pipeline sends, whatever the model
 // could accept. Beyond about a megabyte a single request stops being a
 // summary and starts being a bet, and the pages are already independent and
@@ -390,19 +388,14 @@ func NewUtilityCompactionBackend(ctx context.Context, candidates []UtilityCandid
 	return &UtilityCompactionBackend{candidates: candidates, disabled: map[int]struct{}{}, ctx: ctx}
 }
 
-// PageBytes is how large a page this backend accepts. Any candidate may
-// answer any request once an earlier one fails, so the smallest window
-// governs. The floor keeps one small-window candidate from failing the whole
-// compaction before a single request is sent; a page that model really
-// cannot read comes back as an oversize rejection and is split.
+// PageBytes starts with the primary candidate's window. Failover to a
+// smaller window can split pages and reduction groups on demand.
 func (b *UtilityCompactionBackend) PageBytes() int {
-	smallest := core.DefaultContextBytes
-	for index, candidate := range b.candidates {
-		if index == 0 || candidate.PageBytes < smallest {
-			smallest = candidate.PageBytes
-		}
+	pageBytes := core.DefaultContextBytes
+	if len(b.candidates) != 0 {
+		pageBytes = b.candidates[0].PageBytes
 	}
-	return max(smallest, MinContextBytes)
+	return max(pageBytes, MinContextBytes)
 }
 
 // InferTextOnce makes one structured text request with an already selected
@@ -448,7 +441,7 @@ func InferStructuredWithFailover(ctx context.Context, candidates []UtilityCandid
 		Schema:     schema,
 	}
 	candidate, output, err := inferCandidates(ctx, candidates, request,
-		func(int) bool { return true }, func(output any) (any, bool) { return output, true }, func(int) {})
+		func(int) bool { return true }, func(output any) (any, string) { return output, "" }, func(int) {})
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -638,7 +631,8 @@ func (e *utilityRequestError) Error() string {
 }
 
 // inferCandidates tries candidates in priority order. Compaction can reject
-// a schema-valid snapshot (validateOutput) and retire an unavailable
+// a schema-valid snapshot (validateOutput, which names its reason when it
+// rejects, and returns "" when it accepts) and retire an unavailable
 // candidate for the rest of its pages (enabled, disable). A failure is a
 // *utilityRequestError.
 func inferCandidates[T any](
@@ -646,12 +640,13 @@ func inferCandidates[T any](
 	candidates []UtilityCandidate,
 	request anvilclient.StructuredInferRequest,
 	enabled func(index int) bool,
-	validateOutput func(output any) (T, bool),
+	validateOutput func(output any) (T, string),
 	disable func(index int),
 ) (*UtilityCandidate, T, error) {
 	var zero T
 	var failures []string
-	onlyContextLength := true
+	activeContextLength := false
+	activeOtherFailure := false
 	for index := range candidates {
 		candidate := &candidates[index]
 		if ctx.Err() != nil {
@@ -665,13 +660,19 @@ func inferCandidates[T any](
 			effort := *candidate.ReasoningEffort
 			options.ReasoningEffort = &effort
 		}
+		started := time.Now()
 		response, err := anvilclient.InferStructured(ctx, candidate.backend, candidate.Model, request, options)
 		if err == nil {
-			if output, ok := validateOutput(response.Output); ok {
+			output, reason := validateOutput(response.Output)
+			if reason == "" {
 				return candidate, output, nil
 			}
-			onlyContextLength = false
-			failures = append(failures, fmt.Sprintf("%s model %s returned invalid output", candidate.ProfileID, candidate.Model))
+			disabled := !enabled(index)
+			slog.Warn("utility candidate failed",
+				"profile_id", candidate.ProfileID, "model", candidate.Model, "reason", reason,
+				"elapsed_ms", uint64(time.Since(started).Milliseconds()), "disabled", disabled)
+			activeOtherFailure = activeOtherFailure || !disabled
+			failures = append(failures, fmt.Sprintf("%s model %s %s", candidate.ProfileID, candidate.Model, reason))
 			continue
 		}
 		kind := anvilclient.InferErrorKindProvider
@@ -681,18 +682,28 @@ func inferCandidates[T any](
 		}
 		failures = append(failures, fmt.Sprintf("%s model %s (%v): %v", candidate.ProfileID, candidate.Model, kind, err))
 		switch kind {
-		case anvilclient.InferErrorKindCancelled, anvilclient.InferErrorKindInvalidRequest:
-			return nil, zero, &utilityRequestError{kind: kind, detail: strings.Join(failures, ", ")}
 		case anvilclient.InferErrorKindAuthentication,
 			anvilclient.InferErrorKindRateLimited,
 			anvilclient.InferErrorKindTransport,
 			anvilclient.InferErrorKindProvider:
 			disable(index)
 		}
-		onlyContextLength = onlyContextLength && kind == anvilclient.InferErrorKindContextLength
+		disabled := !enabled(index)
+		if kind != anvilclient.InferErrorKindCancelled {
+			slog.Warn("utility candidate failed",
+				"profile_id", candidate.ProfileID, "model", candidate.Model, "kind", fmt.Sprintf("%v", kind),
+				"elapsed_ms", uint64(time.Since(started).Milliseconds()), "disabled", disabled)
+		}
+		if kind == anvilclient.InferErrorKindCancelled || kind == anvilclient.InferErrorKindInvalidRequest {
+			return nil, zero, &utilityRequestError{kind: kind, detail: strings.Join(failures, ", ")}
+		}
+		if !disabled {
+			activeContextLength = activeContextLength || kind == anvilclient.InferErrorKindContextLength
+			activeOtherFailure = activeOtherFailure || kind != anvilclient.InferErrorKindContextLength
+		}
 	}
 	kind := anvilclient.InferErrorKindProvider
-	if onlyContextLength && len(failures) != 0 {
+	if activeContextLength && !activeOtherFailure {
 		kind = anvilclient.InferErrorKindContextLength
 	}
 	detail := "no utility candidates available"
@@ -708,6 +719,7 @@ var _ CompactionBackend = (*UtilityCompactionBackend)(nil)
 // ctx is the caller's request (Rust: dropping the compact future); b.ctx is
 // the compaction's own cancellation.
 func (b *UtilityCompactionBackend) Compact(ctx context.Context, prompt string) (string, error) {
+	started := time.Now()
 	// Rust cancels a request through the compaction's own token and drops
 	// it with the caller's future; one context carries both here.
 	ctx, cancel := context.WithCancel(ctx)
@@ -731,13 +743,16 @@ func (b *UtilityCompactionBackend) Compact(ctx context.Context, prompt string) (
 			_, disabled := b.disabled[index]
 			return !disabled
 		},
-		func(output any) (string, bool) {
+		func(output any) (string, string) {
 			summary, ok := utilityJSONField(output, "state_snapshot").(string)
 			if !ok {
-				return "", false
+				return "", "returned no state_snapshot string"
 			}
 			summary = strings.TrimSpace(summary)
-			return summary, summary != "" && len(summary) <= maxSummaryBytes
+			if summary == "" {
+				return "", "returned an empty state_snapshot"
+			}
+			return summary, ""
 		},
 		func(index int) {
 			b.mu.Lock()
@@ -751,7 +766,8 @@ func (b *UtilityCompactionBackend) Compact(ctx context.Context, prompt string) (
 	if err != nil {
 		return "", err
 	}
-	slog.Info("utility compaction request completed", "profile_id", candidate.ProfileID, "model", candidate.Model)
+	slog.Info("utility compaction request completed", "profile_id", candidate.ProfileID, "model", candidate.Model,
+		"elapsed_ms", uint64(time.Since(started).Milliseconds()), "summary_bytes", len(summary))
 	return summary, nil
 }
 

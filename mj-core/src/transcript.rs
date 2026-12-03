@@ -34,6 +34,11 @@ pub const TURN_INTERRUPTED_ITEM_PREFIX: &str = "system:turn-interrupted:";
 /// Marks the point where the harness resumed work with no prompt in flight.
 pub const HARNESS_TURN_TEXT: &str = "Agent continued on its own";
 pub const HARNESS_TURN_ITEM_PREFIX: &str = "harness-turn:";
+/// The row listing one mailbox delivery's events other than messages, keyed
+/// by this prefix and an event key. Sessions projected before delivery rows
+/// existed keep one accumulated row under `system:mailbox:external-events`,
+/// so the two can never share an identity.
+pub const MAILBOX_EVENTS_ITEM_PREFIX: &str = "system:mailbox:delivered:";
 /// User replies within an existing turn, rather than prompts that start one.
 pub const ELICITATION_REPLY_ITEM_PREFIX: &str = "elicitation-reply:";
 
@@ -738,6 +743,34 @@ impl TranscriptItem {
         self.is_user_prompt() || self.stable_id.starts_with(HARNESS_TURN_ITEM_PREFIX)
     }
 
+    /// The marker for a turn the harness started on its own.
+    pub fn is_harness_turn_marker(&self) -> bool {
+        self.stable_id.starts_with(HARNESS_TURN_ITEM_PREFIX)
+    }
+
+    /// The marker of a turn that a mailbox wake started.
+    pub fn is_mailbox_wake_marker(&self) -> bool {
+        self.stable_id
+            .strip_prefix(HARNESS_TURN_ITEM_PREFIX)
+            .is_some_and(crate::continuation::carries_mailbox_wake)
+    }
+
+    /// A row showing mail the agent received: a message, or a delivery's
+    /// other events.
+    pub fn is_mailbox_delivery(&self) -> bool {
+        matches!(self.body, TranscriptBody::Message { .. })
+            || self.stable_id.starts_with(MAILBOX_EVENTS_ITEM_PREFIX)
+    }
+
+    /// A tool call that compacted the agent's context.
+    pub fn is_context_compaction(&self) -> bool {
+        let TranscriptBody::Tool { call, .. } = &self.body else {
+            return false;
+        };
+        call.decode()
+            .is_ok_and(|call| crate::acp::tool_call_is_context_compaction(&call))
+    }
+
     pub fn is_nonempty_agent_message(&self) -> bool {
         let TranscriptBody::Agent { chunks, .. } = &self.body else {
             return false;
@@ -1143,6 +1176,14 @@ pub fn sanitize_terminal_text(text: &str) -> String {
     sanitized
 }
 
+/// Sanitizes terminal text for a single-line display.
+pub fn sanitize_terminal_line(text: &str) -> String {
+    sanitize_terminal_text(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Consume one escape sequence's body, after its introducing ESC. Returns
 /// whether the body ended at another ESC, which introduces the next sequence.
 ///
@@ -1359,6 +1400,19 @@ pub struct PlanLine {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn terminal_line_sanitizes_controls_and_preserves_error_details() {
+        assert_eq!(
+            sanitize_terminal_line("  A\x1b[31mred\x1b[0m\u{85}\nB\r\nC\rD\t E  "),
+            "Ared B C D E"
+        );
+        let xpc = "Error: interrupted: \"XPC connection error: Connection invalid\"\nEnsure container system service has been started with `container system start`.";
+        assert_eq!(
+            sanitize_terminal_line(xpc),
+            "Error: interrupted: \"XPC connection error: Connection invalid\" Ensure container system service has been started with `container system start`."
+        );
+    }
 
     fn text_chunk(text: &str, message_id: Option<&str>) -> serde_json::Value {
         match message_id {

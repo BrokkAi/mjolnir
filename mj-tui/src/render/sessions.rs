@@ -246,7 +246,7 @@ fn drawn_session_rows_in_range(
                     attention,
                 };
                 let busy = dashboard.session_is_working(&session.id);
-                let working_descendants = dashboard.verdict(&session.id).working_descendants;
+                let working_descendants = dashboard.working_subagent_count_for(&session.id);
                 let spinner = busy.then(|| {
                     mj_chat::spinner::compact_frame(dashboard.config.spinner, animation_ms)
                 });
@@ -1812,7 +1812,10 @@ pub(crate) fn session_transition_line(
     let line = format!(
         "{prefix}{name}  {} · {stages} · {elapsed}  {target} · {profile}{}",
         transition.label(),
-        failure.map_or_else(String::new, |error| format!(" · failed: {error}"))
+        failure.map_or_else(String::new, |error| format!(
+            " · failed: {}",
+            mj_core::transcript::sanitize_terminal_line(error)
+        ))
     );
     Line::styled(
         truncate_to_cells(
@@ -1865,6 +1868,17 @@ pub(crate) fn session_permission_badge(
         .and_then(|operation| operation.resume_destination.as_ref())
         .map(|(_, target_id)| target_id)
         .unwrap_or(&session.target_template_id);
+    let target = config.targets.get(target_id);
+    if operation
+        .and_then(|op| op.resume_destination.as_ref())
+        .is_none()
+        && target.is_some_and(|target| target.container().is_some())
+        && session.target_runtime.as_ref().is_some_and(|runtime| {
+            runtime.execution_policy == mj_core::config::ExecutionPolicy::ConfiguredApprovals
+        })
+    {
+        return permission_badge(Some(PermissionMode::Guardian));
+    }
     config
         .targets
         .get(target_id)
@@ -1888,15 +1902,15 @@ pub(crate) fn permission_badge(mode: Option<PermissionMode>) -> Option<Span<'sta
     })
 }
 
-/// The targets a Targets row lists. A standard runtime whose engine was never
-/// installed is not listed: the user never configured it. Any other missing
-/// runtime stays, marked unavailable.
+/// The targets a Targets row lists. Omit switched-off runtimes and standard
+/// runtimes whose engines are absent. Other missing runtimes appear as unavailable.
 pub(crate) fn listed_capacity_targets<'a>(
     target_ids: &'a [String],
     dashboard: &'a DashboardState,
 ) -> impl Iterator<Item = &'a String> + 'a {
     target_ids
         .iter()
+        .filter(|id| !dashboard.config.disabled_targets.contains(*id))
         .filter(|id| !dashboard.default_engine_missing(id))
 }
 
@@ -1918,11 +1932,9 @@ pub(crate) fn capacity_target_labels(
             continue;
         }
         spans.push(Span::raw(target_id.clone()));
-        if let Some(badge) = config
-            .targets
-            .get(target_id)
-            .and_then(|target| permission_badge(target.permission_mode()))
-        {
+        if let Some(badge) = config.targets.get(target_id).and_then(|target| {
+            permission_badge(target.permission_mode_with(config.guardian.container_permissions))
+        }) {
             spans.push(Span::raw(" "));
             spans.push(badge);
         }

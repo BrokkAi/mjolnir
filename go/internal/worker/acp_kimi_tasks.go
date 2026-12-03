@@ -301,7 +301,7 @@ func ResolveSessionDir(kimiHome string, sessionID string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("Kimi session id must not be empty")
 	}
-	canonicalHome, err := kimiCanonicalize(kimiHome)
+	canonicalHome, err := core.Canonicalize(kimiHome)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize Kimi home while resolving session %s: %s: %w",
 			sessionConfigDebugString(sessionID), kimiHome, err)
@@ -350,7 +350,7 @@ func ResolveSessionDir(kimiHome string, sessionID string) (string, error) {
 	if !filepath.IsAbs(sessionDir) {
 		return "", fmt.Errorf("Kimi session directory is not absolute: %s", sessionDir)
 	}
-	canonicalSession, err := kimiCanonicalize(sessionDir)
+	canonicalSession, err := core.Canonicalize(sessionDir)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize Kimi session directory %s: %w", sessionDir, err)
 	}
@@ -362,7 +362,7 @@ func ResolveSessionDir(kimiHome string, sessionID string) (string, error) {
 	}
 
 	statePath := filepath.Join(canonicalSession, stateFile)
-	canonicalState, err := kimiCanonicalize(statePath)
+	canonicalState, err := core.Canonicalize(statePath)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize Kimi session state %s: %w", statePath, err)
 	}
@@ -1045,16 +1045,6 @@ func kimiAllASCIIWhitespace(line []byte) bool {
 		}
 	}
 	return true
-}
-
-// kimiCanonicalize is Rust's std::fs::canonicalize: absolute, with every
-// link resolved, failing when the path does not exist.
-func kimiCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }
 
 // kimiPathStartsWith is Rust's Path::starts_with for two canonical paths:

@@ -113,11 +113,25 @@ def is_crate_path(path):
     return path.startswith("mj-") or path.startswith("voice-worker/")
 
 
+def go_homes(crate):
+    """The Go directories that hold a crate's port: its package under
+    go/internal, and its binary under go/cmd."""
+    package = crate[3:] if crate.startswith("mj-") else crate
+    package = {"import": "mjimport", "worker-bin": "workerbin"}.get(package, package)
+    package = package.replace("-", "")
+    return (f"go/internal/{package}/", f"go/cmd/{crate}/")
+
+
 def copies_of(path, copies):
-    """Go copies of a fixture or asset: same name, and the same parent
-    directory when the copy is not at the top of its package's copy root."""
-    parent = os.path.basename(os.path.dirname(path))
+    """Go copies of a fixture or asset: same name, kept in the Go package of
+    the crate the file belongs to, and in the same parent directory when one
+    of the copies is. A crate whose package holds no copy of the file has
+    none, however many other crates have a file of that name."""
     found = copies.get(os.path.basename(path), [])
+    if is_crate_path(path):
+        homes = go_homes(path.split("/")[0])
+        found = [copy for copy in found if copy.startswith(homes)]
+    parent = os.path.basename(os.path.dirname(path))
     close = [copy for copy in found if os.path.basename(os.path.dirname(copy)) == parent]
     return sorted(close or found)
 

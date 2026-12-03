@@ -112,6 +112,17 @@ func spawnIO[T any](
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_io")
 }
 
+// spawnAsyncIO runs one network job off the loop and reports its outcome
+// on the dashboard's I/O channel, as spawnIO does for blocking work.
+func spawnAsyncIO[T any](
+	operation string,
+	updates *core.Unbounded[dashboardIoUpdate],
+	work func(ctx context.Context) (T, error),
+	toUpdate func(T, error) dashboardIoUpdate,
+) {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_async_io")
+}
+
 // spawnCriticalIO runs a user-authored mutation off the event loop and
 // keeps dashboard exit pending until the mutation has reached its durable
 // boundary.
@@ -165,17 +176,17 @@ func spawnBackgroundAsync[T any](
 // daemon: one listing plus one drafts query. The per-workspace snapshot this
 // replaced loaded the whole controller once per workspace for session
 // previews the manager never shows.
-func loadWorkspaceManagementEntries(ctx context.Context, daemonClient *client.DaemonClient) ([]tui.WorkspaceManagementEntry, error) {
+func loadWorkspaceManagementEntries(ctx context.Context, daemonClient *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs load_workspace_management_entries")
 }
 
 // workspaceManagementListings is the workspace list alone: names and
 // session counts, no drafts.
-func workspaceManagementListings(ctx context.Context, daemonClient *client.DaemonClient) ([]tui.WorkspaceManagementEntry, error) {
+func workspaceManagementListings(ctx context.Context, daemonClient *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs workspace_management_listings")
 }
 
-func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.DaemonClient, entries []tui.WorkspaceManagementEntry) error {
+func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.HttpDaemonClient, entries []tui.WorkspaceManagementEntry) error {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs fill_workspace_management_drafts")
 }
 
@@ -289,6 +300,19 @@ func spawnCancellableIOWithToken[T any](
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_cancellable_io_with_token")
 }
 
+// spawnCancellableHTTP runs HTTP work off the event loop, holding dashboard
+// exit as a cancellable operation; setting the returned flag abandons the
+// work and reports "operation cancelled".
+func spawnCancellableHTTP[T any](
+	tracker client.CriticalOperationTracker,
+	label string,
+	updates *core.Unbounded[dashboardIoUpdate],
+	work func(ctx context.Context) (T, error),
+	toUpdate func(T, error) dashboardIoUpdate,
+) *atomic.Bool {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_cancellable_http")
+}
+
 // spawnFirstRunSetup discovers and saves first-run configuration without
 // blocking terminal input.
 func spawnFirstRunSetup(updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
@@ -381,7 +405,17 @@ func (s lifecycleSubmission) submit(
 	daemonClient *client.DaemonClient,
 	request client.SessionLifecycleRequest,
 ) (client.LifecycleReceipt, error) {
-	receipt, err := daemonClient.StartSessionLifecycle(ctx, request)
+	return s.submitReceipt(func() (client.LifecycleReceipt, error) {
+		return daemonClient.StartSessionLifecycle(ctx, request)
+	})
+}
+
+// submitReceipt runs request, which submits the lifecycle operation, and
+// releases the guard once the daemon has accepted it.
+func (s lifecycleSubmission) submitReceipt(
+	request func() (client.LifecycleReceipt, error),
+) (client.LifecycleReceipt, error) {
+	receipt, err := request()
 	if err != nil {
 		return client.LifecycleReceipt{}, err
 	}
@@ -678,7 +712,7 @@ func followCreateWait(
 	ctx context.Context,
 	sessionID string,
 	cancelled *atomic.Bool,
-	connect func(ctx context.Context) (*client.DaemonClient, error),
+	wait func(ctx context.Context) error,
 ) (daemon.LifecycleSuccess, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs follow_create_wait")
 }
@@ -713,7 +747,7 @@ func spawnWikiSync(dialog bool, episode uint64, updates *core.Unbounded[dashboar
 // request.
 func followWikiSync(
 	ctx context.Context,
-	daemonClient *client.DaemonClient,
+	api *client.HttpDaemonClient,
 	answer func(client.WikiSyncStatus),
 ) error {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs follow_wiki_sync")
@@ -775,6 +809,9 @@ func spawnDashboardRestoreSession(
 // machineRequest: each disposable read owns a connection. Superseding the
 // input closes that connection, allowing the daemon to stop its executor
 // and reap its children.
-func machineRequest(action client.DaemonAction, cancelled *atomic.Bool) (client.DaemonReply, error) {
+func machineRequest[T any](
+	cancelled *atomic.Bool,
+	send func(ctx context.Context, http *client.HttpDaemonClient) (T, error),
+) (T, error) {
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs machine_request")
 }

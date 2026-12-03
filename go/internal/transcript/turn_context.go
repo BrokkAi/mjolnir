@@ -5,6 +5,8 @@
 package transcript
 
 import (
+	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -37,7 +39,24 @@ type turnContextState struct {
 	// guardianReviews are Mjolnir guardian reviews in this request. A new
 	// request starts with none; a recovery continues the same request and
 	// keeps them.
-	guardianReviews guardianReviews
+	guardianReviews   guardianReviews
+	trustedUserInputs guardianUserInputs
+	// delegatedParentInstructions and its omitted flag are the relay
+	// snapshot's projection (Rust's (Vec, bool) pair).
+	delegatedParentInstructions        []core.DelegatedParentInstruction
+	delegatedParentInstructionsOmitted bool
+	priorGuardianReviews               []core.PriorGuardianReview
+	// These verdicts have settled but their journal events have not arrived.
+	pendingPriorGuardianReviews []core.PriorGuardianReview
+}
+
+type guardianUserInputs struct {
+	durable []core.TrustedUserInput
+	pending []core.TrustedUserInput
+	// liveIDs: retained journal records keep their live identity for
+	// in-flight reviews.
+	liveIDs       map[string]string
+	nextPendingID uint64
 }
 
 // guardianReviews is Codex's per-turn guardian denial circuit breaker
@@ -167,17 +186,22 @@ func (c *TurnContext) resetRequest(commandID *string, prompt *string) bool {
 		return false
 	}
 	*state = turnContextState{
-		generation:          generation,
-		parentActivity:      &now,
-		decisionLog:         state.decisionLog,
-		authorization:       state.authorization,
-		userPromptTail:      userPromptTail,
-		backgroundCommands:  state.backgroundCommands,
-		queuedCommands:      state.queuedCommands,
-		backgroundInventory: state.backgroundInventory,
-		nativeAgentIDs:      state.nativeAgentIDs,
-		sessionID:           state.sessionID,
-		summary:             state.summary,
+		generation:                         generation,
+		parentActivity:                     &now,
+		decisionLog:                        state.decisionLog,
+		authorization:                      state.authorization,
+		userPromptTail:                     userPromptTail,
+		backgroundCommands:                 state.backgroundCommands,
+		queuedCommands:                     state.queuedCommands,
+		backgroundInventory:                state.backgroundInventory,
+		nativeAgentIDs:                     state.nativeAgentIDs,
+		sessionID:                          state.sessionID,
+		summary:                            state.summary,
+		trustedUserInputs:                  state.trustedUserInputs,
+		delegatedParentInstructions:        state.delegatedParentInstructions,
+		delegatedParentInstructionsOmitted: state.delegatedParentInstructionsOmitted,
+		priorGuardianReviews:               state.priorGuardianReviews,
+		pendingPriorGuardianReviews:        state.pendingPriorGuardianReviews,
 	}
 	return true
 }
@@ -447,6 +471,140 @@ func (c *TurnContext) RenderTranscript(limit int) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.state.summary.Render(limit)
+}
+
+func (c *TurnContext) SetDelegatedParentInstructions(snapshot *core.RelaySnapshot) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.delegatedParentInstructions = core.DeepClone(snapshot.DelegatedParentInstructions)
+	c.state.delegatedParentInstructionsOmitted = snapshot.DelegatedParentInstructionsOmitted
+}
+
+func (c *TurnContext) DelegatedParentInstructions() ([]core.DelegatedParentInstruction, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return core.DeepClone(c.state.delegatedParentInstructions), c.state.delegatedParentInstructionsOmitted
+}
+
+func (c *TurnContext) SetTrustedUserInputs(durable []core.TrustedUserInput) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	history := &c.state.trustedUserInputs
+	history.durable = durable
+	history.pending = nil
+	history.liveIDs = nil
+}
+
+// RecordPendingTrustedUserInput records the answer and enqueues its echo in
+// the same order. publish runs under the lock, so it must only send into a
+// channel slot already reserved: a send that waits for the relay
+// coordinator, which takes this lock, would deadlock.
+func (c *TurnContext) RecordPendingTrustedUserInput(elicitationID string, input core.TrustedUserInput, publish func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	history := &c.state.trustedUserInputs
+	input.ID = fmt.Sprintf("pending:%d:%s", history.nextPendingID, elicitationID)
+	history.nextPendingID++
+	history.pending = append(history.pending, input)
+	retained := core.TrustedUserInputsRetainedCount(history.pending)
+	history.pending = slices.Clone(history.pending[len(history.pending)-retained:])
+	publish()
+}
+
+func (c *TurnContext) SyncTrustedUserInputs(durable []core.TrustedUserInput) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	history := &c.state.trustedUserInputs
+	maps.DeleteFunc(history.liveIDs, func(id, _ string) bool {
+		return !slices.ContainsFunc(durable, func(input core.TrustedUserInput) bool { return input.ID == id })
+	})
+	// The journal retains a suffix. Match only newly appended entries to
+	// pending inputs: an older answer may have reused the same form ID.
+	firstNew := 0
+	for index := len(durable) - 1; index >= 0; index-- {
+		if slices.ContainsFunc(history.durable, func(old core.TrustedUserInput) bool { return old.ID == durable[index].ID }) {
+			firstNew = index + 1
+			break
+		}
+	}
+	for index := firstNew; index < len(durable); index++ {
+		input := &durable[index]
+		elicitationID, ok := input.ElicitationID()
+		if !ok {
+			continue
+		}
+		position := slices.IndexFunc(history.pending, func(pending core.TrustedUserInput) bool {
+			id, ok := pending.ElicitationID()
+			return ok && id == elicitationID
+		})
+		if position < 0 {
+			continue
+		}
+		pending := history.pending[position]
+		history.pending = slices.Delete(history.pending, position, position+1)
+		if history.liveIDs == nil {
+			history.liveIDs = map[string]string{}
+		}
+		history.liveIDs[input.ID] = pending.ID
+	}
+	history.durable = durable
+}
+
+func (c *TurnContext) TrustedUserInputs() []core.TrustedUserInput {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	history := &c.state.trustedUserInputs
+	inputs := slices.Concat(history.durable, history.pending)
+	retained := core.TrustedUserInputsRetainedCount(inputs)
+	inputs = core.DeepClone(inputs[len(inputs)-retained:])
+	for index := range inputs {
+		if id, ok := history.liveIDs[inputs[index].ID]; ok {
+			inputs[index].ID = id
+		}
+	}
+	return inputs
+}
+
+func (c *TurnContext) RecordPriorGuardianReview(review core.PriorGuardianReview) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reviews := c.state.pendingPriorGuardianReviews
+	if len(reviews) == core.MaxPriorGuardianReviews {
+		reviews = slices.Delete(reviews, 0, 1)
+	}
+	c.state.pendingPriorGuardianReviews = append(reviews, review)
+}
+
+func (c *TurnContext) PriorGuardianReviews() []core.PriorGuardianReview {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reviews := slices.Concat(c.state.priorGuardianReviews, c.state.pendingPriorGuardianReviews)
+	excess := max(len(reviews)-core.MaxPriorGuardianReviews, 0)
+	return core.DeepClone(reviews[excess:])
+}
+
+func (c *TurnContext) SetPriorGuardianReviews(durable []core.PriorGuardianReview) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.priorGuardianReviews = durable
+	c.state.pendingPriorGuardianReviews = nil
+}
+
+func (c *TurnContext) SyncPriorGuardianReviews(durable []core.PriorGuardianReview) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Keep only unsettled journal deliveries. Merging the old durable
+	// history too would resurrect entries evicted by the snapshot's bound.
+	c.state.pendingPriorGuardianReviews = slices.DeleteFunc(c.state.pendingPriorGuardianReviews, func(pending core.PriorGuardianReview) bool {
+		return pending.ReviewID != nil && slices.ContainsFunc(durable, func(review core.PriorGuardianReview) bool {
+			return review.ReviewID != nil && *review.ReviewID == *pending.ReviewID
+		})
+	})
+	c.state.priorGuardianReviews = durable
+}
+
+func (c *TurnContext) ClearPriorGuardianReviews() {
+	c.SetPriorGuardianReviews(nil)
 }
 
 // GuardianTripped reports whether the guardian's denials tripped the breaker

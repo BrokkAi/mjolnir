@@ -1,0 +1,421 @@
+// Port of the staged_reload_tests and reload_boot_tests modules of
+// mj-worker/src/worker_runtime/unix/dispatch.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+)
+
+func stagedReloadRequest(request core.RelayRequest) core.RelayRequestEnvelope {
+	return core.RelayRequestEnvelope{
+		RequestID:       "reload-test",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         request,
+	}
+}
+
+func stagedReloadSetup(t *testing.T, root string) (*RelayCell, core.WorkerLaunchConfig, string) {
+	t.Helper()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	guard := relay.Lock()
+	if _, err := guard.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native"}); err != nil {
+		guard.Unlock()
+		t.Fatal(err)
+	}
+	if _, err := guard.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}); err != nil {
+		guard.Unlock()
+		t.Fatal(err)
+	}
+	guard.setAcpReady(true)
+	store := *guard.OperationalState().StoreID
+	guard.Unlock()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("source profile"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"launch.json", "ownership.json", "acp-supervisor.json", "current-git-setup"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("source "+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch := launchConfig(home)
+	launch.Cwd = root
+	launch.SessionID = "session-1"
+	operation := "move"
+	launch.AcceptedReloadOperationID = &operation
+	if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ownership.json"), []byte(`{"version":3,"session_id":"session-1","profile_id":"source","bundle_id":"bundle","target_template_id":"target"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return relay, launch, store
+}
+
+func stagedReloadStage(t *testing.T, root string, launch core.WorkerLaunchConfig, store string) {
+	t.Helper()
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	if err := os.MkdirAll(filepath.Join(candidate, "profile"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "profile/config.toml"), []byte("model = \"destination\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), []byte(`{"version":3,"session_id":"session-1","profile_id":"destination","bundle_id":"bundle","target_template_id":"target"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(core.ReloadCandidateManifest{
+		OperationID:       "move",
+		ExpectedStoreID:   store,
+		CandidateID:       "candidate",
+		Harness:           launch.Harness,
+		TargetProfileHome: launch.HarnessHome,
+		ClearPaths:        []string{"config.toml"},
+		ProtectedPaths:    []string{},
+		SharedLogin:       nil,
+		ClearGithubToken:  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "manifest.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func stagedReloadHold(t *testing.T, relay *RelayCell, store string) {
+	t.Helper()
+	guard := relay.Lock()
+	response := guard.Handle(stagedReloadRequest(core.RelayRequestHoldInPlaceMoveDispatch{
+		OperationID: "move", ExpectedStoreID: store,
+	}))
+	guard.Unlock()
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("hold = %#v", response.Body)
+	}
+}
+
+func stagedReloadLiveBytes(t *testing.T, root string) [][]byte {
+	t.Helper()
+	var live [][]byte
+	for _, name := range []string{"launch.json", "ownership.json", "acp-supervisor.json", "current-git-setup", "home/config.toml"} {
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = append(live, data)
+	}
+	return live
+}
+
+func TestReloadCommitWalRenameIsPostcommitEvenWhenRelayPersistenceFails(t *testing.T) {
+	root := t.TempDir()
+	relay, launch, store := stagedReloadSetup(t, root)
+	stagedReloadStage(t, root, launch, store)
+	stagedReloadHold(t, relay, store)
+	pending := core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: store, CandidateID: "candidate"}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	guard := relay.Lock()
+	_, _, committed := guard.committedReloadOperation()
+	guard.Unlock()
+	if committed {
+		t.Fatal("the relay recorded the commit itself")
+	}
+	// Simulate failure persisting Committed, before the WAL directory sync.
+	statePath := filepath.Join(root, core.RelayStateFile)
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(statePath, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	resolution, err := reloadFailureResolution(relay, "post-rename sync failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolution.Kind != ReloadResolutionFailedAfterCommit {
+		t.Fatalf("%+v", resolution)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "reload-candidates/candidate")); err != nil || !info.IsDir() {
+		t.Fatalf("the candidate is gone: %v", err)
+	}
+	// Rust's startup_failure is the typed failure the worker exits with.
+	var failure error = core.WorkerHarnessStartupFailure{Message: "post-commit failure"}
+	var startupFailure core.WorkerHarnessStartupFailure
+	if !errors.As(failure, &startupFailure) {
+		t.Fatal("not a worker startup failure")
+	}
+}
+
+func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesIntact(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
+	for _, reason := range []string{"busy", "store", "preparation"} {
+		dir := t.TempDir()
+		relay, launch, store := stagedReloadSetup(t, dir)
+		if reason == "busy" {
+			guard := relay.Lock()
+			submitted := guard.Handle(stagedReloadRequest(core.RelayRequestSubmit{
+				CommandID: "cmd-active",
+				Command:   core.RelayCommandPrompt{Prompt: textPrompt("active turn")},
+			}))
+			guard.Unlock()
+			if _, ok := submitted.Body.(core.RelayResponseBodyOk); !ok {
+				t.Fatalf("%#v", submitted)
+			}
+			guard = relay.Lock()
+			claimed, err := guard.ClaimPendingCommands(true)
+			guard.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(claimed) != 1 {
+				t.Fatalf("claimed %d", len(claimed))
+			}
+		}
+		stagedReloadHold(t, relay, store)
+		if reason == "preparation" {
+			launch.BridgeCommand = filepath.Join(dir, "missing-bridge")
+		}
+		expected := store
+		if reason == "store" {
+			expected = "wrong-store"
+		}
+		stagedReloadStage(t, dir, launch, expected)
+		before := stagedReloadLiveBytes(t, dir)
+		commands := newCommandChannel(1)
+		endpoint, endpointErr := credentialEndpoint(&launch)
+		candidate := "candidate"
+		response := restartHarnessInPlaceResponse(context.Background(), stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+			OperationID:     "move",
+			ExpectedStoreID: expected,
+			CandidateID:     &candidate,
+			LaunchConfig:    launch,
+		}), commands, relay, newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr}),
+			dir, &sharedSubagents{}, nil)
+		if _, ok := response.Body.(core.RelayResponseBodyError); !ok {
+			t.Fatalf("%s: %#v", reason, response)
+		}
+		select {
+		case command := <-commands.receiver():
+			t.Fatalf("%s: the refusal sent %#v", reason, command)
+		default:
+		}
+		if after := stagedReloadLiveBytes(t, dir); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s: live files changed", reason)
+		}
+	}
+}
+
+func TestReloadCommitRetryReportsInProgressAfterCandidateWasConsumed(t *testing.T) {
+	root := t.TempDir()
+	relay, launch, store := stagedReloadSetup(t, root)
+	stagedReloadHold(t, relay, store)
+	stagedReloadStage(t, root, launch, store)
+	guard := relay.Lock()
+	_, refusal := guard.admitInPlaceHarnessRestart("move", store)
+	guard.Unlock()
+	if refusal != nil {
+		t.Fatalf("%#v", refusal)
+	}
+	pending := core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: store, CandidateID: "candidate"}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	guard = relay.Lock()
+	err := guard.markInPlaceHarnessCommitted("move", store)
+	guard.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "accepted reload")
+	if busy != nil {
+		t.Fatalf("%#v", busy)
+	}
+	defer writer.release()
+	before := stagedReloadLiveBytes(t, root)
+	commands := newCommandChannel(1)
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	candidate := "candidate"
+	for _, activeCommands := range []*commandChannel{commands, nil} {
+		response := restartHarnessInPlaceResponse(context.Background(), stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+			OperationID:     "move",
+			ExpectedStoreID: store,
+			CandidateID:     &candidate,
+			LaunchConfig:    launch,
+		}), activeCommands, relay, newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr}),
+			root, &sharedSubagents{}, nil)
+		failure, ok := response.Body.(core.RelayResponseBodyError)
+		if !ok {
+			t.Fatalf("expected in-progress reload: %#v", response.Body)
+		}
+		if failure.Error.Code != core.RelayErrorCodeInvalidState {
+			t.Fatalf("code = %v", failure.Error.Code)
+		}
+		if detail, ok := failure.Error.Detail.(core.RelayErrorDetailReloadInProgress); !ok || detail.OperationID != "move" {
+			t.Fatalf("detail = %#v", failure.Error.Detail)
+		}
+	}
+	if after := stagedReloadLiveBytes(t, root); !reflect.DeepEqual(after, before) {
+		t.Fatal("live files changed")
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("the retry sent %#v", command)
+	default:
+	}
+}
+
+func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
+	root := t.TempDir()
+	relay, launch, store := stagedReloadSetup(t, root)
+	stagedReloadHold(t, relay, store)
+	stagedReloadStage(t, root, launch, store)
+	commands := newCommandChannel(1)
+	actor := core.Spawn(func() error {
+		command := <-commands.receiver()
+		reload, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok || reload.OnRestart == nil {
+			return errors.New("reload expected")
+		}
+		if reload.Leases != nil {
+			defer reload.Leases.Release()
+		}
+		harnessReload, applied := newHarnessReload(reload.OnRestart)
+		eventQueue := newRuntimeEventQueue(1)
+		shells := NewUserShellRegistry(root, map[string]string{}, eventQueue)
+		configuration := sessionConfigurationReady
+		startup := newHarnessStartup()
+		if _, err := observeAndRecord(context.Background(), relay, map[string]core.RelayCommand{},
+			core.RuntimeEventHarnessRestarting{Message: "reload", Reload: harnessReload},
+			eventQueue.receiver(), &[]core.RuntimeEvent{}, &configuration, shells, &taskMonitors{}, nil, &startup); err != nil {
+			return err
+		}
+		outcome := <-applied
+		if outcome.failure != nil || outcome.runtime == nil {
+			return errors.New("the reload was not applied with a runtime")
+		}
+		if configuration != sessionConfigurationOpeningReload {
+			return errors.New("the replacement is not opening as a reload")
+		}
+		_, failure := recordRuntimeEventWithStartup(relay, map[string]core.RelayCommand{},
+			core.RuntimeEventSessionFault{Message: "replacement failed to open"}, &configuration, nil, &startup)
+		var startupFailure core.WorkerHarnessStartupFailure
+		if !errors.As(failure, &startupFailure) {
+			return errors.New("the fault is not a worker startup failure")
+		}
+		resolution, err := reloadFailureResolution(relay, failure.Error())
+		if err != nil {
+			return err
+		}
+		reload.Resolved.answer(resolution)
+		data, err := os.ReadFile(filepath.Join(root, "home/config.toml"))
+		if err != nil {
+			return err
+		}
+		if string(data) != "model = \"destination\"\n" {
+			return errors.New("the destination profile was not applied: " + string(data))
+		}
+		return nil
+	})
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	candidate := "candidate"
+	response := restartHarnessInPlaceResponse(context.Background(), stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+		OperationID:     "move",
+		ExpectedStoreID: store,
+		CandidateID:     &candidate,
+		LaunchConfig:    launch,
+	}), commands, relay, newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr}),
+		root, &sharedSubagents{}, nil)
+	if err, joinErr := actor.Join(context.Background()); joinErr != nil || err != nil {
+		t.Fatal(joinErr, err)
+	}
+	failure, ok := response.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected post-commit failure: %#v", response.Body)
+	}
+	if failure.Error.Code != core.RelayErrorCodeInternal {
+		t.Fatalf("code = %v", failure.Error.Code)
+	}
+	if detail, ok := failure.Error.Detail.(core.RelayErrorDetailReloadFailedAfterCommit); !ok || detail.OperationID != "move" {
+		t.Fatalf("detail = %#v", failure.Error.Detail)
+	}
+	guard := relay.Lock()
+	hold := guard.OperationalState().InPlaceMoveHold
+	guard.Unlock()
+	if hold == nil || hold.ReloadPhase == nil || hold.ReloadPhase.Phase != core.InPlaceReloadPhaseFailedAfterCommit {
+		t.Fatalf("hold = %#v", hold)
+	}
+}
+
+func TestReloadCommitReadyAfterBootSettlesTheDurableHold(t *testing.T) {
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := *durable.OperationalState().StoreID
+	durable.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: store},
+	})
+	if err := durable.markInPlaceHarnessCommitted("move", store); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(reopened)
+	configuration := sessionConfigurationOpening
+	startup := newHarnessStartup()
+	if _, err := recordRuntimeEventWithStartup(relay, map[string]core.RelayCommand{},
+		core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}, &configuration, nil, &startup); err != nil {
+		t.Fatal(err)
+	}
+	guard := relay.Lock()
+	hold := guard.OperationalState().InPlaceMoveHold
+	guard.Unlock()
+	if hold == nil {
+		t.Fatal("the hold is gone")
+	}
+	if !hold.HarnessRestarted {
+		t.Fatal("the hold does not record the restart")
+	}
+	if hold.ReloadPhase == nil || hold.ReloadPhase.Phase != core.InPlaceReloadPhaseStarted {
+		t.Fatalf("phase = %#v", hold.ReloadPhase)
+	}
+}

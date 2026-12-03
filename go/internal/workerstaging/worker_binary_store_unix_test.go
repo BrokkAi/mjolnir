@@ -28,14 +28,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// ForgetCollections clears every store's collection claim, so a test's
-// install collects as a fresh daemon's would.
-func ForgetCollections() {
-	collections.mu.Lock()
-	defer collections.mu.Unlock()
-	clear(collections.last)
-}
-
 // storeTestSource writes a stamped worker named name under root.
 func storeTestSource(t *testing.T, root, name string) string {
 	t.Helper()
@@ -416,10 +408,7 @@ func TestASlowWorkerByteStreamOutlivesTheOperationDeadlineButShortCommandsKeepIt
 		Workspace: "workspace",
 	}
 	storeMust(t, transferBinary(executor, &locator, "session", file, "store/.upload/hel"))
-	want := []string{
-		"untimed stage replacement Mjolnir worker",
-		"timed make replaced Mjolnir worker executable",
-	}
+	want := []string{"untimed stage replacement Mjolnir worker"}
 	if !slices.Equal(recorded, want) {
 		t.Fatalf("recorded = %q, want %q", recorded, want)
 	}
@@ -822,7 +811,7 @@ func TestCachedInstallsCollectAndLinkOnFullTargetsButUploadsAndFallbackCopiesAre
 	sample.Filesystems[0].Paths = []string{temp}
 	targets.RecordSamples([]core.HostStorageSample{sample}, 1)
 	// The first install above claimed this interval's collection.
-	ForgetCollections()
+	_ = os.Remove(filepath.Join(root, ".collected"))
 	var transfers atomic.Int64
 	executor := storeTransfers(&transfers)
 	storeMust(t, storeTestInstall(executor, locator, id, worker))
@@ -1004,5 +993,185 @@ func TestConcurrentPublicationAfterInitialLinkMissHardLinksInsteadOfCopying(t *t
 	}
 	if !bytes.Equal(storeRead(t, destNolink), storeRead(t, binary)) {
 		t.Fatal("the copied worker differs")
+	}
+}
+
+// storeShellHost is Rust's ShellHost: it runs each command's remote line in a
+// local shell rooted at root, with root/bin first on PATH, counting the
+// commands run without input.
+func storeShellHost(t *testing.T, root string, calls *atomic.Int64) *storeTestExecutor {
+	local := func(command *core.CommandSpec) core.CommandSpec {
+		spawned := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+		spawned.Cwd = &root
+		spawned.Env["HOME"] = root
+		spawned.Env["PATH"] = filepath.Join(root, "bin") + ":/usr/bin:/bin"
+		return spawned
+	}
+	return &storeTestExecutor{
+		cancelledWithoutDeadline: func() bool { return false },
+		executeWithStdinWithoutDeadline: func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+			if !command.SSHGzipStdin {
+				t.Errorf("%s streams uncompressed", command.Purpose)
+			}
+			spawned := local(command)
+			return core.ProcessExecutor{}.ExecuteWithStdin(&spawned, input)
+		},
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			calls.Add(1)
+			spawned := local(command)
+			return core.ProcessExecutor{}.Execute(&spawned)
+		},
+	}
+}
+
+func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies(t *testing.T) {
+	if _, child := os.LookupEnv("MJ_SSH_CONTAINER_STORE_CHILD"); !child {
+		temp := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests",
+			"TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies")).
+			IsolatedStore(temp).Env("MJ_SSH_CONTAINER_STORE_CHILD", "1").Run()
+		return
+	}
+	temp := t.TempDir()
+	root := temp
+	storeMust(t, os.Mkdir(filepath.Join(root, "bin"), 0o777))
+	for _, shim := range []struct{ name, body string }{
+		{"podman", "#!/bin/sh\ncase $1 in exec) shift; if [ \"$1\" = --user ]; then shift 2; fi; shift; exec \"$@\";; cp) cp -- \"$2\" \"${3#*:}\" || exit $?; [ ! -e \"$HOME/fail-cp\" ];; *) exit 1;; esac\n"},
+		{"sha256sum", fmt.Sprintf("#!/bin/sh\necho hash >> '%s'\nexec /usr/bin/sha256sum \"$@\"\n", filepath.Join(root, "hashes"))},
+	} {
+		path := filepath.Join(root, "bin", shim.name)
+		storeMust(t, os.WriteFile(path, []byte(shim.body), 0o755))
+	}
+	id := "cccccccccccccccccccccccccccccccc"
+	containerID, err := core.ResourceName(id)
+	storeMust(t, err)
+	locator := core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshPodman,
+		SSH:         &core.SshTarget{Destination: "fake", SSHArgs: []string{}},
+		ContainerID: containerID,
+	}
+	binary := storeTestSource(t, root, "binary")
+	digest, err := core.WorkerExecutableDigest(binary)
+	storeMust(t, err)
+	hostDirectory := filepath.Join(root, ".local/share/hel/workers/worker-binaries", digest)
+	storeMust(t, os.MkdirAll(hostDirectory, 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(hostDirectory, "hel"), storeRead(t, binary), 0o666))
+	store := filepath.Join(root, "container-store")
+	destination := filepath.Join(root, "hel")
+	temporary := filepath.Join(root, "pin")
+	var calls atomic.Int64
+	executor := storeShellHost(t, root, &calls)
+	install := func() error {
+		return installSSHContainer(executor, &locator, id, binary, destination, temporary, store, digest)
+	}
+	hashes := func() int {
+		return strings.Count(string(storeRead(t, filepath.Join(root, "hashes"))), "\n")
+	}
+	for _, expected := range []int{1, 2} {
+		storeMust(t, install())
+		if !bytes.Equal(storeRead(t, destination), storeRead(t, binary)) {
+			t.Fatal("the installed worker is not the build")
+		}
+		if got := calls.Load(); got != int64(expected) {
+			t.Fatalf("calls = %d, want %d", got, expected)
+		}
+		if got := hashes(); got != expected {
+			t.Fatalf("hashes = %d, want %d", got, expected)
+		}
+	}
+	// The cold copy's active upload can trigger collection. A clean warm
+	// one-build store must skip it once that staging directory is gone.
+	_ = os.Remove(filepath.Join(store, ".collected"))
+	storeMust(t, install())
+	if storeExists(filepath.Join(store, ".collected")) {
+		t.Fatal("a one-build store was collected")
+	}
+	abandoned := filepath.Join(store, ".upload-abandoned")
+	storeMust(t, os.Mkdir(abandoned, 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(abandoned, "hel"), make([]byte, 256*1024), 0o666))
+	_, err = targets.ExecuteChecked(core.ProcessExecutor{}, core.NewCommandSpec("touch", []string{"-t", "200001010000", abandoned}))
+	storeMust(t, err)
+	storeMust(t, install())
+	if storeExists(abandoned) {
+		t.Fatal("the abandoned upload survived collection")
+	}
+	storeMust(t, os.Remove(filepath.Join(store, ".collected")))
+	stale := filepath.Join(store, strings.Repeat("d", 64), "hel")
+	storeMust(t, os.MkdirAll(filepath.Dir(stale), 0o777))
+	storeMust(t, os.WriteFile(stale, []byte("unused"), 0o666))
+	_, err = targets.ExecuteChecked(core.ProcessExecutor{}, core.NewCommandSpec("touch", []string{"-t", "200001010000", stale}))
+	storeMust(t, err)
+	storeMust(t, install())
+	if storeExists(stale) {
+		t.Fatal("the stale build survived collection")
+	}
+	if !storeExists(filepath.Join(store, ".collected")) {
+		t.Fatal("the collection was not recorded")
+	}
+	for _, corruptHost := range []bool{false, true} {
+		storeMust(t, os.WriteFile(filepath.Join(store, digest, "hel"), []byte("corrupt"), 0o666))
+		if corruptHost {
+			storeMust(t, os.WriteFile(filepath.Join(hostDirectory, "hel"), []byte("corrupt host"), 0o666))
+		}
+		storeMust(t, install())
+		if !bytes.Equal(storeRead(t, destination), storeRead(t, binary)) {
+			t.Fatalf("corrupt host %v: the installed worker is not the build", corruptHost)
+		}
+		if !bytes.Equal(storeRead(t, filepath.Join(hostDirectory, "hel")), storeRead(t, binary)) {
+			t.Fatalf("corrupt host %v: the host store was not healed", corruptHost)
+		}
+	}
+	storeMust(t, os.Remove(filepath.Join(store, digest, "hel")))
+	storeMust(t, os.WriteFile(filepath.Join(root, "fail-cp"), nil, 0o666))
+	if err := install(); err == nil {
+		t.Fatal("a failed container copy installed")
+	}
+	entries, err := os.ReadDir(store)
+	storeMust(t, err)
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".upload-") {
+			t.Fatalf("the failed copy left %s", entry.Name())
+		}
+	}
+	storeMust(t, os.Remove(filepath.Join(root, "fail-cp")))
+	storeMust(t, os.Link(destination, filepath.Join(store, digest, "hel")))
+	sample := targets.TestStorageSample(targets.StorageHost(&locator), 0, 0)
+	sample.Filesystems = sample.Filesystems[:1]
+	sample.Filesystems[0].Paths = []string{core.NormalizeTargetPath(core.ContainerStoragePodman.Path(), sample.Home)}
+	targets.RecordSamples([]core.HostStorageSample{sample}, 1)
+	storeMust(t, install())
+	storeMust(t, os.Remove(filepath.Join(store, digest, "hel")))
+	err = install()
+	if !targets.IsStorageFull(err) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestImageInstallCollectsASingleLeftoverHostBinary(t *testing.T) {
+	temp := t.TempDir()
+	id := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	locator := storeTestTarget(t, temp, id)
+	binary := storeTestSource(t, temp, "binary")
+	process := &storeTestExecutor{execute: storeProcess}
+	storeMust(t, storeTestInstall(process, locator, id, binary))
+	root, err := StoreRoot(&locator, id)
+	storeMust(t, err)
+	digest, err := core.WorkerExecutableDigest(binary)
+	storeMust(t, err)
+	cached := filepath.Join(root, digest, "hel")
+	_, err = targets.ExecuteChecked(core.ProcessExecutor{}, core.NewCommandSpec("touch", []string{"-t", "200001010000", cached}))
+	storeMust(t, err)
+	destination := filepath.Join(temp, id, "hel")
+	storeMust(t, installBinaryAt(core.ProcessExecutor{}, &locator, id, nil, destination, nil))
+	link, err := os.Readlink(destination)
+	storeMust(t, err)
+	if link != ImageWorker {
+		t.Fatalf("link = %q", link)
+	}
+	if storeExists(cached) {
+		t.Fatal("the leftover host build survived")
+	}
+	if !storeExists(filepath.Join(root, ".collected")) {
+		t.Fatal("the collection was not recorded")
 	}
 }

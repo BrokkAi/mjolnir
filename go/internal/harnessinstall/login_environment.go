@@ -95,12 +95,11 @@ func Resolve(ctx context.Context) (LoginEnvironmentEnvironment, error) {
 		err         error
 	}
 	cancellation, cancellable := core.ScopedPreparationCancellation(ctx)
-	result, err := core.SpawnBlocking(func() discovered {
-		if cancellable {
-			environment, err := discoverCancellable(cancellation)
-			return discovered{environment, err}
-		}
-		environment, err := Discover()
+	if !cancellable {
+		cancellation = nil
+	}
+	result, err := core.SpawnBlockingIn(ctx, func() discovered {
+		environment, err := discoverWithCancellation(cancellation)
 		return discovered{environment, err}
 	}).Join(ctx)
 	if err != nil {
@@ -216,6 +215,13 @@ const LoginEnvironmentProbeTimeout = 240 * time.Second
 // its login shell, on Windows through the account's registry-backed
 // environment block (CreateEnvironmentBlock with bInherit = FALSE).
 func Discover() (LoginEnvironmentEnvironment, error) {
+	return discoverWithCancellation(nil)
+}
+
+// discoverWithCancellation is Discover, cancelled with cancellation when it
+// is not nil. On Windows the account's environment block needs no probe, and
+// cancellation is not used.
+func discoverWithCancellation(cancellation context.Context) (LoginEnvironmentEnvironment, error) {
 	if runtime.GOOS == "windows" {
 		return discoverWindowsAccount()
 	}
@@ -225,7 +231,7 @@ func Discover() (LoginEnvironmentEnvironment, error) {
 		return nil, err
 	}
 	shell := account.shell
-	environment, err := discoverAccount(account, LoginEnvironmentProbeTimeout)
+	environment, err := discoverAccount(account, LoginEnvironmentProbeTimeout, cancellation)
 	if err != nil {
 		return nil, err
 	}
@@ -238,20 +244,6 @@ func Discover() (LoginEnvironmentEnvironment, error) {
 		"elapsed_ms", uint64(time.Since(started).Milliseconds()),
 		"path_entries", pathEntries)
 	return environment, nil
-}
-
-func discoverCancellable(cancellation context.Context) (LoginEnvironmentEnvironment, error) {
-	if runtime.GOOS == "windows" {
-		return Discover()
-	}
-	executor := core.CancellableProcessExecutorWithTimeout(LoginEnvironmentProbeTimeout).
-		WithCancellation(cancellation).
-		WithForegroundTerminal()
-	account, err := accountCurrent()
-	if err != nil {
-		return nil, err
-	}
-	return discoverAccountWithExecutor(account, executor)
 }
 
 // AccountShell is the shell the probe starts, for diagnostics that explain
@@ -418,11 +410,13 @@ func accountFromDirectoryServices() (Account, error) {
 // `~/.tcshrc`) where version managers install themselves. A terminal starts
 // a single shell that is both, so the probe starts the account's shell the
 // same way.
-func discoverAccount(account Account, timeout time.Duration) (LoginEnvironmentEnvironment, error) {
-	return discoverAccountWithExecutor(account, core.NewBoundedProcessExecutor(timeout))
-}
-
-func discoverAccountWithExecutor(account Account, executor core.CommandExecutor) (LoginEnvironmentEnvironment, error) {
+func discoverAccount(account Account, timeout time.Duration, cancellation context.Context) (LoginEnvironmentEnvironment, error) {
+	// Every caller starts an interactive shell in an owned process group.
+	// Its terminal policy must be the same with or without cancellation.
+	executor := core.CancellableProcessExecutorWithTimeout(timeout).WithForegroundTerminal()
+	if cancellation != nil {
+		executor = executor.WithCancellation(cancellation)
+	}
 	var nonceBytes [16]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
 		return nil, fmt.Errorf("create login capture marker: %v", err)

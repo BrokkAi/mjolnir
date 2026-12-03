@@ -1439,7 +1439,7 @@ func TestTheASCIISymbolSetReachesTheComposersOwnFooterHints(t *testing.T) {
 
 // TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt: a phase alone is
 // not evidence of an interruptible turn.
-func TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
+func TestLegacyEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
 	for _, harnessStarted := range []bool{false, true} {
 		fixture := client.NewReplacementSessionTestFixture("goal-interrupt", 12)
 		chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
@@ -1453,6 +1453,8 @@ func TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
 		view := managedView(materialized)
 		activeEditOperational(&view, func(operational *core.RelayOperationalState) {
 			operational.Goal = goal
+			legacy := uint32(85)
+			operational.RelayProtocolVersion = &legacy
 			operational.Execution = core.RelayExecutionStateRunning
 			if harnessStarted {
 				operational.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
@@ -1489,6 +1491,56 @@ func TestEscapeInterruptsANativeGoalTurnWithoutAnActivePrompt(t *testing.T) {
 		}
 		if promptBottomQueueControl(chat.ChatState) != nil {
 			t.Fatal("no turn control is offered")
+		}
+	}
+}
+
+func TestEscapeUsesTheWorkerTargetWithoutAnActivePrompt(t *testing.T) {
+	for _, target := range []core.TurnInterruptTarget{
+		core.TurnInterruptTargetQueuedRestart{CommandID: "auto-continue-restart-1-prompt-1"},
+		core.TurnInterruptTargetAutonomous{StartOrdinal: 1},
+	} {
+		fixture := client.NewReplacementSessionTestFixture("exact-interrupt", 12)
+		chat := activeOpenChat(t, fixture.Stopped, nil, fixture.Control, SessionHeaderIdentity{}, "")
+		view := managedView(core.MaterializedSessionEmpty("exact-interrupt"))
+		var command core.RelayCommand = core.RelayCommandCancelTurnTarget{Target: target}
+		activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+			protocol := uint32(86)
+			operational.RelayProtocolVersion = &protocol
+			operational.TurnControls = &core.TurnControls{
+				Status:    core.TurnControlStatusReady,
+				Primary:   &core.TurnControlAction{Kind: core.TurnControlKindInterrupt, Command: command},
+				Interrupt: command,
+			}
+		})
+		applySessionView(chat.ChatState, view, nil)
+		if chat.promptInFlight {
+			t.Fatal("no prompt of ours is in flight")
+		}
+		control := promptBottomQueueControl(chat.ChatState)
+		if control == nil || !strings.Contains(control.String(), "Esc interrupts") {
+			t.Fatalf("queue control = %#v", control)
+		}
+		chat.HandleEvent(tea.KeyPressMsg{Code: tea.KeyEscape})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		submitted, ok := fixture.Submitted.Recv(ctx)
+		cancel()
+		if !ok {
+			t.Fatal("Esc must submit the worker-published interrupt")
+		}
+		if !reflect.DeepEqual(submitted, command) {
+			t.Fatalf("submitted %#v", submitted)
+		}
+		activeEditOperational(&view, func(operational *core.RelayOperationalState) {
+			operational.TurnControls = nil
+			operational.HarnessTurn = &core.HarnessTurn{StartedAtMs: 1}
+		})
+		applySessionView(chat.ChatState, view, nil)
+		if control := promptBottomQueueControl(chat.ChatState); control != nil {
+			t.Fatalf("queue control = %#v", control)
+		}
+		if command := chat.escapeCommand(); command != nil {
+			t.Fatalf("escape command %#v", command)
 		}
 	}
 }
@@ -2238,7 +2290,7 @@ func TestClipboardCompletionRequiresImageSupportAndPreservesPlainText(t *testing
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: job.sequence,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	if !chat.inputImages[0].Image.Equal(&picture) {
 		t.Fatal("the attachment holds the image")
@@ -2272,12 +2324,12 @@ func TestPastedImagePathsAttachAndAFailedOneReturnsAsPastedText(t *testing.T) {
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: second.sequence,
 		fallback: attachmentFallbackText(lines[1]),
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: first.sequence,
 		fallback: attachmentFallbackText(lines[0]),
-		err:      errors.New("no such file"),
+		err:      attachmentTestFailure("no such file"),
 	})
 	if want := lines[0] + "\n[image 2] look"; chat.input != want {
 		t.Fatalf("input = %q, want %q", chat.input, want)
@@ -2404,7 +2456,7 @@ func TestCapabilityLossDuringAttachmentProcessingKeepsDraftButBlocksSend(t *test
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: job.sequence,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	draft := chat.draftPayload()
 	if action := chat.submitInput(); !reflect.DeepEqual(action, ChatActionNone{}) {
@@ -2486,8 +2538,8 @@ func TestRemovedOrFailedPendingAttachmentsDoNotReappear(t *testing.T) {
 	chat := clipboardTestChat(t)
 	chat.setPromptImagesSupported(true)
 	for _, result := range []attachmentResult{
-		{result: activeTestImage(t)},
-		{err: errors.New("invalid image encoding")},
+		{result: readyAttachmentImage{image: activeTestImage(t)}},
+		{err: attachmentTestFailure("invalid image encoding")},
 	} {
 		if !chat.reserveAttachment(1) {
 			t.Fatal("the attachment is reserved")
@@ -2506,7 +2558,7 @@ func TestRemovedOrFailedPendingAttachmentsDoNotReappear(t *testing.T) {
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: 2,
 		fallback: attachmentFallbackFailedMarker{},
-		err:      errors.New("invalid image encoding"),
+		err:      attachmentTestFailure("invalid image encoding"),
 	})
 	if notice, _ := chat.Notice(); !strings.Contains(notice, "invalid image encoding") {
 		t.Fatalf("notice = %q", notice)
@@ -2714,7 +2766,20 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	appendActiveGoldenState(&output, "review running with editable composer", buffer,
 		[]string{activeGoldenRect(chat, SurfaceIdPromptInput{})})
 
-	// Several reviews at once: the footer names each by its repository.
+	chat.reportReviewRefusal("Review request refused: repository is already under review")
+	chat.setInput("Continue while the review is open")
+	buffer = activeGoldenBuffer(chat, 100, 24)
+	appendActiveGoldenState(&output, "review refusal survives composer edit", buffer, nil)
+
+	failed := chat.turnReviews[0].view
+	failed.ReviewID = "failed-review"
+	failed.Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "reviewer could not start"}}
+	failed.Status = "the review failed: reviewer could not start"
+	chat.setTurnReviews([]client.RuntimeReviewView{failed})
+	buffer = activeGoldenBuffer(chat, 100, 24)
+	appendActiveGoldenState(&output, "failed review reason remains visible", buffer, nil)
+
+	// Several reviews at once leave the composer free of passive status text.
 	chat = activeTestSnapshotChat()
 	chat.setTurnReviews([]client.RuntimeReviewView{
 		activeLaunchingReview("review-a", []string{"/workspace/a"}, "2 reviewers running"),
@@ -3186,7 +3251,7 @@ func TestClipboardAndAttachmentResultsFollowTheLiveComposerAcrossRegistrationAnd
 	if err := destination.Send(composerIoUpdateAttachmentFinished(attachmentResult{
 		sequence: job.sequence,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -3226,7 +3291,7 @@ func TestPendingImageSubmissionAndDeletedMarkersSurviveALiveComposerTransfer(t *
 	if err := destination.Send(composerIoUpdateAttachmentFinished(attachmentResult{
 		sequence: 17,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   activeTestReferenceImage(t),
+		result:   readyAttachmentImage{image: activeTestReferenceImage(t)},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -3261,7 +3326,7 @@ func TestPendingImageSubmissionAndDeletedMarkersSurviveALiveComposerTransfer(t *
 	if err := destination.Send(composerIoUpdateAttachmentFinished(attachmentResult{
 		sequence: 18,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   activeTestReferenceImage(t),
+		result:   readyAttachmentImage{image: activeTestReferenceImage(t)},
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -3289,14 +3354,14 @@ func TestRefusedStartupImagesMergeWithoutRetiringNewerPendingAttachmentJobs(t *t
 	if len(chat.inputImages) != 2 {
 		t.Fatalf("%d images", len(chat.inputImages))
 	}
-	if number, ok := chat.pendingAttachmentMarkers[12]; !ok || number != currentNumber {
-		t.Fatalf("marker = %d, %v", number, ok)
+	if number, ok := chat.pendingAttachmentMarkers[12]; !ok || number != (pendingMarker{number: currentNumber}) {
+		t.Fatalf("marker = %+v, %v", number, ok)
 	}
 	picture := activeTestImage(t)
 	chat.applyAttachmentResult(attachmentResult{
 		sequence: 12,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   picture,
+		result:   readyAttachmentImage{image: picture},
 	})
 	if !chat.inputImages[0].Image.Equal(&picture) {
 		t.Fatal("the pending job landed on its own marker")
@@ -3588,7 +3653,7 @@ func TestDeferredMovePromptsKeepTheirOriginalOperationThroughAttachAndCancel(t *
 	attached.applyAttachmentResult(attachmentResult{
 		sequence: 1,
 		fallback: attachmentFallbackFailedMarker{},
-		result:   activeTestReferenceImage(t),
+		result:   readyAttachmentImage{image: activeTestReferenceImage(t)},
 	})
 	attached.drain(context.Background())
 	prepared := attached.TakePreparedStartupPrompts()

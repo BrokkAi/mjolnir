@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -236,7 +237,29 @@ const (
 	// instead. The version stays at 85 so it never goes back down, but no
 	// request is gated on it; the next capability takes 86, never 85.
 	RelayRetiredCheckpointQueuedPromptProtocol uint32 = 85
-	RelayProtocolVersion                       uint32 = RelayRetiredCheckpointQueuedPromptProtocol
+	// 86 adds exact targets for worker-published interruption.
+	RelayCancelTurnTargetProtocol uint32 = 86
+	// 87 includes trusted user inputs, prior reviews, and retry context in
+	// guardian requests.
+	RelayGuardianContextAlignmentProtocol uint32 = 87
+	// 88 records typed manual permission decisions in Guardian inputs and
+	// relay events.
+	RelayGuardianPermissionDecisionProtocol uint32 = 88
+	// 89 includes verified delegated parent instructions in guardian
+	// requests.
+	RelayGuardianParentInstructionsProtocol uint32 = 89
+	// 90 adds file attachment transfers and prompt references.
+	RelayFileAttachmentProtocol      uint32 = 90
+	RelayStagedInPlaceReloadProtocol uint32 = 91
+	// 92 adds the unified `search_history` history query.
+	RelaySearchHistoryProtocol uint32 = 92
+	// 93 preserves retired copied logins and obeys planned native-session
+	// identity.
+	RelayRetiredLoginAndContinuityProtocol uint32 = 93
+	// 94 adds read_session backward paging (tail/before),
+	// max_message_chars, "self", and role="dialogue".
+	RelayReadSessionV2Protocol uint32 = 94
+	RelayProtocolVersion       uint32 = RelayReadSessionV2Protocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -290,7 +313,10 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 28 is breaking: older writers lose command pins and native-use evidence.
 // Revision 29 is breaking: older writers drop an active in-place move dispatch hold.
 // Revision 30 is breaking: the dispatch is the only stored live command payload.
-const RelayStateVersion uint32 = 30
+// Revision 31 is breaking: older readers cannot replay CancelTurnTarget commands.
+// Revision 32 is breaking: older readers cannot preserve delegated authorization
+// or replay a PostToolUse lease that claims the non-parent partition.
+const RelayStateVersion uint32 = 32
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.
@@ -1000,6 +1026,104 @@ func relayRequireFields(data []byte, structType reflect.Type) error {
 		}
 	}
 	return nil
+}
+
+// relayRequireVariantContent refuses what serde refuses in the content of an
+// adjacently tagged struct variant of structType: absent or null content
+// (serde's error names the content key), a null for a field that is not an
+// Option (a pointer), or content missing a field that is neither an Option
+// nor #[serde(default)] (tagged omitempty). Unit variants (structs without
+// fields) need no content. Callers check it after decoding, as serde reports
+// an unknown or mistyped field before a missing one.
+func relayRequireVariantContent(body json.RawMessage, structType reflect.Type, content string) error {
+	if structType.NumField() == 0 {
+		return nil
+	}
+	if len(body) == 0 || string(body) == "null" {
+		return missingField(content)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil {
+		return err
+	}
+	if err := relayRejectNullFields(object, structType, nil); err != nil {
+		return err
+	}
+	return relayRequireFields(body, structType)
+}
+
+// relayRequireKeys refuses what serde refuses in a struct of structType
+// whose required fields (neither an Option nor #[serde(default)]) are
+// names: a null object, a null for a required field or for any other field
+// that is not an Option (a pointer or, unless named, an interface), and an
+// object that lacks a required field. Give the names in the Rust
+// declaration order, so the first missing one is the one serde names.
+func relayRequireKeys(data []byte, structType reflect.Type, names ...string) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return fmt.Errorf("invalid type: null, expected struct %s", structType.Name())
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return err
+	}
+	if err := relayRejectNullFields(object, structType, names); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, ok := object[name]; !ok {
+			return missingField(name)
+		}
+	}
+	return nil
+}
+
+// relayRejectNullFields refuses a null member for a field serde cannot read
+// from null: a field named in required, or a field of structType that is
+// neither a pointer (an Option) nor an interface (which may hold an Option's
+// sealed value).
+func relayRejectNullFields(object map[string]json.RawMessage, structType reflect.Type, required []string) error {
+	for key, value := range object {
+		if string(bytes.TrimSpace(value)) != "null" {
+			continue
+		}
+		if slices.Contains(required, key) {
+			return fmt.Errorf("invalid type: null for field `%s`", key)
+		}
+		for i := 0; i < structType.NumField(); i++ {
+			field := structType.Field(i)
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" {
+				name = field.Name
+			}
+			if name != key || name == "-" {
+				continue
+			}
+			if kind := field.Type.Kind(); kind != reflect.Pointer && kind != reflect.Interface {
+				return fmt.Errorf("invalid type: null for field `%s`", key)
+			}
+		}
+	}
+	return nil
+}
+
+// relayDecodeVariantName reads a serde unit-variant enum value, refusing
+// null and a name outside variants with serde's errors.
+func relayDecodeVariantName[T ~string](data []byte, variants ...T) (T, error) {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return "", errors.New("invalid type: null, expected variant identifier")
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return "", err
+	}
+	names := make([]string, len(variants))
+	for i, variant := range variants {
+		if string(variant) == text {
+			return variant, nil
+		}
+		names[i] = string(variant)
+	}
+	return "", serdeUnknownVariant(text, names...)
 }
 
 // relayInternalVariant decodes one internally tagged variant into T; the tag

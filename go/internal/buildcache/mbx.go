@@ -5,8 +5,10 @@
 // mbx wraps Cargo: a binary named `cargo` that is really `mbx` intercepts the
 // build, looks every compiler action up in a content-addressed store, and
 // restores cached outputs instead of recompiling. Podman and Docker mount
-// the host store read-write at the same path in each container. Nitro guests
-// keep their store on the guest filesystem. Mjolnir tells host mbx when a
+// the host store read-write at the same path in each container, and stage the
+// host's mbx executable and a snapshot of its configuration under each
+// session's private worker root. Nitro guests keep their store on the guest
+// filesystem. Mjolnir tells host mbx when a
 // workspace it removed will never build again (see mbx_release.go).
 //
 // Cache discovery can leave new sessions uncached. Once a cache is selected,
@@ -50,8 +52,6 @@ type cachePlacement struct {
 	shared *CacheHost
 }
 
-const mbxCopyRelative = ".mjolnir/bin/mbx"
-
 // tallyRelative is mbx's running totals, relative to the cache directory.
 const tallyRelative = "actions/savings/v1/tally.json"
 
@@ -72,8 +72,8 @@ type platformLimit struct {
 // its mbx with containers, or nil on Linux, where it can (Rust fn
 // platform_limit). A Mac runs mbx natively, so its own mbx is still found and
 // reported: bare sessions there use it.
-func platformLimitOf(host CacheHost, executor core.CommandExecutor) (*platformLimit, error) {
-	platform, err := host.Platform(executor)
+func platformLimitOf(facts *hostFacts) (*platformLimit, error) {
+	platform, err := facts.platform()
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func platformLimitOf(host CacheHost, executor core.CommandExecutor) (*platformLi
 	case HostPlatformWindows:
 		return &platformLimit{reason: windowsHost}, nil
 	}
-	native, err := ProbeNativeVersion(host, executor)
+	native, err := facts.native()
 	if err != nil {
 		return nil, err
 	}
@@ -109,51 +109,123 @@ type ResolvedBuildCache struct {
 	// Directory is the cache directory on the host, mounted at the same path
 	// in the container.
 	Directory string
-	// NativeMbx is the compatible native mbx executable used to refresh the
-	// cache copy.
-	NativeMbx NativeMbx
-	// TargetRoot is a `[target] root` the host configuration relocates
-	// outside the cache directory, which the container needs mounted at the
-	// same path too.
-	TargetRoot *string
-	// ConfigFile is the desired policy for the shared machine file, never a
-	// private session copy.
-	ConfigFile      *string
-	ConfigDirectory string
-	PreviousConfig  *string
+	// TargetRoot is the effective `[target] root` of the host's mbx,
+	// absolute and normalized: its configured root, or `<directory>/targets`.
+	// A root outside the cache directory is mounted at the same path too.
+	TargetRoot string
 }
 
-// resolution is one remembered host inspection: when it ran, and the
-// inspection or its failure text (Rust `(Instant, Result<Inspection,
-// String>)`).
-type resolution struct {
-	recorded   time.Time
+// resolutionAnswer is what an inspection answered, shared by everyone it is
+// handed to: the inspection, or its failure text (Rust `Answer`,
+// `Result<Arc<Inspection>, String>`).
+type resolutionAnswer struct {
 	inspection inspection
 	failure    *string
 }
 
-// resolutions caches host inspections, keyed by host and per-target
-// settings. An inspection runs several commands on the host, and a burst of
-// new sessions must not repeat them for each one. A failure is remembered
-// too, so a host that cannot answer is not re-probed by every session in that
-// burst.
+// resolution is one entry of resolutions: either an inspection someone is
+// running now (flight is set; Rust Resolution::InFlight), whose waiters share
+// the answer it publishes, or a remembered answer and when it was recorded
+// (Rust Resolution::Ready).
+type resolution struct {
+	flight   *mbxFlight
+	recorded time.Time
+	answer   resolutionAnswer
+}
+
+// resolutions holds host inspections, keyed by host and per-target settings.
+// An inspection runs commands on the host, and a burst of new sessions must
+// not repeat them for each one. A failure is remembered too, so a host that
+// cannot answer is not re-probed by every session in that burst.
+//
+// One map holds both the answers and the inspections still running, so a
+// caller that finds an answer pending waits for it instead of asking the host
+// again: lookup and claim happen under one lock.
 var resolutions = struct {
 	sync.Mutex
 	byKey map[string]resolution
 }{byKey: map[string]resolution{}}
 
-// applications is the outcome of the last application per resolution key: a
-// nil error for success, the failure otherwise.
-var applications = struct {
-	sync.Mutex
-	byKey map[string]error
-}{byKey: map[string]error{}}
+// flightState is where one running inspection stands.
+type flightState int
 
-// mbxSyncLocks serializes cache copy synchronization per host and copy path.
-var mbxSyncLocks = struct {
-	sync.Mutex
-	byKey map[string]*sync.Mutex
-}{byKey: map[string]*sync.Mutex{}}
+const (
+	flightRunning flightState = iota
+	flightDone
+	// flightAbandoned: the inspection left no answer for these waiters (it
+	// panicked, its caller was cancelled, or a fresher answer replaced it).
+	// Waiters ask again.
+	flightAbandoned
+)
+
+// mbxFlight is one running inspection, and what its waiters wait on (Rust
+// Flight). changed is closed when it settles.
+type mbxFlight struct {
+	mu      sync.Mutex
+	state   flightState
+	answer  resolutionAnswer
+	changed chan struct{}
+}
+
+func newMbxFlight() *mbxFlight {
+	return &mbxFlight{changed: make(chan struct{})}
+}
+
+func (f *mbxFlight) settle(state flightState, answer resolutionAnswer) {
+	f.mu.Lock()
+	f.state = state
+	f.answer = answer
+	f.mu.Unlock()
+	close(f.changed)
+}
+
+// flightOwner is held by the caller that owns an in-flight slot (Rust
+// FlightOwner). Leaving without finish (a panic in the inspection, or a
+// cancelled owner; see abandon, which the owner defers) frees the slot and
+// wakes the waiters, so a pending slot cannot outlive its owner.
+type flightOwner struct {
+	key      string
+	flight   *mbxFlight
+	finished bool
+}
+
+// finish publishes result to the waiters and to later callers. If a fresher
+// answer replaced this slot meanwhile, it publishes nothing: the waiters are
+// told to ask again, and find the fresher answer in the map instead of this
+// older one.
+func (o *flightOwner) finish(result resolutionAnswer) {
+	o.finished = true
+	resolutions.Lock()
+	current, ok := resolutions.byKey[o.key]
+	isCurrent := ok && current.flight == o.flight
+	if isCurrent {
+		resolutions.byKey[o.key] = resolution{recorded: time.Now(), answer: result}
+	}
+	resolutions.Unlock()
+	if isCurrent {
+		o.flight.settle(flightDone, result)
+	} else {
+		o.flight.settle(flightAbandoned, resolutionAnswer{})
+	}
+}
+
+// abandon is Rust's `Drop for FlightOwner`: unless finish ran, it frees the
+// slot and tells the waiters to ask again.
+func (o *flightOwner) abandon() {
+	if o.finished {
+		return
+	}
+	resolutions.Lock()
+	if current, ok := resolutions.byKey[o.key]; ok && current.flight == o.flight {
+		delete(resolutions.byKey, o.key)
+	}
+	resolutions.Unlock()
+	o.flight.settle(flightAbandoned, resolutionAnswer{})
+}
+
+// flightPoll is how often a caller waiting on another's inspection checks for
+// cancellation.
+const flightPoll = 100 * time.Millisecond
 
 // freshness is whether a caller can be served a memoized answer or needs the
 // host asked again.
@@ -163,13 +235,6 @@ const (
 	// freshnessMemoized: provisioning; an answer from the last
 	// resolutionLifetime will do.
 	freshnessMemoized freshness = iota
-	// freshnessMemoizedSuccess: configuration a session already depends on;
-	// a recent successful answer will do, but a remembered failure —
-	// including a host inspection whose cache was Unavailable — is asked
-	// again. Another caller's failure (such as the background policy service
-	// timing out on a busy link, or a transient reflink outage) must not fail
-	// a launch that can now use the host.
-	freshnessMemoizedSuccess
 	// freshnessFresh: the settings screen, which is read precisely when
 	// somebody has just changed something on the host. A fresh answer also
 	// replaces the memoized one, so the next session sees the same thing the
@@ -177,7 +242,7 @@ const (
 	freshnessFresh
 )
 
-// resolutionKey keys resolutions and applications by host and settings
+// resolutionKey keys resolutions by host and settings
 // (Rust `format!("{}|{settings:?}", host.key())`). The settings' JSON stands
 // in for their Debug text: it distinguishes the same values.
 func resolutionKey(host CacheHost, settings *core.TargetBuildCache) string {
@@ -193,35 +258,96 @@ func resolutionKey(host CacheHost, settings *core.TargetBuildCache) string {
 // reporting different things about the same host.
 func inspect(host CacheHost, settings *core.TargetBuildCache, freshness freshness, executor core.CommandExecutor) (inspection, error) {
 	key := resolutionKey(host, settings)
-	if freshness != freshnessFresh {
-		resolutions.Lock()
-		recorded, ok := resolutions.byKey[key]
-		resolutions.Unlock()
-		if ok && time.Since(recorded.recorded) < resolutionLifetime &&
-			(freshness == freshnessMemoized || recorded.failure == nil && !inspectionUnavailable(recorded.inspection)) {
-			if recorded.failure != nil {
-				return inspection{}, errors.New(*recorded.failure)
-			}
-			return recorded.inspection, nil
+	if freshness == freshnessFresh {
+		inspected, err := inspectHost(host, settings, executor)
+		// A cancelled caller's failure says nothing about the host.
+		if err == nil || !executor.CancellationRequested() {
+			resolutions.Lock()
+			resolutions.byKey[key] = resolution{recorded: time.Now(), answer: recordedAnswer(inspected, err)}
+			resolutions.Unlock()
 		}
+		return inspected, err
 	}
+	for {
+		resolutions.Lock()
+		current, ok := resolutions.byKey[key]
+		if ok && current.flight == nil && time.Since(current.recorded) < resolutionLifetime {
+			resolutions.Unlock()
+			return answered(current.answer)
+		}
+		var flight *mbxFlight
+		if ok && current.flight != nil {
+			flight = current.flight
+			resolutions.Unlock()
+		} else {
+			flight = newMbxFlight()
+			resolutions.byKey[key] = resolution{flight: flight}
+			resolutions.Unlock()
+			return ownFlight(&flightOwner{key: key, flight: flight}, host, settings, executor)
+		}
+		answer, ok, err := awaitFlight(flight, executor)
+		if err != nil {
+			return inspection{}, err
+		}
+		if ok {
+			return answered(answer)
+		}
+		// The owner left no answer: ask again, as a new owner or a new
+		// waiter, and see any fresher answer that replaced its slot.
+	}
+}
+
+// ownFlight runs the inspection for the caller that claimed its slot.
+func ownFlight(owner *flightOwner, host CacheHost, settings *core.TargetBuildCache, executor core.CommandExecutor) (inspection, error) {
+	defer owner.abandon()
 	inspected, err := inspectHost(host, settings, executor)
-	recorded := resolution{recorded: time.Now(), inspection: inspected}
-	if err != nil {
-		failure := alternate(err)
-		recorded = resolution{recorded: recorded.recorded, failure: &failure}
+	// A cancelled caller's failure says nothing about the host: abandon the
+	// flight so waiters ask it themselves, and never remember that error.
+	if err == nil || !executor.CancellationRequested() {
+		owner.finish(recordedAnswer(inspected, err))
 	}
-	resolutions.Lock()
-	resolutions.byKey[key] = recorded
-	resolutions.Unlock()
 	return inspected, err
 }
 
-// inspectionUnavailable is a host inspection whose cache was Unavailable,
-// which a MemoizedSuccess caller asks again.
-func inspectionUnavailable(inspected inspection) bool {
-	_, unavailable := inspected.preview.OffReason.(core.BuildCacheOffUnavailable)
-	return inspected.cache == nil && unavailable
+func recordedAnswer(inspected inspection, err error) resolutionAnswer {
+	if err != nil {
+		failure := alternate(err)
+		return resolutionAnswer{failure: &failure}
+	}
+	return resolutionAnswer{inspection: inspected}
+}
+
+func answered(answer resolutionAnswer) (inspection, error) {
+	if answer.failure != nil {
+		return inspection{}, errors.New(*answer.failure)
+	}
+	return answer.inspection, nil
+}
+
+// awaitFlight waits for the inspection another caller is running. ok is
+// false when it was abandoned. The wait ends with this caller's own
+// cancellation, so a waiter never outlives the operation that asked.
+func awaitFlight(flight *mbxFlight, executor core.CommandExecutor) (resolutionAnswer, bool, error) {
+	for {
+		flight.mu.Lock()
+		state, answer := flight.state, flight.answer
+		flight.mu.Unlock()
+		switch state {
+		case flightDone:
+			return answer, true, nil
+		case flightAbandoned:
+			return resolutionAnswer{}, false, nil
+		}
+		if executor.CancellationRequested() {
+			return resolutionAnswer{}, false, errors.New("cancelled while waiting for the container host inspection")
+		}
+		timer := time.NewTimer(flightPoll)
+		select {
+		case <-flight.changed:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 }
 
 // Resolve resolves a target's shared host cache. Nitro guest caches are
@@ -259,52 +385,7 @@ func resolveShared(host CacheHost, settings *core.TargetBuildCache, executor cor
 		slog.Warn(fmt.Sprintf("the build cache directory could not be created: %s", alternate(err)), "directory", cache.Directory)
 		return nil
 	}
-	applied, err := applyCache(host, settings, cache, executor)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("applying machine build cache configuration failed: %s", alternate(err)), "host", host.Key())
-		executor.NotifyNotice(fmt.Sprintf("Build cache configuration could not be applied: %s", alternate(err)))
-		return nil
-	}
-	return &applied
-}
-
-func applyCache(host CacheHost, settings *core.TargetBuildCache, cache ResolvedBuildCache, executor core.CommandExecutor) (ResolvedBuildCache, error) {
-	key := resolutionKey(host, settings)
-	result, err := func() (ResolvedBuildCache, error) {
-		applied, err := configurationApply(host, &cache, executor)
-		if err != nil {
-			return ResolvedBuildCache{}, err
-		}
-		if !applied {
-			// Another application won. Accept it only if it already installs
-			// this policy; never replay an older desired value over a newer one.
-			inspected, err := inspect(host, settings, freshnessFresh, executor)
-			if err != nil {
-				return ResolvedBuildCache{}, err
-			}
-			if inspected.cache == nil {
-				return ResolvedBuildCache{}, errors.New("build cache became unavailable during application")
-			}
-			cache = *inspected.cache
-			if !optionalStringEqual(cache.PreviousConfig, cache.ConfigFile) {
-				return ResolvedBuildCache{}, errors.New("machine build cache policy changed during application; retry with current machine settings")
-			}
-		}
-		cache.PreviousConfig = cache.ConfigFile
-		resolutions.Lock()
-		if recorded, ok := resolutions.byKey[key]; ok && recorded.failure == nil {
-			applied := cache
-			recorded.inspection.cache = &applied
-			recorded.inspection.preview.Application = core.BuildCacheApplicationApplied{}
-			resolutions.byKey[key] = recorded
-		}
-		resolutions.Unlock()
-		return cache, nil
-	}()
-	applications.Lock()
-	applications.byKey[key] = err
-	applications.Unlock()
-	return result, err
+	return &cache
 }
 
 // supportedHost is where a session can keep its build cache, with the
@@ -369,146 +450,6 @@ func PreviewBuildCache(machine core.Machine, executor core.CommandExecutor) (*co
 		}
 	}
 	return &preview, nil
-}
-
-// MachineCacheHostKey is the CacheHost.Key of a machine's host, or false for
-// a machine without a standing host.
-func MachineCacheHostKey(machine core.Machine) (string, bool) {
-	host, ok := CacheHostForMachine(machine)
-	if !ok {
-		return "", false
-	}
-	return host.Key(), true
-}
-
-// ApplyMachineBuildCache applies one machine's desired policy. Both
-// provisioning and the daemon use the same compare-and-replace operation;
-// native settings are only read.
-func ApplyMachineBuildCache(machine core.Machine, mountedDirectories []string, executor core.CommandExecutor) error {
-	host, ok := CacheHostForMachine(machine)
-	if !ok {
-		return nil
-	}
-	settings := machineSettings(machine)
-	inspected, err := inspect(host, &settings, freshnessFresh, executor)
-	if err != nil {
-		return err
-	}
-	if _, unsupported := inspected.preview.OffReason.(core.BuildCacheOffUnsupportedPlatform); unsupported {
-		return nil
-	}
-	var cache *ResolvedBuildCache
-	if inspected.cache != nil {
-		applied, err := applyCache(host, &settings, *inspected.cache, executor)
-		if err != nil {
-			return err
-		}
-		cache = &applied
-	}
-
-	var native *NativeMbx
-	if cache != nil {
-		copied := cache.NativeMbx
-		native = &copied
-	} else {
-		probed, err := ProbeNativeVersion(host, executor)
-		if err != nil {
-			return err
-		}
-		if compatible, ok := classifyNativeMbx(probed).(nativeMbxCompatible); ok {
-			native = &compatible.native
-		}
-	}
-	if native == nil {
-		// Existing copies remain usable by their mounted containers until the
-		// host has a compatible native mbx again.
-		return nil
-	}
-
-	directories := append([]string{}, mountedDirectories...)
-	if cache != nil && !slices.ContainsFunc(directories, func(directory string) bool { return pathEqual(directory, cache.Directory) }) {
-		directories = append(directories, cache.Directory)
-	}
-	for _, directory := range directories {
-		// Existing containers retain their mounts if placement changes. Apply
-		// policy there as before, then refresh every copy those mounts expose.
-		if cache != nil && !pathEqual(directory, cache.Directory) {
-			if _, err := publishAt(host, cache, directory, executor); err != nil {
-				return err
-			}
-		}
-		if _, err := SyncMbxBinaryFromNative(host, native, directory, executor); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func publishAt(host CacheHost, cache *ResolvedBuildCache, directory string, executor core.CommandExecutor) (string, error) {
-	projected := *cache
-	projected.ConfigDirectory = configurationSharedDirectory(directory)
-	previous, err := configurationReadFile(host, pathJoin(projected.ConfigDirectory, "config.toml"), executor)
-	if err != nil {
-		return "", err
-	}
-	projected.PreviousConfig = previous
-	applied, err := configurationApply(host, &projected, executor)
-	if err != nil {
-		return "", err
-	}
-	if !applied {
-		return "", errors.New("machine configuration changed during application; retry with current settings")
-	}
-	return projected.ConfigDirectory, nil
-}
-
-// PrepareSessionConfiguration upgrades an existing container through its
-// existing cache mount. Resolving ownership uses its actual host, never a
-// target name that can be reassigned.
-func PrepareSessionConfiguration(config *core.Config, backend *core.TargetsTargetLocator, recorded *core.SessionBuildCache, executor core.CommandExecutor) (string, error) {
-	host, ok := HostForLocator(backend)
-	if !ok {
-		return "", errors.New("build cache has no container host")
-	}
-	var settings core.TargetBuildCache
-	for _, id := range slices.Sorted(maps.Keys(config.Machines)) {
-		machine := config.Machines[id]
-		candidate, ok := CacheHostForMachine(machine)
-		if !ok || candidate.Key() != host.Key() {
-			continue
-		}
-		if configured := machine.BuildCache(); configured != nil {
-			settings = *configured
-			break
-		}
-	}
-	// Reuse the launch's original resolution key first. Retained containers
-	// can still mount an older directory, or a cache disabled since launch;
-	// only those need a second resolution projected onto the recorded mount.
-	inspected, err := inspect(host, &settings, freshnessMemoizedSuccess, executor)
-	if err != nil {
-		return "", err
-	}
-	_, turnedOff := inspected.preview.OffReason.(core.BuildCacheOffTurnedOff)
-	needsProjection := inspected.cache != nil && !pathEqual(inspected.cache.Directory, recorded.Directory) || turnedOff
-	if needsProjection {
-		directory := recorded.Directory
-		enabled := true
-		settings.Directory = &directory
-		settings.Enabled = &enabled
-		inspected, err = inspect(host, &settings, freshnessMemoizedSuccess, executor)
-		if err != nil {
-			return "", err
-		}
-	}
-	if inspected.cache == nil {
-		reason := "host inspection returned no cache"
-		if inspected.preview.OffReason != nil {
-			reason = inspected.preview.OffReason.String()
-		}
-		return "", fmt.Errorf("build cache configuration unavailable: %s", reason)
-	}
-	return publishAt(host, inspected.cache, recorded.Directory, executor)
 }
 
 // DoctorHostMbx is native mbx compatibility for a host used by configured
@@ -635,14 +576,15 @@ func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor) []D
 	for _, key := range slices.Sorted(maps.Keys(hosts)) {
 		entry := hosts[key]
 		status, err := func() (DoctorHostMbxStatus, error) {
-			limit, err := platformLimitOf(entry.host, executor)
+			facts := directHostFacts(entry.host, executor)
+			limit, err := platformLimitOf(facts)
 			if err != nil {
 				return nil, err
 			}
 			if limit != nil {
 				return DoctorHostMbxStatusUnsupported{Value: limit.reason}, nil
 			}
-			native, err := ProbeNativeVersion(entry.host, executor)
+			native, err := facts.native()
 			if err != nil {
 				return nil, err
 			}
@@ -672,7 +614,13 @@ type inspection struct {
 }
 
 func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.CommandExecutor) (inspection, error) {
-	limit, err := platformLimitOf(host, executor)
+	// One SSH round trip answers every read-only question a host has; a local
+	// host answers each from the machine itself.
+	facts, err := gatherHostFacts(host, discoveryScopeInspection, executor)
+	if err != nil {
+		return inspection{}, err
+	}
+	limit, err := platformLimitOf(facts)
 	if err != nil {
 		return inspection{}, err
 	}
@@ -691,7 +639,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	off := func(preview core.BuildCachePreview) inspection {
 		return inspection{preview: preview}
 	}
-	probed, err := ProbeNativeVersion(host, executor)
+	probed, err := facts.native()
 	if err != nil {
 		return inspection{}, err
 	}
@@ -710,7 +658,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 		}), nil
 	}
 	native := compatible.native
-	directory, err := nativeCacheDirectory(host, &native, executor)
+	directory, err := facts.cacheDirectory(&native)
 	if err != nil {
 		return inspection{}, err
 	}
@@ -719,12 +667,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	}
 
 	userManaged := true
-	configDirectory := configurationSharedDirectory(directory)
-	previousConfig, err := configurationReadFile(host, pathJoin(configDirectory, "config.toml"), executor)
-	if err != nil {
-		return inspection{}, err
-	}
-	text, err := hostConfigFile(host, executor)
+	text, err := facts.config()
 	if err != nil {
 		return inspection{}, err
 	}
@@ -740,17 +683,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	if text != nil {
 		configText = *text
 	}
-	configFile := &configText
-	targetRoot := relocatedTargetRoot(configText, directory)
-	application := configurationApplication(previousConfig, configFile)
-	if _, pending := application.(core.BuildCacheApplicationPending); pending {
-		applications.Lock()
-		failure, recorded := applications.byKey[resolutionKey(host, settings)]
-		applications.Unlock()
-		if recorded && failure != nil {
-			application = core.BuildCacheApplicationFailed{Value: alternate(failure)}
-		}
-	}
+	targetRoot := EffectiveTargetRoot(configText, directory)
 	// Read before the checks below, so a host that cannot share the cache
 	// right now still reports what the cache did while it could.
 	stats := readStats(host, directory, executor)
@@ -768,10 +701,12 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 			Directory:    &previewDirectory,
 			MaxTotalSize: limitSource,
 			UserManaged:  userManaged,
-			Application:  application,
-			BudgetNote:   &budgetNote,
-			Stats:        previewStats,
-			OffReason:    offReason,
+			// Sessions stage the host's own configuration when they launch,
+			// so there is nothing left to apply to the machine.
+			Application: core.BuildCacheApplicationApplied{},
+			BudgetNote:  &budgetNote,
+			Stats:       previewStats,
+			OffReason:   offReason,
 		}
 	}
 
@@ -809,8 +744,8 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	// and much slower, and mbx's materializer falls back to it without saying
 	// so, which makes this the only place it can be noticed. It is reported
 	// rather than disqualifying: a slow cache still beats no cache.
-	if targetRoot != nil {
-		rootVolume, err := nearestExistingAncestor(host, *targetRoot, executor)
+	if !core.IsWithin(targetRoot, directory) {
+		rootVolume, err := nearestExistingAncestor(host, targetRoot, executor)
 		if err != nil {
 			return inspection{}, err
 		}
@@ -821,19 +756,15 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 		if !cross {
 			slog.Warn("the host's mbx target root does not share a mount with the build cache, "+
 				"so restoring a cached output copies every byte instead of cloning it",
-				"cache", directory, "target_root", *targetRoot)
+				"cache", directory, "target_root", targetRoot)
 		}
 	}
 
 	return inspection{
 		preview: preview(nil),
 		cache: &ResolvedBuildCache{
-			Directory:       directory,
-			NativeMbx:       native,
-			TargetRoot:      targetRoot,
-			ConfigFile:      configFile,
-			ConfigDirectory: configDirectory,
-			PreviousConfig:  previousConfig,
+			Directory:  directory,
+			TargetRoot: targetRoot,
 		},
 	}, nil
 }
@@ -928,6 +859,12 @@ func ProbeNativeVersion(host CacheHost, executor core.CommandExecutor) (*NativeM
 	if err != nil {
 		return nil, err
 	}
+	return nativeFromProbe(&output)
+}
+
+// nativeFromProbe reads the native-mbx probe's answer, however the probe was
+// run: on its own or framed in a batch with other probes.
+func nativeFromProbe(output *core.CommandOutput) (*NativeMbx, error) {
 	if output.Status == 1 {
 		return nil, nil
 	}
@@ -957,173 +894,101 @@ func parseNativeProbeOutput(stdout []byte) (NativeMbx, error) {
 	return NativeMbx{Program: program, Version: fields[len(fields)-1]}, nil
 }
 
-// CachedMbxBinary is the current native mbx copy visible through the shared
-// cache mount.
-type CachedMbxBinary struct {
-	Path    string
-	Version string
+// NativeMbxLookup is the host executable Podman and Docker sessions stage
+// into their private worker root, or why this host cannot supply one: a
+// NativeMbxLookupReady or a NativeMbxLookupUnavailable.
+type NativeMbxLookup interface {
+	isNativeMbxLookup()
 }
 
-// CachedMbxSync is the outcome of refreshing a cache's mbx copy: a
-// CachedMbxSyncReady or a CachedMbxSyncUnavailable.
-type CachedMbxSync interface {
-	isCachedMbxSync()
-}
+type NativeMbxLookupReady struct{ Value NativeMbx }
 
-type CachedMbxSyncReady struct{ Value CachedMbxBinary }
+// NativeMbxLookupUnavailable carries why the host has no compatible mbx.
+type NativeMbxLookupUnavailable struct{ Value string }
 
-// CachedMbxSyncUnavailable carries why the host has no compatible mbx.
-type CachedMbxSyncUnavailable struct{ Value string }
+func (NativeMbxLookupReady) isNativeMbxLookup()       {}
+func (NativeMbxLookupUnavailable) isNativeMbxLookup() {}
 
-func (CachedMbxSyncReady) isCachedMbxSync()       {}
-func (CachedMbxSyncUnavailable) isCachedMbxSync() {}
-
-const syncMbxBinaryScript = `set -eu
-source=$1 destination=$2 expected=$3 probe_script=$4
-directory=$(dirname -- "$destination")
-mkdir -p -- "$directory"
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$directory/.mbx.lock"
-    flock -x 9
-fi
-probe_matches() {
-    current=$(sh -c "$probe_script" 2>/dev/null) || return 1
-    newline='
-'
-    current_program=${current%%"$newline"*}
-    current_version=${current##* }
-    [ "$current_program" = "$source" ] && [ "$current_version" = "$expected" ]
-}
-if ! probe_matches; then
-    echo "native mbx changed while cache synchronization was waiting" >&2
-    exit 75
-fi
-source_output=$("$source" --version 2>/dev/null) || {
-    echo "native mbx stopped working during cache synchronization" >&2
-    exit 2
-}
-source_version=${source_output##* }
-[ "$source_version" = "$expected" ] || {
-    echo "native mbx changed version during cache synchronization" >&2
-    exit 75
-}
-source_size=$(wc -c < "$source")
-if [ -f "$destination" ] && [ ! -L "$destination" ] && [ -x "$destination" ]; then
-    installed_output=$("$destination" --version 2>/dev/null) || installed_output=
-    installed_version=${installed_output##* }
-    installed_size=$(wc -c < "$destination")
-    if [ "$installed_version" = "$expected" ] && [ "$source_size" -eq "$installed_size" ]; then
-        if ! probe_matches; then
-            echo "native mbx changed during cache synchronization" >&2
-            exit 75
-        fi
-        printf 'unchanged\n'
-        exit 0
-    fi
-fi
-temporary=$(mktemp "${destination}.mjolnir.XXXXXX")
-trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
-cp -- "$source" "$temporary"
-chmod 755 -- "$temporary"
-temporary_output=$("$temporary" --version 2>/dev/null) || {
-    echo "copied mbx cannot run on the container host" >&2
-    exit 2
-}
-temporary_version=${temporary_output##* }
-temporary_size=$(wc -c < "$temporary")
-[ "$temporary_version" = "$expected" ] && [ "$source_size" -eq "$temporary_size" ] || {
-    echo "copied mbx changed during cache synchronization" >&2
-    exit 2
-}
-mv -f -- "$temporary" "$destination"
-trap - EXIT HUP INT TERM
-if ! probe_matches; then
-    echo "native mbx changed during cache synchronization" >&2
-    exit 75
-fi
-printf 'synced\n'`
-
-// CacheBinaryPath is where a cache directory holds its copy of the native
-// mbx.
-func CacheBinaryPath(directory string) string {
-	return pathJoin(directory, mbxCopyRelative)
-}
-
-// SyncCurrentMbxBinary copies the current compatible host executable into a
-// cache directory that is already mounted read-write in its containers. A
-// missing or old native mbx leaves any previous copy untouched.
-func SyncCurrentMbxBinary(host CacheHost, directory string, executor core.CommandExecutor) (CachedMbxSync, error) {
+// NativeMbxForContainer looks up the mbx on the host that owns a container.
+// The host is the container's own, never a target name that can be
+// reassigned.
+func NativeMbxForContainer(target *core.TargetsTargetLocator, executor core.CommandExecutor) (NativeMbxLookup, error) {
+	host, ok := HostForLocator(target)
+	if !ok {
+		return nil, errors.New("build cache has no container host")
+	}
 	native, err := ProbeNativeVersion(host, executor)
 	if err != nil {
 		return nil, err
 	}
+	return nativeLookup(native), nil
+}
+
+func nativeLookup(native *NativeMbx) NativeMbxLookup {
 	switch status := classifyNativeMbx(native).(type) {
 	case nativeMbxCompatible:
-		binary, err := SyncMbxBinaryFromNative(host, &status.native, directory, executor)
-		if err != nil {
-			return nil, err
-		}
-		return CachedMbxSyncReady{Value: binary}, nil
+		return NativeMbxLookupReady{Value: status.native}
 	default:
-		return CachedMbxSyncUnavailable{Value: cacheUnavailableReason(status)}, nil
+		return NativeMbxLookupUnavailable{Value: cacheUnavailableReason(status)}
 	}
 }
 
-// SyncMbxBinaryFromNative atomically refreshes one cache copy from a version
-// that has already been classified as compatible. Version and size avoid
-// copying an unchanged multi-megabyte executable on every resume or
-// reconciliation tick.
-func SyncMbxBinaryFromNative(host CacheHost, native *NativeMbx, directory string, executor core.CommandExecutor) (CachedMbxBinary, error) {
-	status := classifyNativeMbx(native)
-	compatible, ok := status.(nativeMbxCompatible)
+// NativeConfigForContainer is the container host's own `mbx/config.toml` as
+// cache's container must see it (see configurationReconcileContainerConfig);
+// an empty document when the host has none. Each session stages this text as
+// its private policy snapshot.
+func NativeConfigForContainer(target *core.TargetsTargetLocator, cache *core.SessionBuildCache, executor core.CommandExecutor) (string, error) {
+	host, ok := HostForLocator(target)
 	if !ok {
-		return CachedMbxBinary{}, errors.New(cacheUnavailableReason(status))
+		return "", errors.New("build cache has no container host")
 	}
-	current := compatible.native
-	if !core.IsAbsoluteOnHostOrTarget(directory) {
-		return CachedMbxBinary{}, fmt.Errorf("build cache directory is not absolute: %s", directory)
+	text, err := hostConfigFile(host, executor)
+	if err != nil {
+		return "", err
 	}
-	path := CacheBinaryPath(directory)
-	key := host.Key() + "|" + path
-	mbxSyncLocks.Lock()
-	lock, ok := mbxSyncLocks.byKey[key]
+	configText := ""
+	if text != nil {
+		configText = *text
+	}
+	return configurationReconcileContainerConfig(configText, cache)
+}
+
+// NativeMbxAndConfigForContainer is NativeConfigForContainer and
+// NativeMbxForContainer together. An SSH host answers both in one round trip,
+// where each used to take its own: the configuration's location and its
+// content, then the mbx version.
+//
+// A host whose mbx probe fails is NativeMbxLookupUnavailable with the failure
+// as its reason, not an error, so the caller can still stage the policy and
+// find a private legacy mbx before it gives up on the host's own.
+func NativeMbxAndConfigForContainer(target *core.TargetsTargetLocator, cache *core.SessionBuildCache, executor core.CommandExecutor) (string, NativeMbxLookup, error) {
+	host, ok := HostForLocator(target)
 	if !ok {
-		lock = &sync.Mutex{}
-		mbxSyncLocks.byKey[key] = lock
+		return "", nil, errors.New("build cache has no container host")
 	}
-	mbxSyncLocks.Unlock()
-	lock.Lock()
-	defer lock.Unlock()
-	for attempt := range 3 {
-		command := host.ShellCommand(syncMbxBinaryScript, label,
-			[]string{current.Program, path, current.Version, NativeVersionScript},
-			"synchronize native mbx into the shared cache")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return CachedMbxBinary{}, err
-		}
-		if output.Status == 0 {
-			return CachedMbxBinary{Path: path, Version: current.Version}, nil
-		}
-		if output.Status != 75 {
-			return CachedMbxBinary{}, fmt.Errorf("%s failed with status %d: %s",
-				command.Purpose, output.Status, trimmedLossy(output.Stderr))
-		}
-		probed, err := ProbeNativeVersion(host, executor)
-		if err != nil {
-			return CachedMbxBinary{}, err
-		}
-		status := classifyNativeMbx(probed)
-		compatible, ok := status.(nativeMbxCompatible)
-		if !ok {
-			return CachedMbxBinary{}, errors.New(cacheUnavailableReason(status))
-		}
-		current = compatible.native
-		if attempt == 2 {
-			return CachedMbxBinary{}, errors.New("native mbx kept changing during cache synchronization")
-		}
+	facts, err := gatherHostFacts(host, discoveryScopeStaging, executor)
+	if err != nil {
+		return "", nil, err
 	}
-	panic("the bounded synchronization retry loop returns or fails")
+	text, err := facts.config()
+	if err != nil {
+		return "", nil, err
+	}
+	configText := ""
+	if text != nil {
+		configText = *text
+	}
+	configuration, err := configurationReconcileContainerConfig(configText, cache)
+	if err != nil {
+		return "", nil, err
+	}
+	var native NativeMbxLookup
+	if probed, err := facts.native(); err != nil {
+		native = NativeMbxLookupUnavailable{Value: alternate(err)}
+	} else {
+		native = nativeLookup(probed)
+	}
+	return configuration, native, nil
 }
 
 // AvailableBytes is the available column of a `df -P` report (the third
@@ -1157,17 +1022,26 @@ func parseRustUint64(text string) (uint64, bool) {
 	return value, err == nil
 }
 
+// cacheDirectoryPurpose is what the cache directory probe is called in a
+// failure.
+const cacheDirectoryPurpose = "read the container host mbx cache directory"
+
 // nativeCacheDirectory is the host's own cache directory. `mbx cache dir`
 // prints the store, which is the `actions` directory inside the cache
 // directory.
 func nativeCacheDirectory(host CacheHost, native *NativeMbx, executor core.CommandExecutor) (string, error) {
-	command := host.Command([]string{native.Program, "cache", "dir", "--json"},
-		"read the container host mbx cache directory")
+	command := host.Command([]string{native.Program, "cache", "dir", "--json"}, cacheDirectoryPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
 	}
-	output, err = mbxChecked(output, &command)
+	return cacheDirectoryFromProbe(output)
+}
+
+// cacheDirectoryFromProbe reads `mbx cache dir --json`'s answer, however the
+// probe was run.
+func cacheDirectoryFromProbe(output core.CommandOutput) (string, error) {
+	output, err := mbxCheckedAs(output, cacheDirectoryPurpose)
 	if err != nil {
 		return "", err
 	}
@@ -1231,7 +1105,7 @@ type mbxStorageConfig struct{ cache, targetRoot *string }
 func parseStorageConfig(text string) (mbxStorageConfig, error) {
 	var document map[string]any
 	var config mbxStorageConfig
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := core.DecodeTOML(text, &document); err != nil {
 		var parseErr toml.ParseError
 		if errors.As(err, &parseErr) && parseErr.Position.Line > 0 {
 			return config, fmt.Errorf("parse mbx storage configuration at line %d: invalid TOML", parseErr.Position.Line)
@@ -1323,23 +1197,22 @@ func firstPresent(values ...*string) *string {
 	return nil
 }
 
-// relocatedTargetRoot is the `[target] root` a host configuration sets, when
-// it lies outside the cache directory and therefore needs its own mount.
-func relocatedTargetRoot(configFile string, directory string) *string {
-	config, err := parseStorageConfig(configFile)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("the host mbx configuration is unreadable: %s", err))
-		return nil
+// EffectiveTargetRoot is the `[target] root` mbx uses under a host
+// configuration: the configured root (relative to the cache directory unless
+// absolute), or `<directory>/targets`, normalized so `..` cannot hide where it
+// points. An unreadable configuration is reported and takes the default, as
+// mbx would refuse to start on it anyway.
+func EffectiveTargetRoot(configFile string, directory string) string {
+	var configured *string
+	if config, err := parseStorageConfig(configFile); err != nil {
+		slog.Warn(fmt.Sprintf("the host mbx configuration is unreadable: %s", alternate(err)))
+	} else {
+		configured = config.targetRoot
 	}
-	if config.targetRoot == nil {
-		return nil
+	if configured != nil {
+		return core.Normalize(core.Join(directory, *configured))
 	}
-	root := *config.targetRoot
-	joined := pathJoin(directory, root)
-	if pathStartsWith(joined, directory) {
-		return nil
-	}
-	return &joined
+	return core.Normalize(pathJoin(directory, "targets"))
 }
 
 const nearestAncestorScript = `d=$1
@@ -1451,11 +1324,17 @@ func unusableFilesystem(host CacheHost, directory string, executor core.CommandE
 // mbxChecked is mbx.rs's `checked`: output when the command succeeded, its
 // failure otherwise.
 func mbxChecked(output core.CommandOutput, command *core.CommandSpec) (core.CommandOutput, error) {
+	return mbxCheckedAs(output, command.Purpose)
+}
+
+// mbxCheckedAs is mbx.rs's `checked_as`: mbxChecked for an answer whose
+// command is known only by its purpose.
+func mbxCheckedAs(output core.CommandOutput, purpose string) (core.CommandOutput, error) {
 	if output.Status == 0 {
 		return output, nil
 	}
 	return core.CommandOutput{}, fmt.Errorf("%s failed with status %d: %s",
-		command.Purpose, output.Status, trimmedLossy(output.Stderr))
+		purpose, output.Status, trimmedLossy(output.Stderr))
 }
 
 // -- per-session decision -------------------------------------------------
@@ -1469,8 +1348,8 @@ func MbxPrepare(target *core.TargetsTargetTemplate, session *core.SessionRecord,
 		return nil
 	}
 	if placement.shared == nil {
-		// Use the session's identity so the machine policy service never
-		// mistakes this guest directory for a retained host mount.
+		// Use the session's identity so this guest directory is never taken
+		// for a host mount.
 		if settings.Enabled != nil && !*settings.Enabled {
 			return nil
 		}
@@ -1489,25 +1368,11 @@ func MbxPrepare(target *core.TargetsTargetTemplate, session *core.SessionRecord,
 	if resolved == nil {
 		return nil
 	}
-	// Make mbx available before the checkout exists. Target-side discovery
-	// decides whether to wrap C/C++ tools; a mirror's HEAD can differ from
-	// the session's branch, and Cargo is no longer the only consumer.
-	synced, err := SyncCurrentMbxBinary(host, resolved.Directory, executor)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("the shared mbx binary could not be synchronized; the session runs without the build cache: %s", alternate(err)),
-			"host", host.Key())
-		executor.NotifyNotice(fmt.Sprintf("The shared Rust build cache is unavailable: %s. The session will start without it.", alternate(err)))
-		return nil
-	}
-	if unavailable, ok := synced.(CachedMbxSyncUnavailable); ok {
-		slog.Warn(fmt.Sprintf("sessions run without the shared build cache: %s", unavailable.Value), "host", host.Key())
-		executor.NotifyNotice(fmt.Sprintf("The shared Rust build cache is unavailable: %s. The session will start without it.", unavailable.Value))
-		return nil
-	}
+	targetRoot := resolved.TargetRoot
 	buildCache := core.SessionBuildCache{
 		Host:       host.Key(),
 		Directory:  resolved.Directory,
-		TargetRoot: resolved.TargetRoot,
+		TargetRoot: &targetRoot,
 	}
 	if !attachMounts(&buildCache, mounts) {
 		return nil
@@ -1515,13 +1380,13 @@ func MbxPrepare(target *core.TargetsTargetTemplate, session *core.SessionRecord,
 	return &buildCache
 }
 
-// attachMounts mounts the cache, and a relocated target root, read-write at
+// attachMounts mounts the cache, and a target root outside it, read-write at
 // the same absolute paths the host uses. An attached directory that already
 // covers one of those paths wins, and the session runs without the cache.
 func attachMounts(buildCache *core.SessionBuildCache, mounts *[]core.AdditionalMount) bool {
 	wanted := []string{buildCache.Directory}
-	if buildCache.TargetRoot != nil {
-		wanted = append(wanted, *buildCache.TargetRoot)
+	if root, ok := buildCache.MountedTargetRoot(); ok {
+		wanted = append(wanted, root)
 	}
 	for _, destination := range wanted {
 		for _, mount := range *mounts {
@@ -1555,16 +1420,6 @@ func HostForLocator(target *core.TargetsTargetLocator) (CacheHost, bool) {
 		return CacheHost{SSH: &ssh}, true
 	}
 	return CacheHost{}, false
-}
-
-// SyncMbxBinaryForContainer refreshes a new-scheme session's copy from the
-// host that owns its container.
-func SyncMbxBinaryForContainer(target *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (CachedMbxSync, error) {
-	host, ok := HostForLocator(target)
-	if !ok {
-		return nil, errors.New("build cache has no container host")
-	}
-	return SyncCurrentMbxBinary(host, directory, executor)
 }
 
 // semverVersion is a version as Rust's semver::Version holds it.

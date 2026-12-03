@@ -7,8 +7,6 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,59 +14,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestBlameReadsTheTargetCheckoutIncludingUncommittedLinesAndReportsErrors(t *testing.T) {
-	repo := t.TempDir()
-	testSupportGit(repo, "init", "-q")
-	testSupportGit(repo, "config", "user.name", "Test")
-	testSupportGit(repo, "config", "user.email", "test@example.test")
-	if err := os.WriteFile(filepath.Join(repo, "a.rs"), []byte("committed\nold\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	testSupportGit(repo, "add", "a.rs")
-	testSupportGit(repo, "commit", "-qm", "initial")
-	if err := os.WriteFile(filepath.Join(repo, "a.rs"), []byte("committed\nuncommitted\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	evidence, err := captureBlame(ctx, repo, "a.rs", 1, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if evidence.RelativePath != "a.rs" {
-		t.Fatalf("relative path = %s", evidence.RelativePath)
-	}
-	if !strings.Contains(evidence.Porcelain, "\tcommitted") {
-		t.Fatalf("porcelain = %s", evidence.Porcelain)
-	}
-	if !strings.Contains(evidence.Porcelain, "0000000000000000000000000000000000000000") {
-		t.Fatalf("porcelain = %s", evidence.Porcelain)
-	}
-	if _, err := captureBlame(ctx, repo, "missing.rs", 1, 1); err == nil {
-		t.Fatal("a missing file must fail")
-	}
-	if _, err := captureBlame(ctx, repo, "a.rs", 9, 10); err == nil {
-		t.Fatal("lines past the end must fail")
-	}
-}
-
 // TestDisconnectedControllerQueriesExpireAndReleaseCapacity: Rust runs this
 // on tokio's paused clock and advances it past QUERY_TIMEOUT; here the
 // endpoint's timeout is shortened instead.
 func TestDisconnectedControllerQueriesExpireAndReleaseCapacity(t *testing.T) {
 	endpoint := defaultHistoryEndpoint()
 	endpoint.queryTimeout = 2 * time.Second
-	query := core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20}
+	query := core.HistoryQueryGetSessionBrief{SessionID: "session", MaxChars: 16_000}
 	results := make(chan error, core.MaxPending)
 	for range core.MaxPending {
 		go func() {
-			_, err := endpoint.Query(context.Background(), query, "/")
+			_, err := endpoint.Query(context.Background(), query)
 			results <- err
 		}()
 	}
 	for len(endpoint.Requests()) != core.MaxPending {
 		time.Sleep(time.Millisecond)
 	}
-	_, err := endpoint.Query(context.Background(), query, "/")
+	_, err := endpoint.Query(context.Background(), query)
 	if err == nil || !strings.Contains(err.Error(), "too many") {
 		t.Fatalf("err = %v", err)
 	}
@@ -95,7 +58,7 @@ func TestHistoryRepliesAreDeliveredAndCancelledRequestsDoNotAccumulate(t *testin
 	}
 	pending := make(chan outcome, 1)
 	go func() {
-		result, err := endpoint.Query(context.Background(), request, "/")
+		result, err := endpoint.Query(context.Background(), request)
 		pending <- outcome{result, err}
 	}()
 	var requests []core.HistoryRequest
@@ -128,7 +91,7 @@ func TestHistoryRepliesAreDeliveredAndCancelledRequestsDoNotAccumulate(t *testin
 	ctx, cancel := context.WithCancel(context.Background())
 	cancelled := make(chan error, 1)
 	go func() {
-		_, err := endpoint.Query(ctx, core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20}, "/")
+		_, err := endpoint.Query(ctx, core.HistoryQueryGetSessionBrief{SessionID: "session", MaxChars: 16_000})
 		cancelled <- err
 	}()
 	for len(endpoint.Requests()) == 0 {
@@ -140,5 +103,157 @@ func TestHistoryRepliesAreDeliveredAndCancelledRequestsDoNotAccumulate(t *testin
 	}
 	if len(endpoint.Requests()) != 0 {
 		t.Fatal("a cancelled query must leave")
+	}
+}
+
+// Requests is Rust's test-only `requests`: the live queries for a
+// controller of this build's protocol.
+func (e *historyEndpoint) Requests() []core.HistoryRequest {
+	return e.RequestsForProtocol(core.RelayProtocolVersion)
+}
+
+func TestOlderControllersGetSearchHistoryFailedAndStillPollLegacyRequests(t *testing.T) {
+	endpoint := defaultHistoryEndpoint()
+	type outcome struct {
+		result core.HistoryResult
+		err    error
+	}
+	search := make(chan outcome, 1)
+	go func() {
+		result, err := endpoint.Query(context.Background(), core.HistoryQuerySearchHistory{
+			Query: "needle", Limit: 20, ContextMessages: 0, MaxChars: 16_000,
+		})
+		search <- outcome{result, err}
+	}()
+	legacy := make(chan outcome, 1)
+	go func() {
+		result, err := endpoint.Query(context.Background(), core.HistoryQuerySearchSessions{Query: "needle", Limit: 20})
+		legacy <- outcome{result, err}
+	}()
+	for len(endpoint.Requests()) != 2 {
+		time.Sleep(time.Millisecond)
+	}
+	older := core.RelaySearchHistoryProtocol - 1
+	listed := endpoint.RequestsForProtocol(older)
+	if len(listed) != 1 {
+		t.Fatalf("listed %d", len(listed))
+	}
+	if _, ok := listed[0].Query.(core.HistoryQuerySearchSessions); !ok {
+		t.Fatalf("%T", listed[0].Query)
+	}
+	// The reply serializes with only variants an older controller knows.
+	wire, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "search_history") {
+		t.Fatal(string(wire))
+	}
+	failed := <-search
+	if failed.err != nil {
+		t.Fatal(failed.err)
+	}
+	if !failed.result.IsError {
+		t.Fatal("the search was not failed")
+	}
+	var value map[string]any
+	if err := json.Unmarshal(failed.result.Value, &value); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := value["error"].(string)
+	if !strings.Contains(message, "requires controller relay protocol 92") {
+		t.Fatal(message)
+	}
+	if !strings.Contains(message, "connected controller uses 91") {
+		t.Fatal(message)
+	}
+	select {
+	case <-legacy:
+		t.Fatal("the legacy query finished before its answer")
+	default:
+	}
+	ok, err := json.Marshal(map[string]bool{"ok": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Complete(core.HistoryResult{RequestID: listed[0].RequestID, Value: ok, IsError: false})
+	answered := <-legacy
+	if answered.err != nil || answered.result.IsError {
+		t.Fatalf("%+v %v", answered.result, answered.err)
+	}
+	if len(endpoint.Requests()) != 0 {
+		t.Fatal("requests remain")
+	}
+}
+
+func TestProtocol92ControllersGetPlainReadsButFailProtocol94ReadsWithARetryHint(t *testing.T) {
+	endpoint := defaultHistoryEndpoint()
+	type outcome struct {
+		result core.HistoryResult
+		err    error
+	}
+	read := func(tail bool) chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			result, err := endpoint.Query(context.Background(), core.HistoryQueryReadSession{
+				SessionID: "session", Start: 0, Offset: 0, Role: nil, Limit: 20, MaxChars: 16_000,
+				Tail: tail, Before: nil, MaxMessageChars: nil,
+			})
+			done <- outcome{result, err}
+		}()
+		return done
+	}
+	plain := read(false)
+	tailed := read(true)
+	for len(endpoint.Requests()) != 2 {
+		time.Sleep(time.Millisecond)
+	}
+	listed := endpoint.RequestsForProtocol(core.RelaySearchHistoryProtocol)
+	if len(listed) != 1 {
+		t.Fatalf("listed %d", len(listed))
+	}
+	// Plain reads serialize without the protocol-94 keys an older
+	// controller rejects.
+	wire, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "tail") || strings.Contains(string(wire), "max_message_chars") {
+		t.Fatal(string(wire))
+	}
+	failed := <-tailed
+	if failed.err != nil {
+		t.Fatal(failed.err)
+	}
+	if !failed.result.IsError {
+		t.Fatal("the tail read was not failed")
+	}
+	var value map[string]any
+	if err := json.Unmarshal(failed.result.Value, &value); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := value["error"].(string)
+	for _, want := range []string{
+		"requires controller relay protocol 94",
+		"connected controller uses 92",
+		"retry without tail, before, max_message_chars",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("%q lacks %q", message, want)
+		}
+	}
+	select {
+	case <-plain:
+		t.Fatal("the plain read finished before its answer")
+	default:
+	}
+	ok, err := json.Marshal(map[string]bool{"ok": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Complete(core.HistoryResult{RequestID: listed[0].RequestID, Value: ok, IsError: false})
+	answered := <-plain
+	if answered.err != nil || answered.result.IsError {
+		t.Fatalf("%+v %v", answered.result, answered.err)
 	}
 }

@@ -1,4 +1,4 @@
-// Port of brokk-sessionwiki 0.34.28 src/adapters/claude_code.rs.
+// Port of brokk-sessionwiki 0.34.30 src/adapters/claude_code.rs.
 
 package brokksessionwiki
 

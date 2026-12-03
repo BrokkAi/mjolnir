@@ -1,0 +1,197 @@
+// Port of mj-core/src/ec2_records.rs.
+//
+// Reader for the local EC2 provisioning records that `mj ec2 create` writes
+// to `<config_dir>/ec2/<operation>/resources.json`.
+//
+// These records are the only authority for which EC2 instance backs an SSH
+// host: a direct Move never asks a remote host about itself (IMDS would be
+// answered by whatever the host, or a container on it, chooses to say).
+
+package core
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Ec2RecordsDir is the directory holding one `<operation>/resources.json`
+// record per managed host.
+func Ec2RecordsDir() string {
+	return filepath.Join(ConfigDir(), "ec2")
+}
+
+// Ec2InstanceRef is the EC2 instance behind a target and where to reach the
+// AWS API for it.
+type Ec2InstanceRef struct {
+	InstanceID string
+	Region     string
+	AwsProfile *string
+}
+
+// ec2StoredState mirrors `mj ec2`'s record state; legacy records without one
+// are active.
+type ec2StoredState string
+
+const (
+	ec2StoredStatePreparing ec2StoredState = "preparing"
+	ec2StoredStateActive    ec2StoredState = "active"
+	ec2StoredStateCleanedUp ec2StoredState = "cleaned_up"
+)
+
+type ec2StoredRecord struct {
+	operation  string
+	region     string
+	awsProfile *string
+	instanceID *string
+	state      ec2StoredState
+}
+
+// decodeEc2StoredRecord reads a record as serde does: operation and region
+// are required strings, aws_profile and instance_id may be absent or null,
+// state defaults to active, and other members are ignored.
+func decodeEc2StoredRecord(data []byte) (ec2StoredRecord, bool) {
+	// serde refuses a field given twice; a repeated unknown member is
+	// ignored.
+	members, err := serdeObjectMembers(data, []string{"operation", "region", "aws_profile", "instance_id", "state"})
+	if err != nil || members == nil {
+		return ec2StoredRecord{}, false
+	}
+	required := func(name string) (string, bool) {
+		raw, ok := members[name]
+		if !ok || string(bytes.TrimSpace(raw)) == "null" {
+			return "", false
+		}
+		var value string
+		return value, json.Unmarshal(raw, &value) == nil
+	}
+	optional := func(name string) (*string, bool) {
+		raw, ok := members[name]
+		if !ok || string(bytes.TrimSpace(raw)) == "null" {
+			return nil, true
+		}
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return nil, false
+		}
+		return &value, true
+	}
+	var record ec2StoredRecord
+	var ok bool
+	if record.operation, ok = required("operation"); !ok {
+		return ec2StoredRecord{}, false
+	}
+	if record.region, ok = required("region"); !ok {
+		return ec2StoredRecord{}, false
+	}
+	if record.awsProfile, ok = optional("aws_profile"); !ok {
+		return ec2StoredRecord{}, false
+	}
+	if record.instanceID, ok = optional("instance_id"); !ok {
+		return ec2StoredRecord{}, false
+	}
+	record.state = ec2StoredStateActive
+	if _, present := members["state"]; present {
+		state, ok := required("state")
+		if !ok {
+			return ec2StoredRecord{}, false
+		}
+		switch ec2StoredState(state) {
+		case ec2StoredStatePreparing, ec2StoredStateActive, ec2StoredStateCleanedUp:
+			record.state = ec2StoredState(state)
+		default:
+			return ec2StoredRecord{}, false
+		}
+	}
+	return record, true
+}
+
+// LookupEc2HostForLocator is the EC2 instance behind locator, from the local
+// records in Ec2RecordsDir.
+func LookupEc2HostForLocator(locator *TargetsTargetLocator) (Ec2InstanceRef, bool) {
+	return LookupEc2HostForLocatorIn(locator, Ec2RecordsDir())
+}
+
+// LookupEc2HostForLocatorIn is LookupEc2HostForLocator against an explicit
+// records root.
+func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string) (Ec2InstanceRef, bool) {
+	switch locator.Kind {
+	case TargetsTargetLocatorAwsEc2:
+		found := Ec2InstanceRef{InstanceID: locator.InstanceID, Region: locator.Region}
+		if locator.Profile != "" {
+			profile := locator.Profile
+			found.AwsProfile = &profile
+		}
+		return found, true
+	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare:
+		for _, identity := range SSHIdentityFiles(locator.SSH) {
+			if found, ok := ec2RecordForIdentity(identity, recordsRoot); ok {
+				return found, true
+			}
+		}
+	}
+	return Ec2InstanceRef{}, false
+}
+
+// SSHIdentityFiles is the identity files named by `-i <path>` or `-i<path>`
+// in ssh's arguments.
+func SSHIdentityFiles(ssh *SshTarget) []string {
+	if ssh == nil {
+		return nil
+	}
+	var files []string
+	for index := 0; index < len(ssh.SSHArgs); index++ {
+		arg := ssh.SSHArgs[index]
+		if arg == "-i" {
+			if index+1 < len(ssh.SSHArgs) {
+				index++
+				files = append(files, ssh.SSHArgs[index])
+			}
+		} else if path, ok := strings.CutPrefix(arg, "-i"); ok && path != "" {
+			files = append(files, path)
+		}
+	}
+	return files
+}
+
+func ec2RecordForIdentity(identity, recordsRoot string) (Ec2InstanceRef, bool) {
+	// Paths compare by components, as Rust's Path does: `.` is dropped and
+	// `..` is kept, never resolved.
+	components := statePathComponents(identity)
+	if len(components) < 3 || components[len(components)-1] != "id_ed25519" {
+		return Ec2InstanceRef{}, false
+	}
+	operation := components[len(components)-2]
+	// Only a key directly inside the records root names a record; this also
+	// rejects `..` components, which never compare equal to the root.
+	if operation == ".." || operation == "/" ||
+		!slices.Equal(components[:len(components)-2], statePathComponents(recordsRoot)) {
+		return Ec2InstanceRef{}, false
+	}
+	// The record beside the key: the key's parent built from its
+	// components, as Path::parent and join do, without cleaning `..`.
+	data, err := os.ReadFile(ec2ComponentsPath(components[:len(components)-1]) + string(filepath.Separator) + "resources.json")
+	if err != nil {
+		return Ec2InstanceRef{}, false
+	}
+	record, ok := decodeEc2StoredRecord(data)
+	if !ok || record.operation != operation || record.state != ec2StoredStateActive {
+		return Ec2InstanceRef{}, false
+	}
+	if record.instanceID == nil || *record.instanceID == "" {
+		return Ec2InstanceRef{}, false
+	}
+	return Ec2InstanceRef{InstanceID: *record.instanceID, Region: record.region, AwsProfile: record.awsProfile}, true
+}
+
+// ec2ComponentsPath is the path whose Path::components are components (the
+// root as "/"), kept as written: `..` is not resolved.
+func ec2ComponentsPath(components []string) string {
+	if len(components) > 0 && components[0] == "/" {
+		return "/" + strings.Join(components[1:], string(filepath.Separator))
+	}
+	return strings.Join(components, string(filepath.Separator))
+}

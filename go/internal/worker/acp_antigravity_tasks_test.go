@@ -3,11 +3,14 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func antigravityVarint(n uint64, out *[]byte) {
@@ -74,6 +77,134 @@ func antigravityRefresh(t *testing.T, follower *AntigravityStateFollower) Antigr
 		t.Fatal(err)
 	}
 	return snapshot
+}
+
+// antigravityReadTasks reads a task database's running tasks on its own
+// connection (Rust: a cfg(test) read_tasks).
+func antigravityReadTasks(path string) ([]AntigravityBackgroundTask, error) {
+	database, err := antigravityOpenReadonly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer database.close()
+	return antigravityReadTasksConn(database.conn)
+}
+
+// setBusyTimeout shortens how long the follower waits for a locked
+// database, including on the connections it already holds (Rust: a
+// cfg(test) method).
+func (f *AntigravityStateFollower) setBusyTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	f.busyTimeout = timeout
+	pragma := fmt.Sprintf("PRAGMA busy_timeout = %d", timeout.Milliseconds())
+	if f.tasks != nil {
+		if _, err := f.tasks.conn.ExecContext(context.Background(), pragma); err != nil {
+			t.Fatalf("configure test task busy timeout: %v", err)
+		}
+	}
+	if f.summary != nil {
+		if _, err := f.summary.conn.ExecContext(context.Background(), pragma); err != nil {
+			t.Fatalf("configure test summary busy timeout: %v", err)
+		}
+	}
+}
+
+func antigravityRefreshPending(t *testing.T, follower *AntigravityStateFollower) (AntigravitySnapshot, AntigravityRefreshCursor) {
+	t.Helper()
+	snapshot, cursor, err := follower.RefreshPending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot, cursor
+}
+
+func antigravityInt64Equal(left, right *int64) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
+}
+
+func TestAntigravityTaskDataVersionTracksWalCommitsAndRejectedCursors(t *testing.T) {
+	temp := t.TempDir()
+	path := filepath.Join(antigravityDirs(t, temp), "conversations/c1.db")
+	writer := antigravityOpenWriter(t, path)
+	antigravityExec(t, writer, "PRAGMA journal_mode=WAL; CREATE TABLE steps (idx INTEGER,status INTEGER,task_details BLOB);")
+	follower := NewAntigravityStateFollower(temp, "c1")
+	t.Cleanup(follower.Close)
+	antigravityRefresh(t, follower)
+	initial := follower.cursor.taskDataVersion
+	if tasks := antigravityRefresh(t, follower).RunningTasks; len(tasks) != 0 {
+		t.Fatalf("running tasks %+v", tasks)
+	}
+	if !antigravityInt64Equal(initial, follower.cursor.taskDataVersion) {
+		t.Fatalf("data_version %v, want %v", follower.cursor.taskDataVersion, initial)
+	}
+	antigravityExec(t, writer, "INSERT INTO steps VALUES (1,2,?1)", []byte("\x0a\x04task"))
+	snapshot, rejected := antigravityRefreshPending(t, follower)
+	if len(snapshot.RunningTasks) != 1 {
+		t.Fatalf("running tasks %+v", snapshot.RunningTasks)
+	}
+	if antigravityInt64Equal(initial, rejected.taskDataVersion) {
+		t.Fatal("the commit did not change data_version")
+	}
+	if !antigravityInt64Equal(initial, follower.cursor.taskDataVersion) {
+		t.Fatal("a pending read acknowledged its data_version")
+	}
+	// A rejected read must not acknowledge its data_version.
+	snapshot, accepted := antigravityRefreshPending(t, follower)
+	if len(snapshot.RunningTasks) != 1 {
+		t.Fatalf("running tasks %+v", snapshot.RunningTasks)
+	}
+	if !antigravityInt64Equal(rejected.taskDataVersion, accepted.taskDataVersion) {
+		t.Fatalf("data_version %v, want %v", accepted.taskDataVersion, rejected.taskDataVersion)
+	}
+	follower.CommitRefresh(accepted)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(filepath.Dir(path), "c1.old")); err != nil {
+		t.Fatal(err)
+	}
+	replacement := antigravityOpenWriter(t, path)
+	antigravityExec(t, replacement, "CREATE TABLE steps (idx INTEGER,status INTEGER,task_details BLOB);")
+	if tasks := antigravityRefresh(t, follower).RunningTasks; len(tasks) != 0 {
+		t.Fatalf("running tasks %+v", tasks)
+	}
+	if err := replacement.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if antigravityRefresh(t, follower).ConversationDBPresent {
+		t.Fatal("a removed task database is present")
+	}
+	if follower.cursor.taskDataVersion != nil {
+		t.Fatalf("data_version %v", *follower.cursor.taskDataVersion)
+	}
+}
+
+func TestAntigravityShortExclusiveLockClearsInsideBusyTimeout(t *testing.T) {
+	temp := t.TempDir()
+	path := filepath.Join(antigravityDirs(t, temp), "conversations/c1.db")
+	writer := antigravityOpenWriter(t, path)
+	antigravityExec(t, writer, "CREATE TABLE steps (idx INTEGER,status INTEGER,task_details BLOB); BEGIN EXCLUSIVE")
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		_, err := writer.Exec("ROLLBACK")
+		released <- err
+	}()
+	follower := NewAntigravityStateFollower(temp, "c1")
+	t.Cleanup(follower.Close)
+	_, _, err := follower.RefreshPending()
+	if releaseErr := <-released; releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAntigravityWalDataVersionOnlyAdvancesSummaryForTheParentRow(t *testing.T) {

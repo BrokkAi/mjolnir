@@ -1,0 +1,45 @@
+// Port of the tests in mj-checkpoint/src/checkpoint/native_scan.rs.
+
+package checkpoint
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func TestAntigravityCaptureRequiresItsOwnConversationAndKeepsLegacyPayload(t *testing.T) {
+	home := t.TempDir()
+	id := "literal-id"
+	brain := core.Join(antigravityBrain, id)
+	log := core.Join(brain, "transcript.jsonl")
+	other := core.Join(antigravityConversations, "other.pb")
+	for _, directory := range []string{brain, antigravityConversations} {
+		if err := os.MkdirAll(filepath.Join(home, directory), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, log), []byte("transcript"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, other), []byte("unrelated conversation"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := CollectNativeArtifacts(core.HarnessKindAntigravity, home, id, false)
+	if err == nil || !strings.Contains(err.Error(), NoSessionArtifacts) {
+		t.Fatalf("collect without the conversation: %v", err)
+	}
+
+	conversation := core.Join(antigravityConversations, id+".pb")
+	if err := os.WriteFile(filepath.Join(home, conversation), []byte("legacy conversation"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	artifacts := checkpointMust(CollectNativeArtifacts(core.HarnessKindAntigravity, home, id, false))(t)
+	if got, want := nativeArtifactPaths(artifacts), []string{log, conversation}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("artifacts %q, want %q", got, want)
+	}
+}

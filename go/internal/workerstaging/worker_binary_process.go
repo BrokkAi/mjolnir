@@ -382,6 +382,13 @@ func StartWorker(owner *store.WorkerPermit, executor core.CommandExecutor, locat
 // just automatic upgrades. ctx is the context the owner's restart records
 // are written under (Rust: worker_lifecycle's task-local).
 func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig) error {
+	return StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, locator, workerRoot, github, nil)
+}
+
+// StartWorkerDurablyWithAwsProfile is StartWorkerDurably that first binds
+// the staged AWS profile to the boot, when stagedAwsProfile is non-nil (it
+// may point at nil, which clears the pin).
+func StartWorkerDurablyWithAwsProfile(ctx context.Context, owner *store.WorkerPermit, target core.TargetLocator, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, github *core.GithubConfig, stagedAwsProfile **string) error {
 	if err := owner.VerifyTarget(target); err != nil {
 		return err
 	}
@@ -434,6 +441,11 @@ func StartWorkerDurably(ctx context.Context, owner *store.WorkerPermit, target c
 	if phase == nil || *phase != store.WorkerRestartPhaseSwapping {
 		return errors.New("worker replacement has already launched")
 	}
+	if stagedAwsProfile != nil {
+		if err := store.RecordWorkerRestartAwsProfile(ctx, id, owner.OperationID(), *stagedAwsProfile); err != nil {
+			return err
+		}
+	}
 	if err := StartWorker(owner, executor, locator, workerRoot, github); err != nil {
 		return err
 	}
@@ -446,37 +458,19 @@ func StartWorkerCommand(locator *core.TargetsTargetLocator, workerRoot string) c
 	// A launch attempt cannot touch the incumbent's diagnostics or socket.
 	// The worker installs worker.log only after claiming worker.lock.
 	attemptLog := "hel_launch_log=$(mktemp " + core.PosixQuote(workerRoot) + "/worker-launch.XXXXXXXX) || exit $?; "
-	run := core.JoinRemoteCommand([]string{binary, "worker", "run", "--root", workerRoot, "--config", config})
-	detachedScript := attemptLog + "nohup " + run + " >\"$hel_launch_log\" 2>&1 </dev/null &"
-	// Even a loader failure is retained in the attempt-specific log.
-	execScript := attemptLog + "exec " + run + " >\"$hel_launch_log\" 2>&1"
+	worker := core.JoinRemoteCommand([]string{binary, "worker", "run", "--root", workerRoot, "--config", config})
 	var command core.CommandSpec
-	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalBare:
-		// The worker this launches outlives the launch, so completion must
-		// not signal the process group it inherited from this shell.
-		command = core.NewCommandSpec("sh", []string{"-c", detachedScript})
-		command.Detaches = true
-	case core.TargetsTargetLocatorLocalPodman:
-		command = core.NewCommandSpec("podman", []string{"exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
-	case core.TargetsTargetLocatorLocalDocker:
-		command = core.NewCommandSpec("docker", []string{"exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
-	case core.TargetsTargetLocatorAppleContainer:
-		command = core.NewCommandSpec("container", []string{"exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
-		command = core.SSHCommand(core.SshTrafficClassControl, locator.SSH, []string{"sh", "-c", detachedScript})
-	case core.TargetsTargetLocatorSshPodman:
-		command = core.SSHCommand(core.SshTrafficClassControl, locator.SSH,
-			[]string{"podman", "exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
-	case core.TargetsTargetLocatorSshDocker:
-		command = core.SSHCommand(core.SshTrafficClassControl, locator.SSH,
-			[]string{"docker", "exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
-	case core.TargetsTargetLocatorSshAppleContainer:
-		command = core.SSHCommand(core.SshTrafficClassControl, locator.SSH,
-			[]string{"container", "exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
-	case core.TargetsTargetLocatorSshNitro:
-		command = core.SSHEngineCommand(core.SshTrafficClassControl, locator.SSH, core.MicrovmEngine,
-			[]string{"exec", "--detach", locator.ContainerID, "sh", "-c", execScript})
+	if endpoint, ok := locator.ContainerEndpoint(); ok {
+		// Even a loader failure is retained in the attempt-specific log.
+		script := attemptLog + "exec " + worker + " >\"$hel_launch_log\" 2>&1"
+		command = endpoint.HostCommand(core.SshTrafficClassControl, core.EngineCommand(endpoint.Engine,
+			[]string{"exec", "--detach", endpoint.ContainerID, "sh", "-c", script}))
+	} else {
+		script := attemptLog + "nohup " + worker + " >\"$hel_launch_log\" 2>&1 </dev/null &"
+		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script})
+		// A local worker outlives the launch shell and inherits its process
+		// group.
+		command.Detaches = locator.Kind == core.TargetsTargetLocatorLocalBare
 	}
 	// Everything before this moves data into the target and reports as
 	// Sync. Start begins here, with the daemon launch.

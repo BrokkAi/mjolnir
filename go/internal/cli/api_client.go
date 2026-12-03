@@ -97,6 +97,9 @@ type apiClient struct {
 	// stderr outside tests.
 	waitNotice func(line string)
 	http       *http.Client
+	// sshLease keeps an SSH daemon's forward alive while this client is
+	// reachable.
+	sshLease *client.SshLease
 }
 
 // apiRequest is one request to send, as a reqwest RequestBuilder holds it.
@@ -171,10 +174,6 @@ func (r *apiRequest) fullURL() string {
 	if len(r.query) == 0 {
 		return r.url
 	}
-	encoded := make([]string, len(r.query))
-	for index, pair := range r.query {
-		encoded[index] = formURLEncode(pair[0]) + "=" + formURLEncode(pair[1])
-	}
 	separator := "?"
 	if strings.Contains(r.url, "?") {
 		separator = "&"
@@ -182,24 +181,7 @@ func (r *apiRequest) fullURL() string {
 			separator = ""
 		}
 	}
-	return r.url + separator + strings.Join(encoded, "&")
-}
-
-// formURLEncode is form_urlencoded::byte_serialize, as reqwest's `query`
-// writes each name and value.
-func formURLEncode(text string) string {
-	var encoded strings.Builder
-	for index := 0; index < len(text); index++ {
-		switch b := text[index]; {
-		case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9', b == '*', b == '-', b == '.', b == '_':
-			encoded.WriteByte(b)
-		case b == ' ':
-			encoded.WriteByte('+')
-		default:
-			fmt.Fprintf(&encoded, "%%%02X", b)
-		}
-	}
-	return encoded.String()
+	return r.url + separator + core.FormURLEncodePairs(r.query)
 }
 
 // apiClientConnect resolves the daemon's viewer URL and the bearer token,
@@ -225,7 +207,7 @@ func apiClientConnect(ctx context.Context) (*apiClient, error) {
 		}
 		instanceID := identity.InstanceID
 		daemonReady := time.Since(started)
-		connected, err := apiClientConnectTo(ctx, daemon)
+		connected, err := apiClientConnectTo(ctx, daemon, &identity)
 		daemon.Close()
 		if err == nil {
 			// A slow command after a handoff has to say whether it waited
@@ -282,52 +264,33 @@ func apiClientConnectRunning(ctx context.Context) (*apiClient, error) {
 		return nil, err
 	}
 	defer daemon.Close()
-	return apiClientConnectTo(ctx, daemon)
-}
-
-func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient) (*apiClient, error) {
-	access, err := WaitForWebAccess(ctx, daemon)
-	if err != nil {
-		return nil, err
-	}
-	ready, ok := access.(client.WebViewerAccessReady)
-	if !ok {
-		panic("wait_for_web_access returns only Ready")
-	}
-	viewerURL := ready.ViewerURL
-	var resolver *viewerResolver
-	if connector := daemon.Connector(); connector != nil && connector.IsSSH() {
-		if err := connector.ValidateViewerURL(ctx, viewerURL); err != nil {
-			return nil, err
-		}
-	} else {
-		if ready.LocalAddress == nil {
-			return nil, errors.New("the daemon did not publish a local web viewer address; restart the daemon")
-		}
-		viewerURL, resolver, err = routeViewerToLocalSocket(ready.ViewerURL, *ready.LocalAddress)
-		if err != nil {
-			return nil, err
-		}
-	}
-	http, err := httpClient(ready.CertificateSha256, resolver)
-	if err != nil {
-		return nil, err
-	}
-	if err := probeAPI(ctx, http, viewerURL); err != nil {
-		return nil, err
-	}
-	token, err := daemon.APICredential(ctx)
-	if err != nil {
-		return nil, err
-	}
-	api := apiClientWithHTTP(viewerURL, token, http)
 	identity, err := daemon.Identity(ctx)
 	if err != nil {
 		return nil, err
 	}
-	api.onClientFilesystem = daemon.SharesClientFilesystem(identity)
+	return apiClientConnectTo(ctx, daemon, &identity)
+}
+
+func apiClientConnectTo(ctx context.Context, daemon *client.DaemonClient, identity *client.DaemonIdentity) (*apiClient, error) {
+	baseURL, token, direct, err := daemon.DirectAPIEndpoint(identity)
+	if err != nil {
+		return nil, err
+	}
+	if !direct {
+		return nil, errors.New("the daemon did not publish its loopback HTTP API endpoint; restart the daemon")
+	}
+	http, err := httpClient(nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := probeAPI(ctx, http, baseURL); err != nil {
+		return nil, err
+	}
+	api := apiClientWithHTTP(baseURL, token, http)
+	api.onClientFilesystem = daemon.SharesClientFilesystem(*identity)
 	instance := identity.InstanceID
 	api.instance = &instance
+	api.sshLease = daemon.SSHLease()
 	return api, nil
 }
 
@@ -983,6 +946,10 @@ func (c *apiClient) export(ctx context.Context, sessionID string, request *serve
 	}
 	defer response.Body.Close()
 	contentType := headerText(response.Header, "Content-Type")
+	var notice *string
+	if values := response.Header.Values(server.ExportNoticeHeader); len(values) > 0 && headerValueIsVisible(values[0]) {
+		notice = &values[0]
+	}
 	bytes, err := io.ReadAll(response.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read the export: %w", err)
@@ -994,7 +961,7 @@ func (c *apiClient) export(ctx context.Context, sessionID string, request *serve
 		}
 		return exportResultBranch{branch: pushed}, nil
 	}
-	return exportResultBytes{bytes: bytes}, nil
+	return exportResultBytes{bytes: bytes, notice: notice}, nil
 }
 
 // apiClientSuspendPreflightQuery is Rust's
@@ -1262,111 +1229,6 @@ func (t userAgentTransport) RoundTrip(request *http.Request) (*http.Response, er
 	return t.inner.RoundTrip(request)
 }
 
-// routeViewerToLocalSocket preserves a DNS authority for HTTP Host and TLS
-// SNI while sending the connection to the daemon-published local listener.
-func routeViewerToLocalSocket(viewerURL string, localAddress netip.AddrPort) (string, *viewerResolver, error) {
-	parsed, err := url.Parse(viewerURL)
-	if err != nil || parsed.Scheme == "" || !parsed.IsAbs() {
-		if err == nil {
-			err = errors.New("relative URL without a base")
-		}
-		return "", nil, fmt.Errorf("parse web viewer URL: %w", err)
-	}
-	normalizeViewerURL(parsed)
-	port, ok := urlPortOrKnownDefault(parsed)
-	if !ok {
-		return "", nil, errors.New("web viewer URL has no known port")
-	}
-	if port != localAddress.Port() {
-		return "", nil, fmt.Errorf("web viewer URL port %d does not match its local listener port %d", port, localAddress.Port())
-	}
-	host := parsed.Hostname()
-	if host == "" {
-		return "", nil, errors.New("web viewer URL has no host")
-	}
-	local := localAddress.Addr()
-	var resolver *viewerResolver
-	if ip, err := netip.ParseAddr(host); err == nil && !strings.Contains(host, "%") {
-		switch {
-		case ip.Is4() && ip.IsUnspecified():
-			if !local.Is4() {
-				return "", nil, errors.New("web viewer wildcard host and local listener use different address families")
-			}
-			setURLIPHost(parsed, local)
-		case ip.Is6() && ip.IsUnspecified():
-			if !local.Is6() {
-				return "", nil, errors.New("web viewer wildcard host and local listener use different address families")
-			}
-			setURLIPHost(parsed, local)
-		default:
-			if local != ip {
-				return "", nil, errors.New("web viewer URL address does not match its local listener address")
-			}
-		}
-	} else {
-		resolver = &viewerResolver{host: host, address: localAddress}
-	}
-	return parsed.String(), resolver, nil
-}
-
-// urlSpecialPorts are the url crate's default ports of the special schemes.
-var urlSpecialPorts = map[string]uint16{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
-
-// normalizeViewerURL serializes a parsed URL as the url crate does: a lower
-// case domain, no default port, `/` for an empty path of a special scheme,
-// and an IPv6 host in its canonical form.
-func normalizeViewerURL(parsed *url.URL) {
-	host := parsed.Hostname()
-	port := parsed.Port()
-	if defaultPort, special := urlSpecialPorts[strings.ToLower(parsed.Scheme)]; special {
-		if port == strconv.Itoa(int(defaultPort)) {
-			port = ""
-		}
-		if parsed.Path == "" && parsed.Opaque == "" {
-			parsed.Path = "/"
-		}
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		host = ip.String()
-		if ip.Is6() {
-			host = "[" + host + "]"
-		}
-	} else {
-		host = strings.ToLower(host)
-	}
-	if port != "" {
-		parsed.Host = host + ":" + port
-	} else {
-		parsed.Host = host
-	}
-}
-
-// urlPortOrKnownDefault is the url crate's `port_or_known_default`.
-func urlPortOrKnownDefault(parsed *url.URL) (uint16, bool) {
-	if text := parsed.Port(); text != "" {
-		port, err := strconv.ParseUint(text, 10, 16)
-		if err != nil {
-			return 0, false
-		}
-		return uint16(port), true
-	}
-	port, ok := urlSpecialPorts[strings.ToLower(parsed.Scheme)]
-	return port, ok
-}
-
-// setURLIPHost is the url crate's `set_ip_host`, keeping the port.
-func setURLIPHost(parsed *url.URL, ip netip.Addr) {
-	host := ip.String()
-	if ip.Is6() {
-		host = "[" + host + "]"
-	}
-	if port := parsed.Port(); port != "" {
-		parsed.Host = host + ":" + port
-	} else {
-		parsed.Host = host
-	}
-}
-
 // probeAPI proves the route exists before a token is read: an
 // unauthenticated versioned 401 is enough.
 func probeAPI(ctx context.Context, httpClient *http.Client, baseURL string) error {
@@ -1520,7 +1382,12 @@ type exportResult interface{ isExportResult() }
 
 type exportResultBranch struct{ branch server.PushedBranch }
 
-type exportResultBytes struct{ bytes []byte }
+// exportResultBytes is a patch or bundle, with the line the daemon added
+// about what the patch is relative to, if any.
+type exportResultBytes struct {
+	bytes  []byte
+	notice *string
+}
 
 func (exportResultBranch) isExportResult() {}
 func (exportResultBytes) isExportResult()  {}

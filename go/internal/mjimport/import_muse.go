@@ -116,7 +116,11 @@ func museLocate(sessionsRoot string, selection ClaudeSessionSelection) (LocatedN
 		return LocatedNativeSession{}, fmt.Errorf("Muse session %s has an active or incomplete turn; wait for its native terminal event before importing",
 			core.RustDebugString(summary.nativeSessionID))
 	}
-	return LocatedNativeSession{NativeSessionID: candidate.nativeSessionID, SourcePath: candidate.sessionPath}, nil
+	return LocatedNativeSession{
+		NativeSessionID: candidate.nativeSessionID,
+		SourcePath:      candidate.sessionPath,
+		ModifiedAt:      candidate.modifiedAt,
+	}, nil
 }
 
 // museScan is Rust's `muse::scan`. It scans only
@@ -380,7 +384,7 @@ func museSummaryFromRecords(path string, records []checkpoint.MuseRecord) (museS
 	if err := core.ValidateID("Muse session", nativeSessionID); err != nil {
 		return museSummary{}, err
 	}
-	if !filepath.IsAbs(cwd) {
+	if !core.IsAbsoluteOnHostOrTarget(cwd) {
 		return museSummary{}, errors.New("Muse workspace root is not absolute")
 	}
 	for index := range records {

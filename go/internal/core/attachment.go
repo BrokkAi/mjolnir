@@ -1,8 +1,6 @@
 // Port of mj-core/src/attachment.rs.
 //
-// Session-private immutable image blobs. Internal image references are
-// resolved only at the ACP boundary; image bytes never belong in durable
-// relay commands.
+// Session-private immutable attachment blobs resolved at the ACP boundary.
 
 package core
 
@@ -16,17 +14,25 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
+	"unicode"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 )
 
 const MaxImages = 10
 const MaxImageBytes = 700 * 1024
+const MaxFiles = 10
+
+// MaxFileBytes: a 5 MiB payload expands to about 6.67 MiB in base64, leaving
+// room for the JSON envelope within the relay's MaxFrameBytes (8 MiB).
+const MaxFileBytes = 5 * 1024 * 1024
 const AttachmentDir = "attachments"
 const ArchiveAttachmentDir = "mj-attachments"
 const uriPrefix = "mj-attachment:"
+const fileURIPrefix = "mj-file-attachment:"
 
 type AttachmentRef struct {
 	Sha256   string `json:"sha256"`
@@ -150,6 +156,224 @@ func (r *AttachmentRef) ContentBlock() acp.ContentBlock {
 	return acp.ContentBlock{Image: &acp.ImageContent{Data: "", MimeType: r.MimeType, URI: &uri}}
 }
 
+type FileAttachmentRef struct {
+	Sha256   string `json:"sha256"`
+	Filename string `json:"filename"`
+	MimeType string `json:"mime_type"`
+	Size     int    `json:"size"`
+}
+
+func (r *FileAttachmentRef) UnmarshalJSON(data []byte) error {
+	type plain FileAttachmentRef
+	// serde refuses null for every member; encoding/json would leave the
+	// field at its zero value.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err == nil {
+		if err := relayRejectNullFields(members, reflect.TypeOf(plain{}), nil); err != nil {
+			return err
+		}
+	}
+	if err := transcriptStrictDecode(data, (*plain)(r), true); err != nil {
+		return err
+	}
+	if r.Size < 0 {
+		return fmt.Errorf("invalid value: integer `%d`, expected usize", r.Size)
+	}
+	return nil
+}
+
+// SanitizeFilename reduces name to one safe path segment: its last
+// component, without a drive prefix, control characters or colons, trimmed
+// and at most 128 bytes long (keeping its extension). An empty or dot-only
+// result is "attachment".
+func SanitizeFilename(name string) string {
+	const maxFilenameBytes = 128
+	if index := strings.LastIndexAny(name, "/\\"); index >= 0 {
+		name = name[index+1:]
+	}
+	if len(name) >= 2 && name[1] == ':' && (name[0] >= 'a' && name[0] <= 'z' || name[0] >= 'A' && name[0] <= 'Z') {
+		name = name[2:]
+	}
+	var cleaned strings.Builder
+	for _, ch := range name {
+		if ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		if ch == ':' {
+			ch = '_'
+		}
+		cleaned.WriteRune(ch)
+	}
+	name = strings.TrimSpace(cleaned.String())
+	if name == "" || name == "." || name == ".." {
+		return "attachment"
+	}
+	if len(name) <= maxFilenameBytes {
+		return name
+	}
+	stem, extension := name, ""
+	if index := strings.LastIndexByte(name, '.'); index > 0 && len(name)-index < maxFilenameBytes {
+		stem, extension = name[:index], name[index:]
+	}
+	end := maxFilenameBytes - len(extension)
+	if end >= len(stem) {
+		end = len(stem)
+	} else {
+		for end > 0 && !utf8RuneStart(stem[end]) {
+			end--
+		}
+	}
+	truncated := strings.TrimRightFunc(stem[:end], unicode.IsSpace) + extension
+	if truncated == "" || truncated == "." || truncated == ".." {
+		return "attachment"
+	}
+	return truncated
+}
+
+// fileAttachmentMimeHasControl is Rust's `chars().any(char::is_control)`.
+func fileAttachmentMimeHasControl(mimeType string) bool {
+	return strings.IndexFunc(mimeType, unicode.IsControl) >= 0
+}
+
+func NewFileAttachmentRef(bytes []byte, filename, mimeType string) (FileAttachmentRef, error) {
+	if fileAttachmentMimeHasControl(mimeType) {
+		return FileAttachmentRef{}, errors.New("invalid file attachment MIME type")
+	}
+	if len(bytes) > MaxFileBytes {
+		return FileAttachmentRef{}, errors.New("file attachment exceeds 5 MiB")
+	}
+	reference := FileAttachmentRef{
+		Sha256:   LowerHex(attachmentDigest(bytes)),
+		Filename: SanitizeFilename(filename),
+		MimeType: strings.TrimSpace(mimeType),
+		Size:     len(bytes),
+	}
+	if err := reference.Verify(bytes); err != nil {
+		return FileAttachmentRef{}, err
+	}
+	return reference, nil
+}
+
+func (r *FileAttachmentRef) Validate() error {
+	if !attachmentIsDigest(r.Sha256) {
+		return errors.New("invalid attachment digest")
+	}
+	if r.Size > MaxFileBytes {
+		return errors.New("file attachment exceeds 5 MiB")
+	}
+	if r.Filename != SanitizeFilename(r.Filename) {
+		return errors.New("invalid attachment filename")
+	}
+	if !(r.MimeType != "" && len(r.MimeType) <= 128 && strings.TrimSpace(r.MimeType) == r.MimeType &&
+		!fileAttachmentMimeHasControl(r.MimeType)) {
+		return errors.New("invalid file attachment MIME type")
+	}
+	return nil
+}
+
+func (r *FileAttachmentRef) Verify(data []byte) error {
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	if len(data) != r.Size || LowerHex(attachmentDigest(data)) != r.Sha256 {
+		return errors.New("attachment data does not match its digest or size")
+	}
+	return nil
+}
+
+func (r *FileAttachmentRef) URI() string {
+	encoded, err := transcriptMarshal(r)
+	if err != nil {
+		panic("attachment metadata serializes")
+	}
+	return fileURIPrefix + base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+// FileAttachmentRefFromURI reads a file attachment reference URI. It returns
+// nil for a URI that is not one.
+func FileAttachmentRefFromURI(uri string) (*FileAttachmentRef, error) {
+	encoded, ok := strings.CutPrefix(uri, fileURIPrefix)
+	if !ok {
+		return nil, nil
+	}
+	if len(uri) > 2048 {
+		return nil, errors.New("file attachment reference is too large")
+	}
+	// Go's decoders skip CR and LF even in strict mode; Rust's
+	// URL_SAFE_NO_PAD refuses them.
+	if strings.ContainsAny(encoded, "\r\n") {
+		return nil, errors.New("decode file attachment reference: invalid byte: line break")
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode file attachment reference: %w", err)
+	}
+	var reference FileAttachmentRef
+	if err := json.Unmarshal(decoded, &reference); err != nil {
+		return nil, err
+	}
+	if err := reference.Validate(); err != nil {
+		return nil, err
+	}
+	return &reference, nil
+}
+
+func (r *FileAttachmentRef) ContentBlock() acp.ContentBlock {
+	mimeType := r.MimeType
+	size := int64(r.Size)
+	return acp.ContentBlock{ResourceLink: &acp.ResourceLink{
+		Name:     r.Filename,
+		URI:      r.URI(),
+		MimeType: &mimeType,
+		Size:     &size,
+	}}
+}
+
+// FileReference reads the file attachment reference a resource link
+// carries, if any.
+func FileReference(link *acp.ResourceLink) (*FileAttachmentRef, error) {
+	reference, err := FileAttachmentRefFromURI(link.URI)
+	if err != nil {
+		return nil, err
+	}
+	if reference != nil && !(link.Name == reference.Filename &&
+		(link.MimeType == nil || *link.MimeType == reference.MimeType) &&
+		(link.Size == nil || *link.Size == int64(reference.Size))) {
+		return nil, errors.New("attachment reference conflicts with resource link")
+	}
+	return reference, nil
+}
+
+func FileReferences(prompt []acp.ContentBlock) ([]FileAttachmentRef, error) {
+	result := []FileAttachmentRef{}
+	for i := range prompt {
+		if prompt[i].ResourceLink == nil {
+			continue
+		}
+		reference, err := FileReference(prompt[i].ResourceLink)
+		if err != nil {
+			return nil, err
+		}
+		if reference == nil {
+			continue
+		}
+		if len(result) >= MaxFiles {
+			return nil, errors.New("a message can contain at most 10 files")
+		}
+		result = append(result, *reference)
+	}
+	return result, nil
+}
+
+func HasFileReferences(prompt []acp.ContentBlock) bool {
+	for _, block := range prompt {
+		if block.ResourceLink != nil && strings.HasPrefix(block.ResourceLink.URI, fileURIPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // ImageReference reads the attachment reference an image carries, if any.
 func ImageReference(image *acp.ImageContent) (*AttachmentRef, error) {
 	if image.URI == nil {
@@ -191,6 +415,9 @@ func References(prompt []acp.ContentBlock) ([]AttachmentRef, error) {
 }
 
 func HasReferences(prompt []acp.ContentBlock) bool {
+	if HasFileReferences(prompt) {
+		return true
+	}
 	for _, block := range prompt {
 		if block.Image != nil && block.Image.URI != nil && strings.HasPrefix(*block.Image.URI, uriPrefix) {
 			return true
@@ -354,9 +581,7 @@ func (s *AttachmentStore) Install(reference *AttachmentRef, data []byte) error {
 	if valid != nil && *valid {
 		return nil
 	}
-	// The store lock serializes installers, and the rename replaces a corrupt
-	// regular blob with one verified above in a single step.
-	return attachmentPersist(s.root, path, data)
+	return writeAttachment(path, data)
 }
 
 func (s *AttachmentStore) Read(reference *AttachmentRef) ([]byte, error) {
@@ -364,23 +589,12 @@ func (s *AttachmentStore) Read(reference *AttachmentRef) ([]byte, error) {
 		return nil, err
 	}
 	path := filepath.Join(s.root, reference.Sha256)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, fmt.Errorf("missing image attachment %s: %w", reference.Sha256, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("attachment is not a regular file")
-	}
-	info, err = os.Stat(path)
+	data, found, err := readAttachment(path, reference.Size)
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() != int64(reference.Size) {
-		return nil, errors.New("attachment has incorrect size")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	if !found {
+		return nil, fmt.Errorf("missing image attachment %s", reference.Sha256)
 	}
 	if err := reference.Verify(data); err != nil {
 		return nil, err
@@ -399,32 +613,131 @@ func (s *AttachmentStore) Contains(reference *AttachmentRef) (bool, error) {
 	return valid != nil && *valid, nil
 }
 
-// existingAttachmentValid returns whether the existing path is a valid copy
-// of reference. Missing files (nil) and content corruption are ordinary
-// cache misses. Filesystem failures and non-regular paths remain errors so
-// callers do not hide a broken store or unsafe path.
 func (s *AttachmentStore) existingAttachmentValid(reference *AttachmentRef) (*bool, error) {
+	return existingAttachmentValid(filepath.Join(s.root, reference.Sha256), reference.Size, reference.Verify)
+}
+
+func (s *AttachmentStore) InstallFile(reference *FileAttachmentRef, data []byte) error {
+	lock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Drop()
+	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	if err := reference.Verify(data); err != nil {
+		return err
+	}
+	if err := ensureAttachmentDirectory(s.root); err != nil {
+		return err
+	}
 	path := filepath.Join(s.root, reference.Sha256)
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+	valid, err := existingAttachmentValid(path, reference.Size, reference.Verify)
 	if err != nil {
-		return nil, fmt.Errorf("inspect image attachment %s: %w", reference.Sha256, err)
+		return err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("attachment is not a regular file")
+	if valid == nil || !*valid {
+		return writeAttachment(path, data)
 	}
-	valid := false
-	if info.Size() != int64(reference.Size) {
-		return &valid, nil
-	}
-	data, err := os.ReadFile(path)
+	return nil
+}
+
+func (s *AttachmentStore) ReadFile(reference *FileAttachmentRef) ([]byte, error) {
+	lock, err := s.lock()
 	if err != nil {
-		return nil, fmt.Errorf("read image attachment %s: %w", reference.Sha256, err)
+		return nil, err
 	}
-	valid = reference.Verify(data) == nil
-	return &valid, nil
+	defer lock.Drop()
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	return s.readFileBlob(reference)
+}
+
+func (s *AttachmentStore) readFileBlob(reference *FileAttachmentRef) ([]byte, error) {
+	if err := reference.Validate(); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(s.root, reference.Sha256)
+	exists, err := attachmentDirectoryExists(s.root)
+	if err != nil {
+		return nil, err
+	}
+	var data []byte
+	found := false
+	if exists {
+		if data, found, err = readAttachment(path, reference.Size); err != nil {
+			return nil, err
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("missing file attachment %s", reference.Sha256)
+	}
+	if err := reference.Verify(data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (s *AttachmentStore) ContainsFile(reference *FileAttachmentRef) (bool, error) {
+	lock, err := s.lock()
+	if err != nil {
+		return false, err
+	}
+	defer lock.Drop()
+	if err := s.ensureOpen(); err != nil {
+		return false, err
+	}
+	if err := reference.Validate(); err != nil {
+		return false, err
+	}
+	exists, err := attachmentDirectoryExists(s.root)
+	if err != nil || !exists {
+		return false, err
+	}
+	valid, err := existingAttachmentValid(filepath.Join(s.root, reference.Sha256), reference.Size, reference.Verify)
+	if err != nil {
+		return false, err
+	}
+	return valid != nil && *valid, nil
+}
+
+// MaterializeFile writes reference's blob as a readable file named after it,
+// under files/<digest prefix>/, and returns its path. No level of that path
+// may be a symlink.
+func (s *AttachmentStore) MaterializeFile(reference *FileAttachmentRef) (string, error) {
+	lock, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer lock.Drop()
+	if err := s.ensureOpen(); err != nil {
+		return "", err
+	}
+	data, err := s.readFileBlob(reference)
+	if err != nil {
+		return "", err
+	}
+	files := filepath.Join(s.root, "files")
+	if err := ensureAttachmentDirectory(files); err != nil {
+		return "", err
+	}
+	digestDir := filepath.Join(files, reference.Sha256[:16])
+	if err := ensureAttachmentDirectory(digestDir); err != nil {
+		return "", err
+	}
+	path := filepath.Join(digestDir, reference.Filename)
+	valid, err := existingAttachmentValid(path, reference.Size, reference.Verify)
+	if err != nil {
+		return "", err
+	}
+	if valid == nil || !*valid {
+		if err := writeAttachment(path, data); err != nil {
+			return "", err
+		}
+	}
+	return path, nil
 }
 
 // ArchiveArtifacts archives blobs independently of any prompt; references
@@ -451,8 +764,8 @@ func (s *AttachmentStore) ArchiveArtifacts() ([]NativeArtifact, error) {
 		if err != nil {
 			return nil, err
 		}
-		if info.Size() > MaxImageBytes {
-			return nil, errors.New("attachment exceeds image budget")
+		if info.Size() > MaxFileBytes {
+			return nil, errors.New("attachment exceeds file budget")
 		}
 		data, err := os.ReadFile(filepath.Join(s.root, digest))
 		if err != nil {
@@ -487,13 +800,13 @@ func (s *AttachmentStore) RestoreArtifact(relativePath string, data []byte) (boo
 		return false, errors.New("invalid archived attachment path")
 	}
 	digest := relative[0]
-	if !(len(data) <= MaxImageBytes && len(data) != 0 && LowerHex(attachmentDigest(data)) == digest) {
+	if !(len(data) <= MaxFileBytes && LowerHex(attachmentDigest(data)) == digest) {
 		return false, errors.New("archived attachment failed integrity check")
 	}
 	if err := os.MkdirAll(s.root, 0o777); err != nil {
 		return false, err
 	}
-	if err := attachmentPersist(s.root, filepath.Join(s.root, digest), data); err != nil {
+	if err := writeAttachment(filepath.Join(s.root, digest), data); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -533,28 +846,154 @@ func (s *AttachmentStore) Resolve(prompt []acp.ContentBlock) error {
 	if _, err := References(prompt); err != nil {
 		return err
 	}
+	if _, err := FileReferences(prompt); err != nil {
+		return err
+	}
 	for i := range prompt {
-		image := prompt[i].Image
-		if image == nil {
-			continue
+		if image := prompt[i].Image; image != nil {
+			reference, err := ImageReference(image)
+			if err != nil {
+				return err
+			}
+			if reference == nil {
+				continue
+			}
+			data, err := s.Read(reference)
+			if err != nil {
+				return err
+			}
+			// Replace the image rather than writing through the pointer, which
+			// other blocks or the caller may share.
+			resolved := *image
+			resolved.Data = base64.StdEncoding.EncodeToString(data)
+			resolved.URI = nil
+			prompt[i].Image = &resolved
+		} else if link := prompt[i].ResourceLink; link != nil {
+			reference, err := FileReference(link)
+			if err != nil {
+				return err
+			}
+			if reference == nil {
+				continue
+			}
+			path, err := s.MaterializeFile(reference)
+			if err != nil {
+				return err
+			}
+			prompt[i] = acp.ContentBlock{Text: &acp.TextContent{Text: fmt.Sprintf(
+				"Attached file: %s (%s, %s) at %s",
+				reference.Filename, reference.MimeType, formatByteSize(reference.Size), path,
+			)}}
 		}
-		reference, err := ImageReference(image)
-		if err != nil {
-			return err
-		}
-		if reference == nil {
-			continue
-		}
-		data, err := s.Read(reference)
-		if err != nil {
-			return err
-		}
-		// Replace the image rather than writing through the pointer, which
-		// other blocks or the caller may share.
-		resolved := *image
-		resolved.Data = base64.StdEncoding.EncodeToString(data)
-		resolved.URI = nil
-		prompt[i].Image = &resolved
 	}
 	return nil
+}
+
+func ensureAttachmentDirectory(path string) error {
+	err := os.Mkdir(path, 0o777)
+	switch {
+	case err == nil:
+		if runtime.GOOS != "windows" {
+			parent := filepath.Dir(path)
+			if parent == path {
+				return errors.New("attachment directory has no parent")
+			}
+			return attachmentSyncDir(parent)
+		}
+	case errors.Is(err, fs.ErrExist):
+		exists, err := attachmentDirectoryExists(path)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("attachment directory disappeared: %s", path)
+		}
+	default:
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	return nil
+}
+
+func attachmentDirectoryExists(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect %s: %w", path, err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("attachment directory is not a regular directory: %s", path)
+	}
+	return true, nil
+}
+
+// attachmentMetadata is path's own metadata (a symlink is not followed); nil
+// when it does not exist. Anything but a regular file is an error.
+func attachmentMetadata(path string) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("attachment is not a regular file: %s", path)
+	}
+	return info, nil
+}
+
+// readAttachment reads the blob at path; found is false when it does not
+// exist.
+func readAttachment(path string, size int) (data []byte, found bool, err error) {
+	info, err := attachmentMetadata(path)
+	if err != nil || info == nil {
+		return nil, false, err
+	}
+	if info.Size() != int64(size) {
+		return nil, false, errors.New("attachment has incorrect size")
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	return data, true, nil
+}
+
+// existingAttachmentValid reports whether path holds a valid copy (nil when
+// it does not exist). A missing or corrupt blob is a cache miss. Filesystem
+// errors and unsafe paths must be reported to the caller.
+func existingAttachmentValid(path string, size int, verify func([]byte) error) (*bool, error) {
+	info, err := attachmentMetadata(path)
+	if err != nil || info == nil {
+		return nil, err
+	}
+	valid := false
+	if info.Size() != int64(size) {
+		return &valid, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	valid = verify(data) == nil
+	return &valid, nil
+}
+
+// writeAttachment replaces path with data in one rename. The store lock
+// serializes writers.
+func writeAttachment(path string, data []byte) error {
+	return attachmentPersist(filepath.Dir(path), path, data)
+}
+
+func formatByteSize(size int) string {
+	switch {
+	case size < 1024:
+		return fmt.Sprintf("%d B", size)
+	case size < 1024*1024:
+		return fmt.Sprintf("%.1f KiB", float64(size)/1024.0)
+	default:
+		return fmt.Sprintf("%.1f MiB", float64(size)/(1024.0*1024.0))
+	}
 }

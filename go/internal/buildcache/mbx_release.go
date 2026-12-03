@@ -65,13 +65,16 @@ const failuresMaxBytes uint64 = 256 * 1024
 const FailureReportSecs uint64 = 14 * 24 * 60 * 60
 
 // `$1` mode (`native` or `shared`), `$2` the shared cache directory, `$3`
-// its configuration home, `$4` the preferred in-cache mbx path, `$5` the
-// old local binary root, `$6` the optional workspace root; the remaining
+// the session's recorded target root (empty in `native` mode, or for a legacy
+// shared-cache record that predates recording in-cache target roots), `$4` the
+// old local binary root, `$5` the optional workspace root; the remaining
 // arguments are workspaces for older mbx versions.
 //
-// A shared cache prefers the host executable its container mounted, then
-// searches the same locations as the native host probe. A bare host uses
-// that search directly.
+// Both modes search the host's own mbx in the same locations as the native
+// host probe. A shared cache then runs it with the recorded `MBX_CACHE_DIR`
+// and `MBX_TARGET_ROOT` over the host's ordinary configuration, so cleanup
+// reaches the store the session's container mounted and needs nothing from
+// the container, which can already be gone.
 //
 // A bare workspace path is resolved through its nearest existing ancestor,
 // because mbx records the physical path Cargo reported from inside the
@@ -84,8 +87,8 @@ const FailureReportSecs uint64 = 14 * 24 * 60 * 60
 const releaseScript = `cd "${HOME:-/}" 2>/dev/null || cd / || exit 1
 trap '' HUP
 set -u
-mode=$1 cache=$2 config=$3 preferred=$4 legacy_root=$5 under_root=$6
-shift 6
+mode=$1 cache=$2 target_root=$3 legacy_root=$4 under_root=$5
+shift 5
 mbx=
 consider() {
     [ -z "$mbx" ] || return 0
@@ -104,9 +107,6 @@ physical() {
     resolved=$(CDPATH= cd -- "$dir" && pwd -P) || return 1
     printf '%s%s\n' "${resolved%/}" "$rest"
 }
-if [ "$mode" = shared ]; then
-    consider "$preferred"
-fi
 consider "$(command -v mbx 2>/dev/null || true)"
 consider "$HOME/.local/bin/mbx"
 consider "$HOME/.cargo/bin/mbx"
@@ -129,17 +129,38 @@ if [ -z "$mbx" ]; then
     echo 'no mbx on this host can release the shared build cache' >&2
     exit 3
 fi
+if [ "$mode" = shared ] && [ -z "$target_root" ]; then
+    configured=$(unset MBX_TARGET_ROOT; MBX_CACHE_DIR=$cache "$mbx" settings get target.root 2>/dev/null || true)
+    case "$configured" in
+        ''|..|../*|*/..|*/../*) ;;
+        /*)
+            case "${configured%/}/" in
+                "${cache%/}/"*) target_root=$configured ;;
+            esac
+            ;;
+        *)
+            target_root=${cache%/}/$configured
+            ;;
+    esac
+    if [ -z "$target_root" ]; then
+        target_root=${cache%/}/targets
+    fi
+fi
+run_mbx() {
+    if [ "$mode" != shared ]; then
+        "$mbx" "$@"
+    elif [ -n "$target_root" ]; then
+        MBX_CACHE_DIR=$cache MBX_TARGET_ROOT=$target_root "$mbx" "$@"
+    else
+        MBX_CACHE_DIR=$cache "$mbx" "$@"
+    fi
+}
 run_clean() (
     output_dir=$(mktemp -d "${TMPDIR:-/tmp}/mj-mbx-release.XXXXXX") || {
         echo 'could not create temporary output directory for mbx clean' >&2
         return 1
     }
-    if [ "$mode" = shared ]; then
-        MBX_CACHE_DIR=$cache XDG_CONFIG_HOME=$config "$mbx" clean "$@" </dev/null \
-            >"$output_dir/stdout" 2>"$output_dir/stderr"
-    else
-        "$mbx" clean "$@" </dev/null >"$output_dir/stdout" 2>"$output_dir/stderr"
-    fi
+    run_mbx clean "$@" </dev/null >"$output_dir/stdout" 2>"$output_dir/stderr"
     clean_status=$?
     cat "$output_dir/stdout"
     cat "$output_dir/stderr" >&2
@@ -148,11 +169,7 @@ run_clean() (
 )
 status=0
 if [ -n "$under_root" ]; then
-    if [ "$mode" = shared ]; then
-        help=$(MBX_CACHE_DIR=$cache XDG_CONFIG_HOME=$config "$mbx" clean --help 2>&1 || true)
-    else
-        help=$("$mbx" clean --help 2>&1 || true)
-    fi
+    help=$(run_mbx clean --help 2>&1 || true)
     case "$help" in
         *--under*)
             if [ "$mode" = shared ]; then
@@ -183,18 +200,31 @@ exit "$status"`
 // releaseStore is which mbx owns the build state of the released workspaces
 // (Rust enum Store): a bare host's own mbx, with its own configuration
 // (Native), or, when shared is true, the cache directory a host's containers
-// mount at the same path (Shared).
+// mount at the same path, and the session's recorded target root (Shared). A
+// legacy record with a nil root predates recording in-cache roots, so the
+// release script resolves any in-cache host `target.root` and falls back to
+// `<directory>/targets` otherwise.
 type releaseStore struct {
-	shared    bool
-	directory string
+	shared     bool
+	directory  string
+	targetRoot *string
+}
+
+// releaseTargetRoot is the recorded target root passed to releaseScript, or
+// nil for native hosts and legacy records that predate recording in-cache
+// roots.
+func (s releaseStore) releaseTargetRoot() *string {
+	if !s.shared {
+		return nil
+	}
+	return s.targetRoot
 }
 
 // BuildStateRelease is the build state of workspaces Mjolnir has removed,
 // and where it lives.
 type BuildStateRelease struct {
-	host         CacheHost
-	store        releaseStore
-	preferredMbx *string
+	host  CacheHost
+	store releaseStore
 	// legacyMbxRoot is the old per-version cache used by local shared-cache
 	// sessions. Remote copies remain under the SSH user's home directory.
 	legacyMbxRoot *string
@@ -229,7 +259,6 @@ func BuildStateReleaseForEnvironment(sessionID string, placement *store.Environm
 		return nil
 	}
 	var releaseFrom releaseStore
-	var preferredMbx *string
 	if backend.Kind != core.TargetsTargetLocatorSshBare {
 		cache := placement.BuildCache
 		if cache == nil {
@@ -240,9 +269,7 @@ func BuildStateReleaseForEnvironment(sessionID string, placement *store.Environm
 				"session_id", sessionID, "recorded", cache.Host, "actual", host.Key())
 			return nil
 		}
-		releaseFrom = releaseStore{shared: true, directory: cache.Directory}
-		preferred := CacheBinaryPath(cache.Directory)
-		preferredMbx = &preferred
+		releaseFrom = releaseStore{shared: true, directory: cache.Directory, targetRoot: cache.TargetRoot}
 	}
 	var repositories []string
 	switch {
@@ -272,7 +299,6 @@ func BuildStateReleaseForEnvironment(sessionID string, placement *store.Environm
 	return &BuildStateRelease{
 		host:          host,
 		store:         releaseFrom,
-		preferredMbx:  preferredMbx,
 		legacyMbxRoot: legacyMbxRoot,
 		cleanupRoot:   &root,
 		workspaces:    workspaces,
@@ -359,17 +385,18 @@ func (r *BuildStateRelease) Run(executor core.CommandExecutor) {
 }
 
 func (r *BuildStateRelease) command() core.CommandSpec {
-	mode, directory, configHome := "native", "", ""
-	if r.store.shared {
-		mode, directory, configHome = "shared", r.store.directory, configurationHome(r.store.directory)
-	}
 	text := func(value *string) string {
 		if value == nil {
 			return ""
 		}
 		return *value
 	}
-	arguments := []string{mode, directory, configHome, text(r.preferredMbx), text(r.legacyMbxRoot), text(r.cleanupRoot)}
+	targetRoot := text(r.store.releaseTargetRoot())
+	mode, directory := "native", ""
+	if r.store.shared {
+		mode, directory = "shared", r.store.directory
+	}
+	arguments := []string{mode, directory, targetRoot, text(r.legacyMbxRoot), text(r.cleanupRoot)}
 	arguments = append(arguments, r.workspaces...)
 	return r.host.ShellCommand(releaseScript, releaseLabel, arguments,
 		"release the mbx build state of removed workspaces").PreserveChildrenOnCancel()
@@ -379,7 +406,11 @@ func (r *BuildStateRelease) command() core.CommandSpec {
 func (r *BuildStateRelease) remediation() string {
 	environment := ""
 	if r.store.shared {
-		environment = fmt.Sprintf("MBX_CACHE_DIR=%s XDG_CONFIG_HOME=%s ", r.store.directory, configurationHome(r.store.directory))
+		if root := r.store.targetRoot; root != nil {
+			environment = fmt.Sprintf("MBX_CACHE_DIR=%s MBX_TARGET_ROOT=%s ", r.store.directory, *root)
+		} else {
+			environment = fmt.Sprintf("MBX_CACHE_DIR=%s ", r.store.directory)
+		}
 	}
 	commands := make([]string, 0, len(r.workspaces))
 	for _, workspace := range r.workspaces {
@@ -411,7 +442,9 @@ func environmentWorkspaceRoot(sessionID string, placement *store.EnvironmentPlac
 		// The root is released with `mbx clean --under`, so it must be this
 		// session's alone: a shared directory would release every session
 		// in it.
-		if placement.ProjectDirectory == nil && core.VerifySessionWorkspace(backend.Workspace, sessionID) == nil {
+		if placement.ProjectDirectory == nil &&
+			placement.ManagedWorktree == nil &&
+			core.VerifySessionWorkspace(backend.Workspace, sessionID) == nil {
 			ssh := backend.SSH.Clone()
 			return CacheHost{SSH: &ssh}, backend.Workspace, true
 		}
@@ -435,17 +468,6 @@ func environmentWorkspaceRoot(sessionID string, placement *store.EnvironmentPlac
 		return host, workspace, true
 	}
 	return CacheHost{}, "", false
-}
-
-// configurationHome is the `XDG_CONFIG_HOME` under which the containers' mbx
-// finds the machine policy Mjolnir publishes in the shared cache,
-// `<home>/mbx/config.toml`.
-func configurationHome(directory string) string {
-	configuration := core.BuildCacheConfigurationDirectory(directory)
-	if parent, ok := pathParent(configuration); ok {
-		return parent
-	}
-	return configuration
 }
 
 // failure is one line of the failures journal (Rust struct Failure).

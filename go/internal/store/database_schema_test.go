@@ -26,10 +26,8 @@ import (
 
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
-// changing this contract. Revision 153 is breaking because it publishes
-// references to cold transcript bodies. Older readers cannot resolve them and
-// older writers cannot clear them.
-const minimumCompatibleVersion int64 = 153
+// changing this contract.
+const minimumCompatibleVersion int64 = 157
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1594,6 +1592,251 @@ func TestAccountingMigrationPreservesUsageAndChangesItsDeletionOwner(t *testing.
 	}
 }
 
+func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	schemaTestSaveSession(t, path, session("grants", "project"))
+	stampSchemaVersion(t, path, 155)
+	previous := schemaTestOpen(t, path)
+	for _, column := range []string{"region", "aws_profile"} {
+		if schemaTestHasColumn(t, previous, "ec2_move_grants", column) {
+			t.Fatalf("ec2_move_grants.%s survived the rewind", column)
+		}
+	}
+	schemaTestExec(t, previous, `INSERT INTO ec2_move_grants(
+                     security_group_id, cidr_ip, port, state, users_json, absent_checks,
+                     attempt_id, updated_at
+                 ) VALUES ('sg-old', '203.0.113.7/32', 22, 'active', '["move"]', 0, 1,
+                           '2026-11-24T00:00:00Z')`)
+	schemaTestMust(t, schemaTestState(t, previous).ensureSupportedBy(155))
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+	}
+	schemaTestIncompatible(t, state.ensureSupportedBy(155), minimumCompatibleVersion)
+	for _, column := range []string{"region", "aws_profile"} {
+		if !schemaTestHasColumn(t, upgraded, "ec2_move_grants", column) {
+			t.Fatalf("ec2_move_grants.%s is missing", column)
+		}
+	}
+	var group string
+	var region, profile *string
+	schemaTestMust(t, upgraded.QueryRow("SELECT security_group_id, region, aws_profile FROM ec2_move_grants").Scan(&group, &region, &profile))
+	if group != "sg-old" || region != nil || profile != nil {
+		t.Fatalf("preserved (%q, %v, %v)", group, region, profile)
+	}
+}
+
+func TestRevision158RetiredLoginAuthorityIsCompatibleAndCascades(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	schemaTestSaveSession(t, path, session("source", "project"))
+	stampSchemaVersion(t, path, 157)
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	schemaTestExpectState(t, state, 158, 157)
+	schemaTestMust(t, state.ensureSupportedBy(157))
+	schemaTestExec(t, upgraded, "INSERT INTO pending_retired_logins VALUES ('source','move','profile','codex','store')")
+	// New harness identifiers never require rebuilding this table.
+	schemaTestExec(t, upgraded, "INSERT INTO pending_retired_logins VALUES ('source','future','profile','future-harness','store')")
+	if _, err := upgraded.Exec("INSERT INTO pending_retired_logins VALUES ('missing','move','profile','codex','store')"); err == nil {
+		t.Fatal("a row for a missing session was accepted")
+	}
+	if _, err := upgraded.Exec("INSERT INTO pending_retired_logins VALUES ('source',' ','profile','codex','store')"); err == nil {
+		t.Fatal("a blank operation id was accepted")
+	}
+	schemaTestExec(t, upgraded, "DELETE FROM sessions WHERE session_id='source'")
+	if count := schemaTestInt(t, upgraded, "SELECT count(*) FROM pending_retired_logins"); count != 0 {
+		t.Fatalf("%d rows outlived their session", count)
+	}
+}
+
+func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefusesRevision156(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	_, child := subagentPair(t, path)
+	discoveries := func(connection Queryer) int64 {
+		t.Helper()
+		return schemaTestInt(t, connection, "SELECT count(*) FROM project_discovery_changes")
+	}
+	// A reviewer launch as revision 156 recorded it: with the profile's
+	// resolved environment, which may hold a secret.
+	connection := schemaTestOpen(t, path)
+	stored := schemaTestText(t, connection, "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID)
+	var record core.SubagentRecord
+	schemaTestMust(t, json.Unmarshal([]byte(stored), &record))
+	record.ReviewerLaunch = &core.ReviewerLaunchConfig{
+		Role:                core.ReviewChildRoleReviewer,
+		ProfileID:           "reviewer",
+		Harness:             core.HarnessKindCodex,
+		BridgeCommand:       "review-bridge",
+		BridgeArgs:          []string{},
+		Environment:         map[string]string{},
+		ExcludedEnvironment: []string{},
+		ExecutionPolicy:     core.ExecutionPolicyConfiguredApprovals,
+		Generation:          0,
+		MCPServers:          []core.ReviewMcpServer{},
+	}
+	schemaTestExec(t, connection, `UPDATE subagent_sessions
+                    SET record_json=json_insert(?2,'$.reviewer_launch.environment',
+                                                json('{"API_KEY":"sk-secret-value"}'))
+                  WHERE child_session_id=?1`, child.ID, schemaTestJSON(t, record))
+	schemaTestMust(t, connection.Close())
+	stampSchemaVersion(t, path, 156)
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, `DROP TRIGGER project_discovery_insert;
+                 DROP TRIGGER project_discovery_update;
+                 CREATE TRIGGER project_discovery_insert AFTER INSERT ON sessions
+                    WHEN NEW.project_directory IS NOT NULL BEGIN
+                        INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                        VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                    END;
+                 CREATE TRIGGER project_discovery_update AFTER UPDATE OF project_directory,managed_worktree,target_template_id ON sessions
+                    WHEN NEW.project_directory IS NOT NULL AND
+                        (NEW.project_directory IS NOT OLD.project_directory
+                        OR NEW.managed_worktree IS NOT OLD.managed_worktree
+                        OR NEW.target_template_id IS NOT OLD.target_template_id) BEGIN
+                        INSERT INTO project_discovery_changes(session_id,directory,managed_worktree,target_template_id)
+                        VALUES(NEW.session_id,NEW.project_directory,NEW.managed_worktree,NEW.target_template_id);
+                    END;`)
+	schemaTestMust(t, schemaTestState(t, previous).ensureSupportedBy(156))
+	// Revision 156 ignores a managed checkout that records no path.
+	before := discoveries(previous)
+	schemaTestExec(t, previous, "UPDATE sessions SET managed_worktree='{}' WHERE session_id=?1", child.ID)
+	if got := discoveries(previous); got != before {
+		t.Fatalf("revision 156 queued %d discoveries, want %d", got, before)
+	}
+	schemaTestExec(t, previous, "UPDATE sessions SET managed_worktree=NULL WHERE session_id=?1", child.ID)
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+	}
+	schemaTestIncompatible(t, state.ensureSupportedBy(156), minimumCompatibleVersion)
+	var environment sql.NullString
+	var profile string
+	schemaTestRow(t, upgraded, `SELECT json_type(record_json,'$.reviewer_launch.environment'),
+                        json_extract(record_json,'$.reviewer_launch.profile_id')
+                   FROM subagent_sessions WHERE child_session_id=?1`, []any{child.ID}, &environment, &profile)
+	if environment.Valid || profile != "reviewer" {
+		t.Fatalf("(%v, %q), want (None, \"reviewer\")", environment, profile)
+	}
+	// The secret is gone from the files too, not only from the row: the page
+	// that held it is zeroed and the log frames with its earlier image are
+	// truncated.
+	for _, suffix := range []string{"", "-wal"} {
+		bytes, _ := os.ReadFile(path + suffix)
+		if strings.Contains(string(bytes), "sk-secret-value") {
+			t.Fatalf("the reviewer secret survives in the %q file", suffix)
+		}
+	}
+	// The store held sessions, so the daemon repairs its recorded runtimes
+	// once; a store created at this revision has nothing to repair.
+	pending := func(connection Queryer) int64 {
+		t.Helper()
+		return schemaTestInt(t, connection, "SELECT count(*) FROM target_secret_scrub_pending")
+	}
+	if got := pending(upgraded); got != 1 {
+		t.Fatalf("%d pending scrubs after the upgrade", got)
+	}
+	fresh := schemaTestWriter(t, filepath.Join(directory, "fresh.sqlite3"))
+	if got := pending(fresh); got != 0 {
+		t.Fatalf("%d pending scrubs in a new store", got)
+	}
+	if !schemaTestLoadState(t, path).Subagents.ContainsKey(child.ID) {
+		t.Fatal("the reviewer's record no longer loads")
+	}
+
+	// A managed checkout stores no project directory: its path derives from
+	// the descriptor, and the new triggers still queue it.
+	managed := session("managed", "project")
+	source := "/srv/project"
+	managed.ProjectDirectory = nil
+	managed.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: filepath.Join(source, "app"),
+		SourceRepository:       source,
+		WorktreeRoot:           filepath.Join(source, ".mj/clones/managed"),
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             nil,
+	}
+	queued := discoveries(upgraded)
+	schemaTestSaveSession(t, path, managed)
+	if got := discoveries(upgraded); got != queued+1 {
+		t.Fatalf("%d discoveries, want %d", got, queued+1)
+	}
+	var queuedDirectory []byte
+	schemaTestRow(t, upgraded, "SELECT directory FROM project_discovery_changes ORDER BY sequence DESC LIMIT 1", nil, &queuedDirectory)
+	if queuedDirectory != nil {
+		t.Fatalf("queued directory %q, want None", queuedDirectory)
+	}
+	loaded, err := loadSessionWith(upgraded, "managed")
+	schemaTestMust(t, err)
+	if loaded == nil {
+		t.Fatal("the managed session is missing")
+	}
+	if loaded.ProjectDirectory != nil {
+		t.Fatalf("project directory %q, want None", *loaded.ProjectDirectory)
+	}
+	if got, ok := loaded.RecordCheckout().ProjectDirectory(); !ok || got != filepath.Join(source, ".mj/clones/managed/app") {
+		t.Fatalf("checkout directory (%q, %v)", got, ok)
+	}
+	schemaTestExec(t, upgraded, "UPDATE sessions SET managed_worktree='{}' WHERE session_id=?1", child.ID)
+	if got := discoveries(upgraded); got != queued+2 {
+		t.Fatalf("%d discoveries, want %d", got, queued+2)
+	}
+}
+
+func TestRevision155PersistsStagedAwsProfileAndRefusesRevision154(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	pinned := session("pinned", "project")
+	schemaTestSaveSession(t, path, pinned)
+	stampSchemaVersion(t, path, 154)
+	previous := schemaTestOpen(t, path)
+	schemaTestExec(t, previous, `ALTER TABLE sessions DROP COLUMN staged_aws_profile;
+                            ALTER TABLE worker_restart_intents DROP COLUMN staged_aws_profile;`)
+	schemaTestMust(t, schemaTestState(t, previous).ensureSupportedBy(154))
+	if schemaTestHasColumn(t, previous, "sessions", "staged_aws_profile") {
+		t.Fatal("sessions.staged_aws_profile survived the rewind")
+	}
+	if schemaTestHasColumn(t, previous, "worker_restart_intents", "staged_aws_profile") {
+		t.Fatal("worker_restart_intents.staged_aws_profile survived the rewind")
+	}
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+	}
+	schemaTestIncompatible(t, state.ensureSupportedBy(154), minimumCompatibleVersion)
+	load := func() *string {
+		t.Helper()
+		record, err := loadSessionWith(upgraded, pinned.ID)
+		schemaTestMust(t, err)
+		if record == nil {
+			t.Fatal("the pinned session is missing")
+		}
+		return record.StagedAwsProfile
+	}
+	if got := load(); got != nil {
+		t.Fatalf("staged profile %q after the upgrade, want None", *got)
+	}
+	team := "team"
+	pinned.StagedAwsProfile = &team
+	schemaTestSaveSession(t, path, pinned)
+	if got := load(); got == nil || *got != "team" {
+		t.Fatalf("staged profile %v, want Some(team)", got)
+	}
+}
+
 func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1604,6 +1847,7 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 	schemaTestExpectState(t, before, 152, 152)
 	schemaTestMust(t, before.ensureSupportedBy(152))
 	ordinal := func(value int64) *int64 { return &value }
+	oversizedTool := `{"kind":"tool","call":{"status":"completed","rawOutput":"` + strings.Repeat("x", 96*1024) + `"}}`
 	cases := []struct {
 		json    string
 		ordinal *int64
@@ -1615,8 +1859,13 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 		{`{"kind":"thought","chunks":[],"streaming":true}`, nil, "thought", false},
 		{`{"kind":"tool","call":{"status":"in_progress"}}`, nil, "tool", false},
 		{`{"kind":"tool","call":{}}`, nil, "tool", false},
+		{`{"kind":"tool"}`, nil, "tool", false},
+		{`{"kind":"tool","call":{"status":null}}`, nil, "tool", false},
 		{`{"kind":"tool","call":{"status":"completed"}}`, nil, "tool", true},
+		{oversizedTool, ordinal(20), "tool", true},
 		{`{"kind":"terminal_output","record":{}}`, nil, "terminal_output", true},
+		{"not-json", nil, "", true},
+		{`["not","an","object"]`, nil, "", true},
 	}
 	for i, c := range cases {
 		position := int64(i + 1)
@@ -1628,8 +1877,8 @@ func TestRevision153BackfillsTranscriptMetadataAndRefusesRevision152(t *testing.
 	schemaTestMust(t, previous.Close())
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, schemaVersion, 153)
-	schemaTestIncompatible(t, state.ensureSupportedBy(152), 153)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestIncompatible(t, state.ensureSupportedBy(152), minimumCompatibleVersion)
 	for i, c := range cases {
 		position := int64(i + 1)
 		var body, kind string
@@ -1677,8 +1926,8 @@ func TestRevision154OnlyRetiresExactDuplicateLegacyDrafts(t *testing.T) {
 	schemaTestMust(t, previous.Close())
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, 154, 153)
-	schemaTestMust(t, state.ensureSupportedBy(153))
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMust(t, state.ensureSupportedBy(minimumCompatibleVersion))
 	rows, err := upgraded.Query("SELECT draft_id FROM detached_drafts ORDER BY draft_id")
 	schemaTestMust(t, err)
 	defer rows.Close()
@@ -1716,6 +1965,18 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 158 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS pending_retired_logins;")
+	}
+	if version < 157 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS target_secret_scrub_pending;")
+	}
+	if version < 156 {
+		for _, column := range []string{"region", "aws_profile"} {
+			schemaTestExecWhenColumn(t, connection, "ec2_move_grants", column,
+				fmt.Sprintf("ALTER TABLE ec2_move_grants DROP COLUMN %s;", column))
+		}
+	}
 	if version < 153 {
 		restorePre153TranscriptLayout(t, connection)
 	}
@@ -2462,7 +2723,8 @@ func TestCreateIntentMigrationKeepsOlderWritersWorkingAndSettlesWithTheSession(t
 	}
 	// Committing or failing for good settles it with the same write.
 	created.State = core.SessionStateRunning
-	schemaTestMust(t, markSessionWorkerConnectedTo(path, "created", nil, "now"))
+	_, err := markSessionWorkerConnectedTo(path, "created", nil, "now", false)
+	schemaTestMust(t, err)
 	if found := intents(path); len(found) != 0 {
 		t.Fatalf("intents %v", found)
 	}
@@ -3370,4 +3632,103 @@ func TestMoveOriginDeltaMigration149AddsGrantsAndRefusesRevision148(t *testing.T
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, state.ensureSupportedBy(148), minimumCompatibleVersion)
+}
+
+func schemaTestPragma(t testing.TB, connection *Connection, name string) int64 {
+	t.Helper()
+	var value int64
+	if err := connection.QueryRow("PRAGMA " + name).Scan(&value); err != nil {
+		t.Fatalf("PRAGMA %s: %v", name, err)
+	}
+	return value
+}
+
+func TestMigrationTuningGuardRestoresPragmasOnSuccessAndAbortedMigration(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	connection := schemaTestWriter(t, path)
+	expectedCache := schemaTestPragma(t, connection, "cache_size")
+	expectedTemp := schemaTestPragma(t, connection, "temp_store")
+	expectedMmap := schemaTestPragma(t, connection, "mmap_size")
+	expectedThreads := schemaTestPragma(t, connection, "threads")
+	expectedSync := schemaTestPragma(t, connection, "synchronous")
+	if expectedSync != 2 {
+		t.Fatalf("open_writer starts with synchronous=%d, want FULL", expectedSync)
+	}
+
+	// Rewind by one revision and abort inside its transaction; the release
+	// must restore cache/mmap/threads while in-transaction.
+	schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN staged_aws_profile;
+             ALTER TABLE worker_restart_intents DROP COLUMN staged_aws_profile;
+             DELETE FROM schema_migrations WHERE version >= 155;
+             UPDATE schema_compatibility SET minimum_compatible_version = 153 WHERE singleton = 1;
+             PRAGMA user_version = 154;
+             CREATE TRIGGER abort_v155 BEFORE INSERT ON schema_migrations WHEN NEW.version = 155
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
+	if err := migrateSchema(connection); err == nil {
+		t.Fatal("the injected failure did not fail the migration")
+	}
+	if !connection.isAutocommit() {
+		schemaTestExec(t, connection, "ROLLBACK")
+	}
+	for _, check := range []struct {
+		name string
+		want int64
+	}{{"cache_size", expectedCache}, {"mmap_size", expectedMmap}, {"threads", expectedThreads}} {
+		if got := schemaTestPragma(t, connection, check.name); got != check.want {
+			t.Fatalf("after the failed migration %s = %d, want %d", check.name, got, check.want)
+		}
+	}
+
+	// Removing the trigger and rerunning restores every PRAGMA including
+	// synchronous=FULL and temp_store.
+	schemaTestExec(t, connection, "DROP TRIGGER abort_v155; PRAGMA synchronous = FULL;")
+	schemaTestMust(t, migrateSchema(connection))
+	for _, check := range []struct {
+		name string
+		want int64
+	}{
+		{"cache_size", expectedCache},
+		{"temp_store", expectedTemp},
+		{"mmap_size", expectedMmap},
+		{"threads", expectedThreads},
+		{"synchronous", expectedSync},
+	} {
+		if got := schemaTestPragma(t, connection, check.name); got != check.want {
+			t.Fatalf("after the migration %s = %d, want %d", check.name, got, check.want)
+		}
+	}
+}
+
+func TestScopedForeignKeyCheckDetectsRelatedViolationsAndSkipsUnrelatedTables(t *testing.T) {
+	connection := schemaTestOpen(t, ":memory:")
+	schemaTestExec(t, connection, `PRAGMA foreign_keys = OFF;
+             CREATE TABLE parent_a (id TEXT PRIMARY KEY) STRICT;
+             CREATE TABLE child_a (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parent_a(id)) STRICT;
+             CREATE TABLE parent_b (id TEXT PRIMARY KEY) STRICT;
+             CREATE TABLE child_b (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parent_b(id)) STRICT;
+             INSERT INTO parent_a VALUES ('a1');
+             INSERT INTO child_a VALUES ('ca1', 'a1');
+             INSERT INTO child_b VALUES ('cb1', 'missing-b');`)
+	violated := func(tables ...string) bool {
+		t.Helper()
+		found, err := hasForeignKeyViolationForTables(connection, tables)
+		schemaTestMust(t, err)
+		return found
+	}
+	// Unrelated table `child_b` has a violation, so checking `parent_a` must
+	// not flag it.
+	if violated("parent_a") {
+		t.Fatal("an unrelated violation was flagged")
+	}
+	// Checking `parent_b` (referenced by `child_b`) or `child_b` itself
+	// catches it.
+	if !violated("parent_b") || !violated("child_b") {
+		t.Fatal("a related violation was missed")
+	}
+	// Introducing an orphan in `child_a` is caught when checking `parent_a`.
+	schemaTestExec(t, connection, "INSERT INTO child_a VALUES ('ca2', 'missing-a')")
+	if !violated("parent_a") {
+		t.Fatal("an orphan of parent_a was missed")
+	}
 }

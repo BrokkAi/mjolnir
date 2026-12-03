@@ -17,6 +17,13 @@ on:
         required: true
         default: false
         type: boolean
+      dist_tag:
+        description: >-
+          npm dist-tag to publish under. Empty uses latest, or next for a
+          prerelease. A release backfill uses its own tag so latest never moves
+          back.
+        type: string
+        default: ''
 
 # Only the publish job may mint an OIDC token: the package job checks out a
 # caller-chosen ref and runs its scripts, which must not publish to npm.
@@ -140,10 +147,14 @@ jobs:
 
       - name: Publish missing platform packages before the root wrapper
         shell: bash
+        env:
+          DIST_TAG: ${{ inputs.dist_tag }}
         run: |
           set -euo pipefail
           version="$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
-          if [[ "$version" == *-* ]]; then
+          if [ -n "${DIST_TAG:-}" ]; then
+            dist_tag="$DIST_TAG"
+          elif [[ "$version" == *-* ]]; then
             dist_tag=next
           else
             dist_tag=latest

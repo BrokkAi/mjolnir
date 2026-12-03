@@ -1507,6 +1507,45 @@ func TestALocallyCreatedEmptyNativeSessionHasNoHistory(t *testing.T) {
 	}
 }
 
+// Hard-won: #1701: a used prior native session made a fresh non-resumed open look like it had history.
+func TestFreshNonResumedOpenClearsNativeUseAfterAUsedSession(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	rtMust(relay.RecordObservation(rtOpenedSession("old-antigravity")))
+	if err := relay.MarkNativeSessionUsed(); err != nil {
+		t.Fatal(err)
+	}
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+
+	rtMust(relay.RecordObservation(rtOpenedSession("new-claude-id")))
+	if relay.snapshot.NativeSessionUsed {
+		t.Fatal("a fresh open must clear the used flag")
+	}
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUnused)
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryCreatedHereUnused)
+
+	resumed := rtOpenedSession("resumed-claude")
+	resumed.Resumed = true
+	rtMust(relay.RecordObservation(resumed))
+	if !relay.snapshot.NativeSessionUsed {
+		t.Fatal("a resumed open is used")
+	}
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUsed)
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+
+	// No version-1 evidence for this id: the sticky flag still protects it.
+	relay.snapshot.NativeUseEvidence = nil
+	relay.snapshot.NativeSessionUsed = true
+	sameID := "same-id"
+	relay.snapshot.NativeSessionID = &sameID
+	rtMust(relay.RecordObservation(rtOpenedSession("same-id")))
+	if !relay.snapshot.NativeSessionUsed {
+		t.Fatal("a same-id reopen keeps the legacy flag")
+	}
+	rtEqual(t, relay.snapshot.NativeUseEvidence.Usage, core.NativeSessionUseUnknown)
+	rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+}
+
 func TestADispatchedPromptGivesTheNativeSessionHistory(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
@@ -2386,7 +2425,7 @@ func TestDuplicateImageCommandIsIdempotentAfterAttachmentLoss(t *testing.T) {
 	rtNoErr(store.Install(&reference, bytes))
 	// core's attachment module reads the unstable ACP schema; a relay prompt
 	// is the stable one. Both share the wire form, so the block crosses by
-	// its JSON, as core's relayPromptHasAttachmentReferences does.
+	// its JSON, as core's relayPromptAsUnstable does.
 	var block schema.ContentBlock
 	rtNoErr(json.Unmarshal(rtMust(json.Marshal(reference.ContentBlock())), &block))
 	command := core.RelayCommandPrompt{Prompt: []schema.ContentBlock{block}}
@@ -4340,6 +4379,94 @@ func TestAnUnsettledToolCallIsForegroundWorkEvenWithoutATurnMarker(t *testing.T)
 	}
 }
 
+func TestSettledHarnessToolCannotReopenWhileAnOverlappingPromptRuns(t *testing.T) {
+	temp := t.TempDir()
+	relay := relayTestsClaudeRelay(t, temp)
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	submitRelay(relay, "overlap-prompt", prompt("continue"))
+	rtMust(relay.RecordObservation(core.RelayObservationCommandStarted{CommandID: "overlap-prompt", StartedAtMs: 42}))
+	inProgress := schema.ToolCallStatusInProgress
+	rtMust(relay.RecordSessionUpdate(schema.SessionUpdate{
+		Kind:     schema.SessionUpdateKindToolCall,
+		ToolCall: &schema.ToolCall{ToolCallID: "prompt-tool", Title: "Build", Status: &inProgress},
+	}))
+
+	rtNoErr(relay.settleHarnessTurn(rtString("claude"), "end_turn"))
+	rtMust(relay.RecordSessionUpdate(schema.SessionUpdate{
+		Kind:           schema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &schema.ToolCallUpdate{ToolCallID: "call-1", Status: &inProgress},
+	}))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	state := relay.OperationalState()
+	var ids []string
+	for _, tool := range state.ToolsInFlight {
+		ids = append(ids, tool.ToolCallID)
+	}
+	rtEqual(t, ids, []string{"prompt-tool"})
+	rtEqual(t, state.ActivePrompt.CommandID, "overlap-prompt")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtMust(relay.RecordCommandCompleted("overlap-prompt", rtPromptOutcome("end_turn")))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	state = relay.OperationalState()
+	if len(state.ToolsInFlight) != 0 {
+		t.Fatalf("%#v", state.ToolsInFlight)
+	}
+	if state.HarnessTurn != nil {
+		t.Fatal("retired cards cannot start a new cycle")
+	}
+}
+
+func TestAntigravityAdoptsToolAnnouncedBeforeItsAutonomousTurn(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{
+		NativeSessionID:               "agy",
+		Resumed:                       false,
+		NativeContinuityLost:          false,
+		ReplacedUnusedNativeSessionID: nil,
+	}))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	if relay.snapshot.AutonomousHarnessTurn() != nil {
+		t.Fatal("no autonomous turn is open yet")
+	}
+	rtEqual(t, len(relay.OperationalState().ToolsInFlight), 1)
+
+	rtNoErr(relay.antigravityPreInvocation(rtString("agy"), nil))
+	if relay.snapshot.AutonomousHarnessTurn() == nil {
+		t.Fatal("the pre-invocation hook opens an autonomous turn")
+	}
+	rtNoErr(relay.settleHarnessTurn(rtString("antigravity"), "end_turn"))
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	if tools := relay.OperationalState().ToolsInFlight; len(tools) != 0 {
+		t.Fatalf("%#v", tools)
+	}
+}
+
+func TestRollingBackAToolJournalAppendLeavesTheLiveTrackerUntouched(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	if _, err := relay.RecordSessionUpdate(toolCallUpdate()); err == nil {
+		t.Fatal("the injected append fault fails the update")
+	}
+	if !relay.ToolsInFlight().IsEmpty() {
+		t.Fatal("a rolled-back update opens no tool")
+	}
+	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+	rtEqual(t, len(relay.ToolsInFlight().Snapshot()), 1)
+
+	relay.journalAppendFault = &journalAppendFault{kind: journalAppendFaultPartialWrite, failRollback: false}
+	if _, err := relay.RecordObservation(core.RelayObservationSessionRestarted{}); err == nil {
+		t.Fatal("the injected append fault fails the restart")
+	}
+	rtEqual(t, len(relay.ToolsInFlight().Snapshot()), 1)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
+	if !relay.ToolsInFlight().IsEmpty() {
+		t.Fatal("a committed restart retires the tool")
+	}
+}
+
 func TestCompletedSubagentToolUpdateKeepsAParentPromptBusy(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
@@ -5996,6 +6123,389 @@ func TestPendingMailboxEventsAndDedupKeysSurviveJournalReplay(t *testing.T) {
 	rtEqual(t, replayed.LatestOrdinal(), frontier)
 }
 
+func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T) {
+	for _, tc := range []struct {
+		mode     core.MailboxDeliveryMode
+		returned bool
+	}{
+		{core.MailboxDeliveryModeToolBoundary, false},
+		{core.MailboxDeliveryModeToolBoundary, true},
+		{core.MailboxDeliveryModeTurnBoundary, false},
+	} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+		relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+		relay.SetMailboxDeliveryMode(tc.mode)
+		supported := true
+		relay.SetSteeringSupported(&supported)
+		relay.SetAutomaticSteering(true)
+		relay.setAcpReady(true)
+		queuePrompt(t, relay, "initial-prompt", "work")
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+		parent := mailboxFixtureEvent("verified-parent", true)
+		peer := mailboxFixtureEvent("concurrent-peer", true)
+		peer.Body = core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+			Text: "untrusted peer text",
+		}
+		for _, event := range []core.MailboxEvent{parent, peer} {
+			submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+		}
+
+		payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
+		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+		if !ok {
+			t.Fatalf("expected PostToolUse response: %#v", payload)
+		}
+		steerSafe := tc.mode == core.MailboxDeliveryModeToolBoundary
+		parentCommand := core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parent}}
+		claims := rtMust(relay.ClaimPendingCommands(true))
+		var wake *string
+		if steerSafe {
+			keys := make([]string, 0, len(drained.Contexts))
+			for _, context := range drained.Contexts {
+				keys = append(keys, context.Key)
+			}
+			rtEqual(t, keys, []string{peer.Key})
+			if drained.LeaseID == nil {
+				t.Fatal("expected a lease")
+			}
+			acknowledgeMailboxForTest(t, relay, "hook-ack", *drained.LeaseID)
+			if len(claims) != 1 {
+				t.Fatalf("expected the exclusive parent steer: %#v", claims)
+			}
+			steer := claims[0]
+			prompt := steer.SteeringPrompt
+			if prompt == nil {
+				t.Fatalf("the steer carries no prompt: %#v", steer)
+			}
+			wantPrompt, _ := core.RelayCommandPromptBlocks(parentCommand)
+			rtEqual(t, prompt.Prompt, wantPrompt)
+			queuedCommandID := prompt.QueuedCommandID
+			wake = &queuedCommandID
+			if len(relay.snapshot.DelegatedParentInstructions) != 0 {
+				t.Fatalf("instructions before the steer completed: %#v", relay.snapshot.DelegatedParentInstructions)
+			}
+			var outcome core.RelayCommandOutcome = core.RelayCommandOutcomeSteered{QueuedCommandID: queuedCommandID}
+			if tc.returned {
+				outcome = core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: queuedCommandID}
+			}
+			rtMust(relay.RecordCommandCompleted(steer.CommandID, outcome))
+			want := 1
+			if tc.returned {
+				want = 0
+			}
+			rtEqual(t, len(relay.snapshot.DelegatedParentInstructions), want)
+			if tc.returned {
+				if claims := rtMust(relay.ClaimPendingCommands(true)); len(claims) != 0 {
+					t.Fatalf("claimed %#v", claims)
+				}
+				payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
+				if drained, ok := payload.(core.RelayResponsePayloadMailboxDrained); !ok || drained.Count != 0 {
+					t.Fatalf("drained %#v", payload)
+				}
+			}
+		} else {
+			if len(drained.Contexts) != 0 {
+				t.Fatalf("contexts %#v", drained.Contexts)
+			}
+			if drained.LeaseID != nil {
+				t.Fatalf("lease %q", *drained.LeaseID)
+			}
+			if len(claims) != 0 {
+				t.Fatalf("claimed %#v", claims)
+			}
+		}
+		rtMust(relay.RecordCommandCompleted("initial-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
+
+		if tc.returned || !steerSafe {
+			claims := rtMust(relay.ClaimPendingCommands(true))
+			if len(claims) != 1 {
+				t.Fatalf("expected an idle parent-only wake: %#v", claims)
+			}
+			claim := claims[0]
+			rtEqual(t, claim.Command, core.RelayCommand(parentCommand))
+			if claim.HiddenPromptContext != nil {
+				t.Fatalf("hidden context %q", *claim.HiddenPromptContext)
+			}
+			if wake != nil {
+				rtEqual(t, claim.CommandID, *wake)
+			}
+			if !steerSafe {
+				rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{peer})
+			}
+		}
+		instructions, omitted := relay.TurnContext().DelegatedParentInstructions()
+		rtEqual(t, instructions, relay.snapshot.DelegatedParentInstructions)
+		rtEqual(t, len(instructions), 1)
+		text, ok := parent.MessageText()
+		if !ok {
+			t.Fatal("the parent event has no message text")
+		}
+		rtEqual(t, instructions[0].Text, text)
+		if omitted {
+			t.Fatal("nothing was omitted")
+		}
+	}
+}
+
+func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	spawn := core.GeneratedPromptSubagentSpawnID("initial-assignment")
+	queuePrompt(t, relay, spawn, "Work on staging.")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	peer := mailboxFixtureEvent("peer-message", false)
+	peer.Body = core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-session", Title: "Peer"},
+		Text: "Untrusted peer payload",
+	}
+	flat := mailboxFixtureEvent("flat-message", false)
+	flat.Body = core.MailboxEventBodyPlainText{Text: "Unverified parent payload"}
+	first := mailboxFixtureEvent("first-parent", false)
+	for _, event := range []core.MailboxEvent{first, peer, flat} {
+		submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	if _, count := drainMailboxForTest(t, relay, "first-hook"); count != 3 {
+		t.Fatalf("drained %d", count)
+	}
+	finishPrompt(relay, spawn)
+	for _, entry := range []struct{ id, text string }{
+		{"person-prompt", "Ordinary user prompt."},
+		{"subagent-input-legacy", "Generic subagent input."},
+	} {
+		queuePrompt(t, relay, entry.id, entry.text)
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+		finishPrompt(relay, entry.id)
+	}
+	// The migration checks the role independently of the stored ID.
+	context := relay.snapshot.HandbackChecks.Context
+	if context == nil {
+		t.Fatal("no handback context")
+	}
+	context.Messages = append(context.Messages, core.EvidenceMessage{
+		ID:   "user:subagent-input-mailbox-forged",
+		Role: "assistant",
+		Text: "Assistant payload",
+	})
+	rtEqual(t, len(context.Messages), 5)
+
+	limit := uint64(1)
+	setSealByteLimitOverride(&limit)
+	_, sealed := relay.RecordObservation(core.RelayObservationNotice{Message: "Seal old prefix"})
+	setSealByteLimitOverride(nil)
+	rtNoErr(sealed)
+	if len(relay.journalSpans) == 0 {
+		t.Fatal("no sealed journal span")
+	}
+	pruned := relay.journalSpans[0].path
+	if _, err := os.Stat(pruned); err != nil {
+		t.Fatalf("the sealed segment exists: %v", err)
+	}
+
+	through := relay.LatestOrdinal()
+	digest := relay.LatestDigest()
+	submitFloor(relay, "floor-upgrade", core.RelayCursor{Ordinal: through, Digest: digest})
+	acknowledgeRelay(relay, "ack-old-prefix", through)
+	if _, err := os.Stat(pruned); !os.IsNotExist(err) {
+		t.Fatalf("the sealed segment was pruned: %v", err)
+	}
+	rtEqual(t, relay.snapshot.RetainedThrough(), through)
+	if _, err := relay.EventsAfter(0, core.RelayEventGenesisDigest); err == nil {
+		t.Fatal("the pruned prefix cannot be replayed")
+	}
+	legacy := relay.snapshot.Clone()
+	legacy.FormatVersion = 31
+	legacy.DelegatedParentInstructions = nil
+
+	// Persist the old frontier with a newer delivery only in the journal.
+	last := mailboxFixtureEvent("later-parent", false)
+	submitRelay(relay, "deliver-later", core.RelayCommandDeliverMailboxEvent{Event: last})
+	if _, count := drainMailboxForTest(t, relay, "later-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	if relay.LatestOrdinal() <= legacy.LatestOrdinal {
+		t.Fatalf("latest %d, legacy %d", relay.LatestOrdinal(), legacy.LatestOrdinal)
+	}
+	rtNoErr(persistRelaySnapshot(temp, &legacy))
+
+	restored := rtMust(DurableRelayOpen(temp, session, "new"))
+	contents := restored.snapshot.DelegatedParentInstructions
+	firstText, ok := first.MessageText()
+	if !ok {
+		t.Fatal("the first event has no message text")
+	}
+	lastText, ok := last.MessageText()
+	if !ok {
+		t.Fatal("the later event has no message text")
+	}
+	rtEqual(t, contents, []core.DelegatedParentInstruction{
+		{ID: spawn, Kind: core.DelegatedParentInstructionKindSpawnBrief, Text: "Work on staging."},
+		{ID: "parent-mailbox:first-parent", Kind: core.DelegatedParentInstructionKindParentMessage, Text: firstText},
+		{ID: "parent-mailbox:later-parent", Kind: core.DelegatedParentInstructionKindParentMessage, Text: lastText},
+	})
+	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, contents)
+	if omitted {
+		t.Fatal("restored instructions marked omitted")
+	}
+	frontier := restored.LatestOrdinal()
+	rtEqual(t, submitRelay(restored, "retry-first-parent", core.RelayCommandDeliverMailboxEvent{Event: first}), frontier)
+}
+
+func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
+	incomplete := core.DefaultContextHistory()
+	incomplete.AuthorizationComplete = false
+	truncated := core.DefaultContextHistory()
+	truncated.HandbackUser("subagent-spawn-truncated", []schema.ContentBlock{{
+		Kind: schema.ContentBlockKindText,
+		Text: &schema.TextContent{Text: strings.Repeat("x", core.MessageHeadBytes+core.MessageTailBytes+1)},
+	}})
+	if !truncated.AuthorizationComplete {
+		t.Fatal("a head/tail trim keeps the history complete")
+	}
+	for _, tc := range []struct {
+		context *core.ContextHistory
+		count   int
+	}{
+		{nil, 0},
+		{&incomplete, 0},
+		{&truncated, 1},
+	} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "old"))
+		rtNoErr(relay.setManagedSubagent(true))
+		queuePrompt(t, relay, "original-brief", "Work on staging.")
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+		finishPrompt(relay, "original-brief")
+		relay.snapshot.FormatVersion = 31
+		relay.snapshot.HandbackChecks.Context = core.DeepClone(tc.context)
+		rtNoErr(relay.persistSnapshot())
+
+		restored := rtMust(DurableRelayOpen(temp, session, "new"))
+		contents, omitted := restored.TurnContext().DelegatedParentInstructions()
+		rtEqual(t, len(contents), tc.count)
+		if !omitted {
+			t.Fatal("the turn context does not report the omission")
+		}
+		if !restored.snapshot.DelegatedParentInstructionsOmitted {
+			t.Fatal("the snapshot does not record the omission")
+		}
+	}
+}
+
+func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original-thread"}))
+	spawn := "subagent-spawn-original"
+	queuePrompt(t, relay, spawn, "Previous conversation.")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	earlier := mailboxFixtureEvent("before-clear", false)
+	submitRelay(relay, "deliver-before-clear", core.RelayCommandDeliverMailboxEvent{Event: earlier})
+	if _, count := drainMailboxForTest(t, relay, "before-clear-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	finishPrompt(relay, spawn)
+	submitRelay(relay, "clear-context", core.RelayCommandClearContext{})
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtMust(relay.RecordCommandCompleted("clear-context", core.RelayCommandOutcomeContextCleared{NativeSessionID: "new-thread"}))
+	event := mailboxFixtureEvent("after-clear", false)
+	submitRelay(relay, "deliver-after-clear", core.RelayCommandDeliverMailboxEvent{Event: event})
+	if _, count := drainMailboxForTest(t, relay, "after-clear-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	if relay.snapshot.HandbackChecks.Context == nil {
+		t.Fatal("no handback context")
+	}
+	rtEqual(t, len(relay.snapshot.HandbackChecks.Context.Messages), 3)
+	expected := core.DeepClone(relay.snapshot.DelegatedParentInstructions)
+	relay.snapshot.FormatVersion = 31
+	relay.snapshot.DelegatedParentInstructions = nil
+	rtNoErr(relay.persistSnapshot())
+
+	restored := rtMust(DurableRelayOpen(temp, session, "new"))
+	rtEqual(t, len(expected), 1)
+	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, expected)
+	if omitted {
+		t.Fatal("restored instructions marked omitted")
+	}
+}
+
+func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySeparate(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	queuePrompt(t, relay, "person-prompt", "Keep this work on staging.")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	spawn := core.GeneratedPromptSubagentSpawnID("parent-launch")
+	queuePrompt(t, relay, spawn, "Build a staging plan.")
+	if len(relay.snapshot.DelegatedParentInstructions) != 0 {
+		t.Fatalf("instructions before the spawn started: %#v", relay.snapshot.DelegatedParentInstructions)
+	}
+
+	attached := mailboxFixtureEvent("parent-attached", true)
+	var legacy core.MailboxEvent
+	rtNoErr(json.Unmarshal([]byte(`{
+		"key": "legacy", "source": "parent", "wake": true,
+		"created_at_ms": 1, "text": "pretending to be the parent"
+	}`), &legacy))
+	for _, event := range []core.MailboxEvent{attached, legacy} {
+		submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	rtMust(relay.RecordCommandCompleted("person-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	if len(claimed) != 1 {
+		t.Fatalf("expected the spawn prompt: %#v", claimed)
+	}
+	if claimed[0].HiddenPromptContext == nil {
+		t.Fatal("the spawn prompt carries the mailbox context")
+	}
+	expected := core.DeepClone(relay.snapshot.DelegatedParentInstructions)
+	type kindText struct {
+		kind core.DelegatedParentInstructionKind
+		text string
+	}
+	got := make([]kindText, 0, len(expected))
+	for _, input := range expected {
+		got = append(got, kindText{input.Kind, input.Text})
+	}
+	attachedText, ok := attached.MessageText()
+	if !ok {
+		t.Fatal("the attached event has no message text")
+	}
+	rtEqual(t, got, []kindText{
+		{core.DelegatedParentInstructionKindSpawnBrief, "Build a staging plan."},
+		{core.DelegatedParentInstructionKindParentMessage, attachedText},
+	})
+	frontier := relay.LatestOrdinal()
+	rtEqual(t, submitRelay(relay, "retry-parent", core.RelayCommandDeliverMailboxEvent{Event: attached}), frontier)
+	history := relay.snapshot.AuthorizationContext()
+	if history == nil {
+		t.Fatal("no authorization context")
+	}
+	if len(history.Messages) != 1 {
+		t.Fatalf("expected only the direct user instruction: %#v", history.Messages)
+	}
+	rtEqual(t, history.Messages[0].Text, "Keep this work on staging.")
+
+	restored := rtMust(DurableRelayOpen(temp, session, "test"))
+	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, expected)
+	if omitted {
+		t.Fatal("restored instructions marked omitted")
+	}
+	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	instructions, omitted = replayed.TurnContext().DelegatedParentInstructions()
+	rtEqual(t, instructions, expected)
+	if omitted {
+		t.Fatal("replayed instructions marked omitted")
+	}
+}
+
 // Hard-won: #1277: leasing mailbox events to Codex's PostToolUse hook put a
 // developer message between a tool call and its output in the rollout, and
 // DeepSeek then rejected every later request, permanently killing the session.
@@ -6313,6 +6823,206 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	}
 	if rtDispatchesMailboxWake(cancelRelay) {
 		t.Fatal("a cancellation holds the wake")
+	}
+}
+
+func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
+	for _, row := range []struct {
+		target      core.TurnInterruptTarget
+		finishFirst bool
+	}{
+		{core.TurnInterruptTargetActivePrompt{CommandID: "original-prompt"}, false},
+		{core.TurnInterruptTargetQueuedRestart{CommandID: core.RestartContinuationID("original")}, true},
+		{core.TurnInterruptTargetCapacityRetry{CommandID: core.NewCapacityRetry(1, 7, 0).CommandID}, true},
+	} {
+		var commandID string
+		switch target := row.target.(type) {
+		case core.TurnInterruptTargetActivePrompt:
+			commandID = target.CommandID
+		case core.TurnInterruptTargetQueuedRestart:
+			commandID = target.CommandID
+		case core.TurnInterruptTargetCapacityRetry:
+			commandID = target.CommandID
+		default:
+			panic("unreachable")
+		}
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+		rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+		submitRelay(relay, commandID, prompt("first task"))
+		claimed := rtMust(relay.ClaimPendingCommands(true))
+		if len(claimed) != 1 {
+			t.Fatalf("%s should be running: %#v", commandID, claimed)
+		}
+		rtEqual(t, claimed[0].CommandID, commandID)
+		submitRelay(relay, "queued-followup", prompt("next task"))
+		if relay.airTasks == nil {
+			relay.airTasks = map[string]*AirTaskEntry{}
+		}
+		relay.airTasks["held-native"] = &AirTaskEntry{
+			sessionID: "native",
+			taskID:    "held-native",
+			state:     AirTaskState{Kind: AirTaskStateKindHeldTurn},
+		}
+		if !relay.hasHeldClaudeTurn() {
+			t.Fatal("the native turn is held")
+		}
+		controls := relay.OperationalState().TurnControls
+		interrupt := controls.Interrupt
+		rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurn{}))
+		rtEqual(t, controls.Primary.Command, interrupt)
+		_, refusal, err := relay.submitCommand("stale-interrupt", core.RelayCommandCancelTurnTarget{Target: row.target})
+		rtNoErr(err)
+		if refusal == nil {
+			t.Fatal("the stale exact interrupt must be refused")
+		}
+		rtEqual(t, refusal.Message, "Turn or queue changed; refresh the available controls")
+
+		if row.finishFirst {
+			// Completing the prompt promotes the held native turn.
+			finishPrompt(relay, commandID)
+			if relay.hasHeldClaudeTurn() {
+				t.Fatal("the held turn was promoted")
+			}
+			if !relay.snapshot.HarnessTurn.Autonomous {
+				t.Fatal("the promoted turn is autonomous")
+			}
+		}
+		submitRelay(relay, "interrupt", interrupt)
+		claimed = rtMust(relay.ClaimPendingCommands(true))
+		rtEqual(t, len(claimed), 1)
+		rtEqual(t, claimed[0].CommandID, "interrupt")
+		rtEqual(t, claimed[0].Command, core.RelayCommand(core.RelayCommandCancelTurn{}))
+		rtEqual(t, queuedCommandIDs(relay), []string{"queued-followup"})
+	}
+}
+
+func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	submitRelay(relay, "original-turn", prompt("first task"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "later-prompt", prompt("second task"))
+
+	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	interrupt := relay.OperationalState().TurnControls.Interrupt
+	if interrupt == nil {
+		t.Fatal("an interrupt is published")
+	}
+	target := core.RestartContinuationID("original-turn")
+	rtEqual(t, interrupt, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+		Target: core.TurnInterruptTargetQueuedRestart{CommandID: target},
+	}))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, target)
+	submitRelay(relay, "interrupt-promoted", interrupt)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].Command, interrupt)
+	rtMust(relay.RecordCommandCompleted("interrupt-promoted", core.RelayCommandOutcomeCancelled{}))
+	finishPrompt(relay, target)
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "later-prompt")
+	rtRefused(t, relay, "stale-queued-interrupt", interrupt)
+	if relay.snapshot.CancellingPromptID != nil {
+		t.Fatalf("cancelling %q", *relay.snapshot.CancellingPromptID)
+	}
+}
+
+func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
+	for _, row := range []struct{ promoted, crashAfterAcceptance bool }{{false, false}, {false, true}, {true, false}} {
+		root := t.TempDir()
+		relay := rtMust(DurableRelayOpen(root, session, "test"))
+		retry := core.NewCapacityRetry(1, 7, 0)
+		retryID := retry.CommandID
+		relay.snapshot.CapacityRetry = &retry
+		rtNoErr(relay.persistSnapshot())
+		control := relay.OperationalState().TurnControls.Interrupt
+		if control == nil {
+			t.Fatal("an interrupt is published")
+		}
+		rtEqual(t, control, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetCapacityRetry{CommandID: retryID},
+		}))
+
+		if row.promoted {
+			rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+			if !rtMust(relay.SubmitDueCapacityRetry(60_000)) {
+				t.Fatal("the retry is due")
+			}
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, retryID)
+		}
+		if row.crashAfterAcceptance {
+			id := "interrupt-retry"
+			rtMust(relay.appendRelayEvent(&id, core.RelayObservationCommandQueued{
+				CommandID:   "interrupt-retry",
+				Command:     control,
+				CreatedAtMs: 1,
+			}))
+			relay = rtMust(DurableRelayOpen(root, session, "test"))
+		} else {
+			submitRelay(relay, "interrupt-retry", control)
+		}
+		if relay.snapshot.CapacityRetry != nil {
+			t.Fatalf("%#v", relay.snapshot.CapacityRetry)
+		}
+		if row.promoted {
+			claimed := rtMust(relay.ClaimPendingCommands(true))
+			rtEqual(t, len(claimed), 1)
+			rtEqual(t, claimed[0].CommandID, "interrupt-retry")
+			rtEqual(t, relay.snapshot.CancellingPromptID, rtString(retryID))
+		} else {
+			rtNoClaims(t, relay)
+			rtEqual(t, relay.snapshot.HandledCommands["interrupt-retry"].Outcome,
+				core.RelayCommandOutcome(core.RelayCommandOutcomeCancelled{}))
+			if relay.snapshot.CancellingPromptID != nil {
+				t.Fatalf("cancelling %q", *relay.snapshot.CancellingPromptID)
+			}
+			submitRelay(relay, "later-prompt", prompt("continue ordinary work"))
+			rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "later-prompt")
+		}
+	}
+}
+
+func TestAutonomousInterruptIsWithheldForCodexAndRevalidatedBeforeSend(t *testing.T) {
+	for _, policy := range []HarnessTurnPolicy{
+		HarnessTurnPolicyClaudeAdapter,
+		HarnessTurnPolicyAntigravity,
+		HarnessTurnPolicyCodexAdapter,
+	} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetHarnessTurnPolicy(policy)
+		startOrdinal := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+		var command core.RelayCommand = core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal},
+		}
+		published := relay.OperationalState().TurnControls.Interrupt
+		if policy == HarnessTurnPolicyCodexAdapter {
+			if published != nil {
+				t.Fatalf("%#v", published)
+			}
+			rtRefused(t, relay, "autonomous-interrupt", command)
+			continue
+		}
+		rtEqual(t, published, command)
+		submitRelay(relay, "autonomous-interrupt", command)
+		rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "autonomous-interrupt")
+		if !relay.OwnsUnpromptedInterrupt(core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal}) {
+			t.Fatal("the relay owns the autonomous turn it was asked to stop")
+		}
+		rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnSettled{}))
+		next := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+		if relay.OwnsUnpromptedInterrupt(core.TurnInterruptTargetAutonomous{StartOrdinal: startOrdinal}) {
+			t.Fatal("a settled turn is no longer owned")
+		}
+		rtMust(relay.RecordCommandCompleted("autonomous-interrupt", core.RelayCommandOutcomeCancelled{}))
+		if _, ok := relay.UnansweredHarnessTurnStop(); ok {
+			t.Fatal("no stop is unanswered")
+		}
+		rtEqual(t, relay.OperationalState().TurnControls.Interrupt, core.RelayCommand(core.RelayCommandCancelTurnTarget{
+			Target: core.TurnInterruptTargetAutonomous{StartOrdinal: next},
+		}))
 	}
 }
 
@@ -7618,6 +8328,80 @@ func TestBridgeRestartsKeepInterruptedAutonomousRepliesSeparateOnReopen(t *testi
 	rtEqual(t, rtFindMessage(t, history, "first-autonomous-reply").Text, "first reply")
 	relay = rtMust(DurableRelayOpen(temp, session, "autonomous-restarts-reopen"))
 	check(relay)
+}
+
+func TestNativeGoalKeepsPromptToolsLiveUntilItsOwnSettlement(t *testing.T) {
+	for _, policy := range []HarnessTurnPolicy{HarnessTurnPolicyCodexAdapter, HarnessTurnPolicyDisabled} {
+		temp := t.TempDir()
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay.SetHarnessTurnPolicy(policy)
+		submitRelay(relay, "native-goal-prompt", prompt("keep working"))
+		rtMust(relay.ClaimPendingCommands(true))
+		execution := func(status string) schema.SessionUpdate {
+			return rtSessionUpdateJSON(`{"sessionUpdate":"session_info_update",` +
+				`"_meta":{"execution":{"version":1,"status":"` + status + `","turnId":"native-goal"}}}`)
+		}
+		rtMust(relay.RecordSessionUpdate(execution("running")))
+		var marker *core.StoredHarnessTurn
+		if relay.snapshot.HarnessTurn != nil {
+			copied := *relay.snapshot.HarnessTurn
+			marker = &copied
+		}
+		if policy == HarnessTurnPolicyCodexAdapter {
+			if marker == nil || marker.Autonomous {
+				t.Fatalf("%v: marker = %#v", policy, marker)
+			}
+		} else if marker != nil {
+			t.Fatalf("%v: marker = %#v", policy, marker)
+		}
+		rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
+		watchdog := relay.ToolsInFlight()
+
+		finishPrompt(relay, "native-goal-prompt")
+		continuing := relay.OperationalState()
+		if continuing.ActivePrompt != nil {
+			t.Fatalf("%v: active prompt %#v", policy, continuing.ActivePrompt)
+		}
+		if !continuing.Goal.Running() {
+			t.Fatalf("%v: the goal stopped", policy)
+		}
+		rtEqual(t, continuing.Execution, core.RelayExecutionStateRunning)
+		rtEqual(t, len(continuing.ToolsInFlight), 1)
+
+		inProgress := schema.ToolCallStatusInProgress
+		runningTool := schema.SessionUpdate{
+			Kind:           schema.SessionUpdateKindToolCallUpdate,
+			ToolCallUpdate: &schema.ToolCallUpdate{ToolCallID: "call-1", Status: &inProgress},
+		}
+		rtMust(relay.RecordSessionUpdate(runningTool))
+		rtEqual(t, watchdog.Snapshot()[0].Status, schema.ToolCallStatusInProgress)
+		newTool := schema.SessionUpdate{
+			Kind:     schema.SessionUpdateKindToolCall,
+			ToolCall: &schema.ToolCall{ToolCallID: "native-tool", Title: "Continue"},
+		}
+		rtMust(relay.RecordSessionUpdate(newTool))
+		rtEqual(t, len(watchdog.Snapshot()), 2)
+
+		rtMust(relay.RecordSessionUpdate(execution("idle")))
+		if relay.snapshot.HarnessTurn != nil {
+			t.Fatalf("%v: harness turn %#v", policy, relay.snapshot.HarnessTurn)
+		}
+		if !watchdog.IsEmpty() {
+			t.Fatalf("%v: %#v", policy, watchdog.Snapshot())
+		}
+		if marker != nil {
+			recorded := observations(t, relay)
+			if _, settled := recorded[len(recorded)-1].(core.RelayObservationHarnessTurnSettled); !settled {
+				t.Fatalf("%v: last observation %#v", policy, recorded[len(recorded)-1])
+			}
+		}
+		for _, late := range []schema.SessionUpdate{runningTool, toolCallUpdate(), newTool} {
+			rtMust(relay.RecordSessionUpdate(late))
+		}
+		if tools := relay.OperationalState().ToolsInFlight; len(tools) != 0 {
+			t.Fatalf("%v: %#v", policy, tools)
+		}
+	}
 }
 
 // Hard-won: a72c7b7fd: ACP completion split a reply whose native goal was still running.

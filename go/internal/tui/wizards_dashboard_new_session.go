@@ -25,7 +25,7 @@ func (d *DashboardState) validateNewProject(wizard *NewWizard) DashboardAction {
 		message := err.Error()
 		wizard.projectDirectoryError = &message
 	} else {
-		targetTemplateID := nthKey(d.config.Get().Targets, wizard.target)
+		targetTemplateID := wizard.target
 		wizard.projectDirectoryError = nil
 		wizard.form.SetSubmissionPending(true)
 		d.mode = ModeNew{wizard}
@@ -39,6 +39,25 @@ func (d *DashboardState) validateNewProject(wizard *NewWizard) DashboardAction {
 }
 
 func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
+	if request := wizard.providerSelectionRequest(d); request != nil {
+		if wizard.profileSelectionRequest != nil {
+			d.mode = ModeNew{wizard}
+			return DashboardActionNone{}
+		}
+		d.invalidateSessionPreflight()
+		generation := d.SessionPreflightGeneration()
+		wizard.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: *request}
+		d.notices.Set("Selecting profile…")
+		d.mode = ModeNew{wizard}
+		return DashboardActionSelectProviderProfile{
+			Request:    *request,
+			Generation: generation,
+		}
+	}
+	return d.advanceNewWizardStep(wizard)
+}
+
+func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
 	switch wizard.step {
 	case WizardStepProfile:
@@ -56,7 +75,7 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	case WizardStepTarget:
-		targetTemplateID := nthKey(config.Targets, wizard.target)
+		targetTemplateID := wizard.target
 		if reason, ok := d.targetUnavailable(targetTemplateID); ok {
 			d.notices.Set(reason)
 			d.mode = ModeNew{wizard}
@@ -152,6 +171,82 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 	}
 }
 
+// ApplyProviderProfileSelection: only the current provider request may
+// choose a profile or advance its page.
+func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
+	// The reply to the request in flight settles it, whatever the draft asks
+	// now; a reply to any other request is refused.
+	wizard, ok := d.mode.(ModeNew)
+	stamped := ok && generation == d.SessionPreflightGeneration() &&
+		wizard.profileSelectionRequest != nil && wizard.profileSelectionRequest.Generation == generation
+	if !stamped {
+		return DashboardActionNone{}
+	}
+	d.mode = ModeDashboard{}
+	asked := wizard.profileSelectionRequest.Request
+	wizard.profileSelectionRequest = nil
+	// Only a draft that still asks the same question may take the answer;
+	// its group or choice may have gone while the daemon worked.
+	if current := wizard.providerSelectionRequest(d); current == nil || !providerSelectionRequestsEqual(&asked, current) {
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
+	if err == nil && !d.profileOffered(profileID) {
+		err = fmt.Errorf("Selected profile %s is no longer available. Choose a profile again.", profileID)
+	}
+	if err != nil {
+		d.notices.Set(fmt.Sprintf("Could not select profile: %s", err))
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
+	provider := wizard.selectedProvider(d)
+	if provider == nil && wizard.resolvedProfile != nil {
+		provider = wizard.resolvedProfile.provider
+	}
+	wizard.setProfileChoice(profileChoiceProfile(profileID))
+	if provider != nil {
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider}
+	}
+	profile, ok := wizard.selectedProfileID(d)
+	if !ok {
+		panic("selected above")
+	}
+	state := d.state.Get()
+	var remembered *core.SubagentPolicy
+	if policy, ok := state.RememberedSubagentPolicyFor(profile); ok {
+		remembered = &policy
+	}
+	wizard.subagents.refreshCreate(profile, d.config.Get(), remembered, state.LastOracleChoiceFor(profile))
+	d.notices.Clear()
+	return d.advanceNewWizardStep(wizard.NewWizard)
+}
+
+// reissueStaleProviderSelection asks again for a provider selection whose
+// configuration changed under it, when it still asks the same question. A
+// choice the reload changed is not asked for: the draft shows the changed
+// page instead.
+func (d *DashboardState) reissueStaleProviderSelection() (DashboardAction, bool) {
+	generation := d.SessionPreflightGeneration()
+	mode, ok := d.mode.(ModeNew)
+	if !ok {
+		return nil, false
+	}
+	wizard := mode.NewWizard
+	stamp := wizard.profileSelectionRequest
+	if stamp == nil || stamp.Generation == generation {
+		return nil, false
+	}
+	request := wizard.providerSelectionRequest(d)
+	unchanged := request != nil && providerSelectionRequestsEqual(request, &stamp.Request)
+	d.mode = ModeDashboard{}
+	wizard.profileSelectionRequest = nil
+	if unchanged {
+		return d.advanceNewWizard(wizard), true
+	}
+	d.mode = ModeNew{wizard}
+	return DashboardActionNone{}, true
+}
+
 func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction {
 	action := d.createSessionActionWithoutClosing(wizard)
 	d.CancelModal()
@@ -160,6 +255,7 @@ func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction 
 
 func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
 	d.invalidateSessionPreflight()
+	wizard.profileSelectionRequest = nil
 	wizard.remoteRepositories = nil
 	wizard.remotePreflightInFlight = false
 	wizard.remotePreflightError = nil
@@ -170,8 +266,13 @@ func (d *DashboardState) invalidateNewRemotePreflight(wizard *NewWizard) {
 // TakePrerequisiteCheck starts the check again.
 func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
-	targetTemplateID := nthKey(config.Targets, wizard.target)
-	if !core.IsBareProjectTarget(config.Targets[targetTemplateID]) {
+	targetTemplateID := wizard.target
+	target, present := config.Targets[targetTemplateID]
+	if !present {
+		d.mode = ModeNew{wizard}
+		return DashboardActionNone{}
+	}
+	if !core.IsBareProjectTarget(target) {
 		if wizard.remoteRepositories != nil && wizard.remotePreflightError == nil {
 			return d.createSessionAction(wizard)
 		}
@@ -179,7 +280,7 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
-	if _, ok := wizard.selectedWorktreeOptions(config); !ok {
+	if _, ok := wizard.selectedWorktreeOptions(); !ok {
 		wizard.remotePreflightError = nil
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
@@ -202,6 +303,9 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 // update, so a review never waits on a check that nothing started, whichever
 // path opened it.
 func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
+	if action, ok := d.reissueStaleProviderSelection(); ok && !wizardActionIsNone(action) {
+		return action, true
+	}
 	if action := d.takeProfileHydration(); action != nil {
 		return action, true
 	}
@@ -256,7 +360,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	autoSubmit := false
 	switch mode := d.mode.(type) {
 	case ModeNew:
-		_, options := mode.selectedWorktreeOptions(config)
+		_, options := mode.selectedWorktreeOptions()
 		autoSubmit = mode.step == WizardStepLaunching &&
 			options &&
 			!mode.remotePreflightInFlight &&
@@ -304,9 +408,13 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		wizard.remotePreflightError != nil {
 		return nil, false
 	}
-	targetTemplateID := nthKey(config.Targets, wizard.target)
-	if core.IsBareProjectTarget(config.Targets[targetTemplateID]) {
-		if _, ok := wizard.selectedWorktreeOptions(config); ok {
+	targetTemplateID := wizard.target
+	target, present := config.Targets[targetTemplateID]
+	if !present {
+		return nil, false
+	}
+	if core.IsBareProjectTarget(target) {
+		if _, ok := wizard.selectedWorktreeOptions(); ok {
 			return nil, false
 		}
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
@@ -333,9 +441,9 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 
 func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
-	targetTemplateID := nthKey(config.Targets, wizard.target)
+	targetTemplateID := wizard.target
 	rawProject := core.IsBareProjectTarget(config.Targets[targetTemplateID])
-	options, hasOptions := wizard.selectedWorktreeOptions(config)
+	options, hasOptions := wizard.selectedWorktreeOptions()
 	createManagedWorktree := rawProject && wizard.createManagedWorktree && hasOptions && options.Available
 	var oracle *bool
 	if wizard.subagents.oracleAvailable() {
@@ -348,6 +456,8 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	var provider *core.QuotaProvider
 	if selected := wizard.selectedProvider(d); selected != nil {
 		provider = &selected
+	} else if resolved := wizard.resolvedProfile; resolved != nil {
+		provider = &resolved.provider
 	}
 	var bundleID string
 	var projectDirectory *string
@@ -473,7 +583,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		} else {
 			reason = "it is not available"
 		}
-		replacement, ok := d.nthOfferedProfile(d.defaultNewProfileIndex())
+		replacement, ok := d.defaultOfferedProfileID()
 		if !ok {
 			return nil, errors.New("No profile is available here.")
 		}

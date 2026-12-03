@@ -379,6 +379,46 @@ func refusedAs[T SnapshotRefused](err error) (T, bool) {
 	return typed, ok
 }
 
+// The private index copy once had a fresh mtime, so an unstaged edit made
+// in the same timestamp tick as the staged edit to the same file, at the
+// same size, was missing from the snapshot.
+func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
+	r := newSnapRepo(t)
+	checkout := r.checkout
+	// Make the stat match decide, as it does within one coarse timestamp.
+	snapGit(checkout, "config", "core.checkStat", "minimal")
+	snapGit(checkout, "config", "core.trustctime", "false")
+	// Whole seconds, which every file system stores exactly.
+	tick := time.Unix(time.Now().Unix()-5, 0)
+	setMtime := func(path string) {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		snapMustDo(err)
+		snapMustDo(file.Close())
+		snapMustDo(os.Chtimes(path, time.Time{}, tick))
+	}
+	file := filepath.Join(checkout, "file")
+	snapMustDo(os.WriteFile(file, []byte("FIRST\nsecond\nthird\n"), 0o644))
+	setMtime(file)
+	snapGit(checkout, "add", "file")
+	// The same size as the staged content, so only content tells them
+	// apart, and the same timestamp as the entry Git just recorded.
+	snapMustDo(os.WriteFile(file, []byte("FIRST\nsecond\nTHIRD\n"), 0o644))
+	setMtime(file)
+	setMtime(filepath.Join(checkout, ".git/index"))
+	// Git itself still sees the edit, because the entry is racily clean.
+	if got := snapGit(checkout, "diff", "--name-only"); got != "file" {
+		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
+	}
+
+	state := snapMust(workingState(fileGit{}, checkout, false))
+	if state == nil {
+		t.Fatal("working state is absent")
+	}
+	if got := snapGit(checkout, "show", *state+":file"); got != "FIRST\nsecond\nTHIRD" {
+		t.Fatalf("snapshot content = %q", got)
+	}
+}
+
 func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 	for seed := uint64(1); seed <= 32; seed++ {
 		t.Logf("snapshot property seed=%d", seed)
@@ -1232,7 +1272,7 @@ func TestLegacyGitRepairsNestedWorktreesAfterTheStagingRename(t *testing.T) {
 	finalPath := filepath.Join(r.temp, "final")
 	snapMustDo(os.Rename(staging, finalPath))
 	snapMustDo(RepairWorkspaceSnapshot(git231{}, snapshot, finalPath))
-	if snapMust(archiveCanonicalize(snapGit(filepath.Join(finalPath, relative), "rev-parse", "--show-toplevel"))) != snapMust(archiveCanonicalize(filepath.Join(finalPath, relative))) {
+	if snapMust(core.Canonicalize(snapGit(filepath.Join(finalPath, relative), "rev-parse", "--show-toplevel"))) != snapMust(core.Canonicalize(filepath.Join(finalPath, relative))) {
 		t.Fatal("nested worktree was not repaired")
 	}
 }
@@ -1625,7 +1665,7 @@ func TestReviewSeventhUninitializedModuleMirrorsMustSurviveTeardown(t *testing.T
 			t.Fatalf("origins %+v", inventory.OriginsRemovedByTeardown)
 		}
 		dependency := inventory.OriginsRemovedByTeardown[0]
-		if dependency.Value.CanonicalPath != snapMust(archiveCanonicalize(mirror)) {
+		if dependency.Value.CanonicalPath != snapMust(core.Canonicalize(mirror)) {
 			t.Fatalf("canonical %q", dependency.Value.CanonicalPath)
 		}
 		if dependency.Value.ModuleURLKey == nil || *dependency.Value.ModuleURLKey != "submodule.sub.url" {
@@ -1665,13 +1705,13 @@ func TestReviewTenthModuleOriginsCannotBorrowFromInitializedOrCachedAdmins(t *te
 			snapGit(root.checkout, "submodule", "deinit", "-f", "sub")
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-		expectedModules := snapMust(archiveCanonicalize(filepath.Join(root.checkout, ".git/modules")))
+		expectedModules := snapMust(core.Canonicalize(filepath.Join(root.checkout, ".git/modules")))
 		if !slices.ContainsFunc(inventory.OriginsRemovedByTeardown, func(origin Scoped[OriginDependency]) bool {
 			if origin.Value.ObjectProvider == nil {
 				return false
 			}
 			provider := *origin.Value.ObjectProvider
-			if canonical, err := archiveCanonicalize(provider); err == nil {
+			if canonical, err := core.Canonicalize(provider); err == nil {
 				provider = canonical
 			}
 			return checkpointPathStartsWith(provider, expectedModules)

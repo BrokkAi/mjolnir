@@ -6,13 +6,17 @@ use super::*;
 
 pub const SESSION_ID: &str = "018f9dd2-a3b4-7c8d-9000-123456789abc";
 
-#[cfg(unix)]
+/// A Claude session whose skills come from `profile_home`.
+///
+/// The command only fails if run; tests that collect skills never run it.
+#[cfg(any(test, unix))]
 pub fn skills_sync_target(profile_home: &std::path::Path) -> CredentialSyncTarget {
     CredentialSyncTarget {
         session_id: SESSION_ID.into(),
         profile_id: "work".into(),
         harness: mj_core::config::HarnessKind::Claude,
         profile_home: profile_home.to_path_buf(),
+        skill_sources: mj_core::skills::SkillSources::for_home(profile_home),
         aws_credentials: None,
         skips_login_file_sync: false,
         sync_github_token: false,

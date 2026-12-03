@@ -88,7 +88,9 @@ the one writing agent may move it.
    - Rust itself red: when a Rust test or golden file is wrong at the commit
      you are on and a later Rust commit corrects it, keep the Go side as
      Rust has it and let the Go test fail. Name the Rust commit that
-     corrects it in the commit body and in your report.
+     corrects it in the commit body and in your report. If you find it only
+     after the commit is pushed, name it in your report; the coordinator
+     records it in the plan's list of tests red until a later Rust commit.
    - Declarations only: where the Go body is `panic("unported: ...")`, keep it
      unported. Keep the declarations in step with Rust: add, rename and remove
      functions, types and constants, and change signatures, giving new
@@ -101,9 +103,13 @@ the one writing agent may move it.
      keeps its Go names.
    - Shared formats: relay protocol numbers and frames, store schema and
      migrations, archive and checkpoint formats, config keys and JSON shapes
-     must come out byte for byte as Rust writes them, and be read as strictly
-     as Rust reads them: a field serde requires is required in Go too. Port
-     them exactly.
+     must come out byte for byte as Rust writes them. Port them exactly. A Go
+     decoder must accept everything serde accepts; never make one stricter
+     than Rust. Where the commit you replay adds or changes a type, make its
+     Go decoder require the fields serde requires, as the neighbouring code
+     does. Do not go looking for other decoders that accept malformed input
+     serde rejects: that is a known gap with its own planned fix (see the
+     plan), not part of a replay.
    - A new Rust dependency: use the Go equivalent from the plan's table. Add a
      Go module only when the commit needs one, and name it in your report.
    - Already there: an earlier Go commit may have carried part of this change.
@@ -122,24 +128,32 @@ the one writing agent may move it.
    - A defect you find in existing Go code that the commit does not touch:
      report it, do not fix it in the replay commit.
 
-4. Check before committing, from the repository root, with
-   `LC_ALL=C.UTF-8 LANGUAGE=en` set:
+4. Build and test once per batch, not per commit. Write the Go for every
+   Rust commit of the batch first, committing each as its own Go commit, with
+   no build, vet or test in between; run only `gofmt -w` on the files you
+   touched. Every `go build` recompiles most of the module, because almost
+   every commit touches `go/internal/core`, which every package imports; one
+   build takes about a minute, and building after every commit cost a third
+   of a batch's time. When the batch's code is written, from the repository
+   root with `LC_ALL=C.UTF-8 LANGUAGE=en` set, run once:
 
-       gofmt -l go/internal go/cmd            must print nothing for your files
+       gofmt -l go/internal go/cmd            must print nothing
        go -C go build ./...
-       go -C go vet ./internal/<package>/...  each package you changed
-       go -C go test ./internal/<package>/... each package you changed, and
-                                              each package that uses an exported
-                                              name you changed
+       go -C go vet <the packages the batch changed>
+       go -C go test <the packages the batch changed, and those that use an
+                     exported name you changed>
 
-   Run the tests you touched first with `-run`, then the package. The
-   packages `worker`, `tui`, `store` and `chat` are slow: `worker` and `tui`
-   each take longer than Go's default ten-minute test timeout. For those, run
-   per commit only the tests the commit touches and the tests of the functions
-   it changes, with `-run`. Run each of them whole, with `-timeout 60m`, once
-   after the batch's last commit that touches it, and fix what that finds in
-   a follow-up commit titled `go port: fix <what> (rust <sha>)`, naming the
-   Rust commit the fix belongs to.
+   The packages `worker`, `tui` and `store` are slow (`worker` and `tui` each
+   take longer than Go's default ten-minute test timeout); for those, pass
+   `-run` with the tests the batch touches and the tests of the functions it
+   changes, in one invocation per package. The coordinator runs them whole on
+   your pushed commits in a separate checkout and sends you failures. Fix what
+   the batch run finds in follow-up commits titled
+   `go port: fix <what> (rust <sha>)`, then rerun only the failing tests.
+
+   Run any command that may take longer than two minutes with a longer tool
+   timeout or in the background, so it does not hang until the tool's
+   default timeout.
 
    Run tests through `go test`, never by running a `go test -c` binary
    directly: tests that start Python helpers need the environment the `go`
@@ -166,19 +180,20 @@ the one writing agent may move it.
        <What changed in Go, in one to five lines.>
        <Not ported: what, and why. Omit when there is nothing.>
 
-       Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+       Co-Authored-By: <the Claude model you run on> <noreply@anthropic.com>
 
    Every listed Rust commit gets its Go commit, so `git log --grep` finds it.
    When a commit needs no Go change (a Rust-only refactor, a comment in
    unported code), commit with `--allow-empty` and say why in the body.
 
-7. Push after every commit, as soon as it has passed the checks of step 4:
-   `git push origin HEAD:master`. The owner wants work pushed as it is made,
-   not held for the end of a batch. When the push is refused because master
+7. Push after every commit: `git push origin HEAD:master`. The owner wants
+   work pushed as it is made, not held for the end of a batch; CI does not
+   build `go/`, and the batch's build and test run (step 4) checks the result,
+   with fixes pushed the same way. When the push is refused because master
    moved, run `git fetch origin` and `git merge --no-edit origin/master`,
    then push again. Never rebase and never force a push. The merge brings in
    only other people's changes; if it conflicts under `go/`, stop and
-   report. Push follow-up fixes the same way.
+   report.
 
 ## Limits
 
@@ -201,6 +216,9 @@ the batch, compare the Go change with the Rust commit it names
 (`git show <go sha>` against `git show <rust sha>`): is every part of the Rust
 change that lands in ported code present and translated correctly, and is
 each added or changed Go test as strong as its Rust original by the plan's
-"Test fidelity rules"? Report findings by severity with file and line, the
+"Test fidelity rules"? A Go decoder that rejects input serde accepts is a P1.
+One that accepts malformed input serde rejects (a missing required field, a
+`null` where serde wants a value) is the known gap the plan tracks: report it
+as P3 unless the commit under review introduced that type. Report findings by severity with file and line, the
 Rust lines they differ from, and what the fix is. Report nothing you have not
 checked against the Rust source.

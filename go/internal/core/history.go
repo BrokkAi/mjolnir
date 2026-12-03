@@ -5,8 +5,13 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,10 +19,15 @@ import (
 const QueryTimeout = 60 * time.Second
 const MaxPending = 8
 const MaxResponseBytes = 1024 * 1024
-const MaxBlameBytes = 512 * 1024
 
-func PageDefault() int { return 20 }
-func TextDefault() int { return 16_000 }
+// SelfSessionAlias is the caller-relative session spelling accepted by
+// search_history and read_session.
+const SelfSessionAlias = "self"
+
+func IsSelfAlias(id string) bool { return id == SelfSessionAlias }
+
+func PageDefault() uint64 { return 20 }
+func TextDefault() uint64 { return 16_000 }
 
 // HistoryQuery is one history tool call, adjacently tagged as
 // {"tool": ..., "arguments": {...}} with unknown fields denied. Decode with
@@ -28,58 +38,81 @@ type HistoryQuery interface {
 	Validate() error
 }
 
+// HistoryQuerySearchHistory is the unified cross-session and scoped search.
+// Needs relay protocol RelaySearchHistoryProtocol.
+type HistoryQuerySearchHistory struct {
+	Query      string    `json:"query"`
+	SessionIDs *[]string `json:"session_ids" serde:"default"`
+	// SessionID is the unadvertised singular alias for blind callers;
+	// unioned with SessionIDs.
+	SessionID       *string `json:"session_id" serde:"default"`
+	Role            *string `json:"role" serde:"default"`
+	Order           *string `json:"order" serde:"default"`
+	Limit           uint64  `json:"limit" serde:"default"`
+	ContextMessages uint64  `json:"context_messages" serde:"default"`
+	MaxChars        uint64  `json:"max_chars" serde:"default"`
+	Cursor          *string `json:"cursor" serde:"default"`
+}
+
+// HistoryQuerySearchSessions is retained for resumed transcripts and older
+// workers. Delete this variant, HistoryQuerySearchSession, and
+// transcript_grep's grep_session once MinimumWorkerProtocol >
+// RelaySearchHistoryProtocol.
 type HistoryQuerySearchSessions struct {
 	Query string `json:"query"`
-	Limit int    `json:"limit" serde:"default"`
+	Limit uint64 `json:"limit" serde:"default"`
 }
 
+// HistoryQueryGetSessionBrief is no longer advertised by mj-memory, but
+// older active workers can still send it inside HistoryRequests, where
+// deny_unknown_fields would fail the entire poll if it were deleted. Delete
+// once RelayMinProtocolVersion >= RelayReadSessionV2Protocol (the floor is
+// currently 1, so this is effectively permanent).
 type HistoryQueryGetSessionBrief struct {
 	SessionID string `json:"session_id"`
-	MaxChars  int    `json:"max_chars" serde:"default"`
+	MaxChars  uint64 `json:"max_chars" serde:"default"`
 }
 
+// HistoryQuerySearchSession is retained for resumed transcripts and older
+// workers; see HistoryQuerySearchSessions.
 type HistoryQuerySearchSession struct {
 	SessionID string `json:"session_id"`
 	Query     string `json:"query"`
-	Start     int    `json:"start" serde:"default"`
-	Context   int    `json:"context" serde:"default"`
-	Limit     int    `json:"limit" serde:"default"`
-	MaxChars  int    `json:"max_chars" serde:"default"`
+	Start     uint64 `json:"start" serde:"default"`
+	Context   uint64 `json:"context" serde:"default"`
+	Limit     uint64 `json:"limit" serde:"default"`
+	MaxChars  uint64 `json:"max_chars" serde:"default"`
 }
 
+// HistoryQueryReadSession: Tail, Before, MaxMessageChars, role "dialogue"
+// and "self" need RelayReadSessionV2Protocol; the new fields are omitted
+// from the wire when unset so plain reads still reach older controllers.
 type HistoryQueryReadSession struct {
 	SessionID string  `json:"session_id"`
-	Start     int     `json:"start" serde:"default"`
-	Offset    int     `json:"offset" serde:"default"`
+	Start     uint64  `json:"start" serde:"default"`
+	Offset    uint64  `json:"offset" serde:"default"`
 	Role      *string `json:"role"`
-	Limit     int     `json:"limit" serde:"default"`
-	MaxChars  int     `json:"max_chars" serde:"default"`
+	Limit     uint64  `json:"limit" serde:"default"`
+	MaxChars  uint64  `json:"max_chars" serde:"default"`
+	// Tail reads the last page, chronologically.
+	Tail bool `json:"tail,omitempty" serde:"default"`
+	// Before reads the page that ends before this message index
+	// (exclusive).
+	Before *uint64 `json:"before,omitempty" serde:"default"`
+	// MaxMessageChars is a per-message character cap; zero means no cap.
+	MaxMessageChars *uint64 `json:"max_message_chars,omitempty" serde:"default"`
 }
 
-type HistoryQueryTraceFile struct {
-	Path  string `json:"path"`
-	Limit int    `json:"limit" serde:"default"`
-}
-
-type HistoryQuerySessionFiles struct {
-	SessionID string `json:"session_id"`
-	Start     int    `json:"start" serde:"default"`
-	Limit     int    `json:"limit" serde:"default"`
-}
-
-type HistoryQueryBlameFile struct {
-	Path      string `json:"path"`
-	StartLine int    `json:"start_line"`
-	EndLine   int    `json:"end_line"`
-}
-
+func (HistoryQuerySearchHistory) isHistoryQuery()   {}
 func (HistoryQuerySearchSessions) isHistoryQuery()  {}
 func (HistoryQueryGetSessionBrief) isHistoryQuery() {}
 func (HistoryQuerySearchSession) isHistoryQuery()   {}
 func (HistoryQueryReadSession) isHistoryQuery()     {}
-func (HistoryQueryTraceFile) isHistoryQuery()       {}
-func (HistoryQuerySessionFiles) isHistoryQuery()    {}
-func (HistoryQueryBlameFile) isHistoryQuery()       {}
+
+func (q HistoryQuerySearchHistory) MarshalJSON() ([]byte, error) {
+	type plain HistoryQuerySearchHistory
+	return transcriptMarshalAdjacent("tool", "search_history", "arguments", plain(q))
+}
 
 func (q HistoryQuerySearchSessions) MarshalJSON() ([]byte, error) {
 	type plain HistoryQuerySearchSessions
@@ -101,21 +134,6 @@ func (q HistoryQueryReadSession) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalAdjacent("tool", "read_session", "arguments", plain(q))
 }
 
-func (q HistoryQueryTraceFile) MarshalJSON() ([]byte, error) {
-	type plain HistoryQueryTraceFile
-	return transcriptMarshalAdjacent("tool", "trace_file", "arguments", plain(q))
-}
-
-func (q HistoryQuerySessionFiles) MarshalJSON() ([]byte, error) {
-	type plain HistoryQuerySessionFiles
-	return transcriptMarshalAdjacent("tool", "session_files", "arguments", plain(q))
-}
-
-func (q HistoryQueryBlameFile) MarshalJSON() ([]byte, error) {
-	type plain HistoryQueryBlameFile
-	return transcriptMarshalAdjacent("tool", "blame_file", "arguments", plain(q))
-}
-
 // DecodeHistoryQuery reads a HistoryQuery, filling serde's defaults for
 // absent arguments.
 func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
@@ -123,54 +141,163 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		Tool      string          `json:"tool"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	if err := transcriptStrictDecode(data, &outer, true); err != nil {
+	if err := historyStrictDecode(data, &outer, true); err != nil {
 		return nil, err
 	}
 	var err error
 	switch outer.Tool {
+	case "search_history":
+		type plain HistoryQuerySearchHistory
+		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullSessionIDs(outer.Arguments)
+		}
+		return HistoryQuerySearchHistory(v), err
 	case "search_sessions":
 		type plain HistoryQuerySearchSessions
 		v := plain{Limit: PageDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQuerySearchSessions(v), err
 	case "get_session_brief":
 		type plain HistoryQueryGetSessionBrief
 		v := plain{MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQueryGetSessionBrief(v), err
 	case "search_session":
 		type plain HistoryQuerySearchSession
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQuerySearchSession(v), err
 	case "read_session":
 		type plain HistoryQueryReadSession
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQueryReadSession(v), err
-	case "trace_file":
-		type plain HistoryQueryTraceFile
-		v := plain{Limit: PageDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
-		return HistoryQueryTraceFile(v), err
-	case "session_files":
-		type plain HistoryQuerySessionFiles
-		v := plain{Limit: PageDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
-		return HistoryQuerySessionFiles(v), err
-	case "blame_file":
-		type plain HistoryQueryBlameFile
-		var v plain
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
-		return HistoryQueryBlameFile(v), err
 	}
-	return nil, transcriptUnknownVariant(outer.Tool, "search_sessions", "get_session_brief",
-		"search_session", "read_session", "trace_file", "session_files", "blame_file")
+	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
+		"search_session", "read_session")
+}
+
+// historyStrictDecode is transcriptStrictDecode with what serde also
+// refuses in a derived struct: a field given twice ("duplicate field") and
+// null for a field that is not an Option (a pointer here). A Go worker
+// queues what it decodes from agent arguments and a Rust daemon decodes
+// the whole reply, so a query serde would refuse must not get that far.
+func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) error {
+	known, _ := transcriptFields(reflect.TypeOf(v))
+	members, err := serdeObjectMembers(data, known)
+	if err != nil {
+		return err
+	}
+	if err := relayRejectNullFields(members, reflect.TypeOf(v).Elem(), nil); err != nil {
+		return err
+	}
+	return transcriptStrictDecode(data, v, deny, extraKnown...)
+}
+
+// serdeObjectMembers reads the members of a JSON object, failing on a
+// repeated name in known, the struct's fields, as serde's derived
+// Deserialize does; a repeated member it ignores is not an error. A value
+// that is not an object is left to the decode that follows.
+func serdeObjectMembers(data []byte, known []string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return map[string]json.RawMessage{}, nil
+	}
+	members := map[string]json.RawMessage{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		name := key.(string)
+		if _, repeated := members[name]; repeated && slices.Contains(known, name) {
+			return nil, fmt.Errorf("duplicate field `%s`", name)
+		}
+		members[name] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("trailing characters")
+	}
+	return members, nil
+}
+
+// historyRejectNullSessionIDs refuses a null element of session_ids, which
+// serde cannot read into a String.
+func historyRejectNullSessionIDs(arguments json.RawMessage) error {
+	var members struct {
+		SessionIDs []json.RawMessage `json:"session_ids"`
+	}
+	if err := json.Unmarshal(arguments, &members); err != nil {
+		return err
+	}
+	for _, element := range members.SessionIDs {
+		if string(bytes.TrimSpace(element)) == "null" {
+			return errors.New("invalid type: null, expected a string")
+		}
+	}
+	return nil
 }
 
 func historyValidateQuery(query string) error {
 	if strings.TrimSpace(query) == "" || len(query) > 4096 {
 		return errors.New("query must contain 1–4096 bytes")
+	}
+	return nil
+}
+
+// MergedSearchHistorySessionIDs is the deduplicated union of sessionIDs and
+// the singular sessionID alias, preserving order with sessionIDs first.
+func MergedSearchHistorySessionIDs(sessionIDs []string, sessionID *string) []string {
+	merged := []string{}
+	ids := append([]string(nil), sessionIDs...)
+	if sessionID != nil {
+		ids = append(ids, *sessionID)
+	}
+	for _, id := range ids {
+		if !slices.Contains(merged, id) {
+			merged = append(merged, id)
+		}
+	}
+	return merged
+}
+
+func (q HistoryQuerySearchHistory) Validate() error {
+	if err := historyValidateQuery(q.Query); err != nil {
+		return err
+	}
+	if q.Role != nil {
+		if err := historyEnsureRole(*q.Role); err != nil {
+			return err
+		}
+	}
+	if q.Order != nil && *q.Order != "newest" && *q.Order != "oldest" {
+		return errors.New("order must be newest or oldest")
+	}
+	var sessionIDs []string
+	if q.SessionIDs != nil {
+		sessionIDs = *q.SessionIDs
+	}
+	ids := MergedSearchHistorySessionIDs(sessionIDs, q.SessionID)
+	if len(ids) > 50 {
+		return errors.New("session_ids accepts at most 50 sessions")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || len(id) > 256 {
+			return errors.New("each session id must contain 1–256 bytes")
+		}
 	}
 	return nil
 }
@@ -186,62 +313,72 @@ func (q HistoryQuerySearchSession) Validate() error {
 }
 
 func (q HistoryQueryReadSession) Validate() error {
-	if q.Role != nil && *q.Role != "user" && *q.Role != "assistant" && *q.Role != "tool" {
-		return errors.New("role must be user, assistant, or tool")
+	if q.Role != nil {
+		if err := historyEnsureRole(*q.Role); err != nil {
+			return err
+		}
+	}
+	if q.Tail || q.Before != nil {
+		if q.Start != 0 {
+			return errors.New("tail/before cannot be combined with start")
+		}
+		if q.Offset != 0 {
+			return errors.New("tail/before cannot be combined with offset")
+		}
 	}
 	return nil
 }
 
-func (q HistoryQueryTraceFile) Validate() error {
-	if strings.TrimSpace(q.Path) == "" || len(q.Path) > 4096 {
-		return errors.New("path must contain 1–4096 bytes")
+// HistoryQueryProtocolRequirement is the lowest relay protocol that
+// understands query, and the feature name to report when the connected
+// controller is older. The controller gate and the worker's local failure
+// both ask here.
+func HistoryQueryProtocolRequirement(query HistoryQuery) (uint32, string) {
+	switch query := query.(type) {
+	case HistoryQuerySearchHistory:
+		if query.Role != nil && *query.Role == "dialogue" {
+			return RelayReadSessionV2Protocol, `search_history with role="dialogue"`
+		}
+		return RelaySearchHistoryProtocol, "search_history"
+	case HistoryQueryReadSession:
+		if query.Tail || query.Before != nil || query.MaxMessageChars != nil ||
+			(query.Role != nil && *query.Role == "dialogue") || IsSelfAlias(query.SessionID) {
+			return RelayReadSessionV2Protocol, "read_session (tail/before/dialogue/max_message_chars/self)"
+		}
+		return 16, "read_session"
 	}
-	return nil
+	return 16, "history query"
 }
 
-func (q HistoryQuerySessionFiles) Validate() error { return nil }
-
-func (q HistoryQueryBlameFile) Validate() error {
-	if q.Path == "" || len(q.Path) > 4096 {
-		return errors.New("invalid file path")
+func historyEnsureRole(role string) error {
+	switch role {
+	case "user", "assistant", "tool", "dialogue":
+		return nil
 	}
-	if !(q.StartLine > 0 && q.EndLine >= q.StartLine && q.EndLine-q.StartLine < 1000) {
-		return errors.New("request an inclusive range of 1–1000 lines")
-	}
-	return nil
+	return errors.New("role must be user, assistant, tool, or dialogue")
 }
 
-type BlameEvidence struct {
-	Repository   string `json:"repository"`
-	RelativePath string `json:"relative_path"`
-	Porcelain    string `json:"porcelain"`
-}
-
-func (e *BlameEvidence) UnmarshalJSON(data []byte) error {
-	type plain BlameEvidence
-	return transcriptStrictDecode(data, (*plain)(e), true)
-}
-
+// HistoryRequest is one queued history query. Unknown members are
+// accepted: older workers still send "blame": null on surviving history
+// requests.
 type HistoryRequest struct {
-	RequestID string         `json:"request_id"`
-	Query     HistoryQuery   `json:"query"`
-	Blame     *BlameEvidence `json:"blame"`
+	RequestID string       `json:"request_id"`
+	Query     HistoryQuery `json:"query"`
 }
 
 func (r *HistoryRequest) UnmarshalJSON(data []byte) error {
 	var v struct {
 		RequestID string          `json:"request_id"`
 		Query     json.RawMessage `json:"query"`
-		Blame     *BlameEvidence  `json:"blame"`
 	}
-	if err := transcriptStrictDecode(data, &v, true); err != nil {
+	if err := historyStrictDecode(data, &v, false); err != nil {
 		return err
 	}
 	query, err := DecodeHistoryQuery(v.Query)
 	if err != nil {
 		return err
 	}
-	*r = HistoryRequest{RequestID: v.RequestID, Query: query, Blame: v.Blame}
+	*r = HistoryRequest{RequestID: v.RequestID, Query: query}
 	return nil
 }
 

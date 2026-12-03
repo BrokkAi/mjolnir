@@ -122,7 +122,7 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 	record.ProjectDirectory = &checkout
 	record.TargetTemplateID = "localhost"
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "workers", record.ID)}
-	rawIdentity, err := core.ProjectMemoryIdentityForLegacySession(&record, &legacyBundle, nil)
+	rawIdentity, err := core.ProjectMemoryIdentityForLegacySession(&record, record.RecordCheckout(), &legacyBundle, nil)
 	rawRoot := memoryRoot(mustMemoryKey(t, rawIdentity, err))
 	memory := core.ProjectMemorySnapshot{Files: map[string]string{"/notes.md": "Keep this raw-session memory"}}
 	rawStore := core.NewProjectMemoryStore(rawRoot)
@@ -395,7 +395,7 @@ func TestDiscoverySeedsTenSessionsOnceAndRefreshesOnlyMjolnirChanges(t *testing.
 	if loaded.ProjectDirectory == nil || *loaded.ProjectDirectory != selected {
 		t.Fatalf("project directory = %v", loaded.ProjectDirectory)
 	}
-	canonical, err := catalogCanonicalize(path)
+	canonical, err := core.Canonicalize(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,4 +425,98 @@ func sortedIdentityKeys(project *core.ProjectBundleSnapshot) []string {
 		return nil
 	}
 	return slices.Sorted(maps.Keys(project.Identities))
+}
+
+// A managed checkout stores no project directory, so its discovery change
+// carries the descriptor; the source project is still found when the session
+// is deleted before discovery runs.
+func TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted(t *testing.T) {
+	const child = "MJ_PROJECT_CATALOG_MANAGED_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	root := t.TempDir()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	repository := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repository, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.name", "Discovery Test"},
+		{"config", "user.email", "discovery@example.invalid"},
+		{"commit", "--allow-empty", "-qm", "initial"},
+	} {
+		catalogGit(t, repository, "initialize managed discovery repository", args...)
+	}
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		clear(config.Profiles)
+		clear(config.Bundles)
+		config.Targets = map[string]core.TargetTemplate{"localhost": core.TargetTemplateLocalBare{}}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record := store.TestSession("managed-gone", "legacy-raw")
+	record.ProjectDirectory = nil
+	record.TargetTemplateID = "localhost"
+	record.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: repository,
+		SourceRepository:       repository,
+		WorktreeRoot:           filepath.Join(repository, ".mj/clones/managed-gone"),
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             nil,
+	}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := store.ProjectDiscoveryChanges(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("a pathless managed checkout is queued: %d changes", len(queued))
+	}
+	if queued[0].Directory != nil {
+		t.Fatalf("queued directory %q", *queued[0].Directory)
+	}
+	if err := store.DeleteSession(record.ID); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Sessions.ContainsKey(record.ID) {
+		t.Fatal("the deleted session is still loaded")
+	}
+
+	errs, err := refresh(core.CancellableProcessExecutorWithTimeout(30*time.Second), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 0 {
+		t.Fatalf("%q", errs)
+	}
+	view, err := store.ReadProjectCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Locations) != 1 {
+		t.Fatalf("%d locations", len(view.Locations))
+	}
+	canonical, err := core.Canonicalize(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Locations[0].RepositoryRoot != canonical {
+		t.Fatalf("repository root %q, want %q", view.Locations[0].RepositoryRoot, canonical)
+	}
 }

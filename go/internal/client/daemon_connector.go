@@ -95,8 +95,8 @@ func (c *DaemonConnector) ValidateViewerURL(ctx context.Context, viewerURL strin
 	}
 	c.leaseMu.Lock()
 	path := "the remote config.toml"
-	if c.lease != nil && c.lease.Endpoint.ConfigPath != nil {
-		path = *c.lease.Endpoint.ConfigPath
+	if c.lease != nil && c.lease.remoteConfigPath() != nil {
+		path = *c.lease.remoteConfigPath()
 	}
 	c.leaseMu.Unlock()
 	sshHost := "the SSH host"

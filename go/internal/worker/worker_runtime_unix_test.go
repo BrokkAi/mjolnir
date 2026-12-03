@@ -11,12 +11,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,7 +168,7 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 	}
 	// Disconnect while another request is waiting for the controller.
 	runtimeUnixSend(t, clients[0], "request", core.RelayRequestHistoryQuery{
-		Query: core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20},
+		Query: core.HistoryQuerySearchSessions{Query: "a", Limit: 20},
 	})
 	for len(memory.history.Requests()) == 0 {
 		time.Sleep(time.Millisecond)
@@ -214,27 +216,41 @@ type preparationControlServer struct {
 
 func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
 	t.Helper()
+	runtime := defaultConnectionRuntime()
+	runtime.preparation = preparation
+	runtime.preparationCancel = preparationCancel
+	return startControlServer(t, root, relay, dispatchWake, runtime,
+		newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}))
+}
+
+// startControlServer publishes root's control socket, serves it with runtime
+// and credentials, and connects one client.
+func startControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, runtime connectionRuntime, credentials *sharedCredentials) preparationControlServer {
+	t.Helper()
 	socket := filepath.Join(root, "control.sock")
 	listener, guard, err := publishControlSocket(root, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fatal := make(chan error, 1)
-	runtime := defaultConnectionRuntime()
-	runtime.preparation = preparation
-	runtime.preparationCancel = preparationCancel
 	ctx, abort := context.WithCancel(context.Background())
 	accept := core.Spawn(func() error {
-		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake,
-			newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}), runtime, fatal)
+		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake, credentials, runtime, fatal)
 	})
 	conn, err := core.ConnectUnixStream(socket)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Rust's accept.abort() means the server is never polled again; here that
+	// is the abort and its join, which returns once every served connection
+	// has stopped writing the relay. Cleanups run last first, so the root's
+	// TempDir is removed after this.
 	t.Cleanup(func() {
 		abort()
 		_ = conn.Close()
+		if _, err := accept.Join(context.Background()); err != nil {
+			t.Error(err)
+		}
 	})
 	return preparationControlServer{accept: accept, abort: abort, reader: bufio.NewReader(conn), conn: conn}
 }
@@ -388,6 +404,113 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 	}
 }
 
+// An aborted accept loop returns once its connections have stopped, and an
+// aborted connection touches no relay state afterwards, as Rust's aborted
+// JoinSet task, dropped at its await, does not: a checkpoint barrier the
+// connection holds stays held (only a disconnect releases it), and a live
+// baseline wait does not promote the queue it was holding.
+func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
+	for _, mode := range []string{"barrier", "live-baseline"} {
+		t.Run(mode, func(t *testing.T) {
+			temp := t.TempDir()
+			relay := preparationTestRelay(t, temp)
+			wake := newDispatchWakeChannel()
+			preparation := core.NewWatch(preparationSnapshot{})
+			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
+			server.request(t, "hello", preparationHello())
+			if mode == "barrier" {
+				checkpoint := server.request(t, "barrier", core.RelayRequestSubmit{
+					CommandID: "checkpoint-barrier",
+					Command:   core.RelayCommandBeginCheckpoint{},
+				})
+				if _, ok := checkpoint.Body.(core.RelayResponseBodyOk); !ok {
+					t.Fatalf("%#v", checkpoint)
+				}
+				observed, ok := runtimeUnixPayload(t, server.request(t, "look", core.RelayRequestWaitForChange{})).(core.RelayResponsePayloadChangeObserved)
+				if !ok {
+					t.Fatal("no change observed")
+				}
+				digest := observed.StateDigest
+				runtimeUnixSend(t, server.conn, "wait", core.RelayRequestWaitForChange{
+					AfterOrdinal: observed.LatestOrdinal,
+					StateDigest:  &digest,
+				})
+			} else {
+				for _, submitted := range []struct {
+					id      string
+					command core.RelayCommand
+				}{
+					{"running-prompt", core.RelayCommandPrompt{Prompt: preparationPrompt("first")}},
+					{"next-prompt", core.RelayCommandPrompt{Prompt: preparationPrompt("second")}},
+				} {
+					response := server.request(t, submitted.id, core.RelayRequestSubmit{CommandID: submitted.id, Command: submitted.command})
+					if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+						t.Fatalf("%#v", response)
+					}
+				}
+				guard := relay.Lock()
+				if _, err := guard.ClaimPendingCommands(true); err != nil {
+					guard.Unlock()
+					t.Fatal(err)
+				}
+				// A live harness terminal keeps the wait going once the turn
+				// ends, without holding the queue itself.
+				if err := guard.AgentTerminalStarted(core.ActiveAgentTerminal{TerminalID: "terminal", Command: "sleep 600", StartedAtMs: 1}); err != nil {
+					guard.Unlock()
+					t.Fatal(err)
+				}
+				guard.Unlock()
+				response := server.request(t, "cut", core.RelayRequestBeginLiveBaseline{})
+				if _, ok := runtimeUnixPayload(t, response).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
+					t.Fatalf("%#v", response)
+				}
+				guard = relay.Lock()
+				_, err := guard.RecordCommandCompleted("running-prompt", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+				queued := len(guard.snapshot.QueuedPrompts)
+				guard.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if queued != 1 {
+					t.Fatalf("the wait did not hold the next prompt: %d queued", queued)
+				}
+				// The wait reports the terminal it still waits for.
+				if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, server.reader, server.conn)).(core.RelayResponsePayloadLiveBaselineWaiting); !ok {
+					t.Fatal("the wait ended while the terminal ran")
+				}
+			}
+			// The connection has reached its wait once it is parked there.
+			if mode == "barrier" {
+				awaitGoroutineParkedIn(t, "the change wait", "worker.waitForChange(")
+			} else {
+				awaitGoroutineParkedIn(t, "the live baseline wait", "worker.awaitLiveBaseline(")
+			}
+			// Observe, unlike Lock, is not a release that would wake the wait.
+			observer := relay.Observe()
+			before := observer.LatestOrdinal()
+			observer.Unlock()
+
+			server.abort()
+			joinAbortedAcceptLoop(t, server)
+
+			guard := relay.Lock()
+			after := guard.LatestOrdinal()
+			barrier := guard.snapshot.CheckpointBarrier
+			queued := len(guard.snapshot.QueuedPrompts)
+			guard.Unlock()
+			if after != before {
+				t.Fatalf("the aborted connection wrote to the relay: ordinal %d became %d", before, after)
+			}
+			if mode == "barrier" && (barrier == nil || *barrier != "checkpoint-barrier") {
+				t.Fatalf("the aborted connection released its barrier: %v", barrier)
+			}
+			if mode == "live-baseline" && queued != 1 {
+				t.Fatalf("the aborted wait promoted the queue: %d queued", queued)
+			}
+		})
+	}
+}
+
 func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) {
 	root := t.TempDir()
 	checkout := filepath.Join(root, "checkout")
@@ -506,7 +629,7 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 	preparationStarted := make(chan struct{}, 1)
 	releasePreparation := make(chan struct{})
 	prep := core.Spawn(func() preparationStop {
-		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
@@ -567,8 +690,8 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
 	}
 	events := make(chan core.RuntimeEvent, 16)
-	shellEvents := make(chan core.RuntimeEvent, 1)
-	shells := NewUserShellRegistry(root, map[string]string{}, shellEvents)
+	shellEventsQueue := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(root, map[string]string{}, shellEventsQueue)
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	coordinator := core.Spawn(func() error {
 		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, events, dispatchWake, commands, shells, nil, nil, nil)
@@ -615,7 +738,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 	})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, stop := supervisePreparation(cancellation, temp, status, func(context.Context) (struct{}, error) {
+	_, stop := supervisePreparation(cancellation, temp, &preparationGate{}, status, func(context.Context) (struct{}, error) {
 		return struct{}{}, panicFakePreparation()
 	})
 	failure := preparationStartupFailure(t, stop)
@@ -639,12 +762,12 @@ func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T
 	blockingFinished := make(chan struct{}, 1)
 	type supervised struct{ stop preparationStop }
 	result := core.Spawn(func() supervised {
-		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
 			// Set the step snapshot and budget directly without running
 			// preparationStep's startup-breadcrumb disk write inside the
 			// 200ms budget, so heavy parallel load cannot expire the step
 			// before the blocked closure is spawned.
-			budget := newPreparationStepBudget("acp-setup", 200*time.Millisecond)
+			budget := newPreparationStepBudget(ctx, "acp-setup", 200*time.Millisecond)
 			snapshot := status.Borrow()
 			snapshot.state = core.HarnessPreparationPreparing{Step: "acp-setup", SinceMs: time.Now().UnixMilli()}
 			snapshot.stepDeadline = budget.deadline
@@ -789,7 +912,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 				}
 			}
 			fakeServices := services()
-			_, stop := supervisePreparation(cancellation, root, status, func(context.Context) (struct{}, error) {
+			_, stop := supervisePreparation(cancellation, root, relay.preparationWriter, status, func(context.Context) (struct{}, error) {
 				_, err := publishStarted(cancellation, cancel, relay, status, &dispatchWakes, fakeServices)
 				return struct{}{}, err
 			})
@@ -823,7 +946,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	pidPath := filepath.Join(root, "fake-harness.pid")
 	type supervised struct{ stop preparationStop }
 	prep := core.Spawn(func() supervised {
-		_, stop := supervisePreparation(cancellation, root, status, func(ctx context.Context) (struct{}, error) {
+		_, stop := supervisePreparation(cancellation, root, &preparationGate{}, status, func(ctx context.Context) (struct{}, error) {
 			if _, err := preparationStep(ctx, root, status, "harness-resolve", localPreparationStepTimeout); err != nil {
 				return struct{}{}, err
 			}
@@ -952,12 +1075,27 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 
 	// Exercise a real reply larger than a pipe buffer, and all four
 	// decisions the daemon can make.
+	retryReason := "New reply"
+	legacyReply := "Yes"
 	request := core.GuardianReviewRequest{
 		Harness:          core.HarnessKindClaude,
 		SessionID:        "guardian-test",
 		ToolCallID:       "call",
 		Action:           jsonvalue.Object{{Key: "input", Value: strings.Repeat("x", 70_000)}},
 		UserInstructions: []string{},
+		TrustedUserInputs: []core.TrustedUserInput{{
+			ID:          "ask",
+			Kind:        core.TrustedUserInputKindUserAnswer,
+			Prompt:      "Proceed?",
+			Action:      "accept",
+			LegacyReply: &legacyReply,
+		}},
+		PriorReviews: []core.PriorGuardianReview{{
+			Tool:          "shell",
+			ActionSummary: "make deploy",
+			Outcome:       core.OutcomeAllow,
+		}},
+		RetryReason: &retryReason,
 	}
 	pending := func() *core.JoinHandle[core.GuardianReviewResult] {
 		return core.Spawn(func() core.GuardianReviewResult {
@@ -979,6 +1117,15 @@ func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testin
 		t.Fatalf("guardian requests = %#v", queued)
 	}
 	requestID := queued.Requests[0].RequestID
+	if !reflect.DeepEqual(queued.Requests[0].TrustedUserInputs, request.TrustedUserInputs) {
+		t.Fatalf("trusted user inputs = %#v", queued.Requests[0].TrustedUserInputs)
+	}
+	if !reflect.DeepEqual(queued.Requests[0].PriorReviews, request.PriorReviews) {
+		t.Fatalf("prior reviews = %#v", queued.Requests[0].PriorReviews)
+	}
+	if !reflect.DeepEqual(queued.Requests[0].RetryReason, request.RetryReason) {
+		t.Fatalf("retry reason = %v", queued.Requests[0].RetryReason)
+	}
 	_ = connection.Close()
 	if err, joinErr := server.Join(context.Background()); err != nil || joinErr != nil {
 		t.Fatalf("server: %v %v", err, joinErr)
@@ -1094,6 +1241,166 @@ func TestReleasingInPlaceMoveHoldWakesDispatch(t *testing.T) {
 	}
 }
 
+func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T) {
+	temp := t.TempDir()
+	root := temp
+	if err := os.Mkdir(filepath.Join(root, "retired-logins"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := json.Marshal(map[string]string{"secret": strings.Repeat("x", 70000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := core.RetiredLoginSnapshot{
+		ID:                "move",
+		ProfileID:         "source",
+		Harness:           core.HarnessKindCodex,
+		StoreID:           "store",
+		LoginRelativePath: "auth.json",
+		Bytes:             secret,
+	}
+	record, err := json.Marshal(retiredLoginRecord{OperationID: "move", StoreID: "store", Login: &login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "retired-logins/move.json"), record, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relay := preparationTestRelay(t, root)
+	guard := relay.Lock()
+	before := guard.OperationalState()
+	guard.Unlock()
+	server, client := runtimeUnixStreamPair(t)
+	wake := newDispatchWakeChannel()
+	fatal := make(chan error, 1)
+	credentials := newSharedCredentials(credentialEndpointResult{err: errors.New("no login")})
+	handler := core.Spawn(func() error {
+		return serveClientWithSharedCredentials(context.Background(), server, relay, wake, credentials, defaultConnectionRuntime(), fatal)
+	})
+	reader := bufio.NewReader(client)
+	if err := os.WriteFile(filepath.Join(root, core.PendingReloadFile), []byte("pending"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runtimeUnixSend(t, client, "deferred-retired", core.RelayRequestReadRetiredLogins{After: nil})
+	deferred, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || !deferred.Deferred || len(deferred.Logins) != 0 {
+		t.Fatalf("a pending reload must defer retired logins: %#v", deferred)
+	}
+	if err := os.Remove(filepath.Join(root, core.PendingReloadFile)); err != nil {
+		t.Fatal(err)
+	}
+	runtimeUnixSend(t, client, "read-retired", core.RelayRequestReadRetiredLogins{})
+	payload, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || !reflect.DeepEqual(payload.Logins, []core.RetiredLoginSnapshot{login}) {
+		t.Fatalf("read retired logins = %v", payload.Logins)
+	}
+	runtimeUnixSend(t, client, "ack-retired", core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)})
+	if _, ok := runtimeUnixReceive(t, reader, client).Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatal("the acknowledgement failed")
+	}
+	if _, err := os.Stat(filepath.Join(root, "retired-logins/move.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the receipt survived its acknowledgement: %v", err)
+	}
+	guard = relay.Lock()
+	after := guard.OperationalState()
+	guard.Unlock()
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("retired login requests changed relay state:\n%#v\n%#v", after, before)
+	}
+	if core.RelayRequestSupportedAt(core.RelayRequestReadRetiredLogins{}, 92) {
+		t.Fatal("read_retired_logins is supported at protocol 92")
+	}
+	if core.RelayRequestSupportedAt(core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)}, 92) {
+		t.Fatal("ack_retired_login is supported at protocol 92")
+	}
+	_ = client.CloseWrite()
+	if err, joinErr := handler.Join(context.Background()); err != nil || joinErr != nil {
+		t.Fatalf("handler: %v %v", err, joinErr)
+	}
+}
+
+func TestInPlaceMoveRetiredListingSerializesWithAckOnAnotherConnection(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "retired-logins"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	padding, err := json.Marshal(map[string]string{"padding": strings.Repeat("x", 70000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := core.RetiredLoginSnapshot{
+		ID:                "move",
+		ProfileID:         "source",
+		Harness:           core.HarnessKindCodex,
+		StoreID:           "store",
+		LoginRelativePath: "auth.json",
+		Bytes:             padding,
+	}
+	record, err := json.Marshal(retiredLoginRecord{OperationID: "move", StoreID: "store", Login: &login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "retired-logins/move.json"), record, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	credentials := newSharedCredentials(credentialEndpointResult{err: errors.New("no login")})
+	relay := preparationTestRelay(t, root)
+	type connection struct {
+		client  *net.UnixConn
+		reader  *bufio.Reader
+		handler *core.JoinHandle[error]
+	}
+	var connections []connection
+	for range 2 {
+		server, client := runtimeUnixStreamPair(t)
+		wake := newDispatchWakeChannel()
+		fatal := make(chan error, 1)
+		handler := core.Spawn(func() error {
+			return serveClientWithSharedCredentials(context.Background(), server, relay, wake, credentials, defaultConnectionRuntime(), fatal)
+		})
+		connections = append(connections, connection{client: client, reader: bufio.NewReader(client), handler: handler})
+	}
+	first, second := connections[0], connections[1]
+	_, lease := credentials.read()
+	runtimeUnixSend(t, first.client, "ack", core.RelayRequestAckRetiredLogin{ID: "move", Fingerprint: core.CredentialFingerprint(login.Bytes)})
+	deadline := time.Now().Add(ioTimeout)
+	for {
+		if err := first.client.SetReadDeadline(time.Now().Add(time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := first.reader.Peek(1); err == nil {
+			t.Fatal("acknowledgement bypassed an active listing read guard")
+		}
+		if !credentials.mu.TryRLock() {
+			break
+		}
+		credentials.mu.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the acknowledgement never queued for the exclusive guard")
+		}
+	}
+	// The queued exclusive acknowledgement must finish before a new listing
+	// can enumerate/open files. This makes unlink/read races impossible
+	// rather than relying on repeatedly winning the race.
+	runtimeUnixSend(t, second.client, "read", core.RelayRequestReadRetiredLogins{After: nil})
+	lease()
+	acked := runtimeUnixReceive(t, first.reader, first.client)
+	listed := runtimeUnixReceive(t, second.reader, second.client)
+	if _, ok := acked.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("acknowledgement %#v", acked.Body)
+	}
+	page, ok := runtimeUnixPayload(t, listed).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || len(page.Logins) != 0 || page.HasMore {
+		t.Fatalf("the listing saw an acknowledged receipt: %#v", listed.Body)
+	}
+	for _, connection := range connections {
+		_ = connection.client.CloseWrite()
+		if err, joinErr := connection.handler.Join(context.Background()); err != nil || joinErr != nil {
+			t.Fatalf("handler: %v %v", err, joinErr)
+		}
+	}
+}
+
 func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testing.T) {
 	temp := t.TempDir()
 	profile := filepath.Join(temp, "profile")
@@ -1154,6 +1461,732 @@ func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testin
 	}
 }
 
+// Hard-won: #1672: in-place Move restarted the harness without the session Git setup
+func TestRestartHarnessInPlacePreservesSessionGitEnvironment(t *testing.T) {
+	exerciseGitSetupRestart(t, false)
+}
+
+func TestRejectedOptOutRestartPreservesLiveGitSetupAndToken(t *testing.T) {
+	exerciseGitSetupRestart(t, true)
+}
+
+func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
+	t.Helper()
+	_ = harnessinstall.InitializeFromParent()
+	root := t.TempDir()
+	launch := launchConfig(root)
+	launch.Cwd = root
+	launch.Harness = core.HarnessKindClaude
+	launch.Environment = map[string]string{"CLAUDE_CONFIG_DIR": root}
+	launch.TargetEnvironment = map[string]string{"PATH": "/usr/bin:/bin"}
+	launch.ExcludedEnvironment = append(slices.Clone(launch.ExcludedEnvironment), "MJ_TOOL_CACHE_DIR")
+	gitInclude := filepath.Join(root, "image-gitconfig")
+	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
+	durable, err := DurableRelayOpen(root, launch.SessionID, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	guard.Unlock()
+
+	startupConfig := launch
+	startupConfig.Environment = maps.Clone(launch.Environment)
+	startupConfig.TargetEnvironment = maps.Clone(launch.TargetEnvironment)
+	initializeLaunchEnvironment(&startupConfig, root)
+	if err := enforceExecutionPolicy(&startupConfig); err != nil {
+		t.Fatal(err)
+	}
+	status := core.NewWatch(preparationSnapshot{})
+	startup, err := prepareHarnessEnvironment(context.Background(), root, &startupConfig, relay, status, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startup.launch.Release()
+	sourceConfig := filepath.Join(startup.gitSetup.path, "gitconfig")
+	sourceWrapper := filepath.Join(startup.gitSetup.path, "bin", "gh")
+	expected := startup.launch.Spec.Environment
+	expectedPath := filepath.SplitList(expected["PATH"])
+	if !slices.Contains(expectedPath, filepath.Join(startup.gitSetup.path, "bin")) {
+		t.Fatalf("the accepted Git setup remains on PATH: %q", expectedPath)
+	}
+	if expected["GIT_CONFIG_GLOBAL"] != sourceConfig {
+		t.Fatalf("GIT_CONFIG_GLOBAL = %q, want %q", expected["GIT_CONFIG_GLOBAL"], sourceConfig)
+	}
+	readFile := func(path string) []byte {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	sourceConfigBefore := readFile(sourceConfig)
+	if !strings.Contains(string(sourceConfigBefore), gitInclude) {
+		t.Fatal("the session gitconfig does not include the image's")
+	}
+	sourceWrapperBefore := readFile(sourceWrapper)
+	if err := publishGitSetup(root, startup.gitSetup); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(root, "github-token")
+	// The daemon may have refreshed the original container token since
+	// startup.
+	if _, err := core.WriteGithubToken(tokenPath, []byte("refreshed-test-token")); err != nil {
+		t.Fatal(err)
+	}
+	tokenBefore := readFile(tokenPath)
+
+	guard = relay.Lock()
+	_ = guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+	})
+	guard.Unlock()
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	launch.NoGithubCredentials = rejectOptOut
+	commands := newCommandChannel(1)
+	type reloaded struct {
+		spec, shell map[string]string
+	}
+	reload := core.Spawn(func() reloaded {
+		command := <-commands.receiver()
+		request, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok {
+			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
+		}
+		if rejectOptOut {
+			request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
+		} else {
+			if request.OnRestart == nil {
+				panic("the accepted reload has no harness transition")
+			}
+			if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, request.OnRestart); err != nil {
+				panic(err)
+			}
+			request.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+		}
+		if request.SupervisorSpec == nil {
+			panic("the replacement harness launch has no supervisor spec")
+		}
+		if request.Leases != nil {
+			request.Leases.Release()
+		}
+		return reloaded{spec: request.SupervisorSpec.Spec.Environment, shell: request.Environment}
+	})
+	response := restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
+		RequestID:       "reload",
+		ProtocolVersion: 90,
+		Request: core.RelayRequestRestartHarnessInPlace{
+			OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
+		},
+	}, commands, relay, credentials, root, &sharedSubagents{}, nil)
+	environments, err := reload.Join(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidateConfig := environments.spec["GIT_CONFIG_GLOBAL"]
+	candidateDir := filepath.Dir(candidateConfig)
+	if relative, err := filepath.Rel(root, candidateDir); err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+		t.Fatalf("candidate setup %s is outside %s", candidateDir, root)
+	}
+	if candidateConfig == sourceConfig {
+		t.Fatal("the restart reused the running harness's gitconfig")
+	}
+	exportEnvironment := map[string]string{}
+	if err := AttachSessionGitEnvironment(root, exportEnvironment, false); err != nil {
+		t.Fatal(err)
+	}
+	if rejectOptOut {
+		if _, refused := response.Body.(core.RelayResponseBodyError); !refused {
+			t.Fatalf("response = %#v", response.Body)
+		}
+		if environments.spec["MJ_GITHUB_CREDENTIALS"] != "disabled" {
+			t.Fatalf("MJ_GITHUB_CREDENTIALS = %q", environments.spec["MJ_GITHUB_CREDENTIALS"])
+		}
+		if _, err := os.Lstat(candidateDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected candidate should be removed: %v", err)
+		}
+		if exportEnvironment["GIT_CONFIG_GLOBAL"] != sourceConfig {
+			t.Fatalf("export GIT_CONFIG_GLOBAL = %q, want %q", exportEnvironment["GIT_CONFIG_GLOBAL"], sourceConfig)
+		}
+	} else {
+		if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
+			t.Fatalf("response = %#v", response.Body)
+		}
+		replacementPath := filepath.SplitList(environments.spec["PATH"])
+		sourceIndex := slices.Index(expectedPath, filepath.Join(filepath.Dir(sourceConfig), "bin"))
+		if sourceIndex < 0 {
+			t.Fatalf("the accepted Git setup is on PATH: %q", expectedPath)
+		}
+		if replacementPath[sourceIndex] != filepath.Join(candidateDir, "bin") {
+			t.Fatalf("replacement PATH %q does not hold the candidate's bin where the startup PATH held the source's", environments.spec["PATH"])
+		}
+		if !slices.Equal(replacementPath[:sourceIndex], expectedPath[:sourceIndex]) {
+			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+		}
+		if !slices.Equal(replacementPath[sourceIndex+1:], expectedPath[sourceIndex+1:]) {
+			t.Fatalf("replacement PATH %q, startup %q", environments.spec["PATH"], expected["PATH"])
+		}
+		for _, name := range []string{"PATH", "GIT_CONFIG_GLOBAL"} {
+			want, wantOK := environments.spec[name]
+			if got, ok := environments.shell[name]; ok != wantOK || got != want {
+				t.Errorf("shell %s = %q, supervisor %q", name, got, want)
+			}
+		}
+		if !strings.Contains(string(readFile(candidateConfig)), gitInclude) {
+			t.Fatal("the candidate gitconfig does not include the image's")
+		}
+		if exportEnvironment["GIT_CONFIG_GLOBAL"] != candidateConfig {
+			t.Fatalf("export GIT_CONFIG_GLOBAL = %q, want %q", exportEnvironment["GIT_CONFIG_GLOBAL"], candidateConfig)
+		}
+	}
+	if !reflect.DeepEqual(readFile(sourceConfig), sourceConfigBefore) {
+		t.Fatal("the restart changed the running harness's gitconfig")
+	}
+	if !reflect.DeepEqual(readFile(sourceWrapper), sourceWrapperBefore) {
+		t.Fatal("the restart changed the running harness's gh wrapper")
+	}
+	if tokenAfter := readFile(tokenPath); !reflect.DeepEqual(tokenAfter, tokenBefore) {
+		t.Fatalf("token = %q, want %q", tokenAfter, tokenBefore)
+	}
+}
+
+func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
+	// Rust tracks the blocking work of every step, whether the step itself
+	// is a blocking one or an async one that spawns blocking work. Go runs
+	// both kinds on goroutines, so the stalled writer is each kind in turn.
+	for _, step := range []struct {
+		name string
+		run  func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error)
+	}{
+		{"blocking step", boundedBlockingPreparationStep[struct{}]},
+		{"bounded step", boundedPreparationStep[struct{}]},
+		// The step's own goroutine stops waiting when the step times out;
+		// the blocking work it started must still hold the gate, as every
+		// spawn_blocking inside Rust's track_blocking_work does.
+		{"blocking work nested in a bounded step", func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error) {
+			return boundedPreparationStep(ctx, budget, func(stepCtx context.Context) (struct{}, error) {
+				type result struct{ err error }
+				nested, err := core.SpawnBlockingIn(stepCtx, func() result {
+					_, err := operation(stepCtx)
+					return result{err}
+				}).Join(stepCtx)
+				if err != nil {
+					return struct{}{}, err
+				}
+				return struct{}{}, nested.err
+			})
+		}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			exerciseTimedOutPreparationWriterRefusal(t, step.run)
+		})
+	}
+}
+
+// A panic inside a bounded step runs on the step's goroutine. It must fail
+// the step as Rust's catch_preparation_panic fails the preparation, not end
+// the worker.
+func TestAPanicInABoundedPreparationStepFailsTheStep(t *testing.T) {
+	budget := newPreparationStepBudget(context.Background(), "login environment", time.Minute)
+	_, err := boundedPreparationStep(context.Background(), &budget, func(context.Context) (struct{}, error) {
+		panic("boom")
+	})
+	if err == nil || err.Error() != "harness preparation panicked: boom" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func exerciseTimedOutPreparationWriterRefusal(
+	t *testing.T,
+	runStep func(ctx context.Context, budget *preparationStepBudget, operation func(context.Context) (struct{}, error)) (struct{}, error),
+) {
+	_ = harnessinstall.InitializeFromParent()
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	profile := filepath.Join(root, "profile-setting")
+	release := make(chan struct{})
+	entered := make(chan string, 1)
+	ctx := context.Background()
+	first, refusal := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart move-a")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	attempt := make(chan error, 1)
+	go func() {
+		attempt <- preparationWriterTrack(ctx, first, func(prepCtx context.Context) error {
+			budget := newPreparationStepBudget(prepCtx, "profile", 200*time.Millisecond)
+			_, err := runStep(prepCtx, &budget, func(context.Context) (struct{}, error) {
+				setup, err := newGitSetup(filepath.Dir(profile))
+				if err != nil {
+					return struct{}{}, err
+				}
+				defer setup.remove()
+				entered <- setup.path
+				<-release
+				return struct{}{}, os.WriteFile(profile, []byte("first"), 0o666)
+			})
+			return err
+		})
+	}()
+	var abandoned string
+	select {
+	case err := <-attempt:
+		t.Fatalf("writer did not start: %v", err)
+	case abandoned = <-entered:
+	}
+	if err := <-attempt; err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("attempt error = %v", err)
+	}
+	first.release()
+	if _, err := os.Stat(abandoned); err != nil {
+		t.Fatalf("first writer still owns its files: %v", err)
+	}
+
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	_ = guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-bc", ExpectedStoreID: storeID},
+	})
+	guard.Unlock()
+	launch := launchConfig(root)
+	launch.Cwd = root
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	commands := newCommandChannel(1)
+	restart := func(requestID string) core.RelayResponseEnvelope {
+		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
+			RequestID:       requestID,
+			ProtocolVersion: 90,
+			Request: core.RelayRequestRestartHarnessInPlace{
+				OperationID: "move-bc", ExpectedStoreID: storeID, LaunchConfig: launch,
+			},
+		}, commands, relay, credentials, root, &sharedSubagents{}, nil)
+	}
+	refused := make(chan core.RelayResponseEnvelope, 1)
+	go func() { refused <- restart("restart-b") }()
+	var response core.RelayResponseEnvelope
+	select {
+	case response = <-refused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart B must return while the first writer is still blocked")
+	}
+	failure, ok := response.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected a refusal while restart A holds the gate: %#v", response.Body)
+	}
+	if failure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v", failure.Error.Code)
+	}
+	if failure.Error.Retryable {
+		t.Fatal("the refusal is retryable")
+	}
+	message := failure.Error.Message
+	if !strings.Contains(message, "restart move-a is already in progress at profile") {
+		t.Fatalf("message = %q", message)
+	}
+	_, started, found := strings.Cut(message, "(started ")
+	timestamp, _, closed := strings.Cut(started, ")")
+	if !found || !closed {
+		t.Fatalf("message = %q", message)
+	}
+	if _, ok := core.ParseChronoRFC3339(timestamp); !ok {
+		t.Fatalf("started %q is not RFC 3339", timestamp)
+	}
+	if !strings.Contains(message, "Retry after it finishes, or restart the worker or session") {
+		t.Fatalf("message = %q", message)
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("a refused restart sent %#v", command)
+	default:
+	}
+	if _, err := os.Stat(abandoned); err != nil {
+		t.Fatalf("the first writer's generation is gone: %v", err)
+	}
+	if _, err := os.Lstat(profile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the profile was written before the first writer was released: %v", err)
+	}
+
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		relay.preparationWriter.mu.Lock()
+		held := relay.preparationWriter.activity != nil
+		relay.preparationWriter.mu.Unlock()
+		if !held {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("finishing the first writer must release the gate")
+		}
+		runtime.Gosched()
+	}
+	if body, err := os.ReadFile(profile); err != nil || string(body) != "first" {
+		t.Fatalf("profile = %q (%v)", body, err)
+	}
+	if _, err := os.Lstat(abandoned); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first writer must retire its generation: %v", err)
+	}
+
+	accepted := core.Spawn(func() struct{} {
+		command := <-commands.receiver()
+		reload, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok {
+			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
+		}
+		if reload.OnRestart == nil {
+			panic("restart C has no harness transition")
+		}
+		if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			panic(err)
+		}
+		reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+		if reload.Leases != nil {
+			reload.Leases.Release()
+		}
+		return struct{}{}
+	})
+	response = restart("restart-c")
+	if ok, isOk := response.Body.(core.RelayResponseBodyOk); !isOk || !reflect.DeepEqual(ok.Payload, core.RelayResponsePayload(core.RelayResponsePayloadHarnessRestartedInPlace{})) {
+		t.Fatalf("response = %#v", response.Body)
+	}
+	if _, err := accepted.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// changeWaitPass is the goroutine ID of the release watcher the running
+// waitForChange started for its current pass (each pass starts one and joins
+// it before the next), or "" when none runs, and whether waitForChange is
+// parked in its select. A new watcher ID with the wait parked means the wait
+// looked at its inputs again and found nothing to report.
+func changeWaitPass() (watcher string, parked bool) {
+	buffer := make([]byte, 1<<20)
+	n := runtime.Stack(buffer, true)
+	for n == len(buffer) {
+		buffer = make([]byte, 2*len(buffer))
+		n = runtime.Stack(buffer, true)
+	}
+	const wait = "github.com/BrokkAi/mjolnir/go/internal/worker.waitForChange("
+	const created = "created by github.com/BrokkAi/mjolnir/go/internal/worker.waitForChange in goroutine "
+	waitGoroutine := ""
+	stacks := strings.Split(string(buffer[:n]), "\n\n")
+	for _, stack := range stacks {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(stack, wait) && !strings.Contains(stack, created) {
+			id, _, _ := strings.Cut(strings.TrimPrefix(header, "goroutine "), " ")
+			waitGoroutine = id
+			parked = strings.Contains(header, "[select")
+		}
+	}
+	if waitGoroutine == "" {
+		return "", false
+	}
+	for _, stack := range stacks {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(stack, created+waitGoroutine+"\n") || strings.HasSuffix(stack, created+waitGoroutine) {
+			watcher, _, _ = strings.Cut(strings.TrimPrefix(header, "goroutine "), " ")
+		}
+	}
+	return watcher, parked
+}
+
+func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	preparation := core.NewWatch(preparationSnapshot{
+		services: &preparedConnectionServices{
+			commands: newCommandChannel(1),
+			reviewer: &reviewCapture{
+				SessionID:             "session-1",
+				Cwd:                   root,
+				AdditionalDirectories: []string{},
+				PrimaryRelay:          relay,
+			},
+		},
+	})
+	observer := relay.Observe()
+	state := observer.OperationalState()
+	observer.Unlock()
+	state.HarnessPreparation = nil
+	digest, err := core.RelayStateDigest(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := defaultSubagentFeed()
+	// Acknowledge the durable queue's empty generation without starting a
+	// listener, so publication alone does not complete this wait.
+	empty, err := SubagentEndpointOpen(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := feed.Poll(empty, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := feed.Poll(empty, &page.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	if feed.HasUnpolled(empty) {
+		t.Fatal("the empty generation is still unpolled")
+	}
+	guardianGeneration := uint64(0)
+	type waited struct {
+		body core.RelayResponseBody
+		err  error
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan waited, 1)
+	go func() {
+		body, err := waitForChange(ctx, relay, preparation, nil, &feed, &guardianGeneration, state.LatestOrdinal, &digest)
+		result <- waited{body, err}
+	}()
+	var firstPass string
+	awaitAbortCondition(t, "the change wait", func() bool {
+		var parked bool
+		firstPass, parked = changeWaitPass()
+		return firstPass != "" && parked
+	})
+	select {
+	case returned := <-result:
+		t.Fatalf("wait returned before socket creation: %+v", returned)
+	default:
+	}
+	owner := &sharedSubagents{}
+	shutdown := &sharedSubagentsShutdownGuard{owner: owner}
+	defer shutdown.Release()
+	endpoint, err := owner.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindAntigravity, nil, preparation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Consume the publication without a queued request: the wait takes the
+	// preparation change, adopts the new endpoint and waits again, which a
+	// new pass (a new release watcher) parked in its select shows. Had the
+	// publication alone ended the wait, the result would arrive instead.
+	awaitAbortCondition(t, "the change wait to take the publication and wait again", func() bool {
+		select {
+		case returned := <-result:
+			t.Fatalf("empty socket publication changed state: %+v", returned)
+		default:
+		}
+		pass, parked := changeWaitPass()
+		return pass != "" && pass != firstPass && parked
+	})
+	select {
+	case returned := <-result:
+		t.Fatalf("empty socket publication changed state: %+v", returned)
+	default:
+	}
+	if _, err := endpoint.enqueue(core.SubagentToolRequest{
+		RequestID:   "lazy-queue",
+		CreatedAtMs: 1,
+		Action:      core.SubagentToolActionListAgents{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var observed waited
+	select {
+	case observed = <-result:
+	case <-time.After(2 * time.Second):
+		t.Fatal("new endpoint queue must wake the active wait promptly")
+	}
+	if observed.err != nil {
+		t.Fatal(observed.err)
+	}
+	ok, isOk := observed.body.(core.RelayResponseBodyOk)
+	if !isOk {
+		t.Fatalf("%#v", observed.body)
+	}
+	change, isChange := ok.Payload.(core.RelayResponsePayloadChangeObserved)
+	if !isChange || !change.SubagentQueueChanged {
+		t.Fatalf("%#v", ok.Payload)
+	}
+}
+
+// Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
+func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	guard.Unlock()
+	config := launchConfig(root)
+	config.Cwd = root
+	config.Harness = core.HarnessKindAntigravity
+	config.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	config.ReviewTrigger = core.ReviewTriggerPush
+	home := filepath.Join(root, "agy-home")
+	config.Environment["MJ_ANTIGRAVITY_HOME"] = home
+	config.Environment["MJ_SESSION_MESSAGE_MCP"] = "1"
+	endpoint, endpointErr := credentialEndpoint(&config)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	request := func() core.RelayRequestEnvelope {
+		return core.RelayRequestEnvelope{
+			RequestID:       "restart",
+			ProtocolVersion: 90,
+			Request: core.RelayRequestRestartHarnessInPlace{
+				OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: config,
+			},
+		}
+	}
+	guard = relay.Lock()
+	_ = guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+	})
+	guard.Unlock()
+	shared := &sharedSubagents{}
+	shutdown := &sharedSubagentsShutdownGuard{owner: shared}
+	defer shutdown.Release()
+	commands := newCommandChannel(1)
+	preparation := core.NewWatch(preparationSnapshot{
+		state: core.HarnessPreparationStarted{},
+		services: &preparedConnectionServices{
+			commands: commands,
+			reviewer: &reviewCapture{
+				SessionID:             "session-1",
+				Cwd:                   root,
+				AdditionalDirectories: []string{},
+				PrimaryRelay:          relay,
+			},
+		},
+	})
+	// Private bridge resolution must fail before the lazy listener is bound.
+	if err := os.WriteFile(filepath.Join(root, ".claude.json"), []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	malformed := request()
+	restart := malformed.Request.(core.RelayRequestRestartHarnessInPlace)
+	restart.LaunchConfig.Harness = core.HarnessKindClaude
+	restart.LaunchConfig.BridgeCommand = filepath.Join(root, "missing-reload-bridge")
+	malformed.Request = restart
+	response := restartHarnessInPlaceResponse(context.Background(), malformed, commands, relay, credentials, root, shared, preparation)
+	failure, ok := response.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected malformed profile failure, got %#v", response.Body)
+	}
+	if failure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v", failure.Error.Code)
+	}
+	if !strings.Contains(failure.Error.Message, "prepare updated harness launch") {
+		t.Fatalf("%+v", failure.Error)
+	}
+	socketPath := filepath.Join(root, SubagentSocket)
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket was bound: %v", err)
+	}
+	if shared.currentEndpoint() != nil {
+		t.Fatal("the owner serves an endpoint")
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("the failure sent %#v", command)
+	default:
+	}
+	if err := os.WriteFile(filepath.Join(root, ".claude.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	closed := &sharedSubagents{}
+	closed.stop()
+	refused := restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, closed, preparation)
+	refusal, ok := refused.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected closed owner refusal, got %#v", refused.Body)
+	}
+	if refusal.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v", refusal.Error.Code)
+	}
+	if !strings.Contains(refusal.Error.Message, "worker is closing") {
+		t.Fatalf("%+v", refusal.Error)
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("the refusal sent %#v", command)
+	default:
+	}
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refusal bound the socket: %v", err)
+	}
+	acceptor := core.Spawn(func() (failure error) {
+		command := <-commands.receiver()
+		reload, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok {
+			return fmt.Errorf("expected reload, got %#v", command)
+		}
+		// Answer the reload on every path, as the sender Rust drops when its
+		// acceptor panics does, so a failed check fails the restart instead
+		// of leaving it waiting.
+		defer func() {
+			if failure != nil {
+				reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: failure.Error()})
+			} else {
+				reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
+			}
+		}()
+		if reload.Leases != nil {
+			defer reload.Leases.Release()
+		}
+		socket := reload.SubagentMCPSocket
+		switch {
+		case socket == nil:
+			return errors.New("the reload carries no sub-agent socket")
+		case socket.ProfileRegistration:
+			return errors.New("the reload kept profile registration")
+		case socket.Role != core.SubagentMcpRoleParent:
+			return fmt.Errorf("role = %v", socket.Role)
+		case !socket.ReviewTools:
+			return errors.New("the reload dropped the review tools")
+		case reload.ManagedSubagent:
+			return errors.New("the reload is a managed sub-agent")
+		}
+		return nil
+	})
+	changed := preparation.Changed()
+	response = restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, shared, preparation)
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("response = %#v", response)
+	}
+	if err, joinErr := acceptor.Join(context.Background()); joinErr != nil || err != nil {
+		t.Fatal(joinErr, err)
+	}
+	if _, err := os.Lstat(socketPath); err != nil {
+		t.Fatalf("the socket was not bound: %v", err)
+	}
+	if shared.currentEndpoint() == nil {
+		t.Fatal("the owner serves no endpoint")
+	}
+	if services := preparation.Borrow().services; services == nil || services.subagents == nil {
+		t.Fatal("the preparation does not publish the started endpoint")
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("the publication did not notify the preparation's readers")
+	}
+	shared.stop()
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stopping the owner left the socket: %v", err)
+	}
+}
+
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
@@ -1181,15 +2214,28 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	endpoint, endpointErr := credentialEndpoint(&launch)
 	initialCredentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
 	shared := newSharedCredentials(initialCredentials)
+	{
+		state := relay.Lock()
+		state.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
+		if err := state.retireHarnessProcessState(); err != nil {
+			state.Unlock()
+			t.Fatal(err)
+		}
+		known := state.OperationalState().BackgroundWorkKnown
+		state.Unlock()
+		if known == nil || *known {
+			t.Fatalf("background work known %v, want Some(false)", known)
+		}
+	}
 	commands := newCommandChannel(4)
 	restartOn := func(commands *commandChannel, id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartHarnessInPlaceResponse(context.Background(), core.RelayRequestEnvelope{
 			RequestID:       id,
-			ProtocolVersion: core.RelayProtocolVersion,
+			ProtocolVersion: 90,
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-op-1", ExpectedStoreID: storeID, LaunchConfig: config,
 			},
-		}, commands, relay, shared, root)
+		}, commands, relay, shared, root, &sharedSubagents{}, nil)
 	}
 	restart := func(id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartOn(commands, id, config)
@@ -1228,7 +2274,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	guard.Unlock()
 	rejector := core.Spawn(func() struct{} {
 		if reload, ok := (<-commands.receiver()).(CommandRequestReloadLaunchConfig); ok {
-			reload.Resolved <- errors.New("turn active")
+			reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
 		}
 		return struct{}{}
 	})
@@ -1258,6 +2304,11 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		reload, ok := (<-okCommands.receiver()).(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return reloadedLaunch{}
+		}
+		if reload.OnRestart == nil {
+			t.Error("the accepted reload has no harness transition")
+		} else if _, err := applyHarnessReloadTransition(context.Background(), relay, &taskMonitors{}, reload.OnRestart); err != nil {
+			t.Error(err)
 		}
 		// Read what the replacement Claude process will read, before
 		// acknowledging its startup. A failed check fails the test; the
@@ -1308,7 +2359,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 				t.Errorf("missing %s", tool)
 			}
 		}
-		reload.Resolved <- nil
+		reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionStarted})
 		return reloadedLaunch{environment: reload.Environment, supervisor: reload.SupervisorSpec, delivered: true}
 	})
 	destCredBytes := []byte(`{"claudeAiOauth":{"accessToken":"reloaded-tok"}}`)
@@ -1332,30 +2383,8 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	updatedLaunch.TargetEnvironment[core.FastinoKeyEnvironment] = "secret-fastino"
 	updatedLaunch.ExcludedEnvironment = append(updatedLaunch.ExcludedEnvironment, "EXCLUDED_SECRET")
 	updatedLaunch.Environment["EXCLUDED_SECRET"] = "must-strip"
-	// A malformed destination profile must fail before restarting the
-	// bridge, and release its reservation so a repaired profile can retry.
-	if err := os.WriteFile(filepath.Join(destHome, ".claude.json"), []byte("not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Rust hands this request a clone of the launch.
-	badProfileLaunch := updatedLaunch
-	badProfileLaunch.Environment = maps.Clone(updatedLaunch.Environment)
-	badProfileLaunch.TargetEnvironment = maps.Clone(updatedLaunch.TargetEnvironment)
-	badProfileLaunch.ExcludedEnvironment = slices.Clone(updatedLaunch.ExcludedEnvironment)
-	failed := restartOn(okCommands, "r-restart-bad-profile", badProfileLaunch)
-	refused, ok := failed.Body.(core.RelayResponseBodyError)
-	if !ok {
-		t.Fatal("malformed Claude configuration was accepted")
-	}
-	if !strings.Contains(refused.Error.Message, "prepare Claude profile") {
-		t.Fatalf("%#v", refused.Error)
-	}
-	if body, err := os.ReadFile(supervisorPath); err != nil || string(body) != "original-supervisor-spec" {
-		t.Fatalf("acp-supervisor.json = %q, %v", body, err)
-	}
-	if !reflect.DeepEqual(shared.snapshot(), initialCredentials) {
-		t.Fatal("the shared credentials changed")
-	}
+	// Profile configurators now run after bridge retirement. Malformed
+	// destination configuration is covered by staged post-commit failure.
 	if err := os.WriteFile(filepath.Join(destHome, ".claude.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1371,6 +2400,12 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		t.Fatalf("response = %#v", okResponse.Body)
 	} else if _, ok := accepted.Payload.(core.RelayResponsePayloadHarnessRestartedInPlace); !ok {
 		t.Fatalf("payload = %#v", accepted.Payload)
+	}
+	guard = relay.Lock()
+	known := guard.OperationalState().BackgroundWorkKnown
+	guard.Unlock()
+	if known != nil {
+		t.Fatalf("background work known %v after the restart, want None", *known)
 	}
 	reloaded, joinErr := acceptor.Join(context.Background())
 	if joinErr != nil {

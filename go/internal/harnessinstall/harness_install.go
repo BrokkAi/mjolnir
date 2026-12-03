@@ -26,7 +26,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,18 +44,17 @@ const (
 	installLockTimeout = 15 * time.Minute
 	// Bounds a harness command that hangs, including version probes; a slow
 	// container start must not fail preparation, and the user can cancel it.
-	harnessCommandTimeout     = 10 * time.Minute
-	managedInstallTimeout     = 15 * time.Minute
-	defaultNodeDistURL        = "https://nodejs.org/dist"
-	artifactDownloadTimeout   = 10 * time.Minute
-	maxArtifactBytes          = 512 * 1024 * 1024
-	maxArtifactRedirects      = 10
-	harnessInstallUserAgent   = "mj/" + core.PackageVersion
-	artifactConnectTimeout    = 30 * time.Second
-	lockFilePollInterval      = 25 * time.Millisecond
-	managedGCInterval         = 30 * time.Second
-	extractChunkBytes         = 1 << 20
-	installedNodeMinimumMajor = 22
+	harnessCommandTimeout   = 10 * time.Minute
+	managedInstallTimeout   = 15 * time.Minute
+	defaultNodeDistURL      = "https://nodejs.org/dist"
+	artifactDownloadTimeout = 10 * time.Minute
+	maxArtifactBytes        = 512 * 1024 * 1024
+	maxArtifactRedirects    = 10
+	harnessInstallUserAgent = "mj/" + core.PackageVersion
+	artifactConnectTimeout  = 30 * time.Second
+	lockFilePollInterval    = 25 * time.Millisecond
+	managedGCInterval       = 30 * time.Second
+	extractChunkBytes       = 1 << 20
 )
 
 var (
@@ -307,7 +305,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 			ok   bool
 			err  error
 		}
-		found, err := core.SpawnBlocking(func() lookup {
+		found, err := core.SpawnBlockingIn(ctx, func() lookup {
 			path, ok, err := FindCommand(bridge.Command, search)
 			return lookup{path, ok, err}
 		}).Join(ctx)
@@ -337,7 +335,7 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 			ok  bool
 			err error
 		}
-		result, err := core.SpawnBlocking(func() availability {
+		result, err := core.SpawnBlockingIn(ctx, func() availability {
 			ok, err := targetNativeHarnessIsAvailable(harness, search)
 			return availability{ok, err}
 		}).Join(ctx)
@@ -423,7 +421,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		found []bool
 		err   error
 	}
-	result, err := core.SpawnBlocking(func() lookup {
+	result, err := core.SpawnBlockingIn(ctx, func() lookup {
 		var found lookup
 		for _, name := range names {
 			path, ok, err := FindCommand(name, search)
@@ -606,11 +604,11 @@ func FindCommand(command string, environment map[string]string) (string, bool, e
 	if err != nil || !ok {
 		return "", false, err
 	}
-	absolute, err := absolutePath(selected)
+	absolute, err := core.AbsolutePath(selected)
 	if err != nil {
 		return "", false, fmt.Errorf("make runtime command %s absolute: %w", selected, err)
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
+	resolved, err := core.Canonicalize(absolute)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve selected runtime command %s: %w", absolute, err)
 	}
@@ -1237,7 +1235,7 @@ func installAntigravityFromMetadata(ctx context.Context, staging string, environ
 	}
 	executable := filepath.Join(bin, "agy")
 	cancellation := core.PreparationCancellation(ctx)
-	extracted, err := core.SpawnBlocking(func() error {
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractArchiveFile(cancellation, archive, "antigravity", executable)
 	}).Join(ctx)
 	if err != nil {
@@ -1322,7 +1320,7 @@ func installOpencode(ctx context.Context, staging string, environment map[string
 	}
 	entrypoint := filepath.Join(staging, "opencode")
 	cancellation := core.PreparationCancellation(ctx)
-	extracted, err := core.SpawnBlocking(func() error {
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractArchiveFile(cancellation, archive, "package/bin/opencode", entrypoint)
 	}).Join(ctx)
 	if err != nil {
@@ -1435,6 +1433,11 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	defer cancel()
 	stop := context.AfterFunc(cancellation, cancel)
 	defer stop()
+	// The download writes destination from its own goroutine, which Go
+	// cannot drop as Rust drops the download future. A cancellation stops
+	// it through workCtx and then waits for it, so destination is removed
+	// only once nothing writes it, and the step that called this still
+	// runs (and is counted by its preparation) until the writer is gone.
 	result := make(chan error, 1)
 	go func() {
 		result <- func() error {
@@ -1448,7 +1451,7 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 				digest string
 				err    error
 			}
-			actual, err := core.SpawnBlocking(func() hashed {
+			actual, err := core.SpawnBlockingIn(ctx, func() hashed {
 				digest, err := harnessFileSHA256(destination)
 				return hashed{digest, err}
 			}).Join(workCtx)
@@ -1468,6 +1471,8 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	select {
 	case err = <-result:
 	case <-cancellation.Done():
+		cancel()
+		<-result
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {
@@ -1695,7 +1700,17 @@ func harnessOSName() string {
 // launch. A nil runtime means the system runtime was retained; otherwise it
 // names the managed installation.
 func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*ManagedNodeRuntime, error) {
-	if systemNodeIsCompatible(ctx, environment) {
+	return ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
+}
+
+// EnsureNodeRuntimeFor is EnsureNodeRuntime for a harness whose Node.js floor
+// may be higher than the default.
+func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environment map[string]string) (*ManagedNodeRuntime, error) {
+	return ensureNodeRuntimeWithMinimum(ctx, environment, core.HarnessNodeMinimumVersion(harness))
+}
+
+func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]string, minimumVersion string) (*ManagedNodeRuntime, error) {
+	if systemNodeIsCompatible(ctx, environment, minimumVersion) {
 		return nil, nil
 	}
 	root, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
@@ -1712,7 +1727,7 @@ func EnsureNodeRuntime(ctx context.Context, environment map[string]string) (*Man
 // ensureNodeRuntimeFromMetadata is Rust's test-only
 // ensure_node_runtime_from_metadata.
 func ensureNodeRuntimeFromMetadata(ctx context.Context, root string, environment map[string]string, metadata any) (*ManagedNodeRuntime, error) {
-	if systemNodeIsCompatible(ctx, environment) {
+	if systemNodeIsCompatible(ctx, environment, core.NodeMinimumVersion) {
 		return nil, nil
 	}
 	return installManagedNode(ctx, root, environment, metadata)
@@ -1816,7 +1831,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, platf
 		return err
 	}
 	cancellation := core.PreparationCancellation(ctx)
-	extractedErr, err := core.SpawnBlocking(func() error {
+	extractedErr, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractNodeArchive(cancellation, archive, staging, folder)
 	}).Join(ctx)
 	if err != nil {
@@ -1944,12 +1959,12 @@ func ensureNodeArtifactPlatform(platform any) error {
 		return nil
 	}
 	if info, err := os.Stat(interpreter); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("Mjolnir's pinned Node.js for this target is a glibc build, but the required program interpreter %s is missing. Install Node.js 22 or newer with npm and npx on the target PATH", interpreter)
+		return fmt.Errorf("Mjolnir's pinned Node.js for this target is a glibc build, but the required program interpreter %s is missing. Install a supported Node.js with npm and npx on the target PATH", interpreter)
 	}
 	return nil
 }
 
-func systemNodeIsCompatible(ctx context.Context, environment map[string]string) bool {
+func systemNodeIsCompatible(ctx context.Context, environment map[string]string, minimumVersion string) bool {
 	path, hasPath := environment["PATH"]
 	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
 		return false
@@ -1960,7 +1975,7 @@ func systemNodeIsCompatible(ctx context.Context, environment map[string]string) 
 		return false
 	}
 	success := output.Status != nil && output.Status.Success()
-	if !success || !nodeVersionIsSupported(strings.TrimSpace(strings.ToValidUTF8(string(output.Stdout), "�"))) {
+	if !success || !core.NodeVersionIsAtLeast(strings.TrimSpace(strings.ToValidUTF8(string(output.Stdout), "�")), minimumVersion) {
 		if !success {
 			slog.Warn("system Node.js exists but its version probe exited unsuccessfully; using Mjolnir's managed runtime", "status", harnessExitStatus(output.Status))
 		}
@@ -2014,7 +2029,7 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 	if output.Status == nil || !output.Status.Success() {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node --version exited with %s", harnessExitStatus(output.Status))}, nil
 	}
-	if !nodeVersionIsSupported(version) {
+	if !core.NodeVersionIsAtLeast(version, core.NodeMinimumVersion) {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node reports unsupported version %s", debugString(version))}, nil
 	}
 	for _, name := range []string{"npm", "npx"} {
@@ -2084,16 +2099,6 @@ func boundedEnvOutput(ctx context.Context, program string, args []string, enviro
 		return nil, fmt.Errorf("probe Node.js runtime: %w", err)
 	}
 	return &output, nil
-}
-
-func nodeVersionIsSupported(version string) bool {
-	rest, ok := strings.CutPrefix(version, "v")
-	if !ok {
-		return false
-	}
-	major, _, _ := strings.Cut(rest, ".")
-	value, err := strconv.ParseUint(major, 10, 64)
-	return err == nil && value >= installedNodeMinimumMajor
 }
 
 func prependPath(environment map[string]string, bin string) error {
@@ -2339,7 +2344,7 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 	}
 	entrypoint := filepath.Join(bin, "grok")
 	cancellation := core.PreparationCancellation(ctx)
-	extracted, err := core.SpawnBlocking(func() error {
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractZstdFile(cancellation, archive, entrypoint)
 	}).Join(ctx)
 	if err != nil {
