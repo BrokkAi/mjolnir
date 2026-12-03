@@ -37,7 +37,7 @@ enum Ec2Command {
     /// Launch a host (Ubuntu with rootless Podman, or Amazon Linux with Nitro
     /// Sandboxes) and add an SSH machine/target.
     /// Charges continue until you stop or destroy the VM.
-    Create(CreateArgs),
+    Create(Box<CreateArgs>),
     /// List mj-managed VMs and unfinished local provisioning operations.
     List(ListArgs),
     /// Terminate a managed VM and delete its disks, sessions, keys, and target.
@@ -191,6 +191,8 @@ struct Record {
     launch_uncertain: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     spot_request_resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spot_request_id: Option<String>,
     #[serde(default)]
     state: RecordState,
     #[serde(default)]
@@ -252,6 +254,31 @@ enum Refusal {
     Placement,
     InstanceType,
     Region,
+}
+
+fn definitive_launch_rejection(error: &anyhow::Error) -> bool {
+    let Some(failure) = error.downcast_ref::<AwsFailure>() else {
+        return false;
+    };
+    failure.service == "ec2"
+        && failure.operation == "run-instances"
+        && failure.code.as_deref().is_some_and(|code| {
+            matches!(
+                code,
+                "UnauthorizedOperation"
+                    | "AuthFailure"
+                    | "AccessDenied"
+                    | "AccessDeniedException"
+                    | "InvalidParameterValue"
+                    | "InvalidParameterCombination"
+                    | "MissingParameter"
+                    | "InvalidAMIID.NotFound"
+                    | "InvalidSubnetID.NotFound"
+                    | "InvalidGroup.NotFound"
+                    | "InvalidKeyPair.NotFound"
+                    | "OptInRequired"
+            )
+        })
 }
 
 fn refusal(error: &anyhow::Error, spot: bool) -> Option<Refusal> {
@@ -468,7 +495,7 @@ pub(crate) async fn run(args: Ec2Args) -> Result<()> {
     mj_core::runtime::spawn_blocking(move || {
         let root = mj_core::ec2_records::ec2_records_dir();
         match args.command {
-            Ec2Command::Create(args) => create(args, &root),
+            Ec2Command::Create(args) => create(*args, &root),
             Ec2Command::List(args) => list(args, &root),
             Ec2Command::Destroy(args) => destroy(args, &root),
             Ec2Command::Tune(args) => tune(args),
@@ -507,6 +534,7 @@ fn new_record(
         spot: false,
         launch_uncertain: false,
         spot_request_resolved: false,
+        spot_request_id: None,
         state: RecordState::Preparing,
         attempts: attempts.to_vec(),
     })
@@ -750,7 +778,7 @@ fn create(mut args: CreateArgs, root: &Path) -> Result<()> {
                         } else {
                             None
                         };
-                        if advance.is_some() {
+                        if advance.is_some() || definitive_launch_rejection(&error) {
                             record.launch_uncertain = false;
                         }
                         let last = record.attempts.last_mut().expect("current attempt");
@@ -1332,8 +1360,17 @@ fn create_attempt(
         .context("AWS launch response has no instance ID")?
         .to_owned();
     record.instance_id = Some(id.clone());
-    record.launch_uncertain = false;
+    if args.spot {
+        record.spot_request_id = launched["Instances"][0]["SpotInstanceRequestId"]
+            .as_str()
+            .map(str::to_owned);
+    }
+    record.launch_uncertain = args.spot && record.spot_request_id.is_none();
     record.save(root)?;
+    ensure!(
+        !record.launch_uncertain,
+        "AWS launch response omitted the Spot request ID; retain the operation for recovery"
+    );
     eprintln!("Launched {id}; waiting for EC2 running state and cloud-init.");
     cloud.call(
         "ec2",
@@ -1926,6 +1963,9 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
             spot: instance["InstanceLifecycle"] == "spot",
             launch_uncertain: false,
             spot_request_resolved: false,
+            spot_request_id: instance["SpotInstanceRequestId"]
+                .as_str()
+                .map(str::to_owned),
             state: RecordState::Active,
             attempts: Vec::new(),
         }
@@ -1939,7 +1979,7 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
 fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
     let directory = record.directory(root)?;
     let mut spot_request_resolved = record.spot_request_resolved;
-    if record.spot {
+    if record.spot && record.spot_request_id.is_none() {
         let requests = cloud.ec2(
             "describe-spot-instance-requests",
             json!({"Filters":managed_filters(Some(&record.operation))}),
@@ -2062,6 +2102,16 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
                 .is_some_and(Vec::is_empty),
             "saved instance {id} exists without expected ownership tags; restore its tags before destroying it"
         );
+    }
+    if let Some(request_id) = &record.spot_request_id
+        && let Err(error) = cloud.ec2(
+            "cancel-spot-instance-requests",
+            json!({"SpotInstanceRequestIds":[request_id]}),
+        )
+        && !aws_error_code(&error, "InvalidSpotInstanceRequestID.NotFound")
+        && !aws_error_code(&error, "IncorrectState")
+    {
+        return Err(error);
     }
     let addresses = cloud.ec2(
         "describe-addresses",
@@ -2440,6 +2490,7 @@ elif op == 'run-instances':
     instance = {'InstanceId':'i-test','State':{'Name':'running'},'Placement':request['Placement'],'InstanceType':request['InstanceType'],'ClientToken':request['ClientToken'],'PublicIpAddress':'192.0.2.1','Tags':tags}
     if 'InstanceMarketOptions' in request:
         instance['InstanceLifecycle'] = 'spot'
+        instance['SpotInstanceRequestId'] = 'sir-test'
         (resources/'spot.json').write_text(json.dumps({'SpotInstanceRequestId':'sir-test','State':'active'}))
     state.write_text(json.dumps(instance))
     if (root/'lost-launch-response').exists(): sys.exit('connection lost after launch; InsufficientInstanceCapacity in unrelated diagnostic')
@@ -2731,6 +2782,11 @@ else:
         )
         .unwrap();
         assert_eq!(rows[0]["market"], "spot");
+        assert_eq!(
+            records(&root).unwrap()[0].spot_request_id.as_deref(),
+            Some("sir-test")
+        );
+        fs::write(fixture.join("bin/hide-spot"), "").unwrap();
         destroy(
             DestroyArgs {
                 forget_uncertain: false,
@@ -2784,6 +2840,47 @@ else:
         let instance: Value =
             serde_json::from_slice(&fs::read(bin.join("instance.json")).unwrap()).unwrap();
         assert_eq!(instance["State"]["Name"], "terminated");
+    }
+
+    #[test]
+    fn definitive_launch_rejections_remain_cleanable() {
+        if fixture_child(
+            "ec2::tests::definitive_launch_rejections_remain_cleanable",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        for spot in [false, true] {
+            for code in ["UnauthorizedOperation", "InvalidParameterValue"] {
+                fs::write(
+                    bin.join("errors.json"),
+                    serde_json::to_vec(
+                        &json!([{"operation":"run-instances", "code":code, "message":"rejected"}]),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                let mut args = create_args();
+                args.spot = spot;
+                create(args, &root).unwrap_err();
+                let record = records(&root).unwrap().pop().unwrap();
+                assert!(!record.launch_uncertain, "{code} spot={spot}");
+                fs::remove_file(bin.join("errors.json")).unwrap();
+                destroy(
+                    DestroyArgs {
+                        forget_uncertain: false,
+                        host: record.operation,
+                        aws: AwsArgs::default(),
+                    },
+                    &root,
+                )
+                .unwrap();
+                assert!(!bin.join("group.json").exists() && !bin.join("key.json").exists());
+            }
+        }
     }
 
     #[test]
@@ -3128,7 +3225,7 @@ else:
         else {
             panic!("expected EC2 create command");
         };
-        create(args, &root).unwrap();
+        create(*args, &root).unwrap();
         let record = records(&root).unwrap().pop().unwrap();
         assert_eq!(record.region, "us-west-2");
         assert_eq!(record.attempts.len(), 10);
@@ -3492,7 +3589,7 @@ else:
         else {
             panic!("expected EC2 create command");
         };
-        create(args, &root).unwrap();
+        create(*args, &root).unwrap();
         assert!(bin.join("image-ready").exists());
         let pulled: Vec<String> =
             serde_json::from_slice(&fs::read(bin.join("image-pull-args")).unwrap()).unwrap();
@@ -3702,7 +3799,7 @@ else:
         else {
             panic!("expected EC2 create command");
         };
-        create(args, &root).unwrap();
+        create(*args, &root).unwrap();
 
         let calls: Vec<Value> = fs::read_to_string(bin.join("calls"))
             .unwrap()
