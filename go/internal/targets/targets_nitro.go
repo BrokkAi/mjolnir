@@ -211,7 +211,7 @@ type NitroMbxRemote struct {
 // (capabilities, security options, a pids limit, host mounts, user
 // namespaces) and with options spelled the way the engine contract lists
 // them.
-func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionID string, additionalMounts []core.AdditionalMount, workspaceRoot string, mbxRemote *NitroMbxRemote) ([]string, error) {
+func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionID string, instance string, additionalMounts []core.AdditionalMount, workspaceRoot string, mbxRemote *NitroMbxRemote) ([]string, error) {
 	if len(additionalMounts) != 0 {
 		return nil, errors.New("Nitro sandboxes cannot attach host directories")
 	}
@@ -221,7 +221,7 @@ func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionI
 	args = append(args, "--init")
 	args = append(args, "--stop-signal", "KILL")
 	args = append(args, "--detach", "--name", name)
-	args = append(args, managedResourceIdentityArgs(managedResourceKindContainer, sessionID)...)
+	args = append(args, managedResourceIdentityArgs(managedResourceKindContainer, sessionID, instance)...)
 	// The size, platform and environment the shared template builder wrote in
 	// Podman's `--flag=value` spelling. A VM runs only the host's
 	// architecture; the engine refuses any other platform rather than
@@ -270,8 +270,8 @@ func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionI
 // nitroContainerRun creates the sandbox, then makes `/tmp` the world-writable
 // sticky directory the Podman launch script makes it (the fresh volume is
 // root-owned 0755).
-func nitroContainerRun(template *core.TargetsContainerTemplate, name string, sessionID string, additionalMounts []core.AdditionalMount, ssh *core.SshTarget, workspaceRoot string, mbxRemote *NitroMbxRemote) ([]core.CommandSpec, error) {
-	arguments, err := nitroRunArgs(template, name, sessionID, additionalMounts, workspaceRoot, mbxRemote)
+func nitroContainerRun(template *core.TargetsContainerTemplate, name string, sessionID string, instance string, additionalMounts []core.AdditionalMount, ssh *core.SshTarget, workspaceRoot string, mbxRemote *NitroMbxRemote) ([]core.CommandSpec, error) {
+	arguments, err := nitroRunArgs(template, name, sessionID, instance, additionalMounts, workspaceRoot, mbxRemote)
 	if err != nil {
 		return nil, err
 	}

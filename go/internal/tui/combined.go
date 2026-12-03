@@ -47,6 +47,10 @@ const (
 	// standardSupportPaneHeight is the upper bound for midsize support
 	// panes: nine content rows and two border rows.
 	standardSupportPaneHeight = 11
+	// sidebarMinimum is the stacked sidebar's floor: the workspace pane at
+	// its own minimum above Sessions' minimum frame, the project heading
+	// and one session row.
+	sidebarMinimum = paneMinimum + paneMinimum + 2
 )
 
 // tallTerminalHeight is the terminal height at or above which the minimized
@@ -129,6 +133,24 @@ func (h CombinedHeights) pane(pane SupportPane) int {
 	}
 }
 
+// UpperNeeds is what the band above the support panes needs besides the
+// transcript's own minimum.
+type UpperNeeds struct {
+	// desiredPrompt is the composer's preferred height.
+	desiredPrompt int
+	// sidebarFloor is the rows that transcript and composer together keep
+	// so the stacked Sessions sidebar (workspaces plus one session row)
+	// stays usable; zero when Sessions has its own band or sits beside the
+	// support panes.
+	sidebarFloor int
+}
+
+// upperMinimum is the rows the transcript and composer keep whatever the
+// support panes ask.
+func (u UpperNeeds) upperMinimum() int {
+	return max(transcriptMinimum+promptMinimum, u.sidebarFloor)
+}
+
 // CombinedAllocation is either the bands' heights or the frame height the
 // bands need.
 type CombinedAllocation interface {
@@ -172,7 +194,7 @@ type supportPaneEnabled struct {
 // then workspace growth in the stacked Sessions band; then the one maximized
 // pane; then Standard Sessions, Targets, Quota and Notifications in screen
 // order. The transcript takes whatever is left. Focus never participates.
-func allocateCombinedHeights(frameHeight int, sessions, targets, quota, notifications PaneBand, desiredPrompt int, sizes [4]supportPaneSize) CombinedAllocation {
+func allocateCombinedHeights(frameHeight int, sessions, targets, quota, notifications PaneBand, upper UpperNeeds, sizes [4]supportPaneSize) CombinedAllocation {
 	otherMinimum := sessions.minimum + transcriptMinimum + promptMinimum +
 		targets.minimum + quota.minimum + footerHeight
 	// A form's readable height is a preference above the notification
@@ -183,6 +205,13 @@ func allocateCombinedHeights(frameHeight int, sessions, targets, quota, notifica
 	if sizes[3].size != core.PaneSizeMinimized {
 		notificationFloor = min(notifications.minimum, paneMinimum)
 	}
+	// The sidebar floor is spent from the frame's spare rows, never from
+	// what the frame needs to fit: a short frame keeps its Sessions rows
+	// before the notification band reaches its fixed height, but never
+	// becomes "too small" because of them.
+	spare := max(frameHeight-(otherMinimum+notificationFloor), 0)
+	sidebarExtra := min(max(upper.upperMinimum()-(transcriptMinimum+promptMinimum), 0), spare)
+	otherMinimum += sidebarExtra
 	notificationMinimum := min(
 		notifications.minimum,
 		max(max(frameHeight-otherMinimum, 0), notificationFloor),
@@ -201,12 +230,23 @@ func allocateCombinedHeights(frameHeight int, sessions, targets, quota, notifica
 		footer:        footerHeight,
 	}
 	surplus := max(frameHeight-required, 0)
-	grow := func(current *int, want int) {
-		step := min(surplus, max(want-*current, 0))
+	growFrom := func(current *int, want int, pool *int) {
+		step := min(*pool, max(want-*current, 0))
 		*current += step
-		surplus -= step
+		*pool -= step
 	}
-	grow(&heights.prompt, promptTarget(desiredPrompt, frameHeight))
+	grow := func(current *int, want int) {
+		growFrom(current, want, &surplus)
+	}
+	promptGoal := promptTarget(upper.desiredPrompt, frameHeight)
+	// The sidebar's rows come out of the composer and transcript together,
+	// so the composer's growth counts toward them: only what it leaves goes
+	// to the transcript, and everything else competes for the rest of the
+	// surplus as if no floor existed.
+	sidebarRows := sidebarExtra
+	growFrom(&heights.prompt, promptGoal, &sidebarRows)
+	heights.transcript += sidebarRows
+	grow(&heights.prompt, promptGoal)
 	if sizes[0].size == core.PaneSizeMinimized {
 		// Compact session rows stay fixed; only the workspace viewport can
 		// grow beyond the stacked band's minimum.
@@ -241,38 +281,68 @@ func allocateCombinedHeights(frameHeight int, sessions, targets, quota, notifica
 
 // supportBands builds each support pane's band from its size. The live
 // layout and maximize probes use the same form-height reservation.
-func supportBands(dimensions [4]supportPaneDimensions, sizes [4]supportPaneSize, notificationMinimum *int) [4]PaneBand {
+func supportBands(dimensions [4]supportPaneDimensions, sizes [4]supportPaneSize, notificationMinimum *int, frameHeight int, reservedAbove int) [4]PaneBand {
 	var bands [4]PaneBand
 	for index := range bands {
 		pane := dimensions[index].dimensions
 		band := sizedBand(sizes[index].size, pane.minimized, pane.full, pane.standardCap)
-		if sizes[index].pane == SupportPaneNotifications &&
-			sizes[index].size != core.PaneSizeMinimized &&
-			notificationMinimum != nil {
-			band.minimum = *notificationMinimum
+		if dimensions[index].pane == SupportPaneNotifications {
+			switch sizes[index].size {
+			case core.PaneSizeStandard:
+				// A Standard Notifications band is content-independent:
+				// cards and forms appear and vanish without moving any
+				// other band.
+			case core.PaneSizeMaximized:
+				// Maximized still grows to the content, with the form's
+				// readable minimum reserved.
+				if notificationMinimum != nil {
+					band.minimum = *notificationMinimum
+				}
+			case core.PaneSizeMinimized:
+			}
 		}
 		bands[index] = band
 	}
+	// A Standard Notifications band is content-independent: cards and forms
+	// appear and vanish without moving any other band. Its height is its
+	// cap where the frame has room, and what the frame leaves after the
+	// other bands' minimums and `reservedAbove` (footer, Sessions, and the
+	// transcript and composer's floor) where it does not. Either way it
+	// depends on the frame and the pane sizes, never on the cards.
+	if sizes[3].size == core.PaneSizeStandard {
+		others := bands[1].minimum + bands[2].minimum
+		room := max(max(frameHeight-reservedAbove, 0)-others, 0)
+		height := max(min(dimensions[3].dimensions.standardCap, room), paneMinimum)
+		bands[3] = PaneBand{minimum: height, full: height, cap: height}
+	}
 	return bands
+}
+
+// reservedAboveSupport is the rows the bands other than Targets, Quota and
+// Notifications keep: the footer, a stacked Sessions band, and the upper
+// band's floor.
+func reservedAboveSupport(sessions PaneBand, upper UpperNeeds) int {
+	return footerHeight + sessions.minimum + upper.upperMinimum()
 }
 
 // maximizedPaneIsEffective says whether making each pane Maximized would
 // give it more rows than Standard at this frame size. Maximized is
 // exclusive, so the hypothetical maximum demotes any other maximum before
 // running the same allocator used to draw the frame.
-func maximizedPaneIsEffective(frameHeight int, dimensions [4]supportPaneDimensions, sessions PaneBand, desiredPrompt int, sizes [4]supportPaneSize, notificationMinimum *int) [4]supportPaneEnabled {
+func maximizedPaneIsEffective(frameHeight int, dimensions [4]supportPaneDimensions, sessions PaneBand, upper UpperNeeds, sizes [4]supportPaneSize, notificationMinimum *int) [4]supportPaneEnabled {
+	reservedAbove := reservedAboveSupport(sessions, upper)
 	var enabled [4]supportPaneEnabled
 	for index := range enabled {
 		pane := dimensions[index].pane
 		standardSizes := sizesWithPaneSize(sizes, pane, core.PaneSizeStandard)
 		maximumSizes := sizesWithPaneSize(sizes, pane, core.PaneSizeMaximized)
-		standardBands := supportBands(dimensions, standardSizes, notificationMinimum)
-		maximumBands := supportBands(dimensions, maximumSizes, notificationMinimum)
+		standardBands := supportBands(dimensions, standardSizes, notificationMinimum, frameHeight, reservedAbove)
+		maximumBands := supportBands(dimensions, maximumSizes, notificationMinimum, frameHeight, reservedAbove)
 		standard, standardFits := allocateCombinedHeights(
-			frameHeight, sessions, standardBands[1], standardBands[2], standardBands[3], desiredPrompt, standardSizes,
+			frameHeight, sessions, standardBands[1], standardBands[2], standardBands[3], upper, standardSizes,
 		).(CombinedAllocationFits)
 		maximum, maximumFits := allocateCombinedHeights(
-			frameHeight, sessions, maximumBands[1], maximumBands[2], maximumBands[3], desiredPrompt, maximumSizes,
+			frameHeight, sessions, maximumBands[1], maximumBands[2], maximumBands[3], upper, maximumSizes,
 		).(CombinedAllocationFits)
 		// Both allocations use the same minimum requirements, so a misfit is
 		// only defensive if that invariant changes later.
@@ -659,9 +729,6 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	proportionalSupportHeight := area.Dy() / 4
 	_, syncing := dashboard.sessionsSyncLabel()
 	notificationsCap := min(max(proportionalSupportHeight, 9), standardSupportPaneHeight)
-	if notificationMinimum != nil {
-		notificationsCap = max(notificationsCap, *notificationMinimum)
-	}
 	dimensions := [4]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
@@ -683,11 +750,12 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			minimized: combinedSummaryRow,
 			full:      notificationFull,
 			// Nine rows fit one line of notification text and the reply
-			// controls.
+			// controls. Standard is fixed at this cap (its minimum, full
+			// and cap in supportBands), so a card or form appearing never
+			// resizes the band or moves the transcript.
 			standardCap: notificationsCap,
 		}},
 	}
-	bands := supportBands(dimensions, sizes, notificationMinimum)
 	// Stacked, reserve one workspace content row, then grow its viewport
 	// only after the other bands' minimums and the composer have room.
 	var sessions PaneBand
@@ -696,16 +764,30 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		full := compact + workspaceTarget
 		sessions = PaneBand{minimum: compact + paneMinimum, full: full, cap: full}
 	}
-	targets := bands[1]
-	quota := bands[2]
 	// Keep the support panes stacked together, using the space left by the
 	// current sidebar size to decide whether they fit beside Sessions.
 	supportsAdjacent := !narrow && supportPanesFit(contentArea.Dx(), dashboard)
+	upper := UpperNeeds{desiredPrompt: desiredPrompt}
+	// Wide but with the support panes below the sidebar: the sidebar is
+	// only as tall as the transcript and composer, and keeps the workspace
+	// pane and one Sessions row (see `sessionsFloor` below).
+	if !narrow && !supportsAdjacent {
+		upper.sidebarFloor = sidebarMinimum
+	}
+	bands := supportBands(
+		dimensions,
+		sizes,
+		notificationMinimum,
+		area.Dy(),
+		reservedAboveSupport(sessions, upper),
+	)
+	targets := bands[1]
+	quota := bands[2]
 	maximizeEnabled := maximizedPaneIsEffective(
 		area.Dy(),
 		dimensions,
 		sessions,
-		desiredPrompt,
+		upper,
 		sizes,
 		notificationMinimum,
 	)
@@ -713,7 +795,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		sessionsSidebarWidth(area.Dx(), core.PaneSizeMaximized) > sessionsSidebarWidth(area.Dx(), core.PaneSizeStandard)
 	dashboard.setPaneMaximizeEnabled(maximizeEnabled)
 	var heights CombinedHeights
-	switch allocation := allocateCombinedHeights(area.Dy(), sessions, targets, quota, bands[3], desiredPrompt, sizes).(type) {
+	switch allocation := allocateCombinedHeights(area.Dy(), sessions, targets, quota, bands[3], upper, sizes).(type) {
 	case CombinedAllocationFits:
 		heights = CombinedHeights(allocation)
 	case CombinedAllocationTooSmall:

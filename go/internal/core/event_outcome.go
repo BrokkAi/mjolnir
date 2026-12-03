@@ -96,6 +96,8 @@ func turnOutcomeKindResult(kind TurnOutcomeKind) TurnResult {
 			result.Kind, result.Reason = TurnResultKindCancelled, reasonOf(OutcomeReasonRequestedCancellation)
 		case PromptCompletionQuotaLimit:
 			result.Kind, result.Reason = TurnResultKindFailed, reasonOf(OutcomeReasonQuotaLimit)
+		case PromptCompletionRefused:
+			result.Kind, result.Reason = TurnResultKindFailed, reasonOf(OutcomeReasonProviderFailure)
 		default:
 			result.Kind, result.Reason = TurnResultKindFailed, reasonOf(OutcomeReasonUnrecognizedStopReason)
 		}

@@ -44,7 +44,7 @@ func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopped = loadedSession(loadSessionWith(opened, expected.ID))
+	stopped = loadedSession(loadSessionWith(opened, expected.ID, configuredSessionsRoot()))
 	opened.Close()
 	connection, err := open(path)
 	if err != nil {
@@ -55,7 +55,7 @@ func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.
 	if _, err := publishAdoptionConnectedWith(connection, &expected, &late, "2030-01-01T00:00:00Z"); err == nil {
 		t.Fatal("a late adoption publication resurrected a stopped worker")
 	}
-	if current := loadedSession(loadSessionWith(connection, expected.ID)); !reflect.DeepEqual(current, stopped) {
+	if current := loadedSession(loadSessionWith(connection, expected.ID, configuredSessionsRoot())); !reflect.DeepEqual(current, stopped) {
 		t.Fatalf("session = %#v, want %#v", current, stopped)
 	}
 }
@@ -105,11 +105,11 @@ func TestLegacyAdoptionRefusalPreservesConcurrentEditsAndResourceOwnership(t *te
 	if err := SaveSessionTo(path, &stopped); err != nil {
 		t.Fatal(err)
 	}
-	stopped = loadedSession(loadSessionWith(connection, expected.ID))
+	stopped = loadedSession(loadSessionWith(connection, expected.ID, configuredSessionsRoot()))
 	if _, err := refuseAdoptionWith(connection, &expected, "late refusal", "2030-01-01T00:00:01Z"); err == nil {
 		t.Fatal("a stale refusal detached a later owner")
 	}
-	if current := loadedSession(loadSessionWith(connection, expected.ID)); !reflect.DeepEqual(current, stopped) {
+	if current := loadedSession(loadSessionWith(connection, expected.ID, configuredSessionsRoot())); !reflect.DeepEqual(current, stopped) {
 		t.Fatalf("session = %#v, want %#v", current, stopped)
 	}
 }
@@ -196,7 +196,7 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 	if err := saveResumedSessionTo(path, &provisioning, nil); err != nil {
 		t.Fatal(err)
 	}
-	current := loadedSession(loadSessionWith(connection, original.ID))
+	current := loadedSession(loadSessionWith(connection, original.ID, configuredSessionsRoot()))
 	if current.State != core.SessionStateProvisioning {
 		t.Fatalf("state = %v, want provisioning", current.State)
 	}
@@ -241,7 +241,7 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 	if err := saveResumedSessionTo(path, &provisioning, nil); err != nil {
 		t.Fatal(err)
 	}
-	converted := loadedSession(loadSessionWith(connection, original.ID))
+	converted := loadedSession(loadSessionWith(connection, original.ID, configuredSessionsRoot()))
 	if !reflect.DeepEqual(converted.ResourceAllocation, allocation) {
 		t.Fatalf("allocation = %#v, want %#v", converted.ResourceAllocation, allocation)
 	}
@@ -253,7 +253,7 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 	if err := saveResumedSessionTo(path, &original, nil); err != nil {
 		t.Fatal(err)
 	}
-	rolledBack := loadedSession(loadSessionWith(connection, original.ID))
+	rolledBack := loadedSession(loadSessionWith(connection, original.ID, configuredSessionsRoot()))
 	if rolledBack.State != original.State {
 		t.Fatalf("state = %v, want %v", rolledBack.State, original.State)
 	}

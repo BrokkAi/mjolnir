@@ -3149,11 +3149,12 @@ func TestAClaimedPromptCarriesItsHiddenContextFirst(t *testing.T) {
 	user := runtimeRelayTextBlock("ship it")
 	claimed := func(hiddenPromptContext *string) core.ClaimedRelayCommand {
 		return core.ClaimedRelayCommand{
-			CommandID:           "prompt-1",
-			AcceptedOrdinal:     1,
-			Command:             core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{user}},
-			HiddenPromptContext: hiddenPromptContext,
-			SteeringPrompt:      nil,
+			CommandID:             "prompt-1",
+			AcceptedOrdinal:       1,
+			Command:               core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{user}},
+			HiddenPromptContext:   hiddenPromptContext,
+			QuotaInterruptedInput: nil,
+			SteeringPrompt:        nil,
 		}
 	}
 	promptOf := func(claimed core.ClaimedRelayCommand) []acpschema.ContentBlock {
@@ -6305,6 +6306,104 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	if model := acceptedConfigForBoot(&config, relay, runtimeRelayString("new-harness")).Model; !runtimeRelayIs(model, "new-harness-model") {
 		t.Fatalf("model = %v", model)
 	}
+}
+
+// Hard-won: #1704: cross-harness Move left the old harness's model in the worker journal
+func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
+	temp := t.TempDir()
+	pair := func(model, effort *string) core.AcceptedSessionConfig {
+		return core.AcceptedSessionConfig{Model: model, Effort: effort}
+	}
+	record := func(relay *DurableRelay, key, value string) {
+		t.Helper()
+		_, err := relay.RecordObservation(core.RelayObservationConfigurationUpdated{Key: key, Value: value})
+		runtimeRelayMust(t, err)
+	}
+	shared := func(relay *DurableRelay) core.AcceptedSessionConfig {
+		value, unlock := relay.AcceptedConfig().Lock()
+		defer unlock()
+		return *value
+	}
+	setShared := func(relay *DurableRelay, value core.AcceptedSessionConfig) {
+		current, unlock := relay.AcceptedConfig().Lock()
+		defer unlock()
+		*current = value
+	}
+	expect := func(got, want core.AcceptedSessionConfig) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("accepted %s, want %s", runtimeRelayAcceptedText(got), runtimeRelayAcceptedText(want))
+		}
+	}
+	open := func() *DurableRelay { return runtimeRelayOpen(t, temp, "1.0.0") }
+	// Worker start: adopt the committed launch, then seed the shared view.
+	start := func(relay *DurableRelay, launch *core.WorkerLaunchConfig, thread string) core.AcceptedSessionConfig {
+		t.Helper()
+		runtimeRelayMust(t, relay.AdoptLaunch(launch))
+		accepted := acceptedConfigForBoot(launch, relay, &thread)
+		setShared(relay, accepted)
+		return accepted
+	}
+	text := runtimeRelayString
+
+	launch := launchConfig("/var/lib/hel/profiles/session")
+	launch.Harness = core.HarnessKindAntigravity
+	relay := open()
+	start(relay, &launch, "gemini-thread")
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	setShared(relay, pair(text("gemini-4-neon"), text("high")))
+
+	// A reload that names a new initial model supersedes only the model, in
+	// the journal and in the running worker's view.
+	launch.InitialModel = text("gemini-next")
+	runtimeRelayMust(t, relay.AdoptLaunch(&launch))
+	expect(shared(relay), pair(nil, text("high")))
+	expect(acceptedConfigForBoot(&launch, relay, text("gemini-thread")), pair(nil, text("high")))
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	// A later launch that names no initial model keeps the accepted model.
+	launch.InitialModel = nil
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(text("gemini-4-neon"), text("high")))
+
+	// The live sequence: an in-place Move to Claude commits its launch, and
+	// the worker exits before adopting it. The next start settles it.
+	launch.Harness = core.HarnessKindClaude
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(nil, nil))
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "claude-thread"), pair(nil, nil))
+
+	// A parked Move that discards the native thread boots without the pair;
+	// committing the Move retires it for every later start too.
+	record(relay, "model", "opus")
+	record(relay, "effort", "xhigh")
+	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(&core.ParkedMoveLaunch{
+		OperationID:            "parked-move",
+		DiscardNativeSessionID: text("claude-thread"),
+		PromptContext:          nil,
+		DiscardQueuedPrompts:   false,
+		QuotaContinuation:      nil,
+	}))
+	runtimeRelaySessionOpened(t, relay, "destination-thread", false)
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "destination-thread"), pair(nil, nil))
+}
+
+// runtimeRelayAcceptedText renders an accepted pair for a failure message.
+func runtimeRelayAcceptedText(value core.AcceptedSessionConfig) string {
+	text := func(field *string) string {
+		if field == nil {
+			return "None"
+		}
+		return *field
+	}
+	return "model=" + text(value.Model) + " effort=" + text(value.Effort)
 }
 
 func TestAQueuedPromptKeepsTheUnusedCodexThreadEligibleForReplacement(t *testing.T) {
@@ -9538,7 +9637,7 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 	if _, ok := stored.HandledCommands["parked-move:quota-move"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
-	if text := runtimeRelayStoredContext(t, stored); text != "pre-existing context\n\nsource native prior handoff" {
+	if text := stored.FrozenPromptContexts["quota-continuation"]; text != "pre-existing context\n\nsource native prior handoff" {
 		t.Fatalf("stored context %q", text)
 	}
 	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
@@ -9717,7 +9816,7 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	if _, ok := completed.HandledCommands["parked-move:failed-prefix"]; !ok {
 		t.Fatal("the completion receipt is not stored")
 	}
-	if text := runtimeRelayStoredContext(t, completed); text != "source context\n\ndestination handoff" {
+	if text := completed.FrozenPromptContexts["recover-quota-prompt"]; text != "source context\n\ndestination handoff" {
 		t.Fatalf("stored context %q", text)
 	}
 	destination = runtimeRelayOpenParkedMove(t, root, parked)
@@ -9768,4 +9867,190 @@ func TestParkedMoveLaunchStartedReceiptFailurePreventsDestinationIdentity(t *tes
 	}
 	guard.Unlock()
 	restore()
+}
+
+// runtimeRelayQuotaConfigured opens the fixture relay in root with its ACP
+// session configured.
+func runtimeRelayQuotaConfigured(t *testing.T, root string) *DurableRelay {
+	t.Helper()
+	relay := runtimeRelayOpen(t, root, "1.0.0")
+	_, err := relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	runtimeRelayMust(t, err)
+	return relay
+}
+
+// runtimeRelayClaimOne claims the pending commands and returns the first.
+func runtimeRelayClaimOne(t *testing.T, relay *DurableRelay) core.ClaimedRelayCommand {
+	t.Helper()
+	claimed, err := relay.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) == 0 {
+		t.Fatal("nothing was claimed")
+	}
+	return claimed[0]
+}
+
+// runtimeRelayDispatchedPrompt is the ACP prompt a claimed prompt command
+// dispatches.
+func runtimeRelayDispatchedPrompt(t *testing.T, claimed core.ClaimedRelayCommand) []acpschema.ContentBlock {
+	t.Helper()
+	command, ok := acpCommand(&claimed).(CommandRequestPrompt)
+	if !ok {
+		t.Fatal("not a prompt")
+	}
+	return command.Prompt
+}
+
+// runtimeRelayPromptJSON is serde_json::to_string of a prompt.
+func runtimeRelayPromptJSON(t *testing.T, prompt []acpschema.ContentBlock) string {
+	t.Helper()
+	encoded, err := core.SerdeJSON(prompt)
+	runtimeRelayMust(t, err)
+	return string(encoded)
+}
+
+func runtimeRelayFinishPrompt(t *testing.T, relay *DurableRelay, commandID, stop string) {
+	t.Helper()
+	_, err := relay.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: stop})
+	runtimeRelayMust(t, err)
+}
+
+// Hard-won: d3fd6f01e: quota-failed mailbox wake lost its peer message.
+func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayQuotaConfigured(t, temp)
+	runtimeRelayTestsSubmit(t, relay, "deliver-peer-message", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+		Key:         "peer-message-key",
+		Source:      "peer",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyPlainText{Text: "peer task: review the migration"},
+	}})
+	wake := runtimeRelayClaimOne(t, relay)
+	if _, ok := wake.Command.(core.RelayCommandMailboxWake); !ok {
+		t.Fatalf("claimed %#v", wake.Command)
+	}
+	runtimeRelayFinishPrompt(t, relay, wake.CommandID, core.QuotaStopReason)
+	if keys := relay.OperationalState().UndeliveredMailboxEventKeys; len(keys) != 0 {
+		t.Fatalf("undelivered %q", keys)
+	}
+	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed %#v, %v", claimed, err)
+	}
+	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	relay = runtimeRelayQuotaConfigured(t, temp)
+	for _, entry := range [][2]string{{"compact-command", "/compact"}, {"slash-command", "/review"}} {
+		id, command := entry[0], entry[1]
+		runtimeRelayTestsSubmit(t, relay, id, runtimeRelayTestsPrompt(command))
+		claimed := runtimeRelayClaimOne(t, relay)
+		if text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, claimed)); strings.Contains(text, "peer task") {
+			t.Fatalf("%s carried the retained input: %s", id, text)
+		}
+		runtimeRelayFinishPrompt(t, relay, id, "end_turn")
+	}
+	expectOnce := func(claimed core.ClaimedRelayCommand) {
+		t.Helper()
+		text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, claimed))
+		if count := strings.Count(text, "peer task"); count != 1 {
+			t.Fatalf("the peer message appears %d times: %s", count, text)
+		}
+	}
+	runtimeRelayTestsSubmit(t, relay, "quota-retry-first", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	first := runtimeRelayClaimOne(t, relay)
+	expectOnce(first)
+	runtimeRelayFinishPrompt(t, relay, first.CommandID, core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "quota-retry-second", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	second := runtimeRelayClaimOne(t, relay)
+	expectOnce(second)
+	_, err := relay.RecordCommandInterrupted(second.CommandID, core.OutcomeReasonWorkerRestarted, "test restart")
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	relay = runtimeRelayQuotaConfigured(t, temp)
+	recovered := runtimeRelayClaimOne(t, relay)
+	expectOnce(recovered)
+	runtimeRelayFinishPrompt(t, relay, recovered.CommandID, "end_turn")
+	if keys := relay.OperationalState().UndeliveredMailboxEventKeys; len(keys) != 0 {
+		t.Fatalf("undelivered %q", keys)
+	}
+	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed %#v, %v", claimed, err)
+	}
+}
+
+func TestQuotaReplayPreservesHiddenContextAndUserBlocksInDispatchOrder(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayQuotaConfigured(t, temp)
+	installed := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "install-context",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestInstallPromptContext{Text: "hidden handoff"},
+	})
+	if _, ok := installed.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("install refused: %#v", installed.Body)
+	}
+	runtimeRelayTestsSubmit(t, relay, "deliver-context", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+		Key:         "pending-context",
+		Source:      "peer",
+		Wake:        false,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyPlainText{Text: "hidden peer message"},
+	}})
+	runtimeRelayTestsSubmit(t, relay, "user-prompt", runtimeRelayTestsPrompt("explicit user instruction"))
+	original := runtimeRelayClaimOne(t, relay)
+	originalPrompt := runtimeRelayDispatchedPrompt(t, original)
+	runtimeRelayFinishPrompt(t, relay, "user-prompt", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "quota-retry-prompt", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	replay := runtimeRelayClaimOne(t, relay)
+	replayPrompt := runtimeRelayDispatchedPrompt(t, replay)
+	if len(replayPrompt) < 1+len(originalPrompt) {
+		t.Fatalf("replay %#v is shorter than the original %#v", replayPrompt, originalPrompt)
+	}
+	if got, want := runtimeRelayPromptJSON(t, replayPrompt[1:1+len(originalPrompt)]), runtimeRelayPromptJSON(t, originalPrompt); got != want {
+		t.Fatalf("replayed %s, want %s", got, want)
+	}
+	text := runtimeRelayPromptJSON(t, replayPrompt)
+	for _, needle := range []string{"hidden handoff", "hidden peer message", "explicit user instruction"} {
+		if count := strings.Count(text, needle); count != 1 {
+			t.Fatalf("%q appears %d times: %s", needle, count, text)
+		}
+	}
+}
+
+func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayQuotaConfigured(t, temp)
+	runtimeRelayTestsSubmit(t, relay, "started-prompt", runtimeRelayTestsPrompt("first"))
+	runtimeRelayTestsSubmit(t, relay, "late-shell", core.RelayCommandRunUserShell{Command: "printf late"})
+	shells, err := relay.ClaimPendingUserShellCommandsUpTo(1)
+	runtimeRelayMust(t, err)
+	if len(shells) == 0 || shells[0].CommandID != "late-shell" {
+		t.Fatalf("claimed shells %#v", shells)
+	}
+	exitCode := int32(0)
+	_, err = relay.RecordCommandCompleted("late-shell", core.RelayCommandOutcomeUserShell{Result: core.UserShellResult{
+		Command:         "printf late",
+		Stdout:          "late hidden input",
+		Stderr:          "",
+		StdoutTruncated: false,
+		StderrTruncated: false,
+		ExitCode:        &exitCode,
+		Signal:          nil,
+		DurationMs:      1,
+		Status:          core.UserShellStatusExited,
+		Error:           nil,
+	}})
+	runtimeRelayMust(t, err)
+	first := runtimeRelayClaimOne(t, relay)
+	if text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, first)); strings.Contains(text, "late hidden input") {
+		t.Fatalf("the started prompt carried later context: %s", text)
+	}
+	runtimeRelayFinishPrompt(t, relay, "started-prompt", "end_turn")
+	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	relay = runtimeRelayQuotaConfigured(t, temp)
+	runtimeRelayTestsSubmit(t, relay, "next-prompt", runtimeRelayTestsPrompt("second"))
+	second := runtimeRelayClaimOne(t, relay)
+	text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, second))
+	if count := strings.Count(text, "late hidden input"); count != 1 {
+		t.Fatalf("the late context appears %d times: %s", count, text)
+	}
 }

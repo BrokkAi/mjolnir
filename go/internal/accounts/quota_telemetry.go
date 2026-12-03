@@ -1026,19 +1026,18 @@ func (s *QuotaTelemetryStore) Snapshot() QuotaTelemetrySnapshot {
 // lock. Rust's `QuotaTelemetryStore::draw_and_reserve`: a function because
 // Go methods cannot take type parameters. A nil reservation means no
 // candidate survived.
-func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, executionPolicy core.ExecutionPolicy, placement Placement, category *string, rankingAnchor *string, prefer []string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
+func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, prefer []string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.inner.buildSnapshot()
 	ctx := SchedulingContext{
-		ExecutionPolicy: executionPolicy,
-		Placement:       placement,
-		Category:        category,
-		RankingAnchor:   rankingAnchor,
-		Prefer:          prefer,
-		Telemetry:       &snapshot,
-		PowerRanking:    powerRanking,
-		NowSeconds:      nowSeconds,
+		Placement:     placement,
+		Category:      category,
+		RankingAnchor: rankingAnchor,
+		Prefer:        prefer,
+		Telemetry:     &snapshot,
+		PowerRanking:  powerRanking,
+		NowSeconds:    nowSeconds,
 	}
 	if err := DrawScheduledCandidates(candidates, &ctx); err != nil {
 		return nil, err

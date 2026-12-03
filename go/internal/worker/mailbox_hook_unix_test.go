@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
 func TestMailboxHookAntigravityStopObservesMainConversationAndStaysPassive(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "control.sock")
 	listener, err := net.Listen("unix", socket)
@@ -37,6 +38,9 @@ func TestMailboxHookAntigravityStopObservesMainConversationAndStaysPassive(t *te
 				return errors.New("no Stop request arrived")
 			}
 			defer stream.Close()
+			// macOS accepted sockets inherit the listener's nonblocking mode
+			// in Rust's std; Go's net package always drives them through its
+			// poller, so a read deadline is all the stream needs.
 			if err := stream.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				return err
 			}

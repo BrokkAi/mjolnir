@@ -238,7 +238,7 @@ type Vapid struct {
 // VapidLoad reads the daemon's VAPID key from the data directory, creating
 // it on first use (Rust's Vapid::load).
 func VapidLoad() (*Vapid, error) {
-	path := filepath.Join(core.DataDir(), "web-push-vapid.pk8")
+	path := core.CurrentDataLayout().WebPushVAPID()
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return nil, err

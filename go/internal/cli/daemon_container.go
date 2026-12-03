@@ -781,7 +781,7 @@ func (s *containerSpec) runtime() core.DaemonRuntime {
 
 // containerSpecForThisHost is Rust's `ContainerSpec::for_this_host`.
 func containerSpecForThisHost(engine core.DaemonRuntime, config *core.DaemonConfig, image string) (*containerSpec, error) {
-	data := core.DataDir()
+	data := core.CurrentDataLayout().Root()
 	instance := shortDigest([]byte(data))
 	volume := "mj-" + instance + "-data"
 	var mounts []string

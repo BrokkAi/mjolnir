@@ -80,7 +80,7 @@ func StoreKey(locator *core.TargetsTargetLocator, root string) string {
 	for index, arg := range command.Args {
 		args[index] = core.RustDebugString(arg)
 	}
-	return fmt.Sprintf("%s:%s:[%s]:%s", core.RustDebugString(core.DataDir()), command.Program,
+	return fmt.Sprintf("%s:%s:[%s]:%s", core.RustDebugString(core.CurrentDataLayout().Root()), command.Program,
 		strings.Join(args, ", "), root)
 }
 
@@ -596,7 +596,7 @@ if [ "$mode" != hit ]; then
         fi
     fi
 fi
-chmod 700 -- "$temporary"
+chmod -- 700 "$temporary"
 promote_worker_binary "$temporary" "$destination"
 case "$destination" in */hel) rm -f -- "${destination%/*}"/hel-control* ;; esac
 collect_worker_store "$store" "$digest" || echo 'worker binary store collection failed' >&2
@@ -839,7 +839,7 @@ func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLo
 		// worker, compressed, without the deadline reserved for the
 		// surrounding commands.
 		command := core.SSHCommand(core.SshTrafficClassBulk, locator.SSH, []string{
-			"sh", "-c", `umask 077; cat > "$1" && chmod 700 -- "$1"`, "mj-upload", destination,
+			"sh", "-c", `umask 077; cat > "$1" && chmod -- 700 "$1"`, "mj-upload", destination,
 		}).GzipSSHStdin().WithPurpose("stage replacement Mjolnir worker")
 		input, err := os.Open(source)
 		if err != nil {

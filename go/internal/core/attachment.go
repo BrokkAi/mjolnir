@@ -438,7 +438,7 @@ func AttachmentStoreController(sessionID string) (AttachmentStore, error) {
 	if err := ValidateID("session", sessionID); err != nil {
 		return AttachmentStore{}, err
 	}
-	return NewAttachmentStore(filepath.Join(SessionsDir(), sessionID, AttachmentDir)), nil
+	return NewAttachmentStore(CurrentDataLayout().SessionAttachmentsDir(sessionID)), nil
 }
 
 func AttachmentStoreWorker(root string) AttachmentStore {

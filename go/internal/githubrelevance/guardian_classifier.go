@@ -365,12 +365,12 @@ func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU
 	err := tryJoinAll(ctx, []func(ctx context.Context) error{
 		func(ctx context.Context) error {
 			var err error
-			directory, err = prepare(ctx, filepath.Join(dataDirectory, "models", "wolf-defender-jev"), pinned, "https://huggingface.co", client)
+			directory, err = prepare(ctx, filepath.Join(core.DataLayoutAt(dataDirectory).ModelsDir(), "wolf-defender-jev"), pinned, "https://huggingface.co", client)
 			return err
 		},
 		func(ctx context.Context) error {
 			var err error
-			runtimeLibrary, err = prepareSelected(ctx, filepath.Join(dataDirectory, "github-student-native"), useGPU, notice, client)
+			runtimeLibrary, err = prepareSelected(ctx, core.DataLayoutAt(dataDirectory).GithubStudentNativeDir(), useGPU, notice, client)
 			return err
 		},
 	})

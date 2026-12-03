@@ -1460,6 +1460,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	column := slices.Index([]rune(lines[baseRow]), '▂')
 	nextColumn := slices.Index([]rune(lines[baseRow]), '▆')
+	if column < 0 || nextColumn < 0 {
+		t.Fatalf("no ▂ or ▆ bar on the graph base row %q", lines[baseRow])
+	}
 	pitch := nextColumn - column
 	click := func(usage *DashboardState, position uv.Position, modifiers tea.KeyMod) {
 		for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
@@ -1872,10 +1875,10 @@ func TestGoldenTuiContainerEditorDetails(t *testing.T) {
 		SessionID:         "session-1",
 		SourceContainerID: "existing-container",
 		Warning:           core.ContainerUpgradeWarning,
-		CurrentImage:      "ghcr.io/brokkai/mjolnir/agent-dev:2.51.0",
+		CurrentImage:      "ghcr.io/brokkai/mjolnir/session-base:2.51.0",
 		CurrentImageID:    "sha256:previous",
 		TargetImageID:     &selectedImage,
-		TargetImage:       "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0",
+		TargetImage:       "ghcr.io/brokkai/mjolnir/session-base:2.52.0",
 		Available:         true,
 		RetainedMounts:    []string{"/workspace", "/cache", "/tmp"},
 	}

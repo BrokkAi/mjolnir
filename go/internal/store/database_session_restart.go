@@ -166,7 +166,7 @@ func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bo
 			}
 			return *existing, nil
 		}
-		record, err := loadSessionWith(tx, sessionID)
+		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil {
 			return SessionRestartIntent{}, err
 		}
@@ -226,7 +226,7 @@ func LoadRestartAndSession(sessionID string) (intent SessionRestartIntent, sessi
 	if err != nil || loaded == nil {
 		return SessionRestartIntent{}, core.SessionRecord{}, false, err
 	}
-	record, err := loadSessionWith(snapshot, sessionID)
+	record, err := loadSessionWith(snapshot, sessionID, configuredSessionsRoot())
 	if err != nil {
 		return SessionRestartIntent{}, core.SessionRecord{}, false, err
 	}
@@ -359,7 +359,7 @@ func AdvanceSessionRestart(sessionID, operationID string, phase SessionRestartPh
 			if current.ContainerUpgrade != nil {
 				return struct{}{}, errors.New("explicit replacement requires atomic idle and child admission")
 			}
-			record, err := loadSessionWith(tx, sessionID)
+			record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 			if err != nil {
 				return struct{}{}, err
 			}
@@ -423,7 +423,7 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 			return struct{}{}, err
 		}
 		if current != nil && current.OperationID == operationID && current.Phase == SessionRestartPhaseCancelRequested {
-			record, err := loadSessionWith(tx, sessionID)
+			record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 			if err != nil {
 				return struct{}{}, err
 			}

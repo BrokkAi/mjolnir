@@ -512,32 +512,45 @@ impl DurableRelay {
     fn validate_turn_control(&self, command: &RelayCommand) -> Result<(), String> {
         match command {
             RelayCommand::DismissQuestion { question } => {
-                if self.snapshot.open_request().map(|request| &request.question)
+                if self
+                    .snapshot
+                    .open_request()
+                    .map(|request| &request.question)
                     != Some(question)
                     || self.snapshot.active_prompt.is_some()
                     || self.snapshot.harness_turn.is_some()
                     || !self.snapshot.queued_prompts.is_empty()
                     || !self.snapshot.assessment_questions.is_empty()
                 {
-                    return Err("The prose question is no longer active".into());
+                    return Err(mj_core::relay::public_refusal::QUESTION_INACTIVE.into());
                 }
             }
-            RelayCommand::BeginCheckpoint { .. } if self.snapshot.steering.as_ref().is_some_and(|s| s.holds_queue()) => return Err("Resolve uncertain steering delivery before checkpointing or moving this session".into()),
+            RelayCommand::BeginCheckpoint { .. }
+                if self
+                    .snapshot
+                    .steering
+                    .as_ref()
+                    .is_some_and(|s| s.holds_queue()) =>
+            {
+                return Err(mj_core::relay::public_refusal::UNCERTAIN_STEERING.into());
+            }
             RelayCommand::CancelTurnTarget { target } => {
                 let current = self.resolve_turn_interrupt_target();
                 let promoted = matches!((target, current.as_ref()),
                     (TurnInterruptTarget::QueuedRestart { command_id },
                      Some(TurnInterruptTarget::ActivePrompt { command_id: active }))
                     if command_id == active && is_restart_continuation(command_id));
-                let promoted = promoted || matches!((target, current.as_ref()),
+                let promoted = promoted
+                    || matches!((target, current.as_ref()),
                     (TurnInterruptTarget::CapacityRetry { command_id },
                      Some(TurnInterruptTarget::ActivePrompt { command_id: active }))
                     if command_id == active && mj_core::relay::is_capacity_retry_command(command_id));
 
-                let held_claude_turn = matches!(current, Some(TurnInterruptTarget::ActivePrompt { .. }))
-                    && self.has_held_claude_turn();
+                let held_claude_turn =
+                    matches!(current, Some(TurnInterruptTarget::ActivePrompt { .. }))
+                        && self.has_held_claude_turn();
                 if held_claude_turn || (current.as_ref() != Some(target) && !promoted) {
-                    return Err("Turn or queue changed; refresh the available controls".into());
+                    return Err(mj_core::relay::public_refusal::TURN_CHANGED.into());
                 }
             }
             RelayCommand::CancelTurnFor { active_prompt_id } => {
@@ -545,23 +558,23 @@ impl DurableRelay {
                     || !matches!(self.resolve_turn_interrupt_target(),
                         Some(TurnInterruptTarget::ActivePrompt { command_id }) if command_id == *active_prompt_id)
                 {
-                    return Err("Turn or queue changed; refresh the available controls".into());
+                    return Err(mj_core::relay::public_refusal::TURN_CHANGED.into());
                 }
             }
-            RelayCommand::Steer { .. }
-            | RelayCommand::ApplyQueuedFor { .. } => {
+            RelayCommand::Steer { .. } | RelayCommand::ApplyQueuedFor { .. } => {
                 let controls = self.turn_controls();
-                if controls.primary.as_ref().is_some_and(|action| &action.command == command)
+                if controls
+                    .primary
+                    .as_ref()
+                    .is_some_and(|action| &action.command == command)
                     || controls.interrupt.as_ref() == Some(command)
                 {
                     return Ok(());
                 }
-                return Err("Turn or queue changed; refresh the available controls".into());
+                return Err(mj_core::relay::public_refusal::TURN_CHANGED.into());
             }
-            RelayCommand::Cancel | RelayCommand::CancelTurn
-                if self.turn_cancellation_pending() =>
-            {
-                return Err("Cancellation is already pending".into());
+            RelayCommand::Cancel | RelayCommand::CancelTurn if self.turn_cancellation_pending() => {
+                return Err(mj_core::relay::public_refusal::CANCEL_PENDING.into());
             }
             RelayCommand::ResolveSteering { steering_id } => {
                 let Some(steering) = self
@@ -570,15 +583,12 @@ impl DurableRelay {
                     .as_ref()
                     .filter(|s| &s.command_id == steering_id)
                 else {
-                    return Err("The steering operation changed".into());
+                    return Err(mj_core::relay::public_refusal::STEERING_CHANGED.into());
                 };
                 if steering.status != mj_core::relay::SteeringStatus::Unconfirmed
                     || self.snapshot.active_prompt.is_some()
                 {
-                    return Err(
-                        "Wait for the original turn to settle before retrying uncertain input"
-                            .into(),
-                    );
+                    return Err(mj_core::relay::public_refusal::WAIT_ORIGINAL_TURN.into());
                 }
             }
             RelayCommand::RemoveQueuedPrompt { queued_command_id }
@@ -586,7 +596,7 @@ impl DurableRelay {
                     &s.queued_prompt_id == queued_command_id && s.holds_queue()
                 }) && self.snapshot.active_prompt.is_some() =>
             {
-                return Err("Wait for steering to settle before removing its prompt".into());
+                return Err(mj_core::relay::public_refusal::WAIT_REMOVE_PROMPT.into());
             }
             RelayCommand::ClearQueuedPrompts
                 if self
@@ -596,7 +606,7 @@ impl DurableRelay {
                     .is_some_and(|s| s.holds_queue())
                     && self.snapshot.active_prompt.is_some() =>
             {
-                return Err("Wait for steering to settle before clearing the queue".into());
+                return Err(mj_core::relay::public_refusal::WAIT_CLEAR_QUEUE.into());
             }
             _ => {}
         }
@@ -2274,7 +2284,7 @@ impl DurableRelay {
             self.record_command_rejected(
                 &id,
                 mj_core::event_outcome::OutcomeReason::AdmissionRejected,
-                "Turn or queue changed before control delivery",
+                mj_core::relay::public_refusal::TURN_CHANGED_BEFORE_DELIVERY,
             )?;
         }
         // Mailbox and user input share the same serialized steering decision.
@@ -2297,7 +2307,11 @@ impl DurableRelay {
             .is_some_and(|s| s.holds_queue())
         {
             while let Some((barrier_id, _)) = self.next_queued_checkpoint() {
-                self.record_command_rejected(&barrier_id, mj_core::event_outcome::OutcomeReason::AdmissionRejected, "Resolve uncertain steering delivery before checkpointing or moving this session")?;
+                self.record_command_rejected(
+                    &barrier_id,
+                    mj_core::event_outcome::OutcomeReason::AdmissionRejected,
+                    mj_core::relay::public_refusal::UNCERTAIN_STEERING,
+                )?;
             }
         }
         if self.snapshot.checkpoint_barrier.is_none() {

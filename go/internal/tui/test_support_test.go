@@ -949,7 +949,7 @@ func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []st
 		answer.Targets[id] = verdict
 	}
 	for _, machine := range unreachable {
-		if _, known := config.Machines[machine]; !known {
+		if _, known := config.Machines[core.MachineID(machine)]; !known {
 			continue
 		}
 		publishUnreachableMachine(
@@ -965,8 +965,12 @@ func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []st
 }
 
 func publishUnreachableMachine(dashboard *DashboardState, answer *client.RuntimeAvailability, machine, detail, remediation string, routine bool) {
+	machineID, err := core.NewMachineID(machine)
+	if err != nil {
+		panic(err)
+	}
 	var ids []string
-	for id := range dashboard.config.Get().MachineRuntimes(machine) {
+	for id := range dashboard.config.Get().MachineRuntimes(machineID) {
 		ids = append(ids, id)
 	}
 	summary := "SSH to " + machine + " failed"

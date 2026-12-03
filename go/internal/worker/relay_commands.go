@@ -24,6 +24,32 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// retireSelectorValues removes the accepted model and/or effort from durable
+// configuration values. A harness may record a selector under its own option
+// id, which AcceptedSessionConfig's reader also reads, so both go.
+func retireSelectorValues(values map[string]string, options []acpschema.SessionConfigOption, model, effort bool) bool {
+	changed := false
+	for _, selector := range []struct {
+		canonical string
+		retire    bool
+	}{{"model", model}, {"effort", effort}} {
+		if !selector.retire {
+			continue
+		}
+		if _, ok := values[selector.canonical]; ok {
+			delete(values, selector.canonical)
+			changed = true
+		}
+		if option := core.FindSessionConfigOption(options, selector.canonical); option != nil {
+			if _, ok := values[string(option.ID)]; ok {
+				delete(values, string(option.ID))
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
 func validateIdentifier(value, name string) error {
 	valid := len(value) >= 8 && len(value) <= 128
 	for _, character := range value {
@@ -89,6 +115,14 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 	next.Config = maps.Clone(snapshot.Config)
 	next.DeliveredMailboxEventKeys = maps.Clone(snapshot.DeliveredMailboxEventKeys)
 	next.MailboxPromptContexts = maps.Clone(snapshot.MailboxPromptContexts)
+	next.QuotaInterruptedInput = slices.Clone(snapshot.QuotaInterruptedInput)
+	if snapshot.QuotaPromptContexts != nil {
+		next.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(snapshot.QuotaPromptContexts))
+		for commandID, blocks := range snapshot.QuotaPromptContexts {
+			next.QuotaPromptContexts[commandID] = slices.Clone(blocks)
+		}
+	}
+	next.FrozenPromptContexts = maps.Clone(snapshot.FrozenPromptContexts)
 	next.ActiveUserShells = maps.Clone(snapshot.ActiveUserShells)
 	next.HandledCommands = maps.Clone(snapshot.HandledCommands)
 	next.Dispatches = maps.Clone(snapshot.Dispatches)
@@ -195,6 +229,12 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 		}
 	}
 	next := r.snapshot.Clone()
+	// A Move that starts a fresh native conversation booted without the
+	// accepted pair (acceptedConfigForBoot). Retire it from the journal with
+	// the Move, or the next worker start restores it (#1704).
+	if parked.DiscardNativeSessionID != nil {
+		retireSelectorValues(next.Config, next.ConfigOptions, true, true)
+	}
 	if handoff := parked.PromptContext; handoff != nil {
 		if strings.TrimSpace(*handoff) == "" {
 			return errors.New("pending prompt context is empty")
@@ -219,6 +259,59 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 	// command.
 	next.HandledCommands[marker] = r.parkedMoveReceipt()
 	return r.commitSnapshot(next)
+}
+
+// AdoptLaunch makes launch the launch the accepted model and effort belong
+// to, retiring whatever it makes stale from the journal and from the
+// runtime's shared view in one step. Another harness cannot restore this
+// harness's model or effort, and a launch that names a new initial model
+// supersedes the accepted model.
+//
+// Call with every committed launch: at worker start, after any committed
+// reload has rolled forward, and when a reload commits in this process. The
+// journal records the launch it last adopted, so a crash between a reload's
+// commit and this call is settled by the next start (#1704).
+func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
+	previous := r.snapshot.AcceptedLaunch
+	var model, effort bool
+	switch {
+	case previous == nil:
+		// A journal from before the record: which launch accepted its pair
+		// is unknown, so keep it and start recording.
+	case previous.Harness != launch.Harness:
+		model, effort = true, true
+	default:
+		model = launch.InitialModel != nil &&
+			(previous.InitialModel == nil || *launch.InitialModel != *previous.InitialModel)
+	}
+	adopted := core.AcceptedLaunch{Harness: launch.Harness}
+	if launch.InitialModel != nil {
+		initial := *launch.InitialModel
+		adopted.InitialModel = &initial
+	} else if previous != nil && previous.Harness == launch.Harness && previous.InitialModel != nil {
+		initial := *previous.InitialModel
+		adopted.InitialModel = &initial
+	}
+	if previous != nil && previous.Harness == adopted.Harness &&
+		(previous.InitialModel == nil) == (adopted.InitialModel == nil) &&
+		(previous.InitialModel == nil || *previous.InitialModel == *adopted.InitialModel) {
+		return nil
+	}
+	next := r.snapshot.Clone()
+	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
+	next.AcceptedLaunch = &adopted
+	if err := r.commitSnapshot(next); err != nil {
+		return err
+	}
+	accepted, unlock := r.acceptedConfig.Lock()
+	defer unlock()
+	if model {
+		accepted.Model = nil
+	}
+	if effort {
+		accepted.Effort = nil
+	}
+	return nil
 }
 
 // CompletePendingParkedMove: the destination has opened; commit the Move
@@ -860,15 +953,23 @@ func (r *DurableRelay) committedReloadOperation() (operationID, storeID string, 
 	if hold == nil || hold.ReloadPhase == nil {
 		return "", "", false
 	}
-	switch hold.ReloadPhase.Phase {
-	case core.InPlaceReloadPhaseCommitted, core.InPlaceReloadPhaseFailedAfterCommit:
-	default:
+	if hold.ReloadPhase.Phase != core.InPlaceReloadPhaseCommitted {
 		return "", "", false
 	}
 	if r.snapshot.StoreID == nil {
 		panic("held store")
 	}
 	return hold.OperationID, *r.snapshot.StoreID, true
+}
+
+// failedAfterCommitReloadMessage is the message of a hold whose in-place
+// reload already settled as failed after commit (Unix only in Rust).
+func (r *DurableRelay) failedAfterCommitReloadMessage() (string, bool) {
+	hold := r.snapshot.InPlaceMoveHold
+	if hold == nil || hold.ReloadPhase == nil || hold.ReloadPhase.Phase != core.InPlaceReloadPhaseFailedAfterCommit {
+		return "", false
+	}
+	return hold.ReloadPhase.Message, true
 }
 
 func (r *DurableRelay) markInPlaceHarnessCommitted(operationID, expectedStoreID string) error {
@@ -1746,27 +1847,8 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			if context, ok := next.MailboxPromptContexts[commandID]; ok {
 				contexts = append(contexts, context)
 			}
-			if context := next.PendingPromptContext; context != nil {
-				if context.AttachedCommandID == nil {
-					attached := commandID
-					context.AttachedCommandID = &attached
-				}
-				if *context.AttachedCommandID == commandID {
-					contexts = append(contexts, context.Text)
-				}
-			}
-			for i := range next.PendingUserShellContexts {
-				context := &next.PendingUserShellContexts[i]
-				if context.AcceptedOrdinal >= acceptedOrdinal {
-					continue
-				}
-				if context.AttachedCommandID == nil {
-					attached := commandID
-					context.AttachedCommandID = &attached
-				}
-				if *context.AttachedCommandID == commandID {
-					contexts = append(contexts, context.Text)
-				}
+			if context, ok := next.FrozenPromptContexts[commandID]; ok {
+				contexts = append(contexts, context)
 			}
 			if len(contexts) > 0 {
 				joined := strings.Join(contexts, "\n\n")
@@ -1774,11 +1856,12 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			}
 		}
 		claimed = append(claimed, core.ClaimedRelayCommand{
-			CommandID:           commandID,
-			AcceptedOrdinal:     acceptedOrdinal,
-			Command:             dispatch.Command,
-			HiddenPromptContext: hiddenPromptContext,
-			SteeringPrompt:      steeringPrompt,
+			CommandID:             commandID,
+			AcceptedOrdinal:       acceptedOrdinal,
+			Command:               dispatch.Command,
+			HiddenPromptContext:   hiddenPromptContext,
+			QuotaInterruptedInput: slices.Clone(next.QuotaPromptContexts[commandID]),
+			SteeringPrompt:        steeringPrompt,
 		})
 	}
 	if len(claimed) > 0 {
@@ -3089,12 +3172,5 @@ func (r *DurableRelay) pendingCheckpointBarrier() bool {
 }
 
 func mailboxPromptEligible(command core.RelayCommand) bool {
-	prompt, ok := core.RelayCommandPromptBlocks(command)
-	if !ok {
-		return false
-	}
-	if _, _, isContext := core.ContextCommandOf(prompt); isContext {
-		return false
-	}
-	return !core.PromptRequestsCompaction(prompt) && !core.PromptIsSlashCommand(prompt)
+	return core.RelayCommandAcceptsPromptContext(command)
 }

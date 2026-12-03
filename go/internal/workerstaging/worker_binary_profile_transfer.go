@@ -58,7 +58,7 @@ var uploadGenerations struct {
 
 func hostKey(ssh *core.SshTarget) profileHostKey {
 	return profileHostKey{
-		dataDir:     core.DataDir(),
+		dataDir:     core.CurrentDataLayout().Root(),
 		destination: ssh.Destination,
 		sshArgs:     strings.Join(ssh.SSHArgs, "\x00"),
 	}

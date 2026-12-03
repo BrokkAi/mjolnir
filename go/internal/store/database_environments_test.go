@@ -157,8 +157,8 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, child.ID)}
 	transaction, err := connection.Begin()
 	must(err)
-	must(insertSession(transaction, &parent))
-	must(insertSessionWithParent(transaction, &child, &parent.ID))
+	must(insertSession(transaction, &parent, configuredSessionsRoot()))
+	must(insertSessionWithParent(transaction, &child, &parent.ID, configuredSessionsRoot()))
 	_, err = transaction.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,'fixture','{}')", child.ID, parent.ID)
 	must(err)
 	must(transaction.Commit())
@@ -211,7 +211,7 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
             PRAGMA user_version=121;
             CREATE TRIGGER interrupt_ownership_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=122 BEGIN SELECT RAISE(ABORT,'fixture interruption'); END;`)
 	must(err)
-	if migrateSchema(connection) == nil {
+	if migrateSchema(connection, nil) == nil {
 		t.Fatal("the interrupted ownership migration must fail")
 	}
 	queryInt := func(query string) int64 {
@@ -231,7 +231,7 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	}
 	_, err = connection.Exec("DROP TRIGGER interrupt_ownership_migration")
 	must(err)
-	must(migrateSchema(connection))
+	must(migrateSchema(connection, nil))
 	queryText := func(query string, args ...any) string {
 		t.Helper()
 		var value string

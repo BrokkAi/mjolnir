@@ -329,34 +329,18 @@ func (c *ScheduledCandidate) AsScheduledCandidate() *ScheduledCandidate { return
 // SchedulingContext is shared context for a single automatic scheduling
 // draw.
 type SchedulingContext struct {
-	ExecutionPolicy core.ExecutionPolicy
-	Placement       Placement
-	Category        *string
-	RankingAnchor   *string
-	Prefer          []string
-	Telemetry       *QuotaTelemetrySnapshot
-	PowerRanking    *PowerRankingSnapshot
-	NowSeconds      int64
-}
-
-// GuardianEligible is the hard raw-target guardian filter: under
-// `ConfiguredApprovals`, only harnesses with a native guardian
-// (`GuardianReviewer::Harness`: Codex, Claude, Grok, Muse, Antigravity) are
-// eligible for automatic scheduling. Under `Unconstrained`, all harnesses
-// stay eligible. Explicit `--profile` pins never enter this filter.
-func GuardianEligible(harness core.HarnessKind, executionPolicy core.ExecutionPolicy) bool {
-	switch executionPolicy {
-	case core.ExecutionPolicyUnconstrained:
-		return true
-	case core.ExecutionPolicyConfiguredApprovals:
-		return harness.Guardian() == core.GuardianReviewerHarness
-	}
-	return false
+	Placement     Placement
+	Category      *string
+	RankingAnchor *string
+	Prefer        []string
+	Telemetry     *QuotaTelemetrySnapshot
+	PowerRanking  *PowerRankingSnapshot
+	NowSeconds    int64
 }
 
 // DrawScheduledCandidates is the generalized pool-first, velocity- and
-// value-weighted draw across candidates. Filters out guardian-ineligible,
-// exhausted, and disallowed paid-credit candidates, deduplicates to one
+// value-weighted draw across candidates. Filters out exhausted and
+// disallowed paid-credit candidates, deduplicates to one
 // entry per quota pool `(profile_id, binding_window_scope)`, and orders the
 // surviving pools by tier, `[quota] prefer`, Efraimidis–Spirakis weighted
 // sample, `ranking_anchor`, and `profile_id`.
@@ -763,9 +747,6 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	pools := map[poolKey]poolEntry{}
 	for _, item := range rawCandidates {
 		candidate := item.AsScheduledCandidate()
-		if !GuardianEligible(candidate.Harness, ctx.ExecutionPolicy) {
-			continue
-		}
 		if ctx.Placement == PlacementOrchestrator && !candidate.Harness.SupportsDelegationTools() {
 			continue
 		}

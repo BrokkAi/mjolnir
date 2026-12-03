@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -585,7 +586,7 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
 			return err
 		}
 		defer tx.Rollback()
-		if err := insertSession(tx, &updated); err != nil {
+		if err := insertSession(tx, &updated, configuredSessionsRoot()); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -763,6 +764,12 @@ func liveSessions(t testing.TB, database string, sessions [][2]string) {
 }
 
 // session is the store tests' session record (database.rs test_session).
+// fixtureArchive is a platform-absolute archive path outside every test data
+// directory.
+func fixtureArchive(name string) string {
+	return filepath.Join(os.TempDir(), "fixture", "sessions", name+".hel.zip")
+}
+
 func session(id, bundle string) core.SessionRecord {
 	return TestSession(id, bundle)
 }
@@ -836,6 +843,9 @@ func TestRemovingRuntimeIdentityUpgradesExistingSessionsAndPreservesReceiptHisto
 	dtOK(t, connection.Close())
 	forgetVerifiedSchema(path)
 
+	// The upgrade records `local` on a local placement.
+	local := core.MachineID(core.LocalMachineID)
+	record.MachineID = &local
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
 	opened := dtOpen(t, path)
 	dtTrue(t, !dtMust(tableHasColumn(opened, "sessions", "expected_runtime_identity")))
@@ -890,6 +900,9 @@ func TestExactCheckoutMigrationPreservesHistoryAndLifecycleUpdatesPreserveSelect
 	dtTrue(t, dtContains(watchColumns, "timeline_at"))
 	dtTrue(t, dtContains(watchColumns, "processed_at"))
 	dtEqual(t, dtQuery[int64](t, opened, "SELECT minimum_compatible_version FROM schema_compatibility"), minimumCompatibleVersion)
+	// The upgrade records `local` on a local placement.
+	local := core.MachineID(core.LocalMachineID)
+	record.MachineID = &local
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
 	record.Checkout = &core.ExactCheckout{
 		RepositoryID: "project",

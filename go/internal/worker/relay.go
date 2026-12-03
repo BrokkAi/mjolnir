@@ -445,6 +445,12 @@ type DurableRelay struct {
 	// owns; Shutdown closes it. The turn context lends it to classifiers.
 	decisionLog    *core.DecisionLog
 	verdictHarness *core.HarnessKind
+	// acceptedConfig is the accepted model and effort the ACP runtime starts
+	// each bridge from. Shared with the runtime, but only this relay retires
+	// values from it, in the same step that retires them from the snapshot's
+	// durable `config`. A reset held only in memory came back at the next
+	// worker start (#1704).
+	acceptedConfig *Shared[core.AcceptedSessionConfig]
 	jevDisabled    bool
 	// authenticationLoginPath is read only by the Unix worker control runtime.
 	authenticationLoginPath *string
@@ -939,6 +945,36 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		snapshot.PendingMailboxEvents = mailbox.PendingEvents
 		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
 		snapshot.MailboxPromptContexts = mailbox.PromptContexts
+		blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
+			if values == nil {
+				return nil, nil
+			}
+			decoded := make([]acpschema.ContentBlock, 0, len(values))
+			for _, value := range values {
+				var block acpschema.ContentBlock
+				if err := json.Unmarshal(value, &block); err != nil {
+					return nil, err
+				}
+				decoded = append(decoded, block)
+			}
+			return decoded, nil
+		}
+		pending, err := blocks(mailbox.QuotaInput.Pending)
+		if err != nil {
+			return core.RelaySnapshot{}, err
+		}
+		snapshot.QuotaInterruptedInput = pending
+		snapshot.FrozenPromptContexts = mailbox.QuotaInput.FrozenPromptContexts
+		if mailbox.QuotaInput.Claimed != nil {
+			snapshot.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(mailbox.QuotaInput.Claimed))
+			for _, id := range slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed)) {
+				claimed, err := blocks(mailbox.QuotaInput.Claimed[id])
+				if err != nil {
+					return core.RelaySnapshot{}, err
+				}
+				snapshot.QuotaPromptContexts[id] = claimed
+			}
+		}
 	}
 	return snapshot, nil
 }
@@ -1159,6 +1195,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		stepClock:              &core.StepClock{},
 		foregroundTools:        &core.ToolsInFlight{},
 		turnContext:            &transcript.TurnContext{},
+		acceptedConfig:         NewShared(core.AcceptedSessionConfig{}),
 		jevDisabled:            core.DisabledByEnvironment(),
 		loginIdentity:          &ClaudeLoginIdentity{},
 		airTasks:               map[string]*AirTaskEntry{},
@@ -1885,6 +1922,12 @@ func (r *DurableRelay) Shutdown() {
 
 func (r *DurableRelay) TurnContext() *transcript.TurnContext {
 	return r.turnContext
+}
+
+// AcceptedConfig is the accepted model and effort shared with the ACP
+// runtime. See AdoptLaunch.
+func (r *DurableRelay) AcceptedConfig() *Shared[core.AcceptedSessionConfig] {
+	return r.acceptedConfig
 }
 
 func (r *DurableRelay) AcpActivityClock() core.AcpActivityClock {

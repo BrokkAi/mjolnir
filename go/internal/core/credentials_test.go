@@ -676,8 +676,8 @@ func TestAProfileSetupTokenLivesBesideTheConfigurationNotInTheProfileHome(t *tes
 	if !strings.HasSuffix(path, filepath.Join("profiles", "claude-max", "claude-oauth-token")) {
 		t.Fatalf("path %s", path)
 	}
-	if !strings.HasPrefix(path, ConfigDir()+string(filepath.Separator)) {
-		t.Fatalf("path %s outside %s", path, ConfigDir())
+	if !strings.HasPrefix(path, CurrentConfigLayout().Root()+string(filepath.Separator)) {
+		t.Fatalf("path %s outside %s", path, CurrentConfigLayout().Root())
 	}
 }
 

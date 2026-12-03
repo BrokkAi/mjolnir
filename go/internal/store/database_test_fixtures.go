@@ -184,7 +184,7 @@ func WorkerTestGate() *core.RecoveryGate {
 	if workerTestGates.gates == nil {
 		workerTestGates.gates = map[string]*core.RecoveryGate{}
 	}
-	directory := core.DataDir()
+	directory := core.CurrentDataLayout().Root()
 	gate, ok := workerTestGates.gates[directory]
 	if !ok {
 		gate = core.NewRecoveryGate()

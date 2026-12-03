@@ -37,7 +37,7 @@ func catalogGit(t *testing.T, directory string, purpose string, args ...string) 
 }
 
 func memoryRoot(key string) string {
-	return filepath.Join(core.DataDir(), "projects", key, "memory")
+	return filepath.Join(core.CurrentDataLayout().ProjectsDir(), key, "memory")
 }
 
 func mustMemoryKey(t *testing.T, identity core.ProjectMemoryIdentity, err error) string {

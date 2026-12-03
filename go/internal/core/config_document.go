@@ -149,16 +149,6 @@ func editInPlace(existing, loaded, updated string) (string, bool) {
 			}
 		}
 	}
-	// Up to version 14 a container target the user had touched carried the
-	// then-current default image in the file. Drop that literal now, so an
-	// upgraded build follows the image built for its own version. The diff
-	// above cannot remove it on its own: a value equal to the default is
-	// absent from both serializations it compares, so the key never looks
-	// stale. Only the first save of such a file is affected; once the written
-	// version is current, an explicitly chosen image is left alone.
-	if version <= legacyDefaultImageLastVersion {
-		dropLegacyDefaultImages(document, LegacyDefaultContainerImage)
-	}
 	return document.String(), true
 }
 
@@ -192,24 +182,6 @@ func removeRetired(table tomlEditTableLike, path []string, written map[string]an
 		removeRetired(child, rest, writtenChild)
 		if hadKeys && len(child.keys()) == 0 && writtenChild == nil {
 			table.remove(key)
-		}
-	}
-}
-
-// dropLegacyDefaultImages removes the historical default `image` from every
-// container target in document.
-func dropLegacyDefaultImages(document *tomlEditDocument, legacy string) {
-	targets := tomlEditAsTableLike(document.root.get("targets"))
-	if targets == nil {
-		return
-	}
-	for _, id := range targets.keys() {
-		target := tomlEditAsTableLike(targets.get(id))
-		if target == nil {
-			continue
-		}
-		if image, ok := tomlEditAsString(target.get("image")); ok && image == legacy {
-			target.remove("image")
 		}
 	}
 }

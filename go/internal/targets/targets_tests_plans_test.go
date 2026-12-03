@@ -53,7 +53,13 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if err != nil || local == nil {
 		t.Fatalf("%v %v", local, err)
 	}
-	if !slices.Equal(local.Exists.Args, []string{"container", "exists", name}) {
+	if local.Exists.Program != "sh" {
+		t.Fatal(local.Exists.Program)
+	}
+	if lastArg(&local.Exists) != name {
+		t.Fatalf("%q", local.Exists.Args)
+	}
+	if !strings.Contains(local.Exists.Args[1], "podman_resource_exists container \"$1\"") {
 		t.Fatalf("%q", local.Exists.Args)
 	}
 	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
@@ -70,8 +76,12 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if remote.Exists.Program != "ssh" {
 		t.Fatal(remote.Exists.Program)
 	}
-	if got := UnwrappedRemoteLine(lastArg(&remote.Exists)); got != fmt.Sprintf("'podman' 'container' 'exists' '%s'", name) {
-		t.Fatal(got)
+	remoteExists := UnwrappedRemoteLine(lastArg(&remote.Exists))
+	if !strings.Contains(remoteExists, "podman_resource_exists container") {
+		t.Fatal(remoteExists)
+	}
+	if !strings.HasSuffix(remoteExists, fmt.Sprintf("'mj-podman-exists' '%s'", name)) {
+		t.Fatal(remoteExists)
 	}
 	if remote.Inspect.Program != "ssh" {
 		t.Fatal(remote.Inspect.Program)
@@ -215,7 +225,7 @@ func TestPodmanInspectOrStartFailuresStopRecovery(t *testing.T) {
 func mustProvisionPlan(t *testing.T, template *core.TargetsTargetTemplate, mounts []core.AdditionalMount, workspace *string) core.CommandPlan {
 	t.Helper()
 	bundle := testBundle()
-	plan, err := ProvisionPlan(template, testSession, &bundle, mounts, workspace)
+	plan, err := ProvisionPlan(template, testSession, "test-instance", &bundle, mounts, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +253,7 @@ func TestPodmanPlanUsesOwnedNameLabelAndArgvClones(t *testing.T) {
 	if !containsWindow(plan.Commands[0].Args, "--name", name) {
 		t.Fatalf("%q", plan.Commands[0].Args)
 	}
-	identity := managedResourceIdentityArgs(managedResourceKindContainer, testSession)
+	identity := managedResourceIdentityArgs(managedResourceKindContainer, testSession, "test-instance")
 	if !containsWindow(plan.Commands[0].Args, identity...) {
 		t.Fatalf("%q", plan.Commands[0].Args)
 	}
@@ -586,7 +596,7 @@ func pullArgument(args []string) (string, bool) {
 
 func mustContainerRunArgs(t *testing.T, engine string, template core.TargetsContainerTemplate) []string {
 	t.Helper()
-	args, err := containerRunArgs(engine, &template, "container-name", testSession, nil, nil, "/workspace", true)
+	args, err := containerRunArgs(engine, &template, "container-name", testSession, "test-instance", nil, nil, "/workspace", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1094,7 +1104,7 @@ func TestPodmanCleanupConfirmationChecksContainerAndWorkspaceStorage(t *testing.
 	if command.Program != "sh" {
 		t.Fatal(command.Program)
 	}
-	if !strings.Contains(command.Args[1], "podman container exists") || !strings.Contains(command.Args[1], "podman volume exists") {
+	if !strings.Contains(command.Args[1], "podman_resource_exists container") || !strings.Contains(command.Args[1], "podman_resource_exists volume") {
 		t.Fatal(command.Args[1])
 	}
 	if !slices.Contains(command.Args, volume) {

@@ -251,7 +251,7 @@ const ClaudeOauthTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
 // It sits beside the configuration rather than inside the profile home, so
 // profile staging never copies it into a session home or a container.
 func ClaudeOauthTokenPath(profileID string) string {
-	return filepath.Join(ConfigDir(), "profiles", profileID, "claude-oauth-token")
+	return filepath.Join(CurrentConfigLayout().ProfilesDir(), profileID, "claude-oauth-token")
 }
 
 func ValidateClaudeOauthToken(bytes []byte) (string, error) {

@@ -191,7 +191,7 @@ func TestAStaleWorkerBinaryOverrideFailsInsteadOfFallingBack(t *testing.T) {
 			Run()
 		return
 	}
-	cache := filepath.Join(core.DataDir(), "workers", "pinned")
+	cache := core.CurrentDataLayout().PinnedWorkersDir()
 	source := filepath.Join(cache, "source")
 	if err := os.MkdirAll(cache, 0o777); err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestStalePinsAreReResolved(t *testing.T) {
 	if err := core.VerifyWorkerBuild(path); err != nil {
 		t.Fatal(err)
 	}
-	if !pathStartsWith(path, filepath.Join(core.DataDir(), "workers/pinned")) {
+	if !pathStartsWith(path, core.CurrentDataLayout().PinnedWorkersDir()) {
 		t.Fatalf("%s is not pinned", path)
 	}
 }

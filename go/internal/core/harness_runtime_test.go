@@ -4,8 +4,10 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,6 +28,56 @@ func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
 		}
 		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "exec custom-dsh"}) {
 			t.Fatal("a custom launch was taken for the fallback")
+		}
+	}
+}
+
+func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
+	skipUnlessUnix(t)
+	// The pin is 0.8.1; 0.8.0 fails every turn longer than 180 s.
+	if DshACPVersion != "0.8.1" {
+		t.Fatal("update the cases with the pin")
+	}
+	cases := []struct {
+		output   string
+		expected bool
+	}{
+		{"dsh-acp 0.8.0", false},
+		{"dsh-acp 0.8.1", true},
+		{"dsh-acp 0.8.2", true},
+		{"dsh-acp 0.9.0", true},
+		{"dsh-acp 1.0.0", true},
+		{"dsh-acp 0.7.9", false},
+		{"dsh-acp 0.8", false},
+		{"dsh-acp 0.8.x", false},
+		{"dsh-acp 0.9.0-rc.1", false},
+		{"dsh-acp ", false},
+		{"dsh-acp", false},
+		{"0.8.1", false},
+		{"other 0.9.0", false},
+		{"", false},
+		{"garbage", false},
+	}
+	script := DshACPVersionSupportedScript()
+	root := t.TempDir()
+	for _, testCase := range cases {
+		if got := DshACPVersionSupported(testCase.output); got != testCase.expected {
+			t.Fatalf("rust: %q: got %v, want %v", testCase.output, got, testCase.expected)
+		}
+		bin := filepath.Join(root, "bin")
+		if err := os.MkdirAll(bin, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		InstallFakeCommand(bin, "dsh-acp", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", testCase.output))
+		command := exec.Command("/bin/sh", "-c", script)
+		command.Env = []string{"PATH=" + bin}
+		err := command.Run()
+		var exitErr *exec.ExitError
+		if err != nil && !errors.As(err, &exitErr) {
+			t.Fatal(err)
+		}
+		if (err == nil) != testCase.expected {
+			t.Fatalf("shell: %q: success %v, want %v", testCase.output, err == nil, testCase.expected)
 		}
 	}
 }

@@ -109,6 +109,19 @@ func RelayCommandPromptBlocks(command RelayCommand) ([]acpschema.ContentBlock, b
 	return nil, false
 }
 
+// RelayCommandAcceptsPromptContext reports whether a prompt may receive
+// hidden mailbox and quota context.
+func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
+	prompt, ok := RelayCommandPromptBlocks(command)
+	if !ok {
+		return false
+	}
+	if _, _, isContext := ContextCommandOf(prompt); isContext {
+		return false
+	}
+	return !PromptRequestsCompaction(prompt) && !PromptIsSlashCommand(prompt)
+}
+
 func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	switch command := command.(type) {
 	case RelayCommandDismissQuestion:
@@ -1271,11 +1284,12 @@ type ClaimedSteeringPrompt struct {
 }
 
 type ClaimedRelayCommand struct {
-	CommandID           string                 `json:"command_id"`
-	AcceptedOrdinal     uint64                 `json:"accepted_ordinal"`
-	Command             RelayCommand           `json:"command"`
-	HiddenPromptContext *string                `json:"hidden_prompt_context,omitempty"`
-	SteeringPrompt      *ClaimedSteeringPrompt `json:"steering_prompt,omitempty"`
+	CommandID             string                   `json:"command_id"`
+	AcceptedOrdinal       uint64                   `json:"accepted_ordinal"`
+	Command               RelayCommand             `json:"command"`
+	HiddenPromptContext   *string                  `json:"hidden_prompt_context,omitempty"`
+	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
+	SteeringPrompt        *ClaimedSteeringPrompt   `json:"steering_prompt,omitempty"`
 }
 
 // UnmarshalJSON decodes Command through its variant table.
@@ -1610,6 +1624,27 @@ func (e *NativeSessionUseEvidence) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(e))
 }
 
+// AcceptedLaunch: see RelaySnapshot.AcceptedLaunch.
+type AcceptedLaunch struct {
+	Harness HarnessKind `json:"harness"`
+	// InitialModel is the last initial model a launch named. A launch that
+	// names none keeps this value, so a sub-agent whose spawn model was
+	// applied does not lose its accepted model when later launches omit it.
+	InitialModel *string `json:"initial_model,omitempty"`
+}
+
+// UnmarshalJSON is serde's deny_unknown_fields with a required harness.
+func (l *AcceptedLaunch) UnmarshalJSON(data []byte) error {
+	type plain AcceptedLaunch
+	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[AcceptedLaunch](), "harness"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(l))
+}
+
 type NativeSessionUse string
 
 const (
@@ -1740,10 +1775,15 @@ type RelaySnapshot struct {
 	Modes                       *acpschema.SessionModeState     `json:"modes,omitempty"`
 	AvailableCommands           []acpschema.AvailableCommand    `json:"available_commands"`
 	Config                      map[string]string               `json:"config"`
-	ActivePrompt                *ActiveRelayPrompt              `json:"active_prompt"`
-	QueuedPrompts               []QueuedRelayPrompt             `json:"queued_prompts"`
-	PendingPromptContext        *PendingPromptContext           `json:"pending_prompt_context,omitempty"`
-	PendingUserShellContexts    []PendingUserShellContext       `json:"pending_user_shell_contexts,omitempty"`
+	// AcceptedLaunch is the launch the accepted model and effort in Config
+	// belong to. A launch on another harness, or one naming another initial
+	// model, retires them before they are restored (#1704). nil in a journal
+	// written before the field existed.
+	AcceptedLaunch           *AcceptedLaunch           `json:"accepted_launch,omitempty"`
+	ActivePrompt             *ActiveRelayPrompt        `json:"active_prompt"`
+	QueuedPrompts            []QueuedRelayPrompt       `json:"queued_prompts"`
+	PendingPromptContext     *PendingPromptContext     `json:"pending_prompt_context,omitempty"`
+	PendingUserShellContexts []PendingUserShellContext `json:"pending_user_shell_contexts,omitempty"`
 	// Events waiting for a hook, prompt, or idle wake to claim them.
 	PendingMailboxEvents []MailboxEvent `json:"pending_mailbox_events,omitempty"`
 	// Events exposed to a hook whose output has not yet been acknowledged.
@@ -1753,8 +1793,14 @@ type RelaySnapshot struct {
 	DeliveredMailboxEventKeys map[string]uint64 `json:"delivered_mailbox_event_keys,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached
 	// a terminal dispatch state. This closes the journal/snapshot crash gap.
-	MailboxPromptContexts map[string]string          `json:"mailbox_prompt_contexts,omitempty"`
-	ActiveUserShells      map[string]ActiveUserShell `json:"active_user_shells,omitempty"`
+	MailboxPromptContexts map[string]string `json:"mailbox_prompt_contexts,omitempty"`
+	// Input owned by quota-stopped turns, awaiting the next eligible prompt.
+	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
+	// Retained input claimed by a started prompt, until it completes.
+	QuotaPromptContexts map[string][]acpschema.ContentBlock `json:"quota_prompt_contexts,omitempty"`
+	// Prompt and shell context frozen at turn start.
+	FrozenPromptContexts map[string]string          `json:"frozen_prompt_contexts,omitempty"`
+	ActiveUserShells     map[string]ActiveUserShell `json:"active_user_shells,omitempty"`
 	// Ignored. Protocol 26 workers persisted a Move seal here; the field
 	// stays so their stores still open after an upgrade.
 	CommandLedgerSeal             *string            `json:"command_ledger_seal,omitempty"`

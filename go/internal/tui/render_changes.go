@@ -276,11 +276,9 @@ func (d *DashboardState) quotaClockSignature(now uint64) []DisplayedClock {
 		return clocks
 	}
 	if len(d.quotaRefreshing) == 0 && len(d.quotas) > 0 {
-		refreshed := uint64(math.MaxUint64)
-		for _, quota := range d.quotas {
-			refreshed = min(refreshed, quota.RefreshedAtEpochSeconds)
-		}
-		clocks = append(clocks, DisplayedClock{key: "quota:refreshed", value: refreshAge(now, refreshed)})
+		// The same text the title draws, so a hold ending or the age
+		// ticking over redraws it.
+		clocks = append(clocks, DisplayedClock{key: "quota:refreshed", value: quotaRefreshStatus(d.quotas, now)})
 	}
 
 	providers := providerPools(d.config.Get(), d.quotas, &d.quotaProviders, now)

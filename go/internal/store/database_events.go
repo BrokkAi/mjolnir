@@ -546,7 +546,7 @@ func SaveRequestedCheckpoint(session *core.SessionRecord, commandID string) erro
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		if err := saveRequestedCheckpointWith(tx, session, commandID); err != nil {
+		if err := saveRequestedCheckpointWith(tx, session, commandID, configuredSessionsRoot()); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -554,7 +554,7 @@ func SaveRequestedCheckpoint(session *core.SessionRecord, commandID string) erro
 	return err
 }
 
-func saveRequestedCheckpointWith(tx *Transaction, session *core.SessionRecord, commandID string) error {
+func saveRequestedCheckpointWith(tx *Transaction, session *core.SessionRecord, commandID string, sessionsRoot string) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -580,7 +580,7 @@ func saveRequestedCheckpointWith(tx *Transaction, session *core.SessionRecord, c
 	); err != nil {
 		return err
 	}
-	if err := replaceCheckpoint(tx, session); err != nil {
+	if err := replaceCheckpoint(tx, session, sessionsRoot); err != nil {
 		return err
 	}
 	return finishCheckpointOperation(tx, session.ID, core.CommandResultKindSucceeded, nil, nil)

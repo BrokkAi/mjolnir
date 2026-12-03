@@ -38,7 +38,7 @@ func importNeedsSessionwiki(t *testing.T) {
 }
 
 func importTestContainerTemplate() core.ContainerTemplate {
-	return core.ContainerTemplate{Image: "agent-dev:latest"}
+	return core.ContainerTemplate{Image: "session-base:latest"}
 }
 
 func importTestGit(t *testing.T, path string, arguments ...string) {

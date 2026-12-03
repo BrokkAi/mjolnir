@@ -44,7 +44,7 @@ func nativeTestConfig() core.Config {
 	}
 	config.Targets = map[string]core.TargetTemplate{
 		"localhost": core.TargetTemplateLocalBare{},
-		"podman":    core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "agent-dev:latest"}},
+		"podman":    core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "session-base:latest"}},
 	}
 	return config
 }

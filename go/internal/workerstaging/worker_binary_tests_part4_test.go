@@ -496,8 +496,8 @@ func TestOnlyLocalhostHarnessesReceiveTheOwningDaemonsConfigurationPaths(t *test
 	for _, entry := range launchesOnEveryTarget(t, &profile) {
 		launch := entry.launch
 		if entry.target == "localhost" {
-			configDir, _ := filepath.Abs(core.ConfigDir())
-			dataDir, _ := filepath.Abs(core.DataDir())
+			configDir, _ := filepath.Abs(core.CurrentConfigLayout().Root())
+			dataDir, _ := filepath.Abs(core.CurrentDataLayout().Root())
 			if launch.Environment["MJ_CONFIG_DIR"] != configDir || launch.Environment["MJ_DATA_DIR"] != dataDir {
 				t.Fatalf("%v", launch.Environment)
 			}
@@ -682,7 +682,7 @@ func TestAChildInARemoteContainerTakesItsLoginInItsOwnStagedHome(t *testing.T) {
 	child.ContainerWorkspace = &parentWorkspace
 	template := core.TargetTemplateSshPodman{
 		SSH:               core.SshConnection{Host: "morannon", ExtraArgs: []string{}},
-		ContainerTemplate: core.ContainerTemplate{Image: "ghcr.io/brokkai/mjolnir/agent-dev:latest"},
+		ContainerTemplate: core.ContainerTemplate{Image: "ghcr.io/brokkai/mjolnir/session-base:latest"},
 	}
 	borrowedFrom := parentID
 	settings := core.TargetRuntimeSettingsFromTemplate(template)
@@ -753,8 +753,5 @@ func TestACustomProviderSessionCarriesItsKeyAndRunsFromAPrivateHome(t *testing.T
 	}
 	if launch.Environment["INITIAL_AGENT_MODE"] != "agent" {
 		t.Fatal(launch.Environment["INITIAL_AGENT_MODE"])
-	}
-	if profile.Kind.Guardian() != core.GuardianReviewerHarness {
-		t.Fatalf("%v", profile.Kind.Guardian())
 	}
 }

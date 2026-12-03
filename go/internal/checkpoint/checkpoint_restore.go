@@ -104,7 +104,10 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 		if !queuePolicy.DefersMail() {
 			mailbox.PendingEvents = slices.Clone(archived.PendingEvents)
 		}
+		mailbox.QuotaInput.Pending = slices.Clone(archived.QuotaInput.Pending)
 		if queuePolicy.keepsQueue() {
+			mailbox.QuotaInput.FrozenPromptContexts = maps.Clone(archived.QuotaInput.FrozenPromptContexts)
+			mailbox.QuotaInput.Claimed = maps.Clone(archived.QuotaInput.Claimed)
 			mailbox.PromptContexts = maps.Clone(archived.PromptContexts)
 		}
 		if !mailbox.IsEmpty() {

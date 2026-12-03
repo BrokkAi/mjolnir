@@ -1094,6 +1094,44 @@ func applyCommandStarted(snapshot *RelaySnapshot, started *RelayObservationComma
 	}
 	dispatch.State = RelayDispatchStatePending
 	snapshot.Dispatches[commandID] = dispatch
+	if RelayCommandAcceptsPromptContext(dispatch.Command) {
+		if len(snapshot.QuotaInterruptedInput) > 0 {
+			if snapshot.QuotaPromptContexts == nil {
+				snapshot.QuotaPromptContexts = map[string][]acpschema.ContentBlock{}
+			}
+			snapshot.QuotaPromptContexts[commandID] = append(snapshot.QuotaPromptContexts[commandID], snapshot.QuotaInterruptedInput...)
+			snapshot.QuotaInterruptedInput = nil
+		}
+		var frozen []string
+		if context := snapshot.PendingPromptContext; context != nil &&
+			(context.AttachedCommandID == nil || *context.AttachedCommandID == commandID) {
+			frozen = append(frozen, context.Text)
+			snapshot.PendingPromptContext = nil
+		}
+		handled, ok := snapshot.HandledCommands[commandID]
+		if !ok {
+			return fmt.Errorf("started unaccepted relay command %s", commandID)
+		}
+		accepted := handled.AcceptedOrdinal
+		snapshot.PendingUserShellContexts = slices.DeleteFunc(snapshot.PendingUserShellContexts, func(context PendingUserShellContext) bool {
+			if context.AcceptedOrdinal < accepted &&
+				(context.AttachedCommandID == nil || *context.AttachedCommandID == commandID) {
+				frozen = append(frozen, context.Text)
+				return true
+			}
+			return false
+		})
+		if len(frozen) > 0 {
+			if snapshot.FrozenPromptContexts == nil {
+				snapshot.FrozenPromptContexts = map[string]string{}
+			}
+			context := snapshot.FrozenPromptContexts[commandID]
+			if context != "" {
+				context += "\n\n"
+			}
+			snapshot.FrozenPromptContexts[commandID] = context + strings.Join(frozen, "\n\n")
+		}
+	}
 	switch dispatch.Command.(type) {
 	case RelayCommandPrompt, RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandMailboxWake,
 		RelayCommandContinueAuthorizedWork, RelayCommandResumeAfterQuota:
@@ -1206,6 +1244,58 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 			snapshot.CapacityRetry = nil
 		}
 	}
+	_, carriesPrompt := RelayCommandPromptBlocks(command)
+	if prompt, ok := outcome.(RelayCommandOutcomePrompt); ok && carriesPrompt &&
+		ClassifyPromptCompletion(prompt.StopReason) == PromptCompletionQuotaLimit {
+		input := snapshot.QuotaPromptContexts[commandID]
+		delete(snapshot.QuotaPromptContexts, commandID)
+		var hidden []string
+		if context, ok := snapshot.MailboxPromptContexts[commandID]; ok {
+			hidden = append(hidden, context)
+		}
+		if context, ok := snapshot.FrozenPromptContexts[commandID]; ok {
+			hidden = append(hidden, context)
+		}
+		if context := snapshot.PendingPromptContext; context != nil &&
+			context.AttachedCommandID != nil && *context.AttachedCommandID == commandID {
+			hidden = append(hidden, context.Text)
+		}
+		for _, context := range snapshot.PendingUserShellContexts {
+			if context.AttachedCommandID != nil && *context.AttachedCommandID == commandID {
+				hidden = append(hidden, context.Text)
+			}
+		}
+		if len(hidden) > 0 {
+			input = append(input, acpschema.ContentBlock{
+				Kind: acpschema.ContentBlockKindResource,
+				Resource: &acpschema.EmbeddedResource{
+					Resource: acpschema.EmbeddedResourceResource{
+						TextResourceContents: &acpschema.TextResourceContents{
+							Text: strings.Join(hidden, "\n\n"),
+							URI:  HiddenPromptContextURI,
+						},
+					},
+				},
+			})
+		}
+		generatedRetry := false
+		switch command.(type) {
+		case RelayCommandResumeAfterQuota, RelayCommandContinueAuthorizedWork:
+			generatedRetry = true
+		default:
+			producer, ok := GeneratedPromptOf(CarriedCommand(commandID))
+			generatedRetry = ok && producer == GeneratedPromptQuotaRetry
+		}
+		if !generatedRetry {
+			if blocks, ok := RelayCommandPromptBlocksForCommand(command, commandID); ok {
+				input = append(input, blocks...)
+			}
+		}
+		snapshot.QuotaInterruptedInput = append(snapshot.QuotaInterruptedInput, input...)
+	} else {
+		delete(snapshot.QuotaPromptContexts, commandID)
+	}
+	delete(snapshot.FrozenPromptContexts, commandID)
 	incompatible := func() error {
 		return fmt.Errorf("relay command %s has incompatible completion outcome %s",
 			relayKindDebug(RelayCommandKindOf(command)), relayOutcomeDebug(outcome))
@@ -1514,6 +1604,7 @@ func applyContextCleared(snapshot *RelaySnapshot, cleared *RelayCommandOutcomeCo
 	}
 	retainDeliveredMailboxEventKeys(snapshot, discardedKeys, ordinal)
 	snapshot.MailboxPromptContexts = nil
+	snapshot.FrozenPromptContexts = nil
 	snapshot.ActivityTurnStartedAtMs = nil
 	snapshot.HarnessTurn = nil
 	snapshot.CapacityRetry = nil
@@ -1610,6 +1701,10 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 	})
 	mailboxContext, hasMailboxContext := snapshot.MailboxPromptContexts[commandID]
 	delete(snapshot.MailboxPromptContexts, commandID)
+	quotaContext, hasQuotaContext := snapshot.QuotaPromptContexts[commandID]
+	delete(snapshot.QuotaPromptContexts, commandID)
+	frozenContext, hasFrozenContext := snapshot.FrozenPromptContexts[commandID]
+	delete(snapshot.FrozenPromptContexts, commandID)
 	delete(snapshot.ActiveUserShells, commandID)
 	if shell, ok := command.(RelayCommandRunUserShell); ok {
 		status := UserShellStatusInterrupted
@@ -1656,6 +1751,15 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 		snapshot.Execution = RelayExecutionStateIdle
 	}
 	if continuationID == nil {
+		if hasFrozenContext {
+			if pending := snapshot.PendingPromptContext; pending != nil {
+				prepended := *pending
+				prepended.Text = frozenContext + "\n\n" + pending.Text
+				snapshot.PendingPromptContext = &prepended
+			} else {
+				snapshot.PendingPromptContext = &PendingPromptContext{Text: frozenContext}
+			}
+		}
 		return nil
 	}
 	recoveryID := *continuationID
@@ -1683,6 +1787,18 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 			snapshot.MailboxPromptContexts = map[string]string{}
 		}
 		snapshot.MailboxPromptContexts[recoveryID] = mailboxContext
+	}
+	if hasFrozenContext {
+		if snapshot.FrozenPromptContexts == nil {
+			snapshot.FrozenPromptContexts = map[string]string{}
+		}
+		snapshot.FrozenPromptContexts[recoveryID] = frozenContext
+	}
+	if hasQuotaContext {
+		if snapshot.QuotaPromptContexts == nil {
+			snapshot.QuotaPromptContexts = map[string][]acpschema.ContentBlock{}
+		}
+		snapshot.QuotaPromptContexts[recoveryID] = quotaContext
 	}
 	// This is the same accepted turn, not a fresh mailbox claim. Keep its
 	// acceptance and the actual latest input unchanged: input already queued
@@ -2019,6 +2135,8 @@ func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []stri
 		// A removed entry never starts, so nothing else will release the
 		// mailbox context it holds (a restart continuation inherits one).
 		delete(snapshot.MailboxPromptContexts, commandID)
+		delete(snapshot.FrozenPromptContexts, commandID)
+		delete(snapshot.QuotaPromptContexts, commandID)
 	}
 	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 		return slices.Contains(removedCommandIDs, queued.CommandID)
