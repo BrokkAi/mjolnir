@@ -1376,6 +1376,12 @@ func checkpointArchiveBlob(path, sessionsRoot string) []byte {
 // relativizeCheckpointArchivePaths is migration 160: rewrite managed
 // absolute archive paths to bare file names. The table holds one small row
 // per suspended session. Rows outside `sessions/` are left alone.
+//
+// Writers stored the lexical `sessions_dir()` join, but the store may now be
+// opened through another spelling of the same directory (a symlink, `..`).
+// A row that misses the lexical match is also compared by canonical parent
+// directory, so it is not left absolute while the revision advances. A
+// parent that cannot be canonicalized leaves the row unchanged.
 func relativizeCheckpointArchivePaths(connection Queryer, sessionsRoot string) error {
 	type storedRow struct {
 		sessionID string
@@ -1401,8 +1407,27 @@ func relativizeCheckpointArchivePaths(connection Queryer, sessionsRoot string) e
 		return err
 	}
 	rows.Close()
+	canonicalRoot, rootErr := core.Canonicalize(sessionsRoot)
+	// Rows share a parent, so each distinct parent is canonicalized once.
+	managedParents := map[string]bool{}
 	for _, row := range stored {
-		if encoded := encodeCheckpointArchivePath(row.stored, sessionsRoot); encoded != row.stored {
+		encoded := encodeCheckpointArchivePath(row.stored, sessionsRoot)
+		if encoded == row.stored && filepath.IsAbs(row.stored) && rootErr == nil {
+			parent, hasParent := core.HostPathParent(row.stored)
+			name, hasName := core.HostPathFileName(row.stored)
+			if hasParent && hasName {
+				managed, seen := managedParents[parent]
+				if !seen {
+					real, err := core.Canonicalize(parent)
+					managed = err == nil && core.HostPathEqual(real, canonicalRoot)
+					managedParents[parent] = managed
+				}
+				if managed {
+					encoded = name
+				}
+			}
+		}
+		if encoded != row.stored {
 			if _, err := connection.Exec("UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
 				row.sessionID, pathToBlob(encoded)); err != nil {
 				return err

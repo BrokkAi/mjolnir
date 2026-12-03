@@ -1668,6 +1668,7 @@ func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision15
 		{"external", external},
 		{"nested", nested},
 		{"legacy", legacy},
+		{"symlinked", filepath.Join(sessions, "symlinked.hel.zip")},
 	} {
 		schemaTestSaveSession(t, path, checkpointSession(row.id, row.archive))
 	}
@@ -1676,11 +1677,26 @@ func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision15
 	previous := schemaTestOpen(t, path)
 	schemaTestExec(t, previous, "UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
 		"managed", pathToBlob(filepath.Join(sessions, "managed.hel.zip")))
+	// A revision-159 row written through a symlinked spelling of the data
+	// directory misses the lexical match but names the same directory.
+	symlinks := runtime.GOOS != "windows"
+	if symlinks {
+		schemaTestMust(t, os.MkdirAll(sessions, 0o777))
+		alias := filepath.Join(directory, "alias")
+		schemaTestMust(t, os.Symlink(directory, alias))
+		schemaTestExec(t, previous, "UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
+			"symlinked", pathToBlob(filepath.Join(alias, "sessions", "symlinked.hel.zip")))
+	}
 	schemaTestMust(t, previous.Close())
 
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
 	schemaTestExpectState(t, state, schemaVersion, 160)
+	if symlinks {
+		if got := checkpointArchiveColumn(t, upgraded, "symlinked"); got != "symlinked.hel.zip" {
+			t.Fatalf("symlinked column %q", got)
+		}
+	}
 	if state.ensureSupportedBy(159) == nil {
 		t.Fatal("revision 159 can still open the store")
 	}
