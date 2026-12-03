@@ -163,7 +163,14 @@ clean_upstream_merge_push() {
   # A conflict exits 1: resolutions are new work that needs review.
   cm_merged_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
     "$cm_reviewed" "$cm_parent2" 2>/dev/null) || return 1
-  [ "$cm_merged_tree" = "$cm_tree" ]
+  [ "$cm_merged_tree" = "$cm_tree" ] || return 1
+  # Unreviewed commits between the reviewed point and the first parent must not
+  # have needed a conflict resolution that happens to match upstream's side.
+  if [ "$cm_parent1" != "$cm_reviewed" ]; then
+    cm_actual_tree=$(git merge-tree --write-tree --allow-unrelated-histories --no-messages \
+      "$cm_parent1" "$cm_parent2" 2>/dev/null) || return 1
+    [ "$cm_actual_tree" = "$cm_tree" ] || return 1
+  fi
 }
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
   while read -r local_ref local_sha remote_ref remote_sha; do

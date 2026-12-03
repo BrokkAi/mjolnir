@@ -824,3 +824,34 @@ func TestHookCleanMergeExemptionRefusesRevertsOfMergedWorkAndAmbiguousBaselines(
 	hookTestMergeUpstream(root)
 	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/ambiguous"))
 }
+
+func TestHookCleanMergeExemptionRefusesUnreviewedWorkResolvedToTheUpstreamSide(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	hookTestCommitFile(t, root, "feature.txt", []byte("reviewed feature\n"))
+	hookTestReviewed(t, root)
+	reviewedCommit := testsGit(root, "rev-parse", "HEAD")
+	// Unreviewed work edits a line that upstream also edits; the merge takes
+	// upstream's side, so its tree equals Git's merge of the reviewed point
+	// with upstream.
+	hookTestCommitFile(t, root, "tracked.txt", []byte("unreviewed\n"))
+	upstream := hookTestPublishUpstream(t, temp, "tracked.txt", []byte("upstream\n"))
+	clean := testsGit(root, "merge-tree", "--write-tree", reviewedCommit, upstream)
+	conflicted, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"merge", "-q", "--no-edit", "origin/main"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflicted.Status == 0 {
+		t.Fatal("the conflicting merge succeeded")
+	}
+	testsGit(root, "checkout", "--theirs", "tracked.txt")
+	testsGit(root, "add", "tracked.txt")
+	testsGit(root, "commit", "-qm", "take upstream's side")
+	if tree := testsGit(root, "rev-parse", "HEAD^{tree}"); tree != clean {
+		t.Fatalf("merge tree %s, clean merge %s", tree, clean)
+	}
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+}
