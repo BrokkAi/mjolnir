@@ -552,12 +552,18 @@ func SSHDirectoryExists(ssh *SshTarget, path string, executor CommandExecutor) (
 	case 1:
 		return false, nil
 	}
-	stderr := sshLossy(output.Stderr)
-	failure := fmt.Errorf("remote directory check failed with status %d: %s", output.Status, strings.TrimSpace(stderr))
+	return false, remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)
+}
+
+// remoteDirectoryCheckFailure is a check that could not answer, as opposed
+// to one that found no directory.
+func remoteDirectoryCheckFailure(ssh *SshTarget, status int, stderrBytes []byte) error {
+	stderr := sshLossy(stderrBytes)
+	failure := fmt.Errorf("remote directory check failed with status %d: %s", status, strings.TrimSpace(stderr))
 	if refusal := hostKeyRefusal(stderr, ssh.SSHArgs); refusal != nil {
-		return false, refusal.Wrap(failure)
+		return refusal.Wrap(failure)
 	}
-	return false, failure
+	return failure
 }
 
 // hostKeyRefusal is what the caller is told when `ssh` refused the host's
@@ -691,23 +697,37 @@ func optionValue(option, keyword string) (string, bool) {
 	return strings.TrimSpace(strings.TrimPrefix(rest, "=")), true
 }
 
+const (
+	missingDirectoryStatus   = 44
+	missingDirectorySentinel = "__mj_missing_dir__"
+	// sshTransportFailureStatus: OpenSSH reports its own failures, such as a
+	// refused connection or host key, with status 255.
+	sshTransportFailureStatus   = 255
+	bareProjectValidationScript = `[ -d "$1" ] || { echo __mj_missing_dir__ >&2; exit 44; }
+exec git -C "$1" rev-parse --verify HEAD
+`
+)
+
 // ValidateBareProjectDirectory verifies that a bare-SSH project path exists
 // and has a committed Git HEAD.
 func ValidateBareProjectDirectory(ssh *SshTarget, path string, executor CommandExecutor) error {
 	if err := ValidateBareProjectPath(path); err != nil {
 		return err
 	}
-	exists, err := SSHDirectoryExists(ssh, path, executor)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return RefusalUnusable(fmt.Sprintf("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination))
-	}
-	command := SSHValidationCommand(ssh, []string{"git", "-C", path, "rev-parse", "--verify", "HEAD"}, "validate bare SSH Git project")
+	// One round trip. The script reports a missing directory with its own
+	// status and a sentinel, so neither Git's failures nor ssh's (255) can be
+	// mistaken for it. The path is a positional argument, never script text.
+	command := SSHValidationCommand(ssh, []string{"sh", "-c", bareProjectValidationScript, "mj-validate-bare-project", path},
+		"validate bare SSH Git project")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
+	}
+	if output.Status == missingDirectoryStatus && strings.Contains(sshLossy(output.Stderr), missingDirectorySentinel) {
+		return RefusalUnusable(fmt.Sprintf("remote project directory %s does not exist or is not a directory on %s", path, ssh.Destination))
+	}
+	if output.Status == sshTransportFailureStatus {
+		return remoteDirectoryCheckFailure(ssh, output.Status, output.Stderr)
 	}
 	if output.Status != 0 {
 		detail := strings.TrimSpace(sshLossy(output.Stderr))
