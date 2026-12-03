@@ -255,8 +255,9 @@ func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntime
 // host and the frozen access settings. A template that was repointed since
 // the placement was made names a machine that fails this test, and the
 // placement stays unassigned rather than taking the wrong machine. A legacy
-// EC2 placement is recognised only by its frozen settings, since its locator
-// names an instance, not a host.
+// EC2 placement is never assigned: its frozen settings hold the AWS profile,
+// region and user but not the launch template, so they cannot tell two
+// machines in one account apart.
 func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *TargetRuntimeSettings) bool {
 	switch machine := machine.(type) {
 	case MachineLocal:
@@ -271,16 +272,7 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 		recorded, ok := runtime.Connection.(TargetConnectionSsh)
 		return ok && sameSSHPlace(recorded.SSH, machine.SSH)
 	case MachineAwsEc2:
-		if runtime == nil {
-			return false
-		}
-		recorded, ok := runtime.Connection.(TargetConnectionAws)
-		profile := "default"
-		if machine.AWSProfile != nil {
-			profile = *machine.AWSProfile
-		}
-		return ok && recorded.Profile == profile && recorded.Region == machine.Region &&
-			recorded.SSHUser == machine.SSHUser
+		return false
 	}
 	panic(fmt.Sprintf("unknown machine %T", machine))
 }

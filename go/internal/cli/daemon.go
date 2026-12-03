@@ -2836,6 +2836,11 @@ func fenceStore(ctx context.Context, destination string, note *string) (fencedSt
 	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "fence the Mjolnir store"); err != nil {
 		return fencedStore{}, err
 	}
+	// Checked here, before the daemon is stopped, so a bad argument changes
+	// nothing.
+	if strings.TrimSpace(destination) == "" {
+		return fencedStore{}, errors.New("`mj daemon fence --to` needs a destination, such as the new host's name")
+	}
 	if daemonConfiguredForContainer(ctx) {
 		return fencedStore{}, errors.New("this instance runs its daemon in a container, so its store is in the container's volume " +
 			"and `mj daemon fence` cannot mark it")
