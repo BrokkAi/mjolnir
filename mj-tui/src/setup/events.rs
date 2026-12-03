@@ -1,6 +1,48 @@
 use super::*;
 
 impl DashboardState {
+    pub fn take_guardian_stats_request(&mut self) -> Option<u64> {
+        let Mode::Setup(dialog) = &mut self.mode else {
+            return None;
+        };
+        if dialog.path != ["guardian"] || !matches!(dialog.guardian_stats, GuardianStatsState::Idle)
+        {
+            return None;
+        }
+        static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        dialog.guardian_request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dialog.guardian_stats = GuardianStatsState::Loading;
+        Some(dialog.guardian_request)
+    }
+
+    pub fn guardian_stats_finished(
+        &mut self,
+        generation: u64,
+        result: Result<mj_core::guardian::GuardianStatsResponse, String>,
+    ) {
+        let Mode::Setup(dialog) = &mut self.mode else {
+            return;
+        };
+        if dialog.guardian_request != generation
+            || !matches!(dialog.guardian_stats, GuardianStatsState::Loading)
+        {
+            return;
+        }
+        match result {
+            Ok(response) => {
+                dialog.available_gpus = response.available_gpus;
+                mj_client::settings::discovery::set_guardian_gpus(
+                    &mut dialog.draft,
+                    &dialog.available_gpus,
+                );
+                dialog.guardian_stats = GuardianStatsState::Loaded(response.stats);
+                if dialog.path == ["guardian"] {
+                    dialog.prepare();
+                }
+            }
+            Err(error) => dialog.guardian_stats = GuardianStatsState::Failed(error),
+        }
+    }
     pub fn begin_managed_setup(&mut self) {
         self.begin_settings_section("profiles", None);
         if let Some(dialog) = setup_dialog_mut(&mut self.mode) {
@@ -186,6 +228,13 @@ impl DashboardState {
         if let Some(dialog) = setup_dialog_mut(&mut self.mode) {
             dialog.refresh_saved_profiles(&self.config);
             dialog.login_statuses = self.profile_login_statuses.clone();
+        }
+    }
+
+    pub(crate) fn refresh_saved_archive_policy(&mut self) {
+        if let Some(dialog) = setup_dialog_mut(&mut self.mode) {
+            let (_, saved) = mj_client::settings::draft::open(&self.config);
+            dialog.saved_archive_after_days = draft::archive_after_days_from_draft(&saved);
         }
     }
 

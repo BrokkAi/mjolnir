@@ -391,9 +391,9 @@ impl SetupDialog {
         }
     }
 
-    /// The `archive_after_days` value the SessionWiki page is showing right
+    /// The `archive_after_days` value the Session History page is showing right
     /// now: the text being typed when that editor is open, otherwise the
-    /// saved value. The outer `None` means no SessionWiki page is showing, so
+    /// saved value. The outer `None` means no Session History page is showing, so
     /// there is nothing to estimate.
     pub(super) fn archive_after_days_page(&self) -> Option<Option<u32>> {
         if !self.path.iter().map(String::as_str).eq(["sessionwiki"]) {
@@ -410,7 +410,7 @@ impl SetupDialog {
         })
     }
 
-    /// Start measuring what the SessionWiki page's current archive window
+    /// Start measuring what the Session History page's current archive window
     /// would reclaim, unless that value is already measured or in flight.
     pub(super) fn preview_archive_space_action(&mut self) -> DashboardAction {
         let Some(older_than_days) = self.archive_after_days_page() else {
@@ -433,22 +433,7 @@ impl SetupDialog {
         }
     }
 
-    /// What the SessionWiki page shows in the value column of "Archive after
-    /// (days)": the value, then the space sessions use today and what that
-    /// value would reclaim. Replaces the plain number, not just the placeholder.
-    pub(super) fn archive_space_automatic_label(&self, field: &str) -> Option<String> {
-        if field != "archive_after_days" {
-            return None;
-        }
-        let key = self.archive_after_days_page()?;
-        let estimate = self.archive_space_estimate()?;
-        Some(match key {
-            None => estimate,
-            Some(days) => format!("{days} · {estimate}"),
-        })
-    }
-
-    /// The estimate for the archive window the SessionWiki page is showing,
+    /// The estimate for the archive window the Session History page is showing,
     /// without the value itself: under the open editor the value is the text
     /// being typed, so repeating it would only add noise.
     pub(super) fn archive_space_estimate(&self) -> Option<String> {
@@ -460,19 +445,33 @@ impl SetupDialog {
         Some(match &preview.result {
             ArchiveSpacePreviewResult::Resolving => "Resolving…".to_owned(),
             ArchiveSpacePreviewResult::Failed(_) => "Unknown".to_owned(),
-            ArchiveSpacePreviewResult::Ready(preview) => match key {
-                None => format!(
-                    "Never · sessions use {}",
-                    crate::widgets::format_resource_bytes(preview.bytes)
-                ),
-                Some(_) => format!(
-                    "would reclaim {} of {} ({} of {} sessions)",
-                    crate::widgets::format_resource_bytes(preview.reclaimable_bytes),
-                    crate::widgets::format_resource_bytes(preview.bytes),
-                    preview.reclaimable_sessions,
-                    preview.sessions
-                ),
-            },
+            ArchiveSpacePreviewResult::Ready(preview) => {
+                let used = crate::widgets::format_resource_bytes(preview.bytes);
+                let total = preview.sessions;
+                let noun = if total == 1 { "session" } else { "sessions" };
+                let usage = format!("Sessions use {used} ({total} {noun})");
+                if key == self.saved_archive_after_days {
+                    if key.is_none() || preview.reclaimable_sessions == 0 {
+                        usage
+                    } else {
+                        format!(
+                            "{usage} · {} ({}) awaiting archive",
+                            crate::widgets::format_resource_bytes(preview.reclaimable_bytes),
+                            preview.reclaimable_sessions
+                        )
+                    }
+                } else if key.is_none() {
+                    format!("Keeps all sessions · sessions use {used} ({total} {noun})")
+                } else if preview.reclaimable_sessions == 0 {
+                    format!("{usage} · nothing to reclaim")
+                } else {
+                    format!(
+                        "Would reclaim {} of {used} ({} of {total} {noun})",
+                        crate::widgets::format_resource_bytes(preview.reclaimable_bytes),
+                        preview.reclaimable_sessions
+                    )
+                }
+            }
         })
     }
 }

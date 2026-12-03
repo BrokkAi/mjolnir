@@ -350,9 +350,22 @@ struct ViewerBackend {
     background_stops: Option<mpsc::Sender<StopTaskCall>>,
     stored: Option<mpsc::Sender<()>>,
     settings_review: bool,
+    guardian_gpus: Vec<mj_core::guardian::GuardianGpuDevice>,
 }
 
 impl SubagentBackend for ViewerBackend {
+    fn guardian_stats(
+        &self,
+    ) -> mj_client::session::BoxFuture<'_, anyhow::Result<mj_core::guardian::GuardianStatsResponse>>
+    {
+        Box::pin(async {
+            Ok(mj_core::guardian::GuardianStatsResponse {
+                available_gpus: self.guardian_gpus.clone(),
+                ..Default::default()
+            })
+        })
+    }
+
     fn save_draft(
         &self,
         _client_id: String,
@@ -5857,4 +5870,50 @@ async fn migrated_terminal_routes_reject_browser_and_external_bearer_before_json
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
         }
     }
+}
+
+#[tokio::test]
+async fn settings_guardian_page_injects_detected_gpus() {
+    if !in_isolated_store("settings_guardian_page_injects_detected_gpus") {
+        return;
+    }
+    let (app, ..) = app_with_backend(
+        BTreeMap::new(),
+        |_| {},
+        Some(Arc::new(ViewerBackend {
+            guardian_gpus: vec![mj_core::guardian::GuardianGpuDevice {
+                index: 2,
+                name: "Test GPU".into(),
+            }],
+            ..Default::default()
+        })),
+    );
+    let cookie = login_cookie(&app).await;
+    let (_, draft) = mj_client::settings::draft::open(&Config::default());
+    let (status, body) = settings_request(
+        &app,
+        &cookie,
+        "/api/v1/settings/page",
+        Some(&serde_json::json!({"path":["guardian"], "draft":draft})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let response: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let rows = response["page"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["rows"].as_array().unwrap());
+    let gpu = rows
+        .filter(|row| row["path"] == serde_json::json!(["guardian", "gpu_device"]))
+        .next()
+        .unwrap();
+    assert_eq!(gpu["control"], "choice");
+    assert!(
+        gpu["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["label"] == "GPU 2: Test GPU")
+    );
 }

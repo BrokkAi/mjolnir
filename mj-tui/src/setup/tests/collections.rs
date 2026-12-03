@@ -61,7 +61,7 @@ fn the_sessionwiki_page_estimates_what_an_archive_window_would_reclaim() {
     dashboard.archive_space_previewed(generation, None, Ok(used.clone()));
     let never = rendered(&mut dashboard);
     assert!(
-        never.contains("Never · sessions use 4.8G"),
+        never.contains("Sessions use 4.8G (40 sessions)"),
         "the row must report the space sessions use:\n{never}"
     );
 
@@ -113,14 +113,14 @@ fn the_sessionwiki_page_estimates_what_an_archive_window_would_reclaim() {
     // The estimate follows pending text and stays under the same field after apply.
     let editing = rendered(&mut dashboard);
     assert!(
-        editing.contains("would reclaim 1.2G of 4.8G (12 of 40 sessions)")
-            && !editing.contains("30 · would reclaim"),
+        editing.contains("Would reclaim 1.2G of 4.8G (12 of 40 sessions)")
+            && !editing.contains("30 · Would reclaim"),
         "the editor must show what the typed value would reclaim:\n{editing}"
     );
     dashboard.handle_key(key(KeyCode::Enter));
     let reclaim = rendered(&mut dashboard);
     assert!(
-        reclaim.contains("would reclaim 1.2G of 4.8G (12 of 40 sessions)"),
+        reclaim.contains("Would reclaim 1.2G of 4.8G (12 of 40 sessions)"),
         "the row must report what the saved value would reclaim:\n{reclaim}"
     );
 }
@@ -320,5 +320,55 @@ fn environment_collection_shortcuts_remain_active_after_inline_edits() {
         setup_dialog_mut(&mut dashboard.mode).unwrap().path,
         ["profiles", "claude-1"],
         "Backspace must navigate from the collection's Page button"
+    );
+}
+
+#[test]
+fn saved_archive_window_distinguishes_pending_and_draft_reclaim() {
+    let mut config = config();
+    config.sessionwiki.archive_after_days = Some(30);
+    let mut dialog = SetupDialog::new(&config);
+    dialog.path = vec!["sessionwiki".to_owned()];
+    let mut preview = mj_core::state::ArchiveSpacePreview {
+        sessions: 40,
+        bytes: 5_153_960_755,
+        reclaimable_sessions: 0,
+        reclaimable_bytes: 0,
+    };
+    dialog.archive_space_preview = Some(ArchiveSpacePreviewState {
+        key: Some(30),
+        result: ArchiveSpacePreviewResult::Ready(preview.clone()),
+    });
+    assert_eq!(
+        dialog.archive_space_estimate().as_deref(),
+        Some("Sessions use 4.8G (40 sessions)")
+    );
+    preview.reclaimable_sessions = 12;
+    preview.reclaimable_bytes = 1_288_490_188;
+    dialog.archive_space_preview = Some(ArchiveSpacePreviewState {
+        key: Some(30),
+        result: ArchiveSpacePreviewResult::Ready(preview.clone()),
+    });
+    assert_eq!(
+        dialog.archive_space_estimate().as_deref(),
+        Some("Sessions use 4.8G (40 sessions) · 1.2G (12) awaiting archive")
+    );
+    dialog.draft["sessionwiki"]["archive_after_days"] = json!(15);
+    dialog.archive_space_preview = Some(ArchiveSpacePreviewState {
+        key: Some(15),
+        result: ArchiveSpacePreviewResult::Ready(preview.clone()),
+    });
+    assert_eq!(
+        dialog.archive_space_estimate().as_deref(),
+        Some("Would reclaim 1.2G of 4.8G (12 of 40 sessions)")
+    );
+    dialog.draft["sessionwiki"]["archive_after_days"] = Value::Null;
+    dialog.archive_space_preview = Some(ArchiveSpacePreviewState {
+        key: None,
+        result: ArchiveSpacePreviewResult::Ready(preview),
+    });
+    assert_eq!(
+        dialog.archive_space_estimate().as_deref(),
+        Some("Keeps all sessions · sessions use 4.8G (40 sessions)")
     );
 }

@@ -157,7 +157,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('resume and SessionWiki', () => {
+describe('resume and session history', () => {
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];
@@ -174,6 +174,7 @@ describe('resume and SessionWiki', () => {
 
     render(<ResumeView workspaceId="w1" sessionId="s1" />);
 
+    expect(screen.getByRole('heading', { name: 'Resume & History' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
     expect(urls()).toContain('/api/v1/sessions/s1/row');
     expect(await screen.findByText(/Unpushed commits/)).toBeInTheDocument();
@@ -223,13 +224,14 @@ describe('resume and SessionWiki', () => {
     });
 
     render(<ResumeView workspaceId="w1" />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Session Wiki' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Session history' }));
 
+    expect(screen.getByRole('list', { name: 'Session history results' })).toBeInTheDocument();
     const result = await screen.findByRole('button', { name: /Archived chat/ }, { timeout: 3000 });
     expect(result).toHaveTextContent('app');
     expect(result).toHaveTextContent('12 messages');
 
-    fireEvent.change(screen.getByLabelText('Search the SessionWiki'), {
+    fireEvent.change(screen.getByLabelText('Search session history'), {
       target: { value: 'needle' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
@@ -259,7 +261,7 @@ describe('resume and SessionWiki', () => {
 
     render(<ResumeView workspaceId="w1" wikiId="wiki-1" />);
 
-    expect(screen.getByRole('tab', { name: 'Session Wiki' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Session history' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByText('Archived brief')).toBeInTheDocument();
     expect(urls().some(url => url.startsWith('/api/v1/wiki/search'))).toBe(false);
   });

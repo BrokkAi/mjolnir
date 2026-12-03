@@ -554,10 +554,10 @@ impl SetupDialog {
         if path == ["interface", "prefix"] {
             return Some(mj_core::config::DEFAULT_PREFIX.to_owned());
         }
-        if let Some(hint) = self
-            .build_cache_automatic_label(key)
-            .or_else(|| self.archive_space_automatic_label(key))
-        {
+        if path == ["sessionwiki", "archive_after_days"] {
+            return Some("Never".to_owned());
+        }
+        if let Some(hint) = self.build_cache_automatic_label(key) {
             return Some(hint);
         }
         if schema::whole_number(path).is_some_and(|number| number.defaulted) {

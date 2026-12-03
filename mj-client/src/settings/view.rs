@@ -94,6 +94,12 @@ pub struct SettingsChoice {
     pub label: String,
 }
 
+fn present_choice<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// An edit a surface asks for, addressed by the path of the row or page it
 /// came from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,7 +110,11 @@ pub enum SettingsEdit {
         path: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_choice"
+        )]
         choice: Option<Value>,
     },
     Toggle {
@@ -477,5 +487,77 @@ mod review_tests {
                 .flat_map(|group| &group.rows)
                 .all(|row| row.path.last().map(String::as_str) != Some("trigger"))
         );
+    }
+}
+
+#[cfg(test)]
+mod guardian_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn guardian_gpu_edits_and_discovery_survive_wire_and_save() {
+        let (_, mut draft) = super::super::draft::open(&mj_core::config::Config::default());
+        let page = vec!["guardian".to_owned()];
+        let path = vec!["guardian".to_owned(), "gpu_device".to_owned()];
+        let render = |draft: &Value| {
+            render_page(draft, &page)
+                .unwrap()
+                .groups
+                .into_iter()
+                .flat_map(|g| g.rows)
+                .find(|r| r.path == path)
+                .unwrap()
+                .control
+        };
+        assert!(matches!(
+            render(&draft),
+            SettingsControl::Text { number: true, .. }
+        ));
+        let set = |text: &str| SettingsEdit::Set {
+            path: path.clone(),
+            text: Some(text.into()),
+            choice: None,
+        };
+        for bad in ["-1", "1.2", "2147483648"] {
+            assert!(apply(&mut draft, &page, set(bad)).is_err());
+        }
+        apply(&mut draft, &page, set("7")).unwrap();
+        super::super::discovery::set_guardian_gpus(
+            &mut draft,
+            &[mj_core::guardian::GuardianGpuDevice {
+                index: 0,
+                name: "Test".into(),
+            }],
+        );
+        let SettingsControl::Choice { choices, .. } = render(&draft) else {
+            panic!("expected choices")
+        };
+        assert!(choices.iter().any(|c| c.label == "GPU 0: Test"));
+        assert!(
+            choices
+                .iter()
+                .any(|c| c.label == "GPU 7 (not currently detected)")
+        );
+        let clear: SettingsEdit =
+            serde_json::from_value(json!({"kind":"set", "path":path, "choice":null})).unwrap();
+        apply(&mut draft, &page, clear).unwrap();
+        assert!(draft["guardian"]["gpu_device"].is_null());
+        apply(
+            &mut draft,
+            &page,
+            SettingsEdit::Set {
+                path: vec!["guardian".into(), "container_permissions".into()],
+                text: None,
+                choice: Some(json!("guardian")),
+            },
+        )
+        .unwrap();
+        let config = super::super::draft::config_from_draft(draft).unwrap();
+        assert_eq!(
+            config.guardian.container_permissions,
+            mj_core::config::PermissionMode::Guardian
+        );
+        assert_eq!(config.guardian.gpu_device, None);
     }
 }

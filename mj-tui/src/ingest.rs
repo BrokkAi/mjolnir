@@ -742,6 +742,8 @@ impl DashboardState {
         *self.config = config;
         if profiles_changed {
             self.invalidate_profile_login_statuses();
+        } else {
+            self.refresh_saved_archive_policy();
         }
         // A background refresh must not dismiss a newer interaction. Forms
         // retain their drafts; command availability reads the current config.

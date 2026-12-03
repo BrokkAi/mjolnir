@@ -149,6 +149,15 @@ func (m *taskMonitors) close() {
 	}
 }
 
+// replace installs next in place of the current monitors, closing them
+// first: the replaced Antigravity monitor's abandoned scans are joined and
+// their followers closed, as dropping Rust's monitors does. Every
+// replacement goes through here, so none can lose a scan.
+func (m *taskMonitors) replace(next *taskMonitors) {
+	m.close()
+	*m = *next
+}
+
 func (m *taskMonitors) prepareEvent(ctx context.Context, relay *RelayCell, event *core.RuntimeEvent) error {
 	if err := prepareKimiRuntimeEvent(ctx, m.kimi, relay, event); err != nil {
 		return err
@@ -1153,7 +1162,7 @@ func applyHarnessReloadTransition(relay *RelayCell, monitors *taskMonitors, tran
 	if err != nil {
 		return err
 	}
-	*monitors = *newTaskMonitors(transition.harness, transition.credentials)
+	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))
 	return nil
 }
 

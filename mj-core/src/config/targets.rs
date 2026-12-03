@@ -809,6 +809,32 @@ impl TargetTemplate {
         }
     }
 
+    pub const fn permission_mode_with(
+        &self,
+        container_permissions: PermissionMode,
+    ) -> Option<PermissionMode> {
+        match self {
+            Self::LocalPodman { .. }
+            | Self::LocalDocker { .. }
+            | Self::AppleContainer { .. }
+            | Self::SshPodman { .. }
+            | Self::SshDocker { .. }
+            | Self::SshAppleContainer { .. }
+            | Self::SshNitro { .. } => Some(container_permissions),
+            _ => self.permission_mode(),
+        }
+    }
+
+    pub const fn execution_policy_with(
+        &self,
+        container_permissions: PermissionMode,
+    ) -> ExecutionPolicy {
+        match self.permission_mode_with(container_permissions) {
+            Some(mode) => mode.execution_policy(),
+            None => ExecutionPolicy::Unconstrained,
+        }
+    }
+
     /// Whether the harness runs without approvals on this target: the
     /// execution policy a new session records and its worker launch
     /// enforces. Containers and SSH bare targets with

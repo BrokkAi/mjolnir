@@ -812,7 +812,7 @@ impl Controller {
                 .get(&session.last_profile)
                 .context("harness profile disappeared before provisioning")?
                 .ensure_ready(&session.last_profile)?;
-            let mut runtime = mj_core::state::TargetRuntimeSettings::from(selected);
+            let mut runtime = mj_core::state::TargetRuntimeSettings::from_template_with_guardian(selected, &self.config.guardian);
             // The placement saved once the target exists records the machine
             // this template runs on.
             self.state
@@ -821,6 +821,9 @@ impl Controller {
                 .unwrap()
                 .machine_id = self.config.template_machine_id(&session.target_template_id);
             if let Some(recorded) = &session.target_runtime {
+                if selected.container().is_some() {
+                    runtime.execution_policy = recorded.execution_policy;
+                }
                 runtime.tool_cache = recorded.tool_cache.clone();
                 runtime.container_settings = recorded.container_settings.clone();
                 ensure!(

@@ -39,6 +39,10 @@ use crate::pollers::{DashboardLifecycleFailure, DashboardLifecycleUpdate, Lifecy
 
 /// Everything the dashboard learns from a background job.
 pub(crate) enum DashboardIoUpdate {
+    GuardianStats {
+        generation: u64,
+        result: std::result::Result<mj_core::guardian::GuardianStatsResponse, String>,
+    },
     ProviderProfileSelection {
         generation: u64,
         result: std::result::Result<String, String>,
@@ -282,7 +286,7 @@ pub(crate) enum DashboardIoUpdate {
         result:
             Box<std::result::Result<Option<mj_client::daemon::SessionRecordWithVerdict>, String>>,
     },
-    /// One SessionWiki search result. The request id is the dialog's; an
+    /// One session history search result. The request id is the dialog's; an
     /// answer for an older one is dropped there.
     WikiSync {
         dialog: bool,
@@ -699,6 +703,7 @@ impl DashboardContext {
             return;
         }
         match update {
+            DashboardIoUpdate::GuardianStats { generation, result } => self.dashboard.guardian_stats_finished(generation, result),
             DashboardIoUpdate::OperatorAway { away, revision, result } => {
                 self.dashboard.operator_away_request_finished(away, revision, result);
             }

@@ -5171,6 +5171,29 @@ fn golden_operator_away_dialog() {
 }
 
 #[test]
+fn container_session_badge_uses_recorded_policy_after_setting_changes() {
+    use mj_core::config::{ExecutionPolicy, PermissionMode};
+    use mj_core::state::TargetRuntimeSettings;
+
+    let mut config = config();
+    let mut session = stopped_session();
+    session.target_template_id = "podman".into();
+    let mut runtime = TargetRuntimeSettings::from(&config.targets["podman"]);
+    runtime.execution_policy = ExecutionPolicy::ConfiguredApprovals;
+    session.target_runtime = Some(runtime.into());
+    assert_eq!(
+        session_permission_badge(&session, None, &config)
+            .unwrap()
+            .content,
+        "[G]"
+    );
+    config.guardian.container_permissions = PermissionMode::Guardian;
+    std::sync::Arc::make_mut(session.target_runtime.as_mut().unwrap()).execution_policy =
+        ExecutionPolicy::Unconstrained;
+    assert!(session_permission_badge(&session, None, &config).is_none());
+}
+
+#[test]
 fn failed_transition_summary_does_not_render_controls() {
     let session = running_session();
     let line = session_transition_line(

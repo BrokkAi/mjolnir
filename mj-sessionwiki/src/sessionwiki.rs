@@ -2733,6 +2733,95 @@ fn checkpoint_may_be_origin_delta(checkpoint: &mj_core::state::CheckpointMetadat
     }
 }
 
+pub fn archive_protects_owned_sessions(
+    state: &mj_core::state::State,
+    session_id: &str,
+) -> Result<bool> {
+    if state.owns_environment(session_id).is_none() {
+        return Ok(true);
+    }
+    if state.owns_environment(session_id) == Some(true)
+        && mj_store::database::load_subagent(session_id)?
+            .is_some_and(|child| child.resume_with_parent)
+    {
+        return Ok(true);
+    }
+    let peers = mj_store::database::bound_environment_member_ids(session_id)?;
+    // Any child outside this environment is not deleted by the parent's archive
+    // teardown, so its `subagent_sessions.parent_session_id` FK still requires
+    // the parent row to remain intact until that child is removed first.
+    Ok(mj_store::database::list_subagents(session_id)?
+        .into_iter()
+        .any(|child| !peers.contains(&child.child_session_id)))
+}
+
+/// Apply the archive job's ownership protections to the age-based candidates.
+fn eligible_sessions_to_archive_from_state(
+    state: &mj_core::state::State,
+    now: DateTime<Utc>,
+    older_than_days: u32,
+) -> Result<Vec<String>> {
+    let mut eligible = Vec::new();
+    for id in sessions_ready_to_archive_from_state(state, now, older_than_days) {
+        if !archive_protects_owned_sessions(state, &id)? {
+            eligible.push(id);
+        }
+    }
+    Ok(eligible)
+}
+
+pub struct ArchiveSelection {
+    pub ready: Vec<String>,
+    pub borrowed_children: BTreeSet<String>,
+    pub unindexed: Vec<String>,
+}
+
+/// Select the sessions the archive job may remove, including its history-index gate.
+pub fn select_sessions_to_archive_from_state(
+    state: &mj_core::state::State,
+    now: DateTime<Utc>,
+    older_than_days: u32,
+) -> Result<ArchiveSelection> {
+    let candidates = eligible_sessions_to_archive_from_state(state, now, older_than_days)?;
+    select_sessions_to_archive_with(state, candidates, indexed_with_messages)
+}
+
+fn select_sessions_to_archive_with(
+    state: &mj_core::state::State,
+    candidates: Vec<String>,
+    check_indexed: impl FnOnce(&[String]) -> Result<BTreeSet<String>>,
+) -> Result<ArchiveSelection> {
+    let borrowed_children: BTreeSet<String> = candidates
+        .iter()
+        .filter(|id| state.owns_environment(id) == Some(false))
+        .cloned()
+        .collect();
+    let top_level: Vec<String> = candidates
+        .iter()
+        .filter(|id| !borrowed_children.contains(*id))
+        .cloned()
+        .collect();
+    let indexed = if top_level.is_empty() {
+        BTreeSet::new()
+    } else {
+        check_indexed(&top_level)?
+    };
+    let mut ready = Vec::new();
+    let mut unindexed = Vec::new();
+    for id in candidates {
+        if borrowed_children.contains(&id) || indexed.contains(&id) {
+            ready.push(id);
+        } else {
+            unindexed.push(id);
+        }
+    }
+    Ok(ArchiveSelection {
+        ready,
+        borrowed_children,
+        unindexed,
+    })
+}
+
 pub fn sessions_ready_to_archive_from_state(
     state: &mj_core::state::State,
     now: DateTime<Utc>,
@@ -2833,23 +2922,21 @@ pub use mj_core::state::ArchiveSpacePreview;
 /// The space every session uses now and, when `older_than_days` is set, the
 /// space archiving after that many days would reclaim.
 ///
-/// The reclaim figure uses the archive job's own selection rule but not its
-/// "is it indexed yet" gate: that gate depends on how far the hourly index
-/// sync has got, so applying it would make the estimate swing between zero and
-/// the true value while the first index builds. This answers what the policy
-/// would reclaim, not what the next tick happens to reclaim.
+/// The reclaim figure uses the archive job's exact selection rule, including
+/// ownership protection and the history-index check for sessions that own
+/// their environment. Borrowed-environment children are exempt from that check.
 ///
 /// Walks the filesystem, so callers on the async runtime must run it in a
 /// blocking task.
 pub fn archive_space_preview(older_than_days: Option<u32>) -> Result<ArchiveSpacePreview> {
     let (_, state) =
         load_config_and_state().context("load the session records to size their storage")?;
-    Ok(archive_space_over_state(
+    archive_space_over_state(
         &mj_core::config::DataLayout::current().sessions_dir(),
         &state,
         Utc::now(),
         older_than_days,
-    ))
+    )
 }
 
 /// Size archives using a State view so borrowed checkout owners remain visible.
@@ -2858,7 +2945,25 @@ fn archive_space_over_state(
     state: &mj_core::state::State,
     now: DateTime<Utc>,
     older_than_days: Option<u32>,
-) -> ArchiveSpacePreview {
+) -> Result<ArchiveSpacePreview> {
+    archive_space_over_state_with(
+        sessions_root,
+        state,
+        now,
+        older_than_days,
+        |state, now, days| {
+            select_sessions_to_archive_from_state(state, now, days).map(|selection| selection.ready)
+        },
+    )
+}
+
+fn archive_space_over_state_with(
+    sessions_root: &Path,
+    state: &mj_core::state::State,
+    now: DateTime<Utc>,
+    older_than_days: Option<u32>,
+    eligible: impl FnOnce(&mj_core::state::State, DateTime<Utc>, u32) -> Result<Vec<String>>,
+) -> Result<ArchiveSpacePreview> {
     let sessions = &state.sessions;
     let mut preview = ArchiveSpacePreview {
         sessions: sessions.len(),
@@ -2870,7 +2975,7 @@ fn archive_space_over_state(
         reclaimable_bytes: 0,
     };
     if let Some(days) = older_than_days {
-        let aged = sessions_ready_to_archive_from_state(state, now, days);
+        let aged = eligible(state, now, days)?;
         preview.reclaimable_sessions = aged.len();
         preview.reclaimable_bytes = aged
             .iter()
@@ -2881,7 +2986,7 @@ fn archive_space_over_state(
             })
             .sum();
     }
-    preview
+    Ok(preview)
 }
 
 /// The sizing itself, over given records and a sessions directory.
@@ -2899,7 +3004,20 @@ fn archive_space_over(
         environment_owners: sessions.keys().map(|id| (id.clone(), id.clone())).collect(),
         ..mj_core::state::State::default()
     };
-    archive_space_over_state(sessions_root, &state, now, older_than_days)
+    archive_space_over_state_with(
+        sessions_root,
+        &state,
+        now,
+        older_than_days,
+        |state, now, days| {
+            let candidates = sessions_ready_to_archive_from_state(state, now, days);
+            select_sessions_to_archive_with(state, candidates, |top_level| {
+                Ok(top_level.iter().cloned().collect())
+            })
+            .map(|selection| selection.ready)
+        },
+    )
+    .unwrap()
 }
 
 /// What archiving one session would free: its checkpoint archive and its
@@ -4899,6 +5017,159 @@ mod tests {
             (aged.reclaimable_sessions, aged.reclaimable_bytes),
             (2, 1030),
             "only the sessions the job would archive count, attachments included"
+        );
+    }
+
+    #[test]
+    fn preview_excludes_sessions_with_unknown_environment_ownership() {
+        let directory = tempfile::tempdir().unwrap();
+        let record = sized_session(
+            directory.path(),
+            "protected",
+            "2026-09-01T00:00:00Z",
+            1000,
+            &[10],
+        );
+        let state = mj_core::state::State {
+            sessions: [(record.id.clone(), record)].into_iter().collect(),
+            ..Default::default()
+        };
+        let preview = archive_space_over_state(
+            directory.path(),
+            &state,
+            parse_time("2026-09-10T00:00:00Z").unwrap(),
+            Some(3),
+        )
+        .unwrap();
+        assert_eq!((preview.sessions, preview.bytes), (1, 1010));
+        assert_eq!(
+            (preview.reclaimable_sessions, preview.reclaimable_bytes),
+            (0, 0)
+        );
+    }
+
+    fn preview_with_indexed_sessions(
+        root: &Path,
+        state: &State,
+        now: DateTime<Utc>,
+        indexed: BTreeSet<String>,
+    ) -> (ArchiveSpacePreview, ArchiveSelection) {
+        let selector = |state: &State, now, days| {
+            let candidates = sessions_ready_to_archive_from_state(state, now, days);
+            select_sessions_to_archive_with(state, candidates, |top_level| {
+                Ok(top_level
+                    .iter()
+                    .filter(|id| indexed.contains(*id))
+                    .cloned()
+                    .collect())
+            })
+        };
+        let selection = selector(state, now, 3).unwrap();
+        let preview =
+            archive_space_over_state_with(root, state, now, Some(3), |state, now, _days| {
+                let candidates = sessions_ready_to_archive_from_state(state, now, 3);
+                select_sessions_to_archive_with(state, candidates, |top_level| {
+                    Ok(top_level
+                        .iter()
+                        .filter(|id| indexed.contains(*id))
+                        .cloned()
+                        .collect())
+                })
+                .map(|selection| selection.ready)
+            })
+            .unwrap();
+        (preview, selection)
+    }
+
+    fn archiveable_sized_session(root: &Path, id: &str) -> SessionRecord {
+        let mut session = sized_session(root, id, "2026-09-01T00:00:00Z", 100, &[]);
+        session.publication = Some(Box::new(mj_core::state::PublicationAssessment {
+            checkpoint_sha256: "0".repeat(64),
+            state: mj_core::state::PublicationState::Published,
+            dirty: false,
+            stashed: false,
+            saved_commits: Vec::new(),
+            destinations: Vec::new(),
+            checked_at: "2026-09-01T00:00:00Z".into(),
+            reason: None,
+        }));
+        session
+    }
+
+    #[test]
+    fn preview_keeps_unindexed_top_level_session_and_reports_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "old-unindexed";
+        let session = archiveable_sized_session(directory.path(), id);
+        let mut state = State::default();
+        state.environment_owners.insert(id.into(), id.into());
+        state.sessions.insert(id.into(), session);
+
+        let (preview, selection) = preview_with_indexed_sessions(
+            directory.path(),
+            &state,
+            parse_time("2026-09-10T00:00:00Z").unwrap(),
+            BTreeSet::new(),
+        );
+
+        assert_eq!(selection.ready, Vec::<String>::new());
+        assert_eq!(selection.unindexed, vec![id]);
+        assert_eq!((preview.sessions, preview.bytes), (1, 100));
+        assert_eq!(
+            (preview.reclaimable_sessions, preview.reclaimable_bytes),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn preview_reclaims_indexed_top_level_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "old-indexed";
+        let session = archiveable_sized_session(directory.path(), id);
+        let mut state = State::default();
+        state.environment_owners.insert(id.into(), id.into());
+        state.sessions.insert(id.into(), session);
+
+        let (preview, selection) = preview_with_indexed_sessions(
+            directory.path(),
+            &state,
+            parse_time("2026-09-10T00:00:00Z").unwrap(),
+            [id.to_owned()].into_iter().collect(),
+        );
+
+        assert_eq!(selection.ready, vec![id]);
+        assert!(selection.unindexed.is_empty());
+        assert_eq!(
+            (preview.reclaimable_sessions, preview.reclaimable_bytes),
+            (1, 100)
+        );
+    }
+
+    #[test]
+    fn preview_reclaims_borrowed_child_without_history_index_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "old-borrowed-child";
+        let session = archiveable_sized_session(directory.path(), id);
+        let mut state = State::default();
+        state.environment_owners.insert(id.into(), "parent".into());
+        state.sessions.insert(id.into(), session);
+
+        let (preview, selection) = preview_with_indexed_sessions(
+            directory.path(),
+            &state,
+            parse_time("2026-09-10T00:00:00Z").unwrap(),
+            BTreeSet::new(),
+        );
+
+        assert_eq!(selection.ready, vec![id]);
+        assert_eq!(
+            selection.borrowed_children,
+            [id.to_owned()].into_iter().collect()
+        );
+        assert!(selection.unindexed.is_empty());
+        assert_eq!(
+            (preview.reclaimable_sessions, preview.reclaimable_bytes),
+            (1, 100)
         );
     }
 
