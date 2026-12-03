@@ -463,6 +463,19 @@ pub(crate) enum LifecycleKind {
 }
 
 impl LifecycleKind {
+    fn failure_prefix(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Restart => mj_core::state::RESTART_FAILURE_PREFIX.into(),
+            Self::Suspend => mj_core::state::CLOSE_FAILURE_PREFIX.into(),
+            Self::Move => mj_core::state::MOVE_FAILURE_PREFIX.into(),
+            Self::UpgradeContainer => mj_core::state::CONTAINER_UPGRADE_FAILURE_PREFIX.into(),
+            Self::ForceDestroy | Self::DestroyStopped => {
+                mj_core::state::DESTRUCTION_FAILURE_PREFIX.into()
+            }
+            _ => format!("{} failed", self.label()).into(),
+        }
+    }
+
     /// Whether this operation is a destroy's teardown of the session, which a
     /// second destroy of the same session waits for instead of cancelling.
     fn is_teardown(self) -> bool {
@@ -864,9 +877,21 @@ pub(crate) struct StartedLifecycle {
 
 impl LifecycleFailure {
     fn of(error: &anyhow::Error) -> Self {
+        // Protocol errors can contain caller-provided IDs and other data. Only
+        // the worker's fixed turn-control admission sentences are public.
+        let relay_refusal = error
+            .downcast_ref::<mj_controller::worker_client::RelayRejected>()
+            .map(|rejected| rejected.0.message.clone())
+            .or_else(|| {
+                error
+                    .downcast_ref::<mj_controller::session_manager::SubmitRefusalCode>()
+                    .map(|_| error.root_cause().to_string())
+            })
+            .filter(|message| mj_core::relay::public_refusal::is_public(message))
+            .map(Refusal::precondition);
         Self {
             detail: format!("{error:#}"),
-            refusal: Refusal::of(error),
+            refusal: Refusal::of(error).or(relay_refusal),
             reason: error
                 .downcast_ref::<mj_controller::controller::LifecycleFailureReason>()
                 .copied(),

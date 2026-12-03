@@ -551,7 +551,13 @@ pub fn lifecycle_failure_message(
     reason: Option<mj_session_types::LifecycleFailureReason>,
     reference: &str,
 ) -> String {
-    let reason = if let Some(refusal) = refusal {
+    let reason = if let (
+        Some(refusal),
+        Some(mj_session_types::LifecycleFailureReason::RestartCheckpoint),
+    ) = (refusal, reason)
+    {
+        format!("Environment kept; the worker refused the checkpoint: {refusal}.")
+    } else if let Some(refusal) = refusal {
         format!("{refusal}. Follow this guidance, then retry the action.")
     } else if let Some(reason) = reason {
         reason.to_string()

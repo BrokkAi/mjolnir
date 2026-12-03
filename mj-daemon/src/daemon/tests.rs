@@ -11431,12 +11431,56 @@ async fn accepted_suspend_failure_is_published_without_an_observer() {
     );
     let outcome = parent.state.wait_session_lifecycle(receipt).await.unwrap();
     assert!(
-        matches!(outcome, LifecycleCompletion::LifecycleFailed(detail) if detail.contains("held child teardown diagnostic"))
+        matches!(outcome, LifecycleCompletion::LifecycleFailed(detail) if detail.contains("suspension did not finish") && !detail.contains("held child teardown diagnostic"))
     );
     assert_eq!(
         parent.state.owner().controller().state.sessions[LATCH_RELAY_SESSION].last_error,
         retained.last_error
     );
+    // An accepted Restart failure is recorded once in the conversation, with
+    // actionable relay guidance and without the private error chain.
+    let restart = parent
+        .state
+        .start_or_join_lifecycle(
+            LATCH_RELAY_SESSION.into(),
+            LifecycleKind::Restart,
+            |_, _, _, _| async {
+                Err(
+                    anyhow::Error::new(mj_controller::worker_client::RelayRejected(
+                        mj_core::relay::RelayProtocolError {
+                            code: mj_core::relay::RelayErrorCode::InvalidState,
+                            message: mj_core::relay::public_refusal::UNCERTAIN_STEERING.into(),
+                            retryable: false,
+                            detail: None,
+                        },
+                    ))
+                    .context(mj_controller::controller::LifecycleFailureReason::RestartCheckpoint)
+                    .context("private path /secret"),
+                )
+            },
+        )
+        .await
+        .unwrap();
+    assert!(RuntimeState::wait_lifecycle_result(restart).await.is_err());
+    let transcript = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let transcript = parent.transcript();
+            if transcript.contains(mj_core::relay::public_refusal::UNCERTAIN_STEERING) {
+                break transcript;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("Restart failure notice was not projected");
+    assert_eq!(
+        transcript
+            .matches(mj_core::relay::public_refusal::UNCERTAIN_STEERING)
+            .count(),
+        1
+    );
+    assert!(transcript.contains("Restart failed: Environment kept"));
+    assert!(!transcript.contains("/secret"));
     parent.channels.shutdown.shutdown().await.unwrap();
 }
 
