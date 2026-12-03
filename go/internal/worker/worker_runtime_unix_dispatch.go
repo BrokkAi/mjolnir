@@ -123,6 +123,11 @@ func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, event
 type taskMonitors struct {
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
+	// abandonedScans are the scans of Antigravity monitors a reload
+	// replaced, still running. Rust aborts them and never waits; Go has no
+	// drop, so they stay here until a poll tick finds them finished, and
+	// close joins the rest.
+	abandonedScans []*core.JoinHandle[antigravityScan]
 }
 
 // newTaskMonitors are the monitors a harness needs, reading the home of its
@@ -141,21 +146,35 @@ func newTaskMonitors(harness core.HarnessKind, credentials credentialEndpointRes
 	return &taskMonitors{}
 }
 
-// close stops the monitors and joins the scans they started, as dropping
-// Rust's TaskMonitors with the coordinator does.
+// close stops the monitors and joins the scans they started, including
+// those of replaced monitors, as the runtime joins Rust's blocking tasks
+// when the worker exits.
 func (m *taskMonitors) close() {
 	if m.antigravity != nil {
 		m.antigravity.close()
 	}
+	joinAntigravityScans(m.abandonedScans)
+	m.abandonedScans = nil
 }
 
-// replace installs next in place of the current monitors, closing them
-// first: the replaced Antigravity monitor's abandoned scans are joined and
-// their followers closed, as dropping Rust's monitors does. Every
-// replacement goes through here, so none can lose a scan.
+// replace installs next in place of the current monitors without waiting
+// for them, as Rust drops its monitors: the replaced Antigravity monitor is
+// detached and its scans still running move to abandonedScans, which poll
+// ticks reap and close joins. Every replacement goes through here, so none
+// can lose a scan.
 func (m *taskMonitors) replace(next *taskMonitors) {
-	m.close()
+	abandoned := m.abandonedScans
+	if m.antigravity != nil {
+		abandoned = append(abandoned, m.antigravity.release()...)
+	}
 	*m = *next
+	m.abandonedScans = append(m.abandonedScans, abandoned...)
+}
+
+// reapAbandonedScans closes the followers of replaced monitors' scans that
+// have finished.
+func (m *taskMonitors) reapAbandonedScans() {
+	m.abandonedScans = reapAntigravityScans(m.abandonedScans)
 }
 
 func (m *taskMonitors) prepareEvent(ctx context.Context, relay *RelayCell, event *core.RuntimeEvent) error {
@@ -544,6 +563,8 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			if monitors.antigravity != nil {
 				antigravityC = antigravityTicker.C
 				antigravityScanC = monitors.antigravity.scanDone()
+			} else if len(monitors.abandonedScans) > 0 {
+				antigravityC = antigravityTicker.C
 			}
 		}
 		var verdictC <-chan verdictTaskResult
@@ -699,6 +720,13 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, monitors.kimi.refresh(ctx, relay, false)
 		}
 		onAntigravityPoll := func() (bool, error) {
+			// Each tick also closes the followers of replaced monitors' scans
+			// that have finished, so they hold their connections at most one
+			// tick.
+			monitors.reapAbandonedScans()
+			if monitors.antigravity == nil {
+				return false, nil
+			}
 			return false, monitors.antigravity.startPeriodicPoll(relay)
 		}
 		onAntigravityScan := func() (bool, error) {

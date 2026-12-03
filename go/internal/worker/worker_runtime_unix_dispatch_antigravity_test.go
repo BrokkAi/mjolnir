@@ -1995,15 +1995,24 @@ func TestAntigravityReserveIdleRejectsInvalidEnvelopesBeforeScanning(t *testing.
 }
 
 // Go-only, no Rust counterpart: Rust drops the monitor an in-place reload
-// replaces, and the blocking scan it abandoned drops its follower when it
-// ends. Go has no drop, so the reload must close the replaced monitor,
-// joining that scan and closing its follower's connections.
-func TestInPlaceReloadClosesTheReplacedAntigravityMonitorAndJoinsItsScan(t *testing.T) {
+// replaces without waiting, and the blocking scan it abandoned drops its
+// follower when it ends. Go has no drop, so the reload must hand that scan
+// to the coordinator's monitors without waiting for it, and they must join
+// it and close its follower's connections later.
+func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoinsItsScanLater(t *testing.T) {
 	temp := antigravityDispatchTempDir(t)
-	createAntigravityDispatchDatabases(t, temp)
+	databases := createAntigravityDispatchDatabases(t, temp)
 	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
 	monitors := &taskMonitors{antigravity: antigravityDispatchAttachMonitor(t, temp, relay)}
 	defer monitors.close()
+	// The scan waits on the locked steps database until after the reload.
+	antigravityExec(t, databases.steps, "BEGIN EXCLUSIVE")
+	locked := true
+	defer func() {
+		if locked {
+			antigravityExec(t, databases.steps, "COMMIT")
+		}
+	}()
 	reply := make(chan *uint64, 1)
 	if err := monitors.antigravity.requestIdleReservationRefresh(relay, reply); err != nil {
 		t.Fatal(err)
@@ -2025,12 +2034,24 @@ func TestInPlaceReloadClosesTheReplacedAntigravityMonitorAndJoinsItsScan(t *test
 	}
 	select {
 	case <-scan.Done():
+		t.Fatal("the scan finished while the database was still locked")
 	default:
-		t.Fatal("the reload returned before the replaced monitor's scan finished")
 	}
+	if monitors.antigravity != nil || len(monitors.abandonedScans) != 1 || monitors.abandonedScans[0] != scan {
+		t.Fatalf("the reload did not hand over the running scan: %+v", monitors.abandonedScans)
+	}
+	antigravityExec(t, databases.steps, "COMMIT")
+	locked = false
 	result, err := scan.Join(context.Background())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if result.follower == nil {
+		t.Fatal("the scan opened no follower")
+	}
+	monitors.reapAbandonedScans()
+	if len(monitors.abandonedScans) != 0 {
+		t.Fatal("a poll tick kept a finished scan")
 	}
 	if result.follower.tasks != nil || result.follower.summary != nil {
 		t.Fatal("the replaced monitor's scan left its SQLite connections open")

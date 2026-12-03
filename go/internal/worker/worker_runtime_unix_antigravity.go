@@ -213,31 +213,52 @@ func (m *AntigravityTaskMonitor) detach() {
 
 // reapAbandoned closes the followers of abandoned scans that have finished.
 func (m *AntigravityTaskMonitor) reapAbandoned() {
-	kept := m.abandoned[:0]
-	for _, task := range m.abandoned {
-		select {
-		case <-task.Done():
-			if scan, err := task.Join(context.Background()); err == nil && scan.follower != nil {
-				scan.follower.Close()
-			}
-		default:
-			kept = append(kept, task)
-		}
-	}
-	clear(m.abandoned[len(kept):])
-	m.abandoned = kept
+	m.abandoned = reapAntigravityScans(m.abandoned)
+}
+
+// release detaches the monitor without waiting for its scans and hands over
+// the ones still running (Rust's Drop aborts the scan and does not wait). The
+// caller owns them from then on and joins them.
+func (m *AntigravityTaskMonitor) release() []*core.JoinHandle[antigravityScan] {
+	m.detach()
+	abandoned := m.abandoned
+	m.abandoned = nil
+	return abandoned
 }
 
 // close detaches the monitor and joins every scan it started (Rust's Drop,
 // where the runtime joins the blocking tasks).
 func (m *AntigravityTaskMonitor) close() {
-	m.detach()
-	for _, task := range m.abandoned {
-		if scan, err := task.Join(context.Background()); err == nil && scan.follower != nil {
-			scan.follower.Close()
+	joinAntigravityScans(m.release())
+}
+
+// reapAntigravityScans closes the followers of the scans that have
+// finished and keeps the ones still running.
+func reapAntigravityScans(tasks []*core.JoinHandle[antigravityScan]) []*core.JoinHandle[antigravityScan] {
+	kept := tasks[:0]
+	for _, task := range tasks {
+		select {
+		case <-task.Done():
+			closeAntigravityScan(task)
+		default:
+			kept = append(kept, task)
 		}
 	}
-	m.abandoned = nil
+	clear(tasks[len(kept):])
+	return kept
+}
+
+// joinAntigravityScans waits for every scan and closes its follower.
+func joinAntigravityScans(tasks []*core.JoinHandle[antigravityScan]) {
+	for _, task := range tasks {
+		closeAntigravityScan(task)
+	}
+}
+
+func closeAntigravityScan(task *core.JoinHandle[antigravityScan]) {
+	if scan, err := task.Join(context.Background()); err == nil && scan.follower != nil {
+		scan.follower.Close()
+	}
 }
 
 func (m *AntigravityTaskMonitor) attach(ctx context.Context, nativeSessionID string, relay *RelayCell) error {
