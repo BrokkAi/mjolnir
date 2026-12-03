@@ -109,10 +109,10 @@ type ResolvedBuildCache struct {
 	// Directory is the cache directory on the host, mounted at the same path
 	// in the container.
 	Directory string
-	// TargetRoot is a `[target] root` the host configuration relocates
-	// outside the cache directory, which the container needs mounted at the
-	// same path too.
-	TargetRoot *string
+	// TargetRoot is the effective `[target] root` of the host's mbx,
+	// absolute and normalized: its configured root, or `<directory>/targets`.
+	// A root outside the cache directory is mounted at the same path too.
+	TargetRoot string
 }
 
 // resolution is one remembered host inspection: when it ran, and the
@@ -510,10 +510,11 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	if configured != nil {
 		limitSource = core.BuildCacheLimitHostConfiguration{Value: configured}
 	}
-	var targetRoot *string
+	configText := ""
 	if text != nil {
-		targetRoot = relocatedTargetRoot(*text, directory)
+		configText = *text
 	}
+	targetRoot := EffectiveTargetRoot(configText, directory)
 	// Read before the checks below, so a host that cannot share the cache
 	// right now still reports what the cache did while it could.
 	stats := readStats(host, directory, executor)
@@ -574,8 +575,8 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	// and much slower, and mbx's materializer falls back to it without saying
 	// so, which makes this the only place it can be noticed. It is reported
 	// rather than disqualifying: a slow cache still beats no cache.
-	if targetRoot != nil {
-		rootVolume, err := nearestExistingAncestor(host, *targetRoot, executor)
+	if !core.IsWithin(targetRoot, directory) {
+		rootVolume, err := nearestExistingAncestor(host, targetRoot, executor)
 		if err != nil {
 			return inspection{}, err
 		}
@@ -586,7 +587,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 		if !cross {
 			slog.Warn("the host's mbx target root does not share a mount with the build cache, "+
 				"so restoring a cached output copies every byte instead of cloning it",
-				"cache", directory, "target_root", *targetRoot)
+				"cache", directory, "target_root", targetRoot)
 		}
 	}
 
@@ -753,19 +754,24 @@ func NativeMbxForContainer(target *core.TargetsTargetLocator, executor core.Comm
 	}
 }
 
-// NativeConfigForContainer is the container host's own `mbx/config.toml`, or
-// an empty document when it has none. Each session stages this text as its
-// private policy snapshot.
-func NativeConfigForContainer(target *core.TargetsTargetLocator, executor core.CommandExecutor) (string, error) {
+// NativeConfigForContainer is the container host's own `mbx/config.toml` as
+// cache's container must see it (see configurationReconcileContainerConfig);
+// an empty document when the host has none. Each session stages this text as
+// its private policy snapshot.
+func NativeConfigForContainer(target *core.TargetsTargetLocator, cache *core.SessionBuildCache, executor core.CommandExecutor) (string, error) {
 	host, ok := HostForLocator(target)
 	if !ok {
 		return "", errors.New("build cache has no container host")
 	}
 	text, err := hostConfigFile(host, executor)
-	if err != nil || text == nil {
+	if err != nil {
 		return "", err
 	}
-	return *text, nil
+	configText := ""
+	if text != nil {
+		configText = *text
+	}
+	return configurationReconcileContainerConfig(configText, cache)
 }
 
 // AvailableBytes is the available column of a `df -P` report (the third
@@ -965,23 +971,22 @@ func firstPresent(values ...*string) *string {
 	return nil
 }
 
-// relocatedTargetRoot is the `[target] root` a host configuration sets, when
-// it lies outside the cache directory and therefore needs its own mount.
-func relocatedTargetRoot(configFile string, directory string) *string {
-	config, err := parseStorageConfig(configFile)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("the host mbx configuration is unreadable: %s", err))
-		return nil
+// EffectiveTargetRoot is the `[target] root` mbx uses under a host
+// configuration: the configured root (relative to the cache directory unless
+// absolute), or `<directory>/targets`, normalized so `..` cannot hide where it
+// points. An unreadable configuration is reported and takes the default, as
+// mbx would refuse to start on it anyway.
+func EffectiveTargetRoot(configFile string, directory string) string {
+	var configured *string
+	if config, err := parseStorageConfig(configFile); err != nil {
+		slog.Warn(fmt.Sprintf("the host mbx configuration is unreadable: %s", alternate(err)))
+	} else {
+		configured = config.targetRoot
 	}
-	if config.targetRoot == nil {
-		return nil
+	if configured != nil {
+		return core.Normalize(core.Join(directory, *configured))
 	}
-	root := *config.targetRoot
-	joined := pathJoin(directory, root)
-	if pathStartsWith(joined, directory) {
-		return nil
-	}
-	return &joined
+	return core.Normalize(pathJoin(directory, "targets"))
 }
 
 const nearestAncestorScript = `d=$1
@@ -1131,10 +1136,11 @@ func MbxPrepare(target *core.TargetsTargetTemplate, session *core.SessionRecord,
 	if resolved == nil {
 		return nil
 	}
+	targetRoot := resolved.TargetRoot
 	buildCache := core.SessionBuildCache{
 		Host:       host.Key(),
 		Directory:  resolved.Directory,
-		TargetRoot: resolved.TargetRoot,
+		TargetRoot: &targetRoot,
 	}
 	if !attachMounts(&buildCache, mounts) {
 		return nil
@@ -1142,13 +1148,13 @@ func MbxPrepare(target *core.TargetsTargetTemplate, session *core.SessionRecord,
 	return &buildCache
 }
 
-// attachMounts mounts the cache, and a relocated target root, read-write at
+// attachMounts mounts the cache, and a target root outside it, read-write at
 // the same absolute paths the host uses. An attached directory that already
 // covers one of those paths wins, and the session runs without the cache.
 func attachMounts(buildCache *core.SessionBuildCache, mounts *[]core.AdditionalMount) bool {
 	wanted := []string{buildCache.Directory}
-	if buildCache.TargetRoot != nil {
-		wanted = append(wanted, *buildCache.TargetRoot)
+	if root, ok := buildCache.MountedTargetRoot(); ok {
+		wanted = append(wanted, root)
 	}
 	for _, destination := range wanted {
 		for _, mount := range *mounts {

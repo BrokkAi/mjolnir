@@ -65,7 +65,7 @@ const failuresMaxBytes uint64 = 256 * 1024
 const FailureReportSecs uint64 = 14 * 24 * 60 * 60
 
 // `$1` mode (`native` or `shared`), `$2` the shared cache directory, `$3`
-// its relocated target root (empty when the root lies in the cache), `$4` the
+// the session's target root (empty in `native` mode), `$4` the
 // old local binary root, `$5` the optional workspace root; the remaining
 // arguments are workspaces for older mbx versions.
 //
@@ -182,12 +182,26 @@ exit "$status"`
 // releaseStore is which mbx owns the build state of the released workspaces
 // (Rust enum Store): a bare host's own mbx, with its own configuration
 // (Native), or, when shared is true, the cache directory a host's containers
-// mount at the same path, and the target root the host relocated outside it,
-// which they mounted too (Shared).
+// mount at the same path, and the session's recorded target root (Shared). A
+// record that holds none predates recording the root and used
+// `<directory>/targets`.
 type releaseStore struct {
 	shared     bool
 	directory  string
 	targetRoot *string
+}
+
+// releaseTargetRoot is the target root release passes to mbx, so cleanup
+// reaches the state the session wrote even if the host's configuration has
+// changed since. False for a native store.
+func (s releaseStore) releaseTargetRoot() (string, bool) {
+	if !s.shared {
+		return "", false
+	}
+	if s.targetRoot != nil {
+		return *s.targetRoot, true
+	}
+	return pathJoin(s.directory, "targets"), true
 }
 
 // BuildStateRelease is the build state of workspaces Mjolnir has removed,
@@ -361,9 +375,10 @@ func (r *BuildStateRelease) command() core.CommandSpec {
 		}
 		return *value
 	}
-	mode, directory, targetRoot := "native", "", ""
+	targetRoot, _ := r.store.releaseTargetRoot()
+	mode, directory := "native", ""
 	if r.store.shared {
-		mode, directory, targetRoot = "shared", r.store.directory, text(r.store.targetRoot)
+		mode, directory = "shared", r.store.directory
 	}
 	arguments := []string{mode, directory, targetRoot, text(r.legacyMbxRoot), text(r.cleanupRoot)}
 	arguments = append(arguments, r.workspaces...)
@@ -375,10 +390,11 @@ func (r *BuildStateRelease) command() core.CommandSpec {
 func (r *BuildStateRelease) remediation() string {
 	environment := ""
 	if r.store.shared {
-		environment = fmt.Sprintf("MBX_CACHE_DIR=%s ", r.store.directory)
-		if r.store.targetRoot != nil {
-			environment += fmt.Sprintf("MBX_TARGET_ROOT=%s ", *r.store.targetRoot)
+		root, ok := r.store.releaseTargetRoot()
+		if !ok {
+			panic("a shared store has a root")
 		}
+		environment = fmt.Sprintf("MBX_CACHE_DIR=%s MBX_TARGET_ROOT=%s ", r.store.directory, root)
 	}
 	commands := make([]string, 0, len(r.workspaces))
 	for _, workspace := range r.workspaces {

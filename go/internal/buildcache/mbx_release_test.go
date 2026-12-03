@@ -294,8 +294,8 @@ func TestAContainerWorkspaceIsCleanedAsWrittenWithTheSharedCachePolicy(t *testin
 	result := sandbox.run(sharedRelease("/workspace/abc/app", "/workspace/abc/lib"))
 
 	requireStatus(t, result, 0)
-	want := "clean /workspace/abc/app|/srv/cache||/host/xdg\n" +
-		"clean /workspace/abc/lib|/srv/cache||/host/xdg\n"
+	want := "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n" +
+		"clean /workspace/abc/lib|/srv/cache|/srv/cache/targets|/host/xdg\n"
 	if got := sandbox.log(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -313,7 +313,7 @@ func TestAContainerSessionReleasesEverythingUnderItsWorkspaceRoot(t *testing.T) 
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s|/srv/cache||/host/xdg\n", *session.ContainerWorkspace); got != want {
+	if got, want := sandbox.log(), fmt.Sprintf("clean --under %s|/srv/cache|/srv/cache/targets|/host/xdg\n", *session.ContainerWorkspace); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	remediation := release.remediation()
@@ -336,8 +336,8 @@ func TestOlderMbxFallsBackToEachRepositoryWorkspace(t *testing.T) {
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	want := "clean /workspace/abc/app|/srv/cache||/host/xdg\n" +
-		"clean /workspace/abc/nested/lib|/srv/cache||/host/xdg\n"
+	want := "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n" +
+		"clean /workspace/abc/nested/lib|/srv/cache|/srv/cache/targets|/host/xdg\n"
 	if got := sandbox.log(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -363,6 +363,32 @@ func TestSharedCacheCleanupPassesTheRecordedStoreAndTargetRootOverHostConfigurat
 	}
 }
 
+func TestSharedCacheCleanupAlwaysNamesTheSessionsTargetRootEvenInTheCache(t *testing.T) {
+	sandbox := newReleaseSandbox(t, true)
+	// A root recorded inside the cache, and a record that predates recording
+	// the root, both release what the session wrote, wherever the host's
+	// configuration points today.
+	for _, row := range []struct {
+		recorded *string
+		expected string
+	}{
+		{stringPointer("/srv/cache/views"), "/srv/cache/views"},
+		{nil, "/srv/cache/targets"},
+	} {
+		release := sharedRelease("/workspace/abc/app")
+		release.store = releaseStore{shared: true, directory: "/srv/cache", targetRoot: row.recorded}
+		result := sandbox.run(release)
+		requireStatus(t, result, 0)
+		log := sandbox.log()
+		if !strings.HasSuffix(log, "clean /workspace/abc/app|/srv/cache|"+row.expected+"|/host/xdg\n") {
+			t.Fatal(log)
+		}
+		if remediation := release.remediation(); !strings.Contains(remediation, "MBX_TARGET_ROOT="+row.expected+" mbx clean") {
+			t.Fatal(remediation)
+		}
+	}
+}
+
 func TestLegacyLocalCleanupFindsAnyVersionedPrivateBinary(t *testing.T) {
 	sandbox := newReleaseSandbox(t, false)
 	legacyRoot := sandbox.path("data/mbx")
@@ -373,7 +399,7 @@ func TestLegacyLocalCleanupFindsAnyVersionedPrivateBinary(t *testing.T) {
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache||/host/xdg\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -386,7 +412,7 @@ func TestSharedRemoteCleanupFindsLegacyDigestDirectoryCopies(t *testing.T) {
 	result := sandbox.run(release)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache||/host/xdg\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -525,7 +551,7 @@ func TestANestedLiveRootDisablesPrefixCleanupAndFiltersFallbackPaths(t *testing.
 	result := sandbox.run(kept)
 
 	requireStatus(t, result, 0)
-	if got, want := sandbox.log(), "clean /workspace/other/lib|/srv/cache||/host/xdg\n"; got != want {
+	if got, want := sandbox.log(), "clean /workspace/other/lib|/srv/cache|/srv/cache/targets|/host/xdg\n"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

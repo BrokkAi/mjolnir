@@ -284,11 +284,12 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 			delete(targetEnvironment, "MJ_MBX_CONFIG_DIR")
 		} else {
 			// A private snapshot of the host's policy, staged before launch.
-			workerRoot, err := core.WorkerRoot(backend, sessionID)
-			if err != nil {
-				return fail(err)
+			targetEnvironment["MJ_MBX_CONFIG_DIR"] = ContainerMbxConfigDirectory
+			// The root the container was created with, whatever the host's
+			// configuration says now.
+			if root := buildCache.TargetRoot; root != nil {
+				targetEnvironment["MBX_TARGET_ROOT"] = core.Text(*root)
 			}
-			targetEnvironment["MJ_MBX_CONFIG_DIR"] = core.Text(core.Join(workerRoot, "mbx-config"))
 		}
 		// Compiler symlinks name this worker's private executable. Sharing
 		// them lets another container replace them with an unreachable path.

@@ -31,3 +31,28 @@ func TestTargetPathsKeepPosixSeparatorsOnAWindowsController(t *testing.T) {
 		t.Fatalf("resolved = %q, %v", resolved, err)
 	}
 }
+
+// Rust: the `normalize_tests` module, cfg(unix).
+func TestDotDotCannotMakeAnOutsidePathLookInside(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix only, as in Rust")
+	}
+	for _, row := range [][2]string{
+		{"/cache/./a/../targets", "/cache/targets"},
+		{"/cache/../../x", "/x"},
+		{"../a/../../b", "../../b"},
+	} {
+		if got := Normalize(row[0]); got != row[1] {
+			t.Errorf("Normalize(%q) = %q, want %q", row[0], got, row[1])
+		}
+	}
+	if !IsWithin("/cache/views/../targets", "/cache") {
+		t.Error("/cache/views/../targets is within /cache")
+	}
+	if IsWithin("/cache/../outside", "/cache") {
+		t.Error("/cache/../outside is not within /cache")
+	}
+	if IsWithin("/cache2/targets", "/cache") {
+		t.Error("/cache2/targets is not within /cache")
+	}
+}

@@ -2294,14 +2294,29 @@ type SessionBuildCache struct {
 	// MaxSize is read compatibility for old records only. Shared caches use
 	// machine policy and Nitro guests use mbx's automatic budget.
 	MaxSize *string `json:"max_size,omitempty"`
-	// TargetRoot is a [target] root the host's mbx configuration relocates
-	// outside the cache directory, mounted read-write at the same path as well.
+	// TargetRoot is the effective `[target] root` the session's mbx was
+	// provisioned with, recorded for every new shared cache: the host's
+	// configured root, or `<directory>/targets`. A root outside the cache
+	// directory is mounted read-write at the same path as well (see
+	// MountedTargetRoot). Records from before this was recorded hold only an
+	// outside root, or nil.
 	TargetRoot *string `json:"target_root,omitempty"`
 }
 
 func (c *SessionBuildCache) UnmarshalJSON(data []byte) error {
 	type plain SessionBuildCache
 	return stateDecodeStrict(data, (*plain)(c))
+}
+
+// MountedTargetRoot is the recorded target root when it needs a mount of its
+// own, because it lies outside the cache directory. The one owner of that
+// decision, for provisioning, container recovery, and any other code that
+// attaches the cache's mounts.
+func (c *SessionBuildCache) MountedTargetRoot() (string, bool) {
+	if c.TargetRoot == nil || IsWithin(*c.TargetRoot, c.Directory) {
+		return "", false
+	}
+	return *c.TargetRoot, true
 }
 
 // ArchiveSpacePreview is how much disk Mjolnir's own copies of sessions use,

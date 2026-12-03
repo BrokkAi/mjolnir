@@ -110,7 +110,7 @@ func tomlLocation(contents string, start int) *[2]int {
 // and column of the byte the parser points at.
 func configTOMLError(path, contents string, err error) error {
 	var location *[2]int
-	if start, ok := tomlErrorOffset(err); ok {
+	if start, ok := TOMLErrorOffset(err); ok {
 		location = tomlLocation(contents, start)
 	}
 	return &ConfigLoadErrorToml{Path: path, Location: location, Err: err}

@@ -341,8 +341,10 @@ func TestANativeMbxSuppliesTheCacheDirectoryAndItsOwnLimits(t *testing.T) {
 	if resolved.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", resolved.Directory)
 	}
-	if resolved.TargetRoot != nil {
-		t.Fatalf("target root = %s", *resolved.TargetRoot)
+	// Recorded even though it lies in the cache directory, so the session
+	// keeps it if the host's configuration changes.
+	if resolved.TargetRoot != "/mnt/fast/mbx-cache/targets" {
+		t.Fatalf("target root = %s", resolved.TargetRoot)
 	}
 	if slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.Contains(line, "apply machine") }) {
 		t.Fatal("a host configuration is never rewritten")
@@ -403,20 +405,55 @@ func TestATargetRootThatCannotBeClonedIntoStillGetsTheCache(t *testing.T) {
 	if resolved == nil {
 		t.Fatal("a target root that copies instead of cloning is slower, not unusable")
 	}
-	if optionalText(resolved.TargetRoot) != "/mnt/slow/mbx-targets" {
-		t.Fatalf("target root = %s", optionalText(resolved.TargetRoot))
+	if resolved.TargetRoot != "/mnt/slow/mbx-targets" {
+		t.Fatalf("target root = %s", resolved.TargetRoot)
 	}
 	if !slices.ContainsFunc(probes.ran(), func(line string) bool { return strings.Contains(line, "src=$1") }) {
 		t.Fatalf("the store and the target root are probed as a pair: %q", probes.ran())
 	}
 }
 
-func TestATargetRootInsideTheCacheDirectoryNeedsNoSecondMount(t *testing.T) {
-	if root := relocatedTargetRoot("[target]\nroot = \"targets\"\n", "/cache"); root != nil {
-		t.Fatal(*root)
+func TestTheEffectiveTargetRootIsNormalizedSoDotDotCannotHideAnOutsideRoot(t *testing.T) {
+	effective := func(config string) string { return EffectiveTargetRoot(config, "/cache") }
+	for _, row := range [][2]string{
+		{"", "/cache/targets"},
+		{"[target]\nroot = \"views\"\n", "/cache/views"},
+		{"[target]\nroot = \"/cache/./targets\"\n", "/cache/targets"},
+	} {
+		if got := effective(row[0]); got != row[1] {
+			t.Errorf("EffectiveTargetRoot(%q) = %q, want %q", row[0], got, row[1])
+		}
 	}
-	if root := relocatedTargetRoot("[target]\nroot = \"/cache/targets\"\n", "/cache"); root != nil {
-		t.Fatal(*root)
+	escaping := effective("[target]\nroot = \"../outside\"\n")
+	if escaping != "/outside" {
+		t.Fatal(escaping)
+	}
+	if core.IsWithin(escaping, "/cache") {
+		t.Fatal("/outside is not within /cache")
+	}
+}
+
+func TestATargetRootInsideTheCacheIsRecordedWithoutASecondMount(t *testing.T) {
+	isolated(t)
+	probes := newProbeExecutor(nativeHost())
+	var mounts []core.AdditionalMount
+	session := mbxSession(stringPointer("/workspace/session-1"))
+	buildCache := MbxPrepare(podman(nil), &session, &mounts, probes.executor())
+	if buildCache == nil {
+		t.Fatal("a container session uses the build cache")
+	}
+	if optionalText(buildCache.TargetRoot) != "/mnt/fast/mbx-cache/targets" {
+		t.Fatal(optionalText(buildCache.TargetRoot))
+	}
+	if root, ok := buildCache.MountedTargetRoot(); ok {
+		t.Fatal(root)
+	}
+	var destinations []string
+	for _, mount := range mounts {
+		destinations = append(destinations, mount.Destination)
+	}
+	if !slices.Equal(destinations, []string{"/mnt/fast/mbx-cache"}) {
+		t.Fatalf("%q", destinations)
 	}
 }
 
@@ -616,9 +653,7 @@ func TestLocalPodmanAndLocalDockerInspectOneMachineOnce(t *testing.T) {
 
 // resolvedEqual is ResolvedBuildCache's derived PartialEq.
 func resolvedEqual(left, right ResolvedBuildCache) bool {
-	return left.Directory == right.Directory &&
-		(left.TargetRoot == nil) == (right.TargetRoot == nil) &&
-		(left.TargetRoot == nil || *left.TargetRoot == *right.TargetRoot)
+	return left.Directory == right.Directory && left.TargetRoot == right.TargetRoot
 }
 
 func TestThePreviewReportsWhatTheCacheHasAlreadyDone(t *testing.T) {
@@ -764,8 +799,8 @@ func TestASessionMovedToAnotherHostResolvesItsBuildCacheAgain(t *testing.T) {
 	if buildCache.Directory != "/mnt/fast/mbx-cache" {
 		t.Fatalf("directory = %s", buildCache.Directory)
 	}
-	if buildCache.TargetRoot != nil {
-		t.Fatal(*buildCache.TargetRoot)
+	if optionalText(buildCache.TargetRoot) != "/mnt/fast/mbx-cache/targets" {
+		t.Fatal(optionalText(buildCache.TargetRoot))
 	}
 	var destinations []string
 	for _, mount := range mounts {

@@ -35,6 +35,41 @@ func IsAbsoluteOnHostOrTarget(path string) bool {
 	return filepath.IsAbs(path) || IsAbsolute(path)
 }
 
+// Normalize is `path` with `.` removed and `..` resolved lexically, without
+// touching the filesystem. A `..` at the root is dropped, as the OS does; a
+// leading `..` of a relative path is kept. Use it before comparing target
+// paths, so that `/cache/../outside` is not taken for a path under `/cache`.
+func Normalize(path string) string {
+	var kept []pathComponent
+	for _, component := range pathComponents(path) {
+		switch component.kind {
+		case pathComponentCurDir:
+		case pathComponentParentDir:
+			last := len(kept) - 1
+			switch {
+			case last >= 0 && kept[last].kind == pathComponentNormal:
+				kept = kept[:last]
+			case last >= 0 && (kept[last].kind == pathComponentRootDir || kept[last].kind == pathComponentPrefix):
+			default:
+				kept = append(kept, component)
+			}
+		default:
+			kept = append(kept, component)
+		}
+	}
+	normalized := ""
+	for _, component := range kept {
+		normalized = rustPathPush(normalized, component.text)
+	}
+	return normalized
+}
+
+// IsWithin is whether `path` lies at or below `base`, compared lexically
+// after Normalize.
+func IsWithin(path, base string) bool {
+	return pathStartsWith(Normalize(path), Normalize(base))
+}
+
 // Join joins `relative` onto `base`. When `base` is a target path, absolute
 // or relative to the target user's home (as SSH and EC2 worker roots are),
 // the result keeps POSIX separators on a Windows controller too, so it reads

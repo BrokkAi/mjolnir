@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 
@@ -95,4 +96,89 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 		return nil, fmt.Errorf("mbx %s.%s is not a size: %s", table, field, core.RustDebugString(value))
 	}
 	return &value, nil
+}
+
+// configurationReconcileContainerConfig is the host configuration as a
+// session's container must see it, so the mbx inside reads and writes only
+// the mounts that session was created with.
+//
+// The host's configuration can change after the container was created, or
+// between the inspection that chose its mounts and this read. `cache_dir` and
+// `[target] root` are therefore pinned to what the session recorded; every
+// other setting passes through. A document that already agrees is returned
+// byte for byte. A rewrite drops comments and formatting.
+//
+// A record from before the target root was recorded (nil) mounted only the
+// cache directory, so a root outside it is removed and mbx falls back to
+// `<cache>/targets`; a root inside it is kept.
+//
+// A document that is not TOML is refused without quoting it: it can hold
+// credentials, and the error reaches notices and logs.
+func configurationReconcileContainerConfig(text string, cache *core.SessionBuildCache) (string, error) {
+	document, err := core.TOMLTableFromStr(text)
+	if err != nil {
+		if offset, ok := core.TOMLErrorOffset(err); ok {
+			line := strings.Count(text[:min(offset, len(text))], "\n") + 1
+			return "", fmt.Errorf("the host mbx configuration is not valid TOML (line %d)", line)
+		}
+		return "", errors.New("the host mbx configuration is not valid TOML")
+	}
+	directory := core.Normalize(cache.Directory)
+	changed := false
+
+	if value, ok := document["cache_dir"]; ok {
+		configured, isString := value.(string)
+		if !isString {
+			return "", errors.New("the host mbx configuration's cache_dir must be a string")
+		}
+		if !pathEqual(core.Normalize(core.Join(directory, configured)), directory) {
+			document["cache_dir"] = core.Text(cache.Directory)
+			changed = true
+		}
+	}
+
+	var configuredRoot *string
+	if target, ok := document["target"]; ok {
+		table, isTable := target.(map[string]any)
+		if !isTable {
+			return "", errors.New("the host mbx configuration's target must be a table")
+		}
+		if root, ok := table["root"]; ok {
+			text, isString := root.(string)
+			if !isString {
+				return "", errors.New("the host mbx configuration's target.root must be a string")
+			}
+			configuredRoot = &text
+		}
+	}
+	var current string
+	if configuredRoot != nil {
+		current = core.Normalize(core.Join(directory, *configuredRoot))
+	} else {
+		current = core.Normalize(pathJoin(directory, "targets"))
+	}
+	switch recorded := cache.TargetRoot; {
+	case recorded != nil && !pathEqual(core.Normalize(*recorded), current):
+		target, ok := document["target"].(map[string]any)
+		if !ok {
+			target = map[string]any{}
+			document["target"] = target
+		}
+		target["root"] = core.Text(*recorded)
+		changed = true
+	case recorded == nil && configuredRoot != nil && !core.IsWithin(current, directory):
+		if target, ok := document["target"].(map[string]any); ok {
+			delete(target, "root")
+		}
+		changed = true
+	}
+
+	if !changed {
+		return text, nil
+	}
+	serialized, err := core.TOMLTableToString(document)
+	if err != nil {
+		return "", fmt.Errorf("serialize the container's mbx configuration: %w", err)
+	}
+	return serialized, nil
 }

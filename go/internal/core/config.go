@@ -3278,8 +3278,9 @@ type tomlDocumentError struct {
 
 func (e *tomlDocumentError) Error() string { return e.message }
 
-// tomlErrorOffset is the byte offset a TOML syntax error points at, if any.
-func tomlErrorOffset(err error) (int, bool) {
+// TOMLErrorOffset is the byte offset a TOML syntax error points at, if any
+// (Rust: `toml::de::Error::span().start`).
+func TOMLErrorOffset(err error) (int, bool) {
 	var document *tomlDocumentError
 	if errors.As(err, &document) && document.start >= 0 {
 		return document.start, true

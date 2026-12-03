@@ -445,6 +445,51 @@ func TestPodmanHarnessesInheritContainerHomeAndClaudeGetsTheSandboxMarker(t *tes
 	}
 }
 
+func TestACachedContainerLaunchPinsTheRecordedTargetRootAndContainerPolicy(t *testing.T) {
+	home := t.TempDir()
+	profile := codexLoginProfile(t, home, "chatgpt")
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	workspace, err := core.NewContainerWorkspace(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docker := core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{Image: core.DefaultSessionImage}}
+	containerID, err := core.ResourceName(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The root lies in the cache directory, so nothing extra is mounted, yet
+	// the container still names it.
+	for _, targetRoot := range []string{"/srv/cache/views", "/mnt/slow/targets"} {
+		session := store.CheckpointTestSession(sessionID)
+		session.ProjectDirectory = nil
+		session.ContainerWorkspace = &workspace
+		root := targetRoot
+		session.BuildCache = &core.SessionBuildCache{Host: "local", Directory: "/srv/cache", TargetRoot: &root}
+		bundle := store.LocalBundle("/src/project")
+		settings := core.TargetRuntimeSettingsFromTemplate(docker)
+		config := core.DefaultConfig()
+		launch, _, _, err := WorkerLaunchConfig(&session, &profile, &bundle,
+			&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: containerID},
+			LaunchWorkspace{SessionID: sessionID, Container: &workspace, WorkingDirectories: []string{}},
+			&settings, &config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		environment := launch.TargetEnvironment
+		if environment["MBX_TARGET_ROOT"] != targetRoot {
+			t.Fatalf("MBX_TARGET_ROOT = %q", environment["MBX_TARGET_ROOT"])
+		}
+		if environment["MBX_CACHE_DIR"] != "/srv/cache" {
+			t.Fatalf("MBX_CACHE_DIR = %q", environment["MBX_CACHE_DIR"])
+		}
+		// One container-scoped snapshot, never a worker directory's.
+		if environment["MJ_MBX_CONFIG_DIR"] != "/var/lib/hel/mbx-config" {
+			t.Fatalf("MJ_MBX_CONFIG_DIR = %q", environment["MJ_MBX_CONFIG_DIR"])
+		}
+	}
+}
+
 func TestOnlyLocalhostHarnessesReceiveTheOwningDaemonsConfigurationPaths(t *testing.T) {
 	home := t.TempDir()
 	profile := codexLoginProfile(t, home, "chatgpt")

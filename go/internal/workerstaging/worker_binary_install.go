@@ -702,20 +702,21 @@ func SessionMbxPath(workerRoot string) string {
 	return core.Join(workerRoot, "mbx")
 }
 
-// SessionMbxConfigurationDirectory is where a session keeps its private mbx
-// policy snapshot directory.
-func SessionMbxConfigurationDirectory(workerRoot string) string {
-	return core.Join(workerRoot, "mbx-config")
-}
+// ContainerMbxConfigDirectory is where a container keeps its private mbx
+// policy snapshot: in the container's own control root, which no shared mount
+// covers. It belongs to the container, not to one worker. A sub-agent that
+// borrows its parent's container shares `$HOME`, so a link into a worker
+// directory would dangle once that worker's directory is removed.
+const ContainerMbxConfigDirectory = "/var/lib/hel/mbx-config"
 
-// StageMbxConfiguration writes configuration as the session's mbx policy
+// StageMbxConfiguration writes configuration as the container's mbx policy
 // snapshot, and links the container's `$HOME/.config` and every configRoots
 // entry to it. Nothing is written into the shared cache mount.
-func StageMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, configuration string, configRoots []string) (string, error) {
+func StageMbxConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, configuration string, configRoots []string) (string, error) {
 	if _, _, _, err := mbxContainer(locator); err != nil {
 		return "", err
 	}
-	directory := SessionMbxConfigurationDirectory(workerRoot)
+	directory := ContainerMbxConfigDirectory
 	args := []string{"sh", "-c", mbxConfigScript, "mj-mbx-config", directory}
 	args = append(args, configRoots...)
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, args).
