@@ -169,7 +169,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **AppendLog:** send the bytes past the last synced offset after checking the hash of the previously synced prefix. Fall back to the whole file when the file was replaced (new inode), truncated or rewritten. On restore, trim to the last newline. Used for Claude's and Codex's JSONL and Antigravity's transcripts.
   - **CompressedAppendLog:** like AppendLog, but restore trims to the last complete zstd frame. Used for DSH's `.jsonl.zstd`.
   - **WholeFile:** send the file whenever its hash changed. Used for small atomically replaced state files such as DSH's `sessions/<id>.json`, the launch record and attachments.
-  - **SqlitePages:** the page delta in the next decision. Used for Antigravity, OpenCode, mcode's metadata and Codex's goal store.
+  - **SqlitePages:** the page delta in the next decision. Used for Antigravity, OpenCode and mcode's metadata. Codex's goal state travels as the existing per-thread goal JSON (`mj-worker/src/checkpoint/codex_goal.rs` around lines 138–177) synced as WholeFile, so existing restore parsing is unchanged.
   A derived SQLite artifact uses SqlitePages computed on the derived copy. Adding a harness means extending the selector, never adding transfer code. The Git part and the five worker fields are produced by the worker into staging and synced as WholeFile.
   Rationale: Prototype B found no large file rewritten every turn (Codex and Claude append; DSH replaces only a ~100 KB file; SQLite page deltas are 32 KB–3 MB per turn even on a 506 MB database). Each type reads and writes only what changed, needs nothing on targets, and works on native Windows daemons. The user accepted the engine on the condition that the abstraction is the sync type, not per-harness branches.
   Date/Author: 2026-12-03, user and plan author.
@@ -396,3 +396,5 @@ Revision note (2026-12-03, selector): the native selection is per-harness code w
 Revision note (2026-12-03, interfaces): updated Interfaces to the implemented protocol, store and materializer shapes.
 
 Revision note (2026-12-03, hashing): append checks use inode plus a 64 KiB tail window on the worker and chunk hashes on the daemon, so no sync reads a whole log.
+
+Revision note (2026-12-03, Codex goal): Codex goal state syncs as the existing per-thread JSON (WholeFile), not as a SQLite page delta (raised by the handlers slice).
