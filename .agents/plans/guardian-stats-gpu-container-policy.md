@@ -23,7 +23,8 @@ Specifically, the user gains four observable capabilities:
 - [x] (2026-12-03 03:16Z) Milestone 2: SQLite schema migration 171 (`guardian_reviews`), store write/aggregate queries (`mj-store/src/database/guardian_stats.rs`), daemon review recording hook (`mj-session-runtime`, `mj-daemon`), and HTTP API `GET /api/v1/guardian/stats` (`mj-server`, `mj-daemon`, `mj-client`).
 - [x] (2026-12-03 03:45Z) Milestone 3: Shared settings schema (`gpu_device` dynamic GPU choices / numeric fallback, `container_permissions` choice, explicit null-choice wire round-trip), server Guardian-only GPU injection (`mj-server/src/server/settings.rs`), TUI Guardian stats chart + background fetch + GPU picker + session permission badges (`mj-tui`, `mj-cli`), and Web GuardianStatsCard + rebuilt embedded bundle (`web/`, `mj-server/src/web/dist/`).
 - [x] (2026-12-03 04:14Z) Milestone 4 (Round 1 review fixes): Fixed container Guardian policy on checkpoint resume (`controller/resume.rs`), scoped provisioning policy preservation to containers only (`controller/provisioning.rs`), mapped GPU discovery through `CUDA_VISIBLE_DEVICES` (`mj-core/src/guardian.rs`), and gated timeout Stage-2 attribution on `reached_stage2` (`standalone.rs`); overrode inaccurate `UseAcpFallback` review finding.
-- [ ] Milestone 4 (final): Round 2 `request_review` and push to `origin/master`.
+- [x] (2026-12-03 04:32Z) Milestone 4 (Round 2 review fixes): Replaced `nvidia-smi` GPU discovery with direct CUDA Driver API (`libcuda.so.1`) enumeration in `mj-github-relevance` so picker indices match CUDA logical ordinals across `CUDA_DEVICE_ORDER` and `CUDA_VISIBLE_DEVICES`, and added `UNIQUE(session_id, request_id)` + `INSERT OR IGNORE` deduplication to `guardian_reviews`.
+- [ ] Milestone 4 (final): Round 3 `request_review` and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -67,9 +68,17 @@ Specifically, the user gains four observable capabilities:
   Rationale: Avoids bumping the TCP daemon `PROTOCOL_VERSION`, gives TUI and Web identical live data and identical GPU picker behavior, and never blocks users on platforms without `nvidia-smi`.
   Date/Author: 2026-12-03 / Antigravity.
 
+- Decision: Enumerate CUDA GPUs directly via `libcuda.so.1` (`cuInit`, `cuDeviceGetCount`, `cuDeviceGet`, `cuDeviceGetName`) in `mj-github-relevance/src/onnx_runtime/runtime.rs` rather than shelling out to `nvidia-smi`.
+  Rationale: `nvidia-smi` uses PCI bus order while CUDA defaults to `FASTEST_FIRST` and applies `CUDA_VISIBLE_DEVICES`; querying the CUDA Driver API directly matches the exact ordinals ONNX Runtime's CUDA execution provider consumes without spawning a subprocess or reimplementing NVIDIA environment variable parsing.
+  Date/Author: 2026-12-03 / Antigravity.
+
+- Decision: Enforce `UNIQUE(session_id, request_id)` with `INSERT OR IGNORE` on `guardian_reviews`.
+  Rationale: Prevents duplicate counts or latency samples if a worker reconnects and replays a pending Guardian request whose verdict was lost in transit after the daemon recorded it.
+  Date/Author: 2026-12-03 / Antigravity.
+
 ## Outcomes & Retrospective
 
-To be completed after all milestones and reviews finish.
+All seven requested capabilities are implemented and verified across SQLite (`mj-store`), ONNX Runtime GPU selection (`mj-github-relevance`), container Guardian/YOLO policy (`mj-core`, `mj-controller`, `mj-server`, `mj-tui`), daemon review recording & HTTP stats API (`mj-session-runtime`, `mj-daemon`, `mj-server`, `mj-client`), and Guardian settings UI charts + GPU picker in both TUI (`mj-tui`, `mj-cli`) and Web (`web/`, rebuilt into `mj-server/src/web/dist/`). Pre-push review caught four real edge cases in Round 1 and two P2s in Round 2 (CUDA device ordering and retry deduplication), all fixed with regression tests.
 
 ## Context and Orientation
 
@@ -207,6 +216,7 @@ Targeted test evidence across all modified crates and Web UI before review:
     - `mbx test -p brokk-mjolnir dashboard`: 116 unit + 5 PTY integration tests passed.
     - `web/`: `npm run typecheck && npm test && npm run build`: passed (246 tests in 28 files; embedded bundle rebuilt in `mj-server/src/web/dist/`).
     - Round 1 review fixes validation: `mbx test -p brokk-mj-core guardian` (23 passed), `mbx test -p brokk-mj-session-runtime guardian` (4 passed), `mbx test -p brokk-mj-controller provisioning` (39 passed), `mbx test -p brokk-mj-controller resume` (55 passed).
+    - Round 2 review fixes validation: `mbx test -p brokk-mj-core -p brokk-mj-store -p brokk-mj-github-relevance -p brokk-mj-session-runtime -p brokk-mj-daemon guardian` (core 22, store 2, relevance 8 + 1 ignored, session-runtime 4, daemon 1 — all passed), `mbx test -p brokk-mj-github-relevance discover_gpu` (1 passed).
 
 ## Interfaces and Dependencies
 

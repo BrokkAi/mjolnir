@@ -15,8 +15,8 @@ pub fn record_guardian_review_at(path: &Path, record: &GuardianReviewRecord) -> 
             .context("guardian enum is not a string")
     };
     connection.execute(
-        "INSERT INTO guardian_reviews(created_at_ms,harness,stage,outcome,stage1_status,stage1_elapsed_ms) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![record.created_at_ms, record.harness.id(), label(serde_json::to_value(record.stage)?)?, label(serde_json::to_value(record.outcome)?)?, label(serde_json::to_value(record.stage1_status)?)?, record.stage1_elapsed_ms.map(i64::try_from).transpose()?],
+        "INSERT OR IGNORE INTO guardian_reviews(session_id,request_id,created_at_ms,harness,stage,outcome,stage1_status,stage1_elapsed_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![record.session_id, record.request_id, record.created_at_ms, record.harness.id(), label(serde_json::to_value(record.stage)?)?, label(serde_json::to_value(record.outcome)?)?, label(serde_json::to_value(record.stage1_status)?)?, record.stage1_elapsed_ms.map(i64::try_from).transpose()?],
     )?;
     Ok(())
 }
@@ -144,15 +144,20 @@ mod tests {
                 .providers
                 .is_empty()
         );
-        for (harness, stage, latency) in [
+        for (i, (harness, stage, latency)) in [
             (HarnessKind::Claude, Stage::Local, Some(10)),
             (HarnessKind::Codex, Stage::Stage2, Some(30)),
             (HarnessKind::Codex, Stage::Local, Some(20)),
             (HarnessKind::Claude, Stage::Stage2, None),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             record_guardian_review_at(
                 &path,
                 &GuardianReviewRecord {
+                    session_id: "session".into(),
+                    request_id: i.to_string(),
                     created_at_ms: 5,
                     harness,
                     stage,
@@ -182,5 +187,33 @@ mod tests {
             .find(|p| p.harness == "codex")
             .unwrap();
         assert_eq!(codex.p50_local_latency_ms, Some(25));
+    }
+    #[test]
+    fn guardian_stats_deduplicates_requests_per_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let mut record = GuardianReviewRecord {
+            session_id: "first".into(),
+            request_id: "request".into(),
+            created_at_ms: 1,
+            harness: HarnessKind::Codex,
+            stage: Stage::Local,
+            outcome: Outcome::Allow,
+            stage1_status: Status::Allow,
+            stage1_elapsed_ms: Some(10),
+        };
+        record_guardian_review_at(&path, &record).unwrap();
+        record.stage1_elapsed_ms = Some(100);
+        record_guardian_review_at(&path, &record).unwrap();
+        let stats = load_guardian_stats_from(&path).unwrap();
+        assert_eq!(stats.total_reviews, 1);
+        assert_eq!(stats.local_scored, 1);
+        assert_eq!(stats.avg_local_latency_ms, Some(10.0));
+        record.session_id = "second".into();
+        record_guardian_review_at(&path, &record).unwrap();
+        let stats = load_guardian_stats_from(&path).unwrap();
+        assert_eq!(stats.total_reviews, 2);
+        assert_eq!(stats.local_scored, 2);
+        assert_eq!(stats.avg_local_latency_ms, Some(55.0));
     }
 }

@@ -1816,6 +1816,8 @@ async fn execute_guardian_review(
         Err(_) => {
             record_guardian_timeout(
                 recorder.as_ref(),
+                &request.session_id,
+                &request.request_id,
                 request.harness,
                 *progress.lock().expect("Guardian progress poisoned"),
             );
@@ -1856,6 +1858,8 @@ struct GuardianReviewProgress {
 
 fn record_guardian_timeout(
     recorder: Option<&GuardianStatsRecorder>,
+    session_id: &str,
+    request_id: &str,
     harness: mj_core::config::HarnessKind,
     progress: Option<GuardianReviewProgress>,
 ) {
@@ -1863,6 +1867,8 @@ fn record_guardian_timeout(
         && progress.reached_stage2
     {
         recorder(GuardianReviewRecord {
+            session_id: session_id.to_owned(),
+            request_id: request_id.to_owned(),
             created_at_ms: chrono::Utc::now().timestamp_millis(),
             harness,
             stage: GuardianReviewStage::Stage2,
@@ -1957,6 +1963,8 @@ async fn run_guardian_review(
                 if local_allow {
                     if let Some(recorder) = &recorder {
                         recorder(GuardianReviewRecord {
+                            session_id: request.session_id.clone(),
+                            request_id: request.request_id.clone(),
                             created_at_ms: chrono::Utc::now().timestamp_millis(),
                             harness: request.harness,
                             stage: GuardianReviewStage::Local,
@@ -1992,6 +2000,8 @@ async fn run_guardian_review(
     });
     finish_guardian_utility(
         review_guardian_with_utility(&config, request, cancel).await,
+        &request.session_id,
+        &request.request_id,
         request.harness,
         recorder.as_ref(),
         status,
@@ -2002,6 +2012,8 @@ async fn run_guardian_review(
 
 fn finish_guardian_utility(
     utility: GuardianUtilityOutcome,
+    session_id: &str,
+    request_id: &str,
     harness: mj_core::config::HarnessKind,
     recorder: Option<&GuardianStatsRecorder>,
     status: GuardianStage1Status,
@@ -2031,6 +2043,8 @@ fn finish_guardian_utility(
         GuardianUtilityOutcome::Failed { error } => {
             if let Some(recorder) = recorder {
                 recorder(GuardianReviewRecord {
+                    session_id: session_id.to_owned(),
+                    request_id: request_id.to_owned(),
                     created_at_ms: chrono::Utc::now().timestamp_millis(),
                     harness,
                     stage: GuardianReviewStage::Stage2,
@@ -2050,6 +2064,8 @@ fn finish_guardian_utility(
             _ => GuardianReviewOutcomeKind::Error,
         };
         recorder(GuardianReviewRecord {
+            session_id: session_id.to_owned(),
+            request_id: request_id.to_owned(),
             created_at_ms: chrono::Utc::now().timestamp_millis(),
             harness,
             stage: GuardianReviewStage::Stage2,
@@ -2078,6 +2094,8 @@ mod guardian_stats_tests {
         };
         record_guardian_timeout(
             Some(&recorder),
+            "session",
+            "request",
             mj_core::config::HarnessKind::Codex,
             Some(progress),
         );
@@ -2085,6 +2103,8 @@ mod guardian_stats_tests {
         progress.reached_stage2 = true;
         record_guardian_timeout(
             Some(&recorder),
+            "session",
+            "request",
             mj_core::config::HarnessKind::Codex,
             Some(progress),
         );
@@ -2122,6 +2142,8 @@ mod guardian_stats_tests {
             assert!(
                 finish_guardian_utility(
                     utility,
+                    "session",
+                    "request",
                     mj_core::config::HarnessKind::Codex,
                     Some(&recorder),
                     GuardianStage1Status::EscalatedScore,
@@ -2136,6 +2158,8 @@ mod guardian_stats_tests {
                 GuardianUtilityOutcome::NoUtilityModel {
                     reason: "none".into()
                 },
+                "session",
+                "request",
                 mj_core::config::HarnessKind::Codex,
                 Some(&recorder),
                 GuardianStage1Status::Unavailable,
@@ -2149,6 +2173,8 @@ mod guardian_stats_tests {
                 GuardianUtilityOutcome::Failed {
                     error: DaemonGuardianFailure::TimedOut
                 },
+                "session",
+                "request",
                 mj_core::config::HarnessKind::Codex,
                 Some(&recorder),
                 GuardianStage1Status::Skipped,

@@ -19,6 +19,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub fn discover_gpu_devices() -> Vec<mj_core::guardian::GuardianGpuDevice> {
+    runtime::discover_gpu_devices()
+}
+
 const MODEL_FILE: &str = "onnx/onnx_fp32/model.onnx";
 const TOK_CASE: i64 = 7;
 const TOK_QUESTION: i64 = 8;

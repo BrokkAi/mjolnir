@@ -5438,7 +5438,8 @@ impl SubagentBackend for ApiBackend {
             mj_core::runtime::spawn_blocking(|| {
                 Ok(mj_core::guardian::GuardianStatsResponse {
                     stats: mj_controller::database::load_guardian_stats()?,
-                    available_gpus: mj_core::guardian::discover_gpu_devices(),
+                    available_gpus: mj_github_relevance::guardian_classifier::discover_gpu_devices(
+                    ),
                 })
             })
             .await?

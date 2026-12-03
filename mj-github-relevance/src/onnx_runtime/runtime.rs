@@ -136,6 +136,67 @@ fn select(use_gpu: bool) -> Result<Selection> {
     let _ = use_gpu;
     Ok(selected)
 }
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+fn cuda_device_name(bytes: &[u8]) -> Option<String> {
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    let name = std::str::from_utf8(&bytes[..end]).ok()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn discover_gpu_devices() -> Vec<mj_core::guardian::GuardianGpuDevice> {
+    use mj_core::guardian::GuardianGpuDevice;
+    use std::ffi::c_char;
+    type Init = unsafe extern "C" fn(u32) -> i32;
+    type Count = unsafe extern "C" fn(*mut i32) -> i32;
+    type Get = unsafe extern "C" fn(*mut i32, i32) -> i32;
+    type Name = unsafe extern "C" fn(*mut c_char, i32, i32) -> i32;
+    // SAFETY: documented CUDA driver ABI and soname. The library stays loaded
+    // while its symbols are used; pointers refer to valid writable buffers.
+    // cuInit initializes the driver API without creating a context or using VRAM.
+    unsafe {
+        let Ok(lib) = libloading::Library::new("libcuda.so.1") else {
+            return Vec::new();
+        };
+        let (Ok(init), Ok(count_devices), Ok(get), Ok(name)) = (
+            lib.get::<Init>(b"cuInit\0"),
+            lib.get::<Count>(b"cuDeviceGetCount\0"),
+            lib.get::<Get>(b"cuDeviceGet\0"),
+            lib.get::<Name>(b"cuDeviceGetName\0"),
+        ) else {
+            return Vec::new();
+        };
+        let mut count = 0;
+        if init(0) != 0 || count_devices(&mut count) != 0 || count <= 0 {
+            return Vec::new();
+        }
+        let mut devices = Vec::new();
+        for ordinal in 0..count {
+            let mut device = 0;
+            let mut buffer = [0 as c_char; 256];
+            if get(&mut device, ordinal) != 0
+                || name(buffer.as_mut_ptr(), buffer.len() as i32, device) != 0
+            {
+                return Vec::new();
+            }
+            let bytes: Vec<u8> = buffer.iter().map(|&c| c as u8).collect();
+            devices.push(GuardianGpuDevice {
+                index: ordinal as u32,
+                name: cuda_device_name(&bytes).unwrap_or_else(|| format!("CUDA GPU {ordinal}")),
+            });
+        }
+        devices
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) fn discover_gpu_devices() -> Vec<mj_core::guardian::GuardianGpuDevice> {
+    Vec::new()
+}
+
 #[cfg(windows)]
 fn directx12_available() -> bool {
     use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library};
@@ -398,6 +459,22 @@ pub(crate) fn environment(path: &Path) -> Result<ort::environment::Environment> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discover_gpu_names_and_ordinals() {
+        assert_eq!(
+            super::cuda_device_name(b"  GPU name  \0ignored"),
+            Some("GPU name".into())
+        );
+        assert_eq!(super::cuda_device_name(b"   \0"), None);
+        assert_eq!(super::cuda_device_name(b"\xff\0"), None);
+        assert_eq!(super::cuda_device_name(b""), None);
+        let devices = super::discover_gpu_devices();
+        for (ordinal, device) in devices.iter().enumerate() {
+            assert_eq!(device.index as usize, ordinal);
+            assert!(!device.name.trim().is_empty());
+        }
+    }
+
     use super::*;
     #[tokio::test]
     #[ignore = "downloads the official pinned native archives for all supported platforms"]
