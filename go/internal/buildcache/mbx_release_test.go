@@ -49,6 +49,7 @@ func newReleaseSandboxWithUnderSupport(t *testing.T, withMbx, supportsUnder bool
 			usage = "echo 'Usage: mbx clean [--under ROOT] [WORKSPACE]'"
 		}
 		contents = fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'mbx %s'; exit 0; fi\n"+
+			"if [ \"$1\" = settings ]; then exit 0; fi\n"+
 			"if [ \"$1\" = clean ] && [ \"${2:-}\" = --help ]; then\n"+
 			"%s\n"+
 			"exit 0\n"+
@@ -93,6 +94,7 @@ func (s *releaseSandbox) log() string {
 func (s *releaseSandbox) installLegacyMbx(path string) {
 	mkdirAll(s.t, filepath.Dir(path))
 	writeExecutable(s.t, path, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx 1.19.0'; exit 0; }\n"+
+		"[ \"$1\" = settings ] && exit 0\n"+
 		"printf '%%s|%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${MBX_TARGET_ROOT:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n", s.path("log")))
 }
 
@@ -206,6 +208,7 @@ func TestMbxOutputIsCapturedAfterCleanCompletes(t *testing.T) {
 	sandbox := newReleaseSandbox(t, true)
 	writeExecutable(t, sandbox.path("bin/mbx"), fmt.Sprintf(
 		"#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx %s'; exit 0; }\n"+
+			"[ \"$1\" = settings ] && exit 0\n"+
 			"echo 'clean output'\necho 'clean warning' >&2\n", MbxVersion))
 
 	result := sandbox.run(sharedRelease("/workspace/abc/app"))
@@ -234,6 +237,7 @@ func TestMbxCleanSurvivesItsInterruptedReleaseAndIsNotConfirmed(t *testing.T) {
 	// behind.
 	writeExecutable(t, sandbox.path("bin/mbx"), fmt.Sprintf(
 		"#!/bin/sh\n[ \"$1\" = --version ] && { echo 'mbx %s'; exit 0; }\n"+
+			"[ \"$1\" = settings ] && exit 0\n"+
 			": > '%s'\nwaited=0\n"+
 			"while [ ! -e '%s' ] && [ \"$waited\" -lt 3000 ]; do sleep 0.02; waited=$((waited + 1)); done\n"+
 			"printf done > '%s'/completed\nprintf 'mbx output\\n'\nprintf 'mbx warning\\n' >&2\n",
@@ -365,25 +369,46 @@ func TestSharedCacheCleanupPassesTheRecordedStoreAndTargetRootOverHostConfigurat
 
 func TestSharedCacheCleanupAlwaysNamesTheSessionsTargetRootEvenInTheCache(t *testing.T) {
 	sandbox := newReleaseSandbox(t, true)
-	// A root recorded inside the cache, and a record that predates recording
-	// the root, both release what the session wrote, wherever the host's
-	// configuration points today.
-	for _, row := range []struct {
-		recorded *string
-		expected string
-	}{
-		{stringPointer("/srv/cache/views"), "/srv/cache/views"},
-		{nil, "/srv/cache/targets"},
+	// A root recorded inside the cache releases what the session wrote,
+	// wherever the host's configuration points today.
+	release := sharedRelease("/workspace/abc/app")
+	release.store = releaseStore{shared: true, directory: "/srv/cache", targetRoot: stringPointer("/srv/cache/views")}
+	result := sandbox.run(release)
+	requireStatus(t, result, 0)
+	if got, want := sandbox.log(), "clean /workspace/abc/app|/srv/cache|/srv/cache/views|/host/xdg\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if remediation := release.remediation(); !strings.Contains(remediation, "MBX_TARGET_ROOT=/srv/cache/views mbx clean") {
+		t.Fatal(remediation)
+	}
+
+	// A legacy record (a nil target root) honors a configured host
+	// `target.root` inside the cache (such as `views`) and falls back to
+	// `<cache>/targets` when the host root is unset or escapes the cache.
+	for _, row := range [][2]string{
+		{"", "/srv/cache/targets"},
+		{"views", "/srv/cache/views"},
+		{"/srv/cache/views", "/srv/cache/views"},
+		{"/mnt/new-targets", "/srv/cache/targets"},
+		{"../outside", "/srv/cache/targets"},
+		{"/srv/cache/../outside", "/srv/cache/targets"},
 	} {
-		release := sharedRelease("/workspace/abc/app")
-		release.store = releaseStore{shared: true, directory: "/srv/cache", targetRoot: row.recorded}
-		result := sandbox.run(release)
-		requireStatus(t, result, 0)
-		log := sandbox.log()
-		if !strings.HasSuffix(log, "clean /workspace/abc/app|/srv/cache|"+row.expected+"|/host/xdg\n") {
-			t.Fatal(log)
+		configured, expected := row[0], row[1]
+		legacySandbox := newReleaseSandbox(t, true)
+		writeExecutable(t, legacySandbox.path("bin/mbx"), fmt.Sprintf(
+			"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'mbx %s'; exit 0; fi\n"+
+				"if [ \"$1\" = settings ] && [ \"$2\" = get ] && [ \"$3\" = target.root ]; then printf '%%s\\n' '%s'; exit 0; fi\n"+
+				"printf '%%s|%%s|%%s|%%s\\n' \"$*\" \"${MBX_CACHE_DIR:-}\" \"${MBX_TARGET_ROOT:-}\" \"${XDG_CONFIG_HOME:-}\" >> '%s'\n",
+			MbxVersion, configured, legacySandbox.path("log")))
+		legacy := sharedRelease("/workspace/abc/app")
+		result := legacySandbox.run(legacy)
+		if result.Status != 0 {
+			t.Fatalf("configured=%q: status %d, stdout %q, stderr %q", configured, result.Status, result.Stdout, result.Stderr)
 		}
-		if remediation := release.remediation(); !strings.Contains(remediation, "MBX_TARGET_ROOT="+row.expected+" mbx clean") {
+		if got, want := legacySandbox.log(), "clean /workspace/abc/app|/srv/cache|"+expected+"|/host/xdg\n"; got != want {
+			t.Fatalf("configured=%q: got %q, want %q", configured, got, want)
+		}
+		if remediation := legacy.remediation(); !strings.Contains(remediation, "MBX_CACHE_DIR=/srv/cache mbx clean") {
 			t.Fatal(remediation)
 		}
 	}

@@ -65,7 +65,8 @@ const failuresMaxBytes uint64 = 256 * 1024
 const FailureReportSecs uint64 = 14 * 24 * 60 * 60
 
 // `$1` mode (`native` or `shared`), `$2` the shared cache directory, `$3`
-// the session's target root (empty in `native` mode), `$4` the
+// the session's recorded target root (empty in `native` mode, or for a legacy
+// shared-cache record that predates recording in-cache target roots), `$4` the
 // old local binary root, `$5` the optional workspace root; the remaining
 // arguments are workspaces for older mbx versions.
 //
@@ -128,6 +129,23 @@ if [ -z "$mbx" ]; then
     echo 'no mbx on this host can release the shared build cache' >&2
     exit 3
 fi
+if [ "$mode" = shared ] && [ -z "$target_root" ]; then
+    configured=$(unset MBX_TARGET_ROOT; MBX_CACHE_DIR=$cache "$mbx" settings get target.root 2>/dev/null || true)
+    case "$configured" in
+        ''|..|../*|*/..|*/../*) ;;
+        /*)
+            case "${configured%/}/" in
+                "${cache%/}/"*) target_root=$configured ;;
+            esac
+            ;;
+        *)
+            target_root=${cache%/}/$configured
+            ;;
+    esac
+    if [ -z "$target_root" ]; then
+        target_root=${cache%/}/targets
+    fi
+fi
 run_mbx() {
     if [ "$mode" != shared ]; then
         "$mbx" "$@"
@@ -183,25 +201,23 @@ exit "$status"`
 // (Rust enum Store): a bare host's own mbx, with its own configuration
 // (Native), or, when shared is true, the cache directory a host's containers
 // mount at the same path, and the session's recorded target root (Shared). A
-// record that holds none predates recording the root and used
-// `<directory>/targets`.
+// legacy record with a nil root predates recording in-cache roots, so the
+// release script resolves any in-cache host `target.root` and falls back to
+// `<directory>/targets` otherwise.
 type releaseStore struct {
 	shared     bool
 	directory  string
 	targetRoot *string
 }
 
-// releaseTargetRoot is the target root release passes to mbx, so cleanup
-// reaches the state the session wrote even if the host's configuration has
-// changed since. False for a native store.
-func (s releaseStore) releaseTargetRoot() (string, bool) {
+// releaseTargetRoot is the recorded target root passed to releaseScript, or
+// nil for native hosts and legacy records that predate recording in-cache
+// roots.
+func (s releaseStore) releaseTargetRoot() *string {
 	if !s.shared {
-		return "", false
+		return nil
 	}
-	if s.targetRoot != nil {
-		return *s.targetRoot, true
-	}
-	return pathJoin(s.directory, "targets"), true
+	return s.targetRoot
 }
 
 // BuildStateRelease is the build state of workspaces Mjolnir has removed,
@@ -375,7 +391,7 @@ func (r *BuildStateRelease) command() core.CommandSpec {
 		}
 		return *value
 	}
-	targetRoot, _ := r.store.releaseTargetRoot()
+	targetRoot := text(r.store.releaseTargetRoot())
 	mode, directory := "native", ""
 	if r.store.shared {
 		mode, directory = "shared", r.store.directory
@@ -390,11 +406,11 @@ func (r *BuildStateRelease) command() core.CommandSpec {
 func (r *BuildStateRelease) remediation() string {
 	environment := ""
 	if r.store.shared {
-		root, ok := r.store.releaseTargetRoot()
-		if !ok {
-			panic("a shared store has a root")
+		if root := r.store.targetRoot; root != nil {
+			environment = fmt.Sprintf("MBX_CACHE_DIR=%s MBX_TARGET_ROOT=%s ", r.store.directory, *root)
+		} else {
+			environment = fmt.Sprintf("MBX_CACHE_DIR=%s ", r.store.directory)
 		}
-		environment = fmt.Sprintf("MBX_CACHE_DIR=%s MBX_TARGET_ROOT=%s ", r.store.directory, root)
 	}
 	commands := make([]string, 0, len(r.workspaces))
 	for _, workspace := range r.workspaces {

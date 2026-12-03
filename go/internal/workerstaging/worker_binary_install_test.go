@@ -95,11 +95,18 @@ func TestTheSessionPolicySnapshotIsReplacedWholeUnderEveryLinkedLookup(t *testin
 		}
 	}
 	file := filepath.Join(directory, "config.toml")
+	directoryInfo, err := os.Stat(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := directoryInfo.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("directory mode %o", mode)
+	}
 	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o644 {
+	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Fatalf("mode %o", mode)
 	}
 	leftovers, err := os.ReadDir(directory)

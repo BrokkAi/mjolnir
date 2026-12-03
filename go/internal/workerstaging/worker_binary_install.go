@@ -513,10 +513,11 @@ const mbxConfigScript = `set -eu
 directory=$1
 shift
 mkdir -p -- "$directory"
+chmod 700 -- "$directory"
 temporary=$(mktemp "$directory/.config.XXXXXX")
 trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
 cat > "$temporary"
-chmod 644 -- "$temporary"
+chmod 600 -- "$temporary"
 mv -f -- "$temporary" "$directory/config.toml"
 trap - EXIT HUP INT TERM
 for root in "$HOME/.config" "$@"; do
