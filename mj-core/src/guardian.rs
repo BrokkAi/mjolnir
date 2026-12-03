@@ -26,6 +26,113 @@ use std::time::Duration;
 
 use crate::config::HarnessKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianReviewStage {
+    Local,
+    Stage2,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianReviewOutcomeKind {
+    Allow,
+    Deny,
+    AcpFallback,
+    Error,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianStage1Status {
+    Allow,
+    EscalatedScore,
+    Skipped,
+    Overflow,
+    Unavailable,
+    Disabled,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardianReviewRecord {
+    pub created_at_ms: i64,
+    pub harness: HarnessKind,
+    pub stage: GuardianReviewStage,
+    pub outcome: GuardianReviewOutcomeKind,
+    pub stage1_status: GuardianStage1Status,
+    pub stage1_elapsed_ms: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardianGpuDevice {
+    pub index: u32,
+    pub name: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardianProviderStats {
+    pub harness: String,
+    pub display_name: String,
+    pub total_reviews: u64,
+    pub local_reviews: u64,
+    pub stage2_reviews: u64,
+    pub local_scored: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_local_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_local_latency_ms: Option<u64>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GuardianStats {
+    pub providers: Vec<GuardianProviderStats>,
+    pub total_reviews: u64,
+    pub local_reviews: u64,
+    pub stage2_reviews: u64,
+    pub local_scored: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_local_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_local_latency_ms: Option<u64>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GuardianStatsResponse {
+    pub stats: GuardianStats,
+    pub available_gpus: Vec<GuardianGpuDevice>,
+}
+
+pub fn parse_nvidia_smi_gpus(output: &str) -> Vec<GuardianGpuDevice> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (index, name) = line.split_once(',')?;
+            let index = index.trim().parse().ok()?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| GuardianGpuDevice {
+                index,
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Call from a blocking thread; absence of NVIDIA tooling is normal.
+pub fn discover_gpu_devices() -> Vec<GuardianGpuDevice> {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Vec::new();
+    };
+    runtime.block_on(async {
+        let mut command = tokio::process::Command::new("nvidia-smi");
+        command.args(["--query-gpu=index,name", "--format=csv,noheader"]);
+        let Ok(output) =
+            crate::subprocess::run_bounded(&mut command, usize::MAX, Duration::from_secs(2)).await
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        parse_nvidia_smi_gpus(&String::from_utf8_lossy(&output.stdout))
+    })
+}
+
 /// The synchronous Codex guardian's 90-second review budget, adopted for
 /// Mjolnir permission reviews. See the Mjolnir guardian ExecPlan.
 pub const GUARDIAN_REVIEW_TIMEOUT: Duration = Duration::from_secs(90);
@@ -1526,6 +1633,28 @@ pub fn ask_person_preface(reason: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn guardian_parse_nvidia_gpu_csv() {
+        assert_eq!(
+            super::parse_nvidia_smi_gpus(
+                "0, A100
+2, GPU, extra
+invalid
+3,
+"
+            ),
+            vec![
+                super::GuardianGpuDevice {
+                    index: 0,
+                    name: "A100".into()
+                },
+                super::GuardianGpuDevice {
+                    index: 2,
+                    name: "GPU, extra".into()
+                }
+            ]
+        );
+    }
     use super::*;
     use crate::relay::{
         RELAY_GUARDIAN_REVIEW_PROTOCOL, RELAY_PROTOCOL_VERSION, RelayRequest, RelayVersionRange,

@@ -85,6 +85,9 @@ impl SetupDialog {
     }
 
     pub(super) fn open_page(&mut self, path: Vec<String>) {
+        if path == ["guardian"] && self.path != path {
+            self.guardian_stats = GuardianStatsState::Idle;
+        }
         self.review_editor = None;
         self.path = path;
         self.combo = ComboBoxState::default();

@@ -3819,7 +3819,7 @@ pub fn target_runtime_settings_for<'a>(
                 "Session {:?} has no recorded target access settings. Restore target {:?} in config.toml once, then retry.",
                 session_id, target_template_id))
         })?;
-    let runtime = TargetRuntimeSettings::from(template);
+    let runtime = TargetRuntimeSettings::from_template_with_guardian(template, &config.guardian);
     if let Some(locator) = target {
         crate::targets::TargetLocator::try_from(crate::targets::RecordedTarget {
                 locator, runtime: Some(&runtime), session_id,

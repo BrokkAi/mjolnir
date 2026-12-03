@@ -39,6 +39,28 @@ pub use mj_client::discovery::{DetectScope, SetupDetection};
 pub use mj_client::settings::RejectedRuntime;
 pub use results::SetupLoginOutcome;
 
+#[derive(Debug, Clone)]
+enum GuardianStatsState {
+    Idle,
+    Loading,
+    Loaded(mj_core::guardian::GuardianStats),
+    Failed(String),
+}
+
+impl PartialEq for GuardianStatsState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Idle, Self::Idle) | (Self::Loading, Self::Loading) => true,
+            (Self::Failed(a), Self::Failed(b)) => a == b,
+            (Self::Loaded(a), Self::Loaded(b)) => {
+                serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+            }
+            _ => false,
+        }
+    }
+}
+impl Eq for GuardianStatsState {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupControl {
     Row(u64),
@@ -233,6 +255,9 @@ fn obviously_no_interactive_login(profile: &mj_core::config::HarnessProfile) -> 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SetupDialog {
+    guardian_stats: GuardianStatsState,
+    guardian_request: u64,
+    available_gpus: Vec<mj_core::guardian::GuardianGpuDevice>,
     generation: u64,
     original: String,
     draft: Value,
@@ -367,6 +392,9 @@ impl SetupDialog {
         static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let preferred = preferred_size(&draft);
         let mut dialog = Self {
+            guardian_stats: GuardianStatsState::Idle,
+            guardian_request: 0,
+            available_gpus: Vec::new(),
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             original,
             draft,

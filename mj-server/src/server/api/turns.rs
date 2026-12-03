@@ -503,6 +503,12 @@ pub(super) async fn usage_tree(
     Ok(Json(tree))
 }
 
+pub(super) async fn guardian_stats(
+    State(state): State<ServerState>,
+) -> Result<Json<mj_core::guardian::GuardianStatsResponse>, ApiFailure> {
+    Ok(Json(backend(&state)?.guardian_stats().await?))
+}
+
 pub(super) async fn usage_report(
     State(state): State<ServerState>,
     Query(query): Query<mj_core::usage::SessionUsageQuery>,

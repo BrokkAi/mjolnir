@@ -226,6 +226,33 @@ async fn profile_config_with_disabled_discovers_profiles_the_snapshot_omits() {
     assert_eq!(value["model"], "kimi-code/k3");
 }
 
+#[tokio::test]
+async fn guardian_stats_http_contract() {
+    let (app, _, _, _) = api_app(Arc::new(FakeBackend::default()), |_| {});
+    let denied = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/guardian/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let response = app
+        .oneshot(
+            bearer(Request::get("/api/v1/guardian/stats"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let stats: mj_core::guardian::GuardianStatsResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(stats, Default::default());
+}
+
 // HTTP contract integration: optional All and encoded profile names must reach
 // the same store query, with authentication and no caching on the report.
 #[tokio::test]

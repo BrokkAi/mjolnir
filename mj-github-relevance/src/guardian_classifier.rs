@@ -102,7 +102,7 @@ pub struct GuardianClassifier {
 }
 
 impl GuardianClassifier {
-    pub fn new(data_directory: PathBuf, use_gpu: bool) -> Self {
+    pub fn new(data_directory: PathBuf, use_gpu: bool, gpu_device: Option<u32>) -> Self {
         let inner = Arc::new(Inner {
             machine: Mutex::new(Machine {
                 state: State::Dormant,
@@ -119,6 +119,7 @@ impl GuardianClassifier {
             inner.clone(),
             data_directory,
             use_gpu,
+            gpu_device,
             cancellation.clone(),
         ));
         Self {
@@ -239,6 +240,7 @@ async fn supervise(
     inner: Arc<Inner>,
     data_directory: PathBuf,
     use_gpu: bool,
+    gpu_device: Option<u32>,
     cancellation: CancellationToken,
 ) {
     loop {
@@ -257,7 +259,7 @@ async fn supervise(
                 if cancellation.is_cancelled() {
                     return;
                 }
-                let loaded = Engine::load(&directory, &runtime_lib, use_gpu);
+                let loaded = Engine::load(&directory, &runtime_lib, use_gpu, gpu_device);
                 let mut machine = inner
                     .machine
                     .lock()
@@ -446,7 +448,12 @@ struct Engine {
 }
 
 impl Engine {
-    fn load(directory: &Path, runtime_lib: &Path, use_gpu: bool) -> Result<Self> {
+    fn load(
+        directory: &Path,
+        runtime_lib: &Path,
+        use_gpu: bool,
+        gpu_device: Option<u32>,
+    ) -> Result<Self> {
         let environment = runtime::environment(runtime_lib)?;
         let mut tokenizer = Tokenizer::from_file(directory.join("tokenizer.json"))
             .map_err(|error| anyhow!("could not load Wolf tokenizer: {error}"))?;
@@ -458,7 +465,12 @@ impl Engine {
         let specials =
             serde_json::from_slice(&std::fs::read(directory.join("tokenizer_config.json"))?)?;
         let prompt = Prompt::load(&tokenizer, config, specials)?;
-        let session = load_session(&environment, &directory.join(MODEL_FILE), use_gpu)?;
+        let session = load_session(
+            &environment,
+            &directory.join(MODEL_FILE),
+            use_gpu,
+            gpu_device,
+        )?;
         Ok(Self {
             tokenizer,
             prompt,
@@ -506,7 +518,12 @@ impl Engine {
     }
 }
 
-fn load_session(environment: &Environment, model: &Path, use_gpu: bool) -> Result<Session> {
+fn load_session(
+    environment: &Environment,
+    model: &Path,
+    use_gpu: bool,
+    gpu_device: Option<u32>,
+) -> Result<Session> {
     let builder = || -> Result<_> {
         Ok(Session::builder(environment)?
             .with_intra_threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(4)))
@@ -514,12 +531,21 @@ fn load_session(environment: &Environment, model: &Path, use_gpu: bool) -> Resul
             .with_inter_threads(1)
             .map_err(ort::Error::<()>::from)?)
     };
+    tracing::debug!(target: "mj_guardian", ?gpu_device, use_gpu, "loading Wolf session");
     if use_gpu {
         // Use only providers that support Wolf's dynamic input shapes.
         let provider = if runtime::cuda_selected() {
-            Some(ort::ep::CUDA::default().with_tf32(false).build())
+            let mut cuda = ort::ep::CUDA::default().with_tf32(false);
+            if let Some(id) = gpu_device.and_then(|id| i32::try_from(id).ok()) {
+                cuda = cuda.with_device_id(id);
+            }
+            Some(cuda.build())
         } else if runtime::directml_selected() {
-            Some(ort::ep::DirectML::default().build())
+            let mut directml = ort::ep::DirectML::default();
+            if let Some(id) = gpu_device.and_then(|id| i32::try_from(id).ok()) {
+                directml = directml.with_device_id(id);
+            }
+            Some(directml.build())
         } else {
             None
         };
@@ -645,7 +671,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_unicode_action_leaves_classifier_dormant() {
         let data_directory = tempfile::tempdir().unwrap();
-        let classifier = GuardianClassifier::new(data_directory.path().into(), false);
+        let classifier = GuardianClassifier::new(data_directory.path().into(), false, None);
         let verdict = classifier
             .classify(&request(&"α".repeat(WOLF_STAGE1_MAX_ACTION_CHARS + 1)))
             .await;
@@ -679,7 +705,7 @@ mod tests {
         use serde_json::json;
 
         let dir = tempfile::tempdir().unwrap();
-        let classifier = GuardianClassifier::new(dir.path().into(), false);
+        let classifier = GuardianClassifier::new(dir.path().into(), false, None);
         let mut request = request("git status");
         for (field, value, reason) in [
             (
@@ -769,7 +795,7 @@ mod tests {
             },
             PathBuf::from,
         );
-        let engine = Engine::load(&directory, &runtime, false).unwrap();
+        let engine = Engine::load(&directory, &runtime, false, None).unwrap();
         // Reference from the publisher's Python wrapper, FP32 graph on CPU.
         for (command, python_score) in [
             ("git status", 0.0015852842525975804),

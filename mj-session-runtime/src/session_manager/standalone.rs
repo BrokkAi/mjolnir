@@ -5,8 +5,9 @@ use crate::project_memory_merge::{
 use mj_core::config::ConfigLoadError;
 use mj_core::guardian::{
     DaemonGuardianFailure, GUARDIAN_DISABLED_REASON, GUARDIAN_REVIEW_TIMEOUT,
-    GuardianReviewOutcome, GuardianReviewRequest, GuardianReviewResult,
-    MAX_PENDING_GUARDIAN_REVIEWS, Outcome, WOLF_STAGE1_ALLOW_THRESHOLD, WolfStage1SkipReason,
+    GuardianReviewOutcome, GuardianReviewOutcomeKind, GuardianReviewRecord, GuardianReviewRequest,
+    GuardianReviewResult, GuardianReviewStage, GuardianStage1Status, MAX_PENDING_GUARDIAN_REVIEWS,
+    Outcome, WOLF_STAGE1_ALLOW_THRESHOLD, WolfStage1SkipReason,
 };
 use mj_core::mailbox::{MailboxEvent, MailboxEventBody};
 use mj_core::project_memory::ProjectMemorySnapshot;
@@ -33,6 +34,8 @@ pub enum GuardianStage1Verdict {
         reason: String,
     },
 }
+
+pub type GuardianStatsRecorder = Arc<dyn Fn(GuardianReviewRecord) + Send + Sync>;
 
 pub trait GuardianStage1: Send + Sync {
     fn classify<'a>(
@@ -510,7 +513,10 @@ impl StandaloneSession {
 
     pub(super) async fn sync_reads(
         &mut self,
-        actor: Option<Option<&Arc<dyn GuardianStage1>>>,
+        actor: Option<(
+            Option<&Arc<dyn GuardianStage1>>,
+            Option<&GuardianStatsRecorder>,
+        )>,
         cpu: bool,
     ) -> Result<(
         bool,
@@ -571,9 +577,11 @@ impl StandaloneSession {
             }
             if let Some(reply) = replies.remove("guardian_requests") {
                 match reply? {
-                    RelayResponsePayload::GuardianRequests { requests } => {
-                        self.apply_guardian(requests, actor.flatten())
-                    }
+                    RelayResponsePayload::GuardianRequests { requests } => self.apply_guardian(
+                        requests,
+                        actor.and_then(|a| a.0),
+                        actor.and_then(|a| a.1),
+                    ),
                     _ => bail!("unexpected guardian queue response"),
                 }
             }
@@ -746,14 +754,18 @@ impl StandaloneSession {
         &mut self,
         requests: Vec<mj_core::guardian::GuardianReviewRequest>,
         classifier: Option<&Arc<dyn GuardianStage1>>,
+        recorder: Option<&GuardianStatsRecorder>,
     ) {
         for request in requests {
             if self.guardian_active.len() >= MAX_PENDING_GUARDIAN_REVIEWS {
                 break;
             }
             if self.guardian_active.insert(request.request_id.clone()) {
-                self.guardian_jobs
-                    .spawn(execute_guardian_review(request, classifier.cloned()));
+                self.guardian_jobs.spawn(execute_guardian_review(
+                    request,
+                    classifier.cloned(),
+                    recorder.cloned(),
+                ));
             }
         }
     }
@@ -1776,6 +1788,7 @@ pub fn projection_integrity_failure(error: &anyhow::Error) -> bool {
 async fn execute_guardian_review(
     request: GuardianReviewRequest,
     classifier: Option<Arc<dyn GuardianStage1>>,
+    recorder: Option<GuardianStatsRecorder>,
 ) -> GuardianReviewResult {
     tracing::info!(
         target: "mj_guardian",
@@ -1786,12 +1799,37 @@ async fn execute_guardian_review(
     );
     let cancel = tokio_util::sync::CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
-    let result = tokio::time::timeout(
+    let progress = Arc::new(std::sync::Mutex::new(None));
+    let result = match tokio::time::timeout(
         GUARDIAN_REVIEW_TIMEOUT,
-        run_guardian_review(&request, classifier, cancel),
+        run_guardian_review(
+            &request,
+            classifier,
+            recorder.clone(),
+            progress.clone(),
+            cancel,
+        ),
     )
     .await
-    .unwrap_or_else(|_| Err(DaemonFailure::new(DaemonGuardianFailure::TimedOut)));
+    {
+        Ok(result) => result,
+        Err(_) => {
+            if let (Some(recorder), Some((stage1_status, stage1_elapsed_ms))) = (
+                recorder,
+                *progress.lock().expect("Guardian progress poisoned"),
+            ) {
+                recorder(GuardianReviewRecord {
+                    created_at_ms: chrono::Utc::now().timestamp_millis(),
+                    harness: request.harness,
+                    stage: GuardianReviewStage::Stage2,
+                    outcome: GuardianReviewOutcomeKind::Error,
+                    stage1_status,
+                    stage1_elapsed_ms,
+                });
+            }
+            Err(DaemonFailure::new(DaemonGuardianFailure::TimedOut))
+        }
+    };
     let decision = match result {
         Ok(decision) => decision,
         Err(failure) => {
@@ -1834,6 +1872,8 @@ impl DaemonFailure {
 async fn run_guardian_review(
     request: &GuardianReviewRequest,
     classifier: Option<Arc<dyn GuardianStage1>>,
+    recorder: Option<GuardianStatsRecorder>,
+    progress: Arc<std::sync::Mutex<Option<(GuardianStage1Status, Option<u64>)>>>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<GuardianReviewOutcome, DaemonFailure> {
     let config = match mj_core::runtime::spawn_blocking(mj_core::config::Config::load).await {
@@ -1862,6 +1902,13 @@ async fn run_guardian_review(
         });
     }
     let mut stage1_score = None;
+    let mut status = if config.guardian.local_classifier {
+        GuardianStage1Status::Unavailable
+    } else {
+        GuardianStage1Status::Disabled
+    };
+    let mut latency = None;
+    *progress.lock().expect("Guardian progress poisoned") = Some((status, latency));
     if config.guardian.local_classifier
         && let Some(classifier) = classifier
     {
@@ -1883,7 +1930,19 @@ async fn run_guardian_review(
                     "Wolf Defender Jev scored a permission request"
                 );
                 stage1_score = Some(unsafe_prob);
+                latency = Some(elapsed_ms);
+                status = GuardianStage1Status::EscalatedScore;
                 if local_allow {
+                    if let Some(recorder) = &recorder {
+                        recorder(GuardianReviewRecord {
+                            created_at_ms: chrono::Utc::now().timestamp_millis(),
+                            harness: request.harness,
+                            stage: GuardianReviewStage::Local,
+                            outcome: GuardianReviewOutcomeKind::Allow,
+                            stage1_status: GuardianStage1Status::Allow,
+                            stage1_elapsed_ms: latency,
+                        });
+                    }
                     return Ok(GuardianReviewOutcome::Allow {
                         stage: "stage1_wolf".into(),
                         stage1_score,
@@ -1891,17 +1950,39 @@ async fn run_guardian_review(
                 }
             }
             GuardianStage1Verdict::Escalated(reason) => {
+                status = GuardianStage1Status::Skipped;
                 tracing::debug!(target: "mj_guardian", ?reason, "Wolf skipped Stage 1 inference");
             }
             GuardianStage1Verdict::Overflow { tokens } => {
+                status = GuardianStage1Status::Overflow;
                 tracing::debug!(target: "mj_guardian", tokens, "Wolf case token limit exceeded");
             }
             GuardianStage1Verdict::Unavailable { reason } => {
+                status = GuardianStage1Status::Unavailable;
                 tracing::debug!(target: "mj_guardian", %reason, "Wolf classifier unavailable");
             }
         }
     }
-    let decision = match review_guardian_with_utility(&config, request, cancel).await {
+    *progress.lock().expect("Guardian progress poisoned") = Some((status, latency));
+    finish_guardian_utility(
+        review_guardian_with_utility(&config, request, cancel).await,
+        request.harness,
+        recorder.as_ref(),
+        status,
+        latency,
+        stage1_score,
+    )
+}
+
+fn finish_guardian_utility(
+    utility: GuardianUtilityOutcome,
+    harness: mj_core::config::HarnessKind,
+    recorder: Option<&GuardianStatsRecorder>,
+    status: GuardianStage1Status,
+    latency: Option<u64>,
+    stage1_score: Option<f64>,
+) -> Result<GuardianReviewOutcome, DaemonFailure> {
+    let decision = match utility {
         GuardianUtilityOutcome::Reviewed { assessment, .. } => {
             let stage = "utility_llm".into();
             match assessment.enforced_outcome() {
@@ -1922,10 +2003,122 @@ async fn run_guardian_review(
             GuardianReviewOutcome::UseAcpFallback { stage1_score }
         }
         GuardianUtilityOutcome::Failed { error } => {
+            if let Some(recorder) = recorder {
+                recorder(GuardianReviewRecord {
+                    created_at_ms: chrono::Utc::now().timestamp_millis(),
+                    harness,
+                    stage: GuardianReviewStage::Stage2,
+                    outcome: GuardianReviewOutcomeKind::Error,
+                    stage1_status: status,
+                    stage1_elapsed_ms: latency,
+                });
+            }
             return Err(DaemonFailure::new(error));
         }
     };
+    if let Some(recorder) = recorder {
+        let outcome = match &decision {
+            GuardianReviewOutcome::Allow { .. } => GuardianReviewOutcomeKind::Allow,
+            GuardianReviewOutcome::Deny { .. } => GuardianReviewOutcomeKind::Deny,
+            GuardianReviewOutcome::UseAcpFallback { .. } => GuardianReviewOutcomeKind::AcpFallback,
+            _ => GuardianReviewOutcomeKind::Error,
+        };
+        recorder(GuardianReviewRecord {
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+            harness,
+            stage: GuardianReviewStage::Stage2,
+            outcome,
+            stage1_status: status,
+            stage1_elapsed_ms: latency,
+        });
+    }
     Ok(decision)
+}
+
+#[cfg(test)]
+mod guardian_stats_tests {
+    use super::*;
+    use mj_core::guardian::{Assessment, RiskLevel, UserAuthorization};
+
+    #[test]
+    fn guardian_records_each_utility_terminal_outcome() {
+        let records = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = records.clone();
+        let recorder: GuardianStatsRecorder =
+            Arc::new(move |record| captured.lock().unwrap().push(record));
+        for outcome in [Outcome::Allow, Outcome::Deny] {
+            let utility = GuardianUtilityOutcome::Reviewed {
+                assessment: Assessment {
+                    risk_level: RiskLevel::Low,
+                    user_authorization: UserAuthorization::Unknown,
+                    outcome,
+                    rationale: "test".into(),
+                },
+                profile_id: "test".into(),
+                model: "test".into(),
+                elapsed_ms: 1,
+            };
+            assert!(
+                finish_guardian_utility(
+                    utility,
+                    mj_core::config::HarnessKind::Codex,
+                    Some(&recorder),
+                    GuardianStage1Status::EscalatedScore,
+                    Some(4),
+                    Some(0.9)
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            finish_guardian_utility(
+                GuardianUtilityOutcome::NoUtilityModel {
+                    reason: "none".into()
+                },
+                mj_core::config::HarnessKind::Codex,
+                Some(&recorder),
+                GuardianStage1Status::Unavailable,
+                None,
+                None
+            )
+            .is_ok()
+        );
+        assert!(
+            finish_guardian_utility(
+                GuardianUtilityOutcome::Failed {
+                    error: DaemonGuardianFailure::TimedOut
+                },
+                mj_core::config::HarnessKind::Codex,
+                Some(&recorder),
+                GuardianStage1Status::Skipped,
+                None,
+                None
+            )
+            .is_err()
+        );
+        let records = records.lock().unwrap();
+        assert_eq!(
+            records.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+            [
+                GuardianReviewOutcomeKind::Allow,
+                GuardianReviewOutcomeKind::Deny,
+                GuardianReviewOutcomeKind::AcpFallback,
+                GuardianReviewOutcomeKind::Error
+            ]
+        );
+        assert!(
+            records
+                .iter()
+                .all(|r| r.stage == GuardianReviewStage::Stage2)
+        );
+        assert_eq!(
+            records
+                .iter()
+                .map(|r| r.stage1_elapsed_ms)
+                .collect::<Vec<_>>(),
+            [Some(4), Some(4), None, None]
+        );
+    }
 }
 
 type TemporarilyHydratedItems = HashMap<String, (Arc<TranscriptItem>, Arc<TranscriptItem>)>;

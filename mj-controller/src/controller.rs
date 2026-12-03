@@ -1248,7 +1248,13 @@ impl Controller {
             oracle: oracle_enabled,
             notifications_ignored,
             project: project.map(std::sync::Arc::new),
-            target_runtime: Some(template.into()),
+            target_runtime: Some(
+                mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                    template,
+                    &self.config.guardian,
+                )
+                .into(),
+            ),
             // The machine is recorded with the placement, which does not exist
             // yet; provisioning fills it in when it creates the target.
             machine_id: None,

@@ -71,15 +71,15 @@
 │                                                   ││Press Tab for Sessions, then Enter on the one to open.                                                   │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
-│                                                   ││  Host / fleet  Targets  CPU          RAM                                                                ▐
-│                                                   ││  host-01       podman   unavailable                                                                     ▐
-│                                                   ││  host-02       podman   unavailable                                                                     ▐
-│                                                   ││  host-03       podman   unavailable                                                                     ▐
-│                                                   ││  host-04       podman   unavailable                                                                     ▐
-│                                                   ││  host-05       podman   unavailable                                                                     ▐
-│                                                   ││  host-06       podman   unavailable                                                                     │
-│                                                   ││  host-07       podman   unavailable                                                                     │
-│                                                   ││  host-08       podman   unavailable                                                                     │
+│                                                   ││  Host / fleet  Targets     CPU          RAM                                                             ▐
+│                                                   ││  host-01       podman [Y]  unavailable                                                                  ▐
+│                                                   ││  host-02       podman [Y]  unavailable                                                                  ▐
+│                                                   ││  host-03       podman [Y]  unavailable                                                                  ▐
+│                                                   ││  host-04       podman [Y]  unavailable                                                                  ▐
+│                                                   ││  host-05       podman [Y]  unavailable                                                                  ▐
+│                                                   ││  host-06       podman [Y]  unavailable                                                                  │
+│                                                   ││  host-07       podman [Y]  unavailable                                                                  │
+│                                                   ││  host-08       podman [Y]  unavailable                                                                  │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                                   ││ANTHROPIC                                                                                                │
@@ -111,11 +111,11 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 96 }; transcript=Rect { x
 │› ? ACP pretty name                            ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.                                                   │
 │  Question  podman  codex-1                        │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │  │ No messages yet                                │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
-│  │                                                ││  Host / fleet  Targets  CPU          RAM                                                                ▐
-│                                                   ││  host-01       podman   unavailable                                                                     │
-│                                                   ││  host-02       podman   unavailable                                                                     │
-│                                                   ││  host-03       podman   unavailable                                                                     │
-│                                                   ││  host-04       podman   unavailable                                                                     │
+│  │                                                ││  Host / fleet  Targets     CPU          RAM                                                             ▐
+│                                                   ││  host-01       podman [Y]  unavailable                                                                  │
+│                                                   ││  host-02       podman [Y]  unavailable                                                                  │
+│                                                   ││  host-03       podman [Y]  unavailable                                                                  │
+│                                                   ││  host-04       podman [Y]  unavailable                                                                  │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                                   ││ANTHROPIC                                                                                                │

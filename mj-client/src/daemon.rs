@@ -1699,6 +1699,10 @@ impl DaemonClient {
 
     /// The configuration the daemon serves. Clients use this instead of
     /// opening the daemon's `config.toml`.
+    pub async fn guardian_stats(&mut self) -> Result<mj_core::guardian::GuardianStatsResponse> {
+        self.http().await?.guardian_stats().await
+    }
+
     pub async fn config(&mut self) -> Result<Config> {
         self.http().await?.config().await
     }

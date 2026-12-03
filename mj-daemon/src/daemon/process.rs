@@ -332,7 +332,15 @@ pub(super) async fn run_daemon_runtime(
     let guardian_classifier = Arc::new(GuardianClassifier::new(
         mj_core::config::DataLayout::current().root().to_path_buf(),
         controller.config.guardian.use_gpu,
+        controller.config.guardian.gpu_device,
     ));
+    manager_control.install_guardian_stats_recorder(Arc::new(|record| {
+        mj_core::runtime::spawn_blocking(move || {
+            if let Err(error) = mj_controller::database::record_guardian_review(&record) {
+                tracing::warn!(%error, "could not record Guardian review");
+            }
+        });
+    }));
     manager_control
         .install_guardian_stage1(Arc::new(WolfGuardianStage1(guardian_classifier.clone())));
     state

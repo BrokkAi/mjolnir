@@ -1083,10 +1083,14 @@ fn configured_approvals_preserve_other_profiles_and_select_guardians() {
         enabled: false,
         local_classifier: false,
         use_gpu: false,
+        gpu_device: Some(2),
+        container_permissions: PermissionMode::Guardian,
     };
     let custom_toml = toml::to_string(&config).expect("serialize custom guardian config");
     let loaded: Config = toml::from_str(&custom_toml).expect("round-trip [guardian] settings");
     assert_eq!(loaded.guardian, config.guardian);
+    config.guardian.gpu_device = Some(i32::MAX as u32 + 1);
+    assert!(config.validate().is_err());
 
     let profile_on = HarnessProfile::new(HarnessKind::Kimi, PathBuf::from("/profiles/kimi"));
     let profile_off = HarnessProfile {
@@ -3260,6 +3264,22 @@ machine = "ec2"
     assert_eq!(runtime_kind_name(&config.targets["ec2-nitro"]), "nitro");
     assert_eq!(config.targets["ec2-nitro"].kind_name(), "ssh-nitro");
     assert!(config.targets["ec2-nitro"].execution_policy() == ExecutionPolicy::Unconstrained);
+    let guardian = GuardianConfig {
+        container_permissions: PermissionMode::Guardian,
+        ..Default::default()
+    };
+    let recorded = crate::state::TargetRuntimeSettings::from_template_with_guardian(
+        &config.targets["ec2-nitro"],
+        &guardian,
+    );
+    assert_eq!(
+        recorded.execution_policy,
+        ExecutionPolicy::ConfiguredApprovals
+    );
+    assert_eq!(
+        crate::state::TargetRuntimeSettings::from(&config.targets["ec2-nitro"]).execution_policy,
+        ExecutionPolicy::Unconstrained
+    );
     assert!(super::container_memory_is_hard_limit(
         &config.targets["ec2-nitro"]
     ));

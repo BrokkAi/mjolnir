@@ -118,6 +118,7 @@ pub(in crate::server) fn router(state: ServerState) -> Router<ServerState> {
         )
         .route("/options", get(options))
         .route("/usage/report", get(usage_report))
+        .route("/guardian/stats", get(guardian_stats))
         .route(
             "/sessions/{session_id}/config",
             axum::routing::patch(set_config),
