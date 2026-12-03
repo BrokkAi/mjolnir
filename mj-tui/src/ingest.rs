@@ -1108,7 +1108,7 @@ impl DashboardState {
     }
 
     fn apply_operation_projection(&mut self) {
-        for (session_id, operation) in &self.session_operations {
+        for (session_id, operation) in self.session_operations.iter() {
             if let Some(placeholder) = &operation.placeholder {
                 self.state
                     .sessions
@@ -1777,8 +1777,8 @@ impl DashboardState {
     }
 
     pub fn apply_checkpoint_archive_sizes(&mut self, sizes: BTreeMap<String, Option<u64>>) {
-        if self.checkpoint_archive_sizes != sizes {
-            self.checkpoint_archive_sizes = sizes;
+        if *self.checkpoint_archive_sizes != sizes {
+            self.checkpoint_archive_sizes = sizes.into();
             self.rebuild_resume_rows();
         }
     }

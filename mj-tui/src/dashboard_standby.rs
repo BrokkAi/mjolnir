@@ -1,5 +1,28 @@
 use super::*;
 
+pub(crate) fn session_verdict(
+    id: &str,
+    verdicts: &SnapshotMap<String, mj_client::runtime_feed::SessionVerdict>,
+    stopped: &SnapshotMap<String, mj_client::daemon::SessionRecordWithVerdict>,
+) -> mj_client::runtime_feed::SessionVerdict {
+    verdicts
+        .get(id)
+        .copied()
+        .or_else(|| stopped.get(id).map(|cached| cached.verdict))
+        .unwrap_or_default()
+}
+
+pub(crate) fn session_transition(
+    verdict: mj_client::runtime_feed::SessionVerdict,
+    operation: Option<&crate::ingest::SessionOperationDisplay>,
+) -> Option<SessionTransitionKind> {
+    verdict.transition.or_else(|| {
+        operation
+            .filter(|operation| operation.operation_id.is_none())
+            .and_then(|operation| operation.kind.transition_kind())
+    })
+}
+
 impl DashboardState {
     /// Records the conversation the focused pane shows, which decides which
     /// project the compact Sessions list belongs to.
@@ -80,15 +103,7 @@ impl DashboardState {
     }
 
     pub(crate) fn verdict(&self, session_id: &str) -> mj_client::runtime_feed::SessionVerdict {
-        self.session_verdicts
-            .get(session_id)
-            .copied()
-            .or_else(|| {
-                self.stopped_records
-                    .get(session_id)
-                    .map(|cached| cached.verdict)
-            })
-            .unwrap_or_default()
+        session_verdict(session_id, &self.session_verdicts, &self.stopped_records)
     }
 
     pub(crate) fn pending_local_session_operation(
@@ -104,10 +119,10 @@ impl DashboardState {
     /// A terminal request may be awaiting acknowledgement. Its local progress
     /// presentation fills the gap until the daemon publishes operation ownership.
     pub fn transition_kind(&self, session_id: &str) -> Option<SessionTransitionKind> {
-        self.verdict(session_id).transition.or_else(|| {
-            self.pending_local_session_operation(session_id)
-                .and_then(SessionOperationKind::transition_kind)
-        })
+        session_transition(
+            self.verdict(session_id),
+            self.session_operations.get(session_id),
+        )
     }
 
     /// A durable transition record that failed before it could return to an

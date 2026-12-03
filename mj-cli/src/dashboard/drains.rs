@@ -74,7 +74,6 @@ impl DashboardContext {
     /// any message arrived. The report is what lets a timer wakeup that had
     /// nothing of its own to show still draw the message that rode with it.
     pub(crate) fn drain_feeds(&mut self) -> bool {
-        self.dashboard.begin_resume_rows_batch();
         self.cancel_stale_path_input();
         self.drain_quota_updates();
         self.drain_runtime_state();
@@ -107,7 +106,6 @@ impl DashboardContext {
         let composer_completed = self.collect_prepared_startup_prompts();
         self.startup_prompts.poll(&self.dashboard_io_tx);
         let pending_completed = self.drain_dashboard_io();
-        self.dashboard.end_resume_rows_batch();
         self.load_resume_preview();
         // Collected rather than short-circuited: every feed's flag has to be
         // cleared for the next drain.

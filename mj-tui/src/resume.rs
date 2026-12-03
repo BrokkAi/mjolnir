@@ -349,8 +349,8 @@ pub(crate) enum WikiSearchState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LiveSearchState {
     Pending,
-    Answered(BTreeSet<String>),
-    Refreshing(BTreeSet<String>),
+    Answered(Arc<BTreeSet<String>>),
+    Refreshing(Arc<BTreeSet<String>>),
     Failed(String),
 }
 
@@ -482,7 +482,9 @@ impl ResumeDialog {
 
     fn can_open(&self, rows: &[ResumeRow]) -> bool {
         rows.get(self.row_index).is_some_and(|row| {
-            row.status.explanation().is_none() && row.unavailable_reason.is_none()
+            self.tab.includes(row)
+                && row.status.explanation().is_none()
+                && row.unavailable_reason.is_none()
         })
     }
 
@@ -491,7 +493,7 @@ impl ResumeDialog {
         self.tab == ResumeTab::Hel
             && rows
                 .get(self.row_index)
-                .is_some_and(|row| row.session_id().is_some())
+                .is_some_and(|row| self.tab.includes(row) && row.session_id().is_some())
     }
 
     pub(crate) fn is_scanning(&self) -> bool {
@@ -1018,13 +1020,12 @@ fn archive_details(hit: &WikiRow) -> String {
 /// query a tab lists everything it owns, newest first. With a query it lists
 /// only the rows the index returned, in the order the index ranked them, so
 /// what the dialog shows and what the history index found are the same thing. The
-/// Live tab takes the other path, [`DashboardState::live_resume_rows`], so
-/// metadata matches appear immediately and conversation matches are not
-/// restricted to the history page.
+/// Live tab uses the same build's session snapshot, so metadata matches and
+/// conversation matches are not restricted to the history page.
 fn build_resume_rows(
     config: &Config,
     state: &State,
-    dialog: &ResumeDialog,
+    dialog: &ResumeRowsQuery,
     checkpoint_archive_sizes: &BTreeMap<String, Option<u64>>,
 ) -> (Vec<ResumeRow>, [usize; ResumeTab::COUNT]) {
     let searching = !dialog.search.is_empty();
@@ -1083,81 +1084,148 @@ fn build_resume_rows(
     (rows, hits)
 }
 
-impl DashboardState {
-    /// Every session listed in a workspace, newest activity first,
-    /// narrowed by the search box's text when there is any.
-    ///
-    /// Built here rather than in [`build_resume_rows`] because what the Sessions
-    /// pane lists, and what each workspace is called, are this type's own
-    /// knowledge.
-    fn live_resume_rows(&self, dialog: &ResumeDialog) -> Vec<ResumeRow> {
-        let query = dialog.search.to_string().trim().to_lowercase();
+#[derive(Clone)]
+struct ResumeRowsQuery {
+    search: String,
+    tab: ResumeTab,
+    live_state: Option<crate::SessionStateFilter>,
+    live_search: LiveSearchState,
+    history: HistoryLoad,
+    profiles: Arc<Vec<ImportProfileOption>>,
+    wiki: Arc<Vec<WikiRow>>,
+}
+
+impl From<&ResumeDialog> for ResumeRowsQuery {
+    fn from(dialog: &ResumeDialog) -> Self {
+        Self {
+            search: dialog.search.to_string(),
+            tab: dialog.tab,
+            live_state: dialog.live_state,
+            live_search: dialog.live_search.clone(),
+            history: dialog.history.clone(),
+            profiles: dialog.profiles.clone(),
+            wiki: dialog.wiki.clone(),
+        }
+    }
+}
+
+/// Immutable inputs held by one background build.
+pub struct ResumeRowsBuild {
+    generation: u64,
+    config: Config,
+    state: State,
+    dialog: ResumeRowsQuery,
+    sizes: mj_core::snapshot_map::SharedSnapshot<BTreeMap<String, Option<u64>>>,
+    operations: mj_core::snapshot_map::SharedSnapshot<
+        BTreeMap<String, crate::ingest::SessionOperationDisplay>,
+    >,
+    moves: SnapshotMap<String, MoveOperation>,
+    verdicts: SnapshotMap<String, mj_client::runtime_feed::SessionVerdict>,
+    stopped: SnapshotMap<String, mj_client::daemon::SessionRecordWithVerdict>,
+    sources: SnapshotMap<String, mj_core::state::ProjectSourceIdentity>,
+    attention: Arc<HashMap<String, crate::AttentionLevel>>,
+    activity: Arc<HashMap<String, u64>>,
+    workspaces: BTreeMap<String, String>,
+}
+
+#[cfg_attr(test, derive(Clone))]
+pub struct ResumeRowsAnswer {
+    generation: u64,
+    rows: Vec<ResumeRow>,
+    hits: [usize; ResumeTab::COUNT],
+}
+
+impl ResumeRowsBuild {
+    fn transition(&self, id: &str) -> Option<mj_core::state::SessionTransitionKind> {
+        crate::dashboard_standby::session_transition(self.verdict(id), self.operations.get(id))
+    }
+
+    fn verdict(&self, id: &str) -> mj_client::runtime_feed::SessionVerdict {
+        crate::dashboard_standby::session_verdict(id, &self.verdicts, &self.stopped)
+    }
+
+    fn live_rows(&self) -> Vec<ResumeRow> {
+        let dialog = &self.dialog;
+        let query = dialog.search.trim().to_lowercase();
         let mut rows = self
             .state
             .sessions
             .values()
-            // Use the pane's visibility owner across every workspace, including
-            // stopped sessions that still need a person's attention.
-            .filter(|session| self.is_openable_workspace_session(session))
-            // The state filter reads the same attention level the Sessions
-            // pane's letters read, so both narrow one list the same way. It
-            // sits here, where the session id is still in hand.
             .filter(|session| {
-                dialog
+                let attention = || {
+                    self.attention
+                        .get(&session.id)
+                        .copied()
+                        .unwrap_or(crate::AttentionLevel::Inactive)
+                };
+                crate::dashboard_sessions::openable_workspace_session(
+                    session,
+                    self.state.is_subagent_session(&session.id),
+                    self.verdict(&session.id),
+                    self.transition(&session.id),
+                    attention,
+                ) && dialog
                     .live_state
-                    .is_none_or(|state| state.admits(self.attention_level(&session.id)))
+                    .is_none_or(|filter| filter.admits(attention()))
+                    && (query.is_empty() || {
+                        let source = crate::dashboard_sessions::session_project_source(
+                            session,
+                            &self.state,
+                            &self.config,
+                            &self.sources,
+                        );
+                        let branch =
+                            crate::dashboard_sessions::session_search_branch(session, &self.state);
+                        crate::dashboard_sessions::matches_session_metadata(
+                            session, &source, branch, &query,
+                        ) || self
+                            .workspaces
+                            .get(&session.workspace_id)
+                            .map(String::as_str)
+                            .unwrap_or(&session.workspace_id)
+                            .to_lowercase()
+                            .contains(&query)
+                            || dialog.live_search.matches(&session.id)
+                    })
             })
-            .filter(|session| {
-                query.is_empty()
-                    || self.session_matches_metadata(session, &query)
-                    || self
-                        .workspace_display_name(&session.workspace_id)
-                        .to_lowercase()
-                        .contains(&query)
-                    || dialog.live_search.matches(&session.id)
-            })
-            .map(|session| {
-                let workspace = self.workspace_display_name(&session.workspace_id);
-                ResumeRow {
-                    key: ResumeRowKey::Live(session.id.clone()),
-                    profile_id: session.last_profile.clone(),
-                    title: session.listed_title().to_owned(),
-                    origin: workspace.to_owned(),
-                    details: format!(
-                        "{}{}",
-                        session.project_name(&self.config),
-                        if session.publication_state().is_some() {
-                            " · Publication status unknown"
-                        } else {
-                            ""
-                        }
-                    ),
-                    // The session record's `updated_at` changes only with the
-                    // record, so for a running session it is often the
-                    // creation time. The projection's last activity is what
-                    // the Sessions pane orders by (I1-16).
-                    last_activity_ms: self
-                        .session_activity_at_ms(&session.id)
-                        .and_then(|at| i64::try_from(at).ok())
-                        .or_else(|| timestamp_ms(&session.updated_at))
-                        .unwrap_or_default(),
-                    status: ResumeRowStatus::Running,
-                    publication: session.publication_state(),
-                    natively_archived: false,
-                    unavailable_reason: None,
-                    move_recovery: None,
-                    wiki_match: dialog
-                        .live_search
-                        .matches(&session.id)
-                        .then(|| session.id.clone()),
-                    wiki_rank: None,
-                    wiki_profile: None,
-                    wiki_target: None,
-                }
+            .map(|session| ResumeRow {
+                key: ResumeRowKey::Live(session.id.clone()),
+                profile_id: session.last_profile.clone(),
+                title: session.listed_title().to_owned(),
+                origin: self
+                    .workspaces
+                    .get(&session.workspace_id)
+                    .cloned()
+                    .unwrap_or_else(|| session.workspace_id.clone()),
+                details: format!(
+                    "{}{}",
+                    session.project_name(&self.config),
+                    if session.publication_state().is_some() {
+                        " · Publication status unknown"
+                    } else {
+                        ""
+                    }
+                ),
+                last_activity_ms: self
+                    .activity
+                    .get(&session.id)
+                    .and_then(|at| i64::try_from(*at).ok())
+                    .or_else(|| timestamp_ms(&session.updated_at))
+                    .unwrap_or_default(),
+                status: ResumeRowStatus::Running,
+                publication: session.publication_state(),
+                natively_archived: false,
+                unavailable_reason: None,
+                move_recovery: None,
+                wiki_match: dialog
+                    .live_search
+                    .matches(&session.id)
+                    .then(|| session.id.clone()),
+                wiki_rank: None,
+                wiki_profile: None,
+                wiki_target: None,
             })
             .collect::<Vec<_>>();
-        // Newest first, with the key breaking ties so the order holds still
-        // between rebuilds.
         rows.sort_by(|left, right| {
             right
                 .last_activity_ms
@@ -1167,90 +1235,141 @@ impl DashboardState {
         rows
     }
 
-    /// Rebuilds the open dialog's rows from what they are derived from: the
-    /// Hel records, the scanned native sessions, the checkpoint sizes, and the
-    /// newest search answer. Every mutation of those inputs calls this.
-    /// Moving the selection only reads the rows.
-    pub fn rebuild_resume_rows(&mut self) {
-        if let Some(dirty) = &mut self.resume_rows_batch {
-            *dirty = true;
-            return;
-        }
-        let Some(dialog) = resume_dialog(&self.mode) else {
-            self.resume_rows.clear();
-            self.resume_hit_counts = [0; ResumeTab::COUNT];
-            return;
-        };
-        // The Live list answers immediately from state, but the other tabs'
-        // hit counts still come from the index while Live is selected.
-        let (history_rows, hits) = if dialog.tab == ResumeTab::Live && dialog.search.is_empty() {
+    /// Compute one answer entirely from the captured inputs.
+    pub fn build(self) -> ResumeRowsAnswer {
+        let dialog = &self.dialog;
+        let (history_rows, mut hits) = if dialog.tab == ResumeTab::Live && dialog.search.is_empty()
+        {
             (Vec::new(), [0; ResumeTab::COUNT])
         } else {
-            build_resume_rows(
-                &self.config,
-                &self.state,
-                dialog,
-                &self.checkpoint_archive_sizes,
-            )
+            build_resume_rows(&self.config, &self.state, dialog, &self.sizes)
         };
-        let rows = if dialog.tab == ResumeTab::Live {
-            self.live_resume_rows(dialog)
+        let live = if dialog.tab == ResumeTab::Live || !dialog.search.is_empty() {
+            self.live_rows()
+        } else {
+            Vec::new()
+        };
+        if !dialog.search.is_empty() {
+            hits[ResumeTab::Live.index()] = live.len();
+        }
+        let mut rows = if dialog.tab == ResumeTab::Live {
+            live
         } else {
             history_rows
         };
-        self.resume_rows = rows
-            .into_iter()
-            .filter(|row| {
-                row.session_id()
-                    .is_none_or(|id| self.transition_kind(id).is_none())
-            })
-            .collect();
-        self.resume_hit_counts = hits;
-        if !dialog.search.is_empty() {
-            self.resume_hit_counts[ResumeTab::Live.index()] = if dialog.tab == ResumeTab::Live {
-                self.resume_rows.len()
-            } else {
-                self.live_resume_rows(dialog).len()
-            };
-        }
-        for row in &mut self.resume_rows {
-            // Recovery is the settled record's offer; Enter on a running session
-            // goes to it, so a mark inviting a recovery here would not act.
+        rows.retain(|row| {
+            row.session_id()
+                .is_none_or(|id| self.transition(id).is_none())
+        });
+        for row in &mut rows {
             row.move_recovery = match (&row.key, &dialog.history) {
-                (ResumeRowKey::Hel(session_id), HistoryLoad::Loaded(history)) => history
-                    .moves
-                    .get(session_id)
-                    .or_else(|| self.move_operations.get(session_id)),
-                (ResumeRowKey::Live(session_id), _)
+                (ResumeRowKey::Hel(id), HistoryLoad::Loaded(history)) => {
+                    history.moves.get(id).or_else(|| self.moves.get(id))
+                }
+                (ResumeRowKey::Live(id), _)
                     if self
                         .state
                         .sessions
-                        .get(session_id)
+                        .get(id)
                         .is_some_and(|session| !session.state.is_active()) =>
                 {
-                    self.move_operations.get(session_id)
+                    self.moves.get(id)
                 }
                 _ => None,
             }
             .filter(|operation| operation.offers_retry())
             .cloned();
         }
-        dialog.prepare(&self.resume_rows);
-        // Background state updates can remove the selected row.
-        // Repair the key and index together so the form never points outside
-        // the freshly rebuilt list.
-        self.resync_resume_selection();
+        ResumeRowsAnswer {
+            generation: self.generation,
+            rows,
+            hits,
+        }
+    }
+}
+
+impl DashboardState {
+    /// Mark the current derived answer obsolete. A single pending build absorbs bursts.
+    pub fn rebuild_resume_rows(&mut self) {
+        self.resume_build_generation = self.resume_build_generation.wrapping_add(1);
+        self.resume_build_dirty = resume_dialog(&self.mode).is_some();
+        if !self.resume_build_dirty && !self.resume_rows.is_empty() {
+            crate::retire::retire(std::mem::take(&mut self.resume_rows));
+        }
+        if !self.resume_build_dirty {
+            self.resume_hit_counts = [0; ResumeTab::COUNT];
+        }
+        #[cfg(test)]
+        if self.resume_build_auto {
+            self.finish_resume_rows_for_test();
+        }
     }
 
-    /// Defer repeated feed updates until the entire batch has been applied.
-    pub fn begin_resume_rows_batch(&mut self) {
-        debug_assert!(self.resume_rows_batch.is_none());
-        self.resume_rows_batch = Some(false);
+    /// Capture the newest inputs only when no other build is outstanding.
+    pub fn take_resume_rows_build(&mut self) -> Option<ResumeRowsBuild> {
+        if !self.resume_build_dirty || self.resume_build_in_flight.is_some() {
+            return None;
+        }
+        let dialog = ResumeRowsQuery::from(resume_dialog(&self.mode)?);
+        let (attention, activity) = self.session_facts().resume_facts();
+        let build = ResumeRowsBuild {
+            generation: self.resume_build_generation,
+            config: (*self.config).clone(),
+            state: (*self.state).clone(),
+            dialog,
+            sizes: self.checkpoint_archive_sizes.clone(),
+            operations: (*self.session_operations).clone(),
+            moves: self.move_operations.clone(),
+            verdicts: (*self.session_verdicts).clone(),
+            stopped: self.stopped_records.clone(),
+            sources: (*self.project_sources).clone(),
+            attention,
+            activity,
+            workspaces: self.workspace_names.clone(),
+        };
+        self.resume_build_dirty = false;
+        self.resume_build_in_flight = Some(build.generation);
+        Some(build)
     }
 
-    pub fn end_resume_rows_batch(&mut self) {
-        if self.resume_rows_batch.take().unwrap_or(false) {
-            self.rebuild_resume_rows();
+    /// Accept only the latest answer and keep the selected row by key.
+    pub fn apply_resume_rows_build(
+        &mut self,
+        generation: u64,
+        result: Result<ResumeRowsAnswer, String>,
+    ) {
+        if self.resume_build_in_flight != Some(generation) {
+            if let Ok(answer) = result {
+                crate::retire::retire(answer);
+            }
+            return;
+        }
+        self.resume_build_in_flight = None;
+        match result {
+            Err(error) => {
+                self.set_failure_notice(format!("Could not build session search: {error}"))
+            }
+            Ok(answer)
+                if answer.generation == self.resume_build_generation
+                    && resume_dialog(&self.mode).is_some() =>
+            {
+                crate::retire::retire(std::mem::replace(&mut self.resume_rows, answer.rows));
+                self.resume_hit_counts = answer.hits;
+                self.resync_resume_selection();
+            }
+            Ok(answer) => crate::retire::retire(answer),
+        }
+    }
+
+    pub fn resume_rows_build_generation(build: &ResumeRowsBuild) -> u64 {
+        build.generation
+    }
+
+    #[cfg(test)]
+    fn finish_resume_rows_for_test(&mut self) {
+        if let Some(build) = self.take_resume_rows_build() {
+            let generation = build.generation;
+            self.apply_resume_rows_build(generation, Ok(build.build()));
         }
     }
 
@@ -1333,7 +1452,7 @@ impl DashboardState {
             wiki: Arc::new(Vec::new()),
             wiki_request_id: self.wiki_search_generation,
             wiki_search: WikiSearchState::Pending,
-            live_search: LiveSearchState::Answered(BTreeSet::new()),
+            live_search: LiveSearchState::Answered(Arc::new(BTreeSet::new())),
             previews: Arc::new(BTreeMap::new()),
             preview_pending: None,
             hits: Arc::new(BTreeMap::new()),
@@ -1551,9 +1670,9 @@ impl DashboardState {
             dialog.sync.status = Some(Err(error.clone()));
         }
         dialog.live_search = match result {
-            Ok(matches) => {
-                LiveSearchState::Answered(matches.into_iter().map(|hit| hit.session_id).collect())
-            }
+            Ok(matches) => LiveSearchState::Answered(Arc::new(
+                matches.into_iter().map(|hit| hit.session_id).collect(),
+            )),
             Err(error) => LiveSearchState::Failed(error),
         };
         self.rebuild_resume_rows();
@@ -1738,7 +1857,7 @@ impl DashboardState {
         dialog.wiki_request_id = self.wiki_search_generation;
         dialog.wiki_search = WikiSearchState::Pending;
         dialog.live_search = if dialog.search.value().trim().is_empty() {
-            LiveSearchState::Answered(BTreeSet::new())
+            LiveSearchState::Answered(Arc::new(BTreeSet::new()))
         } else {
             LiveSearchState::Pending
         };
@@ -1760,7 +1879,7 @@ impl DashboardState {
         {
             dialog.live_search = LiveSearchState::Refreshing(matches.clone());
         } else {
-            dialog.live_search = LiveSearchState::Refreshing(BTreeSet::new());
+            dialog.live_search = LiveSearchState::Refreshing(Arc::new(BTreeSet::new()));
         }
         Some((dialog.wiki_request_id, dialog.search.to_string()))
     }
@@ -1816,8 +1935,7 @@ impl DashboardState {
     /// Moves the dialog to one tab, and answers with what the new tab needs
     /// fetched: the arrow keys and a click on the strip both come through here.
     ///
-    /// The Live tab answers its own list immediately, while its search also
-    /// updates the index results for the other tabs in the background.
+    /// The old rows remain visible until the new tab's build completes.
     fn switch_resume_tab(&mut self, tab: ResumeTab) -> DashboardAction {
         let Mode::ResumeDialog(dialog) = &mut self.mode else {
             return DashboardAction::None;
@@ -1900,7 +2018,9 @@ impl DashboardState {
         let dialog = resume_dialog(&self.mode)?;
         let rows = self.resume_rows();
         let index = selected_index(dialog, rows.len())?;
-        rows.get(index).cloned()
+        rows.get(index)
+            .filter(|row| dialog.tab.includes(row))
+            .cloned()
     }
 
     /// Moves the preview pane when a wheel notch lands on it or a page key is
@@ -2892,6 +3012,9 @@ fn resume_list_title(
             dialog.opened_at.elapsed().as_millis(),
         ));
         spans.push(Span::raw(format!(" scanning {scanned}/{total}")));
+    }
+    if dashboard.resume_build_in_flight.is_some() || dashboard.resume_build_dirty {
+        spans.push(Span::raw(" · Updating…"));
     }
     spans.push(Span::raw(" "));
     Line::from(spans)

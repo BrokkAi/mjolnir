@@ -138,6 +138,7 @@ pub use crate::ingest::{
 pub use crate::keybinds::KeyRoute;
 pub use crate::render::sessions::{NOTICE_NAME_CELLS, fit_session_name};
 pub use crate::resume::resume_profile_placeholders;
+pub use crate::resume::{ResumeRowsAnswer, ResumeRowsBuild};
 pub use crate::setup::{DetectScope, RejectedRuntime, SetupDetection, SetupLoginOutcome};
 pub use crate::workspaces::{
     WorkspaceDraftEntry, WorkspaceManagementEntry, WorkspaceManagementOutcome,
@@ -1048,8 +1049,9 @@ pub struct DashboardState {
     /// as a whole whenever a runtime snapshot arrives, so removals clear
     /// stale row badges as well as closing the review pane.
     pub(crate) session_reviews: Tracked<BTreeMap<String, Vec<RuntimeReviewView>>>,
-    pub(crate) project_sources: Tracked<BTreeMap<String, ProjectSourceIdentity>>,
-    pub(crate) checkpoint_archive_sizes: BTreeMap<String, Option<u64>>,
+    pub(crate) project_sources: Tracked<SnapshotMap<String, ProjectSourceIdentity>>,
+    pub(crate) checkpoint_archive_sizes:
+        mj_core::snapshot_map::SharedSnapshot<BTreeMap<String, Option<u64>>>,
     /// Stopped records loaded one at a time: the row picked in the resume
     /// dialog, the session `mj go` starts in, and a session just imported.
     /// The runtime feed carries only live sessions; read both through
@@ -1062,7 +1064,8 @@ pub struct DashboardState {
     /// The daemon's verdict, delivered with its records in the same runtime frame.
     pub(crate) container_upgrade_sessions: BTreeSet<String>,
     pub(crate) failed_launch_retries: BTreeSet<String>,
-    pub(crate) session_operations: Tracked<BTreeMap<String, SessionOperationDisplay>>,
+    pub(crate) session_operations:
+        Tracked<mj_core::snapshot_map::SharedSnapshot<BTreeMap<String, SessionOperationDisplay>>>,
     /// The real composers parked in front of sessions that are not attached
     /// yet: a Starting/Resuming transition or an in-flight attach. Keyed per
     /// session so each draft stays with its row; the controller hands the
@@ -1190,9 +1193,12 @@ pub struct DashboardState {
     /// scans, and the dialog's own search. Rebuilt where those change and once
     /// a second for the activity labels; empty when no dialog is open.
     pub(crate) resume_rows: Vec<crate::resume::ResumeRow>,
-    /// Set while the dashboard drains its feeds: `Some(dirty)` defers each
-    /// `rebuild_resume_rows` to one rebuild at the end of the drain.
-    pub(crate) resume_rows_batch: Option<bool>,
+    /// One build in flight; invalidations coalesce into one newer request.
+    pub(crate) resume_build_generation: u64,
+    pub(crate) resume_build_in_flight: Option<u64>,
+    pub(crate) resume_build_dirty: bool,
+    #[cfg(test)]
+    pub(crate) resume_build_auto: bool,
     /// How many rows the current query matched on each tab, indexed by
     /// `ResumeTab::index`. All zero when nothing is typed. The Live count is
     /// the Live list's own length, metadata and conversation matches. Rebuilt beside
@@ -1404,7 +1410,7 @@ impl DashboardState {
             session_facts: RefCell::default(),
             cpu_rollups: RefCell::default(),
             session_order: RefCell::default(),
-            checkpoint_archive_sizes: BTreeMap::new(),
+            checkpoint_archive_sizes: Default::default(),
             stopped_records: Default::default(),
             unread_frontiers: Default::default(),
             notification_dismissals: Default::default(),
@@ -1490,7 +1496,11 @@ impl DashboardState {
             sessions_text: Default::default(),
             recent_commands: std::collections::VecDeque::new(),
             resume_rows: Vec::new(),
-            resume_rows_batch: None,
+            resume_build_generation: 0,
+            resume_build_in_flight: None,
+            resume_build_dirty: false,
+            #[cfg(test)]
+            resume_build_auto: true,
             resume_hit_counts: [0; crate::resume::ResumeTab::COUNT],
             session_row_areas: Vec::new(),
             project_heading_areas: Vec::new(),
