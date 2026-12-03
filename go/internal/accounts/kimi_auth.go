@@ -28,7 +28,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/BurntSushi/toml"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -105,7 +104,7 @@ func readKimiManagedProvider(path string) (kimiManagedProviderConfig, error) {
 		return kimiManagedProviderConfig{}, fmt.Errorf("decode Kimi Code configuration %s: invalid utf-8 sequence", path)
 	}
 	var document map[string]any
-	if _, err := toml.Decode(string(contents), &document); err != nil {
+	if _, err := core.DecodeTOML(string(contents), &document); err != nil {
 		return kimiManagedProviderConfig{}, fmt.Errorf("parse Kimi Code configuration %s: %w", path, err)
 	}
 	providers, _ := document["providers"].(map[string]any)

@@ -3302,7 +3302,7 @@ func parseTOMLDocument(text string) (map[string]any, error) {
 // toml's "TOML parse error" wording.
 func decodeRawTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := DecodeTOML(text, &document); err != nil {
 		var parseError toml.ParseError
 		if errors.As(err, &parseError) {
 			return nil, &tomlDocumentError{

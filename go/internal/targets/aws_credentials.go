@@ -285,7 +285,7 @@ func awsCloneRole(role *core.AwsRoleConfig) *core.AwsRoleConfig {
 // generic values, with toml's "TOML parse error" wording.
 func awsParseTOMLValue(text string) (map[string]any, error) {
 	document := map[string]any{}
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := core.DecodeTOML(text, &document); err != nil {
 		var parseError toml.ParseError
 		if errors.As(err, &parseError) {
 			return nil, fmt.Errorf("TOML parse error at line %d, column %d\n%s",

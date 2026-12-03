@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -77,7 +75,7 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 		return nil, nil
 	}
 	var document map[string]any
-	if _, err := toml.Decode(*text, &document); err != nil {
+	if _, err := core.DecodeTOML(*text, &document); err != nil {
 		return nil, fmt.Errorf("parse host mbx configuration: %w", err)
 	}
 	section, ok := document[table].(map[string]any)

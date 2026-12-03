@@ -114,3 +114,24 @@ func TestAMalformedConfigurationIsRefusedWithoutQuotingIt(t *testing.T) {
 		t.Fatal(message)
 	}
 }
+
+// No Rust counterpart: Rust reads the host configuration with toml 0.8,
+// which implements TOML 1.0 and refuses the syntax TOML 1.1 added; the Go
+// decoder must refuse it as well instead of rewriting the document.
+func TestTOML11SyntaxInTheHostConfigurationIsRefusedAsToml08RefusesIt(t *testing.T) {
+	for _, text := range []string{
+		"cache_dir = \"/cache\"\nwhen = 07:32\n",
+		"cache_dir = \"/cache\"\nwhen = 1979-05-27T07:32Z\n",
+		"cache_dir = \"/cache\"\ntarget = {root = \"views\",}\n",
+		"cache_dir = \"/cache\"\nname = \"\\e\"\n",
+		"cache_dir = \"/cache\"\nname = \"\\xff\"\n",
+	} {
+		_, err := configurationReconcileContainerConfig(text, configurationRecorded(nil))
+		if err == nil {
+			t.Fatalf("%q was accepted", text)
+		}
+		if message := alternate(err); message != "the host mbx configuration is not valid TOML (line 2)" {
+			t.Fatalf("%q: %s", text, message)
+		}
+	}
+}

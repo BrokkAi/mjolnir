@@ -879,7 +879,7 @@ type mbxStorageConfig struct{ cache, targetRoot *string }
 func parseStorageConfig(text string) (mbxStorageConfig, error) {
 	var document map[string]any
 	var config mbxStorageConfig
-	if _, err := toml.Decode(text, &document); err != nil {
+	if _, err := core.DecodeTOML(text, &document); err != nil {
 		var parseErr toml.ParseError
 		if errors.As(err, &parseErr) && parseErr.Position.Line > 0 {
 			return config, fmt.Errorf("parse mbx storage configuration at line %d: invalid TOML", parseErr.Position.Line)
