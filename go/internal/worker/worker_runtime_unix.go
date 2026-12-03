@@ -3434,6 +3434,65 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					return err
 				}
 				continue
+			case core.RelayRequestReadRetiredLogins, core.RelayRequestAckRetiredLogin:
+				// Share the credential admission boundary: Hold sets its state
+				// then drains this guard before preservation/commit. An ack can
+				// never delete a receipt while a reload is committing it.
+				_, releaseRetired := credentials.read()
+				observer := relay.Observe()
+				held := observer.inPlaceMoveHoldActive()
+				observer.Unlock()
+				root := relayRoot
+				type answered struct {
+					payload core.RelayResponsePayload
+					err     error
+				}
+				result, joinErr := core.SpawnBlocking(func() answered {
+					if held {
+						if _, reading := request.(core.RelayRequestReadRetiredLogins); !reading {
+							return answered{err: errors.New("reload holds retired login acknowledgements")}
+						}
+						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: []core.RetiredLoginSnapshot{}}}
+					}
+					switch request := request.(type) {
+					case core.RelayRequestReadRetiredLogins:
+						logins, err := readRetiredLogins(root)
+						if err != nil {
+							return answered{err: err}
+						}
+						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: logins}}
+					case core.RelayRequestAckRetiredLogin:
+						if err := ackRetiredLogin(root, request.ID); err != nil {
+							return answered{err: err}
+						}
+						return answered{payload: core.RelayResponsePayloadRetiredLoginAcknowledged{}}
+					}
+					panic("unreachable")
+				}).Join(context.Background())
+				failure := result.err
+				if joinErr != nil {
+					failure = fmt.Errorf("retired login task stopped: %w", joinErr)
+				}
+				var body core.RelayResponseBody
+				if failure != nil {
+					body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
+						Code:      core.RelayErrorCodeInternal,
+						Message:   "retired login operation failed: " + failure.Error(),
+						Retryable: true,
+					}}
+				} else {
+					body = core.RelayResponseBodyOk{Payload: result.payload}
+				}
+				err := writeLoggedResponse(writer, &core.RelayResponseEnvelope{
+					RequestID:       envelope.RequestID,
+					ProtocolVersion: envelope.ProtocolVersion,
+					Body:            body,
+				}, sessionID, "retired_login")
+				releaseRetired()
+				if err != nil {
+					return err
+				}
+				continue
 			case core.RelayRequestCredentialState, core.RelayRequestAwsCredentialsState,
 				core.RelayRequestInstallAwsCredentials, core.RelayRequestRemoveAwsCredentials,
 				core.RelayRequestAwsCredentialsScope, core.RelayRequestSlopcopLoginState,

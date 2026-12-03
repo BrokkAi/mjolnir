@@ -227,7 +227,18 @@ func commitPendingReload(root string, pending *core.PendingInPlaceReload) error 
 	if err != nil {
 		return err
 	}
-	return atomicPrivateWriteNoSyncDir(filepath.Join(root, core.PendingReloadFile), data)
+	if err := atomicPrivateWriteNoSyncDir(filepath.Join(root, core.PendingReloadFile), data); err != nil {
+		return err
+	}
+	// Commit before capture: after any later failure, startup must roll
+	// forward before a source writer can run again. A pre-commit
+	// preparation failure must not leave a write-once receipt that a retry
+	// could reuse after rotation.
+	if err := core.SyncDirectory(root); err != nil {
+		return err
+	}
+	_, err = preserveRetiredLogin(root, pending)
+	return err
 }
 
 // syncPendingReloadDir makes the write-ahead record's rename durable.
@@ -336,6 +347,10 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 	if err != nil {
 		return manifest, err
 	}
+	retired, err := preserveRetiredLogin(root, pending)
+	if err != nil {
+		return manifest, err
+	}
 	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
 	home := manifest.TargetProfileHome
 	if !filepath.IsAbs(home) {
@@ -359,6 +374,9 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 		relative, err := reloadRelative(clear)
 		if err != nil {
 			return manifest, err
+		}
+		if core.IsWithin(filepath.Join(root, retiredLoginsDir), filepath.Join(home, relative)) {
+			return manifest, errors.New("reload would clear retired logins")
 		}
 		if parent := filepath.Dir(relative); parent != "." {
 			if err := core.RejectSymlinks(home, parent, true); err != nil {
@@ -432,6 +450,9 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 			return manifest, err
 		}
 	}
+	if err := reconcileRetiredLogin(candidate, home, &retired); err != nil {
+		return manifest, err
+	}
 	for _, name := range []string{"ownership.json", "launch.json"} {
 		data, err := os.ReadFile(filepath.Join(candidate, name))
 		if err != nil {
@@ -480,6 +501,18 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 	}
 	if err := os.RemoveAll(candidate); err != nil {
 		return manifest, err
+	}
+	if retired.Login == nil {
+		path, err := retiredLoginPath(root, pending.OperationID)
+		if err != nil {
+			return manifest, err
+		}
+		if err := os.Remove(path); err != nil {
+			return manifest, err
+		}
+		if err := core.SyncDirectory(filepath.Join(root, retiredLoginsDir)); err != nil {
+			return manifest, err
+		}
 	}
 	return manifest, nil
 }
@@ -540,4 +573,220 @@ func RollForwardPendingReloadIfAny(root string) (*string, error) {
 		return nil, err
 	}
 	return operation, nil
+}
+
+const retiredLoginsDir = "retired-logins"
+
+// retiredLoginRecord is a reload's write-once retirement receipt.
+type retiredLoginRecord struct {
+	OperationID string `json:"operation_id"`
+	StoreID     string `json:"store_id"`
+	// Login is persisted as null too: replay must never capture destination
+	// bytes.
+	Login *core.RetiredLoginSnapshot `json:"login"`
+}
+
+func (r *retiredLoginRecord) UnmarshalJSON(data []byte) error {
+	type plain retiredLoginRecord
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for _, field := range []string{"operation_id", "store_id"} {
+		if _, ok := members[field]; !ok {
+			return fmt.Errorf("missing field `%s`", field)
+		}
+	}
+	return json.Unmarshal(data, (*plain)(r))
+}
+
+func retiredLoginPath(root, id string) (string, error) {
+	if err := core.ValidateCandidateID(id); err != nil {
+		return "", err
+	}
+	relative := filepath.Join(retiredLoginsDir, id+".json")
+	if err := core.RejectSymlinks(root, relative, true); err != nil {
+		return "", err
+	}
+	return filepath.Join(root, relative), nil
+}
+
+func preserveRetiredLogin(root string, pending *core.PendingInPlaceReload) (retiredLoginRecord, error) {
+	path, err := retiredLoginPath(root, pending.OperationID)
+	if err != nil {
+		return retiredLoginRecord{}, err
+	}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		var record retiredLoginRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return retiredLoginRecord{}, err
+		}
+		if record.OperationID != pending.OperationID || record.StoreID != pending.ExpectedStoreID {
+			return retiredLoginRecord{}, errors.New("retired login receipt identity mismatch")
+		}
+		return record, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return retiredLoginRecord{}, err
+	}
+	var login *core.RetiredLoginSnapshot
+	ownershipData, err := os.ReadFile(filepath.Join(root, "ownership.json"))
+	switch {
+	case err == nil:
+		var ownership core.WorkerOwnership
+		if err := json.Unmarshal(ownershipData, &ownership); err != nil {
+			return retiredLoginRecord{}, err
+		}
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+		if err != nil {
+			return retiredLoginRecord{}, err
+		}
+		bytes, err := core.ReadHarvestableCopiedLogin(launch.Harness, launch.HarnessHome)
+		if err != nil {
+			return retiredLoginRecord{}, err
+		}
+		if bytes != nil {
+			relative, ok := core.CopiedLoginRelativePath(launch.Harness)
+			if !ok {
+				panic("harvested login has a descriptor")
+			}
+			login = &core.RetiredLoginSnapshot{
+				ID:                pending.OperationID,
+				ProfileID:         ownership.ProfileID,
+				Harness:           launch.Harness,
+				StoreID:           pending.ExpectedStoreID,
+				LoginRelativePath: relative,
+				Bytes:             bytes,
+			}
+		}
+	// Legacy workers may not have an ownership marker.
+	case !errors.Is(err, fs.ErrNotExist):
+		return retiredLoginRecord{}, err
+	}
+	record := retiredLoginRecord{OperationID: pending.OperationID, StoreID: pending.ExpectedStoreID, Login: login}
+	if err := reloadDirectory(filepath.Join(root, retiredLoginsDir)); err != nil {
+		return retiredLoginRecord{}, err
+	}
+	encoded, err := core.SerdeJSON(record)
+	if err != nil {
+		return retiredLoginRecord{}, err
+	}
+	if err := atomicPrivateWrite(path, encoded); err != nil {
+		return retiredLoginRecord{}, err
+	}
+	if err := core.SyncDirectory(root); err != nil {
+		return retiredLoginRecord{}, err
+	}
+	return record, nil
+}
+
+// readRetiredLogins is a connection-only read; a WAL in flight cannot be
+// acknowledged before replay. (Rust compiles it for Unix and tests.)
+func readRetiredLogins(root string) ([]core.RetiredLoginSnapshot, error) {
+	logins := []core.RetiredLoginSnapshot{}
+	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+		return logins, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if err := core.RejectSymlinks(root, retiredLoginsDir, true); err != nil {
+		return nil, err
+	}
+	directory := filepath.Join(root, retiredLoginsDir)
+	entries, err := os.ReadDir(directory)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return logins, nil
+	case err != nil:
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		extension := filepath.Ext(name)
+		if extension != ".json" || strings.TrimSuffix(name, extension) == "" {
+			continue
+		}
+		if !entry.Type().IsRegular() {
+			return nil, errors.New("retired login is not a regular file")
+		}
+		data, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			return nil, err
+		}
+		var record retiredLoginRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return nil, err
+		}
+		expected, err := retiredLoginPath(root, record.OperationID)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Join(directory, name) != expected {
+			return nil, errors.New("retired login filename mismatch")
+		}
+		if record.Login != nil {
+			logins = append(logins, *record.Login)
+		}
+	}
+	slices.SortFunc(logins, func(a, b core.RetiredLoginSnapshot) int { return strings.Compare(a.ID, b.ID) })
+	return logins, nil
+}
+
+// ackRetiredLogin removes the receipt of a retired login the daemon has
+// adopted. (Rust compiles it for Unix and tests.)
+func ackRetiredLogin(root, id string) error {
+	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
+		return errors.New("reload is still committing")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	path, err := retiredLoginPath(root, id)
+	if err != nil {
+		return err
+	}
+	switch err := os.Remove(path); {
+	case err == nil:
+		return core.SyncDirectory(filepath.Join(root, retiredLoginsDir))
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	default:
+		return err
+	}
+}
+
+func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord) error {
+	login := record.Login
+	if login == nil {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(candidate, "ownership.json"))
+	if err != nil {
+		return err
+	}
+	var ownership core.WorkerOwnership
+	if err := json.Unmarshal(data, &ownership); err != nil {
+		return err
+	}
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
+	if err != nil {
+		return err
+	}
+	if ownership.ProfileID != login.ProfileID || launch.Harness != login.Harness {
+		return nil
+	}
+	bytes, err := core.ReadCopiedLogin(login.Harness, home)
+	if err != nil || bytes == nil {
+		return err
+	}
+	live := core.CredentialSnapshotOf(login.Harness, bytes)
+	retired := core.CredentialSnapshotOf(login.Harness, login.Bytes)
+	if core.Reconcile(&live, &retired) == core.SyncActionPull {
+		if err := core.RejectSymlinks(home, login.LoginRelativePath, false); err != nil {
+			return err
+		}
+		path := filepath.Join(home, login.LoginRelativePath)
+		return atomicPrivateWrite(path, core.CredentialCopyForHarness(login.Harness, login.Bytes))
+	}
+	return nil
 }

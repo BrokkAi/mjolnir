@@ -64,6 +64,12 @@ func stagedReloadSetup(t *testing.T, root string) (*RelayCell, core.WorkerLaunch
 	launch.SessionID = "session-1"
 	operation := "move"
 	launch.AcceptedReloadOperationID = &operation
+	if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ownership.json"), []byte(`{"version":3,"session_id":"session-1","profile_id":"source","bundle_id":"bundle","target_template_id":"target"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return relay, launch, store
 }
 
@@ -79,7 +85,7 @@ func stagedReloadStage(t *testing.T, root string, launch core.WorkerLaunchConfig
 	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), []byte("destination ownership"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), []byte(`{"version":3,"session_id":"session-1","profile_id":"destination","bundle_id":"bundle","target_template_id":"target"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	manifest, err := json.Marshal(core.ReloadCandidateManifest{

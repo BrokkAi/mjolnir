@@ -2183,3 +2183,142 @@ func credentialsValueEqual(left, right reflect.Value) bool {
 	// Functions and channels have no value equality; Rust's types hold none.
 	return false
 }
+
+// CopiedLoginRelativePath is where a copied native login which may rotate a
+// grant lives in a staged home, or false when the harness has none. Paths
+// come from the harness configuration; database exports are push-only.
+func CopiedLoginRelativePath(kind HarnessKind) (string, bool) {
+	switch kind {
+	case HarnessKindOpenCode, HarnessKindDsh:
+		return "", false
+	}
+	return kind.CredentialFileName(), true
+}
+
+// HarvestableLoginBytes reports whether bytes are a copied login worth
+// harvesting: a valid payload which, for a harness whose copies omit the
+// refresh grant, still holds one.
+func HarvestableLoginBytes(kind HarnessKind, bytes []byte) (bool, error) {
+	if _, ok := CopiedLoginRelativePath(kind); !ok {
+		return false, nil
+	}
+	if err := ValidateCredentialPayload(kind, bytes); err != nil {
+		return false, err
+	}
+	return !kind.CopiesOmitRefreshToken() || CredentialHoldsRefreshToken(kind, bytes), nil
+}
+
+// ReadCopiedLogin reads only a copied regular file, never a shared login or
+// linked home. Nil without an error when there is none.
+func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
+	relative, ok := CopiedLoginRelativePath(kind)
+	if !ok {
+		return nil, nil
+	}
+	path := home
+	components := append([]string{""}, strings.Split(relative, "/")...)
+	for index, component := range components {
+		if index > 0 {
+			path = filepath.Join(path, component)
+		}
+		metadata, err := os.Lstat(path)
+		switch {
+		case err == nil && metadata.Mode()&fs.ModeSymlink != 0:
+			return nil, nil
+		case err == nil:
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil
+		default:
+			return nil, err
+		}
+	}
+	metadata, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !metadata.Mode().IsRegular() {
+		return nil, nil
+	}
+	return os.ReadFile(path)
+}
+
+// ReadHarvestableCopiedLogin: a retired source must still hold a refresh
+// grant when its harness strips grants from ordinary copies. Destination
+// copies may legitimately be stripped.
+func ReadHarvestableCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
+	bytes, err := ReadCopiedLogin(kind, home)
+	if err != nil || bytes == nil {
+		return nil, err
+	}
+	harvestable, err := HarvestableLoginBytes(kind, bytes)
+	if err != nil || !harvestable {
+		return nil, err
+	}
+	return bytes, nil
+}
+
+// RetiredLoginSnapshot is a secret, connection-only retired login. Never put
+// this in relay observations. Bytes serialize as serde writes a Vec<u8>: an
+// array of numbers.
+type RetiredLoginSnapshot struct {
+	ID                string      `json:"id"`
+	ProfileID         string      `json:"profile_id"`
+	Harness           HarnessKind `json:"harness"`
+	StoreID           string      `json:"store_id"`
+	LoginRelativePath string      `json:"login_relative_path"`
+	Bytes             []byte      `json:"bytes"`
+}
+
+func (s RetiredLoginSnapshot) MarshalJSON() ([]byte, error) {
+	numbers := make([]uint16, len(s.Bytes))
+	for i, b := range s.Bytes {
+		numbers[i] = uint16(b)
+	}
+	type plain RetiredLoginSnapshot
+	return json.Marshal(struct {
+		plain
+		Bytes []uint16 `json:"bytes"`
+	}{plain: plain(s), Bytes: numbers})
+}
+
+func (s *RetiredLoginSnapshot) UnmarshalJSON(data []byte) error {
+	type plain RetiredLoginSnapshot
+	var aux struct {
+		plain
+		Bytes json.RawMessage `json:"bytes"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	for _, field := range []string{"id", "profile_id", "harness", "store_id", "login_relative_path", "bytes"} {
+		if _, ok := members[field]; !ok {
+			return fmt.Errorf("missing field `%s`", field)
+		}
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(aux.Bytes, &raw); err != nil || raw == nil {
+		return errors.New("invalid type: expected a sequence of bytes")
+	}
+	bytes := make([]byte, len(raw))
+	for i, item := range raw {
+		if err := json.Unmarshal(item, &bytes[i]); err != nil {
+			return err
+		}
+	}
+	*s = RetiredLoginSnapshot(aux.plain)
+	s.Bytes = bytes
+	return nil
+}
+
+// String is Rust's Debug, which leaves the login out.
+func (s RetiredLoginSnapshot) String() string {
+	return fmt.Sprintf("RetiredLoginSnapshot { id: %s, profile_id: %s, harness: %s, .. }",
+		RustDebugString(s.ID), RustDebugString(s.ProfileID), harnessKindDebug(s.Harness))
+}
+
+// GoString keeps %#v from printing the login.
+func (s RetiredLoginSnapshot) GoString() string { return s.String() }

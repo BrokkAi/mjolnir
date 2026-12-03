@@ -1241,6 +1241,73 @@ func TestReleasingInPlaceMoveHoldWakesDispatch(t *testing.T) {
 	}
 }
 
+func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T) {
+	temp := t.TempDir()
+	root := temp
+	if err := os.Mkdir(filepath.Join(root, "retired-logins"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := json.Marshal(map[string]string{"secret": strings.Repeat("x", 70000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := core.RetiredLoginSnapshot{
+		ID:                "move",
+		ProfileID:         "source",
+		Harness:           core.HarnessKindCodex,
+		StoreID:           "store",
+		LoginRelativePath: "auth.json",
+		Bytes:             secret,
+	}
+	record, err := json.Marshal(retiredLoginRecord{OperationID: "move", StoreID: "store", Login: &login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "retired-logins/move.json"), record, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relay := preparationTestRelay(t, root)
+	guard := relay.Lock()
+	before := guard.OperationalState()
+	guard.Unlock()
+	server, client := runtimeUnixStreamPair(t)
+	wake := newDispatchWakeChannel()
+	fatal := make(chan error, 1)
+	credentials := newSharedCredentials(credentialEndpointResult{err: errors.New("no login")})
+	handler := core.Spawn(func() error {
+		return serveClientWithSharedCredentials(context.Background(), server, relay, wake, credentials, defaultConnectionRuntime(), fatal)
+	})
+	reader := bufio.NewReader(client)
+	runtimeUnixSend(t, client, "read-retired", core.RelayRequestReadRetiredLogins{})
+	payload, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || !reflect.DeepEqual(payload.Logins, []core.RetiredLoginSnapshot{login}) {
+		t.Fatalf("read retired logins = %v", payload.Logins)
+	}
+	runtimeUnixSend(t, client, "ack-retired", core.RelayRequestAckRetiredLogin{ID: "move"})
+	if _, ok := runtimeUnixReceive(t, reader, client).Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatal("the acknowledgement failed")
+	}
+	if _, err := os.Stat(filepath.Join(root, "retired-logins/move.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the receipt survived its acknowledgement: %v", err)
+	}
+	guard = relay.Lock()
+	after := guard.OperationalState()
+	guard.Unlock()
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("retired login requests changed relay state:\n%#v\n%#v", after, before)
+	}
+	if core.RelayRequestSupportedAt(core.RelayRequestReadRetiredLogins{}, 92) {
+		t.Fatal("read_retired_logins is supported at protocol 92")
+	}
+	if core.RelayRequestSupportedAt(core.RelayRequestAckRetiredLogin{ID: "move"}, 92) {
+		t.Fatal("ack_retired_login is supported at protocol 92")
+	}
+	_ = client.CloseWrite()
+	if err, joinErr := handler.Join(context.Background()); err != nil || joinErr != nil {
+		t.Fatalf("handler: %v %v", err, joinErr)
+	}
+}
+
 func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testing.T) {
 	temp := t.TempDir()
 	profile := filepath.Join(temp, "profile")

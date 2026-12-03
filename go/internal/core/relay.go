@@ -253,7 +253,10 @@ const (
 	RelayStagedInPlaceReloadProtocol uint32 = 91
 	// 92 adds the unified `search_history` history query.
 	RelaySearchHistoryProtocol uint32 = 92
-	RelayProtocolVersion       uint32 = RelaySearchHistoryProtocol
+	// 93 preserves retired copied logins and obeys planned native-session
+	// identity.
+	RelayRetiredLoginAndContinuityProtocol uint32 = 93
+	RelayProtocolVersion                   uint32 = RelayRetiredLoginAndContinuityProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

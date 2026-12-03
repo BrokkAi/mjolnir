@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2115,8 +2116,20 @@ for line in sys.stdin:
 }
 
 func TestReloadLaunchConfigSpawnsUpdatedCommandArgsAndWritesSupervisorSpec(t *testing.T) {
+	exercisePlannedReloadContinuity(t, nil, false)
+	initial := "ses-initial"
+	exercisePlannedReloadContinuity(t, &initial, false)
+}
+
+func exercisePlannedReloadContinuity(t *testing.T, resume *string, failRetirement bool) {
+	t.Helper()
 	_ = harnessinstall.InitializeFromParent()
 	temp := t.TempDir()
+	if failRetirement {
+		if err := os.WriteFile(filepath.Join(temp, "fail-retirement"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	bridgeScript := func(sessionID string) string {
 		return fmt.Sprintf(`
 import json, sys
@@ -2129,17 +2142,23 @@ for line in sys.stdin:
     with Path("%[1]s-methods").open("a") as methods:
         methods.write(m + "\n")
     if m == "initialize":
-        res = {"protocolVersion": 1}
-    elif m == "session/new":
+        res = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+    elif m in ("session/new", "session/load"):
         res = {"sessionId": "%[1]s", "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}, {"id": "agent-full-access", "name": "Full access"}]}}
     else:
         res = {}
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+if "%[1]s" == "ses-initial":
+    Path("auth.json").write_text(json.dumps({"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"retired-grant"}}))
+    if Path("fail-retirement").exists(): sys.exit(1)
 `, sessionID)
 	}
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.Cwd = temp
 	spec.Harness = core.HarnessKindCodex
+	resumeInitial := "ses-initial"
+	spec.ResumeSession = &resumeInitial
+	spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
 	spec.Command = "python3"
 	spec.Args = []string{"-u", "-c", bridgeScript("ses-initial")}
 
@@ -2154,7 +2173,12 @@ for line in sys.stdin:
 	nextLaunch := launchConfig(temp)
 	nextLaunch.Cwd = temp
 	nextLaunch.Harness = core.HarnessKindCodex
-	nextLaunch.NativeSessionID = nil
+	if resume != nil {
+		nativeSessionID := *resume
+		nextLaunch.NativeSessionID = &nativeSessionID
+	} else {
+		nextLaunch.NativeSessionID = nil
+	}
 	nextCommand := "python3"
 	nextArgs := []string{"-u", "-c",
 		"from pathlib import Path\nPath('replacement-spawned').touch()\n" + bridgeScript("ses-reloaded")}
@@ -2162,6 +2186,45 @@ for line in sys.stdin:
 	nextSupervisor := AcpSupervisorSpecFrom(&nextLaunch)
 	nextSupervisor.Command = nextCommand
 	nextSupervisor.Args = slices.Clone(nextArgs)
+	// Candidate preparation precedes the source's final refresh on stdin EOF.
+	candidate := filepath.Join(temp, "reload-candidates", "continuity")
+	if err := os.MkdirAll(filepath.Join(candidate, "profile"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := []byte(`{"last_refresh":"2026-11-24T00:00:00Z","tokens":{"refresh_token":"stale-grant"}}`)
+	for _, path := range []string{filepath.Join(temp, "auth.json"), filepath.Join(candidate, "profile", "auth.json")} {
+		if err := os.WriteFile(path, stale, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{filepath.Join(temp, "launch.json"), filepath.Join(candidate, "launch.json")} {
+		if err := nextLaunch.Write(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownership := []byte(`{"version":3,"session_id":"session","profile_id":"source","bundle_id":"bundle","target_template_id":"target"}`)
+	for _, path := range []string{filepath.Join(temp, "ownership.json"), filepath.Join(candidate, "ownership.json")} {
+		if err := os.WriteFile(path, ownership, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest, err := json.Marshal(core.ReloadCandidateManifest{
+		OperationID:       "continuity",
+		ExpectedStoreID:   "store",
+		CandidateID:       "continuity",
+		Harness:           core.HarnessKindCodex,
+		TargetProfileHome: temp,
+		ClearPaths:        []string{"auth.json"},
+		ProtectedPaths:    []string{},
+		SharedLogin:       nil,
+		ClearGithubToken:  false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "manifest.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	resolution := make(chan ReloadResolution, 1)
 	requests <- CommandRequestReloadLaunchConfig{
 		Environment:           nextLaunch.Environment,
@@ -2182,6 +2245,41 @@ for line in sys.stdin:
 		Resolved: newReloadAck(resolution),
 	}
 
+	if failRetirement {
+		outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should resolve")
+		if outcome.Kind != ReloadResolutionRefusedBeforeCommit || !strings.Contains(outcome.Message, "retirement") {
+			t.Fatalf("a failed retirement must refuse before commit: %+v", outcome)
+		}
+		if _, err := runtime.wait(t, ioTimeout, "the runtime did not end"); err == nil {
+			t.Fatal("the runtime ended without the retirement failure")
+		}
+		if _, err := os.Stat(candidate); err != nil {
+			t.Fatalf("the candidate is gone: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(temp, core.PendingReloadFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the reload committed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(temp, "retired-logins")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a retirement receipt was written: %v", err)
+		}
+		live, err := os.ReadFile(filepath.Join(temp, "auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(live), "retired-grant") {
+			t.Fatalf("live login %s", live)
+		}
+		for {
+			event, closed, timedOut := acpTestsNext(events, runtime, 0)
+			if closed || timedOut {
+				break
+			}
+			if _, restarting := event.(core.RuntimeEventHarnessRestarting); restarting {
+				t.Fatal("a failed retirement restarted the harness")
+			}
+		}
+		return
+	}
 	var applied chan<- reloadOutcome
 	for applied == nil {
 		event, closed, timedOut := acpTestsNext(events, runtime, ioTimeout)
@@ -2207,6 +2305,35 @@ for line in sys.stdin:
 	if _, err := os.Stat(spawned); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("replacement process started before the barrier: %v", err)
 	}
+	pending := core.PendingInPlaceReload{
+		OperationID:     "continuity",
+		ExpectedStoreID: "store",
+		CandidateID:     "continuity",
+		GitSetupName:    nil,
+	}
+	if err := commitPendingReload(temp, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(temp, &pending); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := readRetiredLogins(temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(retired) != 1 {
+		t.Fatalf("%d retired logins", len(retired))
+	}
+	if !strings.Contains(string(retired[0].Bytes), "retired-grant") {
+		t.Fatalf("retired login %s", retired[0].Bytes)
+	}
+	live, err := os.ReadFile(filepath.Join(temp, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(live, retired[0].Bytes) {
+		t.Fatalf("live login %s, retired %s", live, retired[0].Bytes)
+	}
 	applied <- reloadOutcome{}
 
 	if outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should resolve"); outcome.Kind != ReloadResolutionStarted {
@@ -2220,14 +2347,18 @@ for line in sys.stdin:
 	if !strings.Contains(string(writtenSpec), "ses-reloaded") {
 		t.Fatalf("expected updated supervisor spec on disk, got: %s", writtenSpec)
 	}
+	wantSession := "ses-reloaded"
+	if resume != nil {
+		wantSession = *resume
+	}
 	for {
 		event, closed, timedOut := acpTestsNext(events, runtime, ioTimeout)
 		if closed || timedOut {
 			t.Fatal("the replacement bridge did not open")
 		}
 		if started, ok := event.(core.RuntimeEventSessionStarted); ok {
-			if started.NativeSessionID != "ses-reloaded" {
-				t.Fatalf("native session %q", started.NativeSessionID)
+			if started.NativeSessionID != wantSession {
+				t.Fatalf("native session %q, want %q", started.NativeSessionID, wantSession)
 			}
 			break
 		}
@@ -2240,14 +2371,18 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	lines := strings.Split(string(methods), "\n")
-	if !slices.Contains(lines, "session/new") {
-		t.Fatalf("the replacement opened no new session: %q", methods)
+	if slices.Contains(lines, "session/new") != (resume == nil) {
+		t.Fatalf("session/new with resume %v: %q", resume, methods)
 	}
-	if slices.Contains(lines, "session/load") || slices.Contains(lines, "session/resume") {
-		t.Fatalf("the replacement resumed a native session it was told to clear: %q", methods)
+	if slices.Contains(lines, "session/load") != (resume != nil) {
+		t.Fatalf("session/load with resume %v: %q", resume, methods)
 	}
 	runtime.abort()
 	runtime.waitBriefly(10 * time.Second)
+}
+
+func TestReloadLaunchConfigFailedRetirementRefusesBeforeDestructiveCommit(t *testing.T) {
+	exercisePlannedReloadContinuity(t, nil, true)
 }
 
 // Hard-won: d796c7d91: harness reload retained profile registration and omitted ACP tools.

@@ -292,6 +292,8 @@ func ServeLatchRelay() {
 		var response core.RelayResponseEnvelope
 		_, reserving := request.Request.(core.RelayRequestReserveIdle)
 		_, operatorAway := request.Request.(core.RelayRequestSetOperatorAway)
+		_, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
+		ackRetired, acknowledging := request.Request.(core.RelayRequestAckRetiredLogin)
 		restart, restarting := request.Request.(core.RelayRequestRestartHarnessInPlace)
 		switch {
 		case reserving && standInExists(filepath.Join(root, "upgrade-held-reviewer")):
@@ -307,6 +309,25 @@ func ServeLatchRelay() {
 				RequestID:       request.RequestID,
 				ProtocolVersion: request.ProtocolVersion,
 				Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: relay.OperationalState()}},
+			}
+		case readRetired || acknowledging:
+			workerRoot := root
+			if staged, err := os.ReadFile(filepath.Join(root, "staged-worker-root")); err == nil {
+				workerRoot = string(staged)
+			}
+			var payload core.RelayResponsePayload
+			if readRetired {
+				logins, err := readRetiredLogins(workerRoot)
+				standInMust(err, "read retired logins")
+				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins}
+			} else {
+				standInMust(ackRetiredLogin(workerRoot, ackRetired.ID), "acknowledge a retired login")
+				payload = core.RelayResponsePayloadRetiredLoginAcknowledged{}
+			}
+			response = core.RelayResponseEnvelope{
+				RequestID:       request.RequestID,
+				ProtocolVersion: request.ProtocolVersion,
+				Body:            core.RelayResponseBodyOk{Payload: payload},
 			}
 		case restarting:
 			var body core.RelayResponseBody

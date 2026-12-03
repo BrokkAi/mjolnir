@@ -425,6 +425,10 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "credential_state"
 	case RelayRequestReadCredentials:
 		return "read_credentials"
+	case RelayRequestReadRetiredLogins:
+		return "read_retired_logins"
+	case RelayRequestAckRetiredLogin:
+		return "ack_retired_login"
 	case RelayRequestInstallCredentials:
 		return "install_credentials"
 	case RelayRequestSkillsState:
@@ -490,6 +494,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 // project-memory replacement in protocol 31.
 func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	switch request := request.(type) {
+	case RelayRequestReadRetiredLogins, RelayRequestAckRetiredLogin:
+		return RelayRetiredLoginAndContinuityProtocol
 	case RelayRequestAntigravityStop:
 		return RelayAntigravityStopHookProtocol
 	case RelayRequestAwsCredentialsState, RelayRequestInstallAwsCredentials:
@@ -1999,6 +2005,27 @@ func (v RelayRequestReadCredentials) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "read_credentials", nil)
 }
 
+type RelayRequestReadRetiredLogins struct{}
+
+func (RelayRequestReadRetiredLogins) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestReadRetiredLogins.
+func (v RelayRequestReadRetiredLogins) MarshalJSON() ([]byte, error) {
+	return relayAdjacentJSON("method", "params", "read_retired_logins", nil)
+}
+
+type RelayRequestAckRetiredLogin struct {
+	ID string `json:"id"`
+}
+
+func (RelayRequestAckRetiredLogin) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestAckRetiredLogin.
+func (v RelayRequestAckRetiredLogin) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestAckRetiredLogin
+	return relayAdjacentJSON("method", "params", "ack_retired_login", plain(v))
+}
+
 // Install a base64-encoded credential file into this session's harness
 // home. The destination path is fixed by the worker launch config.
 type RelayRequestInstallCredentials struct {
@@ -2419,6 +2446,8 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"cpu_usage":                       relayRequiredVariant[RelayRequestCpuUsage, RelayRequest](),
 	"credential_state":                relayRequiredVariant[RelayRequestCredentialState, RelayRequest](),
 	"read_credentials":                relayRequiredVariant[RelayRequestReadCredentials, RelayRequest](),
+	"read_retired_logins":             relayRequiredVariant[RelayRequestReadRetiredLogins, RelayRequest](),
+	"ack_retired_login":               relayRequiredVariant[RelayRequestAckRetiredLogin, RelayRequest](),
 	"install_credentials":             relayRequiredVariant[RelayRequestInstallCredentials, RelayRequest](),
 	"skills_state":                    relayRequiredVariant[RelayRequestSkillsState, RelayRequest](),
 	"install_skills":                  relayRequiredVariant[RelayRequestInstallSkills, RelayRequest](),
@@ -3194,6 +3223,45 @@ func (v RelayResponsePayloadCredentials) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "credentials", plain(v))
 }
 
+type RelayResponsePayloadRetiredLogins struct {
+	Logins []RetiredLoginSnapshot `json:"logins"`
+}
+
+func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
+
+// UnmarshalJSON requires logins, as serde does.
+func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
+	var aux struct {
+		Logins *[]RetiredLoginSnapshot `json:"logins"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.Logins == nil {
+		return errors.New("missing field `logins`")
+	}
+	v.Logins = *aux.Logins
+	return nil
+}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadRetiredLogins.
+func (v RelayResponsePayloadRetiredLogins) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadRetiredLogins
+	if v.Logins == nil {
+		v.Logins = []RetiredLoginSnapshot{}
+	}
+	return relayAdjacentJSON("type", "data", "retired_logins", plain(v))
+}
+
+type RelayResponsePayloadRetiredLoginAcknowledged struct{}
+
+func (RelayResponsePayloadRetiredLoginAcknowledged) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadRetiredLoginAcknowledged.
+func (v RelayResponsePayloadRetiredLoginAcknowledged) MarshalJSON() ([]byte, error) {
+	return relayAdjacentJSON("type", "data", "retired_login_acknowledged", nil)
+}
+
 // Fingerprint of a session's synced skills trees. Not secret.
 type RelayResponsePayloadSkillsState struct {
 	Present     bool   `json:"present"`
@@ -3463,6 +3531,8 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"credential_state":                         relayVariant[RelayResponsePayloadCredentialState, RelayResponsePayload](false),
 	"aws_credentials_scope":                    relayVariant[RelayResponsePayloadAwsCredentialsScope, RelayResponsePayload](false),
 	"credentials":                              relayVariant[RelayResponsePayloadCredentials, RelayResponsePayload](false),
+	"retired_logins":                           relayVariant[RelayResponsePayloadRetiredLogins, RelayResponsePayload](false),
+	"retired_login_acknowledged":               relayVariant[RelayResponsePayloadRetiredLoginAcknowledged, RelayResponsePayload](false),
 	"skills_state":                             relayVariant[RelayResponsePayloadSkillsState, RelayResponsePayload](false),
 	"github_token_state":                       relayVariant[RelayResponsePayloadGithubTokenState, RelayResponsePayload](false),
 	"elicitation_resolved":                     relayVariant[RelayResponsePayloadElicitationResolved, RelayResponsePayload](false),

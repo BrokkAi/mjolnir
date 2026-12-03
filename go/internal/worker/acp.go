@@ -1436,34 +1436,46 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 	session, unlock := opened.Lock()
 	openedNow := *session
 	unlock()
+	_, plannedReload := restart.(SessionRestartReloadLaunchConfig)
+	plannedReload = plannedReload && result == nil
+	var retirementError error
 	restarting := (result == nil && restart != nil) || (result != nil && openedNow != nil)
 	// Dropping the transport closes the supervisor's stdin. Give it time to
 	// terminate and reap the complete bridge process group before killing the
-	// supervisor itself as a last resort. A planned restart already decided
-	// to kill the child, so a non-zero exit is the expected outcome.
+	// supervisor itself as a last resort. Planned reloads require its
+	// successful retirement acknowledgement; killing that owner cannot prove
+	// its writers are gone and must never authorize destructive promotion.
 	stdin.Close()
 	if !childReaped {
 		if restarting {
 			exited := child.wait(5 * time.Second)
-			if exited && child.waitErr != nil && child.state == nil {
-				slog.Warn("wait for retiring ACP supervisor", "error", child.waitErr)
+			switch {
+			case exited && child.waitErr != nil && child.state == nil:
+				if plannedReload {
+					retirementError = fmt.Errorf("wait for retiring ACP supervisor: %v", child.waitErr)
+				} else {
+					slog.Warn("wait for retiring ACP supervisor", "error", child.waitErr)
+				}
 				exited = false
+			case exited:
+				if plannedReload && !child.state.Success() {
+					retirementError = fmt.Errorf("ACP supervisor did not confirm bridge retirement: %s", bridgeExitStatus(child.state))
+				}
+			case plannedReload:
+				retirementError = errors.New("ACP supervisor timed out before confirming bridge retirement")
 			}
 			if !exited {
-				_, reloading := restart.(SessionRestartReloadLaunchConfig)
-				reloading = reloading && result == nil
 				if err := child.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-					if reloading {
-						mergeDriveError(&restart, &result, err)
+					if plannedReload {
+						retirementError = fmt.Errorf("could not retire ACP bridge: %v", err)
 					} else {
 						slog.Warn("could not kill ACP bridge during restart", "error", err)
 					}
 				}
 				child.wait(-1)
 				if child.waitErr != nil && child.state == nil {
-					_, reloading := restart.(SessionRestartReloadLaunchConfig)
-					if reloading && result == nil {
-						mergeDriveError(&restart, &result, child.waitErr)
+					if plannedReload {
+						retirementError = fmt.Errorf("could not retire ACP bridge: %v", child.waitErr)
 					} else {
 						slog.Warn("could not reap ACP bridge during restart", "error", child.waitErr)
 					}
@@ -1518,6 +1530,13 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 		if actionable, ok := actionableStderrTail(tail); ok {
 			result = fmt.Errorf("%s\n%s: %w", bridgeStderrContext, actionable, result)
 		}
+	}
+	if retirementError != nil {
+		if reload, ok := restart.(SessionRestartReloadLaunchConfig); ok && result == nil {
+			reload.Resolved.answer(reloadResolutionRefused(retirementError.Error()))
+		}
+		releaseSessionRestart(restart)
+		return nil, retirementError
 	}
 	if result != nil {
 		// A failed bridge applies no restart it was asked for.

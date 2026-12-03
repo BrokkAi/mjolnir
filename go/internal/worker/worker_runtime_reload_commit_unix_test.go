@@ -6,11 +6,14 @@
 package worker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -30,6 +33,333 @@ func reloadCommitRead(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
+	for _, kind := range []core.HarnessKind{
+		core.HarnessKindCodex,
+		core.HarnessKindKimi,
+		core.HarnessKindGrok,
+		core.HarnessKindMuse,
+		core.HarnessKindAntigravity,
+		core.HarnessKindClaude,
+	} {
+		for cut := range 3 {
+			root := t.TempDir()
+			pending := reloadCommitFixture(t, root)
+			candidate := filepath.Join(root, "reload-candidates/candidate")
+			home := filepath.Join(root, "home")
+			ownership := core.WorkerOwnership{
+				Version:             3,
+				NoGithubCredentials: false,
+				WorkspaceID:         "default",
+				SessionID:           "session",
+				ProfileID:           "source",
+				BundleID:            "bundle",
+				TargetTemplateID:    "target",
+				InstanceID:          nil,
+			}
+			if err := ownership.Write(filepath.Join(root, "ownership.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := ownership.Write(filepath.Join(candidate, "ownership.json")); err != nil {
+				t.Fatal(err)
+			}
+			launch := launchConfig(home)
+			launch.Harness = kind
+			if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+				t.Fatal(err)
+			}
+			grant := func(late bool) []byte {
+				time, epoch := "2026-11-24T00:00:00Z", int64(1795478400)
+				if late {
+					time, epoch = "2026-11-25T00:00:00Z", 1795564800
+				}
+				var value any
+				switch kind {
+				case core.HarnessKindCodex:
+					value = map[string]any{"last_refresh": time, "tokens": map[string]any{"refresh_token": "grant"}}
+				case core.HarnessKindKimi:
+					value = map[string]any{"expires_at": epoch, "refresh_token": "grant"}
+				case core.HarnessKindGrok:
+					value = map[string]any{"issuer::grant": map[string]any{"expires_at": time, "refresh_token": "grant"}}
+				case core.HarnessKindMuse:
+					value = map[string]any{"providers": map[string]any{"meta": map[string]any{"expires_at": epoch, "refresh_token": "grant"}}}
+				case core.HarnessKindAntigravity:
+					value = map[string]any{"token": map[string]any{"expiry": time, "refresh_token": "grant"}}
+				case core.HarnessKindClaude:
+					value = map[string]any{"claudeAiOauth": map[string]any{"expiresAt": epoch * 1000, "refreshToken": "grant"}}
+				default:
+					panic("unreachable")
+				}
+				encoded, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return encoded
+			}
+			relative, ok := core.CopiedLoginRelativePath(kind)
+			if !ok {
+				t.Fatalf("%s has no copied login", kind)
+			}
+			live := filepath.Join(home, relative)
+			staged := filepath.Join(candidate, "profile", relative)
+			for _, path := range []string{live, staged} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reloadCommitWrite(t, live, string(grant(false)))
+			reloadCommitWrite(t, staged, string(core.CredentialCopyForHarness(kind, grant(false))))
+			var manifest core.ReloadCandidateManifest
+			if err := json.Unmarshal([]byte(reloadCommitRead(t, filepath.Join(candidate, "manifest.json"))), &manifest); err != nil {
+				t.Fatal(err)
+			}
+			manifest.Harness = kind
+			manifest.SharedLogin = nil
+			first, _, _ := strings.Cut(relative, "/")
+			manifest.ClearPaths = append(manifest.ClearPaths, first)
+			encoded, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reloadCommitWrite(t, filepath.Join(candidate, "manifest.json"), string(encoded))
+			// The source spends/rotates its grant after candidate preparation.
+			reloadCommitWrite(t, live, string(grant(true)))
+			if cut == 0 {
+				// Shipped pre-93 WALs have no retirement receipt yet.
+				encoded, err := core.SerdeJSON(pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), encoded); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := commitPendingReload(root, &pending); err != nil {
+				t.Fatal(err)
+			}
+			if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
+				t.Fatalf("%s cut %d: retired logins during the WAL (%v, %v)", kind, cut, logins, err)
+			}
+			if ackRetiredLogin(root, "move") == nil {
+				t.Fatalf("%s cut %d: acknowledged during the WAL", kind, cut)
+			}
+			if cut >= 1 {
+				reloadCommitWrite(t, live, string(grant(false)))
+			}
+			if cut >= 2 {
+				destination := ownership
+				destination.ProfileID = "already-promoted"
+				if err := destination.Write(filepath.Join(root, "ownership.json")); err != nil {
+					t.Fatal(err)
+				}
+				if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := RollForwardPendingReloadIfAny(root); err != nil {
+				t.Fatalf("%s cut %d: %v", kind, cut, err)
+			}
+			logins, err := readRetiredLogins(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(logins) != 1 {
+				t.Fatalf("%s cut %d: %d retired logins", kind, cut, len(logins))
+			}
+			if logins[0].ProfileID != "source" {
+				t.Fatalf("%s cut %d: profile %q", kind, cut, logins[0].ProfileID)
+			}
+			if !bytes.Equal(logins[0].Bytes, grant(true)) {
+				t.Fatalf("%s cut %d: retired %s", kind, cut, logins[0].Bytes)
+			}
+			if got := reloadCommitRead(t, live); got != string(core.CredentialCopyForHarness(kind, grant(true))) {
+				t.Fatalf("%s cut %d: live %s", kind, cut, got)
+			}
+			path, err := retiredLoginPath(root, "move")
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := info.Mode().Perm(); mode != 0o600 {
+				t.Fatalf("%s cut %d: receipt mode %o", kind, cut, mode)
+			}
+			for range 2 {
+				if err := ackRetiredLogin(root, "move"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
+				t.Fatalf("%s cut %d: retired logins after the ack (%v, %v)", kind, cut, logins, err)
+			}
+			if ackRetiredLogin(root, "../launch") == nil {
+				t.Fatal("acknowledged a path outside the receipts")
+			}
+		}
+	}
+}
+
+func TestReloadCommitNeverCapturesSharedOrStrippedLogins(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(dir, "canonical")
+	reloadCommitWrite(t, outside, `{"last_refresh":"2026-11-25T00:00:00Z"}`)
+	if err := os.Symlink(outside, filepath.Join(home, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	expectNone := func(kind core.HarnessKind) {
+		t.Helper()
+		bytes, err := core.ReadHarvestableCopiedLogin(kind, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes != nil {
+			t.Fatalf("%s harvested %s", kind, bytes)
+		}
+	}
+	expectNone(core.HarnessKindCodex)
+	if err := os.Mkdir(filepath.Join(dir, "credentials"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "credentials"), filepath.Join(home, "credentials")); err != nil {
+		t.Fatal(err)
+	}
+	expectNone(core.HarnessKindKimi)
+	reloadCommitWrite(t, filepath.Join(home, ".credentials.json"), `{"claudeAiOauth":{"expiresAt":9999999999999}}`)
+	expectNone(core.HarnessKindClaude)
+	for _, kind := range []core.HarnessKind{core.HarnessKindOpenCode, core.HarnessKindDsh} {
+		expectNone(kind)
+	}
+}
+
+func TestReloadCommitPrecommitFailureCannotPinAnOldGrantForRetry(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	home := filepath.Join(root, "home")
+	launch := launchConfig(home)
+	if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(root, "ownership.json"),
+		`{"version":3,"session_id":"session","profile_id":"source","bundle_id":"bundle","target_template_id":"target"}`)
+	reloadCommitWrite(t, filepath.Join(home, "auth.json"), `{"last_refresh":"2026-11-24T00:00:00Z"}`)
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	saved := filepath.Join(root, "saved-candidate")
+	if err := os.Rename(candidate, saved); err != nil {
+		t.Fatal(err)
+	}
+	if commitPendingReload(root, &pending) == nil {
+		t.Fatal("committed without its candidate")
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a failed commit left its WAL: %v", err)
+	}
+	path, err := retiredLoginPath(root, "move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a failed commit left a receipt: %v", err)
+	}
+	if err := os.Rename(saved, candidate); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := `{"last_refresh":"2026-11-25T00:00:00Z"}`
+	reloadCommitWrite(t, filepath.Join(home, "auth.json"), refreshed)
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	record, err := preserveRetiredLogin(root, &pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Login == nil || string(record.Login.Bytes) != refreshed {
+		t.Fatalf("receipt %v", record.Login)
+	}
+}
+
+func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		root := t.TempDir()
+		pending := reloadCommitFixture(t, root)
+		candidate := filepath.Join(root, "reload-candidates/candidate")
+		home := filepath.Join(root, "home")
+		fresh := `{"last_refresh":"2026-11-25T00:00:00Z"}`
+		stale := `{"last_refresh":"2026-11-24T00:00:00Z"}`
+		reloadCommitWrite(t, filepath.Join(home, "auth.json"), fresh)
+		reloadCommitWrite(t, filepath.Join(candidate, "profile/auth.json"), stale)
+		source := map[string]any{"version": 3, "session_id": "session", "profile_id": "source",
+			"bundle_id": "bundle", "target_template_id": "target"}
+		encoded, err := json.Marshal(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloadCommitWrite(t, filepath.Join(root, "ownership.json"), string(encoded))
+		destination := maps.Clone(source)
+		if !shared {
+			destination["profile_id"] = "different-profile"
+		}
+		encoded, err = json.Marshal(destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloadCommitWrite(t, filepath.Join(candidate, "ownership.json"), string(encoded))
+		launch := launchConfig(home)
+		if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+			t.Fatal(err)
+		}
+		if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+			t.Fatal(err)
+		}
+		var manifest core.ReloadCandidateManifest
+		if err := json.Unmarshal([]byte(reloadCommitRead(t, filepath.Join(candidate, "manifest.json"))), &manifest); err != nil {
+			t.Fatal(err)
+		}
+		if !shared {
+			manifest.SharedLogin = nil
+		}
+		encoded, err = json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloadCommitWrite(t, filepath.Join(candidate, "manifest.json"), string(encoded))
+		if err := commitPendingReload(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := applyCommittedReload(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		logins, err := readRetiredLogins(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(logins) == 0 || string(logins[0].Bytes) != fresh {
+			t.Fatalf("shared %v: retired %v", shared, logins)
+		}
+		if shared {
+			info, err := os.Lstat(filepath.Join(home, "auth.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode()&fs.ModeSymlink == 0 {
+				t.Fatal("the shared login link was replaced")
+			}
+			if got := reloadCommitRead(t, filepath.Join(root, "shared-auth")); got != "shared login" {
+				t.Fatalf("shared login %q", got)
+			}
+		} else if got := reloadCommitRead(t, filepath.Join(home, "auth.json")); got != stale {
+			t.Fatalf("a retired grant crossed profiles: %s", got)
+		}
+	}
 }
 
 func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
