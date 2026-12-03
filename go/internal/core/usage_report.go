@@ -65,9 +65,10 @@ type UsageHours []int64
 
 // NewUsageHours is the set of the given hours.
 func NewUsageHours(hours ...int64) UsageHours {
-	set := slices.Clone(hours)
+	// A set always exists, even when empty: never nil.
+	set := append(UsageHours{}, hours...)
 	slices.Sort(set)
-	return UsageHours(slices.Compact(set))
+	return slices.Compact(set)
 }
 
 // String is the hours joined by commas, as the query writes them.
