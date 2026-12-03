@@ -412,7 +412,6 @@ pub fn snapshot(bytes: &[u8]) -> crate::credentials::CredentialSnapshot {
         present: true,
         fingerprint: crate::credentials::credential_fingerprint(bytes),
         freshness_epoch_ms: None,
-        login_epoch: None,
     }
 }
 

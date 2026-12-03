@@ -854,7 +854,7 @@ impl HarnessKind {
             // reads this. No dsh-acp release writes the file.
             Self::Dsh => "auth.json",
             Self::Antigravity => "antigravity-cli/antigravity-oauth-token",
-            Self::Mcode => "auth/prod/en/mcode-public/auth.json",
+            Self::Mcode => "auth.json",
         }
     }
 
@@ -898,14 +898,14 @@ impl HarnessKind {
     pub const fn api_key_variable(self) -> Option<&'static str> {
         match self {
             Self::Dsh => Some("DEEPSEEK_API_KEY"),
+            Self::Mcode => Some("MINIMAX_API_KEY"),
             Self::Codex
             | Self::Claude
             | Self::Kimi
             | Self::Grok
             | Self::Muse
             | Self::OpenCode
-            | Self::Antigravity
-            | Self::Mcode => None,
+            | Self::Antigravity => None,
         }
     }
 

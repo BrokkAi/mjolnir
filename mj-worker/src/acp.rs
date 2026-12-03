@@ -861,18 +861,6 @@ async fn run_bridge(
     guardian_endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
 ) -> Result<Option<BridgeRestart>> {
     let mut spec = spec.clone();
-    if spec.harness == HarnessKind::Mcode {
-        let home = spec
-            .environment
-            .get(spec.harness.home_env())
-            .context("mcode profile home is missing")?;
-        let marker = PathBuf::from(home).join(spec.harness.credential_file_name());
-        mj_core::runtime::spawn_blocking(move || {
-            mj_core::credentials::relocate_staged_mcode_credential(&marker)
-        })
-        .await
-        .context("relocate mcode credential task")??;
-    }
     if spec.harness.keeps_logins_in_database() {
         let environment = spec.environment.clone();
         spec.imported_logins = Some(

@@ -16,12 +16,10 @@
 //! and freshness timestamps are not secret and may appear in logs.
 
 mod locking;
-mod mcode;
 pub use locking::{
     CLAUDE_REFRESH_LOCK_WAIT, CredentialInstall, CredentialWriteGuard,
     canonical_login_is_replaced_by, install_credentials_if_newer, install_session_credentials,
 };
-pub use mcode::AUTH_STATE_FILE as MCODE_AUTH_STATE_FILE;
 
 use crate::hex::lower_hex;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -403,8 +401,7 @@ impl HarnessKind {
                 .max(),
             // OpenCode's logins live in its database, which no copy orders,
             // and DSH has no login.
-            Self::Mcode => json.get("expiresAtMs")?.as_i64(),
-            Self::OpenCode | Self::Dsh => None,
+            Self::OpenCode | Self::Dsh | Self::Mcode => None,
         }
     }
 
@@ -436,9 +433,8 @@ impl HarnessKind {
             Self::Codex | Self::Kimi | Self::Grok | Self::Muse => vec!["login".to_owned()],
             // dsh-acp has no login; its profiles authenticate with an API
             // key, so `login_command` refuses before this is reached.
-            Self::Dsh => Vec::new(),
+            Self::Dsh | Self::Mcode => Vec::new(),
             Self::Antigravity => vec!["acp".into(), "--login".into(), "--disable-telemetry".into()],
-            Self::Mcode => vec!["login".into()],
         };
         (self.cli_binary_name().to_owned(), arguments)
     }
@@ -510,7 +506,6 @@ pub struct CredentialSnapshot {
     pub present: bool,
     pub fingerprint: String,
     pub freshness_epoch_ms: Option<i64>,
-    pub login_epoch: Option<String>,
 }
 
 impl CredentialSnapshot {
@@ -519,30 +514,14 @@ impl CredentialSnapshot {
             present: false,
             fingerprint: String::new(),
             freshness_epoch_ms: None,
-            login_epoch: None,
         }
     }
 
     pub fn of(kind: HarnessKind, bytes: &[u8]) -> Self {
         Self {
             present: true,
-            fingerprint: if kind == HarnessKind::Mcode {
-                mcode::fingerprint(bytes)
-            } else {
-                credential_fingerprint(bytes)
-            },
+            fingerprint: credential_fingerprint(bytes),
             freshness_epoch_ms: credential_freshness(kind, bytes),
-            login_epoch: if kind == HarnessKind::Mcode {
-                serde_json::from_slice::<serde_json::Value>(bytes)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("loginEpoch")
-                            .and_then(serde_json::Value::as_str)
-                            .map(|epoch| credential_fingerprint(epoch.as_bytes()))
-                    })
-            } else {
-                None
-            },
         }
     }
 }
@@ -571,12 +550,6 @@ pub fn reconcile(canonical: &CredentialSnapshot, session: &CredentialSnapshot) -
             if canonical.fingerprint == session.fingerprint {
                 return SyncAction::None;
             }
-            if canonical.login_epoch.is_some()
-                && session.login_epoch.is_some()
-                && canonical.login_epoch != session.login_epoch
-            {
-                return SyncAction::Push;
-            }
             match (canonical.freshness_epoch_ms, session.freshness_epoch_ms) {
                 (Some(canonical), Some(session)) if canonical > session => SyncAction::Push,
                 (Some(canonical), Some(session)) if session > canonical => SyncAction::Pull,
@@ -595,18 +568,6 @@ pub fn read_credential_file(
     kind: HarnessKind,
     path: &Path,
 ) -> Result<(CredentialSnapshot, Vec<u8>)> {
-    if kind == HarnessKind::Mcode {
-        if path.parent().is_none_or(|parent| !parent.exists()) {
-            return Ok((CredentialSnapshot::absent(), Vec::new()));
-        }
-        let lock = mcode::Lock::acquire(path)?;
-        let value = mcode::read_locked(path)?;
-        lock.check()?;
-        return Ok(match value {
-            Some(bytes) => (CredentialSnapshot::of(kind, &bytes), bytes),
-            None => (CredentialSnapshot::absent(), Vec::new()),
-        });
-    }
     match std::fs::read(path) {
         Ok(bytes) => Ok((CredentialSnapshot::of(kind, &bytes), bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -621,12 +582,6 @@ pub fn read_credential_file(
 /// cannot redirect the write.
 pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Result<()> {
     validate_credential_payload(kind, bytes)?;
-    if kind == HarnessKind::Mcode {
-        let lock = mcode::Lock::acquire(path)?;
-        lock.check()?;
-        mcode::write_locked(&lock, path, bytes)?;
-        return lock.check();
-    }
     refuse_symlinked_token("credential", path)?;
     if let Some(parent) = path
         .parent()
@@ -643,11 +598,6 @@ pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Re
     // `atomic_write` creates the temporary file with mode 0600 and renames it
     // over the destination, so the installed file is never world-readable.
     crate::config::atomic_write(path, bytes)
-}
-
-/// Re-key a copied mcode login after its session profile reaches its target.
-pub fn relocate_staged_mcode_credential(path: &Path) -> Result<()> {
-    mcode::relocate_staged(path)
 }
 
 /// Full-phrase markers that a harness rejected the session's credentials.
@@ -1872,10 +1822,6 @@ pub fn read_copied_login(kind: HarnessKind, home: &Path) -> Result<Option<Vec<u8
             }
             Err(error) => return Err(error.into()),
         }
-    }
-    if kind == HarnessKind::Mcode {
-        let (snapshot, bytes) = read_credential_file(kind, &path)?;
-        return Ok(snapshot.present.then_some(bytes));
     }
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),

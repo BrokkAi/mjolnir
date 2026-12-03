@@ -6315,6 +6315,7 @@ fn fixture_home_entries(kind: HarnessKind) -> &'static [(&'static str, bool)] {
             ("AGENTS.md", true),
             ("skills/review/SKILL.md", true),
             ("sessions/native/session.json", false),
+            ("auth/prod/en/mcode-public/auth.json", false),
         ],
         // dsh-acp keeps only its sessions, written atomically through a
         // temporary file beside each record.
@@ -6365,14 +6366,6 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, br#"{"fixture":true}"#).unwrap();
         }
-        if kind == HarnessKind::Mcode {
-            mj_core::credentials::write_credential_file(
-                kind,
-                &home.path().join(kind.credential_file_name()),
-                &login_bytes(kind, 1),
-            )
-            .unwrap();
-        }
         if kind == HarnessKind::OpenCode {
             write_opencode_database(
                 &home.path().join(".data/opencode/opencode.db"),
@@ -6408,9 +6401,10 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             .map(|(path, _)| (*path).to_owned())
             .collect::<std::collections::BTreeSet<_>>();
         if kind == HarnessKind::Mcode {
-            expected.insert(kind.credential_file_name().to_owned());
-            expected.insert("auth/prod/en/mcode-public/auth-state.json".into());
-            expected.insert("auth/prod/en/mcode-public/auth.lock".into());
+            let config = std::fs::read_to_string(staged.path().join("config.yaml")).unwrap();
+            assert!(config.contains("minimaxModelSource: minimax_api_key"));
+            assert!(config.contains("${MINIMAX_API_KEY}"));
+            assert!(config.contains("defaultModel: minimax_api/MiniMax-M4"));
         }
         if kind == HarnessKind::OpenCode {
             expected.insert(kind.credential_file_name().to_owned());

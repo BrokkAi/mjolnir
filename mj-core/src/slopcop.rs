@@ -93,7 +93,6 @@ impl SlopcopLogin {
             present: true,
             fingerprint: credential_fingerprint(&self.encode()),
             freshness_epoch_ms: None,
-            login_epoch: None,
         }
     }
 }

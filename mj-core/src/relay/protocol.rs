@@ -1303,8 +1303,6 @@ pub enum RelayResponsePayload {
         present: bool,
         fingerprint: String,
         freshness_epoch_ms: Option<i64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        login_epoch: Option<String>,
     },
     /// The scope recorded beside a session's AWS credentials, and the AWS
     /// profile the session was staged with (the section name in its AWS

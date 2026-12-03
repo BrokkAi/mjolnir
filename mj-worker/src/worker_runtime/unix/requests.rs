@@ -1116,7 +1116,6 @@ pub(crate) fn credential_state_payload(
         present: snapshot.present,
         fingerprint: snapshot.fingerprint.clone(),
         freshness_epoch_ms: snapshot.freshness_epoch_ms,
-        login_epoch: snapshot.login_epoch.clone(),
     }
 }
 

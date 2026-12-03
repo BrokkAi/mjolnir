@@ -136,9 +136,7 @@ pub fn login_bytes(kind: HarnessKind, generation: i64) -> Vec<u8> {
             "expiry": format!("2026-09-{:02}T09:00:00Z", 10 + generation),
         }}),
         HarnessKind::Dsh => panic!("DSH keeps no login; its key comes from DEEPSEEK_API_KEY"),
-        HarnessKind::Mcode => {
-            serde_json::json!({"schemaVersion":1,"accessToken":"access","refreshToken":"grant","tokenType":"Bearer","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend","generation": generation,"loginEpoch":"login", "expiresAtMs": 1_790_000_000_000_i64 + generation * 1000})
-        }
+        HarnessKind::Mcode => panic!("MiniMax Code uses MINIMAX_API_KEY"),
     };
     serde_json::to_vec(&login).unwrap()
 }

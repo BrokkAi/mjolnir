@@ -85,7 +85,6 @@ fn snapshot(fingerprint: &str, freshness: Option<i64>) -> CredentialSnapshot {
         present: true,
         fingerprint: fingerprint.to_owned(),
         freshness_epoch_ms: freshness,
-        login_epoch: None,
     }
 }
 
@@ -167,10 +166,15 @@ fn every_harness_reports_expiry_only_where_hel_can_refresh_ahead_of_it() {
             Some(1_786_933_141_724),
             None,
         ),
-        (HarnessKind::Mcode, br#"{"expiresAtMs":1756000000000,"loginEpoch":"fixture"}"#.to_vec(), Some(1_756_000_000_000), None),
         // DSH has no login; a file in its place orders nothing.
         (
             HarnessKind::Dsh,
+            claude_credentials(1_755_000_000_000),
+            None,
+            None,
+        ),
+        (
+            HarnessKind::Mcode,
             claude_credentials(1_755_000_000_000),
             None,
             None,
