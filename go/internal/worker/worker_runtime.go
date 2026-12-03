@@ -224,13 +224,20 @@ func restoreMbxLauncher(root string, home *string, environment map[string]string
 			bin = absolute
 			environment[core.SessionMbxBinEnv] = bin
 		}
+		// Entries compare as paths, as Rust's PathBuf equality does, so a
+		// spelling with a trailing slash is the same directory; joining
+		// refuses an entry holding the separator, as join_paths does.
 		entries := []string{bin}
 		for _, entry := range filepath.SplitList(environment["PATH"]) {
-			if entry != bin {
+			if !workerRuntimePathEqual(entry, bin) {
 				entries = append(entries, entry)
 			}
 		}
-		environment["PATH"] = strings.Join(entries, string(os.PathListSeparator))
+		path, err := toolCacheJoinPaths(entries)
+		if err != nil {
+			return err
+		}
+		environment["PATH"] = path
 	}
 	return nil
 }
