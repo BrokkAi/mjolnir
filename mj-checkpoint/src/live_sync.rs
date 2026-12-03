@@ -477,6 +477,19 @@ mod sqlite_tests {
         };
         live.execute("INSERT INTO session VALUES ('second')", [])
             .unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+        let writer_db = db.clone();
+        let writer = std::thread::spawn(move || {
+            let connection = rusqlite::Connection::open(writer_db).unwrap();
+            connection
+                .execute_batch("BEGIN IMMEDIATE; INSERT INTO session VALUES ('uncommitted');")
+                .unwrap();
+            started_tx.send(()).unwrap();
+            commit_rx.recv().unwrap();
+            connection.execute_batch("COMMIT;").unwrap();
+        });
+        started_rx.recv().unwrap();
         let second_dir = dir.path().join("second");
         fs::create_dir_all(&second_dir).unwrap();
         let second = crate::checkpoint::collect_native_sync_artifacts(
@@ -488,6 +501,8 @@ mod sqlite_tests {
         )
         .unwrap()
         .remove(0);
+        commit_tx.send(()).unwrap();
+        writer.join().unwrap();
         let mj_core::archive::NativeArtifactData::File(source) = second.artifact.data else {
             panic!("expected staged DB")
         };
