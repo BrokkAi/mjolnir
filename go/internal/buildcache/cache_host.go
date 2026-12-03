@@ -15,7 +15,9 @@ package buildcache
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -329,4 +331,34 @@ func (h CacheHost) Command(remote []string, purpose string) core.CommandSpec {
 func (h CacheHost) ShellCommand(script, label string, arguments []string, purpose string) core.CommandSpec {
 	remote := append([]string{"sh", "-c", script, label}, arguments...)
 	return h.Command(remote, purpose)
+}
+
+// ShellCommandWithAgentForwarding runs a command on an SSH container host
+// with the controller's agent forwarded. The agent is needed only by
+// host-side Git operations; the socket itself stays on the controller and
+// OpenSSH exposes a temporary forwarding socket to the remote command.
+func (h CacheHost) ShellCommandWithAgentForwarding(script, label string, arguments []string, purpose string) core.CommandSpec {
+	if h.SSH == nil {
+		return h.ShellCommand(script, label, arguments, purpose)
+	}
+	if _, ok := os.LookupEnv("SSH_AUTH_SOCK"); !ok || sshAgentForwardingIsConfigured(h.SSH) {
+		return h.ShellCommand(script, label, arguments, purpose)
+	}
+	forwarded := *h.SSH
+	forwarded.SSHArgs = append(append([]string{}, h.SSH.SSHArgs...), "-o", "ForwardAgent=yes")
+	host := CacheHost{SSH: &forwarded}
+	return host.ShellCommand(script, label, arguments, purpose)
+}
+
+func sshAgentForwardingIsConfigured(ssh *core.SshTarget) bool {
+	for _, argument := range ssh.SSHArgs {
+		if argument == "-A" || argument == "-a" {
+			return true
+		}
+		option := strings.TrimPrefix(argument, "-o")
+		if name, _, ok := strings.Cut(option, "="); ok && strings.EqualFold(name, "ForwardAgent") {
+			return true
+		}
+	}
+	return false
 }
