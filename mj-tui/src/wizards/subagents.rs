@@ -19,7 +19,6 @@ pub(crate) struct SubagentDraft {
     /// submits Native as None; see [`Self::selected`].
     pub(crate) policy: SubagentPolicy,
     chosen_policy: Option<Box<SubagentPolicy>>,
-    has_remembered_policy: bool,
     last_mjolnir_policy: Option<Box<SubagentPolicy>>,
     pub(crate) combo: ComboBoxState<WizardControl>,
     pub(crate) discovery: Option<SubagentDiscovery>,
@@ -83,8 +82,7 @@ impl SubagentDraft {
     }
 
     pub(crate) fn create_oracle(&self) -> Option<bool> {
-        (self.oracle_available() && (!self.auto_primary() || self.oracle_edited))
-            .then_some(self.oracle)
+        (self.oracle_available() && self.oracle_edited).then_some(self.oracle)
     }
 
     pub(crate) fn orchestrators_available(&self) -> bool {
@@ -136,15 +134,9 @@ impl SubagentDraft {
     pub(crate) fn selected(&self) -> SubagentPolicy {
         self.shown(&self.policy)
     }
-    /// Admission resolves an untouched Create default against current capabilities.
+    /// Admission resolves the current provider default for an untouched draft.
     pub(crate) fn create_selection(&self) -> Option<SubagentPolicy> {
-        (self.chosen_policy.is_some()
-            || (self.has_remembered_policy
-                && self
-                    .profile_id
-                    .as_ref()
-                    .is_some_and(|profile| !profile.is_empty())))
-        .then(|| self.selected())
+        self.chosen_policy.is_some().then(|| self.selected())
     }
     /// Whether the combo box entry at `index` is Mjolnir.
     pub(crate) fn is_mjolnir_index(&self, index: usize) -> bool {
@@ -382,9 +374,6 @@ impl SubagentDraft {
         } else {
             desired
         };
-        // When the saved policy cannot be applied on this account, let the
-        // daemon resolve the fallback without replacing the provider choice.
-        self.has_remembered_policy = remembered.is_some_and(|saved| saved == &self.shown(&policy));
         if self.policy != policy {
             self.policy = policy;
             self.combo = ComboBoxState::default();

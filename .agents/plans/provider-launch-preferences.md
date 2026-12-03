@@ -13,7 +13,8 @@ When a user starts a session, Mjolnir can remember the delegation policy and whe
 - [x] (2026-12-03) Verify shared choices, provider isolation, and fallback to existing choices.
 - [x] (2026-12-03) Commit and review the provider preference implementation.
 - [x] (2026-12-03) Validate the review follow-up.
-- [ ] Review the follow-up and land both commits.
+- [x] (2026-12-03) Review the follow-up and keep unedited defaults implicit in both wizards.
+- [ ] Review the final revision and land.
 
 ## Surprises & Discoveries
 
@@ -21,7 +22,7 @@ The profile picker already resolves a provider beyond the harness name, includin
 
 ## Decision Log
 
-Provider means the existing account picker group, represented by QuotaProvider in mj-core/src/config/harness.rs. Persist provider keys in the existing preference maps under a namespace that profile IDs cannot enter. Retain the stored profile and global delegation defaults for upgrades. A provider choice takes precedence when present. Choosing which existing account wins before a provider choice is made would be arbitrary, so each account initially reads its original value. An inherited choice can initialize an empty provider key. The registration transaction leaves an existing choice in place when admission used an inherited value. The session itself keeps the choice used to launch it.
+Provider means the existing account picker group, represented by QuotaProvider in mj-core/src/config/harness.rs. Persist provider keys in the existing preference maps under a namespace that profile IDs cannot enter. Retain the stored profile and global delegation defaults for upgrades. A provider choice takes precedence when present. Choosing which existing account wins before a provider choice is made would be arbitrary, so each account initially reads its original value. An inherited choice can initialize an empty provider key. The registration transaction leaves an existing choice in place when admission used an inherited value. The session itself keeps the choice used to launch it. The web and terminal wizards submit only edits for these fields, so an older draft cannot replace the current provider default.
 
 ## Milestones
 
@@ -37,4 +38,4 @@ Run npm --prefix web run typecheck and npm --prefix web test -- src/features/new
 
 ## Outcomes & Retrospective
 
-All 52 selected Rust tests passed, including the terminal goldens and the daemon fixture with two OpenAI accounts and one Codex proxy account. The store regression also verified that an inherited launch commits its own settings while leaving a newer provider choice in place. All nine web wizard tests and TypeScript type checking passed.
+All 54 selected Rust tests passed, including the terminal goldens and the daemon fixture with two OpenAI accounts and one Codex proxy account. The store regression also verified that an inherited launch commits its own settings while leaving a newer provider choice in place. All nine web wizard tests and TypeScript type checking passed.

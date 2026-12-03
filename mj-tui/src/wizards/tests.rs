@@ -1724,12 +1724,13 @@ fn new_session_profile_step_groups_by_provider_with_predicted_profiles() {
         subtle: None,
     };
     let mut state = State::default();
-    state.last_subagent_policies.insert(
-        mj_core::config::QuotaProvider::OpenAI
-            .launch_preference_key()
-            .unwrap(),
-        remembered.clone(),
-    );
+    let openai = mj_core::config::QuotaProvider::OpenAI
+        .launch_preference_key()
+        .unwrap();
+    state.last_oracle_choices.insert(openai.clone(), false);
+    state
+        .last_subagent_policies
+        .insert(openai, remembered.clone());
     state
         .last_subagent_policies
         .insert("claude-1".into(), mj_core::subagent::SubagentPolicy::None);
@@ -1892,15 +1893,18 @@ fn new_session_profile_step_groups_by_provider_with_predicted_profiles() {
     );
     dashboard.set_config(refreshed);
     dashboard.take_subagent_discovery();
+    assert_eq!(new_wizard(&dashboard).subagents.selected(), remembered);
+    assert!(!new_wizard(&dashboard).subagents.oracle);
     let action = dashboard.create_session_action_without_closing(new_wizard(&dashboard));
     assert!(matches!(
         action,
         DashboardAction::CreateSession {
             ref profile_id,
             provider: Some(mj_core::config::QuotaProvider::OpenAI),
-            subagents: Some(ref policy),
+            subagents: None,
+            oracle: None,
             ..
-        } if profile_id == "codex-1" && policy == &remembered
+        } if profile_id == "codex-1"
     ));
 }
 
@@ -2227,8 +2231,8 @@ fn new_session_profile_step_ignores_replaced_provider_requests_and_retries_failu
     dashboard.apply_provider_profile_selection(current, Ok("claude-1".into()));
     assert_eq!(new_wizard(&dashboard).step, WizardStep::Target);
     assert_eq!(
-        new_wizard(&dashboard).subagents.create_selection(),
-        Some(SubagentPolicy::None)
+        new_wizard(&dashboard).subagents.selected(),
+        SubagentPolicy::None
     );
     // Target selection is another daemon decision. A replacement profile's
     // saved policy must reach the review before Create can use it.
@@ -2265,8 +2269,8 @@ fn new_session_profile_step_ignores_replaced_provider_requests_and_retries_failu
     };
     dashboard.apply_provider_profile_selection(generation, Ok("codex-1".into()));
     assert_eq!(
-        new_wizard(&dashboard).subagents.create_selection(),
-        Some(SubagentPolicy::Native)
+        new_wizard(&dashboard).subagents.selected(),
+        SubagentPolicy::Native
     );
     assert_ne!(new_wizard(&dashboard).step, WizardStep::Target);
 

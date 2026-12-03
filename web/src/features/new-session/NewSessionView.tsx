@@ -636,10 +636,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const oracleApplicable = Boolean(
     meta?.oracle_configured || viewerTarget?.oracle_configured || rememberedOracle !== undefined,
   );
-  const oracleEnabled = oracleOverride ?? (provider ? rememberedOracle : undefined) ?? false;
-  // A known provider with no saved choice keeps the web form's opt-in.
-  const oracleSelection =
-    oracleOverride ?? (oracleApplicable && provider && rememberedOracle === undefined ? false : undefined);
+  const showsSavedOracle = provider !== undefined && rememberedOracle !== undefined;
+  const oracleEnabled = oracleOverride ?? (showsSavedOracle ? rememberedOracle : undefined) ?? false;
 
   /* ---------------------------------------------------------------------- */
   /* Project actions                                                         */
@@ -823,7 +821,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
     if (subagentPolicy) action.subagents = subagentPolicy;
-    if (oracleSelection !== undefined) action.oracle = oracleSelection;
+    if (oracleOverride !== null) action.oracle = oracleOverride;
     if (oracleEnabled && oracleModel) {
       action.oracle_choice = {
         model: oracleModel,
@@ -869,7 +867,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     noLaterHistory,
     subagentPolicy,
     oracleEnabled,
-    oracleSelection,
+    oracleOverride,
     oracleModel,
     oracleEffort,
     reviewMode,
@@ -1383,7 +1381,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
           <div className="flex flex-col gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Oracle</h3>
-            {provider ? (
+            {showsSavedOracle ? (
               <label className="flex items-center gap-2 text-sm text-fg">
                 <input
                   type="checkbox"
