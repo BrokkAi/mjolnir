@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -788,14 +789,46 @@ const (
 	DeploymentCapacityKindAwsFleet DeploymentCapacityKind = "aws_fleet"
 )
 
+// HostCapacityConnection is one SSH connection of a HostCapacityIdentity:
+// the target, whether it is a Nitro host, and the template storage paths it
+// measures (Rust's `(SshTarget, bool, Vec<String>)`).
+type HostCapacityConnection struct {
+	SSH   SshTarget
+	Nitro bool
+	Paths []string
+}
+
+func (c HostCapacityConnection) equal(other HostCapacityConnection) bool {
+	return c.SSH.Destination == other.SSH.Destination &&
+		slices.Equal(c.SSH.SSHArgs, other.SSH.SSHArgs) &&
+		c.Nitro == other.Nitro &&
+		slices.Equal(c.Paths, other.Paths)
+}
+
+// HostCapacityIdentity is the stable host probe inputs excluding live
+// per-session storage paths. The poller uses this identity for immediate
+// probes and in-flight validity, while executing every live path on
+// periodic, manual and disk-full samples.
+type HostCapacityIdentity struct {
+	Connections        []HostCapacityConnection
+	LocalTemplatePaths []string
+}
+
+// Equal reports whether both identities hold the same connections and paths.
+func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
+	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
+		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
+}
+
 // DeploymentCapacityTarget is one host or AWS fleet whose capacity is
 // probed.
 type DeploymentCapacityTarget struct {
-	ID        string
-	Host      string
-	TargetIDs []string
-	Kind      DeploymentCapacityKind
-	Local     bool
+	StableIdentity *HostCapacityIdentity
+	ID             string
+	Host           string
+	TargetIDs      []string
+	Kind           DeploymentCapacityKind
+	Local          bool
 	// Probes are alternative commands for a host, or one command per live
 	// AWS instance. The local host has none: the host's own statistics give
 	// its CPU and memory, and its storage is measured over
@@ -809,6 +842,28 @@ type DeploymentCapacityTarget struct {
 	// ProbeError prevents a partial AWS fleet sample when one live instance
 	// cannot be probed yet.
 	ProbeError *string
+}
+
+// SameScheduleIdentity reports whether two targets would be probed on the
+// same schedule: when both carry a stable identity, live per-session storage
+// paths and probe commands do not count; otherwise the whole targets must be
+// equal.
+func (t *DeploymentCapacityTarget) SameScheduleIdentity(other *DeploymentCapacityTarget) bool {
+	if t.StableIdentity != nil && other.StableIdentity != nil {
+		return t.ID == other.ID &&
+			t.Host == other.Host &&
+			slices.Equal(t.TargetIDs, other.TargetIDs) &&
+			t.Kind == other.Kind &&
+			t.Local == other.Local &&
+			configOptionalEqual(t.StorageWarning, other.StorageWarning) &&
+			configOptionalEqual(t.ProbeError, other.ProbeError) &&
+			t.StableIdentity.Equal(*other.StableIdentity)
+	}
+	// Rust's derived PartialEq over the whole target. reflect.DeepEqual also
+	// tells a nil slice from an empty one, which Rust's Vec cannot hold; the
+	// controller builds both sides the same way, so it only matters for
+	// hand-built values.
+	return reflect.DeepEqual(t, other)
 }
 
 type HostMemoryUsage struct {

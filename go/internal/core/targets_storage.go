@@ -271,49 +271,6 @@ func NormalizeTargetPath(path string, home *string) string {
 	return joined
 }
 
-// CapacityStoragePaths merges capacity probe roots without letting
-// per-session directories change the probe identity. Managed checkouts share
-// their repository's filesystem.
-func CapacityStoragePaths(templatePaths, sessionPaths []string) []string {
-	normalize := func(path string) string { return NormalizeTargetPath(path, nil) }
-	bases := []string{}
-	for _, path := range templatePaths {
-		if normalized := normalize(path); normalized != "" {
-			bases = append(bases, normalized)
-		}
-	}
-	slices.Sort(bases)
-	bases = slices.Compact(bases)
-	paths := slices.Clone(bases)
-	for _, path := range sessionPaths {
-		candidate := normalize(path)
-		if candidate == "" {
-			continue
-		}
-		cut := -1
-		for _, marker := range []string{"/.mj/clones/", "/.mj/worktrees/"} {
-			if index := strings.Index(candidate, marker); index > 0 && (cut < 0 || index < cut) {
-				cut = index
-			}
-		}
-		if cut > 0 {
-			candidate = candidate[:cut]
-		}
-		covered := slices.ContainsFunc(bases, func(base string) bool {
-			switch base {
-			case "", "/", ".", "~":
-				return false
-			}
-			return pathWithin(candidate, base)
-		})
-		if !covered {
-			paths = append(paths, candidate)
-		}
-	}
-	slices.Sort(paths)
-	return slices.Compact(paths)
-}
-
 // pathWithin reports whether path is base or lies under it, by whole
 // components.
 func pathWithin(path, base string) bool {
