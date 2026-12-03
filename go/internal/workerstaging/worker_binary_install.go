@@ -131,25 +131,6 @@ func AppendOrchestratorPolicy(harness core.HarnessKind, destination string) erro
 	return AppendStagedInstructions(harness, destination, core.OrchestratorDelegationPolicy())
 }
 
-// StageDshHomePatch: DSH composes every profile over a home-level
-// `cordis.patch.yml`, the supported deployment seam for adding or removing
-// plugins. A session whose effective delegation policy suppresses native
-// sub-agents gets its native-delegation rows disabled there, so DSH never
-// presents itself as the root agent above Mjolnir's tree. A native session
-// gets an empty patch, also written so a retained home cannot keep an
-// earlier suppression.
-func StageDshHomePatch(harness core.HarnessKind, destination string, policy *core.SubagentPolicy) error {
-	if harness != core.HarnessKindDsh {
-		return nil
-	}
-	path := filepath.Join(destination, core.DshHomeDirectory, core.DshHomePatchFile)
-	patch := core.DshNativeSubagentsPatch(policy.SuppressesNative())
-	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
-		return fmt.Errorf("stage DSH home patch %s: %w", path, err)
-	}
-	return nil
-}
-
 // AppendComposedSessionInstructions is called only on a fresh profile stage,
 // never on a retained session profile.
 //
