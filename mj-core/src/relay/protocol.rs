@@ -1296,6 +1296,9 @@ pub enum RelayResponsePayload {
         subagent_queue_changed: bool,
         #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
         guardian_queue_changed: bool,
+        /// Connection-only, coalesced ref-change notification (protocol 103).
+        #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
+        git_refs_changed: bool,
     },
     /// An attach whose `known_state_digest` still matches: the state is the
     /// one the controller holds, so only the events are sent. Protocol 57.
