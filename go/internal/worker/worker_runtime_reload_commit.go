@@ -772,7 +772,7 @@ func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.
 			}
 			// Charge raw credential bytes AND JSON metadata so many small
 			// grants cannot overflow the frame through metadata expansion.
-			encoded, err := json.Marshal(login)
+			encoded, err := core.SerdeJSON(login)
 			if err != nil {
 				return nil, false, err
 			}

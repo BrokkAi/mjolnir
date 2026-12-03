@@ -248,6 +248,13 @@ type workerCommandInstallResource struct {
 	destination string
 }
 
+// workerCommandClaudeMcp serves selective worker utility tools over MCP
+// stdio.
+type workerCommandClaudeMcp struct {
+	socket  string
+	harness core.HarnessKind
+}
+
 // workerCommandMemoryMcp serves project history tools over MCP stdio.
 type workerCommandMemoryMcp struct {
 	// root is the hidden `--root` (Rust's `_root`), accepted for staged Kimi
@@ -401,6 +408,7 @@ func (workerCommandPackCheckpoint) isWorkerCommand()       {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()    {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand() {}
 func (workerCommandInstallResource) isWorkerCommand()      {}
+func (workerCommandClaudeMcp) isWorkerCommand()            {}
 func (workerCommandMemoryMcp) isWorkerCommand()            {}
 func (workerCommandMailboxHook) isWorkerCommand()          {}
 func (workerCommandMailboxRequest) isWorkerCommand()       {}
@@ -832,6 +840,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return worker.DiscardQueuedPromptsBeforeStart(command.root, command.sessionID, command.commandID)
 	case workerCommandInstallResource:
 		return checkpoint.InstallResourceStream(os.Stdin, command.destination)
+	case workerCommandClaudeMcp:
+		return workermcp.ClaudeMCPServeStdio(command.socket, command.harness)
 	case workerCommandMemoryMcp:
 		return workermcp.MemoryMCPRunMCPStdio(command.historySocket)
 	case workerCommandMailboxHook:

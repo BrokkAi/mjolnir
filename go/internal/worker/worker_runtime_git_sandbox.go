@@ -16,6 +16,7 @@
 package worker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -654,46 +655,96 @@ func (g claudeGrants) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON is serde's derived decoding with `#[serde(default)]`
-// fields: an object whose exactly named `allowWrite` and `denyWrite` are
-// arrays of strings when present, other keys ignored. A malformed record is
-// an error, since it names what Mjolnir may remove.
+// fields. The record is an object whose exactly named `allowWrite` and
+// `denyWrite`, each at most once, are sequences of strings when present, or
+// the sequence form serde also reads for a struct: up to two such
+// sequences, in field order. Unknown members are skipped by their syntax
+// alone, as serde skips an ignored field. A malformed record is an error,
+// since it names what Mjolnir may remove.
 func (g *claudeGrants) UnmarshalJSON(data []byte) error {
-	value, err := jsonvalue.Parse(data)
-	if err != nil {
-		return err
-	}
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
-		return errors.New("invalid type: expected struct ClaudeGrants")
-	}
-	field := func(name string) ([]string, error) {
-		raw, ok := object.Get(name)
-		if !ok {
-			return nil, nil
-		}
-		entries, ok := raw.([]any)
-		if !ok {
+	sequence := func(name string, raw json.RawMessage) ([]string, error) {
+		var entries []json.RawMessage
+		if err := json.Unmarshal(raw, &entries); err != nil || entries == nil {
 			return nil, fmt.Errorf("%s: invalid type: expected a sequence", name)
 		}
 		texts := make([]string, 0, len(entries))
 		for _, entry := range entries {
-			text, ok := entry.(string)
-			if !ok {
+			var text string
+			if trimmed := bytes.TrimSpace(entry); len(trimmed) == 0 || trimmed[0] != '"' {
 				return nil, fmt.Errorf("%s: invalid type: expected a string", name)
+			}
+			if err := json.Unmarshal(entry, &text); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 			texts = append(texts, text)
 		}
 		return claudeGrantsUnion(texts, nil), nil
 	}
-	allowWrite, err := field("allowWrite")
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var elements []json.RawMessage
+		if err := json.Unmarshal(trimmed, &elements); err != nil {
+			return err
+		}
+		if len(elements) > 2 {
+			return fmt.Errorf("invalid length %d, expected struct ClaudeGrants with 2 elements", len(elements))
+		}
+		var grants claudeGrants
+		var err error
+		if len(elements) > 0 {
+			if grants.allowWrite, err = sequence("allowWrite", elements[0]); err != nil {
+				return err
+			}
+		}
+		if len(elements) > 1 {
+			if grants.denyWrite, err = sequence("denyWrite", elements[1]); err != nil {
+				return err
+			}
+		}
+		*g = grants
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	open, err := decoder.Token()
 	if err != nil {
 		return err
 	}
-	denyWrite, err := field("denyWrite")
-	if err != nil {
+	if delim, ok := open.(json.Delim); !ok || delim != '{' {
+		return errors.New("invalid type: expected struct ClaudeGrants")
+	}
+	var grants claudeGrants
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := token.(string)
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			return err
+		}
+		if key != "allowWrite" && key != "denyWrite" {
+			continue
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate field `%s`", key)
+		}
+		seen[key] = true
+		values, err := sequence(key, raw)
+		if err != nil {
+			return err
+		}
+		if key == "allowWrite" {
+			grants.allowWrite = values
+		} else {
+			grants.denyWrite = values
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
 		return err
 	}
-	*g = claudeGrants{allowWrite: allowWrite, denyWrite: denyWrite}
+	*g = grants
 	return nil
 }
 

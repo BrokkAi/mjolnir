@@ -1327,6 +1327,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			committed:         staged,
 			environment:       environment,
 			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
+			claudeMCPSocket:   launchClaudeMcpSocket(root, launchConfig.Harness, registered),
 			managedSubagent:   action.capabilities.managedSubagent,
 		}
 	}

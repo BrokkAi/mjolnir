@@ -2022,6 +2022,24 @@ type RelayRequestAckRetiredLogin struct {
 
 func (RelayRequestAckRetiredLogin) isRelayRequest() {}
 
+// UnmarshalJSON refuses a null or missing id or fingerprint, as serde does,
+// and reads only exactly named keys.
+func (v *RelayRequestAckRetiredLogin) UnmarshalJSON(data []byte) error {
+	members, err := serdeStructMembers(data, "AckRetiredLogin")
+	if err != nil {
+		return err
+	}
+	var request RelayRequestAckRetiredLogin
+	if err := serdeStructMember(members, "id", &request.ID, true); err != nil {
+		return err
+	}
+	if err := serdeStructMember(members, "fingerprint", &request.Fingerprint, true); err != nil {
+		return err
+	}
+	*v = request
+	return nil
+}
+
 // MarshalJSON writes the serde-tagged form of RelayRequestAckRetiredLogin.
 func (v RelayRequestAckRetiredLogin) MarshalJSON() ([]byte, error) {
 	type plain RelayRequestAckRetiredLogin
@@ -3233,22 +3251,28 @@ type RelayResponsePayloadRetiredLogins struct {
 
 func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
 
-// UnmarshalJSON requires logins, as serde does.
+// UnmarshalJSON refuses what serde refuses: missing logins, a null field
+// (has_more and deferred default only when absent), and it reads only
+// exactly named keys.
 func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
-	var aux struct {
-		Logins   *[]RetiredLoginSnapshot `json:"logins"`
-		HasMore  bool                    `json:"has_more"`
-		Deferred bool                    `json:"deferred"`
-	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	members, err := serdeStructMembers(data, "RetiredLogins")
+	if err != nil {
 		return err
 	}
-	if aux.Logins == nil {
-		return errors.New("missing field `logins`")
+	var payload RelayResponsePayloadRetiredLogins
+	if err := serdeStructMember(members, "logins", &payload.Logins, true); err != nil {
+		return err
 	}
-	v.Logins = *aux.Logins
-	v.HasMore = aux.HasMore
-	v.Deferred = aux.Deferred
+	if err := serdeStructMember(members, "has_more", &payload.HasMore, false); err != nil {
+		return err
+	}
+	if err := serdeStructMember(members, "deferred", &payload.Deferred, false); err != nil {
+		return err
+	}
+	if payload.Logins == nil {
+		payload.Logins = []RetiredLoginSnapshot{}
+	}
+	*v = payload
 	return nil
 }
 

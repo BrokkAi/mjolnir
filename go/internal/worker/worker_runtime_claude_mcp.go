@@ -1,0 +1,369 @@
+// Port of mj-worker/src/worker_runtime/claude_mcp/mod.rs.
+//
+// Worker-owned utility service. Lifecycle wiring is added by the launch
+// layer.
+
+//go:build unix
+
+package worker
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// ClaudeMCPSocket is the worker socket the `mj-claude` bridge forwards to.
+const ClaudeMCPSocket = "claude-mcp.sock"
+
+var claudeMCPIDs atomic.Uint64
+
+func init() { claudeMCPIDs.Store(1) }
+
+// claudeMCPID is a unique identifier: the epoch milliseconds and a counter.
+func claudeMCPID() string {
+	return fmt.Sprintf("%d-%d", time.Now().UnixMilli(), claudeMCPIDs.Add(1)-1)
+}
+
+// claudeMCPGet is serde_json's `v[key]` on an object, nil (Null) otherwise.
+func claudeMCPGet(value any, key string) any {
+	object, ok := value.(jsonvalue.Object)
+	if !ok {
+		return nil
+	}
+	member, _ := object.Get(key)
+	return member
+}
+
+func claudeMCPStr(value any, key string) (string, bool) {
+	text, ok := claudeMCPGet(value, key).(string)
+	return text, ok
+}
+
+func claudeMCPBool(value any, key string) (bool, bool) {
+	flag, ok := claudeMCPGet(value, key).(bool)
+	return flag, ok
+}
+
+// claudeMCPI64 is serde_json's `as_i64`.
+func claudeMCPI64(value any, key string) (int64, bool) {
+	number, ok := claudeMCPGet(value, key).(int64)
+	return number, ok
+}
+
+// claudeMCPU64 is serde_json's `as_u64`.
+func claudeMCPU64(value any, key string) (uint64, bool) {
+	switch number := claudeMCPGet(value, key).(type) {
+	case int64:
+		if number >= 0 {
+			return uint64(number), true
+		}
+	case uint64:
+		return number, true
+	}
+	return 0, false
+}
+
+// claudeMCPRequired is a non-blank string argument.
+func claudeMCPRequired(value any, key string) (string, error) {
+	text, ok := claudeMCPStr(value, key)
+	if !ok {
+		return "", fmt.Errorf("missing %s", key)
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("%s must not be empty", key)
+	}
+	return text, nil
+}
+
+// claudeMCPTask is a spawned task that can be aborted (Rust's JoinHandle).
+type claudeMCPTask struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (t *claudeMCPTask) finished() bool {
+	select {
+	case <-t.done:
+		return true
+	default:
+		return false
+	}
+}
+
+type claudeMCPService struct {
+	root        string
+	cwd         string
+	environment map[string]string
+	relay       *RelayCell
+	dispatch    *dispatchWakeChannel
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	monitorsMu sync.Mutex
+	monitors   map[string]*claudeMCPMonitor
+	jobsMu     sync.Mutex
+	jobs       map[string]*claudeMCPJob
+	wakeupMu   sync.Mutex
+	wakeup     *claudeMCPTask
+	cronMu     sync.Mutex
+	cronTasks  []context.CancelFunc
+}
+
+func (s *claudeMCPService) deliverWake(key, text string) {
+	key = key + "-" + claudeMCPID()
+	guard := s.relay.Lock()
+	err := guard.DeliverAgentWake(core.ClaudeMCPServer, key, text)
+	guard.Unlock()
+	if err != nil {
+		slog.Error("utility wake delivery failed", "error", err)
+	}
+	_ = s.dispatch.trySend()
+}
+
+func (s *claudeMCPService) call(ctx context.Context, request core.ClaudeMcpRpcRequest) (any, error) {
+	var arguments any
+	if len(request.Arguments) > 0 {
+		parsed, err := jsonvalue.Parse(request.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		arguments = parsed
+	}
+	switch request.Tool {
+	case "web_fetch":
+		return claudeMCPWebFetch(ctx, arguments)
+	case "monitor":
+		return claudeMCPMonitorStart(s, arguments)
+	case "monitor_stop":
+		id, err := claudeMCPRequired(arguments, "task_id")
+		if err != nil {
+			return nil, err
+		}
+		return claudeMCPMonitorStop(ctx, s, id)
+	case "monitor_list":
+		return claudeMCPMonitorList(s), nil
+	case "cron_create":
+		return claudeMCPCronCreate(s, arguments)
+	case "cron_list":
+		return claudeMCPCronList(s), nil
+	case "cron_delete":
+		id, err := claudeMCPRequired(arguments, "id")
+		if err != nil {
+			return nil, err
+		}
+		return claudeMCPCronDelete(s, id)
+	case "schedule_wakeup":
+		return s.schedule(arguments, 60*time.Second)
+	}
+	return nil, errors.New("unknown tool")
+}
+
+func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
+	stop, _ := claudeMCPBool(arguments, "stop")
+	var (
+		delay          int64
+		prompt, reason string
+	)
+	if !stop {
+		var ok bool
+		if delay, ok = claudeMCPI64(arguments, "delay_seconds"); !ok {
+			return nil, errors.New("missing delay_seconds")
+		}
+		var err error
+		if prompt, err = claudeMCPRequired(arguments, "prompt"); err != nil {
+			return nil, err
+		}
+		if reason, err = claudeMCPRequired(arguments, "reason"); err != nil {
+			return nil, err
+		}
+	}
+	s.wakeupMu.Lock()
+	defer s.wakeupMu.Unlock()
+	cancelled := 0
+	if task := s.wakeup; task != nil {
+		s.wakeup = nil
+		if !task.finished() {
+			cancelled = 1
+		}
+		task.cancel()
+	}
+	if stop {
+		return jsonvalue.Object{{Key: "stopped", Value: true}, {Key: "cancelled_wakeups", Value: int64(cancelled)}}, nil
+	}
+	clamped := min(max(delay, 60), 3600)
+	duration := time.Duration(clamped) * time.Second
+	if clamped == 60 {
+		duration = minimum
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	task := &claudeMCPTask{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(task.done)
+		timer := time.NewTimer(duration)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+			s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt))
+		}
+	}()
+	s.wakeup = task
+	noop, _ := claudeMCPBool(arguments, "noop")
+	return jsonvalue.Object{
+		{Key: "scheduled_for", Value: core.FormatChronoRFC3339(time.Now().Add(duration))},
+		{Key: "clamped_delay_seconds", Value: clamped},
+		{Key: "was_clamped", Value: delay != clamped},
+		{Key: "noop", Value: noop},
+	}, nil
+}
+
+// ClaudeMCPShutdownGuard owns the utility service; Shutdown (Rust: Drop)
+// stops it and removes its socket.
+type ClaudeMCPShutdownGuard struct {
+	service  *claudeMCPService
+	listener *net.UnixListener
+	stopped  chan struct{}
+	path     string
+	once     sync.Once
+}
+
+// Shutdown stops the service, its monitors' process groups, its timers and
+// its listener, and unlinks the socket. A nil guard does nothing.
+func (g *ClaudeMCPShutdownGuard) Shutdown() {
+	if g == nil {
+		return
+	}
+	g.once.Do(func() {
+		s := g.service
+		s.cancel()
+		s.monitorsMu.Lock()
+		for _, monitor := range s.monitors {
+			monitor.cancel()
+			claudeMCPKill(monitor.pgid, syscall.SIGTERM)
+			claudeMCPKill(monitor.pgid, syscall.SIGKILL)
+		}
+		s.monitorsMu.Unlock()
+		s.wakeupMu.Lock()
+		if task := s.wakeup; task != nil {
+			s.wakeup = nil
+			task.cancel()
+		}
+		s.wakeupMu.Unlock()
+		s.cronMu.Lock()
+		for _, cancel := range s.cronTasks {
+			cancel()
+		}
+		s.cronTasks = nil
+		s.cronMu.Unlock()
+		g.listener.Close()
+		if err := os.Remove(g.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("unlink utility socket", "error", err)
+		}
+	})
+}
+
+// startClaudeMCPService binds the worker's utility socket and serves it.
+func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
+	path := filepath.Join(workerRoot, ClaudeMCPSocket)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	listener, err := core.BindUnixListener(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		listener.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	service := &claudeMCPService{
+		root:        workerRoot,
+		cwd:         cwd,
+		environment: maps.Clone(environment),
+		relay:       relay,
+		dispatch:    dispatchWake,
+		ctx:         ctx,
+		cancel:      cancel,
+		monitors:    map[string]*claudeMCPMonitor{},
+		jobs:        map[string]*claudeMCPJob{},
+	}
+	guard := &ClaudeMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
+	go func() {
+		defer close(guard.stopped)
+		if err := claudeMCPCronReload(service); err != nil {
+			slog.Error("reload durable cron jobs failed", "error", err)
+		}
+		var clients sync.WaitGroup
+		defer clients.Wait()
+		for {
+			stream, err := listener.AcceptUnix()
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.Error("utility accept failed", "error", err)
+				}
+				return
+			}
+			clients.Add(1)
+			go func() {
+				defer clients.Done()
+				if err := serveClaudeMCPClient(ctx, service, harness, stream); err != nil {
+					slog.Warn("utility RPC failed", "error", err)
+				}
+			}()
+		}
+	}()
+	return guard, nil
+}
+
+// serveClaudeMCPClient answers one JSON-line request. The service's
+// cancellation drops the connection, as aborting Rust's client task does.
+func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, harness core.HarnessKind, stream *net.UnixConn) error {
+	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { stream.Close() })
+	defer stop()
+	line, err := bufio.NewReader(stream).ReadString('\n')
+	if err != nil && line == "" {
+		return err
+	}
+	var request core.ClaudeMcpRpcRequest
+	if err := json.Unmarshal([]byte(line), &request); err != nil {
+		return err
+	}
+	var result any
+	if core.ClaudeMcpCapabilitiesForHarness(harness).SupportsTool(request.Tool) {
+		result, err = service.call(ctx, request)
+	} else {
+		err = errors.New("tool is not enabled for this harness")
+	}
+	response := jsonvalue.Object{{Key: "ok", Value: err == nil}}
+	if err != nil {
+		response = append(response, jsonvalue.Member{Key: "error", Value: err.Error()})
+	} else {
+		response = append(response, jsonvalue.Member{Key: "result", Value: result})
+	}
+	encoded, err := jsonvalue.Marshal(response)
+	if err != nil {
+		return err
+	}
+	_, err = stream.Write(append(encoded, '\n'))
+	return err
+}

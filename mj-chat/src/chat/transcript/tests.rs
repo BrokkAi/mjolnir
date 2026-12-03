@@ -4498,6 +4498,42 @@ fn golden_rich_transcript_tool_presentation() {
         &[],
     );
 
+    chat.render_mode = TranscriptRenderMode::Rich;
+    let rows = crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 100, 24));
+    click_rendered_text(&mut chat, &rows, "git add");
+    append_transcript_golden_state(
+        &mut output,
+        "expanded generic title keeps the command argument",
+        100,
+        24,
+        &crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 100, 24)),
+        &[],
+    );
+
+    let mut chat = ChatState::new(&snapshot(), &[]);
+    let command = "mj ec2 create --help\r\nprintf '%s\\n' '**done**'";
+    chat.apply_session_update(
+        1,
+        &serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "shell-2",
+            "title": command,
+            "kind": "execute",
+            "status": "completed",
+            "rawInput": {"CommandLine": command}
+        }),
+    );
+    let rows = crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 80, 24));
+    click_rendered_text(&mut chat, &rows, "mj ec2");
+    append_transcript_golden_state(
+        &mut output,
+        "expanded multiline command title appears once",
+        80,
+        24,
+        &crate::golden::buffer_lines(&golden_chat_buffer(&mut chat, 80, 24)),
+        &[],
+    );
+
     let mut chat = ChatState::new(&snapshot(), &[]);
     chat.apply_session_update(
         1,

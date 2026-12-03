@@ -446,6 +446,15 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 // it arrives at the agent's next tool boundary or turn start and never
 // starts a turn. key must be unique among this session's messages.
 func (r *DurableRelay) DeliverAgentMessage(source, key, text string) error {
+	return r.deliverAgentMailboxEvent(source, key, text, false)
+}
+
+// DeliverAgentWake is DeliverAgentMessage for an event that wakes the agent.
+func (r *DurableRelay) DeliverAgentWake(source, key, text string) error {
+	return r.deliverAgentMailboxEvent(source, key, text, true)
+}
+
+func (r *DurableRelay) deliverAgentMailboxEvent(source, key, text string, wake bool) error {
 	createdAtMs := uint64(0)
 	if now := core.EpochMillis(); now >= 0 {
 		createdAtMs = uint64(now)
@@ -453,7 +462,7 @@ func (r *DurableRelay) DeliverAgentMessage(source, key, text string) error {
 	event := core.MailboxEvent{
 		Key:         key,
 		Source:      source,
-		Wake:        false,
+		Wake:        wake,
 		CreatedAtMs: createdAtMs,
 		Body:        core.MailboxEventBodyPlainText{Text: text},
 	}

@@ -20,6 +20,34 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// PrestageHostContainerWorker warms the host store used by subsequent
+// container launches.
+func PrestageHostContainerWorker(executor core.CommandExecutor, ssh *core.SshTarget, platform targets.TargetPlatform) error {
+	availability, err := WorkerBinaryForArch(platform.Architecture, WorkerBinaryRequirementForOs(platform.Os))
+	if err != nil {
+		return err
+	}
+	source, err := materializeWorkerSource(availability)
+	if err != nil {
+		return err
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		return err
+	}
+	target := ssh.Clone()
+	host := core.TargetsTargetLocator{
+		Kind:      core.TargetsTargetLocatorSshBare,
+		SSH:       &target,
+		Workspace: ".local/share/hel/workspaces/prestage",
+	}
+	store, err := StoreRoot(&host, "prestage")
+	if err != nil {
+		return err
+	}
+	return ensurePublished(executor, &host, "prestage", source, store, digest)
+}
+
 // StoreRoot is beside the session roots, in their target filesystem (inside
 // containers).
 func StoreRoot(locator *core.TargetsTargetLocator, sessionID string) (string, error) {
