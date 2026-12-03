@@ -126,6 +126,7 @@ struct InspectState {
 
 fn is_nvidia_gpu_device_path(path: &str) -> bool {
     path.starts_with("nvidia.com/gpu=")
+        || path == "/dev/dxg"
         || (!path.contains("..")
             && (path.starts_with("/dev/nvidia")
                 || ["/dev/dri/card", "/dev/dri/renderD"].iter().any(|prefix| {
@@ -1170,7 +1171,7 @@ impl RetainedContainer {
             let failure = anyhow::anyhow!(
                 "replacement start failed; source and all storage retained: {}{}",
                 detail.trim_end(),
-                container::cdi_gpu_remediation_hint(&detail)
+                mj_core::targets::cdi_gpu_remediation_hint(&detail)
             );
             if let Some(mount) = self.mounts.iter().find(|mount| {
                 mount.kind == "bind"
@@ -1923,6 +1924,23 @@ mod tests {
                     },
                 )
             };
+            if !docker {
+                let mut wsl = inspection.clone();
+                wsl[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
+                wsl[0]["Config"]["CreateCommand"] = serde_json::json!([
+                    "podman",
+                    "run",
+                    "--device",
+                    "nvidia.com/gpu=all",
+                    "--",
+                    "image"
+                ]);
+                wsl[0]["HostConfig"]["Devices"] = serde_json::json!([{"PathOnHost": "/dev/dxg"}]);
+                assert_eq!(
+                    inspect(&wsl).unwrap().gpus,
+                    Some(mj_core::config::ContainerGpus::All)
+                );
+            }
             let retained = inspect(&inspection).unwrap();
             assert_eq!(retained.gpus.unwrap().as_config_value(), "0,2");
             assert_eq!(retained.shm_size, 1073741824);

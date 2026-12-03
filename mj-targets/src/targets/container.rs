@@ -41,15 +41,6 @@ pub(super) fn container_shm_size_args(engine: &str, bytes: i64) -> Result<Vec<St
     Ok(vec!["--shm-size".into(), bytes.to_string()])
 }
 
-pub(super) fn cdi_gpu_remediation_hint(stderr: &str) -> &'static str {
-    let stderr = stderr.to_ascii_lowercase();
-    if stderr.contains("cdi") && stderr.contains("nvidia.com/gpu") {
-        "\nHint: generate the NVIDIA CDI specification on the container host with: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
-    } else {
-        ""
-    }
-}
-
 pub fn container_temporary_volume_name(container: &str) -> String {
     format!("{container}-tmp")
 }

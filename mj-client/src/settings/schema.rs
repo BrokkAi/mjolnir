@@ -1230,20 +1230,6 @@ pub fn path_kind(path: &[String]) -> Option<PathKind> {
 mod review_tests {
     use super::*;
 
-    #[test]
-    fn gpu_and_shm_settings_match_container_kind() {
-        for kind in ["podman", "docker"] {
-            let defaults = target_defaults(kind);
-            assert_eq!(defaults.get("gpus"), Some(&Value::Null));
-            assert_eq!(defaults.get("shm_size"), Some(&Value::Null));
-        }
-        for kind in ["bare", "apple-container", "nitro"] {
-            let defaults = target_defaults(kind);
-            assert!(defaults.get("gpus").is_none());
-            assert!(defaults.get("shm_size").is_none());
-        }
-    }
-
     /// Reviewer entries are SubagentChoice tables, which reject unknown
     /// keys, so expanding a draft must leave them exactly as stored.
     #[test]

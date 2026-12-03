@@ -6977,7 +6977,8 @@ fn container_gpu_and_shm_engine_arguments() {
     assert!(container::container_gpu_args("container", &all).is_err());
     assert!(container::container_shm_size_args("docker", 0).is_err());
     assert!(
-        container::cdi_gpu_remediation_hint("CDI: nvidia.com/gpu not found").contains("nvidia-ctk")
+        mj_core::targets::cdi_gpu_remediation_hint("CDI: nvidia.com/gpu not found")
+            .contains("nvidia-ctk")
     );
-    assert_eq!(container::cdi_gpu_remediation_hint("unrelated"), "");
+    assert_eq!(mj_core::targets::cdi_gpu_remediation_hint("unrelated"), "");
 }

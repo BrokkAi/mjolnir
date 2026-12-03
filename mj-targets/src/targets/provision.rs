@@ -702,7 +702,7 @@ pub(super) fn execute_checked(
             command.purpose,
             output.status,
             String::from_utf8_lossy(&output.stderr).trim(),
-            container::cdi_gpu_remediation_hint(&String::from_utf8_lossy(&output.stderr))
+            mj_core::targets::cdi_gpu_remediation_hint(&String::from_utf8_lossy(&output.stderr))
         );
     }
     mj_core::targets::log_command_warnings(command, &output);
