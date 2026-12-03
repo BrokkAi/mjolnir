@@ -711,6 +711,15 @@ pub(super) enum WorkerRootReset {
     },
 }
 
+fn apply_move_source_snapshot(
+    canonical: &mut CanonicalSessionSnapshot,
+    snapshot: &mj_core::state::MoveSourceSnapshot,
+) {
+    canonical.queued_prompts = snapshot.queued_prompts.clone();
+    canonical.mailbox = snapshot.mailbox.clone();
+    canonical.uncertain_steering = snapshot.uncertain_steering.clone();
+}
+
 /// Direct target-to-target Move transfer context passed into
 /// `restore_into_target` so the Move archive and `.mj/keep/<session-id>/`
 /// stream straight from source target to destination target without staging on
@@ -2147,8 +2156,7 @@ impl Controller {
                 .context("cross-target Move session projection is missing")?;
             let mut canonical =
                 mj_transcript::projection::canonical_session_from_materialized_owned(materialized)?;
-            canonical.queued_prompts = snapshot.queued_prompts.clone();
-            canonical.mailbox = snapshot.mailbox.clone();
+            apply_move_source_snapshot(&mut canonical, snapshot);
             VerifiedResumeArchive {
                 archive_path: snapshot.archive_path.clone(),
                 manifest,

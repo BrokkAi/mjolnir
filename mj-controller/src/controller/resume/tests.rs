@@ -4642,3 +4642,38 @@ fn a_started_resume_failure_for_missing_native_history_is_not_wrapped_as_retryab
         .unwrap();
     assert_eq!(stored.last_error.as_deref(), Some(message));
 }
+
+#[test]
+fn direct_move_persisted_hold_reaches_deferred_restore_seed() {
+    let steering = mj_core::archive::CanonicalUncertainSteering {
+        command_id: "steer".into(),
+        active_prompt_id: "active".into(),
+        queued_prompt_id: "held".into(),
+        message: Some("delivery uncertain".into()),
+    };
+    let snapshot = mj_core::state::MoveSourceSnapshot {
+        archive_path: "source.zip".into(),
+        sha256: "digest".into(),
+        manifest: None,
+        queued_prompts: vec![mj_core::archive::CanonicalQueuedPrompt {
+            command_id: "held".into(),
+            kind: Default::default(),
+            content: vec![serde_json::json!({"type":"text", "text":"held"})],
+            queued_at_ms: 1,
+        }],
+        mailbox: None,
+        uncertain_steering: Some(steering.clone()),
+    };
+    let stored = serde_json::to_string(&snapshot).unwrap();
+    let recovered = serde_json::from_str(&stored).unwrap();
+    let mut canonical = Arc::unwrap_or_clone(claude_prior_snapshot());
+    apply_move_source_snapshot(&mut canonical, &recovered);
+    let seed = mj_checkpoint::checkpoint::relay_seed_for_restore(
+        &canonical,
+        true,
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Defer,
+    )
+    .unwrap();
+    assert_eq!(seed.uncertain_steering, Some(steering));
+    assert_eq!(seed.queued_prompts, snapshot.queued_prompts);
+}

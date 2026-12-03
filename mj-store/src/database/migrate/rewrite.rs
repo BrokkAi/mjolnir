@@ -1650,6 +1650,7 @@ mod tests {
             manifest: None,
             queued_prompts: vec![],
             mailbox: None,
+            uncertain_steering: None,
         }));
         connection.execute("INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('one','move-one',?1)",[serde_json::to_string(&op).unwrap()]).unwrap();
         let mut legacy_op = serde_json::to_value(

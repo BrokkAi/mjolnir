@@ -1050,6 +1050,7 @@ impl Controller {
             let captured_queue = Some((
                 spec.canonical_session.queued_prompts.clone(),
                 spec.canonical_session.mailbox.clone(),
+                spec.canonical_session.uncertain_steering.clone(),
             ));
             let exported_manifest = target_checkpoint.manifest.clone();
 
