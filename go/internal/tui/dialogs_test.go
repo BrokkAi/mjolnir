@@ -1289,9 +1289,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		{Profile: &codexName, CostUsdTicks: core.CostUsdTicks{Unknown: true}},
 	}
 	report.QuotaUsage = []core.ProfileQuotaUsage{
-		{Profile: "claude", ConsumedBasisPoints: u64(1000), MonthlyPriceUsd: u32(200)},
-		{Profile: "claude-idle", ConsumedBasisPoints: u64(0), MonthlyPriceUsd: u32(100)},
-		{Profile: "codex", ConsumedBasisPoints: u64(2000), MonthlyPriceUsd: u32(200)},
+		{Profile: "claude", ConsumedBasisPoints: u64(1000), Partial: false, MonthlyPriceUsd: u32(200)},
+		{Profile: "claude-idle", ConsumedBasisPoints: u64(0), Partial: false, MonthlyPriceUsd: u32(100)},
+		{Profile: "codex", ConsumedBasisPoints: u64(2000), Partial: false, MonthlyPriceUsd: u32(200)},
 	}
 	// usageReportCopy is report.clone(): the per-profile lists are its own.
 	usageReportCopy := func(report core.SessionUsageReport) core.SessionUsageReport {
@@ -1312,6 +1312,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	known := usageReportCopy(report)
 	known.ProfileUsage[1].CostUsdTicks = core.KnownCost(30_000_000_000)
 	known.CostUsdTicks = core.KnownCost(112_000_000_000)
+	// The idle member still makes the provider's quota coverage incomplete.
+	known.QuotaUsage[1].Partial = true
 	usage.ApplySessionUsageResult(first, known, nil)
 	appendDialogRender(&output, "Usage known provider totals with partial coverage", 120, 36, drawn(usage, 120, 36))
 	unweighted := usageReportCopy(report)
@@ -1320,8 +1322,19 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage unknown plan weight", 70, 22, drawn(usage, 70, 22))
 	missing := usageReportCopy(report)
 	missing.QuotaUsage[1].ConsumedBasisPoints = nil
+	missing.QuotaUsage[1].Partial = true
 	usage.ApplySessionUsageResult(first, missing, nil)
 	appendDialogRender(&output, "Usage missing idle account reading", 70, 17, drawn(usage, 70, 17))
+	manyProviders := usageReportCopy(report)
+	for n := range 12 {
+		name := fmt.Sprintf("retired-account-with-long-profile-name-%02d", n)
+		manyProviders.ProfileUsage = append(manyProviders.ProfileUsage, core.ProfileUsageEstimate{
+			Profile:      &name,
+			CostUsdTicks: core.KnownCost(5_000_000_000),
+		})
+	}
+	usage.ApplySessionUsageResult(first, manyProviders, nil)
+	appendDialogRender(&output, "Usage many providers preserves details and chart footer", 70, 30, drawn(usage, 70, 30))
 	retained := usageReportCopy(report)
 	retiredName := "retired-account"
 	retained.ProfileUsage = append(retained.ProfileUsage,
@@ -1418,6 +1431,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	hourReport := usageReportCopy(codexReport)
 	for index := range hourReport.QuotaUsage {
 		hourReport.QuotaUsage[index].ConsumedBasisPoints = u64(125)
+		hourReport.QuotaUsage[index].Partial = true
 	}
 	usage.ApplySessionUsageResult(hourRequest, hourReport, nil)
 	appendDialogRender(&output, "Usage one hour selected", 120, 36, drawn(usage, 120, 36))

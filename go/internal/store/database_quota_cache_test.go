@@ -183,23 +183,37 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	}
 }
 
-func TestQuotaHistoryBracketingBracketsASpanWithUsableProbesOnly(t *testing.T) {
+func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T) {
 	connection, err := open(filepath.Join(t.TempDir(), "quota.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	probe := func(at uint64, failed bool) client.ProfileQuota {
+	window := func(label string, scope *string) client.QuotaWindow {
 		remaining := uint8(50)
 		resets := int64(1_000_000)
-		windows := []client.QuotaWindow{{
-			Label:                "Weekly",
+		return client.QuotaWindow{
+			Label:                label,
 			RemainingPercent:     &remaining,
+			ModelScope:           scope,
 			ResetsAtEpochSeconds: &resets,
-		}}
+		}
+	}
+	fable := "fable"
+	// `w` weekly, `h` a 5-hour window only, `s` a model-scoped weekly only,
+	// `f` a failed probe.
+	probe := func(at uint64, kind rune) client.ProfileQuota {
+		windows := []client.QuotaWindow{}
+		switch kind {
+		case 'w':
+			windows = []client.QuotaWindow{window("5H", nil), window("Weekly", nil)}
+		case 'h':
+			windows = []client.QuotaWindow{window("5H", nil)}
+		case 's':
+			windows = []client.QuotaWindow{window("Weekly", &fable)}
+		}
 		var failure *string
-		if failed {
-			windows = []client.QuotaWindow{}
+		if kind == 'f' {
 			message := "provider down"
 			failure = &message
 		}
@@ -211,33 +225,43 @@ func TestQuotaHistoryBracketingBracketsASpanWithUsableProbesOnly(t *testing.T) {
 			RefreshedAtEpochSeconds: at,
 		}
 	}
-	// Failed probes sit right outside both edges; another login's probe sits
-	// closer to the span than any usable one of this login.
+	// Short-only, scoped-only and failed probes sit between each edge and the
+	// nearest weekly reading; another login's probe sits closest.
 	for _, entry := range []struct {
 		identity string
 		at       uint64
-		failed   bool
+		kind     rune
 	}{
-		{"a", 10, false},
-		{"a", 50, true},
-		{"a", 90, true},
-		{"a", 100, false},
-		{"a", 150, true},
-		{"a", 200, false},
-		{"a", 210, true},
-		{"a", 250, false},
-		{"a", 260, false},
-		{"b", 95, false},
-		{"b", 205, false},
+		{"a", 10, 'w'},
+		{"a", 50, 'h'},
+		{"a", 90, 's'},
+		{"a", 95, 'f'},
+		{"a", 100, 'w'},
+		{"a", 150, 'f'},
+		{"a", 200, 'w'},
+		{"a", 210, 'h'},
+		{"a", 220, 's'},
+		{"a", 250, 'w'},
+		{"a", 260, 'w'},
+		{"b", 99, 'w'},
+		{"b", 205, 'w'},
 	} {
-		report := probe(entry.at, entry.failed)
+		report := probe(entry.at, entry.kind)
 		if err := quotaCacheSaveReport(connection, entry.identity, &report); err != nil {
 			t.Fatal(err)
 		}
 	}
+	weekly := func(probe *client.ProfileQuota) bool {
+		for index := range probe.Windows {
+			if probe.Windows[index].IsWeeklyPeriod() {
+				return true
+			}
+		}
+		return false
+	}
 	times := func(since, until uint64) []uint64 {
 		t.Helper()
-		history, err := quotaCacheHistoryBracketing(connection, "a", "test", since, until)
+		history, err := quotaCacheHistoryBracketing(connection, "a", "test", since, until, weekly)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,13 +275,14 @@ func TestQuotaHistoryBracketingBracketsASpanWithUsableProbesOnly(t *testing.T) {
 		since, until uint64
 		want         []uint64
 	}{
-		// Probes at the span's own edges are inside it; the failed ones
-		// inside stay for the caller to skip.
+		// Probes at the span's own edges are inside it, and in-range probes
+		// of every kind stay for the caller to skip.
 		{100, 200, []uint64{10, 100, 150, 200, 250}},
 		{101, 199, []uint64{100, 150, 200}},
-		// An edge with no usable probe beyond it is simply absent.
-		{5, 300, []uint64{10, 50, 90, 100, 150, 200, 210, 250, 260}},
+		// An edge with no readable probe beyond it is simply absent.
+		{5, 300, []uint64{10, 50, 90, 95, 100, 150, 200, 210, 220, 250, 260}},
 		{300, 400, []uint64{260}},
+		{60, 80, []uint64{10, 100}},
 	} {
 		if got := times(c.since, c.until); !reflect.DeepEqual(got, c.want) {
 			t.Fatalf("%d..=%d: %v, want %v", c.since, c.until, got, c.want)

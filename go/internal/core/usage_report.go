@@ -282,9 +282,14 @@ func (e *ProfileUsageEstimate) UnmarshalJSON(data []byte) error {
 type ProfileQuotaUsage struct {
 	Profile string `json:"profile"`
 	// ConsumedBasisPoints: 10,000 is all of one weekly allowance. An
-	// approximate reading: a reset or a gap in the history makes it a lower
-	// bound. Nil when the history has no measurable weekly reading.
+	// estimate from the probes the history holds. Nil when no part of the
+	// span could be measured.
 	ConsumedBasisPoints *uint64 `json:"consumed_basis_points"`
+	// Partial: the probes did not cover the whole span (no reading before
+	// the start or after the end, a reset whose earlier use was lost, or an
+	// interval that could not be read), so the figure covers only part of
+	// it.
+	Partial bool `json:"partial" serde:"default"`
 	// MonthlyPriceUsd is the profile's plan price, which weights profiles of
 	// one provider.
 	MonthlyPriceUsd *uint32 `json:"monthly_price_usd"`
