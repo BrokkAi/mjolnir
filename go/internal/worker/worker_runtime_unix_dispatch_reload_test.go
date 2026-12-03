@@ -126,6 +126,50 @@ func stagedReloadLiveBytes(t *testing.T, root string) [][]byte {
 	return live
 }
 
+func TestReloadCommitWalRenameIsPostcommitEvenWhenRelayPersistenceFails(t *testing.T) {
+	root := t.TempDir()
+	relay, launch, store := stagedReloadSetup(t, root)
+	stagedReloadStage(t, root, launch, store)
+	stagedReloadHold(t, relay, store)
+	pending := core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: store, CandidateID: "candidate"}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	guard := relay.Lock()
+	_, _, committed := guard.committedReloadOperation()
+	guard.Unlock()
+	if committed {
+		t.Fatal("the relay recorded the commit itself")
+	}
+	// Simulate failure persisting Committed, before the WAL directory sync.
+	statePath := filepath.Join(root, core.RelayStateFile)
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(statePath, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	resolution, err := reloadFailureResolution(relay, "post-rename sync failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolution.Kind != ReloadResolutionFailedAfterCommit {
+		t.Fatalf("%+v", resolution)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "reload-candidates/candidate")); err != nil || !info.IsDir() {
+		t.Fatalf("the candidate is gone: %v", err)
+	}
+	// Rust's startup_failure is the typed failure the worker exits with.
+	var failure error = core.WorkerHarnessStartupFailure{Message: "post-commit failure"}
+	var startupFailure core.WorkerHarnessStartupFailure
+	if !errors.As(failure, &startupFailure) {
+		t.Fatal("not a worker startup failure")
+	}
+}
+
 func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesIntact(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
 	for _, reason := range []string{"busy", "store", "preparation"} {

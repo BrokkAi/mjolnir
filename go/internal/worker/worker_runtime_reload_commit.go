@@ -114,8 +114,17 @@ func validateReloadCandidate(root, candidateID, operationID, expectedStoreID str
 }
 
 // atomicPrivateWrite replaces path with data through a private (0600)
-// sibling that is synced before the rename.
+// sibling that is synced before the rename, then syncs the directory.
 func atomicPrivateWrite(path string, data []byte) error {
+	if err := atomicPrivateWriteNoSyncDir(path, data); err != nil {
+		return err
+	}
+	return core.SyncDirectory(filepath.Dir(path))
+}
+
+// atomicPrivateWriteNoSyncDir is atomicPrivateWrite without the directory
+// sync, for a rename whose durability its caller settles separately.
+func atomicPrivateWriteNoSyncDir(path string, data []byte) error {
 	parent := filepath.Dir(path)
 	id, err := core.NewCommandID("reload-write")
 	if err != nil {
@@ -138,10 +147,7 @@ func atomicPrivateWrite(path string, data []byte) error {
 		if err := file.Close(); err != nil {
 			return err
 		}
-		if err := os.Rename(temporary, path); err != nil {
-			return err
-		}
-		return core.SyncDirectory(parent)
+		return os.Rename(temporary, path)
 	}()
 	if err != nil {
 		_ = os.Remove(temporary)
@@ -149,17 +155,84 @@ func atomicPrivateWrite(path string, data []byte) error {
 	return err
 }
 
+// syncReloadTree syncs every file and directory under path, without
+// following links.
+func syncReloadTree(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.IsDir():
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := syncReloadTree(filepath.Join(path, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return core.SyncDirectory(path)
+	case info.Mode().IsRegular() && runtime.GOOS != "windows":
+		return syncReloadFile(path)
+	}
+	return nil
+}
+
+// syncReloadFile is Rust's `File::open(path)?.sync_all()`.
+func syncReloadFile(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
 // commitPendingReload writes the reload's write-ahead record: from here on
 // the reload is committed, and a restarted worker rolls it forward.
+//
+// Everything the record names is durable before it: the candidate tree and
+// its parent, the Git setup tree, and the worker root. The record's own
+// directory sync is left to syncPendingReloadDir, so that the rename is the
+// commit boundary and any failure after it is a failure after commit.
 func commitPendingReload(root string, pending *core.PendingInPlaceReload) error {
 	if err := core.ValidateCandidateID(pending.CandidateID); err != nil {
+		return err
+	}
+	if name := pending.GitSetupName; name != nil {
+		if err := core.ValidateCandidateID(*name); err != nil {
+			return err
+		}
+	}
+	if err := syncReloadTree(filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)); err != nil {
+		return err
+	}
+	if err := core.SyncDirectory(filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
+		return err
+	}
+	if name := pending.GitSetupName; name != nil {
+		if err := syncReloadTree(filepath.Join(root, *name)); err != nil {
+			return err
+		}
+	}
+	if err := core.SyncDirectory(root); err != nil {
 		return err
 	}
 	data, err := core.SerdeJSON(pending)
 	if err != nil {
 		return err
 	}
-	return atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), data)
+	return atomicPrivateWriteNoSyncDir(filepath.Join(root, core.PendingReloadFile), data)
+}
+
+// syncPendingReloadDir makes the write-ahead record's rename durable.
+func syncPendingReloadDir(root string) error {
+	return core.SyncDirectory(root)
 }
 
 // reloadRemove removes a file, link or directory tree; a missing one is
@@ -227,9 +300,12 @@ func copyReloadOverlay(source, destination string) error {
 			if err := os.Chmod(target, info.Mode().Perm()&0o700); err != nil {
 				return err
 			}
+			if err := syncReloadFile(target); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	return core.SyncDirectory(destination)
 }
 
 // copyReloadFile is Rust's std::fs::copy: the contents and the source's
@@ -304,6 +380,11 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 			if err := reloadRemove(path); err != nil {
 				return manifest, err
 			}
+			if parent := filepath.Dir(path); parent != home && reloadIsDir(parent) {
+				if err := core.SyncDirectory(parent); err != nil {
+					return manifest, err
+				}
+			}
 		case reloadIsDir(path):
 			entries, err := os.ReadDir(path)
 			if err != nil {
@@ -315,6 +396,9 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 						return manifest, err
 					}
 				}
+			}
+			if err := core.SyncDirectory(path); err != nil {
+				return manifest, err
 			}
 		}
 	}
@@ -342,6 +426,9 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 			return manifest, errors.New("shared reload login requires Unix symlinks")
 		}
 		if err := os.Symlink(login.SourcePath, marker); err != nil {
+			return manifest, err
+		}
+		if err := core.SyncDirectory(filepath.Dir(marker)); err != nil {
 			return manifest, err
 		}
 	}
@@ -373,6 +460,17 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 		if err := core.RemoveGithubToken(filepath.Join(root, "github-token")); err != nil {
 			return manifest, err
 		}
+	}
+	if err := core.SyncDirectory(home); err != nil {
+		return manifest, err
+	}
+	if parent := filepath.Dir(home); parent != home {
+		if err := core.SyncDirectory(parent); err != nil {
+			return manifest, err
+		}
+	}
+	if err := core.SyncDirectory(root); err != nil {
+		return manifest, err
 	}
 	if err := os.Remove(filepath.Join(root, core.PendingReloadFile)); err != nil {
 		return manifest, err

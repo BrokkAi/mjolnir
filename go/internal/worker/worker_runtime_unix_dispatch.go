@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1199,12 +1200,29 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 // reloadFailureResolution classifies a reload failure: after the candidate
 // was committed it is recorded on the hold as FailedAfterCommit, before it
 // it is a refusal that leaves the old state standing.
+//
+// The write-ahead record on disk is the commit boundary: once it exists the
+// reload is committed even if the relay never recorded it (a failure
+// persisting Committed, or syncing the record's directory), and recording the
+// failure on the hold is best effort.
 func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution, error) {
 	guard := relay.Lock()
 	defer guard.Unlock()
-	if operation, store, ok := guard.committedReloadOperation(); ok {
-		if err := guard.markInPlaceHarnessFailedAfterCommit(operation, store, message); err != nil {
-			return ReloadResolution{}, err
+	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
+	pendingExists := statErr == nil
+	operation, store, committed := guard.committedReloadOperation()
+	if pendingExists || committed {
+		identified := committed
+		if !committed {
+			state := guard.OperationalState()
+			if state.InPlaceMoveHold != nil && state.StoreID != nil {
+				operation, store, identified = state.InPlaceMoveHold.OperationID, *state.StoreID, true
+			}
+		}
+		if identified {
+			if err := guard.markInPlaceHarnessFailedAfterCommit(operation, store, message); err != nil {
+				slog.Warn("could not persist post-commit reload failure", "error", err)
+			}
 		}
 		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: message}, nil
 	}
@@ -1239,16 +1257,25 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			// The setup is kept: the committed reload publishes it by name.
 			name := filepath.Base(setup.path)
 			pending.GitSetupName = &name
-			if err := commitPendingReload(root, &pending); err != nil {
+			committed, err := core.SpawnBlocking(func() error {
+				return commitPendingReload(root, &pending)
+			}).Join(ctx)
+			if err == nil {
+				err = committed
+			}
+			if err != nil {
 				return nil, err
 			}
 			guard := relay.Lock()
-			err := guard.markInPlaceHarnessCommitted(pending.OperationID, pending.ExpectedStoreID)
+			err = guard.markInPlaceHarnessCommitted(pending.OperationID, pending.ExpectedStoreID)
 			guard.Unlock()
 			if err != nil {
 				return nil, err
 			}
 			applied, err := core.SpawnBlocking(func() error {
+				if err := syncPendingReloadDir(root); err != nil {
+					return err
+				}
 				_, err := applyCommittedReload(root, &pending)
 				return err
 			}).Join(ctx)
