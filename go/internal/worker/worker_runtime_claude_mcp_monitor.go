@@ -163,7 +163,6 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 	s.monitors[taskID] = &claudeMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
 	s.monitorsMu.Unlock()
 	go func() {
-		defer close(done)
 		// closeReads ends both pipe readers, as dropping Rust's read
 		// futures does.
 		var closeOnce sync.Once
@@ -333,6 +332,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		s.monitorsMu.Lock()
 		delete(s.monitors, taskID)
 		s.monitorsMu.Unlock()
+		close(done)
 		if !stopped && ctx.Err() == nil {
 			var exitErr *exec.ExitError
 			if !errors.As(waitErr, &exitErr) {
@@ -346,7 +346,21 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			if waitErr != nil {
 				detail = "\n" + core.LossyUTF8(tail)
 			}
-			s.deliverWake(taskID, fmt.Sprintf("[mj-claude monitor %s] %s%s", taskID, status, detail))
+			// Delivered under mailbox backpressure without holding up
+			// monitor_stop, which done has already released.
+			message := fmt.Sprintf("[mj-claude monitor %s] %s%s", taskID, status, detail)
+			for !s.deliverWake(taskID, message) {
+				backoff := time.NewTimer(time.Second)
+				select {
+				case <-s.ctx.Done():
+					backoff.Stop()
+					return
+				case <-ctx.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
+			}
 		}
 	}()
 	return view, nil

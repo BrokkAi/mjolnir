@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -28,7 +27,7 @@ import (
 // startClaudeMCPService starts a service with its own cron file lock (Rust's
 // test-only start_claude_mcp_service).
 func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
-	return startClaudeMCPServiceWithCronIO(workerRoot, cwd, environment, harness, relay, dispatchWake, &sync.Mutex{})
+	return claudeMCPStartService(workerRoot, cwd, environment, harness, relay, dispatchWake)
 }
 
 func TestClaudeMcpMonitorUtf8ChunksPreserveIncompleteTail(t *testing.T) {
@@ -176,13 +175,13 @@ func TestClaudeMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpSocketTimersPersistenceAndMonitorPipes(t *testing.T) {
+func TestClaudeMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	root := t.TempDir()
 	relay := claudeMCPTestRelay(t, root)
 	wake := newDispatchWakeChannel()
 	guard := claudeMCPTestService(t, root, relay, wake)
 	path := filepath.Join(root, ClaudeMCPSocket)
-	job := claudeMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap", "durable": true})
+	claudeMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap"})
 	observed := relay.Lock()
 	ordinal, digest := observed.LatestOrdinal(), observed.LatestDigest()
 	observed.Unlock()
@@ -221,57 +220,86 @@ func TestClaudeMcpSocketTimersPersistenceAndMonitorPipes(t *testing.T) {
 
 	guard = claudeMCPTestService(t, root, relay, wake)
 	defer guard.Shutdown()
-	var jobs []any
-	for range 100 {
-		if jobs = claudeMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) > 0 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if len(jobs) == 0 || jobs[0].(map[string]any)["id"] != job["id"] {
-		t.Fatalf("%v", jobs)
+	if jobs := claudeMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 0 {
+		t.Fatalf("session cron jobs outlived their service: %v", jobs)
 	}
 	timed := claudeMCPTestRPC(t, path, "monitor", map[string]any{"description": "timeout", "command": "sleep 30", "timeout_ms": 5})
 	claudeMCPTestWaitGone(t, guard, timed["task_id"].(string), 3*time.Second)
 }
 
-func TestCronCalendarRules(t *testing.T) {
-	at := time.Date(2025, 3, 1, 0, 0, 0, 0, time.Local)
-	schedule, err := claudeMCPParseSchedule("0 0 29 2 *")
+func TestClaudeMcpCronFiringAndDeletion(t *testing.T) {
+	root := t.TempDir()
+	relay, err := DurableRelayOpen(root, "cron-test", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	leap, ok := schedule.nextFireAfter(at)
-	if !ok || leap.Year() != 2028 || leap.Month() != time.February || leap.Day() != 29 {
-		t.Fatalf("%v", leap)
-	}
-	at = time.Date(2026, 11, 25, 0, 0, 0, 0, time.Local)
-	for _, dow := range []int{0, 7} {
-		schedule, err := claudeMCPParseSchedule(fmt.Sprintf("0 0 1 * %d", dow))
+	wake := newDispatchWakeChannel()
+	guard := claudeMCPTestService(t, root, NewRelayCell(relay), wake)
+	defer guard.Shutdown()
+	for _, recurring := range []bool{false, true} {
+		view, err := claudeMCPCronCreate(guard.service, jsonvalue.Object{
+			{Key: "cron", Value: "* * * * *"}, {Key: "prompt", Value: "fire"}, {Key: "recurring", Value: recurring},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		next, ok := schedule.nextFireAfter(at)
-		if !ok || next.Weekday() != time.Sunday {
-			t.Fatalf("%d: %v", dow, next)
+		idValue, _ := view.(jsonvalue.Object).Get("id")
+		id := idValue.(string)
+		guard.service.jobsMu.Lock()
+		job := guard.service.jobs[id]
+		if (job.ExpiresAtMs != nil) != recurring {
+			t.Fatalf("expires %v for recurring %v", job.ExpiresAtMs, recurring)
+		}
+		job.task()
+		job.NextFireAtMs = time.Now().UnixMilli() - 1
+		job.task = claudeMCPCronArm(guard.service, id)
+		guard.service.jobsMu.Unlock()
+		select {
+		case <-wake.wakes:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the job did not fire")
+		}
+		if recurring {
+			guard.service.jobsMu.Lock()
+			_, kept := guard.service.jobs[id]
+			guard.service.jobsMu.Unlock()
+			if !kept {
+				t.Fatal("a recurring job was dropped after firing")
+			}
+			if _, err := claudeMCPCronDelete(guard.service, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for deadline := time.Now().Add(2 * time.Second); ; {
+			guard.service.jobsMu.Lock()
+			empty := len(guard.service.jobs) == 0
+			guard.service.jobsMu.Unlock()
+			if empty {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("jobs remain")
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	schedule, err = claudeMCPParseSchedule("10-30/10 * * * *")
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestCronCalendarRules(t *testing.T) {
+	at := time.Date(2025, 3, 1, 0, 0, 0, 0, time.Local)
+	leap, err := claudeMCPCronNext("0 0 29 2 *", at)
+	if err != nil || leap.Year() != 2028 || leap.Month() != time.February || leap.Day() != 29 {
+		t.Fatalf("%v %v", leap, err)
 	}
-	if next, ok := schedule.nextFireAfter(at); !ok || next.Minute() != 10 {
-		t.Fatalf("%v", next)
+	at = time.Date(2026, 11, 25, 0, 0, 0, 0, time.Local)
+	for _, dow := range []int{0, 7} {
+		next, err := claudeMCPCronNext(fmt.Sprintf("0 0 1 * %d", dow), at)
+		if err != nil || next.Weekday() != time.Sunday {
+			t.Fatalf("%d: %v %v", dow, next, err)
+		}
 	}
-	stepped, err := claudeMCPParseSchedule("0 9 */2 * 1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next, ok := stepped.nextFireAfter(at); !ok || next.Weekday() != time.Monday || next.Day()%2 != 1 {
-		t.Fatalf("%v", next)
-	}
-	for _, bad := range []string{"* * *", "*/0 * * * *", "60 * * * *", "* * 0 * *", "* * * * 8"} {
-		if _, err := claudeMCPParseSchedule(bad); err == nil {
+	for _, bad := range []string{"* * *", "* * * * * *", "* * * * * * *", "*/0 * * * *", "60 * * * *", "* * 0 * *", "* * * * 8"} {
+		if err := claudeMCPCronParse(bad); err == nil {
 			t.Fatal(bad)
 		}
 	}
@@ -397,7 +425,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		served <- func() error {
-			for n := range 3 {
+			for n := range 5 {
 				stream, err := listener.Accept()
 				if err != nil {
 					return err
@@ -406,7 +434,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 				if read, err := stream.Read(request); err != nil || read == 0 {
 					return fmt.Errorf("read request: %v", err)
 				}
-				body := "<html><script src='ignored' /><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after</p><a title=\"a > b\" href=\"/docs\">Docs</a></html>"
+				body := "<html><script src='ignored'></script><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after x < y</p><a title=\"a > b\" href=\"/docs\">Docs</a></html>"
 				reply := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 				if n == 0 {
 					reply = fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://%s/final\r\nContent-Length: 0\r\n\r\n", address)
@@ -437,14 +465,30 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _ := whole.(jsonvalue.Object).Get("content")
-	for _, wanted := range []string{"# hé😀", "[link & more](https://example.com)", "`x`"} {
+	for _, wanted := range []string{"# hé😀", "[link & more](https://example.com)", "`x`", "[Docs](/docs \"a > b\")", "x < y"} {
 		if !strings.Contains(text.(string), wanted) {
 			t.Fatalf("%q lacks %q", text, wanted)
 		}
 	}
 	if strings.Contains(text.(string), "bad") || strings.Contains(text.(string), "console.log") || !strings.Contains(text.(string), "after") ||
-		!strings.Contains(text.(string), "[Docs](/docs)") || strings.Contains(text.(string), `b" href=`) {
+		strings.Contains(text.(string), `b" href=`) {
 		t.Fatal(text)
+	}
+	plain, err := claudeMCPWebFetch(context.Background(), jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}, {Key: "format", Value: "text"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainText, _ := plain.(jsonvalue.Object).Get("content")
+	if p := plainText.(string); !strings.Contains(p, "hé😀") || !strings.Contains(p, "Docs") || !strings.Contains(p, "x < y") ||
+		strings.Contains(p, "[Docs]") || strings.Contains(p, "console.log") {
+		t.Fatalf("%q", p)
+	}
+	raw, err := claudeMCPWebFetch(context.Background(), jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}, {Key: "format", Value: "raw"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawText, _ := raw.(jsonvalue.Object).Get("content"); !strings.Contains(rawText.(string), "<script>bad;") {
+		t.Fatalf("%q", rawText)
 	}
 	if err := <-served; err != nil {
 		t.Fatal(err)

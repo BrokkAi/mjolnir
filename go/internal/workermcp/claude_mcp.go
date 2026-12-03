@@ -141,12 +141,11 @@ func claudeMCPDefinition(name string) any {
 		properties = jsonvalue.Object{}
 		required = []any{}
 	case "cron_create":
-		description = "Schedule a local-time prompt; recurring non-durable jobs expire after seven days."
+		description = "Schedule a local-time prompt; recurring jobs expire after seven days."
 		properties = jsonvalue.Object{
 			{Key: "cron", Value: claudeMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "Five local-time fields: minute hour day-of-month month day-of-week."})},
 			{Key: "prompt", Value: claudeMCPProperty(member{Key: "type", Value: "string"}, member{Key: "description", Value: "Prompt to deliver when the job fires."})},
 			{Key: "recurring", Value: claudeMCPProperty(member{Key: "type", Value: "boolean"}, member{Key: "default", Value: true}, member{Key: "description", Value: "Repeat after firing; false creates a one-shot job."})},
-			{Key: "durable", Value: claudeMCPProperty(member{Key: "type", Value: "boolean"}, member{Key: "default", Value: false}, member{Key: "description", Value: "Persist this job across worker restarts."})},
 		}
 		required = []any{"cron", "prompt"}
 	case "cron_list":
