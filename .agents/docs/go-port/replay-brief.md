@@ -172,7 +172,7 @@ the one writing agent may move it.
        <What changed in Go, in one to five lines.>
        <Not ported: what, and why. Omit when there is nothing.>
 
-       Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+       Co-Authored-By: <the Claude model you run on> <noreply@anthropic.com>
 
    Every listed Rust commit gets its Go commit, so `git log --grep` finds it.
    When a commit needs no Go change (a Rust-only refactor, a comment in
