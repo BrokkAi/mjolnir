@@ -122,6 +122,12 @@ struct CreateArgs {
     /// ZFS/lz4 holds Podman and mbx; stop/start clears this storage.
     #[arg(long)]
     zfs_cache: bool,
+    /// Request a one-time Spot instance, terminated on interruption.
+    #[arg(long)]
+    spot: bool,
+    /// Maximum Spot price in USD per hour. Omitted caps at the On-Demand price.
+    #[arg(long, requires = "spot")]
+    spot_max_price: Option<String>,
     /// Print the created host as JSON. Progress still goes to stderr.
     #[arg(long)]
     json: bool,
@@ -176,6 +182,8 @@ struct Record {
     aws_profile: Option<String>,
     #[serde(default)]
     instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    spot: bool,
     #[serde(default)]
     state: RecordState,
     #[serde(default)]
@@ -251,7 +259,16 @@ fn refusal(error: &anyhow::Error) -> Option<Refusal> {
         "VcpuLimitExceeded" | "InstanceLimitExceeded" if failure.operation == "run-instances" => {
             Some(Refusal::Region)
         }
-        "InsufficientInstanceCapacity" if failure.operation == "run-instances" => {
+        "InsufficientInstanceCapacity"
+        | "SpotMaxPriceTooLow"
+        | "InsufficientInstanceCapacityException"
+        | "UnfulfillableCapacity"
+        | "UnfulfillableCapacityException"
+        | "CapacityNotAvailable"
+        | "capacity-not-available"
+        | "unfulfillable"
+            if failure.operation == "run-instances" =>
+        {
             Some(Refusal::Placement)
         }
         "Unsupported" | "InvalidParameterValue" if failure.operation == "run-instances" => {
@@ -472,6 +489,7 @@ fn new_record(
         account: String::new(),
         aws_profile: profile.clone(),
         instance_id: None,
+        spot: false,
         state: RecordState::Preparing,
         attempts: attempts.to_vec(),
     })
@@ -673,6 +691,7 @@ fn create(mut args: CreateArgs, root: &Path) -> Result<()> {
                     reason: None,
                 });
                 let mut record = new_record(&target, &region, &args.aws_profile, &attempts)?;
+                record.spot = args.spot;
                 save_attempt(&record, root)?;
                 eprintln!("Trying {instance_type} in {zone} ({region}).");
                 let result = create_attempt(
@@ -1241,6 +1260,19 @@ fn create_attempt(
         "UserData":base64::engine::general_purpose::STANDARD.encode(bootstrap),
         "TagSpecifications":[tags(record,"instance"),tags(record,"volume")]
     });
+    if args.spot {
+        let mut options =
+            json!({"SpotInstanceType":"one-time", "InstanceInterruptionBehavior":"terminate"});
+        if let Some(price) = &args.spot_max_price {
+            options["MaxPrice"] = json!(price);
+        }
+        launch_request["InstanceMarketOptions"] =
+            json!({"MarketType":"spot", "SpotOptions":options});
+        launch_request["TagSpecifications"]
+            .as_array_mut()
+            .unwrap()
+            .push(tags(record, "spot-instances-request"));
+    }
     if args.runtime == Ec2Runtime::Nitro {
         launch_request["EnclaveOptions"] = json!({"Enabled":true});
         launch_request["MetadataOptions"]["HttpPutResponseHopLimit"] = json!(1);
@@ -1623,7 +1655,7 @@ fn inventory(args: &ListArgs, root: &Path) -> Result<(Vec<Value>, bool)> {
         match cloud.instances() {
             Ok(instances) => {
                 for instance in instances {
-                    rows.push(json!({"instance_id":instance["InstanceId"],"target":tag(&instance,"mj:target"),"operation":tag(&instance,"mj:operation"),"state":instance["State"]["Name"],"instance_type":instance["InstanceType"],"zone":instance["Placement"]["AvailabilityZone"],"public_ip":instance["PublicIpAddress"],"region":region}));
+                    rows.push(json!({"instance_id":instance["InstanceId"],"target":tag(&instance,"mj:target"),"operation":tag(&instance,"mj:operation"),"state":instance["State"]["Name"],"instance_type":instance["InstanceType"],"zone":instance["Placement"]["AvailabilityZone"],"public_ip":instance["PublicIpAddress"],"region":region,"market":if instance["InstanceLifecycle"] == "spot" { "spot" } else { "on-demand" }}));
                 }
             }
             Err(error) => {
@@ -1655,6 +1687,7 @@ fn inventory(args: &ListArgs, root: &Path) -> Result<(Vec<Value>, bool)> {
             rows.push(json!({"instance_id":record.instance_id,"target":record.target,"operation":record.operation,"state": if record.state == RecordState::CleanedUp { "attempts cleaned up" } else { "incomplete or no longer in AWS inventory" },"region":record.region}));
             rows.len() - 1
         };
+        rows[index]["market"] = json!(if record.spot { "spot" } else { "on-demand" });
         rows[index]["attempts"] = serde_json::to_value(&record.attempts)?;
     }
     Ok((rows, complete))
@@ -1665,15 +1698,16 @@ fn list(args: ListArgs, root: &Path) -> Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&rows)?);
     } else {
-        println!("TARGET\tINSTANCE\tTYPE\tZONE\tREGION\tSTATE\tPUBLIC IP\tOPERATION");
+        println!("TARGET\tINSTANCE\tTYPE\tZONE\tREGION\tMARKET\tSTATE\tPUBLIC IP\tOPERATION");
         for row in &rows {
             println!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 text_field(row, "target"),
                 text_field(row, "instance_id"),
                 text_field(row, "instance_type"),
                 text_field(row, "zone"),
                 text_field(row, "region"),
+                text_field(row, "market"),
                 text_field(row, "state"),
                 text_field(row, "public_ip"),
                 text_field(row, "operation")
@@ -1833,6 +1867,7 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
                 .context("pass --region when destroying a host with no local record")?,
             aws_profile: cloud.options.aws_profile.clone(),
             instance_id: instance["InstanceId"].as_str().map(str::to_owned),
+            spot: instance["InstanceLifecycle"] == "spot",
             state: RecordState::Active,
             attempts: Vec::new(),
         }
@@ -1845,6 +1880,29 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
 // Caller owns the target lock. Keys/config disappear only after cloud cleanup.
 fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
     let directory = record.directory(root)?;
+    if record.spot {
+        let requests = cloud.ec2(
+            "describe-spot-instance-requests",
+            json!({"Filters":managed_filters(Some(&record.operation))}),
+        )?;
+        let ids: Vec<_> = requests["SpotInstanceRequests"]
+            .as_array()
+            .context("AWS returned no SpotInstanceRequests")?
+            .iter()
+            .filter(|request| request["State"] == "open" || request["State"] == "active")
+            .map(|request| {
+                request["SpotInstanceRequestId"]
+                    .as_str()
+                    .context("spot request has no ID")
+            })
+            .collect::<Result<_>>()?;
+        if !ids.is_empty() {
+            cloud.ec2(
+                "cancel-spot-instance-requests",
+                json!({"SpotInstanceRequestIds":ids}),
+            )?;
+        }
+    }
     let instances = cloud.instances()?;
     let matches: Vec<_> = instances
         .iter()
@@ -2260,6 +2318,9 @@ elif op == 'run-instances':
     tags = next(t['Tags'] for t in request['TagSpecifications'] if t['ResourceType']=='instance')
     assert next(t['Value'] for t in tags if t['Key']=='mj:operation') == request['ClientToken']
     instance = {'InstanceId':'i-test','State':{'Name':'running'},'Placement':request['Placement'],'InstanceType':request['InstanceType'],'PublicIpAddress':'192.0.2.1','Tags':tags}
+    if 'InstanceMarketOptions' in request:
+        instance['InstanceLifecycle'] = 'spot'
+        (resources/'spot.json').write_text(json.dumps({'SpotInstanceRequestId':'sir-test','State':'active'}))
     state.write_text(json.dumps(instance))
     if (root/'lost-launch-response').exists(): sys.exit('connection lost after launch; InsufficientInstanceCapacity in unrelated diagnostic')
     response = {'Instances':[instance]}
@@ -2268,6 +2329,11 @@ elif op == 'allocate-address':
     (resources/'address.json').write_text(json.dumps(response))
 elif op == 'associate-address':
     address=json.loads((resources/'address.json').read_text());address['AssociationId']='eipassoc-test';(resources/'address.json').write_text(json.dumps(address))
+elif op == 'describe-spot-instance-requests':
+    response = {'SpotInstanceRequests':[json.loads((resources/'spot.json').read_text())] if (resources/'spot.json').exists() else []}
+elif op == 'cancel-spot-instance-requests':
+    assert request['SpotInstanceRequestIds'] == ['sir-test']
+    (resources/'spot.json').unlink()
 elif op == 'describe-addresses':
     response={'Addresses':[json.loads((resources/'address.json').read_text())] if (resources/'address.json').exists() else []}
 elif op == 'disassociate-address':
@@ -2484,7 +2550,153 @@ else:
             disk_mbps: None,
             disk_iops: None,
             zfs_cache: false,
+            spot: false,
+            spot_max_price: None,
             json: true,
+        }
+    }
+
+    #[test]
+    fn spot_launch_inventory_and_destroy_cancel_request() {
+        if fixture_child(
+            "ec2::tests::spot_launch_inventory_and_destroy_cancel_request",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let root = mj_core::ec2_records::ec2_records_dir();
+        let mut args = create_args();
+        args.spot = true;
+        args.spot_max_price = Some("1.23".into());
+        create(args, &root).unwrap();
+        let calls: Vec<Value> = fs::read_to_string(fixture.join("bin/calls"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let launch = calls
+            .iter()
+            .find(|c| c["operation"] == "run-instances")
+            .unwrap();
+        assert_eq!(
+            launch["request"]["InstanceMarketOptions"]["MarketType"],
+            "spot"
+        );
+        assert_eq!(
+            launch["request"]["InstanceMarketOptions"]["SpotOptions"]["SpotInstanceType"],
+            "one-time"
+        );
+        assert_eq!(
+            launch["request"]["InstanceMarketOptions"]["SpotOptions"]["MaxPrice"],
+            "1.23"
+        );
+        assert_eq!(
+            launch["request"]["InstanceMarketOptions"]["SpotOptions"]["InstanceInterruptionBehavior"],
+            "terminate"
+        );
+        assert!(
+            launch["request"]["TagSpecifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["ResourceType"] == "spot-instances-request")
+        );
+        let (rows, _) = inventory(
+            &ListArgs {
+                aws: AwsArgs::default(),
+                json: true,
+            },
+            &root,
+        )
+        .unwrap();
+        assert_eq!(rows[0]["market"], "spot");
+        destroy(
+            DestroyArgs {
+                host: "builder".into(),
+                aws: AwsArgs::default(),
+            },
+            &root,
+        )
+        .unwrap();
+        assert!(!fixture.join("bin/spot.json").exists());
+    }
+
+    #[test]
+    fn spot_lost_launch_response_is_cleanable_by_operation() {
+        if fixture_child(
+            "ec2::tests::spot_lost_launch_response_is_cleanable_by_operation",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        fs::write(bin.join("lost-launch-response"), "").unwrap();
+        let mut args = create_args();
+        args.spot = true;
+        create(args, &root).unwrap_err();
+        let record = records(&root).unwrap().pop().unwrap();
+        assert!(record.spot && record.instance_id.is_none());
+        let calls = fs::read_to_string(bin.join("calls")).unwrap();
+        let launch: Value = calls
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|c| c["operation"] == "run-instances")
+            .unwrap();
+        assert!(
+            launch["request"]["InstanceMarketOptions"]["SpotOptions"]
+                .get("MaxPrice")
+                .is_none()
+        );
+        destroy(
+            DestroyArgs {
+                host: record.operation,
+                aws: AwsArgs::default(),
+            },
+            &root,
+        )
+        .unwrap();
+        assert!(!bin.join("spot.json").exists());
+        let instance: Value =
+            serde_json::from_slice(&fs::read(bin.join("instance.json")).unwrap()).unwrap();
+        assert_eq!(instance["State"]["Name"], "terminated");
+    }
+
+    #[test]
+    fn spot_capacity_refusals_try_next_zone() {
+        if fixture_child("ec2::tests::spot_capacity_refusals_try_next_zone", None) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        for code in [
+            "InsufficientInstanceCapacity",
+            "SpotMaxPriceTooLow",
+            "CapacityNotAvailable",
+            "capacity-not-available",
+            "UnfulfillableCapacity",
+            "unfulfillable",
+        ] {
+            fs::write(bin.join("errors.json"), serde_json::to_vec(&json!([{"operation":"run-instances", "zone":"us-east-1a", "code":code, "message":"capacity unavailable"}])).unwrap()).unwrap();
+            let mut args = create_args();
+            args.spot = true;
+            args.zone.push("us-east-1b".into());
+            create(args, &root).unwrap();
+            let record = records(&root).unwrap().pop().unwrap();
+            assert_eq!(record.attempts.len(), 2, "{code}");
+            assert_eq!(record.attempts[1].zone.as_deref(), Some("us-east-1b"));
+            destroy(
+                DestroyArgs {
+                    host: "builder".into(),
+                    aws: AwsArgs::default(),
+                },
+                &root,
+            )
+            .unwrap();
+            fs::remove_file(bin.join("instance.json")).unwrap();
         }
     }
 
@@ -3029,8 +3241,23 @@ else:
             ]
         );
 
+        let calls = fs::read_to_string(bin.join("calls")).unwrap();
+        let launch: Value = calls
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|c| c["operation"] == "run-instances")
+            .unwrap();
+        assert!(launch["request"].get("InstanceMarketOptions").is_none());
+        assert!(
+            !launch["request"]["TagSpecifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["ResourceType"] == "spot-instances-request")
+        );
         let record = records(&root).unwrap().pop().unwrap();
         let mut legacy = serde_json::to_value(&record).unwrap();
+        assert!(legacy.get("spot").is_none());
         legacy.as_object_mut().unwrap().remove("state");
         legacy.as_object_mut().unwrap().remove("attempts");
         fs::write(

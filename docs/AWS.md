@@ -27,6 +27,16 @@ host registered and prints a warning; the daemon can retry the download.
 Raw SSH sessions are disabled for this host; SSH is still used to manage Podman.
 The VM stays running across session suspension and destruction. Its on-demand
 compute, storage, and network charges continue until you stop or destroy it.
+
+Add `--spot` to request a one-time Spot host. Optionally pass
+`--spot-max-price <USD/h>`; without it the On-Demand price is the cap.
+Capacity and price refusals advance through the requested type and zone
+preferences. Spot hosts cannot be stopped or started. AWS may reclaim them
+with approximately two minutes of best-effort notice; sessions lose work since
+their last checkpoint. `mj ec2 destroy` also cancels an outstanding Spot
+request. Tagging the request requires EC2 RunInstances and CreateTags
+permissions for the `spot-instances-request` resource.
+
 Create also raises the host's kernel limits for many containers at once
 (`/etc/sysctl.d/90-mj-limits.conf`: inotify instances and watches, keyring
 quota); `mj ec2 tune <name>` re-applies that file to an existing host.
