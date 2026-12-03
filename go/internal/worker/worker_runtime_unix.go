@@ -438,13 +438,9 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	commands := newCommandChannel(acpCommandChannelCapacity)
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
-	var acceptedConfig core.AcceptedSessionConfig
-	if config.DiscardNativeSessionID == nil || setup.resumeSession != nil {
-		guard := relay.Lock()
-		state := guard.OperationalState()
-		guard.Unlock()
-		acceptedConfig = core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
-	}
+	guard := relay.Lock()
+	acceptedConfig := acceptedConfigForBoot(&config, guard.DurableRelay, setup.resumeSession)
+	guard.Unlock()
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	if err := setup.supervisorSpec.writeSpec(supervisorPath); err != nil {
 		return nil, err

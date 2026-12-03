@@ -6273,13 +6273,30 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	if resume := selectResumeSession(&config, relay); !runtimeRelayIs(resume, "native-relay") {
 		t.Fatalf("resume = %v", resume)
 	}
+	configure := func(key, value string) {
+		t.Helper()
+		_, err := relay.RecordObservation(core.RelayObservationConfigurationUpdated{Key: key, Value: value})
+		runtimeRelayMust(t, err)
+	}
+	configure("model", "old-harness-model")
+	configure("effort", "old-harness-effort")
+	if model := acceptedConfigForBoot(&config, relay, runtimeRelayString("native-relay")).Model; !runtimeRelayIs(model, "old-harness-model") {
+		t.Fatalf("model = %v", model)
+	}
 	config.DiscardNativeSessionID = runtimeRelayString("native-relay")
 	if resume := selectResumeSession(&config, relay); resume != nil {
 		t.Fatalf("resume = %v", *resume)
 	}
+	if accepted := acceptedConfigForBoot(&config, relay, nil); accepted != (core.AcceptedSessionConfig{}) {
+		t.Fatalf("accepted = %#v", accepted)
+	}
 	runtimeRelaySessionOpened(t, relay, "new-harness", false)
+	configure("model", "new-harness-model")
 	if resume := selectResumeSession(&config, relay); !runtimeRelayIs(resume, "new-harness") {
 		t.Fatalf("resume = %v", resume)
+	}
+	if model := acceptedConfigForBoot(&config, relay, runtimeRelayString("new-harness")).Model; !runtimeRelayIs(model, "new-harness-model") {
+		t.Fatalf("model = %v", model)
 	}
 }
 

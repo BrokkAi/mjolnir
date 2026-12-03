@@ -2126,6 +2126,17 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	return nil
 }
 
+// acceptedConfigForBoot is the model settings the harness opens with: none
+// when the launch discards the recorded native identity and nothing else is
+// resumed, so a harness change does not carry the previous harness's model.
+func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
+	if config.DiscardNativeSessionID != nil && resumeSession == nil {
+		return core.AcceptedSessionConfig{}
+	}
+	state := relay.OperationalState()
+	return core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+}
+
 // selectResumeSession is which native thread this worker should try to
 // resume: always the identity the journal recorded last, if there is one.
 // The launch configuration can still name a thread this session already
