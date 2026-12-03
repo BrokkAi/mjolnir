@@ -1702,6 +1702,104 @@ func exerciseTimedOutPreparationWriterRefusal(
 	}
 }
 
+func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	preparation := core.NewWatch(preparationSnapshot{
+		services: &preparedConnectionServices{
+			commands: newCommandChannel(1),
+			reviewer: &reviewCapture{
+				SessionID:             "session-1",
+				Cwd:                   root,
+				AdditionalDirectories: []string{},
+				PrimaryRelay:          relay,
+			},
+		},
+	})
+	observer := relay.Observe()
+	state := observer.OperationalState()
+	observer.Unlock()
+	state.HarnessPreparation = nil
+	digest, err := core.RelayStateDigest(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := defaultSubagentFeed()
+	// Acknowledge the durable queue's empty generation without starting a
+	// listener, so publication alone does not complete this wait.
+	empty, err := SubagentEndpointOpen(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := feed.Poll(empty, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := feed.Poll(empty, &page.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	if feed.HasUnpolled(empty) {
+		t.Fatal("the empty generation is still unpolled")
+	}
+	guardianGeneration := uint64(0)
+	type waited struct {
+		body core.RelayResponseBody
+		err  error
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan waited, 1)
+	go func() {
+		body, err := waitForChange(ctx, relay, preparation, nil, &feed, &guardianGeneration, state.LatestOrdinal, &digest)
+		result <- waited{body, err}
+	}()
+	awaitGoroutineParkedIn(t, "the change wait", "worker.waitForChange(")
+	select {
+	case returned := <-result:
+		t.Fatalf("wait returned before socket creation: %+v", returned)
+	default:
+	}
+	owner := &sharedSubagents{}
+	shutdown := &sharedSubagentsShutdownGuard{owner: owner}
+	defer shutdown.Release()
+	endpoint, err := owner.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindAntigravity, nil, preparation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The publication alone changes nothing the wait reports: the wait must
+	// subscribe to the new endpoint's generation changes, which the queued
+	// request below makes. Had the publication ended the wait, its answer
+	// would not report the queue change.
+	if _, err := endpoint.enqueue(core.SubagentToolRequest{
+		RequestID:   "lazy-queue",
+		CreatedAtMs: 1,
+		Action:      core.SubagentToolActionListAgents{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var observed waited
+	select {
+	case observed = <-result:
+	case <-time.After(2 * time.Second):
+		t.Fatal("new endpoint queue must wake the active wait promptly")
+	}
+	if observed.err != nil {
+		t.Fatal(observed.err)
+	}
+	ok, isOk := observed.body.(core.RelayResponseBodyOk)
+	if !isOk {
+		t.Fatalf("%#v", observed.body)
+	}
+	change, isChange := ok.Payload.(core.RelayResponsePayloadChangeObserved)
+	if !isChange || !change.SubagentQueueChanged {
+		t.Fatalf("%#v", ok.Payload)
+	}
+}
+
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
 func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
@@ -1789,6 +1887,27 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(root, ".claude.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	closed := &sharedSubagents{}
+	closed.stop()
+	refused := restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, closed, preparation)
+	refusal, ok := refused.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected closed owner refusal, got %#v", refused.Body)
+	}
+	if refusal.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v", refusal.Error.Code)
+	}
+	if !strings.Contains(refusal.Error.Message, "worker is closing") {
+		t.Fatalf("%+v", refusal.Error)
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("the refusal sent %#v", command)
+	default:
+	}
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refusal bound the socket: %v", err)
 	}
 	acceptor := core.Spawn(func() error {
 		command := <-commands.receiver()

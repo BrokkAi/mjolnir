@@ -840,6 +840,21 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		// is not counted as a change.
 		releases.BorrowAndUpdate()
 		var generationsChanged, preparationChanged <-chan struct{}
+		var prepSnapshot *preparationSnapshot
+		if preparation != nil {
+			// A finished preparation keeps its last value, which an attach
+			// still reads.
+			preparationChanged = preparation.Changed()
+			snapshot := preparation.Borrow()
+			prepSnapshot = &snapshot
+		}
+		// A sub-agent socket an in-place reload started after this wait
+		// began is published through the preparation; follow its queue
+		// from then on.
+		if subagents == nil && prepSnapshot != nil && prepSnapshot.services != nil && prepSnapshot.services.subagents != nil {
+			subagents = prepSnapshot.services.subagents
+			generations = subagents.generations()
+		}
 		if generations != nil {
 			generationsChanged = generations.Changed()
 		}
@@ -849,11 +864,8 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		jevChanged, stopJev := jev.Subscribe()
 		guardianChanged := guardian.Changed()
 		var harnessPreparation core.HarnessPreparation
-		if preparation != nil {
-			// A finished preparation keeps its last value, which an attach
-			// still reads.
-			preparationChanged = preparation.Changed()
-			harnessPreparation = preparation.Borrow().state
+		if prepSnapshot != nil {
+			harnessPreparation = prepSnapshot.state
 		}
 		observer := relay.Observe()
 		state := observer.OperationalState()
@@ -4097,7 +4109,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		if _, err := shared.ensureServing(core.CurrentRuntime(), relayRoot, relay, launchConfig.Harness,
 			launchConfig.SubagentKind, preparationStatus); err != nil {
 			prepared.Release()
-			return answer(compactionError(core.RelayErrorCodeInternal, "start sub-agent socket: "+err.Error()))
+			return answer(compactionError(core.RelayErrorCodeInvalidState, "start sub-agent socket: "+err.Error()))
 		}
 	}
 	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
