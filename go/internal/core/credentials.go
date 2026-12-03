@@ -2258,8 +2258,7 @@ func ReadHarvestableCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 }
 
 // RetiredLoginSnapshot is a secret, connection-only retired login. Never put
-// this in relay observations. Bytes serialize as serde writes a Vec<u8>: an
-// array of numbers.
+// this in relay observations. Bytes serialize as standard base64.
 type RetiredLoginSnapshot struct {
 	ID                string      `json:"id"`
 	ProfileID         string      `json:"profile_id"`
@@ -2270,15 +2269,11 @@ type RetiredLoginSnapshot struct {
 }
 
 func (s RetiredLoginSnapshot) MarshalJSON() ([]byte, error) {
-	numbers := make([]uint16, len(s.Bytes))
-	for i, b := range s.Bytes {
-		numbers[i] = uint16(b)
-	}
 	type plain RetiredLoginSnapshot
 	return json.Marshal(struct {
 		plain
-		Bytes []uint16 `json:"bytes"`
-	}{plain: plain(s), Bytes: numbers})
+		Bytes string `json:"bytes"`
+	}{plain: plain(s), Bytes: base64.StdEncoding.EncodeToString(s.Bytes)})
 }
 
 func (s *RetiredLoginSnapshot) UnmarshalJSON(data []byte) error {
@@ -2299,15 +2294,13 @@ func (s *RetiredLoginSnapshot) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("missing field `%s`", field)
 		}
 	}
-	var raw []json.RawMessage
-	if err := json.Unmarshal(aux.Bytes, &raw); err != nil || raw == nil {
-		return errors.New("invalid type: expected a sequence of bytes")
+	var text string
+	if err := json.Unmarshal(aux.Bytes, &text); err != nil || bytesIsNull(aux.Bytes) {
+		return fmt.Errorf("invalid type: %s, expected a string", serdeUnexpected(aux.Bytes))
 	}
-	bytes := make([]byte, len(raw))
-	for i, item := range raw {
-		if err := json.Unmarshal(item, &bytes[i]); err != nil {
-			return err
-		}
+	bytes, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		return err
 	}
 	*s = RetiredLoginSnapshot(aux.plain)
 	s.Bytes = bytes
@@ -2322,3 +2315,10 @@ func (s RetiredLoginSnapshot) String() string {
 
 // GoString keeps %#v from printing the login.
 func (s RetiredLoginSnapshot) GoString() string { return s.String() }
+
+// RetiredLoginPageRawBytes: two MiB raw plus JSON metadata expands to at most
+// about 2.7 MiB in base64, leaving ample envelope room under the documented
+// 8 MiB relay frame.
+const RetiredLoginPageRawBytes = MaxFrameBytes / 4
+
+func bytesIsNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null" }

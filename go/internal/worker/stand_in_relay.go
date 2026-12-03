@@ -292,7 +292,7 @@ func ServeLatchRelay() {
 		var response core.RelayResponseEnvelope
 		_, reserving := request.Request.(core.RelayRequestReserveIdle)
 		_, operatorAway := request.Request.(core.RelayRequestSetOperatorAway)
-		_, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
+		readRetiredRequest, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
 		ackRetired, acknowledging := request.Request.(core.RelayRequestAckRetiredLogin)
 		restart, restarting := request.Request.(core.RelayRequestRestartHarnessInPlace)
 		switch {
@@ -317,9 +317,9 @@ func ServeLatchRelay() {
 			}
 			var payload core.RelayResponsePayload
 			if readRetired {
-				logins, err := readRetiredLogins(workerRoot)
+				logins, hasMore, err := readRetiredLoginsPage(workerRoot, readRetiredRequest.After, core.RetiredLoginPageRawBytes)
 				standInMust(err, "read retired logins")
-				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins}
+				payload = core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore}
 			} else {
 				standInMust(ackRetiredLogin(workerRoot, ackRetired.ID), "acknowledge a retired login")
 				payload = core.RelayResponsePayloadRetiredLoginAcknowledged{}

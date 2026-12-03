@@ -1308,6 +1308,88 @@ func TestInPlaceMoveRetiredLoginsUseOnlyTheConnectionAndAckDurably(t *testing.T)
 	}
 }
 
+func TestInPlaceMoveRetiredListingSerializesWithAckOnAnotherConnection(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "retired-logins"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	padding, err := json.Marshal(map[string]string{"padding": strings.Repeat("x", 70000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := core.RetiredLoginSnapshot{
+		ID:                "move",
+		ProfileID:         "source",
+		Harness:           core.HarnessKindCodex,
+		StoreID:           "store",
+		LoginRelativePath: "auth.json",
+		Bytes:             padding,
+	}
+	record, err := json.Marshal(retiredLoginRecord{OperationID: "move", StoreID: "store", Login: &login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "retired-logins/move.json"), record, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	credentials := newSharedCredentials(credentialEndpointResult{err: errors.New("no login")})
+	relay := preparationTestRelay(t, root)
+	type connection struct {
+		client  *net.UnixConn
+		reader  *bufio.Reader
+		handler *core.JoinHandle[error]
+	}
+	var connections []connection
+	for range 2 {
+		server, client := runtimeUnixStreamPair(t)
+		wake := newDispatchWakeChannel()
+		fatal := make(chan error, 1)
+		handler := core.Spawn(func() error {
+			return serveClientWithSharedCredentials(context.Background(), server, relay, wake, credentials, defaultConnectionRuntime(), fatal)
+		})
+		connections = append(connections, connection{client: client, reader: bufio.NewReader(client), handler: handler})
+	}
+	first, second := connections[0], connections[1]
+	_, lease := credentials.read()
+	runtimeUnixSend(t, first.client, "ack", core.RelayRequestAckRetiredLogin{ID: "move"})
+	deadline := time.Now().Add(ioTimeout)
+	for {
+		if err := first.client.SetReadDeadline(time.Now().Add(time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := first.reader.Peek(1); err == nil {
+			t.Fatal("acknowledgement bypassed an active listing read guard")
+		}
+		if !credentials.mu.TryRLock() {
+			break
+		}
+		credentials.mu.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the acknowledgement never queued for the exclusive guard")
+		}
+	}
+	// The queued exclusive acknowledgement must finish before a new listing
+	// can enumerate/open files. This makes unlink/read races impossible
+	// rather than relying on repeatedly winning the race.
+	runtimeUnixSend(t, second.client, "read", core.RelayRequestReadRetiredLogins{After: nil})
+	lease()
+	acked := runtimeUnixReceive(t, first.reader, first.client)
+	listed := runtimeUnixReceive(t, second.reader, second.client)
+	if _, ok := acked.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("acknowledgement %#v", acked.Body)
+	}
+	page, ok := runtimeUnixPayload(t, listed).(core.RelayResponsePayloadRetiredLogins)
+	if !ok || len(page.Logins) != 0 || page.HasMore {
+		t.Fatalf("the listing saw an acknowledged receipt: %#v", listed.Body)
+	}
+	for _, connection := range connections {
+		_ = connection.client.CloseWrite()
+		if err, joinErr := connection.handler.Join(context.Background()); err != nil || joinErr != nil {
+			t.Fatalf("handler: %v %v", err, joinErr)
+		}
+	}
+}
+
 func TestInPlaceMoveHoldDrainsAndBlocksCredentialRequestsUntilReleased(t *testing.T) {
 	temp := t.TempDir()
 	profile := filepath.Join(temp, "profile")

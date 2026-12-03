@@ -3438,7 +3438,12 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				// Share the credential admission boundary: Hold sets its state
 				// then drains this guard before preservation/commit. An ack can
 				// never delete a receipt while a reload is committing it.
-				_, releaseRetired := credentials.read()
+				var releaseRetired func()
+				if _, acknowledging := request.(core.RelayRequestAckRetiredLogin); acknowledging {
+					_, releaseRetired = credentials.write()
+				} else {
+					_, releaseRetired = credentials.read()
+				}
 				observer := relay.Observe()
 				held := observer.inPlaceMoveHoldActive()
 				observer.Unlock()
@@ -3452,15 +3457,15 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						if _, reading := request.(core.RelayRequestReadRetiredLogins); !reading {
 							return answered{err: errors.New("reload holds retired login acknowledgements")}
 						}
-						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: []core.RetiredLoginSnapshot{}}}
+						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: []core.RetiredLoginSnapshot{}, HasMore: false}}
 					}
 					switch request := request.(type) {
 					case core.RelayRequestReadRetiredLogins:
-						logins, err := readRetiredLogins(root)
+						logins, hasMore, err := readRetiredLoginsPage(root, request.After, core.RetiredLoginPageRawBytes)
 						if err != nil {
 							return answered{err: err}
 						}
-						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: logins}}
+						return answered{payload: core.RelayResponsePayloadRetiredLogins{Logins: logins, HasMore: hasMore}}
 					case core.RelayRequestAckRetiredLogin:
 						if err := ackRetiredLogin(root, request.ID); err != nil {
 							return answered{err: err}
@@ -3469,6 +3474,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					}
 					panic("unreachable")
 				}).Join(context.Background())
+				releaseRetired()
 				failure := result.err
 				if joinErr != nil {
 					failure = fmt.Errorf("retired login task stopped: %w", joinErr)
@@ -3488,7 +3494,6 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					ProtocolVersion: envelope.ProtocolVersion,
 					Body:            body,
 				}, sessionID, "retired_login")
-				releaseRetired()
 				if err != nil {
 					return err
 				}
@@ -4203,6 +4208,12 @@ func newSharedCredentials(initial credentialEndpointResult) *sharedCredentials {
 func (c *sharedCredentials) read() (credentialEndpointResult, func()) {
 	c.mu.RLock()
 	return c.value, c.mu.RUnlock
+}
+
+// write takes the exclusive guard; call release when done.
+func (c *sharedCredentials) write() (credentialEndpointResult, func()) {
+	c.mu.Lock()
+	return c.value, c.mu.Unlock
 }
 
 // drain waits for every request holding a read guard.

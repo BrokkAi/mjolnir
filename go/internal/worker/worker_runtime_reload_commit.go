@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -450,7 +452,7 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 			return manifest, err
 		}
 	}
-	if err := reconcileRetiredLogin(candidate, home, &retired); err != nil {
+	if err := reconcileRetiredLogin(candidate, home, &retired, &manifest); err != nil {
 		return manifest, err
 	}
 	for _, name := range []string{"ownership.json", "launch.json"} {
@@ -642,9 +644,18 @@ func preserveRetiredLogin(root string, pending *core.PendingInPlaceReload) (reti
 		if err != nil {
 			return retiredLoginRecord{}, err
 		}
-		bytes, err := core.ReadHarvestableCopiedLogin(launch.Harness, launch.HarnessHome)
+		bytes, err := core.ReadCopiedLogin(launch.Harness, launch.HarnessHome)
 		if err != nil {
 			return retiredLoginRecord{}, err
+		}
+		if bytes != nil {
+			harvestable, err := core.HarvestableLoginBytes(launch.Harness, bytes)
+			if err != nil {
+				slog.Warn("ignoring corrupt retired source login", "harness", launch.Harness, "error", err)
+			}
+			if err != nil || !harvestable {
+				bytes = nil
+			}
 		}
 		if bytes != nil {
 			relative, ok := core.CopiedLoginRelativePath(launch.Harness)
@@ -684,53 +695,84 @@ func preserveRetiredLogin(root string, pending *core.PendingInPlaceReload) (reti
 // readRetiredLogins is a connection-only read; a WAL in flight cannot be
 // acknowledged before replay. (Rust compiles it for Unix and tests.)
 func readRetiredLogins(root string) ([]core.RetiredLoginSnapshot, error) {
+	logins, _, err := readRetiredLoginsPage(root, nil, math.MaxInt)
+	return logins, err
+}
+
+// readRetiredLoginsPage is the receipts after the operation id after, in id
+// order, as many as fit maxRawBytes (at least one), and whether more remain.
+func readRetiredLoginsPage(root string, after *string, maxRawBytes int) ([]core.RetiredLoginSnapshot, bool, error) {
 	logins := []core.RetiredLoginSnapshot{}
 	if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); err == nil {
-		return logins, nil
+		return logins, false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, false, err
 	}
 	if err := core.RejectSymlinks(root, retiredLoginsDir, true); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	directory := filepath.Join(root, retiredLoginsDir)
 	entries, err := os.ReadDir(directory)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return logins, nil
+		return logins, false, nil
 	case err != nil:
-		return nil, err
+		return nil, false, err
 	}
+	var ids []string
 	for _, entry := range entries {
 		name := entry.Name()
 		extension := filepath.Ext(name)
-		if extension != ".json" || strings.TrimSuffix(name, extension) == "" {
+		id := strings.TrimSuffix(name, extension)
+		if extension != ".json" || id == "" {
 			continue
 		}
 		if !entry.Type().IsRegular() {
-			return nil, errors.New("retired login is not a regular file")
+			return nil, false, errors.New("retired login is not a regular file")
 		}
-		data, err := os.ReadFile(filepath.Join(directory, name))
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	rawBytes := 0
+	for _, id := range ids {
+		if after != nil && id <= *after {
+			continue
+		}
+		path := filepath.Join(directory, id+".json")
+		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var record retiredLoginRecord
 		if err := json.Unmarshal(data, &record); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		expected, err := retiredLoginPath(root, record.OperationID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if filepath.Join(directory, name) != expected {
-			return nil, errors.New("retired login filename mismatch")
+		if path != expected {
+			return nil, false, errors.New("retired login filename mismatch")
 		}
-		if record.Login != nil {
-			logins = append(logins, *record.Login)
+		if login := record.Login; login != nil {
+			if login.ID != record.OperationID {
+				return nil, false, errors.New("retired login cursor identity mismatch")
+			}
+			// Charge raw credential bytes AND JSON metadata so many small
+			// grants cannot overflow the frame through metadata expansion.
+			encoded, err := json.Marshal(login)
+			if err != nil {
+				return nil, false, err
+			}
+			charge := len(encoded) - (len(login.Bytes)+2)/3*4 + len(login.Bytes)
+			if len(logins) > 0 && charge > max(maxRawBytes-rawBytes, 0) {
+				return logins, true, nil
+			}
+			rawBytes = min(rawBytes+charge, math.MaxInt)
+			logins = append(logins, *login)
 		}
 	}
-	slices.SortFunc(logins, func(a, b core.RetiredLoginSnapshot) int { return strings.Compare(a.ID, b.ID) })
-	return logins, nil
+	return logins, false, nil
 }
 
 // ackRetiredLogin removes the receipt of a retired login the daemon has
@@ -755,7 +797,10 @@ func ackRetiredLogin(root, id string) error {
 	}
 }
 
-func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord) error {
+func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord, manifest *core.ReloadCandidateManifest) error {
+	if manifest.SharedLogin != nil {
+		return nil
+	}
 	login := record.Login
 	if login == nil {
 		return nil
@@ -775,17 +820,47 @@ func reconcileRetiredLogin(candidate, home string, record *retiredLoginRecord) e
 	if ownership.ProfileID != login.ProfileID || launch.Harness != login.Harness {
 		return nil
 	}
-	bytes, err := core.ReadCopiedLogin(login.Harness, home)
-	if err != nil || bytes == nil {
-		return err
-	}
-	live := core.CredentialSnapshotOf(login.Harness, bytes)
-	retired := core.CredentialSnapshotOf(login.Harness, login.Bytes)
-	if core.Reconcile(&live, &retired) == core.SyncActionPull {
-		if err := core.RejectSymlinks(home, login.LoginRelativePath, false); err != nil {
+	inspected := home
+	absent := false
+	components := strings.Split(filepath.ToSlash(login.LoginRelativePath), "/")
+	for index := -1; index < len(components); index++ {
+		if index >= 0 {
+			inspected = filepath.Join(inspected, components[index])
+		}
+		info, err := os.Lstat(inspected)
+		if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			absent = true
+			break
+		}
+		if err != nil {
 			return err
 		}
+	}
+	replace := absent
+	if !absent {
+		bytes, err := core.ReadCopiedLogin(login.Harness, home)
+		if err != nil || bytes == nil {
+			return err
+		}
+		live := core.CredentialSnapshotOf(login.Harness, bytes)
+		retired := core.CredentialSnapshotOf(login.Harness, login.Bytes)
+		replace = core.Reconcile(&live, &retired) == core.SyncActionPull
+	}
+	if replace {
 		path := filepath.Join(home, login.LoginRelativePath)
+		parent := home
+		for _, component := range components[:len(components)-1] {
+			parent = filepath.Join(parent, component)
+			if err := reloadDirectory(parent); err != nil {
+				return err
+			}
+		}
+		if err := core.RejectSymlinks(home, login.LoginRelativePath, true); err != nil {
+			return err
+		}
 		return atomicPrivateWrite(path, core.CredentialCopyForHarness(login.Harness, login.Bytes))
 	}
 	return nil

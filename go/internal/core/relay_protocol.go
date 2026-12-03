@@ -2005,13 +2005,16 @@ func (v RelayRequestReadCredentials) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "read_credentials", nil)
 }
 
-type RelayRequestReadRetiredLogins struct{}
+type RelayRequestReadRetiredLogins struct {
+	After *string `json:"after,omitempty"`
+}
 
 func (RelayRequestReadRetiredLogins) isRelayRequest() {}
 
 // MarshalJSON writes the serde-tagged form of RelayRequestReadRetiredLogins.
 func (v RelayRequestReadRetiredLogins) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("method", "params", "read_retired_logins", nil)
+	type plain RelayRequestReadRetiredLogins
+	return relayAdjacentJSON("method", "params", "read_retired_logins", plain(v))
 }
 
 type RelayRequestAckRetiredLogin struct {
@@ -3224,7 +3227,8 @@ func (v RelayResponsePayloadCredentials) MarshalJSON() ([]byte, error) {
 }
 
 type RelayResponsePayloadRetiredLogins struct {
-	Logins []RetiredLoginSnapshot `json:"logins"`
+	Logins  []RetiredLoginSnapshot `json:"logins"`
+	HasMore bool                   `json:"has_more"`
 }
 
 func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
@@ -3232,7 +3236,8 @@ func (RelayResponsePayloadRetiredLogins) isRelayResponsePayload() {}
 // UnmarshalJSON requires logins, as serde does.
 func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
 	var aux struct {
-		Logins *[]RetiredLoginSnapshot `json:"logins"`
+		Logins  *[]RetiredLoginSnapshot `json:"logins"`
+		HasMore bool                    `json:"has_more"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -3241,6 +3246,7 @@ func (v *RelayResponsePayloadRetiredLogins) UnmarshalJSON(data []byte) error {
 		return errors.New("missing field `logins`")
 	}
 	v.Logins = *aux.Logins
+	v.HasMore = aux.HasMore
 	return nil
 }
 

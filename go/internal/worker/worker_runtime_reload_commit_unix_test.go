@@ -13,6 +13,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -359,6 +361,254 @@ func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *test
 		} else if got := reloadCommitRead(t, filepath.Join(home, "auth.json")); got != stale {
 			t.Fatalf("a retired grant crossed profiles: %s", got)
 		}
+	}
+}
+
+func reloadCommitCopiedFixture(t *testing.T, root string, kind core.HarnessKind, source []byte, destination []byte) core.PendingInPlaceReload {
+	t.Helper()
+	pending := reloadCommitFixture(t, root)
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	home := filepath.Join(root, "home")
+	relative, ok := core.CopiedLoginRelativePath(kind)
+	if !ok {
+		t.Fatalf("%s has no copied login", kind)
+	}
+	ownership := `{"version":3,"session_id":"session","profile_id":"source","bundle_id":"bundle","target_template_id":"target"}`
+	reloadCommitWrite(t, filepath.Join(root, "ownership.json"), ownership)
+	reloadCommitWrite(t, filepath.Join(candidate, "ownership.json"), ownership)
+	launch := launchConfig(home)
+	launch.Harness = kind
+	if err := launch.Write(filepath.Join(root, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, relative)), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(home, relative), string(source))
+	if destination != nil {
+		staged := filepath.Join(candidate, "profile", relative)
+		if err := os.MkdirAll(filepath.Dir(staged), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		reloadCommitWrite(t, staged, string(destination))
+	}
+	var manifest core.ReloadCandidateManifest
+	if err := json.Unmarshal([]byte(reloadCommitRead(t, filepath.Join(candidate, "manifest.json"))), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Harness = kind
+	manifest.SharedLogin = nil
+	first, _, _ := strings.Cut(relative, "/")
+	manifest.ClearPaths = append(manifest.ClearPaths, first)
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(candidate, "manifest.json"), string(encoded))
+	return pending
+}
+
+func TestReloadCommitRestoresMissingCopiesButNeverSharedLogins(t *testing.T) {
+	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindKimi, core.HarnessKindClaude} {
+		for _, shared := range []bool{false, true} {
+			root := t.TempDir()
+			login := []byte(`{"last_refresh":"2026-11-25T00:00:00Z","refresh_token":"retired"}`)
+			if kind == core.HarnessKindClaude {
+				login = []byte(`{"claudeAiOauth":{"refreshToken":"retired","expiresAt":1795564800000}}`)
+			}
+			pending := reloadCommitCopiedFixture(t, root, kind, login, nil)
+			relative, _ := core.CopiedLoginRelativePath(kind)
+			if shared {
+				manifestPath := filepath.Join(root, "reload-candidates/candidate/manifest.json")
+				var manifest core.ReloadCandidateManifest
+				if err := json.Unmarshal([]byte(reloadCommitRead(t, manifestPath)), &manifest); err != nil {
+					t.Fatal(err)
+				}
+				manifest.SharedLogin = &core.ReloadSharedLogin{
+					RelativeMarker: relative,
+					SourcePath:     filepath.Join(root, "shared-auth"),
+				}
+				encoded, err := json.Marshal(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reloadCommitWrite(t, manifestPath, string(encoded))
+			}
+			if err := commitPendingReload(root, &pending); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := applyCommittedReload(root, &pending); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "home", relative)
+			if shared {
+				info, err := os.Lstat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode()&fs.ModeSymlink == 0 {
+					t.Fatalf("%s: the shared login was replaced", kind)
+				}
+				if got := reloadCommitRead(t, path); got != "shared login" {
+					t.Fatalf("%s: shared login %q", kind, got)
+				}
+				continue
+			}
+			if got := reloadCommitRead(t, path); got != string(core.CredentialCopyForHarness(kind, login)) {
+				t.Fatalf("%s: restored %s", kind, got)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := info.Mode().Perm(); mode != 0o600 {
+				t.Fatalf("%s: login mode %o", kind, mode)
+			}
+			info, err = os.Stat(filepath.Dir(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := info.Mode().Perm(); mode != 0o700 {
+				t.Fatalf("%s: login directory mode %o", kind, mode)
+			}
+		}
+	}
+}
+
+func TestReloadCommitCorruptSourceLoginNeverBlocksLiveOrWalPromotion(t *testing.T) {
+	for _, corrupt := range []string{"", "{"} {
+		for _, replay := range []bool{false, true} {
+			root := t.TempDir()
+			valid := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"valid"}}`
+			pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex, []byte(corrupt), []byte(valid))
+			if replay {
+				encoded, err := core.SerdeJSON(pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), encoded); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := RollForwardPendingReloadIfAny(root); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := commitPendingReload(root, &pending); err != nil {
+					t.Fatal(err)
+				}
+				record, err := preserveRetiredLogin(root, &pending)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if record.Login != nil {
+					t.Fatalf("a corrupt source login was retired: %v", record.Login)
+				}
+				if _, err := applyCommittedReload(root, &pending); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
+				t.Fatalf("(%v, %v)", logins, err)
+			}
+			if got := reloadCommitRead(t, filepath.Join(root, "home/auth.json")); got != valid {
+				t.Fatalf("live login %s", got)
+			}
+			if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the WAL survived: %v", err)
+			}
+		}
+	}
+}
+
+func TestReloadCommitRetiredPagesFitFramesAndAdvanceEvenWithATinyBudget(t *testing.T) {
+	root := t.TempDir()
+	if err := reloadDirectory(filepath.Join(root, retiredLoginsDir)); err != nil {
+		t.Fatal(err)
+	}
+	padding, err := json.Marshal(map[string]string{"padding": strings.Repeat("x", 800000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "a-1", "a-1-1", "b"} {
+		login := core.RetiredLoginSnapshot{
+			ID:                id,
+			ProfileID:         "source",
+			Harness:           core.HarnessKindCodex,
+			StoreID:           "store",
+			LoginRelativePath: "auth.json",
+			Bytes:             padding,
+		}
+		path, err := retiredLoginPath(root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(retiredLoginRecord{OperationID: id, StoreID: "store", Login: &login})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := atomicPrivateWrite(path, encoded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tiny, hasMore, err := readRetiredLoginsPage(root, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tiny) != 1 || !hasMore {
+		t.Fatalf("a tiny budget read %d logins, more %v", len(tiny), hasMore)
+	}
+	var after *string
+	var ids []string
+	pages := 0
+	for {
+		logins, hasMore, err := readRetiredLoginsPage(root, after, core.RetiredLoginPageRawBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(logins) > 0 {
+			last := logins[len(logins)-1].ID
+			after = &last
+		} else {
+			after = nil
+		}
+		for _, login := range logins {
+			ids = append(ids, login.ID)
+		}
+		response := core.RelayResponseEnvelope{
+			RequestID:       "page",
+			ProtocolVersion: 93,
+			Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadRetiredLogins{
+				Logins:  logins,
+				HasMore: hasMore,
+			}},
+		}
+		encoded, err := json.Marshal(response)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) >= core.MaxFrameBytes {
+			t.Fatalf("a page of %d bytes", len(encoded))
+		}
+		var roundTrip core.RelayResponseEnvelope
+		if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(roundTrip, response) {
+			t.Fatalf("the page did not round-trip:\n%#v\n%#v", roundTrip, response)
+		}
+		pages++
+		if !hasMore {
+			break
+		}
+	}
+	if pages != 2 {
+		t.Fatalf("%d pages", pages)
+	}
+	if want := []string{"a", "a-1", "a-1-1", "b"}; !slices.Equal(ids, want) {
+		t.Fatalf("ids %q", ids)
 	}
 }
 
