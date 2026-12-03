@@ -945,15 +945,23 @@ func (r *DurableRelay) committedReloadOperation() (operationID, storeID string, 
 	if hold == nil || hold.ReloadPhase == nil {
 		return "", "", false
 	}
-	switch hold.ReloadPhase.Phase {
-	case core.InPlaceReloadPhaseCommitted, core.InPlaceReloadPhaseFailedAfterCommit:
-	default:
+	if hold.ReloadPhase.Phase != core.InPlaceReloadPhaseCommitted {
 		return "", "", false
 	}
 	if r.snapshot.StoreID == nil {
 		panic("held store")
 	}
 	return hold.OperationID, *r.snapshot.StoreID, true
+}
+
+// failedAfterCommitReloadMessage is the message of a hold whose in-place
+// reload already settled as failed after commit (Unix only in Rust).
+func (r *DurableRelay) failedAfterCommitReloadMessage() (string, bool) {
+	hold := r.snapshot.InPlaceMoveHold
+	if hold == nil || hold.ReloadPhase == nil || hold.ReloadPhase.Phase != core.InPlaceReloadPhaseFailedAfterCommit {
+		return "", false
+	}
+	return hold.ReloadPhase.Message, true
 }
 
 func (r *DurableRelay) markInPlaceHarnessCommitted(operationID, expectedStoreID string) error {

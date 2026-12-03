@@ -1212,6 +1212,9 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution, error) {
 	guard := relay.Lock()
 	defer guard.Unlock()
+	if existing, ok := guard.failedAfterCommitReloadMessage(); ok {
+		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: existing}, nil
+	}
 	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
 	pendingExists := statErr == nil
 	operation, store, committed := guard.committedReloadOperation()
