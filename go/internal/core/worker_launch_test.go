@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,26 @@ func TestLegacyCPUWireAndLaunchDefaultToProcessTree(t *testing.T) {
 	saved := workerLaunchToValue(t, launch)
 	if workerLaunchMustDecode(t, saved).CPUAccounting != CpuAccountingModeContainer {
 		t.Fatal("container accounting lost")
+	}
+}
+
+// writable_directories is a #[serde(default)] list of paths: absent reads
+// empty, and serde refuses null for the list and for an entry.
+func TestWritableDirectoriesRefuseNullAsSerdeDoes(t *testing.T) {
+	if launch := workerLaunchMustDecode(t, workerLaunchJSON()); len(launch.WritableDirectories) != 0 {
+		t.Fatalf("%q", launch.WritableDirectories)
+	}
+	listed := workerLaunchJSON()
+	listed["writable_directories"] = []any{"/workspace/owner"}
+	if launch := workerLaunchMustDecode(t, listed); !slices.Equal(launch.WritableDirectories, []string{"/workspace/owner"}) {
+		t.Fatalf("%q", launch.WritableDirectories)
+	}
+	for _, refused := range []any{nil, []any{nil}, []any{"/a", nil}} {
+		launch := workerLaunchJSON()
+		launch["writable_directories"] = refused
+		if _, err := workerLaunchFromValue[WorkerLaunchConfig](t, launch); err == nil {
+			t.Fatalf("%v was accepted", refused)
+		}
 	}
 }
 

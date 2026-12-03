@@ -511,7 +511,7 @@ type workerLaunchConfigWireIn struct {
 	ExcludedEnvironment       []string                   `json:"excluded_environment"`
 	Cwd                       *string                    `json:"cwd"`
 	AdditionalDirectories     []string                   `json:"additional_directories"`
-	WritableDirectories       []string                   `json:"writable_directories"`
+	WritableDirectories       json.RawMessage            `json:"writable_directories"`
 	NativeSessionID           *string                    `json:"native_session_id"`
 	ProjectMemory             *ProjectMemoryLaunchConfig `json:"project_memory"`
 	ExecutionPolicy           json.RawMessage            `json:"execution_policy"`
@@ -519,6 +519,33 @@ type workerLaunchConfigWireIn struct {
 	ClaudePermissionMode      *ClaudePermissionMode      `json:"claude_permission_mode"`
 	MjolnirGuardian           *bool                      `json:"mjolnir_guardian"`
 	ObservePolicy             json.RawMessage            `json:"observe_policy"`
+}
+
+// workerLaunchPathList reads a `#[serde(default)] Vec<PathBuf>`: absent is
+// empty, and serde refuses null for the list and for each path.
+func workerLaunchPathList(raw json.RawMessage, field string) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, fmt.Errorf("invalid type: null for field `%s`, expected a sequence", field)
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, fmt.Errorf("field `%s`: %w", field, err)
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if bytes.Equal(bytes.TrimSpace(entry), []byte("null")) {
+			return nil, fmt.Errorf("invalid type: null in field `%s`, expected a path string", field)
+		}
+		var path string
+		if err := json.Unmarshal(entry, &path); err != nil {
+			return nil, fmt.Errorf("field `%s`: %w", field, err)
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
 }
 
 func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
@@ -541,6 +568,10 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("missing field `environment`")
 	case in.Cwd == nil:
 		return fmt.Errorf("missing field `cwd`")
+	}
+	writableDirectories, err := workerLaunchPathList(in.WritableDirectories, "writable_directories")
+	if err != nil {
+		return err
 	}
 	subagentsRaw := in.Subagents
 	if in.SubagentTools != nil {
@@ -603,7 +634,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		ExcludedEnvironment:       in.ExcludedEnvironment,
 		Cwd:                       *in.Cwd,
 		AdditionalDirectories:     in.AdditionalDirectories,
-		WritableDirectories:       in.WritableDirectories,
+		WritableDirectories:       writableDirectories,
 		NativeSessionID:           in.NativeSessionID,
 		ProjectMemory:             in.ProjectMemory,
 		ExecutionPolicy:           policy,
