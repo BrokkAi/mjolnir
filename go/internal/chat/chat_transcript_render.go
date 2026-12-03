@@ -293,36 +293,39 @@ type RowTrack struct {
 	Links []RowLink
 	// Copies has one element per rendered row.
 	Copies []rowCopy
-	// MailboxEvents is the rendered row range and durable identity for each
+	// Disclosures is the rendered row range and durable identity for each
 	// independently clickable event.
-	MailboxEvents []MailboxEventRows
+	Disclosures []DisclosureRows
 }
 
-// MailboxEventRows is one element of RowTrack.MailboxEvents, Rust's
-// (Range<usize>, MailboxDisclosureId): rows Start..End draw event ID.
-type MailboxEventRows struct {
+// DisclosureRows is one element of RowTrack.Disclosures, Rust's
+// (Range<usize>, TranscriptDisclosureId): rows Start..End draw disclosure
+// ID.
+type DisclosureRows struct {
 	Start int
 	End   int
-	ID    MailboxDisclosureId
+	ID    TranscriptDisclosureId
 }
 
-// MailboxDisclosureId identifies an open mailbox event or incoming message.
-// Messages delivered in one batch share an ordinal, so use their durable ID.
-// Every variant is comparable, so identities work as map keys.
-type MailboxDisclosureId interface{ isMailboxDisclosureId() }
+// TranscriptDisclosureId identifies an open transcript disclosure or
+// incoming message. Messages delivered in one batch share an ordinal, so use
+// their durable ID. Every variant is comparable, so identities work as map
+// keys.
+type TranscriptDisclosureId interface{ isTranscriptDisclosureId() }
 
-// MailboxDisclosureIdEvent is event Index of the mailbox entry starting at
+// TranscriptDisclosureIdEvent is disclosure Index of the entry starting at
 // StartSeq.
-type MailboxDisclosureIdEvent struct {
+type TranscriptDisclosureIdEvent struct {
 	StartSeq uint64
 	Index    int
 }
 
-// MailboxDisclosureIdMessage is an incoming message by its durable message ID.
-type MailboxDisclosureIdMessage struct{ MessageID string }
+// TranscriptDisclosureIdMessage is an incoming message by its durable
+// message ID.
+type TranscriptDisclosureIdMessage struct{ MessageID string }
 
-func (MailboxDisclosureIdEvent) isMailboxDisclosureId()   {}
-func (MailboxDisclosureIdMessage) isMailboxDisclosureId() {}
+func (TranscriptDisclosureIdEvent) isTranscriptDisclosureId()   {}
+func (TranscriptDisclosureIdMessage) isTranscriptDisclosureId() {}
 
 // RowLink says cells Start..End of rendered row Row draw text of a link to
 // URL.
@@ -463,7 +466,7 @@ func inlineOutput(entry *core.ChatEntry, limit int) []string {
 // matches the drawn rows.
 func renderEntryTracking(entry *core.ChatEntry, width int, mode client.TranscriptRenderMode, tool ToolView, track *RowTrack) []Line {
 	if mode == client.TranscriptRenderModeRich {
-		if rows, mailboxTrack, ok := renderMailboxEntry(entry, width, nil); ok {
+		if rows, mailboxTrack, ok := renderDisclosureEntry(entry, width, nil); ok {
 			if track != nil {
 				*track = mailboxTrack
 			}
@@ -541,10 +544,13 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 		if entry.Role == core.ChatRoleMessage {
 			return 2
 		}
-		events := client.MailboxEventLines(entry.Role, rustStrLines(entry.Text))
-		if len(events) > 0 {
-			// One header per closed event, then the blank row.
-			return len(events) + 1
+		disclosures := client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text))
+		if len(disclosures) > 0 {
+			rows := 1
+			for _, item := range disclosures {
+				rows += len(item.Summary)
+			}
+			return rows
 		}
 		if inline, ok := tool.(ToolViewInline); ok && entry.Role == core.ChatRoleTool {
 			// The call on one row, its clipped output, then the blank row.
@@ -578,31 +584,31 @@ func estimatedEntryRows(entry *core.ChatEntry, width int, mode client.Transcript
 	return body + 2
 }
 
-// renderMailboxEntry renders event headers and report bodies together so
+// renderDisclosureEntry renders disclosure summaries and bodies together so
 // clicks and selection use the exact row positions that were drawn. False
-// when the entry is not a mailbox entry.
-func renderMailboxEntry(entry *core.ChatEntry, width int, expanded map[MailboxDisclosureId]struct{}) ([]Line, RowTrack, bool) {
+// when the entry has no disclosures.
+func renderDisclosureEntry(entry *core.ChatEntry, width int, expanded map[TranscriptDisclosureId]struct{}) ([]Line, RowTrack, bool) {
 	message := entry.Role == core.ChatRoleMessage
-	var events [][]string
+	var disclosures []client.TranscriptDisclosure
 	if message {
-		events = [][]string{{entryVisual(entry).label}}
+		disclosures = []client.TranscriptDisclosure{{Summary: []string{entryVisual(entry).label}}}
 	} else {
-		events = client.MailboxEventLines(entry.Role, rustStrLines(entry.Text))
+		disclosures = client.TranscriptDisclosures(entry.Role, rustStrLines(entry.Text))
 	}
-	if len(events) == 0 {
+	if len(disclosures) == 0 {
 		return nil, RowTrack{}, false
 	}
 	var rows []Line
 	var track RowTrack
-	for index, lines := range events {
-		var id MailboxDisclosureId
+	for index, disclosure := range disclosures {
+		var id TranscriptDisclosureId
 		if message {
 			if entry.MessageID == nil {
 				panic("message entry identity")
 			}
-			id = MailboxDisclosureIdMessage{MessageID: *entry.MessageID}
+			id = TranscriptDisclosureIdMessage{MessageID: *entry.MessageID}
 		} else {
-			id = MailboxDisclosureIdEvent{StartSeq: entry.StartSeq, Index: index}
+			id = TranscriptDisclosureIdEvent{StartSeq: entry.StartSeq, Index: index}
 		}
 		_, open := expanded[id]
 		arrow := "▸"
@@ -613,18 +619,26 @@ func renderMailboxEntry(entry *core.ChatEntry, width int, expanded map[MailboxDi
 		if message {
 			style = entryVisual(entry).headerStyle.Add(ModifierBold)
 		}
-		header := []Span{StyledSpan(arrow+" "+lines[0], style)}
-		if eventTime, ok := FormatEventTime(entry.RecordedAtMs); ok {
-			header = append(header, StyledSpan(ThemeGlyphs().FooterSeparator+eventTime, Muted()))
-		}
 		eventStart := len(rows)
-		if open {
-			headerRows, _, copies := wrapStyledLineForCopy(Line{Spans: header}, width, roleGutterWidth)
-			rows = append(rows, headerRows...)
-			track.Copies = append(track.Copies, copies...)
-		} else {
-			rows = append(rows, TruncateLineToWidth(Line{Spans: header}, width))
-			track.Copies = append(track.Copies, rowCopy{})
+		for lineIndex, summary := range disclosure.Summary {
+			marker := " "
+			if lineIndex == 0 {
+				marker = arrow
+			}
+			header := []Span{StyledSpan(marker+" "+summary, style)}
+			if lineIndex == 0 {
+				if eventTime, ok := FormatEventTime(entry.RecordedAtMs); ok {
+					header = append(header, StyledSpan(ThemeGlyphs().FooterSeparator+eventTime, Muted()))
+				}
+			}
+			if open {
+				headerRows, _, copies := wrapStyledLineForCopy(Line{Spans: header}, width, roleGutterWidth)
+				rows = append(rows, headerRows...)
+				track.Copies = append(track.Copies, copies...)
+			} else {
+				rows = append(rows, TruncateLineToWidth(Line{Spans: header}, width))
+				track.Copies = append(track.Copies, rowCopy{})
+			}
 		}
 		if open {
 			firstRow := len(rows)
@@ -637,8 +651,8 @@ func renderMailboxEntry(entry *core.ChatEntry, width int, expanded map[MailboxDi
 					&track,
 					firstRow,
 				)...)
-			} else if len(lines) > 1 {
-				detail := core.ChatEntryPlain(entry.StartSeq, core.ChatRoleSystem, strings.Join(lines[1:], "\n"))
+			} else if len(disclosure.Body) > 0 {
+				detail := core.ChatEntryPlain(entry.StartSeq, core.ChatRoleSystem, strings.Join(disclosure.Body, "\n"))
 				rows = append(rows, entryBodyRowsInner(
 					&detail,
 					width,
@@ -649,7 +663,7 @@ func renderMailboxEntry(entry *core.ChatEntry, width int, expanded map[MailboxDi
 				)...)
 			}
 		}
-		track.MailboxEvents = append(track.MailboxEvents, MailboxEventRows{Start: eventStart, End: len(rows), ID: id})
+		track.Disclosures = append(track.Disclosures, DisclosureRows{Start: eventStart, End: len(rows), ID: id})
 	}
 	rows = append(rows, emptyRow())
 	track.Copies = append(track.Copies, rowCopy{})

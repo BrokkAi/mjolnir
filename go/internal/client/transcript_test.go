@@ -84,7 +84,12 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 	entry := core.ChatEntryPlain(2, core.ChatRoleSystem, fmt.Sprintf(
 		"Mailbox events:\n%s\n  - Child task Check parser finished: failed\n    支持 Unicode and <script>literal text</script>.\n    - A report bullet stays in this event.",
 		batch))
-	browser := BrowserTranscript([]core.ChatEntry{entry}, 2, 0, nil)
+	notice, err := os.ReadFile("testdata/fixtures/review-override-notice.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noticeEntry := core.ChatEntryPlain(3, core.ChatRoleSystem, string(notice))
+	browser := BrowserTranscript([]core.ChatEntry{entry, noticeEntry}, 3, 0, nil)
 	assertRestGolden(t, "mailbox-browser-transcript", transcriptPretty(t, transcriptEncode(t, browser)))
 }
 

@@ -74,24 +74,79 @@ type EntryCollapse struct {
 
 const BrowserLineBytes = 4 * 1024
 
-// MailboxEventLines interprets the durable mailbox list shared by historical
-// and live clients. Event bullets have two spaces; report bodies have four,
-// so report bullets remain part of their event instead of becoming new
-// events.
-func MailboxEventLines(role core.ChatRole, lines []string) [][]string {
-	if role != core.ChatRoleSystem || len(lines) == 0 || lines[0] != "Mailbox events:" {
+// TranscriptDisclosure is a collapsed summary and the text revealed when the
+// reader opens it.
+type TranscriptDisclosure struct {
+	Summary []string `json:"summary"`
+	Body    []string `json:"body"`
+}
+
+// MarshalJSON writes empty lists as [], as serde writes the Vecs.
+func (d TranscriptDisclosure) MarshalJSON() ([]byte, error) {
+	type plain TranscriptDisclosure
+	v := plain(d)
+	if v.Summary == nil {
+		v.Summary = []string{}
+	}
+	if v.Body == nil {
+		v.Body = []string{}
+	}
+	return feedMarshalJSON(v)
+}
+
+func transcriptDisclosureEqual(a, b TranscriptDisclosure) bool {
+	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body)
+}
+
+// reviewOverrideNoticeHeader opens the system notice a review override
+// leaves in the transcript.
+const reviewOverrideNoticeHeader = "Before-push review override requested by the agent. The agent declined to fix these findings:"
+
+// TranscriptDisclosures interprets system notices once for terminal and
+// browser disclosures.
+func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDisclosure {
+	if role != core.ChatRoleSystem || len(lines) == 0 {
 		return nil
 	}
-	var events [][]string
-	for _, line := range lines[1:] {
-		if header, ok := strings.CutPrefix(line, "  - "); ok {
-			events = append(events, []string{header})
-		} else if len(events) > 0 {
-			last := len(events) - 1
-			events[last] = append(events[last], strings.TrimPrefix(line, "    "))
+	switch lines[0] {
+	case "Mailbox events:":
+		var events []TranscriptDisclosure
+		for _, line := range lines[1:] {
+			// Event bullets have two spaces; report bodies have four.
+			if header, ok := strings.CutPrefix(line, "  - "); ok {
+				events = append(events, TranscriptDisclosure{Summary: []string{header}, Body: []string{}})
+			} else if len(events) > 0 {
+				last := len(events) - 1
+				events[last].Body = append(events[last].Body, strings.TrimPrefix(line, "    "))
+			}
 		}
+		return events
+	case reviewOverrideNoticeHeader:
+		var findings []string
+		inFinding := false
+		for _, line := range lines[1:] {
+			if strings.HasPrefix(line, "Overridden synthesis (review ") {
+				break
+			}
+			if finding, ok := strings.CutPrefix(line, "- Finding: "); ok {
+				findings = append(findings, finding)
+				inFinding = true
+			} else if strings.HasPrefix(line, "  Reason: ") {
+				inFinding = false
+			} else if inFinding && len(findings) > 0 {
+				findings[len(findings)-1] += " " + line
+			}
+		}
+		if len(findings) == 0 {
+			return nil
+		}
+		summary := make([]string, len(findings))
+		for i, finding := range findings {
+			summary[i] = "- " + strings.Join(strings.Fields(finding), " ")
+		}
+		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines)}}
 	}
-	return events
+	return nil
 }
 
 // HistoryEntry is one row of the historical reader, which uses the canonical
@@ -165,7 +220,7 @@ func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []Entry
 		if entries[i].Role == "system" {
 			role = core.ChatRoleSystem
 		}
-		entries[i].MailboxEvents = MailboxEventLines(role, entries[i].Lines)
+		entries[i].Disclosures = TranscriptDisclosures(role, entries[i].Lines)
 	}
 	entries = slices.DeleteFunc(entries, func(entry BrowserTranscriptEntry) bool { return len(entry.Lines) == 0 })
 	// A collapse can remove an entry a viewer already received even when
@@ -1482,7 +1537,7 @@ func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 		quotaOptionalEqual(previous.ToolEndedAtMs, next.ToolEndedAtMs) &&
 		previous.Generated == next.Generated &&
 		slices.Equal(previous.Lines, next.Lines) &&
-		slices.EqualFunc(previous.MailboxEvents, next.MailboxEvents, slices.Equal[[]string, string]) &&
+		slices.EqualFunc(previous.Disclosures, next.Disclosures, transcriptDisclosureEqual) &&
 		previous.Glyph == next.Glyph &&
 		previous.Tone == next.Tone &&
 		optionalStringEqual(previous.ToolStatus, next.ToolStatus) &&

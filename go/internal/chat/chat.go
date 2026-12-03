@@ -851,9 +851,9 @@ type ChatState struct {
 	expandedToolCalls         map[uint64]struct{}
 	toolDetailGeneration      uint64
 	pendingToolDetailRequests []core.ChatEntry
-	// expandedMailboxEvents is open mailbox events and incoming messages,
-	// keyed by durable identity.
-	expandedMailboxEvents map[MailboxDisclosureId]struct{}
+	// expandedDisclosures is open transcript disclosures, keyed by durable
+	// identity.
+	expandedDisclosures map[TranscriptDisclosureId]struct{}
 	// transcriptClickTargets is screen-coordinate targets rebuilt with every
 	// transcript frame.
 	transcriptClickTargets []TranscriptClickTarget
@@ -993,7 +993,7 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 		renderCache:              defaultTranscriptRenderCache(),
 		transcriptScrollbar:      defaultTranscriptScrollbarState(),
 		expandedToolCalls:        map[uint64]struct{}{},
-		expandedMailboxEvents:    map[MailboxDisclosureId]struct{}{},
+		expandedDisclosures:      map[TranscriptDisclosureId]struct{}{},
 		notices:                  NewNotices(),
 		feedback:                 NewNotices(),
 		operationFeedback:        map[string]string{},

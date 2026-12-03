@@ -59,7 +59,7 @@ type EntryVisual struct {
 type CachedEntry struct {
 	fingerprint uint64
 	lines       []Line
-	mailbox     *RowTrack
+	disclosure  *RowTrack
 }
 
 // TranscriptScrollbarState is the primary transcript scrollbar. Its geometry
@@ -224,7 +224,7 @@ type TranscriptRenderCache struct {
 	entries                  []*CachedEntry
 	collapse                 []client.EntryCollapse
 	collapseInputFingerprint uint64
-	expandedMailboxEvents    map[MailboxDisclosureId]struct{}
+	expandedDisclosures      map[TranscriptDisclosureId]struct{}
 	// hydratedToolDetails: the active conversation owns these bodies and
 	// drops them on a session switch.
 	hydratedToolDetails map[string]hydratedToolDetailState
@@ -239,13 +239,13 @@ type hydratedToolDetailState struct {
 }
 
 // TranscriptClickTarget is a frame-local target for toggling a tool or
-// mailbox event. The target is rebuilt with the rows so a click can never
+// transcript disclosure. The target is rebuilt with the rows so a click can never
 // address a call that moved after scrolling or wrapping.
 type TranscriptClickTarget struct {
 	Rect     uv.Rectangle
 	StartSeq uint64
-	// MailboxEvent is nil for a tool target (Rust's None).
-	MailboxEvent MailboxDisclosureId
+	// Disclosure is nil for a tool target (Rust's None).
+	Disclosure TranscriptDisclosureId
 }
 
 // TranscriptLinkFrame is where one transcript frame drew its rows. A link
@@ -351,7 +351,7 @@ func (s *TranscriptSnapshot) RichTailScrolled(width int, maximumLines int, scrol
 		client.TranscriptRenderModeRich,
 		tools,
 		map[uint64]struct{}{},
-		map[MailboxDisclosureId]struct{}{},
+		map[TranscriptDisclosureId]struct{}{},
 	)
 	wanted := transcriptSaturatingAdd(maximumLines, scroll)
 	// collected holds the rows newest first; it is reversed at the end, as
@@ -778,23 +778,23 @@ func resizeCachedEntries(entries []*CachedEntry, n int) []*CachedEntry {
 // prepareRenderCache drops rows invalidated by width, rendering mode, tool
 // display, or palette changes, and sizes the cache to the current entry
 // count.
-func prepareRenderCache(entries []core.ChatEntry, cache *TranscriptRenderCache, width int, mode client.TranscriptRenderMode, tools ToolDisplay, expandedToolCalls map[uint64]struct{}, expandedMailboxEvents map[MailboxDisclosureId]struct{}) {
+func prepareRenderCache(entries []core.ChatEntry, cache *TranscriptRenderCache, width int, mode client.TranscriptRenderMode, tools ToolDisplay, expandedToolCalls map[uint64]struct{}, expandedDisclosures map[TranscriptDisclosureId]struct{}) {
 	modeChanged := cache.mode != mode || cache.tools != tools
 	collapseInputFingerprint := client.CollapseRevisionFingerprint(entries)
 	if cache.width != width ||
 		modeChanged ||
 		cache.theme != Current() ||
 		cache.ascii != ASCII() ||
-		!maps.Equal(cache.expandedMailboxEvents, expandedMailboxEvents) {
+		!maps.Equal(cache.expandedDisclosures, expandedDisclosures) {
 		cache.theme = Current()
 		cache.ascii = ASCII()
 		cache.width = width
 		cache.mode = mode
 		cache.tools = tools
 		cache.entries = resizeCachedEntries(cache.entries, 0)
-		cache.expandedMailboxEvents = maps.Clone(expandedMailboxEvents)
-		if cache.expandedMailboxEvents == nil {
-			cache.expandedMailboxEvents = map[MailboxDisclosureId]struct{}{}
+		cache.expandedDisclosures = maps.Clone(expandedDisclosures)
+		if cache.expandedDisclosures == nil {
+			cache.expandedDisclosures = map[TranscriptDisclosureId]struct{}{}
 		}
 	}
 	cache.entries = resizeCachedEntries(cache.entries, len(entries))
@@ -838,14 +838,14 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 	if stale {
 		width := cache.width
 		var lines []Line
-		var mailbox *RowTrack
-		renderedMailbox := false
+		var disclosure *RowTrack
+		renderedDisclosure := false
 		if cache.mode == client.TranscriptRenderModeRich {
-			if rows, track, ok := renderMailboxEntry(entry, width, cache.expandedMailboxEvents); ok {
-				lines, mailbox, renderedMailbox = rows, &track, true
+			if rows, track, ok := renderDisclosureEntry(entry, width, cache.expandedDisclosures); ok {
+				lines, disclosure, renderedDisclosure = rows, &track, true
 			}
 		}
-		if !renderedMailbox {
+		if !renderedDisclosure {
 			detailEntry := cache.detailEntry(entry, collapse)
 			var rows []Line
 			switch collapse.Kind {
@@ -888,7 +888,7 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 		cache.entries[index] = &CachedEntry{
 			fingerprint: fingerprint,
 			lines:       lines,
-			mailbox:     mailbox,
+			disclosure:  disclosure,
 		}
 	}
 	return cache.entries[index].lines
@@ -896,12 +896,12 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 
 func defaultTranscriptRenderCache() TranscriptRenderCache {
 	return TranscriptRenderCache{
-		theme:                 Current(),
-		ascii:                 ASCII(),
-		mode:                  client.TranscriptRenderModeRich,
-		tools:                 DefaultToolDisplay(),
-		expandedMailboxEvents: map[MailboxDisclosureId]struct{}{},
-		hydratedToolDetails:   map[string]hydratedToolDetailState{},
+		theme:               Current(),
+		ascii:               ASCII(),
+		mode:                client.TranscriptRenderModeRich,
+		tools:               DefaultToolDisplay(),
+		expandedDisclosures: map[TranscriptDisclosureId]struct{}{},
+		hydratedToolDetails: map[string]hydratedToolDetailState{},
 	}
 }
 
@@ -1445,7 +1445,7 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 		s.renderMode,
 		s.toolDisplay,
 		s.expandedToolCalls,
-		s.expandedMailboxEvents,
+		s.expandedDisclosures,
 	)
 	top := AnchorRow{}
 	if len(s.entries) == 0 && len(trailing) == 0 {
@@ -1649,7 +1649,7 @@ func (s *ChatState) prepareEntryRows() {
 		s.renderMode,
 		s.toolDisplay,
 		s.expandedToolCalls,
-		s.expandedMailboxEvents,
+		s.expandedDisclosures,
 	)
 }
 
@@ -1902,8 +1902,8 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 			skip = 0
 			continue
 		}
-		if cached.mailbox != nil {
-			for _, event := range cached.mailbox.MailboxEvents {
+		if cached.disclosure != nil {
+			for _, event := range cached.disclosure.Disclosures {
 				start := max(event.Start, skip)
 				end := min(event.End, skip+visibleLineCount)
 				if start >= end {
@@ -1916,8 +1916,8 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 						inner.Dx(),
 						end-start,
 					),
-					StartSeq:     entries[index].StartSeq,
-					MailboxEvent: event.ID,
+					StartSeq:   entries[index].StartSeq,
+					Disclosure: event.ID,
 				})
 			}
 		} else {
@@ -1979,8 +1979,8 @@ func (s *ChatState) transcriptLinkAt(column int, row int) (string, bool) {
 		visible := max(rows-skip, 0)
 		if target < screenOffset+visible {
 			entryRow := skip + (target - screenOffset)
-			if cached := s.renderCache.entries[index]; cached != nil && cached.mailbox != nil {
-				return findRowLink(cached.mailbox.Links, entryRow, column)
+			if cached := s.renderCache.entries[index]; cached != nil && cached.disclosure != nil {
+				return findRowLink(cached.disclosure.Links, entryRow, column)
 			}
 			// The view cachedEntryLines drew the entry with.
 			var mode client.TranscriptRenderMode
@@ -2008,7 +2008,7 @@ func (s *ChatState) transcriptLinkAt(column int, row int) (string, bool) {
 	return "", false
 }
 
-// toggleTranscriptAt toggles a tool or mailbox event at a frame-local screen
+// toggleTranscriptAt toggles a tool or transcript disclosure at a frame-local screen
 // coordinate. The selection router calls this only for a synthetic click, so
 // ordinary mouse-down events remain owned by drag selection.
 func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
@@ -2020,21 +2020,21 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 		return false
 	}
 	target := s.transcriptClickTargets[index]
-	if key := target.MailboxEvent; key != nil {
-		if s.expandedMailboxEvents == nil {
-			s.expandedMailboxEvents = map[MailboxDisclosureId]struct{}{}
+	if key := target.Disclosure; key != nil {
+		if s.expandedDisclosures == nil {
+			s.expandedDisclosures = map[TranscriptDisclosureId]struct{}{}
 		}
-		if _, open := s.expandedMailboxEvents[key]; !open {
-			s.expandedMailboxEvents[key] = struct{}{}
+		if _, open := s.expandedDisclosures[key]; !open {
+			s.expandedDisclosures[key] = struct{}{}
 		} else {
-			delete(s.expandedMailboxEvents, key)
+			delete(s.expandedDisclosures, key)
 			// A body click can collapse the event containing the viewport
 			// top. Keep its header visible instead of skipping later text.
 			if anchor, ok := s.anchor.(TranscriptAnchorRow); ok &&
 				anchor.Entry < len(s.renderCache.entries) &&
 				s.renderCache.entries[anchor.Entry] != nil &&
-				s.renderCache.entries[anchor.Entry].mailbox != nil {
-				for _, event := range s.renderCache.entries[anchor.Entry].mailbox.MailboxEvents {
+				s.renderCache.entries[anchor.Entry].disclosure != nil {
+				for _, event := range s.renderCache.entries[anchor.Entry].disclosure.Disclosures {
 					if event.ID != key {
 						continue
 					}
@@ -2062,7 +2062,7 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 
 	// A tool toggle can replace its whole layout; reset an anchor inside that
 	// tool to its header.
-	if target.MailboxEvent == nil {
+	if target.Disclosure == nil {
 		if anchor, ok := s.anchor.(TranscriptAnchorRow); ok &&
 			anchor.Entry < len(s.entries) &&
 			s.entries[anchor.Entry].StartSeq == target.StartSeq {
@@ -2215,8 +2215,8 @@ func (s *ChatState) transcriptRowsFrom(start AnchorRow, count int) ([]CopiedRow,
 		picked := slices.Clone(lines[skip : skip+wanted])
 		collapse := s.renderCache.collapse[index]
 		var copies []rowCopy
-		if cached := s.renderCache.entries[index]; cached != nil && cached.mailbox != nil {
-			copies = slices.Clone(cached.mailbox.Copies)
+		if cached := s.renderCache.entries[index]; cached != nil && cached.disclosure != nil {
+			copies = slices.Clone(cached.disclosure.Copies)
 		} else {
 			// The view cachedEntryLines drew the entry with. A collapsed
 			// streak draws a summary, not entry text, so its rows copy as
