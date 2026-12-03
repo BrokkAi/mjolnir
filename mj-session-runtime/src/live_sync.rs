@@ -2,10 +2,9 @@
 #![allow(dead_code)] // Consumed by the session actor in the next integration change.
 
 use anyhow::{Context, Result, ensure};
-use mj_core::relay::protocol::{
-    GitCapture, KnownFile, KnownFileState, SyncFile, SyncFileDelta, SyncType,
-};
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use mj_core::relay::protocol::KnownFileState;
+use mj_core::relay::protocol::{GitCapture, SyncFile, SyncFileDelta, SyncType};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -32,123 +31,40 @@ pub(crate) struct PrepareSyncAnswer {
     pub git: GitCapture,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Manifest {
-    pub files: Vec<ManifestFile>,
-    pub worker_fields_ordinal: u64,
-    pub trigger: String,
-    pub git: GitCapture,
-    pub git_ordinal: Option<u64>,
-    pub git_notices: Vec<String>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ManifestFile {
-    pub path: String,
-    pub sync_type: SyncType,
-    pub inode: Option<String>,
-    /// Relative to the session mirror directory.
-    pub storage: PathBuf,
-    pub len: u64,
-    /// Whole-file hash for immutable files; append logs use chunk_hashes.
-    pub sha256: Option<String>,
-    pub chunk_hashes: Vec<String>,
-    pub tail_sha256: Option<String>,
-    pub page_size: Option<u32>,
-    pub page_hashes: Vec<String>,
-    pub patches: Vec<SqlitePatch>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SqlitePatch {
-    pub storage: PathBuf,
-    pub pages: Vec<u32>,
-    pub page_count: u32,
-    pub data_offset: u64,
-}
+#[cfg(test)]
+use mj_checkpoint::mirror::known_files;
+use mj_checkpoint::mirror::{Manifest, ManifestFile, SqlitePatch};
+
 pub(crate) struct BuiltGeneration {
     pub build_dir: PathBuf,
     pub manifest: Manifest,
     pub unreferenced: Vec<PathBuf>,
 }
 
-pub(crate) fn known_files(published: Option<&Manifest>) -> Vec<KnownFile> {
-    published
-        .into_iter()
-        .flat_map(|m| &m.files)
-        .map(|f| KnownFile {
-            path: f.path.clone(),
-            sync_type: f.sync_type,
-            inode: f.inode.clone(),
-            state: match f.sync_type {
-                SyncType::AppendLog | SyncType::CompressedAppendLog => KnownFileState::Append {
-                    len: f.len,
-                    tail_sha256: f.tail_sha256.clone().expect("append log has a tail hash"),
-                },
-                SyncType::WholeFile => KnownFileState::Whole {
-                    sha256: f.sha256.clone().expect("whole file has a hash"),
-                },
-                SyncType::SqlitePages => KnownFileState::Pages {
-                    page_size: f.page_size.expect("SQLite manifest has a page size"),
-                    page_hashes: f.page_hashes.clone(),
-                },
-            },
-        })
-        .collect()
-}
-
-/// Readers must use the published prefix even while a later sync appends.
-pub(crate) async fn open_published_file(
+async fn open_published_file(
     session_dir: &Path,
     file: &ManifestFile,
 ) -> Result<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
-    if file.sync_type != SyncType::SqlitePages {
-        return Ok(Box::new(
-            tokio::fs::File::open(session_dir.join(&file.storage))
-                .await?
-                .take(file.len),
-        ));
-    }
-    let page_size = file.page_size.context("SQLite page size missing")? as u64;
-    let mut sources = vec![session_dir.join(&file.storage)];
-    let base_pages = tokio::fs::metadata(&sources[0]).await?.len() / page_size;
-    let mut pages: Vec<Option<(usize, u64)>> =
-        (0..base_pages).map(|n| Some((0, n * page_size))).collect();
-    for patch in &file.patches {
-        sources.push(session_dir.join(&patch.storage));
-        pages.resize(patch.page_count as usize, None);
-        for (offset, page) in patch.pages.iter().enumerate() {
-            let slot = pages
-                .get_mut(*page as usize)
-                .context("SQLite patch page out of bounds")?;
-            *slot = Some((
-                sources.len() - 1,
-                patch.data_offset + offset as u64 * page_size,
-            ));
-        }
-    }
-    ensure!(
-        pages.len() as u64 * page_size == file.len && pages.iter().all(Option::is_some),
-        "incomplete SQLite page layers"
-    );
-    let stream = futures::stream::try_unfold(
-        (sources, pages, 0usize, None::<(usize, tokio::fs::File)>),
-        move |(sources, pages, index, mut current)| async move {
-            if index == pages.len() {
-                return Ok::<_, std::io::Error>(None);
+    let directory = session_dir.to_owned();
+    let file = file.clone();
+    let reader = mj_core::runtime::spawn_blocking(move || {
+        mj_checkpoint::mirror::open_published_file(&directory, &file)
+    })
+    .await??;
+    let stream = futures::stream::try_unfold(reader, |mut reader| async move {
+        mj_core::runtime::spawn_blocking(move || -> std::io::Result<_> {
+            use std::io::Read as _;
+            let mut bytes = vec![0; 1024 * 1024];
+            let len = reader.read(&mut bytes)?;
+            if len == 0 {
+                return Ok(None);
             }
-            let (source, offset) = pages[index].expect("validated SQLite page map");
-            if current.as_ref().is_none_or(|(open, _)| *open != source) {
-                current = Some((source, tokio::fs::File::open(&sources[source]).await?));
-            }
-            let input = &mut current.as_mut().expect("file was opened").1;
-            input.seek(std::io::SeekFrom::Start(offset)).await?;
-            let mut bytes = vec![0; page_size as usize];
-            input.read_exact(&mut bytes).await?;
-            Ok(Some((
-                axum::body::Bytes::from(bytes),
-                (sources, pages, index + 1, current),
-            )))
-        },
-    );
+            bytes.truncate(len);
+            Ok(Some((axum::body::Bytes::from(bytes), reader)))
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    });
     Ok(Box::new(tokio_util::io::StreamReader::new(Box::pin(
         stream,
     ))))
