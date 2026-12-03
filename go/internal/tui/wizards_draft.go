@@ -228,6 +228,7 @@ func (w *NewWizard) Profile() int            { return w.profile }
 func (w *NewWizard) SetProfile(index int) {
 	w.profile = index
 	w.focusedProvider = nil
+	w.profileSelectionRequest = nil
 }
 func (w *NewWizard) Target() int                        { return w.target }
 func (w *NewWizard) SetTarget(index int)                { w.target = index }
@@ -517,8 +518,7 @@ func (w *NewWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.KeyMs
 		})
 		if position >= 0 && position+1 < len(items) {
 			if profile, ok := items[position+1].(ProfilePickerItemProfile); ok {
-				w.focusedProvider = nil
-				w.profile = profile.ProfileIndex
+				w.SetProfile(profile.ProfileIndex)
 			}
 		}
 	case tea.KeyLeft, 'h':
@@ -600,10 +600,12 @@ func (w *NewWizard) ProfileListSelected(dashboard *DashboardState) int {
 
 func (w *NewWizard) ProfileAdvanceEnabled(dashboard *DashboardState) bool {
 	provider := w.effectiveFocusedProvider(dashboard)
-	return provider == nil || !newWizardIsResolvingProvider(provider)
+	return w.profileSelectionRequest == nil &&
+		(provider == nil || !newWizardIsResolvingProvider(provider))
 }
 
 func (w *NewWizard) SelectProfileRow(dashboard *DashboardState, row int, toggleProvider bool) {
+	w.profileSelectionRequest = nil
 	items := newWizardProfileItems(dashboard, w.expandedProviders)
 	if row < 0 || row >= len(items) {
 		return

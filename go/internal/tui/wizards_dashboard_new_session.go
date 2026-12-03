@@ -42,6 +42,21 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 	config := d.config.Get()
 	switch wizard.step {
 	case WizardStepProfile:
+		if provider := wizard.selectedProvider(d); provider != nil {
+			if wizard.profileSelectionRequest != nil {
+				d.mode = ModeNew{wizard}
+				return DashboardActionNone{}
+			}
+			d.invalidateSessionPreflight()
+			generation := d.SessionPreflightGeneration()
+			wizard.profileSelectionRequest = &generation
+			d.notices.Set("Selecting profile…")
+			d.mode = ModeNew{wizard}
+			return DashboardActionSelectProviderProfile{
+				Provider:   provider,
+				Generation: generation,
+			}
+		}
 		wizard.step = WizardStepTarget
 		if d.skipTargetStep(wizard) {
 			return d.advanceNewWizard(wizard)
@@ -150,6 +165,49 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 	default:
 		panic("project directory input is handled above")
 	}
+}
+
+// ApplyProviderProfileSelection: only the current provider request may
+// choose a profile or advance its page.
+func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
+	wizard, ok := d.mode.(ModeNew)
+	if generation != d.SessionPreflightGeneration() || !ok ||
+		wizard.step != WizardStepProfile ||
+		wizard.profileSelectionRequest == nil || *wizard.profileSelectionRequest != generation {
+		return DashboardActionNone{}
+	}
+	d.mode = ModeDashboard{}
+	wizard.profileSelectionRequest = nil
+	index := -1
+	if err == nil {
+		for candidate := range d.newWizardProfileCount() {
+			if id, ok := d.newWizardProfileID(candidate); ok && id == profileID {
+				index = candidate
+				break
+			}
+		}
+		if index < 0 {
+			err = fmt.Errorf("Selected profile %s is no longer available. Choose a profile again.", profileID)
+		}
+	}
+	if err != nil {
+		d.notices.Set(fmt.Sprintf("Could not select profile: %s", err))
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
+	wizard.SetProfile(index)
+	profile, ok := wizard.selectedProfileID(d)
+	if !ok {
+		panic("selected above")
+	}
+	state := d.state.Get()
+	var remembered *core.SubagentPolicy
+	if policy, ok := state.RememberedSubagentPolicyFor(profile); ok {
+		remembered = &policy
+	}
+	wizard.subagents.refreshCreate(profile, d.config.Get(), remembered, state.LastOracleChoiceFor(profile))
+	d.notices.Clear()
+	return d.advanceNewWizard(wizard.NewWizard)
 }
 
 func (d *DashboardState) createSessionAction(wizard *NewWizard) DashboardAction {

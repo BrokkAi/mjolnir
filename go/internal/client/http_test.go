@@ -216,6 +216,56 @@ func httpTestJSONEquals(body []byte, want string) error {
 	return nil
 }
 
+func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *testing.T) {
+	listener := httpTestListen(t)
+	client, err := NewHttpDaemonClient("http://"+listener.Addr().String(), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := httpTestServe(func() error {
+		for _, answer := range [][2]string{
+			{"200 OK", `"codex-2"`},
+			{"409 Conflict", `{"error":"provider unavailable"}`},
+		} {
+			request, err := httpTestReadRequest(listener)
+			if err != nil {
+				return err
+			}
+			if request.line != "POST /api/v1/profiles/select HTTP/1.1" {
+				request.conn.Close()
+				return fmt.Errorf("request line %q", request.line)
+			}
+			provider, err := core.UnmarshalQuotaProviderJSON(request.body)
+			if err != nil {
+				request.conn.Close()
+				return err
+			}
+			if provider != (core.QuotaProviderOpenAI{}) {
+				request.conn.Close()
+				return fmt.Errorf("provider %#v", provider)
+			}
+			if err := httpTestRespond(request, answer[0], answer[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	profile, err := client.SelectProviderProfile(ctx, core.QuotaProviderOpenAI{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile != "codex-2" {
+		t.Fatalf("profile %q", profile)
+	}
+	_, err = client.SelectProviderProfile(ctx, core.QuotaProviderOpenAI{})
+	if err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+		t.Fatalf("error %v does not surface the daemon's failure", err)
+	}
+	httpTestWaitServer(t, ctx, serverDone)
+}
+
 func TestRuntimeChangesReadsResetAndExposesShutdownWithoutReplay(t *testing.T) {
 	listener := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, listener, nil)

@@ -361,6 +361,11 @@ type DashboardActionWarmProfileCapabilities struct {
 	Config string
 }
 
+type DashboardActionSelectProviderProfile struct {
+	Provider   core.QuotaProvider
+	Generation uint64
+}
+
 // DashboardActionProbeGitStatus reads the session checkout's branch and
 // changed files on its target. The host runs it off the loop and answers
 // with SetGitStatus.
@@ -935,6 +940,7 @@ func (DashboardActionPreviewContainerUpgrade) isDashboardAction()        {}
 func (DashboardActionUpgradeContainer) isDashboardAction()               {}
 func (DashboardActionRestartSession) isDashboardAction()                 {}
 func (DashboardActionWarmProfileCapabilities) isDashboardAction()        {}
+func (DashboardActionSelectProviderProfile) isDashboardAction()          {}
 func (DashboardActionProbeGitStatus) isDashboardAction()                 {}
 func (DashboardActionQueueStartupPrompt) isDashboardAction()             {}
 func (DashboardActionWithdrawStartupPrompt) isDashboardAction()          {}

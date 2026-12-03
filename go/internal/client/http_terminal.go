@@ -48,6 +48,10 @@ func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), false)
 }
 
+func (c *HttpDaemonClient) SelectProviderProfile(ctx context.Context, provider core.QuotaProvider) (string, error) {
+	return HttpPostJSON[string](ctx, c, "/api/v1/profiles/select", provider)
+}
+
 func (c *HttpDaemonClient) DashboardStartup(ctx context.Context, clientID, workspaceID string) (DashboardStartup, error) {
 	return HttpPostJSON[DashboardStartup](ctx, c, "/api/v1/dashboard/startup",
 		jsonvalue.Object{{Key: "client_id", Value: clientID}, {Key: "workspace_id", Value: workspaceID}})

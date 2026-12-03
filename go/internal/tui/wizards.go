@@ -161,8 +161,11 @@ type NewWizard struct {
 	expandedProviders map[core.QuotaProvider]struct{}
 	// focusedProvider is nil when no provider header has focus.
 	focusedProvider core.QuotaProvider
-	bundle          int
-	target          int
+	// profileSelectionRequest: only this background selection may advance
+	// the profile page.
+	profileSelectionRequest *uint64
+	bundle                  int
+	target                  int
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -377,6 +380,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		w.profile == other.profile &&
 		maps.Equal(w.expandedProviders, other.expandedProviders) &&
 		w.focusedProvider == other.focusedProvider &&
+		wizardOptionalEqual(w.profileSelectionRequest, other.profileSelectionRequest) &&
 		w.bundle == other.bundle &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
