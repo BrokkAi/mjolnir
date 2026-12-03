@@ -1423,7 +1423,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		Request: core.RelayRequestRestartHarnessInPlace{
 			OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
 		},
-	}, commands, relay, credentials, root, true)
+	}, commands, relay, credentials, root, &sharedSubagents{}, nil)
 	environments, err := reload.Join(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -1607,7 +1607,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-bc", ExpectedStoreID: storeID, LaunchConfig: launch,
 			},
-		}, commands, relay, credentials, root, true)
+		}, commands, relay, credentials, root, &sharedSubagents{}, nil)
 	}
 	refused := make(chan core.RelayResponseEnvelope, 1)
 	go func() { refused <- restart("restart-b") }()
@@ -1703,7 +1703,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 }
 
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
-func TestRestartHarnessInPlaceRefreshesSocketAndRefusesEnablingIt(t *testing.T) {
+func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()
 	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
@@ -1740,25 +1740,55 @@ func TestRestartHarnessInPlaceRefreshesSocketAndRefusesEnablingIt(t *testing.T) 
 		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
 	})
 	guard.Unlock()
+	shared := &sharedSubagents{}
+	shutdown := &sharedSubagentsShutdownGuard{owner: shared}
+	defer shutdown.Release()
 	commands := newCommandChannel(1)
-	response := restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, false)
-	refusal, ok := response.Body.(core.RelayResponseBodyError)
+	preparation := core.NewWatch(preparationSnapshot{
+		state: core.HarnessPreparationStarted{},
+		services: &preparedConnectionServices{
+			commands: commands,
+			reviewer: &reviewCapture{
+				SessionID:             "session-1",
+				Cwd:                   root,
+				AdditionalDirectories: []string{},
+				PrimaryRelay:          relay,
+			},
+		},
+	})
+	// A malformed destination must fail before the lazy listener is bound.
+	if err := os.WriteFile(filepath.Join(root, ".claude.json"), []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	malformed := request()
+	restart := malformed.Request.(core.RelayRequestRestartHarnessInPlace)
+	restart.LaunchConfig.Harness = core.HarnessKindClaude
+	malformed.Request = restart
+	response := restartHarnessInPlaceResponse(context.Background(), malformed, commands, relay, credentials, root, shared, preparation)
+	failure, ok := response.Body.(core.RelayResponseBodyError)
 	if !ok {
-		t.Fatalf("expected refusal, got %#v", response.Body)
+		t.Fatalf("expected malformed profile failure, got %#v", response.Body)
 	}
-	if refusal.Error.Code != core.RelayErrorCodeInvalidState {
-		t.Fatalf("code = %v", refusal.Error.Code)
+	if failure.Error.Code != core.RelayErrorCodeInternal {
+		t.Fatalf("code = %v", failure.Error.Code)
 	}
-	if !strings.Contains(refusal.Error.Message, "without a sub-agent socket") {
-		t.Fatalf("message = %q", refusal.Error.Message)
+	if !strings.Contains(failure.Error.Message, "prepare Claude profile") {
+		t.Fatalf("%+v", failure.Error)
 	}
-	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("refusal must precede profile staging: %v", err)
+	socketPath := filepath.Join(root, SubagentSocket)
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket was bound: %v", err)
+	}
+	if shared.currentEndpoint() != nil {
+		t.Fatal("the owner serves an endpoint")
 	}
 	select {
 	case command := <-commands.receiver():
-		t.Fatalf("the refusal sent %#v", command)
+		t.Fatalf("the failure sent %#v", command)
 	default:
+	}
+	if err := os.WriteFile(filepath.Join(root, ".claude.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	acceptor := core.Spawn(func() error {
 		command := <-commands.receiver()
@@ -1785,12 +1815,31 @@ func TestRestartHarnessInPlaceRefreshesSocketAndRefusesEnablingIt(t *testing.T) 
 		reload.Resolved <- nil
 		return nil
 	})
-	response = restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, true)
+	changed := preparation.Changed()
+	response = restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, shared, preparation)
 	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
 		t.Fatalf("response = %#v", response)
 	}
 	if err, joinErr := acceptor.Join(context.Background()); joinErr != nil || err != nil {
 		t.Fatal(joinErr, err)
+	}
+	if _, err := os.Lstat(socketPath); err != nil {
+		t.Fatalf("the socket was not bound: %v", err)
+	}
+	if shared.currentEndpoint() == nil {
+		t.Fatal("the owner serves no endpoint")
+	}
+	if services := preparation.Borrow().services; services == nil || services.subagents == nil {
+		t.Fatal("the preparation does not publish the started endpoint")
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("the publication did not notify the preparation's readers")
+	}
+	shared.stop()
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stopping the owner left the socket: %v", err)
 	}
 }
 
@@ -1842,7 +1891,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-op-1", ExpectedStoreID: storeID, LaunchConfig: config,
 			},
-		}, commands, relay, shared, root, true)
+		}, commands, relay, shared, root, &sharedSubagents{}, nil)
 	}
 	restart := func(id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartOn(commands, id, config)

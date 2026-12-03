@@ -446,6 +446,22 @@ func (w *Watch[T]) SendReplace(value T) T {
 	return old
 }
 
+// SendModify changes the value in place and wakes every waiter, whether or
+// not modify changed anything (tokio's send_modify).
+func (w *Watch[T]) SendModify(modify func(*T)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	modify(&w.value)
+	if w.changed != nil {
+		close(w.changed)
+		w.changed = nil
+	}
+	for subscriber := range w.subscribers {
+		close(subscriber)
+	}
+	w.subscribers = nil
+}
+
 // Changed is closed at the next SendReplace after this call. Readers share
 // it until then.
 func (w *Watch[T]) Changed() <-chan struct{} {
