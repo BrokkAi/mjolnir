@@ -172,6 +172,8 @@ pub(super) fn sample_config_state() -> (Config, AppState) {
                 "podman".into(),
                 TargetTemplate::LocalPodman {
                     container: ContainerTemplate {
+                        gpus: None,
+                        shm_size: None,
                         memory_hard_limit: None,
                         build_cache: None,
                         image: "secret.registry/image".into(),

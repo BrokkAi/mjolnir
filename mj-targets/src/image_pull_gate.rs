@@ -858,6 +858,8 @@ mod tests {
 
     fn podman_target(image: &str) -> TargetTemplate {
         TargetTemplate::LocalPodman(mj_core::targets::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: image.to_owned(),
             pull_policy: ImagePullPolicy::Missing,
@@ -952,6 +954,8 @@ mod tests {
         let gate = |policy: ImagePullPolicy, args: &[&str]| {
             launch_image_gate(&TargetTemplate::LocalPodman(
                 mj_core::targets::ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
                     build_cache: None,
                     image: "example.test/gate:1".to_owned(),
                     pull_policy: policy,

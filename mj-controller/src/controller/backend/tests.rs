@@ -234,6 +234,8 @@ fn ssh_readiness_wait_stops_when_cancellation_is_requested() {
 #[test]
 fn github_token_is_inherited_only_by_managed_containers() {
     let mut podman = targets::TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "dev:1".into(),
         pull_policy: Default::default(),
@@ -411,6 +413,8 @@ fn a_container_launch_gives_the_engine_only_literal_environment_entries() {
 
 fn container_target(image: &str, pull_policy: mj_core::config::ImagePullPolicy) -> ConfigContainer {
     ConfigContainer {
+        gpus: None,
+        shm_size: None,
         memory_hard_limit: None,
         build_cache: None,
         image: image.into(),
@@ -633,6 +637,8 @@ fn ssh_docker_image_refresh_runs_docker_on_the_configured_host() {
                 extra_args: Vec::new(),
             },
             container: ConfigContainer {
+                gpus: None,
+                shm_size: None,
                 memory_hard_limit: None,
                 build_cache: None,
                 image: "ghcr.io/example/dev:latest".into(),
@@ -682,6 +688,8 @@ fn ssh_docker_image_refresh_runs_docker_on_the_configured_host() {
 #[test]
 fn deployment_capacity_groups_local_and_same_host_targets() {
     let container = || ConfigContainer {
+        gpus: None,
+        shm_size: None,
         memory_hard_limit: None,
         build_cache: None,
         image: "dev:1".into(),
@@ -801,6 +809,8 @@ fn nitro_host_with_only_a_disabled_sibling_samples_its_sandbox_pool() {
                 TargetTemplate::SshNitro {
                     ssh: ssh.clone(),
                     container: ConfigContainer {
+                        gpus: None,
+                        shm_size: None,
                         memory_hard_limit: None,
                         build_cache: None,
                         image: "dev:1".into(),
@@ -916,6 +926,8 @@ fn ssh_apple_container_launch_preflight_starts_the_service_after_connectivity() 
 fn local_podman_preflight_failures_explain_the_problem_and_offer_retry() {
     let template = TargetTemplate::LocalPodman {
         container: ConfigContainer {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ubuntu:24.04".into(),
@@ -957,6 +969,8 @@ fn ssh_podman_preflight_failures_name_the_destination_and_offer_retry() {
             extra_args: vec![],
         },
         container: ConfigContainer {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ubuntu:24.04".into(),
@@ -1034,6 +1048,8 @@ fn launch_preflight_checks_only_reachability_for_ssh_container_targets() {
         extra_args: vec![],
     };
     let container = ConfigContainer {
+        gpus: None,
+        shm_size: None,
         memory_hard_limit: None,
         build_cache: None,
         image: "ubuntu:24.04".into(),
@@ -1126,6 +1142,8 @@ impl CommandExecutor for NoDockerExecutor {
 fn the_wizard_says_docker_is_not_installed_in_the_launch_options_words() {
     let template = TargetTemplate::LocalDocker {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "example.invalid/dev:latest".into(),
@@ -1302,4 +1320,22 @@ fn deployment_capacity_targets_ignore_bare_session_churn() {
             assert!(!fleet.same_schedule_identity(&changed));
         }
     }
+}
+
+#[test]
+fn backend_target_forwards_gpu_and_shm_settings() {
+    let mut container = container_target("dev:1", Default::default());
+    container.gpus = Some("0,2".into());
+    container.shm_size = Some("16g".into());
+    let target = backend_target(
+        &TargetTemplate::LocalPodman { container },
+        None,
+        ContainerOverrides::default(),
+    )
+    .unwrap();
+    let targets::TargetTemplate::LocalPodman(runtime) = target else {
+        panic!("expected Podman target")
+    };
+    assert_eq!(runtime.gpus.as_deref(), Some("0,2"));
+    assert_eq!(runtime.shm_size.as_deref(), Some("16g"));
 }

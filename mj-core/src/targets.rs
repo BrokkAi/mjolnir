@@ -3761,6 +3761,10 @@ pub enum PodmanWorkspaceStorage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerTemplate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size: Option<String>,
     pub image: String,
     #[serde(default)]
     pub pull_policy: ImagePullPolicy,

@@ -552,6 +552,22 @@ mod models_tests {
     use mj_core::config::{Config, HarnessProfile};
     use serde_json::json;
 
+    #[test]
+    fn switching_target_kind_drops_gpu_and_shm_settings() {
+        for kind in ["apple-container", "nitro"] {
+            let mut draft =
+                json!({"targets":{"example":{"kind":"podman", "gpus":"0,2", "shm_size":"16g"}}});
+            apply_value(
+                &mut draft,
+                &["targets", "example", "kind"].map(str::to_owned),
+                SettingInput::Choice(json!(kind)),
+            )
+            .unwrap();
+            assert!(draft["targets"]["example"].get("gpus").is_none());
+            assert!(draft["targets"]["example"].get("shm_size").is_none());
+        }
+    }
+
     /// The generic list page edits a profile's `models` allow-list as a list
     /// of strings, and an untouched empty list stays out of the saved file.
     #[test]

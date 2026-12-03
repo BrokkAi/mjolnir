@@ -48,6 +48,8 @@ fn test_config() -> Config {
                 "podman".to_owned(),
                 TargetTemplate::LocalPodman {
                     container: mj_core::config::ContainerTemplate {
+                        gpus: None,
+                        shm_size: None,
                         memory_hard_limit: None,
                         build_cache: None,
                         image: "session-base:latest".to_owned(),

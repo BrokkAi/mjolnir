@@ -2,6 +2,54 @@ use super::*;
 use crate::image_pull_gate::{IMAGE_MISSING_MARKER, IMAGE_MISSING_STATUS, LaunchImageGate};
 use mj_core::targets::SshTrafficClass;
 
+pub(super) const CONTAINER_GPUS_LABEL: &str = "dev.mj.container-gpus";
+
+pub(super) fn container_gpu_args(
+    engine: &str,
+    gpus: &mj_core::config::ContainerGpus,
+) -> Result<Vec<String>> {
+    use mj_core::config::ContainerGpus;
+    let mut args = Vec::new();
+    match (engine, gpus) {
+        ("podman", ContainerGpus::All) => {
+            args.extend(["--device".into(), "nvidia.com/gpu=all".into()])
+        }
+        ("podman", ContainerGpus::Devices(devices)) => {
+            for device in devices {
+                args.extend(["--device".into(), format!("nvidia.com/gpu={device}")]);
+            }
+        }
+        ("docker", ContainerGpus::All) => args.extend(["--gpus".into(), "all".into()]),
+        ("docker", ContainerGpus::Devices(devices)) => {
+            args.extend(["--gpus".into(), format!("\"device={}\"", devices.join(","))])
+        }
+        _ => bail!("GPU passthrough is unsupported by container engine {engine:?}"),
+    }
+    args.extend([
+        "--label".into(),
+        format!("{CONTAINER_GPUS_LABEL}={}", gpus.as_config_value()),
+    ]);
+    Ok(args)
+}
+
+pub(super) fn container_shm_size_args(engine: &str, bytes: i64) -> Result<Vec<String>> {
+    ensure!(
+        matches!(engine, "podman" | "docker"),
+        "shm_size is unsupported by container engine {engine:?}"
+    );
+    ensure!(bytes > 0, "container shm_size must be positive");
+    Ok(vec!["--shm-size".into(), bytes.to_string()])
+}
+
+pub(super) fn cdi_gpu_remediation_hint(stderr: &str) -> &'static str {
+    let stderr = stderr.to_ascii_lowercase();
+    if stderr.contains("cdi") && stderr.contains("nvidia.com/gpu") {
+        "\nHint: generate the NVIDIA CDI specification on the container host with: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
+    } else {
+        ""
+    }
+}
+
 pub fn container_temporary_volume_name(container: &str) -> String {
     format!("{container}-tmp")
 }
@@ -835,6 +883,18 @@ pub(super) fn container_run_args(
 ) -> Result<Vec<String>> {
     validate_additional_mounts(additional_mounts)?;
     let mut args = vec!["run".to_owned()];
+    if let Some(gpus) = &template.gpus {
+        args.extend(container_gpu_args(
+            engine,
+            &mj_core::config::parse_container_gpus(gpus)?,
+        )?);
+    }
+    if let Some(size) = &template.shm_size {
+        args.extend(container_shm_size_args(
+            engine,
+            mj_core::config::container_shm_size(size)?,
+        )?);
+    }
     if engine == "podman" {
         args.extend(podman_pull_argument(template));
         // PID 1 is `sleep infinity`, which reaps nothing, so every exec that
@@ -1068,6 +1128,8 @@ mod pids_limit_tests {
 
     fn pids_limit_template(extra_run_args: Vec<String>) -> ContainerTemplate {
         ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "example.invalid/agent:latest".into(),
             pull_policy: Default::default(),
