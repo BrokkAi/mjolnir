@@ -693,6 +693,10 @@ pub trait SubagentBackend: Send + Sync {
         })
     }
 
+    fn guardian_stats(&self) -> BoxFuture<'_, AnyResult<mj_core::guardian::GuardianStatsResponse>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
     fn usage_report(
         &self,
         query: mj_core::usage::SessionUsageQuery,

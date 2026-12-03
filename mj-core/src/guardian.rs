@@ -26,6 +26,77 @@ use std::time::Duration;
 
 use crate::config::HarnessKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianReviewStage {
+    Local,
+    Stage2,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianReviewOutcomeKind {
+    Allow,
+    Deny,
+    AcpFallback,
+    Error,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardianStage1Status {
+    Allow,
+    EscalatedScore,
+    Skipped,
+    Overflow,
+    Unavailable,
+    Disabled,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardianReviewRecord {
+    pub session_id: String,
+    pub request_id: String,
+    pub created_at_ms: i64,
+    pub harness: HarnessKind,
+    pub stage: GuardianReviewStage,
+    pub outcome: GuardianReviewOutcomeKind,
+    pub stage1_status: GuardianStage1Status,
+    pub stage1_elapsed_ms: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardianGpuDevice {
+    pub index: u32,
+    pub name: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardianProviderStats {
+    pub harness: String,
+    pub display_name: String,
+    pub total_reviews: u64,
+    pub local_reviews: u64,
+    pub stage2_reviews: u64,
+    pub local_scored: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_local_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_local_latency_ms: Option<u64>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GuardianStats {
+    pub providers: Vec<GuardianProviderStats>,
+    pub total_reviews: u64,
+    pub local_reviews: u64,
+    pub stage2_reviews: u64,
+    pub local_scored: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_local_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_local_latency_ms: Option<u64>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GuardianStatsResponse {
+    pub stats: GuardianStats,
+    pub available_gpus: Vec<GuardianGpuDevice>,
+}
+
 /// The synchronous Codex guardian's 90-second review budget, adopted for
 /// Mjolnir permission reviews. See the Mjolnir guardian ExecPlan.
 pub const GUARDIAN_REVIEW_TIMEOUT: Duration = Duration::from_secs(90);

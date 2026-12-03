@@ -10,7 +10,7 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
         }
         "guardian" if path.len() == 1 => {
             let g = mj_core::config::GuardianConfig::default();
-            json!({"enabled":g.enabled,"local_classifier":g.local_classifier,"use_gpu":g.use_gpu})
+            json!({"enabled":g.enabled,"local_classifier":g.local_classifier,"use_gpu":g.use_gpu,"gpu_device":g.gpu_device,"container_permissions":g.container_permissions})
         }
         "phone" => {
             json!({"enabled":true,"bind":mj_core::config::PhoneConfig::default().bind,"tailscale_detect":true,"tls_cert":null,"tls_key":null})
@@ -207,6 +207,12 @@ pub struct WholeNumber {
 pub fn whole_number(path: &[String]) -> Option<WholeNumber> {
     let parts = path.iter().map(String::as_str).collect::<Vec<_>>();
     let (min, max, message, defaulted) = match parts.as_slice() {
+        ["guardian", "gpu_device"] => (
+            0,
+            i32::MAX as u64,
+            "Enter a whole GPU index from 0 to 2147483647.",
+            false,
+        ),
         ["notify", "delay_seconds"] => (0, u64::MAX, "Enter a whole number of seconds.", true),
         ["subagents", "max_concurrent"] => (1, 64, "Enter a whole number from 1 to 64.", true),
         ["advanced", "tool_output_lines"] => (0, 50, "Enter a whole number from 0 to 50.", true),
@@ -384,6 +390,8 @@ pub fn field_label(path: &[String]) -> String {
     {
         ["github"] => "GitHub events".to_owned(),
         ["guardian", "use_gpu"] => "Use GPU for local classifier".to_owned(),
+        ["guardian", "gpu_device"] => "GPU device".to_owned(),
+        ["guardian", "container_permissions"] => "Containerized sessions".to_owned(),
         ["machines", _, "build_cache", "scheduler", "cpus"] => {
             "Concurrent compile permits".to_owned()
         }
@@ -414,6 +422,7 @@ pub fn subagent_options_path(path: &[String]) -> Option<(&str, &str)> {
 pub fn null_label(path: &[String], draft: &Value) -> String {
     let parts = path.iter().map(String::as_str).collect::<Vec<_>>();
     match parts.as_slice() {
+        ["guardian", "gpu_device"] => "0 (default)".to_owned(),
         ["subagents", _, _, "model"] => "None".to_owned(),
         ["machines", _, "build_cache", "tools_directory"] => {
             "~/.cache/mjolnir/build on the machine".to_owned()
@@ -633,6 +642,9 @@ fn named_entries(value: &Value) -> String {
 }
 
 pub fn choice_label(path: &[String], value: &Value, draft: &Value) -> String {
+    if path == ["guardian", "gpu_device"] || path == ["guardian", "container_permissions"] {
+        return option_label(path, value, draft);
+    }
     let Some(value) = value.as_str() else {
         return if value.is_null() {
             null_label(path, draft)
@@ -720,6 +732,28 @@ pub fn choice_label(path: &[String], value: &Value, draft: &Value) -> String {
 /// says what it falls back to, and the build cache switch, whose unset value
 /// means on, says so.
 pub fn option_label(path: &[String], value: &Value, draft: &Value) -> String {
+    if path == ["guardian", "gpu_device"] {
+        if value.is_null() {
+            return "Default (GPU 0)".to_owned();
+        }
+        let idx = value.as_u64().unwrap_or_default();
+        return draft["__guardian_gpus"]
+            .as_array()
+            .and_then(|gpus| gpus.iter().find(|gpu| gpu["index"] == *value))
+            .and_then(|gpu| gpu["name"].as_str())
+            .map_or_else(
+                || format!("GPU {idx} (not currently detected)"),
+                |name| format!("GPU {idx}: {name}"),
+            );
+    }
+    if path == ["guardian", "container_permissions"] {
+        return match value.as_str() {
+            Some("yolo") => "YOLO (no approvals)",
+            Some("guardian") => "Guardian (native + Wolf)",
+            _ => "Unknown",
+        }
+        .to_owned();
+    }
     if is_build_cache_field(path, "enabled") {
         match value {
             Value::Null => "Default (on)",
@@ -765,6 +799,24 @@ pub fn build_cache_gigabytes_label(size: &str) -> String {
 
 pub fn choices(path: &[String], draft: &Value) -> Vec<Value> {
     let key = path.last().map(String::as_str).unwrap_or("");
+    if path == ["guardian", "gpu_device"] {
+        let Some(gpus) = draft["__guardian_gpus"]
+            .as_array()
+            .filter(|gpus| !gpus.is_empty())
+        else {
+            return vec![];
+        };
+        let mut choices = vec![Value::Null];
+        choices.extend(
+            gpus.iter()
+                .filter_map(|gpu| gpu["index"].as_u64().map(Value::from)),
+        );
+        let current = &draft["guardian"]["gpu_device"];
+        if current.is_u64() && !choices.contains(current) {
+            choices.push(current.clone());
+        }
+        return choices;
+    }
     let subagent = subagent_options_path(path);
     let reviewer = path.len() == 4 && path[0] == "review" && path[1] == "reviewers";
     if (subagent.is_some() || reviewer) && matches!(key, "model" | "effort") {
@@ -807,6 +859,9 @@ pub fn choices(path: &[String], draft: &Value) -> Vec<Value> {
         "mode" if path.first().is_some_and(|key| key == "notify") => &["off", "terminal", "system"],
         "spinner" => &[], // Use the canonical animation list below.
         "permissions" => &["guardian", "yolo"],
+        "container_permissions" if path == ["guardian", "container_permissions"] => {
+            &["yolo", "guardian"]
+        }
         "claude_permission_mode" => &["auto", "accept-edits", "manual"],
         "pull_policy" => &["auto", "always", "newer", "missing", "never"],
         "address_source" => &["public-dns", "public-ip", "private-dns", "private-ip"],
@@ -940,6 +995,16 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         ["guardian", "local_classifier"] => {
             return Some(
                 "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.",
+            );
+        }
+        ["guardian", "gpu_device"] => {
+            return Some(
+                "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.",
+            );
+        }
+        ["guardian", "container_permissions"] => {
+            return Some(
+                "Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top).",
             );
         }
         ["guardian", "use_gpu"] => {

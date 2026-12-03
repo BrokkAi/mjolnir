@@ -15,7 +15,7 @@ const TOOL_SUMMARY_MAX_NESTING: usize = 16;
 /// Stands for a command whose name is an expansion, such as `$E cargo test`.
 const UNNAMED_COMMAND_SUMMARY: &str = "…";
 /// Parser-rule version stored with cached tool summaries.
-pub const TOOL_SUMMARY_VERSION: u8 = 13;
+pub const TOOL_SUMMARY_VERSION: u8 = 14;
 
 const ERROR_LINE_BYTES: usize = 256;
 const EDIT_SNIPPET_BYTES: usize = 512;
@@ -641,21 +641,25 @@ fn presentation_from_title(title: &str, tool_kind: ToolKind) -> ToolCallPresenta
 /// `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
 /// `<server>.<tool>`, or Antigravity's `Run mcp_<server>_<tool>` /
 /// `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-/// ` [in_progress]`, which is kept. For other Antigravity MCP calls titled
-/// `Run mcp_<...>`, the leading `Run ` is stripped. Any other title is left
-/// alone. Stored titles and the logic that matches on them keep the raw
-/// spelling.
+/// ` [in_progress]`, which is kept. For any other tool titled `Run <tool>`
+/// (a single tool-name token, optionally followed by a bracketed status),
+/// the leading `Run ` prefix is stripped. Multi-word titles and other
+/// strings are left alone. Stored titles and the logic that matches on them
+/// keep the raw spelling.
 pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = title.trim();
     let (stripped_run, rest) = match trimmed.strip_prefix("Run ") {
-        Some(after) if after.starts_with("mcp_") => (true, after),
-        _ => (false, trimmed),
+        Some(after) => (true, after.trim_start()),
+        None => (false, trimmed),
     };
     let (name, suffix) = match rest.split_once(' ') {
-        Some((name, tail)) if tail.starts_with('[') => (name, &rest[name.len()..]),
+        Some((name, tail)) if is_bracketed_status_suffix(tail) => (name, &rest[name.len()..]),
         Some(_) => return title.into(),
         None => (rest, ""),
     };
+    if stripped_run && !is_tool_name_token(name) {
+        return title.into();
+    }
     let tool = name
         .strip_prefix("mcp__")
         .and_then(|rest| rest.split_once("__"))
@@ -678,6 +682,19 @@ pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
         None if stripped_run => rest.into(),
         None => title.into(),
     }
+}
+
+fn is_bracketed_status_suffix(tail: &str) -> bool {
+    tail.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains(['[', ']']))
+}
+
+fn is_tool_name_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/'))
 }
 
 fn title_source(title: &str) -> String {
@@ -2597,6 +2614,67 @@ mod tests {
             .kind(ToolKind::Execute)
             .raw_input(json!({"command": "cd && ("}));
         assert_eq!(tool_call_presentation(&malformed).summary, "Bash");
+    }
+
+    #[test]
+    fn tool_display_title_strips_run_prefix_for_tool_names_only() {
+        for (raw, expected) in [
+            ("Run update_steps", "update_steps"),
+            (
+                "Run update_steps [in_progress]",
+                "update_steps [in_progress]",
+            ),
+            ("Run manage_task", "manage_task"),
+            ("Run default_api:update_steps", "default_api:update_steps"),
+            ("Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"),
+            (
+                "Run mcp_mj-agents_spawn_worker [in_progress]",
+                "mj_spawn_worker [in_progress]",
+            ),
+            ("Run mcp_github_list_issues", "mcp_github_list_issues"),
+            ("Run", "Run"),
+            ("Run [in_progress]", "Run [in_progress]"),
+            ("Run it?", "Run it?"),
+            (
+                "Run the migration before deployment?",
+                "Run the migration before deployment?",
+            ),
+            ("Run cargo test", "Run cargo test"),
+            ("Run cargo [options] test", "Run cargo [options] test"),
+            ("Running: ls -la", "Running: ls -la"),
+        ] {
+            assert_eq!(tool_display_title(raw), expected, "title: {raw}");
+        }
+
+        let call = ToolCall::new("steps", "Run update_steps").kind(ToolKind::Other);
+        let presentation = tool_call_presentation(&call);
+        assert_eq!(presentation.summary, "update_steps");
+        assert_eq!(presentation.source.text(), "update_steps");
+
+        let stale = ToolCallPresentation {
+            summary: "Run".into(),
+            source: "Run update_steps".into(),
+            source_kind: ToolSummarySourceKind::Title,
+            tool_kind: ToolKind::Other,
+            summary_version: 13,
+            ..Default::default()
+        };
+        let repaired = materialized_tool_call_presentation(Some(&stale), &call);
+        assert_eq!(repaired.summary, "update_steps");
+        assert_eq!(repaired.source.text(), "update_steps");
+        assert_eq!(repaired.summary_version, TOOL_SUMMARY_VERSION);
+
+        let question_call =
+            ToolCall::new("question", "Run the migration before deployment?").kind(ToolKind::Other);
+        let question_presentation = tool_call_presentation(&question_call);
+        assert_eq!(
+            question_presentation.summary,
+            "Run the migration before deployment?"
+        );
+        assert_eq!(
+            question_presentation.source.text(),
+            "Run the migration before deployment?"
+        );
     }
 
     #[test]

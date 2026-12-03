@@ -538,7 +538,13 @@ impl Controller {
             session.project = Some(placement.project);
             session.bundle_id = placement.bundle_id;
             session.target_template_id = placement.target_id;
-            session.target_runtime = Some(template.into());
+            session.target_runtime = Some(
+                mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                    template,
+                    &self.config.guardian,
+                )
+                .into(),
+            );
             session.machine_id = self.config.template_machine_id(&session.target_template_id);
             session.project_directory = placement.directory;
             session.resource_allocation = placement.allocation;

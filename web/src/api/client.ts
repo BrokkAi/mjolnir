@@ -19,6 +19,7 @@ import type {
   CreateBundleRequest,
   CreateBundleResponse,
   GitIdentity,
+  GuardianStatsResponse,
   HistoryPage,
   LaunchOptions,
   MovePreparation,
@@ -494,6 +495,9 @@ export const restoreWikiSession = (wikiId: string, body: WikiRestoreBody) =>
 /* -------------------------------------------------------------------------- */
 /* Settings, git identity, push                                               */
 /* -------------------------------------------------------------------------- */
+
+export const getGuardianStats = (signal?: AbortSignal) =>
+  apiFetch<GuardianStatsResponse>('/api/v1/guardian/stats', { signal });
 
 export const getSettings = (signal?: AbortSignal) =>
   apiFetch<SettingsDocument>('/api/v1/settings', { signal });

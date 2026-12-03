@@ -408,7 +408,14 @@ fn render_controls(
     if let Some(stats) = dialog.build_cache_stats_line() {
         tail.push(stats);
     }
-    let tail = mj_chat::components::wrap_lines(tail.into_iter().map(Line::raw), body.width);
+    let mut tail = mj_chat::components::wrap_lines(
+        tail.into_iter()
+            .map(|line| Line::styled(line, theme::muted())),
+        body.width,
+    );
+    if dialog.path == ["guardian"] {
+        tail.extend(guardian_stats_lines(&dialog.guardian_stats, body.width));
+    }
     let focused = form.focused();
     let focused_block = blocks.iter().find_map(|(start, index, notes)| {
         index
@@ -545,9 +552,107 @@ fn render_controls(
         }
     }
     for (i, note) in tail.into_iter().enumerate() {
-        frame.render_widget(note.style(theme::muted()), viewport.row(at + i as u16, 1));
+        frame.render_widget(note, viewport.row(at + i as u16, 1));
     }
     (expanded, path_popup)
+}
+
+fn guardian_stats_lines(state: &GuardianStatsState, width: u16) -> Vec<Line<'static>> {
+    use ratatui::{style::Style, text::Span};
+    let mut lines = vec![
+        Line::raw(""),
+        Line::styled(
+            "Local classifier stats",
+            theme::muted().add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let stats = match state {
+        GuardianStatsState::Idle | GuardianStatsState::Loading => {
+            lines.push(Line::raw("Loading Guardian stats…"));
+            return lines;
+        }
+        GuardianStatsState::Failed(error) => {
+            lines.extend(mj_chat::components::wrap_lines(
+                [Line::raw(format!("Guardian stats: {error}"))],
+                width,
+            ));
+            return lines;
+        }
+        GuardianStatsState::Loaded(stats) if stats.total_reviews == 0 => {
+            lines.push(Line::raw("No Guardian reviews recorded yet."));
+            return lines;
+        }
+        GuardianStatsState::Loaded(stats) => stats,
+    };
+    fn percent(local: u64, total: u64) -> u64 {
+        if total == 0 {
+            0
+        } else {
+            ((u128::from(local) * 100 + u128::from(total) / 2) / u128::from(total)) as u64
+        }
+    }
+    fn latency(scored: u64, p50: Option<u64>, avg: Option<f64>) -> String {
+        if scored == 0 {
+            return "—".into();
+        }
+        match (p50, avg) {
+            (Some(p50), Some(avg)) => format!("p50 {p50} ms · avg {:.0} ms", avg),
+            _ => "—".into(),
+        }
+    }
+    let local = percent(stats.local_reviews, stats.total_reviews);
+    let summary = format!(
+        "{} reviews · Local {local}% · Stage 2 {}% · {}",
+        stats.total_reviews,
+        100 - local,
+        latency(
+            stats.local_scored,
+            stats.p50_local_latency_ms,
+            stats.avg_local_latency_ms
+        )
+    );
+    lines.extend(mj_chat::components::wrap_lines([Line::raw(summary)], width));
+    let (local_glyph, stage2_glyph) = if theme::ascii() {
+        ("#", ":")
+    } else {
+        ("█", "▓")
+    };
+    let local_style = Style::default().fg(theme::palette().success);
+    let stage2_style = Style::default().fg(theme::palette().warning);
+    lines.push(Line::from(vec![
+        Span::styled(local_glyph, local_style),
+        Span::raw(" Local (Wolf)  "),
+        Span::styled(stage2_glyph, stage2_style),
+        Span::raw(" Stage 2"),
+    ]));
+    for provider in stats.providers.iter().filter(|p| p.total_reviews > 0) {
+        let local = percent(provider.local_reviews, provider.total_reviews);
+        let details = format!(
+            "{} · {} reviews · Local {local}% · Stage 2 {}% · {}",
+            provider.display_name,
+            provider.total_reviews,
+            100 - local,
+            latency(
+                provider.local_scored,
+                provider.p50_local_latency_ms,
+                provider.avg_local_latency_ms
+            )
+        );
+        lines.extend(mj_chat::components::wrap_lines([Line::raw(details)], width));
+        let bar_width = usize::from(width).min(40);
+        let mut local_cells = ((u128::from(provider.local_reviews) * bar_width as u128
+            + u128::from(provider.total_reviews) / 2)
+            / u128::from(provider.total_reviews)) as usize;
+        local_cells = local_cells.min(bar_width);
+        if bar_width >= 2 && provider.local_reviews > 0 && provider.stage2_reviews > 0 {
+            local_cells = local_cells.clamp(1, bar_width - 1);
+        }
+        lines.push(Line::from(vec![
+            Span::styled(local_glyph.repeat(local_cells), local_style),
+            Span::styled(stage2_glyph.repeat(bar_width - local_cells), stage2_style),
+        ]));
+    }
+    lines
 }
 
 struct SubagentRowControls<'a> {

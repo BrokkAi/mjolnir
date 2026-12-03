@@ -23,6 +23,7 @@ pub fn spawn_session_manager_observed(
     let model_policies = updates_tx.model_policies.clone();
     let harness_failure = updates_tx.harness_failure.clone();
     let guardian_stage1 = updates_tx.guardian_stage1.clone();
+    let guardian_stats = updates_tx.guardian_stats.clone();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
     let task = mj_core::runtime::spawn(async move {
         let mut starting = StartingSessions::default();
@@ -228,6 +229,7 @@ pub fn spawn_session_manager_observed(
             credential_wakes,
             harness_failure,
             guardian_stage1,
+            guardian_stats,
             model_policies,
             commands: commands_tx,
             launches: launches_tx,

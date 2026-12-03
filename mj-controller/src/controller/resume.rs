@@ -2538,11 +2538,14 @@ impl Controller {
         record.last_profile = profile_id.to_string();
         record.target_template_id = target_id.to_string();
         record.target_runtime = Some(
-            self.config
-                .targets
-                .get(target_id)
-                .context("resume target disappeared")?
-                .into(),
+            mj_core::state::TargetRuntimeSettings::from_template_with_guardian(
+                self.config
+                    .targets
+                    .get(target_id)
+                    .context("resume target disappeared")?,
+                &self.config.guardian,
+            )
+            .into(),
         );
         record.machine_id = self.config.template_machine_id(target_id);
         record.resource_allocation = resource_allocation;

@@ -4039,40 +4039,68 @@ fn history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin() 
         "codex".into(),
         HarnessProfile::new(mj_core::config::HarnessKind::Codex, profile_home),
     );
-    let mut controller = Controller {
-        config,
-        state: State {
-            environment_owners: [(session_id.clone(), session_id.clone())].into(),
-            sessions: [(session_id.clone(), session)].into_iter().collect(),
-            ..State::default()
-        },
-    };
-    let error = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(crate::controller::test_support::worker_test_scope_async(
-            &session_id,
-            controller.resume_session_controlled(
+    for (permission, expected) in [
+        (
+            mj_core::config::PermissionMode::Yolo,
+            mj_core::config::ExecutionPolicy::Unconstrained,
+        ),
+        (
+            mj_core::config::PermissionMode::Guardian,
+            mj_core::config::ExecutionPolicy::ConfiguredApprovals,
+        ),
+    ] {
+        let mut config = config.clone();
+        config.guardian.container_permissions = permission;
+        let mut controller = Controller {
+            config,
+            state: State {
+                environment_owners: [(session_id.clone(), session_id.clone())].into(),
+                sessions: [(session_id.clone(), session.clone())]
+                    .into_iter()
+                    .collect(),
+                ..State::default()
+            },
+        };
+        let accepted = std::sync::atomic::AtomicBool::new(false);
+        let error = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(crate::controller::test_support::worker_test_scope_async(
                 &session_id,
-                "codex",
-                "podman",
-                SessionResumeOptions {
-                    additional_mounts: None,
-                    resource_allocation: None,
-                    discard_queue: false,
-                },
-                &RefusingExecutor("reached provisioning past resume preflight"),
-            ),
-        ))
-        .expect_err("RefusingExecutor stops after preflight");
-    let detail = format!("{error:#}");
-    assert!(
-        !detail.contains("has no origin")
-            && !detail.contains("repository provenance")
-            && !detail.contains("original target"),
-        "cutoff origin-delta resume should pass preflight past bundle_from_manifest: {detail}"
-    );
+                controller.resume_session_controlled_with_repository_preflight_and_admission(
+                    &session_id,
+                    "codex",
+                    "podman",
+                    SessionResumeOptions {
+                        additional_mounts: None,
+                        resource_allocation: None,
+                        discard_queue: false,
+                    },
+                    None,
+                    &RefusingExecutor("reached provisioning past resume preflight"),
+                    || {
+                        accepted.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let accepted = crate::database::load_session_record(&session_id)
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(accepted.target_runtime.unwrap().execution_policy, expected);
+                    },
+                ),
+            ))
+            .expect_err("RefusingExecutor stops after preflight");
+        assert!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            "resume never reached admission: {error:#}"
+        );
+        let detail = format!("{error:#}");
+        assert!(
+            !detail.contains("has no origin")
+                && !detail.contains("repository provenance")
+                && !detail.contains("original target"),
+            "cutoff origin-delta resume should pass preflight past bundle_from_manifest: {detail}"
+        );
+    }
 }
 
 #[test]

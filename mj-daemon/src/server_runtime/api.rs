@@ -5433,6 +5433,19 @@ impl SubagentBackend for ApiBackend {
     /// The store's report plus the weekly quota each enabled quota-bearing
     /// profile consumed over its span. The quota poller's publications give
     /// the identities its history is stored under; nothing is cached here.
+    fn guardian_stats(&self) -> BoxFuture<'_, Result<mj_core::guardian::GuardianStatsResponse>> {
+        Box::pin(async {
+            mj_core::runtime::spawn_blocking(|| {
+                Ok(mj_core::guardian::GuardianStatsResponse {
+                    stats: mj_controller::database::load_guardian_stats()?,
+                    available_gpus: mj_github_relevance::guardian_classifier::discover_gpu_devices(
+                    ),
+                })
+            })
+            .await?
+        })
+    }
+
     fn usage_report(
         &self,
         query: mj_core::usage::SessionUsageQuery,

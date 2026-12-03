@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{SessionRecord, SessionResourceAllocation, TargetLocator};
 use crate::config::{
-    Environment, EnvironmentValue, ExecutionPolicy, Machine, SshConnection, TargetTemplate,
+    Environment, EnvironmentValue, ExecutionPolicy, GuardianConfig, Machine, SshConnection,
+    TargetTemplate,
 };
 use crate::targets::AdditionalMount;
 
@@ -248,6 +249,15 @@ pub fn machine_hosts_placement(
 
 impl From<&TargetTemplate> for TargetRuntimeSettings {
     fn from(template: &TargetTemplate) -> Self {
+        Self::from_template_with_guardian(template, &GuardianConfig::default())
+    }
+}
+
+impl TargetRuntimeSettings {
+    pub fn from_template_with_guardian(
+        template: &TargetTemplate,
+        guardian: &GuardianConfig,
+    ) -> Self {
         let connection = match template {
             TargetTemplate::SshBare { ssh, .. }
             | TargetTemplate::SshPodman { ssh, .. }
@@ -297,7 +307,7 @@ impl From<&TargetTemplate> for TargetRuntimeSettings {
         Self {
             kind: template.kind_name().into(),
             connection,
-            execution_policy: template.execution_policy(),
+            execution_policy: template.execution_policy_with(guardian.container_permissions),
             environment,
             environment_references,
             tool_cache: None,

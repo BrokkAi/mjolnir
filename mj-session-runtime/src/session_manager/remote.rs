@@ -515,6 +515,7 @@ pub fn spawn_remote_session_manager() -> Result<RemoteSessionManagerChannels> {
             credential_wakes,
             harness_failure: Default::default(),
             guardian_stage1: Default::default(),
+            guardian_stats: Default::default(),
             model_policies: watch::channel(BTreeMap::new()).0,
             commands: commands_tx,
             launches: launches_tx,

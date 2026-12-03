@@ -654,6 +654,19 @@ pub(crate) fn spawn_setup_discovery(
     )
 }
 
+pub(crate) fn spawn_guardian_stats(generation: u64, updates: UnboundedSender<DashboardIoUpdate>) {
+    spawn_io(
+        "loading Guardian stats",
+        updates,
+        move || {
+            machine_request(Arc::new(AtomicBool::new(false)), |http| async move {
+                http.guardian_stats().await
+            })
+        },
+        move |result| DashboardIoUpdate::GuardianStats { generation, result },
+    );
+}
+
 #[cfg(test)]
 pub(crate) use mj_client::settings::save::save_at as save_setup_at;
 
