@@ -49,6 +49,12 @@ type Ec2MoveGrantRow struct {
 	Users        map[string]struct{}
 	AbsentChecks uint32
 	AttemptID    uint64
+	// Region is the AWS region of the security group; nil means the daemon's
+	// default.
+	Region *string
+	// AwsProfile is the AWS CLI profile owning the security group; nil means
+	// the default.
+	AwsProfile *string
 }
 
 // DaemonInstanceID returns the stable daemon instance ID recorded in the
@@ -99,7 +105,8 @@ func WithEc2MoveGrantsTransaction[R any](f func(records map[Ec2MoveGrantKeyRow]*
 		}
 		defer tx.Rollback()
 		records := map[Ec2MoveGrantKeyRow]*Ec2MoveGrantRow{}
-		rows, err := tx.Query(`SELECT security_group_id, cidr_ip, port, state, users_json, absent_checks, attempt_id
+		rows, err := tx.Query(`SELECT security_group_id, cidr_ip, port, state, users_json, absent_checks, attempt_id,
+                        region, aws_profile
                  FROM ec2_move_grants`)
 		if err != nil {
 			return zero, err
@@ -107,7 +114,8 @@ func WithEc2MoveGrantsTransaction[R any](f func(records map[Ec2MoveGrantKeyRow]*
 		for rows.Next() {
 			var sg, cidr, state, usersJSON string
 			var port, absentChecks, attemptID int64
-			if err := rows.Scan(&sg, &cidr, &port, &state, &usersJSON, &absentChecks, &attemptID); err != nil {
+			var region, awsProfile *string
+			if err := rows.Scan(&sg, &cidr, &port, &state, &usersJSON, &absentChecks, &attemptID, &region, &awsProfile); err != nil {
 				rows.Close()
 				return zero, err
 			}
@@ -142,6 +150,8 @@ func WithEc2MoveGrantsTransaction[R any](f func(records map[Ec2MoveGrantKeyRow]*
 				Users:        users,
 				AbsentChecks: uint32(absentChecks),
 				AttemptID:    uint64(attemptID),
+				Region:       region,
+				AwsProfile:   awsProfile,
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -190,16 +200,19 @@ func WithEc2MoveGrantsTransaction[R any](f func(records map[Ec2MoveGrantKeyRow]*
 				return zero, fmt.Errorf("ec2_move_grants attempt_id overflow: out of range integral type conversion attempted")
 			}
 			if _, err := tx.Exec(`INSERT INTO ec2_move_grants(
-                     security_group_id, cidr_ip, port, state, users_json, absent_checks, attempt_id, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     security_group_id, cidr_ip, port, state, users_json, absent_checks, attempt_id, updated_at,
+                     region, aws_profile
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(security_group_id, cidr_ip, port) DO UPDATE SET
                      state = excluded.state,
                      users_json = excluded.users_json,
                      absent_checks = excluded.absent_checks,
                      attempt_id = excluded.attempt_id,
-                     updated_at = excluded.updated_at`,
+                     updated_at = excluded.updated_at,
+                     region = excluded.region,
+                     aws_profile = excluded.aws_profile`,
 				key.SecurityGroupID, key.CidrIP, int64(key.Port), row.State, string(usersJSON),
-				int64(row.AbsentChecks), int64(row.AttemptID), now); err != nil {
+				int64(row.AbsentChecks), int64(row.AttemptID), now, row.Region, row.AwsProfile); err != nil {
 				return zero, err
 			}
 		}

@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 155
+const minimumCompatibleVersion int64 = 156
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1592,6 +1592,44 @@ func TestAccountingMigrationPreservesUsageAndChangesItsDeletionOwner(t *testing.
 	}
 }
 
+func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	schemaTestSaveSession(t, path, session("grants", "project"))
+	stampSchemaVersion(t, path, 155)
+	previous := schemaTestOpen(t, path)
+	for _, column := range []string{"region", "aws_profile"} {
+		if schemaTestHasColumn(t, previous, "ec2_move_grants", column) {
+			t.Fatalf("ec2_move_grants.%s survived the rewind", column)
+		}
+	}
+	schemaTestExec(t, previous, `INSERT INTO ec2_move_grants(
+                     security_group_id, cidr_ip, port, state, users_json, absent_checks,
+                     attempt_id, updated_at
+                 ) VALUES ('sg-old', '203.0.113.7/32', 22, 'active', '["move"]', 0, 1,
+                           '2026-11-24T00:00:00Z')`)
+	schemaTestMust(t, schemaTestState(t, previous).ensureSupportedBy(155))
+	schemaTestMust(t, previous.Close())
+
+	upgraded := schemaTestWriter(t, path)
+	state := schemaTestState(t, upgraded)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+	}
+	schemaTestIncompatible(t, state.ensureSupportedBy(155), minimumCompatibleVersion)
+	for _, column := range []string{"region", "aws_profile"} {
+		if !schemaTestHasColumn(t, upgraded, "ec2_move_grants", column) {
+			t.Fatalf("ec2_move_grants.%s is missing", column)
+		}
+	}
+	var group string
+	var region, profile *string
+	schemaTestMust(t, upgraded.QueryRow("SELECT security_group_id, region, aws_profile FROM ec2_move_grants").Scan(&group, &region, &profile))
+	if group != "sg-old" || region != nil || profile != nil {
+		t.Fatalf("preserved (%q, %v, %v)", group, region, profile)
+	}
+}
+
 func TestRevision155PersistsStagedAwsProfileAndRefusesRevision154(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1764,6 +1802,12 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 156 {
+		for _, column := range []string{"region", "aws_profile"} {
+			schemaTestExecWhenColumn(t, connection, "ec2_move_grants", column,
+				fmt.Sprintf("ALTER TABLE ec2_move_grants DROP COLUMN %s;", column))
+		}
+	}
 	if version < 153 {
 		restorePre153TranscriptLayout(t, connection)
 	}

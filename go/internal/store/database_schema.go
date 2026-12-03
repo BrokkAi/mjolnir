@@ -4451,6 +4451,37 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 156 is breaking: older daemons ignore `region` and
+	// `aws_profile` on ec2_move_grants and would query or reconcile
+	// non-default-region grants against the wrong AWS region/profile.
+	if version < 156 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			for _, column := range []string{"region", "aws_profile"} {
+				if has, err := tableHasColumn(transaction, "ec2_move_grants", column); err != nil {
+					return err
+				} else if !has {
+					if _, err := transaction.Exec("ALTER TABLE ec2_move_grants ADD COLUMN " + column + " TEXT;"); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility
+                 SET minimum_compatible_version = 156 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (156, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=156;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
