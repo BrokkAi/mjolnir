@@ -147,6 +147,29 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		result = &SessionUsageResult{Error: &text}
 	} else {
 		dialog.hours = slices.Clone(report.Hours)
+		graphHours := map[int64]struct{}{}
+		for _, hour := range report.Hours {
+			graphHours[hour.StartMs] = struct{}{}
+		}
+		inGraph := func(hour int64) bool {
+			_, ok := graphHours[hour]
+			return ok
+		}
+		if dialog.hourAnchor != nil && !inGraph(*dialog.hourAnchor) {
+			dialog.hourAnchor = nil
+		}
+		if dialog.hourCursor != nil && !inGraph(*dialog.hourCursor) {
+			dialog.hourCursor = nil
+		}
+		visibleHours := dialog.hours[min(dialog.hiddenHours, len(dialog.hours)):]
+		cursor := -1
+		if dialog.hourCursor != nil {
+			cursor = slices.IndexFunc(visibleHours, func(hour core.HourlyUsage) bool { return hour.StartMs == *dialog.hourCursor })
+		}
+		if cursor < 0 {
+			cursor = max(len(visibleHours)-1, 0)
+		}
+		dialog.form.SetSelected(UsageControlHours, cursor)
 		profiles := map[string]struct{}{}
 		for _, profile := range dialog.profiles {
 			profiles[profile] = struct{}{}
@@ -155,6 +178,16 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 			profiles[profile] = struct{}{}
 		}
 		dialog.profiles = slices.Sorted(maps.Keys(profiles))
+		if selected := dialog.query.HourStartsMs; selected != nil {
+			before := len(*selected)
+			*selected = slices.DeleteFunc(*selected, func(hour int64) bool { return !inGraph(hour) })
+			if len(*selected) != before {
+				d.usageRequestGeneration++
+				dialog.generation = d.usageRequestGeneration
+				dialog.report = nil
+				return
+			}
+		}
 	}
 	dialog.report = result
 }
@@ -194,6 +227,8 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			dialog.query.HourStartMs = nil
 			reload = hadSelection || hadLegacyHour
 			dialog.hourAnchor = nil
+			dialog.hourCursor = nil
+			dialog.form.SetSelected(UsageControlHours, max(len(dialog.hours)-(dialog.hiddenHours+1), 0))
 		case UsageControlRefresh:
 			reload = true
 		}
