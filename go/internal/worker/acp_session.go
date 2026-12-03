@@ -1108,8 +1108,8 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
 		var resumeSession *string
-		if request.LaunchConfig.Harness == spec.Harness {
-			nativeSessionID := string(s.sessionID)
+		if request.LaunchConfig.NativeSessionID != nil {
+			nativeSessionID := *request.LaunchConfig.NativeSessionID
 			resumeSession = &nativeSessionID
 		}
 		return SessionRestartReloadLaunchConfig{

@@ -2120,15 +2120,18 @@ func TestReloadLaunchConfigSpawnsUpdatedCommandArgsAndWritesSupervisorSpec(t *te
 	bridgeScript := func(sessionID string) string {
 		return fmt.Sprintf(`
 import json, sys
+from pathlib import Path
 for line in sys.stdin:
     req = json.loads(line)
     if "method" not in req or "id" not in req:
         continue
     m = req["method"]
+    with Path("%[1]s-methods").open("a") as methods:
+        methods.write(m + "\n")
     if m == "initialize":
         res = {"protocolVersion": 1}
     elif m == "session/new":
-        res = {"sessionId": "%s", "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
+        res = {"sessionId": "%[1]s", "modes": {"currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}, {"id": "agent-full-access", "name": "Full access"}]}}
     else:
         res = {}
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
@@ -2150,7 +2153,8 @@ for line in sys.stdin:
 	supervisorPath := filepath.Join(temp, "acp-supervisor.json")
 	nextLaunch := launchConfig(temp)
 	nextLaunch.Cwd = temp
-	nextLaunch.Harness = core.HarnessKindClaude
+	nextLaunch.Harness = core.HarnessKindCodex
+	nextLaunch.NativeSessionID = nil
 	nextCommand := "python3"
 	nextArgs := []string{"-u", "-c",
 		"from pathlib import Path\nPath('replacement-spawned').touch()\n" + bridgeScript("ses-reloaded")}
@@ -2168,7 +2172,7 @@ for line in sys.stdin:
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: nextSupervisor},
 		OnRestart: &HarnessReloadTransition{
 			commit:                       nil,
-			harness:                      core.HarnessKindClaude,
+			harness:                      core.HarnessKindCodex,
 			claudeLoginPath:              nil,
 			boundaryMailboxHookAvailable: false,
 			mailboxDeliveryMode:          nil,
@@ -2230,6 +2234,17 @@ for line in sys.stdin:
 	}
 	if _, err := os.Stat(spawned); err != nil {
 		t.Fatal(err)
+	}
+	methods, err := os.ReadFile(filepath.Join(temp, "ses-reloaded-methods"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(methods), "\n")
+	if !slices.Contains(lines, "session/new") {
+		t.Fatalf("the replacement opened no new session: %q", methods)
+	}
+	if slices.Contains(lines, "session/load") || slices.Contains(lines, "session/resume") {
+		t.Fatalf("the replacement resumed a native session it was told to clear: %q", methods)
 	}
 	runtime.abort()
 	runtime.waitBriefly(10 * time.Second)

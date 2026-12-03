@@ -1450,11 +1450,24 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 				exited = false
 			}
 			if !exited {
+				_, reloading := restart.(SessionRestartReloadLaunchConfig)
+				reloading = reloading && result == nil
 				if err := child.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-					slog.Warn("could not kill ACP bridge during planned restart",
-						"operation", "acp_bridge_restart", "error", err)
+					if reloading {
+						mergeDriveError(&restart, &result, err)
+					} else {
+						slog.Warn("could not kill ACP bridge during restart", "error", err)
+					}
 				}
 				child.wait(-1)
+				if child.waitErr != nil && child.state == nil {
+					_, reloading := restart.(SessionRestartReloadLaunchConfig)
+					if reloading && result == nil {
+						mergeDriveError(&restart, &result, child.waitErr)
+					} else {
+						slog.Warn("could not reap ACP bridge during restart", "error", child.waitErr)
+					}
+				}
 			}
 		} else {
 			var cleanup error
