@@ -375,6 +375,13 @@ func ServeLatchRelay() {
 							standInMust(os.Remove(lost), "remove the lost reply marker")
 							os.Exit(0)
 						}
+						// The reply is still coming when the controller leaves.
+						stalled := filepath.Join(root, "stall-in-place-restart-reply")
+						if standInExists(stalled) {
+							standInMust(os.Remove(stalled), "remove the stalled reply marker")
+							time.Sleep(3 * time.Second)
+							os.Exit(0)
+						}
 						body = restarted
 					}
 				}
@@ -1214,6 +1221,42 @@ func SeedSourceRelay(workerRoot string) string {
 	_, err = seed.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	standInMust(err, "record the configured session")
 	return sourceRelay
+}
+
+// SeedInPlaceHold leaves operationID's dispatch hold on the source relay,
+// with its reload started when reloadStarted: what a worker holds after a
+// Move's reply was lost.
+func SeedInPlaceHold(sourceRelay, operationID string, reloadStarted bool) {
+	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
+	standInMust(err, "open the source relay")
+	store := *relay.OperationalState().StoreID
+	held := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "seed-hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestHoldInPlaceMoveDispatch{
+			OperationID:     operationID,
+			ExpectedStoreID: store,
+		},
+	})
+	if _, ok := held.Body.(core.RelayResponseBodyOk); !ok {
+		panic(fmt.Sprintf("hold the in-place move dispatch: %#v", held.Body))
+	}
+	if reloadStarted {
+		if _, refusal := relay.admitInPlaceHarnessRestart(operationID, store); refusal != nil {
+			panic(fmt.Sprintf("admit the in-place harness restart: %#v", refusal))
+		}
+		standInMust(relay.markInPlaceHarnessRestarted(operationID, store), "mark the harness restarted")
+	}
+}
+
+// SeedFailedAfterCommitHold leaves operationID's hold with its reload
+// failed after commit.
+func SeedFailedAfterCommitHold(sourceRelay, operationID string) {
+	SeedInPlaceHold(sourceRelay, operationID, false)
+	relay, err := DurableRelayOpen(sourceRelay, core.LatchRelaySession, "1.0.0")
+	standInMust(err, "open the source relay")
+	store := *relay.OperationalState().StoreID
+	standInMust(relay.markInPlaceHarnessFailedAfterCommit(operationID, store, "startup failed"), "mark the reload failed after commit")
 }
 
 // KeepQuestionLive keeps a stand-in harness's real responder registration

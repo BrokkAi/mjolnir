@@ -1053,12 +1053,41 @@ func (o *MoveOperation) CheckpointRetained() bool {
 	return !o.IsResolved() && (o.RestoreArtifact() != nil || o.SourceSnapshot != nil)
 }
 
+// AwaitsWorkerReload reports whether this in-place Move owns its worker's
+// dispatch hold and so owns the retry too.
+//
+// An in-place Move transfers no archive: the worker holds the state a retry
+// resumes, behind InPlaceExpectedStoreID and the hold named by OperationID.
+// The worker may already have committed or started the reload this Move
+// asked for while the daemon lost the reply, so the next attempt must be
+// this Move again (same OperationID), never a new one that the worker's
+// hold would refuse and that would overwrite the record the fence lives in.
+//
+// The store fence is cleared only once the session record matches what the
+// worker holds (or the hold is released), so a Failed or Cancelled Move that
+// still carries it is awaited just as an active one.
+func (o *MoveOperation) AwaitsWorkerReload() bool {
+	return o.InPlace && !o.IsResolved() && o.InPlaceExpectedStoreID != nil
+}
+
+// RetryRetained reports whether a retry of this Move has something to
+// resume: a checkpoint, or the worker-held reload of an in-place Move.
+func (o *MoveOperation) RetryRetained() bool {
+	return o.CheckpointRetained() || o.AwaitsWorkerReload()
+}
+
+// HoldsRetryState reports whether the sealed selection of this Move, rather
+// than the request, decides a retry's defaults.
+func (o *MoveOperation) HoldsRetryState() bool {
+	return o.HoldsSourceEnvironment() || o.AwaitsWorkerReload()
+}
+
 // OffersRetry reports whether a surface should offer to retry this failed
 // or cancelled Move: it still has its checkpoint, or queued work already
 // began on the destination and only this Move may finish admitting it.
 func (o *MoveOperation) OffersRetry() bool {
 	return (o.Phase == MovePhaseFailed || o.Phase == MovePhaseCancelled) &&
-		(o.CheckpointRetained() || (o.QueueAdmissionStarted && !o.QueueAdmissionFinished))
+		(o.RetryRetained() || (o.QueueAdmissionStarted && !o.QueueAdmissionFinished))
 }
 
 // HoldsSourceEnvironment reports whether this unfinished Move holds the
