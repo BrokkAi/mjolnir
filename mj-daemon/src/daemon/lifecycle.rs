@@ -1043,9 +1043,45 @@ impl RuntimeState {
                         && lifecycle_was_accepted
                     {
                         Some(failure.public_message(&kind.failure_prefix(), &operation_reference))
+                    } else if let Ok(DaemonLifecycleResult::Move(outcome)) = &result
+                        && outcome.outcome == "failed"
+                    {
+                        // A Move that fails after acceptance returns its
+                        // outcome rather than an error; the controller has
+                        // already stored the public sentence for it.
+                        state
+                            .owner()
+                            .controller()
+                            .state
+                            .sessions
+                            .get(&operation_session_id)
+                            .and_then(|record| record.public_error().map(str::to_owned))
                     } else {
                         None
                     };
+                    // Record the notice inside this operation's completion
+                    // boundary: before its result is published, no later
+                    // lifecycle operation can replace the worker under it,
+                    // and a handoff waits for this one relay submit through
+                    // the operation's admission instead of losing it.
+                    if let Some(text) = failure_notice {
+                        let recorded = async {
+                            state
+                                .session_manager
+                                .session(&operation_session_id)
+                                .await?
+                                .submit(
+                                    new_command_id("action-notice")?,
+                                    RelayCommand::RecordNotice { text },
+                                )
+                                .await?;
+                            anyhow::Ok(())
+                        }
+                        .await;
+                        if let Err(error) = recorded {
+                            tracing::warn!(session_id = %operation_session_id, %error, "could not record failed session action in conversation");
+                        }
+                    }
                     // Serialize final Move refusal disposition against any late
                     // startup enqueue, including cancellation before source work.
                     let _startup_enqueue = if kind == LifecycleKind::Move {
@@ -1100,28 +1136,6 @@ impl RuntimeState {
                         result_tx.send_replace(Some(result));
                     }
                     drop(_startup_enqueue);
-                    // The result is already published, so a waiting client is
-                    // not delayed. The notice stays under this operation's
-                    // admission: a handoff that began while the operation ran
-                    // waits for this one relay submit instead of losing it.
-                    if let Some(text) = failure_notice {
-                        let recorded = async {
-                            state
-                                .session_manager
-                                .session(&operation_session_id)
-                                .await?
-                                .submit(
-                                    new_command_id("action-notice")?,
-                                    RelayCommand::RecordNotice { text },
-                                )
-                                .await?;
-                            anyhow::Ok(())
-                        }
-                        .await;
-                        if let Err(error) = recorded {
-                            tracing::warn!(session_id = %operation_session_id, %error, "could not record failed session action in conversation");
-                        }
-                    }
                     // Hand off under daemon ownership even if the requesting
                     // client disconnects. The completed close remains visible
                     // until the cleanup replaces it in the lifecycle map.
