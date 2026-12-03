@@ -351,13 +351,16 @@ Prototype A: commit fcc467d9d (`live_ckpt_seed`), report `.mj/agents/567dd39ffb4
 
 ## Interfaces and Dependencies
 
-Relay (`mj-core/src/relay/protocol.rs`), gated on a new protocol constant:
-- `PrepareSync`, answered with `{ staging_files, native_files: Vec<{ path, inode, size, prefix_hash }>, worker_fields_ordinal, git: Option<GitCaptureSummary> }`
-- `ReadSyncRange { path, offset, len }`, served on the bulk connection
-- `ReleaseSync`
-- a ref-change report
+Relay (`mj-core/src/relay/protocol.rs`), gated on a new protocol constant (Milestone 2b commits 6d99b60f1 and f61d163a7):
+- `PrepareSync { known: Vec<KnownFile> }`. Each `KnownFile` carries its path, its `SyncType`, and what the daemon holds: the synced length and prefix hash for append types, the sha256 for WholeFile, and the page size, count and page hashes for SqlitePages.
+- The answer lists a `SyncFile` per selected item, with its `SyncType` and one of `Unchanged | Append { from, to, range_sha256 } | Whole { len, sha256 } | Pages { page_size, page_count, changed }`, plus the staged extras: the five worker fields with ordinal S, the Git capture, and launch state.
+- `ReadSyncRange { file, offset, len }`, on the bulk connection.
+- `ReleaseSync`.
+- A ref-change report.
 
-Store (`mj-store/src/database/session_mirrors.rs`): `publish_generation(session_id, generation, capture_ordinal, manifest) -> Result<()>` and `load_published_generation(session_id) -> Result<Option<…>>`. Every transition to Lost that consults "has a checkpoint" must also consult this table.
+Materializer (Milestone 2d): `materialize_generation(mirror_session_dir, published, answer, source) -> BuiltGeneration { build_dir, manifest, unreferenced }` and `known_files(published) -> Vec<KnownFile>`, the single derivation of what the daemon holds.
+
+Store (`mj-store/src/database/session_mirrors.rs`): `publish_generation(session_id, generation, capture_ordinal, build_dir, manifest_json) -> Result<PublishOutcome>`, where `PublishOutcome` is `Published { replaced_build_dir: Option<String> }` or `Stale`. Also `load_published_generation(session_id)`, `referenced_build_dirs()`, the mirror path helper and the reserved `live/` name. Every transition to Lost that consults "has a checkpoint" must also consult this table.
 
 Daemon (`mj-session-runtime` and `mj-daemon`): the sync work inside the session actor's task, the mirror layout and publication, and the presign endpoint for keep.
 
@@ -378,3 +381,5 @@ Revision note (2026-12-03, sync types): settled the transfer as mj's own engine 
 Revision note (2026-12-03, Prototype B final): recorded the final per-harness results and measurements; kept the prototypes on master.
 
 Revision note (2026-12-03, selector): the native selection is per-harness code with security passes, not a pattern table; sync types attach to its output items (raised by the worker slice).
+
+Revision note (2026-12-03, interfaces): updated Interfaces to the implemented protocol, store and materializer shapes.
