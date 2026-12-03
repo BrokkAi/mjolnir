@@ -35,7 +35,7 @@ type SummaryReading struct {
 // A reading that cannot be trusted says so rather than showing a number: an
 // unavailable probe, a sample that stopped refreshing, and a fleet reading
 // that carries no CPU figure are all named explicitly.
-func minimizedTargetsLine(dashboard *DashboardState, width int, focused bool) chat.Line {
+func minimizedTargetsLine(dashboard *DashboardState, width int, pressed bool) chat.Line {
 	nowEpochSeconds := uint64(max(time.Now().Unix(), 0))
 	var readings []SummaryReading
 	for _, detail := range capacityDetailsInKeyOrder(dashboard) {
@@ -75,12 +75,12 @@ func minimizedTargetsLine(dashboard *DashboardState, width int, focused bool) ch
 		}
 		readings = append(readings, summary)
 	}
-	return summaryRow("Targets", readings, width, focused)
+	return summaryRow("Targets", readings, width, pressed)
 }
 
 // minimizedQuotaLine is a weighted reading for each independently metered
 // provider pool.
-func minimizedQuotaLine(dashboard *DashboardState, width int, focused bool, now uint64) chat.Line {
+func minimizedQuotaLine(dashboard *DashboardState, width int, pressed bool, now uint64) chat.Line {
 	var readings, statuses []SummaryReading
 	for _, provider := range providerPools(dashboard.config.Get(), dashboard.quotas, &dashboard.quotaProviders, now) {
 		for p := range provider.Pools {
@@ -109,19 +109,24 @@ func minimizedQuotaLine(dashboard *DashboardState, width int, focused bool, now 
 		}
 	}
 	readings = append(readings, statuses...)
-	return summaryRow("Profiles", readings, width, focused)
+	return summaryRow("Profiles", readings, width, pressed)
 }
 
 // summaryRow is a minimized pane's single row, drawn as the pane's own title
 // so it keeps the rule the full pane has. Readings are comma-separated and
 // truncated rather than wrapped, because the row is one row.
-func summaryRow(label string, readings []SummaryReading, width int, focused bool) chat.Line {
+func summaryRow(label string, readings []SummaryReading, width int, pressed bool) chat.Line {
 	// A minimized pane is still a pane, so its one row opens the way a
 	// bordered one does and the rule carries on between the label and the
-	// readings: `─ Profiles ── claude-1 63% ────`.
-	opening, divider := "─ ", " ── "
-	spans := []chat.Span{chat.RawSpan(opening + label + divider)}
-	used := utf8.RuneCountInString(opening) + utf8.RuneCountInString(label) + utf8.RuneCountInString(divider)
+	// readings: `─ Profiles ▾ ── claude-1 63% ────`.
+	opening, divider := "─", "── "
+	title := paneTitleLabel(label, true)
+	used := utf8.RuneCountInString(opening) + utf8.RuneCountInString(title) + utf8.RuneCountInString(divider)
+	titleSpan := chat.RawSpan(title)
+	if pressed {
+		titleSpan = chat.StyledSpan(title, chat.Selection(true))
+	}
+	spans := []chat.Span{chat.RawSpan(opening), titleSpan, chat.RawSpan(divider)}
 	// Leave room for the rule the title runs into, so the readings never
 	// push it off the row and it never butts straight against a value.
 	budget := max(width-4, 0)

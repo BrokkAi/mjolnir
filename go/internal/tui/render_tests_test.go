@@ -472,7 +472,7 @@ func TestPaneSizeControlsAreStyledRegisteredAndClickableWithoutMovingFocus(t *te
 	if focusedTargets == "" {
 		t.Fatal("focused Targets row")
 	}
-	if !strings.Contains(focusedTargets, "─ Targets ──") || !strings.HasSuffix(focusedTargets, "─") || strings.Contains(focusedTargets, "═") {
+	if !strings.Contains(focusedTargets, "─ Targets ▾ ──") || !strings.HasSuffix(focusedTargets, "─") || strings.Contains(focusedTargets, "═") {
 		t.Fatal(focusedTargets)
 	}
 	dashboard.focus = FocusSessions
@@ -1287,7 +1287,7 @@ func TestTheMinimizedListFollowsTheTerminalHeightEachFrame(t *testing.T) {
 func minimizedProfilesRow(t *testing.T, dashboard *DashboardState) string {
 	t.Helper()
 	for _, line := range drawn(dashboard, 120, 44) {
-		if strings.Contains(line, "─ Profiles ──") {
+		if strings.Contains(line, "─ Profiles ▾ ──") {
 			return line
 		}
 	}
@@ -1440,7 +1440,7 @@ func TestTheMinimizedRowsStayExplicitAboutReadingsTheyDoNotHave(t *testing.T) {
 	// No sample at all.
 	targets := func(lines []string) string {
 		for _, line := range lines {
-			if strings.Contains(line, "─ Targets ──") {
+			if strings.Contains(line, "─ Targets ▾ ──") {
 				return line
 			}
 		}

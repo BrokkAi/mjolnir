@@ -695,7 +695,7 @@ func TestGoldenQuotaProviderPools(t *testing.T) {
 		})
 		dashboard.setSelectionFor(FocusQuota, 0)
 		captureQuotas(&output, "full balance with one missing subscription", dashboard, now, 70, 9)
-		minimized := minimizedQuotaLine(dashboard, 110, true, now)
+		minimized := minimizedQuotaLine(dashboard, 110, false, now)
 		// Hard-won: quota review: Kimi's Week balance vanished behind its Month window.
 		dashboard, now = quotaFixture(t)
 		quotasRetainProfiles(dashboard, func(id string) bool { return id == "kimi" || id == "claude2" || id == "grok" })
