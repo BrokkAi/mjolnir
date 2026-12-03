@@ -4740,3 +4740,125 @@ fn older_archives_without_terminal_detail_metadata_still_restore_full_output() {
         legacy.canonical_session.transcript[2]
     );
 }
+
+#[test]
+fn mirror_archive_trims_published_logs_and_removes_staging() {
+    use crate::mirror::{Manifest, ManifestFile, synthesize_mirror_archive};
+    use mj_core::relay::{GitCapture, SyncType};
+    let root = tempfile::tempdir().unwrap();
+    let mut log = vec![b'a'; 100 * 1024];
+    log.extend_from_slice(b"\npartial");
+    fs::write(root.path().join("log"), &log).unwrap();
+    let frame = zstd::stream::encode_all(&b"first\n"[..], 0).unwrap();
+    let second = zstd::stream::encode_all(&b"second\n"[..], 0).unwrap();
+    let mut compressed = frame.clone();
+    compressed.extend_from_slice(&second[..second.len() - 2]);
+    fs::write(root.path().join("compressed"), &compressed).unwrap();
+    let file = |path: &str, storage: &str, sync_type, len| ManifestFile {
+        path: path.into(),
+        sync_type,
+        inode: None,
+        storage: storage.into(),
+        len,
+        sha256: None,
+        chunk_hashes: vec![],
+        tail_sha256: None,
+        page_size: None,
+        page_hashes: vec![],
+        patches: vec![],
+    };
+    let mut mirror = Manifest {
+        files: vec![
+            file("native/log", "log", SyncType::AppendLog, log.len() as u64),
+            file(
+                "native/compressed",
+                "compressed",
+                SyncType::CompressedAppendLog,
+                compressed.len() as u64,
+            ),
+        ],
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: GitCapture::Borrowed,
+        git_ordinal: None,
+        git_notices: vec![],
+    };
+    mirror.files[0].chunk_hashes = vec![mj_core::hex::lower_hex(Sha256::digest(&log))];
+    mirror.files[1].chunk_hashes = vec![mj_core::hex::lower_hex(Sha256::digest(&compressed))];
+    let db_path = root.path().join("db");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE data (value TEXT); INSERT INTO data VALUES ('base');")
+        .unwrap();
+    let base = fs::read(&db_path).unwrap();
+    fs::write(root.path().join("base"), &base).unwrap();
+    let page_size = u16::from_be_bytes([base[16], base[17]]) as usize;
+    let mut previous = base;
+    let mut patches = Vec::new();
+    for value in ["one", "two"] {
+        db.execute("INSERT INTO data VALUES (?1)", [value]).unwrap();
+        let current = fs::read(&db_path).unwrap();
+        let mut bytes = Vec::new();
+        let mut pages = Vec::new();
+        for (index, page) in current.chunks_exact(page_size).enumerate() {
+            if previous.get(index * page_size..(index + 1) * page_size) != Some(page) {
+                pages.push(index as u32);
+                bytes.extend_from_slice(page);
+            }
+        }
+        let name = format!("patch-{value}");
+        fs::write(root.path().join(&name), bytes).unwrap();
+        patches.push(crate::mirror::SqlitePatch {
+            storage: name.into(),
+            pages,
+            page_count: (current.len() / page_size) as u32,
+            data_offset: 0,
+        });
+        previous = current;
+    }
+    drop(db);
+    let mut sqlite = file(
+        "native/database",
+        "base",
+        SyncType::SqlitePages,
+        previous.len() as u64,
+    );
+    sqlite.page_size = Some(page_size as u32);
+    sqlite.page_hashes = previous
+        .chunks_exact(page_size)
+        .map(|page| mj_core::hex::lower_hex(Sha256::digest(page)))
+        .collect();
+    sqlite.patches = patches;
+    mirror.files.push(sqlite);
+    fs::write(root.path().join("whole"), b"whole").unwrap();
+    let mut whole = file("native/whole", "whole", SyncType::WholeFile, 5);
+    whole.sha256 = Some(mj_core::hex::lower_hex(Sha256::digest(b"whole")));
+    mirror.files.push(whole);
+    let source = input();
+    let archive = synthesize_mirror_archive(
+        root.path(),
+        &mirror,
+        source.canonical_session,
+        source.session,
+        source.target,
+        source.bundle,
+        None,
+        root.path(),
+    )
+    .unwrap();
+    let verified = read_archive_verified(&archive.path).unwrap();
+    assert_eq!(verified.payloads["native/log"].len(), 100 * 1024 + 1);
+    assert_eq!(verified.payloads["native/compressed"], frame);
+    let restored_db = root.path().join("restored-db");
+    fs::write(&restored_db, &verified.payloads["native/database"]).unwrap();
+    let restored = rusqlite::Connection::open(restored_db).unwrap();
+    let count: i64 = restored
+        .query_row("SELECT count(*) FROM data", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(verified.payloads["native/whole"], b"whole");
+    fs::write(root.path().join("whole"), b"wrong").unwrap();
+    assert!(crate::mirror::validate_published_files(root.path(), &mirror).is_err());
+    let path = archive.path.clone();
+    drop(archive);
+    assert!(!path.exists());
+}

@@ -50,6 +50,21 @@ fn sweep_session_mirrors(
     Ok(())
 }
 
+fn sweep_mirror_archives(root: &std::path::Path, started: SystemTime) -> Result<()> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.metadata()?.modified()? < started {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[test]
 fn session_mirror_sweep_keeps_referenced_builds() {
@@ -553,7 +568,8 @@ pub(super) async fn run_daemon_runtime(
             let snapshot = mj_controller::database::session_mirror_sweep_snapshot()?;
             let layout = mj_core::config::DataLayout::current();
             let path = layout.session_mirror_build_dir("", "");
-            sweep_session_mirrors(&path, started, &snapshot.sessions, &snapshot.builds)
+            sweep_session_mirrors(&path, started, &snapshot.sessions, &snapshot.builds)?;
+            sweep_mirror_archives(&layout.mirror_archive_temp_dir(), started)
         })() {
             tracing::warn!(error = %format!("{error:#}"), "session mirror sweep failed");
         }

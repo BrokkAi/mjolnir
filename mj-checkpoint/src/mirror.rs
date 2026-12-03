@@ -69,6 +69,10 @@ pub fn open_published_file(
     session_dir: &Path,
     file: &ManifestFile,
 ) -> Result<Box<dyn Read + Send>> {
+    mj_core::archive::archive_path_text(&file.storage)?;
+    for patch in &file.patches {
+        mj_core::archive::archive_path_text(&patch.storage)?;
+    }
     if file.sync_type != SyncType::SqlitePages {
         return Ok(Box::new(
             std::fs::File::open(session_dir.join(&file.storage))?.take(file.len),
@@ -103,6 +107,65 @@ pub fn open_published_file(
     }))
 }
 
+/// Verify the logical bytes and paths recorded by a published generation.
+pub fn validate_published_files(session_dir: &Path, manifest: &Manifest) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut paths = std::collections::HashSet::new();
+    for file in &manifest.files {
+        mj_core::archive::archive_path_text(Path::new(&file.path))?;
+        ensure!(
+            paths.insert(&file.path),
+            "duplicate mirror path '{}'",
+            file.path
+        );
+        let mut reader = open_published_file(session_dir, file)?;
+        let unit = match file.sync_type {
+            SyncType::AppendLog | SyncType::CompressedAppendLog => 1024 * 1024,
+            SyncType::SqlitePages => file.page_size.context("SQLite page size missing")? as usize,
+            SyncType::WholeFile => 64 * 1024,
+        };
+        ensure!(unit > 0 && unit <= 1024 * 1024, "invalid mirror hash unit");
+        let mut buf = vec![0; unit];
+        let mut remaining = file.len;
+        let mut whole = Sha256::new();
+        let mut index = 0;
+        while remaining > 0 {
+            let count = remaining.min(unit as u64) as usize;
+            reader.read_exact(&mut buf[..count])?;
+            whole.update(&buf[..count]);
+            let expected = match file.sync_type {
+                SyncType::AppendLog | SyncType::CompressedAppendLog => file.chunk_hashes.get(index),
+                SyncType::SqlitePages => file.page_hashes.get(index),
+                SyncType::WholeFile => None,
+            };
+            if file.sync_type != SyncType::WholeFile {
+                ensure!(
+                    expected == Some(&mj_core::hex::lower_hex(Sha256::digest(&buf[..count]))),
+                    "mirror hash mismatch for '{}'",
+                    file.path
+                );
+            }
+            remaining -= count as u64;
+            index += 1;
+        }
+        match file.sync_type {
+            SyncType::WholeFile => ensure!(
+                file.sha256.as_ref() == Some(&mj_core::hex::lower_hex(whole.finalize())),
+                "mirror hash mismatch for '{}'",
+                file.path
+            ),
+            SyncType::AppendLog | SyncType::CompressedAppendLog => ensure!(
+                index == file.chunk_hashes.len(),
+                "invalid mirror chunk count"
+            ),
+            SyncType::SqlitePages => {
+                ensure!(index == file.page_hashes.len(), "invalid mirror page count")
+            }
+        }
+    }
+    Ok(())
+}
+
 struct PageReader {
     sources: Vec<PathBuf>,
     pages: Vec<Option<(usize, u64)>>,
@@ -132,4 +195,145 @@ impl Read for PageReader {
         }
         Ok(written)
     }
+}
+
+/// An archive and its staging files, removed when the restore finishes.
+#[derive(Debug)]
+pub struct TransientArchive {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub manifest: crate::archive::ArchiveManifest,
+    _directory: tempfile::TempDir,
+}
+
+/// Synthesize the existing archive format from a published generation.
+#[allow(clippy::too_many_arguments)] // The caller owns each archive identity independently.
+pub fn synthesize_mirror_archive(
+    session_mirror_dir: &Path,
+    manifest: &Manifest,
+    canonical: mj_core::archive::CanonicalSessionSnapshot,
+    session: mj_core::archive::SessionManifest,
+    target: mj_core::archive::TargetManifest,
+    bundle: mj_core::archive::BundleManifest,
+    repository: Option<mj_core::archive::RepositoryMetadata>,
+    out_dir: &Path,
+) -> Result<TransientArchive> {
+    use crate::archive::{NativeArtifact, NativeArtifactData, RepositorySnapshot, StagedPayload};
+    use mj_core::relay::LIVE_SYNC_NATIVE_PREFIX;
+    validate_published_files(session_mirror_dir, manifest)?;
+    std::fs::create_dir_all(out_dir)?;
+    let directory = tempfile::Builder::new()
+        .prefix("mirror-")
+        .tempdir_in(out_dir)?;
+    let mut native = Vec::new();
+    let mut git_metadata = None;
+    let mut git_checkout = None;
+    let mut git_pack = None;
+    for (index, file) in manifest.files.iter().enumerate() {
+        let is_native = file.path.starts_with(LIVE_SYNC_NATIVE_PREFIX);
+        if !is_native
+            && file.path != "git/metadata.json"
+            && file.path != "git/checkout.json"
+            && file.path != "git/pack"
+        {
+            continue;
+        }
+        let path = directory.path().join(format!("payload-{index}"));
+        let mut output = std::fs::File::create(&path)?;
+        let copied = std::io::copy(
+            &mut open_published_file(session_mirror_dir, file)?,
+            &mut output,
+        )?;
+        ensure!(
+            copied == file.len,
+            "mirror file '{}' is truncated",
+            file.path
+        );
+        drop(output);
+        if is_native {
+            match file.sync_type {
+                SyncType::AppendLog => crate::live_sync::trim_append_log(&path)?,
+                SyncType::CompressedAppendLog => {
+                    crate::live_sync::trim_compressed_append_log(&path)?
+                }
+                SyncType::SqlitePages | SyncType::WholeFile => {}
+            }
+            native.push(NativeArtifact {
+                relative_path: PathBuf::from(
+                    file.path
+                        .strip_prefix(LIVE_SYNC_NATIVE_PREFIX)
+                        .expect("prefix checked"),
+                ),
+                data: NativeArtifactData::File(path),
+                mode: 0o600,
+            });
+        } else if file.path == "git/metadata.json" {
+            ensure!(
+                git_metadata.replace(path).is_none(),
+                "duplicate mirror Git metadata"
+            );
+        } else if file.path == "git/checkout.json" {
+            ensure!(
+                git_checkout.replace(path).is_none(),
+                "duplicate mirror checkout metadata"
+            );
+        } else {
+            ensure!(
+                git_pack.replace(path).is_none(),
+                "duplicate mirror Git pack"
+            );
+        }
+    }
+    let mut repositories = Vec::new();
+    if let Some(mut metadata) = repository {
+        #[derive(Deserialize)]
+        struct Checkout {
+            checkout_subdirectory: Option<PathBuf>,
+        }
+        let checkout: Checkout = serde_json::from_reader(std::fs::File::open(
+            git_checkout.context("mirror Git checkout metadata missing")?,
+        )?)?;
+        metadata.checkout_subdirectory = checkout.checkout_subdirectory;
+        let path = git_metadata.context("mirror Git metadata missing")?;
+        let workspace: mj_core::archive::WorkspaceSnapshotMetadata =
+            serde_json::from_reader(std::fs::File::open(path)?)?;
+        metadata.origin = workspace.origin_url.clone().unwrap_or_default();
+        metadata.head_commit = workspace.head.commit().to_owned();
+        metadata.branch = match &workspace.head {
+            mj_core::archive::SnapshotHead::Branch { name, .. } => Some(name.clone()),
+            mj_core::archive::SnapshotHead::Detached(_) => None,
+        };
+        metadata.origin_delta = Some(Box::new(workspace));
+        repositories.push(RepositorySnapshot::<StagedPayload> {
+            metadata,
+            origin_delta_pack: git_pack,
+            committed_bundle: StagedPayload::default(),
+            staged_patch: StagedPayload::default(),
+            unstaged_patch: StagedPayload::default(),
+            untracked_tar: StagedPayload::default(),
+            operation_payloads: None,
+            linked_worktrees: Vec::new(),
+        });
+    } else {
+        ensure!(
+            git_metadata.is_none() && git_pack.is_none() && git_checkout.is_none(),
+            "mirror has Git data without a repository"
+        );
+    }
+    let path = directory.path().join("archive.hel.zip");
+    let (sha256, archive_manifest) = crate::archive::write_archive_hashed_repository_payloads(
+        &path,
+        &session,
+        &target,
+        &bundle,
+        &canonical,
+        &native,
+        &repositories,
+    )?;
+    Ok(TransientArchive {
+        path,
+        sha256,
+        manifest: archive_manifest,
+        _directory: directory,
+    })
 }

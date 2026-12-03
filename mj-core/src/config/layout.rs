@@ -50,6 +50,7 @@ const DATABASE_SHM: &str = "mj.sqlite3-shm";
 const TOOL_DETAILS: &str = "tool-details";
 const SESSIONS: &str = "sessions";
 const SESSION_MIRRORS: &str = "session-mirrors";
+const MIRROR_ARCHIVE_TEMP: &str = "mirror-archive-temp";
 /// Reserved shared files referenced by published mirror manifests.
 pub const SESSION_MIRROR_LIVE_DIR: &str = "live";
 const PROJECTS: &str = "projects";
@@ -117,6 +118,7 @@ const DATA_ENTRIES: &[(&str, MigrateAction)] = &[
     (TOOL_DETAILS, MigrateAction::Copy),
     (PROJECTS, MigrateAction::Copy),
     (SESSION_MIRRORS, MigrateAction::Copy),
+    (MIRROR_ARCHIVE_TEMP, MigrateAction::Skip),
     (CONFIG_RENAME_JOURNAL, MigrateAction::Copy),
     (INSTANCE_IDENTITY, MigrateAction::Copy),
     (API_TOKEN, MigrateAction::Copy),
@@ -354,6 +356,9 @@ impl DataLayout {
     }
     pub fn session_mirror_build_dir(&self, session_id: &str, build_dir: &str) -> PathBuf {
         self.entry(SESSION_MIRRORS).join(session_id).join(build_dir)
+    }
+    pub fn mirror_archive_temp_dir(&self) -> PathBuf {
+        self.entry(MIRROR_ARCHIVE_TEMP)
     }
     pub fn projects_dir(&self) -> PathBuf {
         self.entry(PROJECTS)
