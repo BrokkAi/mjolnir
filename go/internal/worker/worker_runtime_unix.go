@@ -88,6 +88,76 @@ type preparedConnectionServices struct {
 	subagents *SubagentEndpoint
 }
 
+// sharedSubagents is the one owner of the worker's sub-agent socket: the
+// first launch that needs it, at startup or at an in-place reload, starts it,
+// and stop ends it for good.
+type sharedSubagents struct {
+	mu       sync.Mutex
+	endpoint *SubagentEndpoint
+	guard    *subagentSocketGuard
+	closed   bool
+}
+
+// currentEndpoint is the served endpoint, nil before the socket starts.
+func (s *sharedSubagents) currentEndpoint() *SubagentEndpoint {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.endpoint
+}
+
+// ensureServing starts the socket unless it already serves, and publishes a
+// newly started endpoint in the preparation's services, so connected clients
+// and their waits see it at once.
+func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
+	endpoint, err := func() (*SubagentEndpoint, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.endpoint != nil {
+			return s.endpoint, nil
+		}
+		if s.closed {
+			return nil, errors.New("worker is closing; cannot start sub-agent socket")
+		}
+		endpoint, guard, err := subagentsServe(runtime, root, relay, harness, subagentKind)
+		if err != nil {
+			return nil, err
+		}
+		s.endpoint, s.guard = endpoint, guard
+		return endpoint, nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if preparation != nil {
+		preparation.SendModify(func(snapshot *preparationSnapshot) {
+			if snapshot.services != nil {
+				updated := *snapshot.services
+				updated.subagents = endpoint
+				snapshot.services = &updated
+			}
+		})
+	}
+	return endpoint, nil
+}
+
+// stop closes the owner and stops the socket it serves.
+func (s *sharedSubagents) stop() {
+	s.mu.Lock()
+	s.closed = true
+	guard := s.guard
+	s.guard = nil
+	s.mu.Unlock()
+	if guard != nil {
+		guard.Release()
+	}
+}
+
+// sharedSubagentsShutdownGuard stops the owner when released (Rust's Drop of
+// SharedSubagentsShutdownGuard).
+type sharedSubagentsShutdownGuard struct{ owner *sharedSubagents }
+
+func (g *sharedSubagentsShutdownGuard) Release() { g.owner.stop() }
+
 // runningHarness is a started bridge and its relay coordinator.
 type runningHarness struct {
 	acpTask *core.JoinHandle[error]
@@ -97,7 +167,7 @@ type runningHarness struct {
 	acpShutdown         context.CancelFunc
 	commands            *commandChannel
 	reviewer            *reviewCapture
-	subagentSocketGuard *subagentSocketGuard
+	subagentSocketGuard *sharedSubagentsShutdownGuard
 	subagents           *SubagentEndpoint
 	// harnessGC aborts the managed harness garbage collector; nil when none
 	// runs.
@@ -160,6 +230,7 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
+	sharedSubagents *sharedSubagents
 	// antigravityRefresh is the receiving side of the idle reservations'
 	// refresh requests, handed to the coordinator the harness starts.
 	antigravityRefresh   *antigravityRefreshChannel
@@ -250,6 +321,7 @@ func preparationDurationDebug(duration time.Duration) string {
 
 // acpPreparationSetup is what building the ACP setup consumes.
 type acpPreparationSetup struct {
+	sharedSubagents    *sharedSubagents
 	root               string
 	config             core.WorkerLaunchConfig
 	sessionEnvironment map[string]string
@@ -280,7 +352,7 @@ type preparedAcpSetup struct {
 	userShells          *UserShellRegistry
 	reviewer            *reviewCapture
 	subagents           *SubagentEndpoint
-	subagentSocketGuard *subagentSocketGuard
+	subagentSocketGuard *sharedSubagentsShutdownGuard
 	acpSpec             LaunchSpec
 	shellCleanup        *sync.WaitGroup
 	managedCacheRoot    *string
@@ -297,7 +369,7 @@ type startedBridgeTasks struct {
 	harnessGC           context.CancelFunc
 	commands            *commandChannel
 	reviewer            *reviewCapture
-	subagentSocketGuard *subagentSocketGuard
+	subagentSocketGuard *sharedSubagentsShutdownGuard
 	subagents           *SubagentEndpoint
 	shellCleanup        *sync.WaitGroup
 }
@@ -382,10 +454,18 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		AdditionalDirectories: reviewerWorkspaceDirectories(&config),
 		PrimaryRelay:          relay,
 	}
+	// The guard stops the shared owner unless the setup is handed on, as
+	// Rust drops it with the setup.
+	subagentGuard := &sharedSubagentsShutdownGuard{owner: setup.sharedSubagents}
+	guardHandedOn := false
+	defer func() {
+		if !guardHandedOn {
+			subagentGuard.Release()
+		}
+	}()
 	var subagents *SubagentEndpoint
-	var subagentGuard *subagentSocketGuard
 	if setup.subagentRole != nil {
-		subagents, subagentGuard, err = subagentsServe(setup.runtime, root, relay, config.Harness, config.SubagentKind)
+		subagents, err = setup.sharedSubagents.ensureServing(setup.runtime, root, relay, config.Harness, config.SubagentKind, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -481,6 +561,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		TerminalOwner: &terminalOwner,
 		TurnContext:   turnContext,
 	}
+	guardHandedOn = true
 	return &preparedAcpSetup{
 		commandsTx:          commands,
 		commandsRx:          commands.receiver(),
@@ -759,6 +840,21 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		// is not counted as a change.
 		releases.BorrowAndUpdate()
 		var generationsChanged, preparationChanged <-chan struct{}
+		var prepSnapshot *preparationSnapshot
+		if preparation != nil {
+			// A finished preparation keeps its last value, which an attach
+			// still reads.
+			preparationChanged = preparation.Changed()
+			snapshot := preparation.Borrow()
+			prepSnapshot = &snapshot
+		}
+		// A sub-agent socket an in-place reload started after this wait
+		// began is published through the preparation; follow its queue
+		// from then on.
+		if subagents == nil && prepSnapshot != nil && prepSnapshot.services != nil && prepSnapshot.services.subagents != nil {
+			subagents = prepSnapshot.services.subagents
+			generations = subagents.generations()
+		}
 		if generations != nil {
 			generationsChanged = generations.Changed()
 		}
@@ -768,11 +864,8 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		jevChanged, stopJev := jev.Subscribe()
 		guardianChanged := guardian.Changed()
 		var harnessPreparation core.HarnessPreparation
-		if preparation != nil {
-			// A finished preparation keeps its last value, which an attach
-			// still reads.
-			preparationChanged = preparation.Changed()
-			harnessPreparation = preparation.Borrow().state
+		if prepSnapshot != nil {
+			harnessPreparation = prepSnapshot.state
 		}
 		observer := relay.Observe()
 		state := observer.OperationalState()
@@ -1359,6 +1452,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime := defaultConnectionRuntime()
 	runtime.projectMemory = projectMemory
 	runtime.cpu = cpu
+	sharedSubagents := &sharedSubagents{}
+	runtime.sharedSubagents = sharedSubagents
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
 	runtime.hasSubagentTools = hasSubagentRole
@@ -1393,6 +1488,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 
 	preparationSetup := harnessPreparationSetup{
+		sharedSubagents:      sharedSubagents,
 		antigravityRefresh:   antigravityRefresh,
 		root:                 root,
 		config:               config,
@@ -2726,6 +2822,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		return nil, err
 	}
 	acpSetup := acpPreparationSetup{
+		sharedSubagents:      setup.sharedSubagents,
 		root:                 root,
 		config:               config,
 		sessionEnvironment:   preparedHarness.environment,
@@ -2868,6 +2965,9 @@ func serveTerminalRelay(ctx context.Context, listener *net.UnixListener, relay *
 // beyond the durable relay: everything answered on the connection instead of
 // being journaled.
 type connectionRuntime struct {
+	// sharedSubagents owns the worker's sub-agent socket, which an in-place
+	// reload may start after the connection opened.
+	sharedSubagents *sharedSubagents
 	// antigravityRefresh sends idle reservations' refresh requests to the
 	// relay coordinator; nil where no coordinator serves them.
 	antigravityRefresh *antigravityRefreshChannel
@@ -2887,7 +2987,7 @@ type connectionRuntime struct {
 }
 
 func defaultConnectionRuntime() connectionRuntime {
-	return connectionRuntime{projectMemory: defaultProjectMemoryEndpoint()}
+	return connectionRuntime{projectMemory: defaultProjectMemoryEndpoint(), sharedSubagents: &sharedSubagents{}}
 }
 
 // serveClient serves one connection with only an ACP command channel (Rust:
@@ -2937,6 +3037,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	commands := runtime.commands
 	reviewer := runtime.reviewer
 	subagents := runtime.subagents
+	shared := runtime.sharedSubagents
 	cpu := runtime.cpu
 	preparation := runtime.preparation
 	preparationCancel := runtime.preparationCancel
@@ -3035,7 +3136,12 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			if preparation != nil {
 				prepSnapshot = preparation.Borrow()
 			}
+			// The prepared services' endpoint, else one an in-place reload
+			// started, else the connection's own.
 			requestCommands, requestReviewer, requestSubagents := commands, reviewer, subagents
+			if started := shared.currentEndpoint(); started != nil {
+				requestSubagents = started
+			}
 			if services := prepSnapshot.services; services != nil {
 				requestCommands, requestReviewer = services.commands, services.reviewer
 				if services.subagents != nil {
@@ -3492,7 +3598,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if message, unavailable := preparationError(&prepSnapshot, "in-place harness restart"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else {
-					response = restartHarnessInPlaceResponse(ctx, envelope, requestCommands, relay, credentials, relayRoot, requestSubagents != nil)
+					response = restartHarnessInPlaceResponse(ctx, envelope, requestCommands, relay, credentials, relayRoot, shared, preparation)
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -3925,7 +4031,9 @@ func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
 // restartHarnessInPlaceResponse answers RestartHarnessInPlace: it restarts
 // only the harness bridge under the updated launch configuration while the
 // in-place move hold of the operation holds dispatch.
-func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, hasSubagentSocket bool) core.RelayResponseEnvelope {
+// preparationStatus is the preparation watch a lazily started sub-agent
+// socket is published through; nil without one (Rust's preparation_tx).
+func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *core.Watch[preparationSnapshot]) core.RelayResponseEnvelope {
 	if body := core.RelayProtocolRejection(&envelope); body != nil {
 		return core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: body}
 	}
@@ -3972,10 +4080,6 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return answer(compactionError(core.RelayErrorCodeInvalidState,
 			fmt.Sprintf("enforce execution policy for in-place harness restart: %v", err)))
 	}
-	if _, enables := launchConfig.SubagentMCPRole(); !hasSubagentSocket && enables {
-		return answer(compactionError(core.RelayErrorCodeInvalidState,
-			"An in-place harness restart cannot enable sub-agent MCP tools on a worker started without a sub-agent socket; restart the worker instead."))
-	}
 	type preparedEnvironment struct {
 		environment *preparedHarnessEnvironment
 		err         error
@@ -3999,6 +4103,15 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	prepared := environment.launch
 	boundaryMailboxHookAvailable := environment.boundaryMailboxHookAvailable
 	updatedMailboxDeliveryMode := environment.mailboxDeliveryMode
+	// A worker started without a sub-agent socket starts it now, once the
+	// launch is prepared, so a reload that brings in sub-agent tools finds it.
+	if environment.subagentRole != nil {
+		if _, err := shared.ensureServing(core.CurrentRuntime(), relayRoot, relay, launchConfig.Harness,
+			launchConfig.SubagentKind, preparationStatus); err != nil {
+			prepared.Release()
+			return answer(compactionError(core.RelayErrorCodeInvalidState, "start sub-agent socket: "+err.Error()))
+		}
+	}
 	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
 	additionalDirectories := acpAdditionalDirectories(&launchConfig)
 	extendWritableDirectories(launchConfig.Harness, prepared.environment, &additionalDirectories)

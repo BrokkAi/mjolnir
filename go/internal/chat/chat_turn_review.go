@@ -31,13 +31,6 @@ func (r *TurnReview) update(view client.RuntimeReviewView) bool {
 	return changed
 }
 
-func (r *TurnReview) status() string {
-	if r.failure != nil {
-		return *r.failure
-	}
-	return r.view.Status
-}
-
 // reviewerElicitation is a pending form and the reviewer child session that
 // owns it (Rust's (String, ElicitationRequest) pair).
 type reviewerElicitation struct {
@@ -62,7 +55,7 @@ func (r *TurnReview) pendingElicitations() []reviewerElicitation {
 	return pending
 }
 
-// reportFailure records message as the review's status, reporting whether
+// reportFailure records message as the review's failure, reporting whether
 // that changed anything.
 func (r *TurnReview) reportFailure(message string) bool {
 	if r.failure != nil && *r.failure == message {
@@ -100,33 +93,35 @@ func (s *ChatState) hasTurnReview() bool {
 	return len(s.turnReviews) > 0
 }
 
-// turnReviewStatus is the one line the footer shows for the reviews: the
-// status of a single review, or each review's status after its repositories
-// when there are several.
-func (s *ChatState) turnReviewStatus() (string, bool) {
-	switch len(s.turnReviews) {
-	case 0:
-		return "", false
-	case 1:
-		return s.turnReviews[0].status(), true
-	}
-	// One row has room for each review's repository and state, not for each
-	// review's full status.
-	parts := make([]string, 0, len(s.turnReviews))
+// turnReviewFailure keeps review failures visible without showing routine
+// review progress.
+func (s *ChatState) turnReviewFailure() (string, bool) {
+	var failures []string
 	for index := range s.turnReviews {
 		review := &s.turnReviews[index]
-		state := "Reviewing"
+		var failure string
 		if review.failure != nil {
-			state = *review.failure
-		} else if label, ok := review.view.ActivityLabel(); ok {
-			state = label
+			failure = *review.failure
+		} else if verdict, ok := review.view.Phase.(core.TurnReviewPhaseVerdict); ok && turnReviewVerdictFailed(verdict.Verdict) {
+			failure = review.view.Status
+		} else {
+			continue
 		}
-		if roots := review.view.RootsLabel(); roots != "" {
-			state = roots + ": " + state
+		if roots := review.view.RootsLabel(); len(s.turnReviews) > 1 && roots != "" {
+			failure = roots + ": " + failure
 		}
-		parts = append(parts, state)
+		failures = append(failures, failure)
 	}
-	return strings.Join(parts, " · "), true
+	if len(failures) == 0 {
+		return "", false
+	}
+	return strings.Join(failures, " · "), true
+}
+
+// turnReviewVerdictFailed is whether a verdict is ReviewVerdict::Failed.
+func turnReviewVerdictFailed(verdict core.ReviewVerdict) bool {
+	_, failed := verdict.(core.ReviewVerdictFailed)
+	return failed
 }
 
 // reportTurnReviewFailure reports a refusal on the review it is about when

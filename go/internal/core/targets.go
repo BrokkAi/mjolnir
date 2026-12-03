@@ -548,6 +548,18 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 	return c
 }
 
+// SSHBulkVariant is this Control-lane `ssh` command moved to the Bulk lane,
+// keeping its proxy command; false for a command on no session or already
+// off the Control lane.
+func (c CommandSpec) SSHBulkVariant() (CommandSpec, bool) {
+	request := c.SSHSession
+	if request == nil || request.Class != SshTrafficClassControl {
+		return CommandSpec{}, false
+	}
+	c.SSHSession = &SshSessionRequest{Target: request.Target.Clone(), Class: SshTrafficClassBulk}
+	return c, true
+}
+
 // SSHProbeSession records that this command is a fail-fast `ssh` probe, such
 // as a target validation, that joins ssh's shared connection without ever
 // opening a master. Its short timeouts and keepalives belong to the probe

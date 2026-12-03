@@ -2766,7 +2766,20 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	appendActiveGoldenState(&output, "review running with editable composer", buffer,
 		[]string{activeGoldenRect(chat, SurfaceIdPromptInput{})})
 
-	// Several reviews at once: the footer names each by its repository.
+	chat.reportReviewRefusal("Review request refused: repository is already under review")
+	chat.setInput("Continue while the review is open")
+	buffer = activeGoldenBuffer(chat, 100, 24)
+	appendActiveGoldenState(&output, "review refusal survives composer edit", buffer, nil)
+
+	failed := chat.turnReviews[0].view
+	failed.ReviewID = "failed-review"
+	failed.Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "reviewer could not start"}}
+	failed.Status = "the review failed: reviewer could not start"
+	chat.setTurnReviews([]client.RuntimeReviewView{failed})
+	buffer = activeGoldenBuffer(chat, 100, 24)
+	appendActiveGoldenState(&output, "failed review reason remains visible", buffer, nil)
+
+	// Several reviews at once leave the composer free of passive status text.
 	chat = activeTestSnapshotChat()
 	chat.setTurnReviews([]client.RuntimeReviewView{
 		activeLaunchingReview("review-a", []string{"/workspace/a"}, "2 reviewers running"),

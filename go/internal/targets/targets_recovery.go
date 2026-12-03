@@ -78,21 +78,24 @@ func ReconnectPlan(locator *core.TargetsTargetLocator, sessionID string) (core.C
 	return relayProxyPlan(locator, sessionID, core.SshTrafficClassControl)
 }
 
-// ProjectMemoryRelayCommand is the relay connection that carries one
-// project-memory transaction. A paged snapshot or upload moves frames of up
-// to 8 MiB; on the shared Control connection they sit in its send queue
-// ahead of every other session's small relay RPC and channel open on that
-// host (#1580). This is the only place that picks the lane for
-// project-memory traffic.
-func ProjectMemoryRelayCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
+// BulkRelayCommand is the relay connection bulk relay transactions (project
+// memory, skills, attachments and live baselines) share, so large frames do
+// not queue ahead of Control RPCs.
+func BulkRelayCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
 	plan, err := relayProxyPlan(locator, sessionID, core.SshTrafficClassBulk)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
 	if len(plan.Commands) == 0 {
-		return core.CommandSpec{}, errors.New("project-memory relay plan is empty")
+		return core.CommandSpec{}, errors.New("bulk relay plan is empty")
 	}
 	return plan.Commands[0], nil
+}
+
+// ProjectMemoryRelayCommand is the Bulk relay connection for a
+// project-memory transaction.
+func ProjectMemoryRelayCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
+	return BulkRelayCommand(locator, sessionID)
 }
 
 func relayProxyPlan(locator *core.TargetsTargetLocator, sessionID string, class core.SshTrafficClass) (core.CommandPlan, error) {
