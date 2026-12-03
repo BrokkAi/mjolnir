@@ -6,10 +6,27 @@ package core
 
 import "strings"
 
+// StripNormalPrefix is path relative to root when it is lexically inside
+// it. A path such as `<root>/../shared` has root as a textual prefix but
+// names a place outside it, so any relative part other than plain names is
+// refused.
+func StripNormalPrefix(path, root string) (string, bool) {
+	relative, ok := pathStripPrefix(path, root)
+	if !ok {
+		return "", false
+	}
+	for _, component := range pathComponents(relative) {
+		if component.kind != pathComponentNormal {
+			return "", false
+		}
+	}
+	return relative, true
+}
+
 // RelocateEc2Path moves a path under the old configuration's `ec2`
 // directory to the same place under the new one.
 func RelocateEc2Path(path *string, oldConfig, newConfig string) {
-	if relative, ok := pathStripPrefix(*path, rustPathPush(oldConfig, "ec2")); ok {
+	if relative, ok := StripNormalPrefix(*path, rustPathPush(oldConfig, "ec2")); ok {
 		*path = rustPathPush(rustPathPush(newConfig, "ec2"), relative)
 	}
 }
@@ -18,9 +35,9 @@ func RelocateEc2Path(path *string, oldConfig, newConfig string) {
 // configuration directory (except its nested instances) to the new one, or
 // else one under the old home to the new home.
 func RelocateSSHIdentityPath(path *string, oldConfig, newConfig, oldHome, newHome string) {
-	if relative, ok := pathStripPrefix(*path, oldConfig); ok && !pathStartsWith(relative, "instances") {
+	if relative, ok := StripNormalPrefix(*path, oldConfig); ok && !pathStartsWith(relative, "instances") {
 		*path = rustPathPush(newConfig, relative)
-	} else if relative, ok := pathStripPrefix(*path, oldHome); ok {
+	} else if relative, ok := StripNormalPrefix(*path, oldHome); ok {
 		*path = rustPathPush(newHome, relative)
 	}
 }
