@@ -112,7 +112,7 @@ func TestLoginCaptureIgnoresParentExportsAndPreservesProfileExports(t *testing.T
 		"ARBITRARY_PARENT_EXPORT",
 	}
 	if home, ok := os.LookupEnv(homeKey); ok {
-		environment, err := discoverAccount(loginEnvironmentAccount(home), 5*time.Second)
+		environment, err := discoverAccount(loginEnvironmentAccount(home), 5*time.Second, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,7 @@ func TestShellEnvironmentIncludesInteractiveStartupExports(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".shellrc"), []byte("export INTERACTIVE_SETTING='from shellrc'\nexport PATH=\"/interactive/bin:$PATH\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	environment, err := discoverAccount(loginEnvironmentAccount(home), 5*time.Second)
+	environment, err := discoverAccount(loginEnvironmentAccount(home), 5*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestCshLoginProbeUsesLoginArgv0AndReadsCshStartupFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".login"), []byte("setenv CSH_LOGIN_SETTING from-login\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	environment, err := discoverAccount(Account{user: "fixture-user", home: home, shell: shell}, 5*time.Second)
+	environment, err := discoverAccount(Account{user: "fixture-user", home: home, shell: shell}, 5*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestFailedLoginNeverReturnsAnAmbientEnvironment(t *testing.T) {
 	}
 	// The deadline was raised to 600 seconds for an intermittent failure
 	// that was really ETXTBSY on the written fixture shell, not a timeout.
-	_, err := discoverAccount(loginEnvironmentAccount(home), 5*time.Second)
+	_, err := discoverAccount(loginEnvironmentAccount(home), 5*time.Second, nil)
 	if err == nil {
 		t.Fatal("login succeeded")
 	}
@@ -292,8 +292,8 @@ func TestCaptureDeadlineIncludesDescendantsHoldingOutputPipes(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	_, err := discoverAccount(loginEnvironmentAccount(home), 250*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+	_, err := discoverAccount(loginEnvironmentAccount(home), 250*time.Millisecond, nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("%v", err)
 	}
 	if time.Since(started) >= 3*time.Second {

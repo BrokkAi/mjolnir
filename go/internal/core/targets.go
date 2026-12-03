@@ -2188,7 +2188,9 @@ func (e CancellableProcessExecutor) executeWithStdinInner(command *CommandSpec, 
 	// process group so cancellation can kill the whole group, which is what
 	// releases a writer blocked on a full pipe.
 	output, err := withSSHRefusalRetry(command, e, e.IsCancelled, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
-		return streamCommandWithStdin(cancellableCommand(command), command, input, e.IsCancelled, abortStdin, gate, observer)
+		return e.withProcess(command, func(process *exec.Cmd) (CommandOutput, error) {
+			return streamCommandWithStdin(process, command, input, e.IsCancelled, abortStdin, gate, observer)
+		})
 	})
 	return output, e.describeCancellation(command, err)
 }
@@ -2717,7 +2719,9 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 	return result, e.describeCancellation(command, err)
 }
 
-func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *StartGate, output *os.File) (CommandOutput, error) {
+// withProcess keeps terminal ownership through child cleanup on every
+// execution path.
+func (e CancellableProcessExecutor) withProcess(command *CommandSpec, run func(*exec.Cmd) (CommandOutput, error)) (CommandOutput, error) {
 	process := cancellableCommand(command)
 	if e.foregroundTerminal && runtime.GOOS != "windows" {
 		foreground, err := foregroundGroupPrepare(process)
@@ -2728,6 +2732,16 @@ func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *St
 			defer foreground.Close()
 		}
 	}
+	return run(process)
+}
+
+func (e CancellableProcessExecutor) runOnceOutput(command *CommandSpec, gate *StartGate, output *os.File) (CommandOutput, error) {
+	return e.withProcess(command, func(process *exec.Cmd) (CommandOutput, error) {
+		return e.captureProcess(process, command, gate, output)
+	})
+}
+
+func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *CommandSpec, gate *StartGate, output *os.File) (CommandOutput, error) {
 	if command.sensitiveStdin != nil || command.KeepStdinOpen {
 		// Owned bytes, so each attempt gets its own reader.
 		var input *bytes.Reader
