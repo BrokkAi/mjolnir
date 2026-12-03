@@ -821,7 +821,9 @@ impl Controller {
                 .unwrap()
                 .machine_id = self.config.template_machine_id(&session.target_template_id);
             if let Some(recorded) = &session.target_runtime {
-                runtime.execution_policy = recorded.execution_policy;
+                if selected.container().is_some() {
+                    runtime.execution_policy = recorded.execution_policy;
+                }
                 runtime.tool_cache = recorded.tool_cache.clone();
                 runtime.container_settings = recorded.container_settings.clone();
                 ensure!(

@@ -1814,19 +1814,11 @@ async fn execute_guardian_review(
     {
         Ok(result) => result,
         Err(_) => {
-            if let (Some(recorder), Some((stage1_status, stage1_elapsed_ms))) = (
-                recorder,
+            record_guardian_timeout(
+                recorder.as_ref(),
+                request.harness,
                 *progress.lock().expect("Guardian progress poisoned"),
-            ) {
-                recorder(GuardianReviewRecord {
-                    created_at_ms: chrono::Utc::now().timestamp_millis(),
-                    harness: request.harness,
-                    stage: GuardianReviewStage::Stage2,
-                    outcome: GuardianReviewOutcomeKind::Error,
-                    stage1_status,
-                    stage1_elapsed_ms,
-                });
-            }
+            );
             Err(DaemonFailure::new(DaemonGuardianFailure::TimedOut))
         }
     };
@@ -1855,6 +1847,32 @@ async fn execute_guardian_review(
     }
 }
 
+#[derive(Clone, Copy)]
+struct GuardianReviewProgress {
+    stage1_status: GuardianStage1Status,
+    stage1_elapsed_ms: Option<u64>,
+    reached_stage2: bool,
+}
+
+fn record_guardian_timeout(
+    recorder: Option<&GuardianStatsRecorder>,
+    harness: mj_core::config::HarnessKind,
+    progress: Option<GuardianReviewProgress>,
+) {
+    if let (Some(recorder), Some(progress)) = (recorder, progress)
+        && progress.reached_stage2
+    {
+        recorder(GuardianReviewRecord {
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+            harness,
+            stage: GuardianReviewStage::Stage2,
+            outcome: GuardianReviewOutcomeKind::Error,
+            stage1_status: progress.stage1_status,
+            stage1_elapsed_ms: progress.stage1_elapsed_ms,
+        });
+    }
+}
+
 struct DaemonFailure {
     kind: DaemonGuardianFailure,
     config_location: Option<(usize, usize)>,
@@ -1873,7 +1891,7 @@ async fn run_guardian_review(
     request: &GuardianReviewRequest,
     classifier: Option<Arc<dyn GuardianStage1>>,
     recorder: Option<GuardianStatsRecorder>,
-    progress: Arc<std::sync::Mutex<Option<(GuardianStage1Status, Option<u64>)>>>,
+    progress: Arc<std::sync::Mutex<Option<GuardianReviewProgress>>>,
     cancel: tokio_util::sync::CancellationToken,
 ) -> Result<GuardianReviewOutcome, DaemonFailure> {
     let config = match mj_core::runtime::spawn_blocking(mj_core::config::Config::load).await {
@@ -1908,7 +1926,11 @@ async fn run_guardian_review(
         GuardianStage1Status::Disabled
     };
     let mut latency = None;
-    *progress.lock().expect("Guardian progress poisoned") = Some((status, latency));
+    *progress.lock().expect("Guardian progress poisoned") = Some(GuardianReviewProgress {
+        stage1_status: status,
+        stage1_elapsed_ms: latency,
+        reached_stage2: false,
+    });
     if config.guardian.local_classifier
         && let Some(classifier) = classifier
     {
@@ -1963,7 +1985,11 @@ async fn run_guardian_review(
             }
         }
     }
-    *progress.lock().expect("Guardian progress poisoned") = Some((status, latency));
+    *progress.lock().expect("Guardian progress poisoned") = Some(GuardianReviewProgress {
+        stage1_status: status,
+        stage1_elapsed_ms: latency,
+        reached_stage2: true,
+    });
     finish_guardian_utility(
         review_guardian_with_utility(&config, request, cancel).await,
         request.harness,
@@ -2038,6 +2064,41 @@ fn finish_guardian_utility(
 #[cfg(test)]
 mod guardian_stats_tests {
     use super::*;
+
+    #[test]
+    fn guardian_timeout_records_only_reached_stage2() {
+        let records = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = records.clone();
+        let recorder: GuardianStatsRecorder =
+            Arc::new(move |record| captured.lock().unwrap().push(record));
+        let mut progress = GuardianReviewProgress {
+            stage1_status: GuardianStage1Status::EscalatedScore,
+            stage1_elapsed_ms: Some(123),
+            reached_stage2: false,
+        };
+        record_guardian_timeout(
+            Some(&recorder),
+            mj_core::config::HarnessKind::Codex,
+            Some(progress),
+        );
+        assert!(records.lock().unwrap().is_empty());
+        progress.reached_stage2 = true;
+        record_guardian_timeout(
+            Some(&recorder),
+            mj_core::config::HarnessKind::Codex,
+            Some(progress),
+        );
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].stage, GuardianReviewStage::Stage2);
+        assert_eq!(records[0].outcome, GuardianReviewOutcomeKind::Error);
+        assert_eq!(
+            records[0].stage1_status,
+            GuardianStage1Status::EscalatedScore
+        );
+        assert_eq!(records[0].stage1_elapsed_ms, Some(123));
+    }
+
     use mj_core::guardian::{Assessment, RiskLevel, UserAuthorization};
 
     #[test]

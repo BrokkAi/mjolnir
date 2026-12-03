@@ -22,7 +22,8 @@ Specifically, the user gains four observable capabilities:
 - [x] (2026-12-03 03:16Z) Milestone 1: Core types, config (`gpu_device`, `container_permissions`), GPU discovery, ONNX `with_device_id` wiring, and containerized execution policy resolution across `mj-core`, `mj-github-relevance`, `mj-controller`, `mj-daemon`, and `mj-server` viewer target projection.
 - [x] (2026-12-03 03:16Z) Milestone 2: SQLite schema migration 171 (`guardian_reviews`), store write/aggregate queries (`mj-store/src/database/guardian_stats.rs`), daemon review recording hook (`mj-session-runtime`, `mj-daemon`), and HTTP API `GET /api/v1/guardian/stats` (`mj-server`, `mj-daemon`, `mj-client`).
 - [x] (2026-12-03 03:45Z) Milestone 3: Shared settings schema (`gpu_device` dynamic GPU choices / numeric fallback, `container_permissions` choice, explicit null-choice wire round-trip), server Guardian-only GPU injection (`mj-server/src/server/settings.rs`), TUI Guardian stats chart + background fetch + GPU picker + session permission badges (`mj-tui`, `mj-cli`), and Web GuardianStatsCard + rebuilt embedded bundle (`web/`, `mj-server/src/web/dist/`).
-- [ ] Milestone 4: Pre-push review (`request_review`), address any findings, commit, and push to `origin/master`.
+- [x] (2026-12-03 04:14Z) Milestone 4 (Round 1 review fixes): Fixed container Guardian policy on checkpoint resume (`controller/resume.rs`), scoped provisioning policy preservation to containers only (`controller/provisioning.rs`), mapped GPU discovery through `CUDA_VISIBLE_DEVICES` (`mj-core/src/guardian.rs`), and gated timeout Stage-2 attribution on `reached_stage2` (`standalone.rs`); overrode inaccurate `UseAcpFallback` review finding.
+- [ ] Milestone 4 (final): Round 2 `request_review` and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -205,6 +206,7 @@ Targeted test evidence across all modified crates and Web UI before review:
     - `mbx test -p brokk-mj-tui container_session_badge`: 1 passed.
     - `mbx test -p brokk-mjolnir dashboard`: 116 unit + 5 PTY integration tests passed.
     - `web/`: `npm run typecheck && npm test && npm run build`: passed (246 tests in 28 files; embedded bundle rebuilt in `mj-server/src/web/dist/`).
+    - Round 1 review fixes validation: `mbx test -p brokk-mj-core guardian` (23 passed), `mbx test -p brokk-mj-session-runtime guardian` (4 passed), `mbx test -p brokk-mj-controller provisioning` (39 passed), `mbx test -p brokk-mj-controller resume` (55 passed).
 
 ## Interfaces and Dependencies
 

@@ -96,16 +96,67 @@ pub struct GuardianStatsResponse {
 }
 
 pub fn parse_nvidia_smi_gpus(output: &str) -> Vec<GuardianGpuDevice> {
-    output
+    parse_nvidia_smi_gpus_with_visible_devices(output, None)
+}
+
+pub fn parse_nvidia_smi_gpus_with_visible_devices(
+    output: &str,
+    cuda_visible_devices: Option<&str>,
+) -> Vec<GuardianGpuDevice> {
+    let mut physical: Vec<(u32, &str, &str)> = output
         .lines()
         .filter_map(|line| {
-            let (index, name) = line.split_once(',')?;
-            let index = index.trim().parse().ok()?;
-            let name = name.trim();
-            (!name.is_empty()).then(|| GuardianGpuDevice {
-                index,
-                name: name.to_owned(),
-            })
+            let mut fields = line.splitn(3, ',');
+            let index = fields.next()?.trim().parse().ok()?;
+            let uuid = fields.next()?.trim();
+            let name = fields.next()?.trim();
+            (!uuid.is_empty() && !name.is_empty()).then_some((index, uuid, name))
+        })
+        .collect();
+    physical.sort_by_key(|gpu| gpu.0);
+    let selected: Vec<_> = match cuda_visible_devices {
+        None => physical.iter().collect(),
+        Some(raw) => {
+            let raw = raw.trim();
+            if raw.is_empty() || raw.eq_ignore_ascii_case("NoDevFiles") || raw.starts_with("-1") {
+                return Vec::new();
+            }
+            let mut selected = Vec::new();
+            for entry in raw.split(',').map(str::trim) {
+                if entry.is_empty() {
+                    continue;
+                }
+                if entry.parse::<i64>().is_ok_and(|index| index < 0) {
+                    break;
+                }
+                let matches: Vec<_> = physical
+                    .iter()
+                    .filter(|gpu| {
+                        if let Ok(index) = entry.parse::<u32>() {
+                            gpu.0 == index
+                        } else {
+                            let uuid = gpu.1.to_ascii_lowercase();
+                            let entry = entry.to_ascii_lowercase();
+                            uuid == entry
+                                || ((entry.starts_with("gpu-") || entry.starts_with("mig-"))
+                                    && uuid.starts_with(&entry))
+                        }
+                    })
+                    .collect();
+                if matches.len() != 1 || selected.contains(&matches[0]) {
+                    break;
+                }
+                selected.push(matches[0]);
+            }
+            selected
+        }
+    };
+    selected
+        .into_iter()
+        .enumerate()
+        .map(|(index, gpu)| GuardianGpuDevice {
+            index: index as u32,
+            name: gpu.2.to_owned(),
         })
         .collect()
 }
@@ -120,7 +171,7 @@ pub fn discover_gpu_devices() -> Vec<GuardianGpuDevice> {
     };
     runtime.block_on(async {
         let mut command = tokio::process::Command::new("nvidia-smi");
-        command.args(["--query-gpu=index,name", "--format=csv,noheader"]);
+        command.args(["--query-gpu=index,uuid,name", "--format=csv,noheader"]);
         let Ok(output) =
             crate::subprocess::run_bounded(&mut command, usize::MAX, Duration::from_secs(2)).await
         else {
@@ -129,7 +180,10 @@ pub fn discover_gpu_devices() -> Vec<GuardianGpuDevice> {
         if !output.status.success() {
             return Vec::new();
         }
-        parse_nvidia_smi_gpus(&String::from_utf8_lossy(&output.stdout))
+        parse_nvidia_smi_gpus_with_visible_devices(
+            &String::from_utf8_lossy(&output.stdout),
+            std::env::var("CUDA_VISIBLE_DEVICES").ok().as_deref(),
+        )
     })
 }
 
@@ -1635,25 +1689,23 @@ pub fn ask_person_preface(reason: &str) -> String {
 mod tests {
     #[test]
     fn guardian_parse_nvidia_gpu_csv() {
-        assert_eq!(
-            super::parse_nvidia_smi_gpus(
-                "0, A100
-2, GPU, extra
-invalid
-3,
-"
-            ),
-            vec![
-                super::GuardianGpuDevice {
-                    index: 0,
-                    name: "A100".into()
-                },
-                super::GuardianGpuDevice {
-                    index: 2,
-                    name: "GPU, extra".into()
-                }
-            ]
-        );
+        let output = "0, GPU-aaaa, A100\n1, GPU-bbbb, B100\n";
+        let parse = |visible| {
+            super::parse_nvidia_smi_gpus_with_visible_devices(output, visible)
+                .into_iter()
+                .map(|gpu| (gpu.index, gpu.name))
+                .collect::<Vec<_>>()
+        };
+        let a = (0, "A100".to_owned());
+        let b = (0, "B100".to_owned());
+        assert_eq!(parse(None), vec![a.clone(), (1, "B100".into())]);
+        assert_eq!(parse(Some("1,0")), vec![b.clone(), (1, "A100".into())]);
+        assert_eq!(parse(Some("1")), vec![b.clone()]);
+        assert_eq!(parse(Some("GPU-bbbb")), vec![b.clone()]);
+        for empty in ["", "NoDevFiles", "-1"] {
+            assert!(parse(Some(empty)).is_empty());
+        }
+        assert_eq!(parse(Some("1,99,0")), vec![b]);
     }
     use super::*;
     use crate::relay::{
