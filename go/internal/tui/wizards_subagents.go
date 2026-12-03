@@ -448,6 +448,10 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 			remembered = &policy
 		}
 	}
+	isSubagent := false
+	if wizard, ok := d.mode.(ModeResume); ok {
+		isSubagent = d.state.Get().Subagents.ContainsKey(wizard.sessionID)
+	}
 	config := d.config.Get()
 	oracleChoices := d.state.Get().LastOracleChoices
 	draft, profile, ok := d.reviewSubagentDraft()
@@ -462,6 +466,10 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 		draft.refreshCreate(profile, config, remembered, rememberedOracle)
 	} else {
 		draft.updateChoices(profile, config)
+		// Depth-one orchestrators may delegate workers, but cannot add another level.
+		if isSubagent {
+			draft.orchestratorsConfigured = false
+		}
 	}
 	return nil
 }
@@ -476,10 +484,11 @@ func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.Subage
 	return &selected
 }
 
-// subagentChoiceApplies: Move always shows delegation, including the reason
-// Mjolnir is unavailable. A plain resume keeps the session's own policy.
+// subagentChoiceApplies: Move shows delegation for primary sessions and
+// orchestrators. A plain resume keeps the session's own policy.
 func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
-	return w.moving
+	child, isChild := dashboard.state.Get().Subagents.Get(w.sessionID)
+	return w.moving && !(isChild && !child.Orchestrator)
 }
 
 // subagentChange is the policy a Move request carries: nil keeps the
