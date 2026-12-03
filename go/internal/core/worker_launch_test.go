@@ -594,3 +594,29 @@ func TestLaunchPolicyAcceptsLegacySelectorsAndBooleans(t *testing.T) {
 		}
 	}
 }
+
+// A parked Move launch reads as serde reads it: what serde refuses is
+// refused here too.
+func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
+	var accepted ParkedMoveLaunch
+	if err := json.Unmarshal([]byte(`{"operation_id":"move","quota_continuation":null,"discard_queued_prompts":true}`), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted.OperationID != "move" || !accepted.DiscardQueuedPrompts || accepted.QuotaContinuation != nil {
+		t.Fatalf("%+v", accepted)
+	}
+	for _, refused := range []string{
+		`{}`,
+		`null`,
+		`{"operation_id":null}`,
+		`{"operation_id":"move","discard_queued_prompts":null}`,
+		`{"operation_id":"move","operation_id":"other"}`,
+		`{"Operation_ID":"move"}`,
+		`{"operation_id":"move","extra":1}`,
+	} {
+		var parked ParkedMoveLaunch
+		if err := json.Unmarshal([]byte(refused), &parked); err == nil {
+			t.Fatalf("%s was accepted as %+v", refused, parked)
+		}
+	}
+}

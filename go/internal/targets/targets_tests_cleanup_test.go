@@ -618,9 +618,9 @@ func temporaryStorageLaunch(t *testing.T, engine string, name string, mounts []c
 	var err error
 	switch engine {
 	case "podman":
-		command, err = podmanContainerRun(&template, name, testSession, mounts, nil, "/workspace")
+		command, err = podmanContainerRun(&template, name, testSession, "test-instance", mounts, nil, "/workspace")
 	case "docker":
-		command, err = dockerContainerRun(&template, name, testSession, mounts, "/workspace")
+		command, err = dockerContainerRun(&template, name, testSession, "test-instance", mounts, "/workspace")
 	default:
 		panic("unreachable")
 	}
@@ -898,7 +898,7 @@ func runAndClose(t *testing.T, locator *core.TargetsTargetLocator, session strin
 
 func TestPodmanSessionContainerCanRecordPerfSamples(t *testing.T) {
 	skipOnWindows(t, "Unix only")
-	skipUnlessIgnoredTestsRequested(t, "requires a cached agent-dev image and a host that permits perf; optionally set MJ_PERF_TEST_HOST for SSH")
+	skipUnlessIgnoredTestsRequested(t, "requires a cached session-base image and a host that permits perf; optionally set MJ_PERF_TEST_HOST for SSH")
 	if _, ok := core.InstanceName(); !ok {
 		t.Fatal("use MJ_INSTANCE=perfmon-regression")
 	}
@@ -911,14 +911,14 @@ func TestPodmanSessionContainerCanRecordPerfSamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := mustResourceName(t, session)
-	template := containerTemplate("ghcr.io/brokkai/mjolnir/agent-dev:latest", core.ImagePullPolicyNever, nil, core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStorageContainerLayer})
+	template := containerTemplate("ghcr.io/brokkai/mjolnir/session-base:latest", core.ImagePullPolicyNever, nil, core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStorageContainerLayer})
 	layer := core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer}
 	locator := localPodmanLocator(name, layer)
 	if ssh != nil {
 		locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: ssh, ContainerID: name, WorkspaceStorage: layer}
 	}
 	runAndClose(t, locator, session, func() error {
-		run, err := podmanContainerRun(&template, name, session, nil, ssh, "/workspace")
+		run, err := podmanContainerRun(&template, name, session, "test-instance", nil, ssh, "/workspace")
 		if err != nil {
 			return err
 		}
@@ -939,7 +939,7 @@ test -s /tmp/mj-perf.txt
 
 func TestPodmanTemporaryVolumeIsNativeAndWritableByRootInDefaultNamespace(t *testing.T) {
 	skipOnWindows(t, "Unix only")
-	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman with runc installed, a cached buildpack-deps:noble image, and MJ_INSTANCE=tmp1212")
+	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman with runc installed, a cached session-base image, and MJ_INSTANCE=tmp1212")
 	if instance, ok := core.InstanceName(); !ok || instance != "tmp1212" {
 		t.Fatal(instance)
 	}
@@ -984,7 +984,7 @@ func TestPodmanTemporaryVolumeIsNativeAndWritableByRootInDefaultNamespace(t *tes
 			}
 			locator := localPodmanLocator(name, workspace)
 			result := func() error {
-				run, err := podmanContainerRun(&template, name, session, nil, nil, "/workspace")
+				run, err := podmanContainerRun(&template, name, session, "test-instance", nil, nil, "/workspace")
 				if err != nil {
 					return err
 				}
@@ -1034,7 +1034,7 @@ func TestPodmanTemporaryVolumeIsNativeAndWritableByRootInDefaultNamespace(t *tes
 // Hard-won: #1303: an agent's kill of PID 1 stopped the session container
 func TestPodmanSessionContainerSurvivesSignalsSentToPid1(t *testing.T) {
 	skipOnWindows(t, "Unix only")
-	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman and a cached buildpack-deps:noble image")
+	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman and a cached session-base image")
 	session, err := core.NewSessionID()
 	if err != nil {
 		t.Fatal(err)
@@ -1055,7 +1055,7 @@ func TestPodmanSessionContainerSurvivesSignalsSentToPid1(t *testing.T) {
 		return strings.TrimSpace(preflightLossy(output.Stdout))
 	}
 	runAndClose(t, locator, session, func() error {
-		run, err := podmanContainerRun(&template, name, session, nil, nil, "/workspace")
+		run, err := podmanContainerRun(&template, name, session, "test-instance", nil, nil, "/workspace")
 		if err != nil {
 			return err
 		}
@@ -1144,6 +1144,7 @@ func TestDockerOverlayRunRollbackRemovesOwnedMjDirectoryAfterRunFailure(t *testi
 	writeFile(t, filepath.Join(lower, "original.txt"), "lower\n")
 	template := containerTemplate("fake:image", core.ImagePullPolicyNever, nil, core.TargetsPodmanWorkspaceStorage{})
 	command, err := dockerContainerRun(&template, name, testSession,
+		"test-instance",
 		[]core.AdditionalMount{{Source: lower, Destination: "/mnt/cache", Access: core.MountAccessCow}}, "/workspace")
 	if err != nil {
 		t.Fatal(err)

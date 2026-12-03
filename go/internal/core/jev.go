@@ -406,7 +406,7 @@ var jevOwner = sync.OnceValue(func() string {
 })
 
 func ControllerLogDir() string {
-	return filepath.Join(DataDir(), "jev-decisions")
+	return CurrentDataLayout().JevDecisionsDir()
 }
 
 // DecisionLogOpen opens the log in directory for the caller, who owns the

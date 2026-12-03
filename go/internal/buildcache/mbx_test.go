@@ -724,6 +724,8 @@ func TestThePreviewReportsWhatTheCacheHasAlreadyDone(t *testing.T) {
 		`{"version":1,"since_secs":1789824719,"builds":155,"cached_compilations":12050,"avoided_compiler_ns":6004997818721,"reflinked_bytes":47612059386}`,
 	}}
 	answers = append(answers, probeAnswer{"hel-home", 0, "/home/builder"})
+	answers = append(answers, probeAnswer{"hel-mbx-home", 0, "/home/builder"})
+	answers = append(answers, probeAnswer{"$resolved\" --version", 0, "/home/builder/.local/bin/mbx\nmbx 1.22.0"})
 	probes := newProbeExecutor(append(answers, nativeHost()...))
 	machine, err := core.UnmarshalMachineJSON([]byte(`{"kind": "ssh", "host": "linux.test", "user": "builder"}`))
 	if err != nil {
@@ -735,6 +737,12 @@ func TestThePreviewReportsWhatTheCacheHasAlreadyDone(t *testing.T) {
 	}
 	if preview == nil {
 		t.Fatal("an SSH machine can hold a cache")
+	}
+	if preview.MbxProfileFile == nil || *preview.MbxProfileFile != "~/.profile" {
+		t.Fatalf("profile file %v", preview.MbxProfileFile)
+	}
+	if !slices.ContainsFunc(probes.ran(), func(command string) bool { return strings.Contains(command, "/home/builder/.local/bin") }) {
+		t.Fatalf("%q", probes.ran())
 	}
 	want := core.BuildCacheStats{
 		Builds:             155,

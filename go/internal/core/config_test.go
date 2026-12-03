@@ -2092,7 +2092,7 @@ machine = "builder"
 		if configTestReadFile(t, path) != source {
 			t.Fatal("load is read-only")
 		}
-		for _, id := range []string{"local", "builder", "other"} {
+		for _, id := range []MachineID{"local", "builder", "other"} {
 			cache := configTestMachineCache(t, config.Machines[id])
 			if cache == nil || cache.Enabled == nil || *cache.Enabled {
 				t.Fatalf("%s cache %+v", id, cache)
@@ -2185,7 +2185,7 @@ enabled = true
 
 func TestLegacyGlobalCacheOptOutIsAppliedAfterFusedTargetConversion(t *testing.T) {
 	config := configTestFromTOML(t, configTestVersionTenConfig+"\n[build_cache]\nenabled = false\n")
-	for _, id := range []string{"local", "builder.example.com"} {
+	for _, id := range []MachineID{"local", "builder.example.com"} {
 		if cache := configTestMachineCache(t, config.Machines[id]); cache == nil || cache.Enabled == nil || *cache.Enabled {
 			t.Fatalf("%s cache %+v", id, cache)
 		}
@@ -2704,7 +2704,7 @@ func TestAVersionTenConfigBecomesMachinesAndRuntimesOnTheNextSave(t *testing.T) 
 	if config.Version != ConfigVersion {
 		t.Fatal(config.Version)
 	}
-	if got := sortedKeys(config.Machines); !slices.Equal(got, []string{"aws", "builder.example.com", "local"}) {
+	if got := sortedKeys(config.Machines); !slices.Equal(got, []MachineID{"aws", "builder.example.com", "local"}) {
 		t.Fatalf("machines %v", got)
 	}
 	cache := TargetBuildCache{MaxTotalSize: configTestPtr("50GiB")}
@@ -2909,49 +2909,6 @@ func TestAReleasePinsItsVersionAndADevelopmentBuildUsesLatest(t *testing.T) {
 	if got := ContainerImageFor(version, false); got != "ghcr.io/brokkai/mjolnir/daemon:latest" {
 		t.Fatal(got)
 	}
-}
-
-func configTestContainerTarget(image string) TargetTemplate {
-	return TargetTemplateLocalDocker{ContainerTemplate: ContainerTemplate{
-		Image:            image,
-		PullPolicy:       ImagePullPolicyAuto,
-		WorkspaceStorage: PodmanWorkspaceStoragePodmanVolume{},
-	}}
-}
-
-func TestMigratingTheLegacyDefaultImageRewritesOnlyTheDefault(t *testing.T) {
-	sessionDefault := DefaultSessionImage
-	defaultTarget := configTestContainerTarget(LegacyDefaultContainerImage)
-	migrateLegacyDefaultImage(&defaultTarget, sessionDefault)
-	if defaultTarget.Container().Image != sessionDefault {
-		t.Fatal(defaultTarget.Container().Image)
-	}
-
-	custom := configTestContainerTarget("example.invalid/agent:1")
-	migrateLegacyDefaultImage(&custom, sessionDefault)
-	if custom.Container().Image != "example.invalid/agent:1" {
-		t.Fatal(custom.Container().Image)
-	}
-}
-
-// A file written before the running build's default image existed must
-// follow that build instead of pinning the image that was current when it was
-// written.
-func TestAVersion14FileFollowsTheRunningBuildsDefaultImage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	configTestWrite(t, path, fmt.Sprintf("version = 14\n"+
-		"[targets.podman]\nkind = \"podman\"\nimage = \"%s\"\n"+
-		"[targets.custom]\nkind = \"docker\"\nimage = \"example.invalid/agent:1\"\n", LegacyDefaultContainerImage))
-	config := configTestLoad(t, path)
-	if config.Version != ConfigVersion || config.Targets["podman"].Container().Image != DefaultSessionImage {
-		t.Fatal("the legacy default image follows the build")
-	}
-	configTestSave(t, config, path)
-	saved := configTestReadFile(t, path)
-	configTestContains(t, saved, fmt.Sprintf("version = %d", ConfigVersion))
-	// The default is implicit now; only the customized image stays pinned.
-	configTestLacks(t, saved, fmt.Sprintf("image = \"%s\"", LegacyDefaultContainerImage))
-	configTestContains(t, saved, "example.invalid/agent:1")
 }
 
 func TestLegacyProfileSubagentsLoadWithoutMigrationAndDisappearOnSave(t *testing.T) {

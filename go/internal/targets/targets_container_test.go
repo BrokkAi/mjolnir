@@ -27,7 +27,7 @@ func pidsLimitTemplate(extraRunArgs []string) *core.TargetsContainerTemplate {
 func TestASessionContainerAsksForMoreProcessesThanTheEngineDefault(t *testing.T) {
 	for _, engine := range []string{"podman", "docker"} {
 		args, err := containerRunArgs(engine, pidsLimitTemplate(nil), "mj-test",
-			"0123456789abcdef0123456789abcdef", nil, nil, "/workspace", true)
+			"0123456789abcdef0123456789abcdef", "test-instance", nil, nil, "/workspace", true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func TestASessionContainerAsksForMoreProcessesThanTheEngineDefault(t *testing.T)
 // An operator who chose a number keeps it.
 func TestAConfiguredProcessLimitIsLeftAlone(t *testing.T) {
 	args, err := containerRunArgs("podman", pidsLimitTemplate([]string{"--pids-limit=256"}), "mj-test",
-		"0123456789abcdef0123456789abcdef", nil, nil, "/workspace", true)
+		"0123456789abcdef0123456789abcdef", "test-instance", nil, nil, "/workspace", true)
 	if err != nil {
 		t.Fatal(err)
 	}

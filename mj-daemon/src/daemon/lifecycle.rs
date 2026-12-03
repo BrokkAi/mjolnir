@@ -994,28 +994,14 @@ impl RuntimeState {
                                 | LifecycleKind::UpgradeContainer
                         )
                     {
-                        if matches!(kind, LifecycleKind::Suspend) {
-                            state
-                                .record_failed_close(
-                                    &operation_session_id,
-                                    &operation_reference,
-                                    failure,
-                                )
-                                .await;
-                        } else {
-                            state
-                                .record_lifecycle_failure(
-                                    &operation_session_id,
-                                    &operation_reference,
-                                    failure,
-                                    if kind == LifecycleKind::UpgradeContainer {
-                                        mj_core::state::CONTAINER_UPGRADE_FAILURE_PREFIX
-                                    } else {
-                                        mj_core::state::CLOSE_FAILURE_PREFIX
-                                    },
-                                )
-                                .await;
-                        }
+                        state
+                            .record_lifecycle_failure(
+                                &operation_session_id,
+                                &operation_reference,
+                                failure,
+                                &kind.failure_prefix(),
+                            )
+                            .await;
                     }
                     if let Err(failure) = &result
                         && matches!(
@@ -1028,7 +1014,7 @@ impl RuntimeState {
                                 &operation_session_id,
                                 &operation_reference,
                                 failure,
-                                mj_core::state::DESTRUCTION_FAILURE_PREFIX,
+                                &kind.failure_prefix(),
                             )
                             .await;
                     }
@@ -1051,6 +1037,50 @@ impl RuntimeState {
                             .get(&operation_session_id)
                             .and_then(|active| active.control.cancel_cause());
                         tracing::warn!(session_id = %operation_session_id, ?kind, reference = %operation_reference, ?cancel_cause, %error, "lifecycle operation failed");
+                    }
+                    let failure_notice = if let Err(failure) = &result
+                        && !handed_off_lifecycle
+                        && lifecycle_was_accepted
+                    {
+                        Some(failure.public_message(&kind.failure_prefix(), &operation_reference))
+                    } else if let Ok(DaemonLifecycleResult::Move(outcome)) = &result
+                        && outcome.outcome == "failed"
+                    {
+                        // A Move that fails after acceptance returns its
+                        // outcome rather than an error; the controller has
+                        // already stored the public sentence for it.
+                        state
+                            .owner()
+                            .controller()
+                            .state
+                            .sessions
+                            .get(&operation_session_id)
+                            .and_then(|record| record.public_error().map(str::to_owned))
+                    } else {
+                        None
+                    };
+                    // Record the notice inside this operation's completion
+                    // boundary: before its result is published, no later
+                    // lifecycle operation can replace the worker under it,
+                    // and a handoff waits for this one relay submit through
+                    // the operation's admission instead of losing it.
+                    if let Some(text) = failure_notice {
+                        let recorded = async {
+                            state
+                                .session_manager
+                                .session(&operation_session_id)
+                                .await?
+                                .submit(
+                                    new_command_id("action-notice")?,
+                                    RelayCommand::RecordNotice { text },
+                                )
+                                .await?;
+                            anyhow::Ok(())
+                        }
+                        .await;
+                        if let Err(error) = recorded {
+                            tracing::warn!(session_id = %operation_session_id, %error, "could not record failed session action in conversation");
+                        }
                     }
                     // Serialize final Move refusal disposition against any late
                     // startup enqueue, including cancellation before source work.

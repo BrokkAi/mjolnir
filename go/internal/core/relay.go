@@ -320,7 +320,10 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // Revision 31 is breaking: older readers cannot replay CancelTurnTarget commands.
 // Revision 32 is breaking: older readers cannot preserve delegated authorization
 // or replay a PostToolUse lease that claims the non-parent partition.
-const RelayStateVersion uint32 = 32
+// Revision 33 is breaking: older readers reject `accepted_launch`, and older
+// writers would drop it, so a later start could restore another harness's
+// model.
+const RelayStateVersion uint32 = 33
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.

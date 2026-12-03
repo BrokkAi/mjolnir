@@ -367,12 +367,12 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// Harnesses clear their environment. Host CLI commands must still
 		// address the daemon that created this session, including named
 		// instances.
-		configDir, err := core.AbsolutePath(core.ConfigDir())
+		configDir, err := core.AbsolutePath(core.CurrentConfigLayout().Root())
 		if err != nil {
 			return fail(fmt.Errorf("resolve host Mjolnir configuration directory: %w", err))
 		}
 		environment["MJ_CONFIG_DIR"] = configDir
-		dataDir, err := core.AbsolutePath(core.DataDir())
+		dataDir, err := core.AbsolutePath(core.CurrentDataLayout().Root())
 		if err != nil {
 			return fail(fmt.Errorf("resolve host Mjolnir data directory: %w", err))
 		}
@@ -441,7 +441,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// told the process is already running in an isolated sandbox. Every
 		// container engine can run the session as root. Podman and Nitro
 		// always do. Docker and Apple container do when the image user is
-		// root, as on the default buildpack-deps image.
+		// root, as on the default session-base image.
 		environment["IS_SANDBOX"] = "1"
 	}
 	// Placement owns this directive; profile/target environment cannot

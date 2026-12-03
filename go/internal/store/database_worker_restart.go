@@ -59,7 +59,7 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		record, err := loadSessionWith(tx, sessionID)
+		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil {
 			return struct{}{}, err
 		}

@@ -1610,6 +1610,27 @@ func (e *NativeSessionUseEvidence) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(e))
 }
 
+// AcceptedLaunch: see RelaySnapshot.AcceptedLaunch.
+type AcceptedLaunch struct {
+	Harness HarnessKind `json:"harness"`
+	// InitialModel is the last initial model a launch named. A launch that
+	// names none keeps this value, so a sub-agent whose spawn model was
+	// applied does not lose its accepted model when later launches omit it.
+	InitialModel *string `json:"initial_model,omitempty"`
+}
+
+// UnmarshalJSON is serde's deny_unknown_fields with a required harness.
+func (l *AcceptedLaunch) UnmarshalJSON(data []byte) error {
+	type plain AcceptedLaunch
+	if err := relayRejectUnknownFields(data, reflect.TypeFor[plain](), ""); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[AcceptedLaunch](), "harness"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(l))
+}
+
 type NativeSessionUse string
 
 const (
@@ -1740,10 +1761,15 @@ type RelaySnapshot struct {
 	Modes                       *acpschema.SessionModeState     `json:"modes,omitempty"`
 	AvailableCommands           []acpschema.AvailableCommand    `json:"available_commands"`
 	Config                      map[string]string               `json:"config"`
-	ActivePrompt                *ActiveRelayPrompt              `json:"active_prompt"`
-	QueuedPrompts               []QueuedRelayPrompt             `json:"queued_prompts"`
-	PendingPromptContext        *PendingPromptContext           `json:"pending_prompt_context,omitempty"`
-	PendingUserShellContexts    []PendingUserShellContext       `json:"pending_user_shell_contexts,omitempty"`
+	// AcceptedLaunch is the launch the accepted model and effort in Config
+	// belong to. A launch on another harness, or one naming another initial
+	// model, retires them before they are restored (#1704). nil in a journal
+	// written before the field existed.
+	AcceptedLaunch           *AcceptedLaunch           `json:"accepted_launch,omitempty"`
+	ActivePrompt             *ActiveRelayPrompt        `json:"active_prompt"`
+	QueuedPrompts            []QueuedRelayPrompt       `json:"queued_prompts"`
+	PendingPromptContext     *PendingPromptContext     `json:"pending_prompt_context,omitempty"`
+	PendingUserShellContexts []PendingUserShellContext `json:"pending_user_shell_contexts,omitempty"`
 	// Events waiting for a hook, prompt, or idle wake to claim them.
 	PendingMailboxEvents []MailboxEvent `json:"pending_mailbox_events,omitempty"`
 	// Events exposed to a hook whose output has not yet been acknowledged.

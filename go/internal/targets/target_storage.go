@@ -145,7 +145,7 @@ var (
 func currentBoard() *board {
 	boardsMu.Lock()
 	defer boardsMu.Unlock()
-	key := core.DataDir()
+	key := core.CurrentDataLayout().Root()
 	b, ok := boards[key]
 	if !ok {
 		b = newBoard()

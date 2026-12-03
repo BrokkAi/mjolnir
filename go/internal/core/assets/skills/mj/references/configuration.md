@@ -536,10 +536,9 @@ command-line tool must match the version Mjolnir links.
 A Claude, Codex, DSH, or OpenCode session can use Mjolnir's `spawn_worker` tool. Create and Move offer
 Native or Mjolnir. Native uses the harness's own delegation. OpenCode gets the tools
 as `mj-agents_spawn` and so on, learns of finished children at the end of its turn (it has
-no steering), and loses its own `subagent` tool unless the choice is Native. DSH has none, so
-for a DSH profile they offer Mjolnir or None, starting on Mjolnir only when the
-last choice was Mjolnir and it is configured; a DSH session's None does not
-change the remembered choice that Claude and Codex sessions start from. Mjolnir needs a
+no steering), and loses its own `subagent` tool unless the choice is Native. DSH's
+runtime has sub-agents of its own: Mjolnir removes their plugins unless the
+choice is Native, so a Mjolnir or None session has no second delegation tree. Mjolnir needs a
 straightforward choice, configured in Settings → Sub-agents or config.toml, or a
 session override. The subtle choice is optional, but cannot be configured
 without straightforward. Each category holds one or more equal-peer `(model, effort)`
@@ -594,7 +593,7 @@ and effort with the strongest quota headroom paced against its reset times.
 The agent cannot override the selection.
 Children cannot delegate. `mj new --subagents native|mjolnir|none` defaults to
 Mjolnir. If Mjolnir delegation is unconfigured or unavailable, Create reports
-a notice and uses `native` where supported or `none` on DSH and Antigravity.
+a notice and uses `native` where supported or `none` on Antigravity.
 An explicit `--subagents mjolnir` or `--orchestrators` requires Mjolnir
 delegation to be available. `mj move --subagents native|mjolnir|none` retains
 the recorded policy when omitted, including any session override.
@@ -1134,7 +1133,7 @@ work when Git is older.
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
-| `image` | string | no | the project image or `docker.io/library/buildpack-deps:noble` | A non-blank reference pins the session image. |
+| `image` | string | no | the project image or `ghcr.io/brokkai/mjolnir/session-base:latest` | A non-blank reference pins the session image. |
 | `pull_policy` | string enum | no | `"auto"` | `auto`, `always`, `newer`, `missing`, or `never`. |
 | `platform` | string | no | unset (runtime selection) | Image platform such as `linux/amd64` or `linux/arm64`; it also determines the required worker architecture when recognizable. |
 | `cpus` | string | no | unset (no template override) | Runtime CPU value, for example `"8"`. Per-session selection can override it. |

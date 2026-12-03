@@ -663,11 +663,6 @@ func (r *RetainedContainer) ReplacesSettings() bool {
 	return r.selectedImageID != nil && trimSha256Prefixes(*r.selectedImageID) == trimSha256Prefixes(r.currentImageID)
 }
 
-// ImageChanged reports whether the prepared image differs from the source's.
-func (r *RetainedContainer) ImageChanged() bool {
-	return r.PreparedImage != nil && trimSha256Prefixes(*r.PreparedImage) != trimSha256Prefixes(r.currentImageID)
-}
-
 // ApplySettings turns this plan into a settings change on the current image:
 // applied are the attachments the running container has, change the ones
 // and the allocation the replacement gets. workspace is a target-side path.
@@ -1026,7 +1021,7 @@ func (r *RetainedContainer) pullTargetImage(host *core.ImageHost, executor core.
 
 // Replace is idempotent after the durable replacement boundary. The stopped
 // source remains a rollback resource until the new worker is ready.
-func (r *RetainedContainer) Replace(sessionID string, executor core.CommandExecutor) error {
+func (r *RetainedContainer) Replace(sessionID string, instance string, executor core.CommandExecutor) error {
 	host, _, err := hostAndName(&r.Locator)
 	if err != nil {
 		return err
@@ -1110,7 +1105,7 @@ func (r *RetainedContainer) Replace(sessionID string, executor core.CommandExecu
 	for _, option := range containerSecurityOpts(host.Engine()) {
 		args = append(args, "--security-opt", option)
 	}
-	args = append(args, managedResourceIdentityArgs(managedResourceKindContainer, sessionID)...)
+	args = append(args, managedResourceIdentityArgs(managedResourceKindContainer, sessionID, instance)...)
 	args = append(args,
 		"--label", "dev.mj.container-upgrade="+r.OperationID,
 		"--label", "dev.mj.container-image="+r.TargetImage,
@@ -1452,9 +1447,9 @@ func ContainerUpgradeTestPlan(sessionID string) RetainedContainer {
 		SourceID:         "source-container",
 		Name:             name,
 		BackupName:       name + "-upgrade-upgrade-test",
-		CurrentImage:     "agent-dev:2.51.0",
+		CurrentImage:     "session-base:2.51.0",
 		currentImageID:   "sha256:source",
-		TargetImage:      "agent-dev:2.52.0",
+		TargetImage:      "session-base:2.52.0",
 		PreparedImage:    &prepared,
 		ImagePinReserved: false,
 		selectedImageID:  &selected,
@@ -1554,7 +1549,7 @@ func RetainedWorkspaceVolumeExists(locator *core.TargetsTargetLocator, session s
 // archive, even if it contains files the archive never covered. No failure
 // cleanup removes any storage. It reports whether the repositories must be
 // restored from the checkpoint.
-func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.TargetsContainerTemplate, sessionID string, mounts []core.AdditionalMount, workspace string, requireExistingWorkspace bool, executor core.CommandExecutor) (bool, error) {
+func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.TargetsContainerTemplate, sessionID string, instance string, mounts []core.AdditionalMount, workspace string, requireExistingWorkspace bool, executor core.CommandExecutor) (bool, error) {
 	host, name, err := hostAndName(locator)
 	if err != nil {
 		return false, err
@@ -1648,7 +1643,7 @@ func RecoverRemovedContainer(locator *core.TargetsTargetLocator, template *core.
 	}
 	// Captured historical mounts are retained; provisioning's destructive
 	// error traps and repository clone plan are deliberately absent.
-	args, err := containerRunArgs(host.Engine(), template, name, sessionID, mounts, storage, workspace, false)
+	args, err := containerRunArgs(host.Engine(), template, name, sessionID, instance, mounts, storage, workspace, false)
 	if err != nil {
 		return false, err
 	}

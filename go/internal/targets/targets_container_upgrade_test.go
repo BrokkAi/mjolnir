@@ -301,7 +301,7 @@ func TestReplacementDropsOnlyTheLimitsTheDestinationCannotEnforce(t *testing.T) 
 			podmanOutput(testCase.info),
 			failure("fixture stops after capturing the run command"),
 		)
-		err = plan.Replace(sessionID, executor)
+		err = plan.Replace(sessionID, "test-instance", executor)
 		if err == nil || !strings.Contains(err.Error(), "fixture stops") {
 			t.Fatalf("%s: %v", testCase.engine, err)
 		}
@@ -367,7 +367,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	for index := range 20 {
 		largeEnvironment = append(largeEnvironment, fmt.Sprintf("MJ_UPGRADE_ENV_%d=%s", index, strings.Repeat("e", 4096)))
 	}
-	template := containerTemplate("ghcr.io/brokkai/mjolnir/agent-dev:2.51.0", core.ImagePullPolicyNever,
+	template := containerTemplate("ghcr.io/brokkai/mjolnir/session-base:2.51.0", core.ImagePullPolicyNever,
 		[]string{"--mount", fmt.Sprintf("type=volume,source=%s,target=/cache", cache)},
 		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
 	storage, err := core.PodmanWorkspaceLocatorNamed(&template, name)
@@ -401,7 +401,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	unsupported := template
 	unsupported.ExtraRunArgs = append(slices.Clone(template.ExtraRunArgs[:2]),
 		"--env", "MJ_UPGRADE_TOO_LONG="+strings.Repeat("e", 70*1024))
-	run, err := podmanContainerRun(&unsupported, name, session, nil, nil, workspace)
+	run, err := podmanContainerRun(&unsupported, name, session, "test-instance", nil, nil, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	}) {
 		t.Fatalf("%q", source.HostConfig.CapAdd)
 	}
-	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	_, err = InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "unsupported", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "oversized environment") {
 		t.Fatalf("%v", err)
 	}
@@ -427,7 +427,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 		t.Fatal("the refused source changed")
 	}
 	mustChecked(t, &host, "rm", "--force", name)
-	start, err := podmanContainerRun(&template, name, session, nil, nil, workspace)
+	start, err := podmanContainerRun(&template, name, session, "test-instance", nil, nil, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	script := fmt.Sprintf("set -eu; mkdir -p '%s/uncheckpointed-cache' '%s'; printf workspace >'%s/uncheckpointed-cache/marker'; printf cache >/cache/marker; printf journal >'%s/journal-marker'; printf manual >/manual-layer-marker",
 		workspace, root, workspace, root)
 	mustChecked(t, &host, "exec", name, "sh", "-c", script)
-	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
+	plan, err := InspectRetainedContainer(locator, session, "ghcr.io/brokkai/mjolnir/session-base:2.52.0", "test-operation", workspace, root, map[string]struct{}{}, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	if err := plan.CaptureControlState(core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Replace(session, failReplacementRun()); err == nil {
+	if err := plan.Replace(session, "test-instance", failReplacementRun()); err == nil {
 		t.Fatal("the injected engine failure was lost")
 	}
 	backup := mustInspect(t, &host, plan.BackupName)
@@ -484,13 +484,13 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	if err := json.Unmarshal(encoded, &recovered); err != nil {
 		t.Fatal(err)
 	}
-	if err := recovered.Replace(session, core.ProcessExecutor{}); err != nil {
+	if err := recovered.Replace(session, "test-instance", core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := recovered.RestoreControlState(core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recovered.Replace(session, core.ProcessExecutor{}); err != nil {
+	if err := recovered.Replace(session, "test-instance", core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
 	}
 	upgraded := mustInspect(t, &host, name)
@@ -535,7 +535,7 @@ func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testin
 	writeFile(t, filepath.Join(directory, "uncheckpointed"), "retained attachment")
 	legacy := localPodmanLocator(plan.Name, core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer})
 	mounts := []core.AdditionalMount{{Source: directory, Destination: workspace, Access: core.MountAccessRw}}
-	restore, err := RecoverRemovedContainer(legacy, &template, session, mounts, workspace, false, core.ProcessExecutor{})
+	restore, err := RecoverRemovedContainer(legacy, &template, session, "test-instance", mounts, workspace, false, core.ProcessExecutor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,14 +740,14 @@ func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t 
 		}
 		engine.fail = failing
 		if failing != "" {
-			if err := plan.Replace(session, engine); err == nil {
+			if err := plan.Replace(session, "test-instance", engine); err == nil {
 				t.Fatalf("%q: the injected failure was lost", failing)
 			}
 		}
-		if err := plan.Replace(session, engine); err != nil {
+		if err := plan.Replace(session, "test-instance", engine); err != nil {
 			t.Fatal(err)
 		}
-		if err := plan.Replace(session, engine); err != nil {
+		if err := plan.Replace(session, "test-instance", engine); err != nil {
 			t.Fatal(err)
 		}
 		verbs := slices.Clone(engine.log)

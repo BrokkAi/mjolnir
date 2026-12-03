@@ -1,12 +1,11 @@
 // Port of mj-tui/src/wizards/dashboard/targets.rs.
 
-// The wizards' target step: which targets are offered, sandbox offers,
+// The wizards' target step: which targets are offered,
 // project directory checks, and container sizing against host capacity.
 
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -15,50 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// SandboxOffer is the review step's warning that a guardian review runs
-// directly on the host, with the sandboxed target to use instead when one is
-// offered.
-type SandboxOffer struct {
-	warning     string
-	alternative *int
-}
-
-func (d *DashboardState) sandboxOffer(wizard WizardDraft) *SandboxOffer {
-	targets := d.config.Get().Targets
-	ids := slices.Sorted(maps.Keys(targets))
-	if wizard.Target(d) < 0 || wizard.Target(d) >= len(ids) {
-		return nil
-	}
-	target := targets[ids[wizard.Target(d)]]
-	if permission, ok := target.PermissionMode(); !ok || permission != core.PermissionModeGuardian {
-		return nil
-	}
-	kind, ok := wizard.ReviewHarness(d)
-	if !ok || kind.Guardian() != core.GuardianReviewerMjolnir {
-		return nil
-	}
-	offered := d.offeredTargetIndices()
-	var alternative *int
-	for index, id := range ids {
-		if !slices.Contains(offered, index) || !core.IsContainerTarget(targets[id]) {
-			continue
-		}
-		if _, rejected := wizard.TargetRejection(d, id); rejected || !wizard.TargetCompatible(d, id) {
-			continue
-		}
-		found := index
-		alternative = &found
-		break
-	}
-	return &SandboxOffer{
-		warning: fmt.Sprintf(
-			"%s runs directly on the host. Use a sandbox to isolate its actions.",
-			kind.DisplayName(),
-		),
-		alternative: alternative,
-	}
-}
 
 func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) DashboardAction {
 	if wizard.Target(d) != index {

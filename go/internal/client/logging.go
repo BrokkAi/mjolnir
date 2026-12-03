@@ -239,8 +239,9 @@ func (f *deferredLogFile) Flush() error {
 // `<data>/logs`, pruning old logs first, and installs it as the slog
 // default (Rust `ControllerLog::start`).
 func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error) {
-	dataDir := core.DataDir()
-	directory := filepath.Join(dataDir, "logs")
+	layout := core.CurrentDataLayout()
+	dataDir := layout.Root()
+	directory := layout.LogsDir()
 	var prepared error
 	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
 		prepared = err
@@ -319,7 +320,7 @@ func logFilename(kind ProcessKind) string {
 // started under this data directory yet, or its metadata predates this
 // process.
 func currentDaemonPID(dataDir string) (uint32, bool) {
-	body, err := os.ReadFile(filepath.Join(dataDir, "daemon.json"))
+	body, err := os.ReadFile(core.DataLayoutAt(dataDir).DaemonJSON())
 	if err != nil {
 		return 0, false
 	}
@@ -372,7 +373,7 @@ func logTimestamp(name string) (string, bool) {
 // DaemonLogPath is the newest diagnostic log of the daemon with pid under
 // dataDir, or false when there is none.
 func DaemonLogPath(dataDir string, pid uint32) (string, bool, error) {
-	directory := filepath.Join(dataDir, "logs")
+	directory := core.DataLayoutAt(dataDir).LogsDir()
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil

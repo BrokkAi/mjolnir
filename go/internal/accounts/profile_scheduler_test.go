@@ -279,13 +279,12 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 		candidates = append(candidates, scheduledSub(c.id, core.HarnessKindCodex, c.model, schedulerText(c.effort), schedulerU32(c.price), []client.QuotaWindow{weekWindow(100, now)}, nil, false))
 	}
 	ctx := SchedulingContext{
-		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-		Placement:       PlacementChild,
-		Category:        schedulerText("subtle"),
-		Prefer:          []string{},
-		Telemetry:       &telemetry,
-		PowerRanking:    ranking,
-		NowSeconds:      now,
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Prefer:       []string{},
+		Telemetry:    &telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
 	}
 	defaultUsd := telemetry.CategoryStatsFor("subtle").MeanAPIUsd
 	sol := schedulerLookup(t, ranking, candidates[0])
@@ -387,13 +386,12 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 	}
 	score := func(candidates []*ScheduledCandidate, powerRanking *PowerRankingSnapshot) []scoredPool[*ScheduledCandidate] {
 		return prepareScoredPools(schedulerCloneCandidates(candidates), &SchedulingContext{
-			ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-			Placement:       PlacementChild,
-			Category:        schedulerText("subtle"),
-			Prefer:          []string{},
-			Telemetry:       &telemetry,
-			PowerRanking:    powerRanking,
-			NowSeconds:      now,
+			Placement:    PlacementChild,
+			Category:     schedulerText("subtle"),
+			Prefer:       []string{},
+			Telemetry:    &telemetry,
+			PowerRanking: powerRanking,
+			NowSeconds:   now,
 		})
 	}
 	scores := score(candidates, ranking)
@@ -496,12 +494,11 @@ func TestPoolFirstDrawInvarianceDeduplicatesModelsSharingOnePool(t *testing.T) {
 	reset := now + 3*86_400
 	telemetry := QuotaTelemetrySnapshot{}
 	ctx := SchedulingContext{
-		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-		Placement:       PlacementChild,
-		Category:        schedulerText("straightforward"),
-		Telemetry:       &telemetry,
-		PowerRanking:    PowerRankingSnapshotBaseline(),
-		NowSeconds:      now,
+		Placement:    PlacementChild,
+		Category:     schedulerText("straightforward"),
+		Telemetry:    &telemetry,
+		PowerRanking: PowerRankingSnapshotBaseline(),
+		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{
 		scheduledSub("codex1", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(80, reset)}, nil, false),
@@ -539,12 +536,11 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	telemetry.RecentPlacements["codex-hot"] = burst
 
 	ctx := SchedulingContext{
-		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-		Placement:       PlacementChild,
-		Category:        schedulerText("subtle"),
-		Telemetry:       &telemetry,
-		PowerRanking:    PowerRankingSnapshotBaseline(),
-		NowSeconds:      now,
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &telemetry,
+		PowerRanking: PowerRankingSnapshotBaseline(),
+		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{
 		// 10% remaining is enough without reservations, but 30 * subtle
@@ -555,47 +551,6 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	RankScheduledCandidates(&candidates, &ctx)
 	if candidates[0].ProfileID != "codex-cool" || candidates[1].ProfileID != "codex-hot" {
 		t.Fatalf("%v", scheduledIDs(candidates))
-	}
-}
-
-func TestRawTargetGuardianFilterExcludesMjolnirGuardianHarnesses(t *testing.T) {
-	now := int64(1_000_000)
-	reset := now + 3*86_400
-	telemetry := QuotaTelemetrySnapshot{}
-	makeCandidates := func() []*ScheduledCandidate {
-		return []*ScheduledCandidate{
-			scheduledSub("kimi1", core.HarnessKindKimi, "kimi-k2.5", nil, schedulerU32(200), []client.QuotaWindow{weekWindow(90, reset)}, nil, false),
-			scheduledSub("opencode1", core.HarnessKindOpenCode, "gpt-6.1-sol", nil, schedulerU32(200), []client.QuotaWindow{weekWindow(90, reset)}, nil, false),
-			{
-				ProfileID: "dsh1",
-				Harness:   core.HarnessKindDsh,
-				Model:     "deepseek-chat",
-				Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
-			},
-			scheduledSub("claude1", core.HarnessKindClaude, "claude-opus-5-5", schedulerText("xhigh"), schedulerU32(200), []client.QuotaWindow{weekWindow(90, reset)}, nil, false),
-		}
-	}
-
-	guarded := makeCandidates()
-	guardedCtx := SchedulingContext{
-		ExecutionPolicy: core.ExecutionPolicyConfiguredApprovals,
-		Placement:       PlacementTopLevel,
-		Category:        schedulerText("primary"),
-		Telemetry:       &telemetry,
-		PowerRanking:    PowerRankingSnapshotBaseline(),
-		NowSeconds:      now,
-	}
-	RankScheduledCandidates(&guarded, &guardedCtx)
-	if ids := scheduledIDs(guarded); !slices.Equal(ids, []string{"claude1"}) {
-		t.Fatalf("%v", ids)
-	}
-
-	unconstrained := makeCandidates()
-	unconstrainedCtx := guardedCtx
-	unconstrainedCtx.ExecutionPolicy = core.ExecutionPolicyUnconstrained
-	RankScheduledCandidates(&unconstrained, &unconstrainedCtx)
-	if len(unconstrained) != 4 {
-		t.Fatalf("%v", scheduledIDs(unconstrained))
 	}
 }
 
@@ -627,12 +582,11 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 	}
 	telemetry := QuotaTelemetrySnapshot{}
 	ctx := SchedulingContext{
-		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-		Placement:       PlacementChild,
-		Category:        schedulerText("straightforward"),
-		Telemetry:       &telemetry,
-		PowerRanking:    &ranking,
-		NowSeconds:      now,
+		Placement:    PlacementChild,
+		Category:     schedulerText("straightforward"),
+		Telemetry:    &telemetry,
+		PowerRanking: &ranking,
+		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{
 		{
@@ -662,12 +616,11 @@ func TestOrchestratorPlacementExcludesHarnessesWithoutDelegationTools(t *testing
 	now := int64(1_700_000_000)
 	telemetry := QuotaTelemetrySnapshot{}
 	ctx := SchedulingContext{
-		ExecutionPolicy: core.ExecutionPolicyUnconstrained,
-		Placement:       PlacementOrchestrator,
-		Category:        schedulerText("orchestrator"),
-		Telemetry:       &telemetry,
-		PowerRanking:    PowerRankingSnapshotBaseline(),
-		NowSeconds:      now,
+		Placement:    PlacementOrchestrator,
+		Category:     schedulerText("orchestrator"),
+		Telemetry:    &telemetry,
+		PowerRanking: PowerRankingSnapshotBaseline(),
+		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{
 		scheduledSub("kimi-1", core.HarnessKindKimi, "k2", nil, nil, []client.QuotaWindow{weekWindow(90, now+3600)}, nil, false),

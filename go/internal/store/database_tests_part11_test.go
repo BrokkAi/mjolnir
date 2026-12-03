@@ -71,7 +71,7 @@ func TestTargetAccessSurvivesLifecycleUpdatesAndChangesWithTheTarget(t *testing.
 	dtEqual(t, string(dtJSON(t, loadedRecord.Project)), projectJSON)
 	dtEqual(t, string(dtJSON(t, loadedRecord.TargetRuntime)), runtimeJSON)
 	interns := dtMust(sessionInternsFromState(&loaded))
-	refreshed := dtMust(loadSessionInternedWith(dtOpenReader(t, database), record.ID, interns))
+	refreshed := dtMust(loadSessionInternedWith(dtOpenReader(t, database), record.ID, interns, configuredSessionsRoot()))
 	dtTrue(t, refreshed != nil)
 	dtTrue(t, loadedRecord.Project == refreshed.Project, "the project snapshot is shared, not copied")
 	dtTrue(t, loadedRecord.TargetRuntime == refreshed.TargetRuntime, "the target runtime is shared, not copied")
@@ -1181,7 +1181,7 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 	childRecord.State = core.SessionStateStopped
 	relation := testSubagent("parent", "child")
 	dtOK(t, SaveSubagentSession(&childRecord, &relation))
-	dataDir := core.DataDir()
+	dataDir := core.CurrentDataLayout().Root()
 	detail := filepath.Join(dataDir, "tool-details/child.mjtd")
 	dtMust(AppendToolDetail(dataDir, "child", "detail", "{}"))
 	exists := func(path string) bool {

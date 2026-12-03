@@ -113,15 +113,18 @@ impl RuntimeState {
                 .lifecycle
                 .get(&receipt.session_id)
                 .filter(|active| active.operation_id == receipt.operation_id)
-                .map(|active| active.result.clone())
+                .map(|active| (active.result.clone(), active.kind))
         };
-        let Some(result) = result else {
+        let Some((result, kind)) = result else {
             return Ok(LifecycleCompletion::LifecycleObservationUnavailable(
                 receipt,
             ));
         };
         match Self::wait_lifecycle_result(result).await {
-            Err(error) => Ok(LifecycleCompletion::LifecycleFailed(format!("{error:#}"))),
+            Err(error) => Ok(LifecycleCompletion::LifecycleFailed(
+                LifecycleFailure::of(&error)
+                    .public_message(&kind.failure_prefix(), &receipt.operation_id),
+            )),
             Ok(DaemonLifecycleResult::Done | DaemonLifecycleResult::DeferredCleanup) => {
                 Ok(LifecycleCompletion::Done)
             }
@@ -269,22 +272,31 @@ mod tests {
     #[tokio::test]
     async fn unavailable_lifecycle_observation_crosses_the_wire_as_a_typed_error() {
         let state = test_runtime_state();
-        let failed = state
-            .admit_prepared_lifecycle(
-                "failed-observation".into(),
-                LifecycleKind::Suspend,
-                super::super::lifecycle::LifecycleStart::request(
-                    "selected-checkpoint".into(),
+        let failed =
+            state
+                .admit_prepared_lifecycle(
+                    "failed-observation".into(),
+                    LifecycleKind::Restart,
+                    super::super::lifecycle::LifecycleStart::request(
+                        "selected-checkpoint".into(),
+                        None,
+                        None,
+                    ),
                     None,
-                    None,
-                ),
-                None,
-                |_, _, _, _session_admission| async {
-                    bail!("captured checkpoint verification failure")
-                },
-            )
-            .await
-            .unwrap();
+                    |_, _, _, _session_admission| async {
+                        Err(anyhow::Error::new(mj_controller::worker_client::RelayRejected(
+                        mj_core::relay::RelayProtocolError {
+                            code: mj_core::relay::RelayErrorCode::InvalidState,
+                            message: mj_core::relay::public_refusal::UNCERTAIN_STEERING.into(),
+                            retryable: false,
+                            detail: None,
+                        },
+                    )).context(mj_controller::controller::LifecycleFailureReason::RestartCheckpoint)
+                      .context("private worker path /secret"))
+                    },
+                )
+                .await
+                .unwrap();
         let failed_receipt = failed.receipt.clone();
         assert!(
             RuntimeState::wait_lifecycle_result(failed.result)
@@ -306,7 +318,7 @@ mod tests {
         );
         let failed = client.wait_session_lifecycle(failed_receipt).await.unwrap();
         assert!(
-            matches!(failed, LifecycleCompletion::LifecycleFailed(detail) if detail.contains("captured checkpoint verification failure"))
+            matches!(failed, LifecycleCompletion::LifecycleFailed(detail) if detail.contains("Restart failed: Environment kept; the worker refused the checkpoint: Resolve uncertain steering delivery") && !detail.contains("/secret"))
         );
         shutdown.cancel();
         server.await.unwrap().unwrap();

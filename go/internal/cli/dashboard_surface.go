@@ -89,7 +89,21 @@ func copyAndReport(dashboard *tui.DashboardState, text, notice string, overSSH b
 // no terminal output. That is why the loop does not track which mutations
 // were visible; it only paces how often background changes are drawn.
 func (c *dashboardContext) draw() error {
-	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::draw")
+	// The cards follow the conversations a frame draws. When this frame
+	// changed that set, draw once more so the screen shows the cards that
+	// input already acts on. The second frame draws the same set.
+	changed, err := c.drawFrame()
+	if err != nil || !changed {
+		return err
+	}
+	_, err = c.drawFrame()
+	return err
+}
+
+// drawFrame draws one frame; it reports whether it changed the notification
+// cards.
+func (c *dashboardContext) drawFrame() (bool, error) {
+	panic("unported: mj-cli/src/dashboard/surface.rs DashboardContext::draw_frame")
 }
 
 // emitNotifications reports sessions that started needing a person since

@@ -346,12 +346,14 @@ func defaultControlDir(runtimeDir *string, identity string) string {
 		return filepath.Join(*runtimeDir, "mjolnir", identity)
 	}
 	// The data directory is already specific to the instance.
-	return filepath.Join(DataDir(), "ssh")
+	return CurrentDataLayout().SSHDir()
 }
 
 // controlDirIdentity is the name of this instance's directory under
-// `$XDG_RUNTIME_DIR/mjolnir`: the identity InstanceIdentity stamps on the
-// instance's workers. A named instance uses its name, and a data-directory
+// `$XDG_RUNTIME_DIR/mjolnir`: the identity LegacyInstanceIdentityFor
+// computes. Unlike the worker ownership identity, it stays on the path hash
+// because ControlMaster sockets are host-local and must not follow a moved
+// store. A named instance uses its name, and a data-directory
 // override (`MJ_DATA_DIR`, as every end-to-end lab sets) uses the
 // fingerprint of that directory, so neither shares the default instance's
 // masters or sweeps its lock files. The default instance keeps `default`,
@@ -360,7 +362,7 @@ func controlDirIdentity(instance *string, dataDirOverride *string) string {
 	if instance == nil && dataDirOverride == nil {
 		return "default"
 	}
-	dataDir := DataDir()
+	dataDir := CurrentDataLayout().Root()
 	if dataDirOverride != nil {
 		dataDir = *dataDirOverride
 	}
@@ -368,7 +370,7 @@ func controlDirIdentity(instance *string, dataDirOverride *string) string {
 	if instance != nil {
 		name = *instance
 	}
-	return InstanceIdentityFor(name, dataDir)
+	return LegacyInstanceIdentityFor(name, dataDir)
 }
 
 // prepareControlDir creates the socket directory 0700 and rejects one whose

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -320,10 +321,10 @@ func LoadStateFrom(path string) (core.StateState, error) {
 		return core.StateState{}, err
 	}
 	defer connection.Rollback()
-	return loadStateWith(connection)
+	return loadStateWith(connection, sessionsRootFor(path))
 }
 
-func loadStateWith(connection Queryer) (core.StateState, error) {
+func loadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
 	state := core.NewStateState()
 	if err := connection.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").
 		Scan(&state.OperatorPresence.Away, &state.OperatorPresence.Revision); err != nil {
@@ -478,7 +479,7 @@ func loadStateWith(connection Queryer) (core.StateState, error) {
 	if err := loadMounts(connection, &state); err != nil {
 		return core.StateState{}, err
 	}
-	if err := loadCheckpoints(connection, &state); err != nil {
+	if err := loadCheckpoints(connection, &state, sessionsRoot); err != nil {
 		return core.StateState{}, err
 	}
 	history, err := readMountHistory(connection)
@@ -655,7 +656,7 @@ func SaveStateTo(path string, state *core.StateState) error {
 				return fmt.Errorf("session %s was already associated with workspace %s, not %s", session.ID, existing.workspaceID, session.WorkspaceID)
 			}
 		}
-		if err := insertSession(tx, session); err != nil {
+		if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
 			return err
 		}
 	}
@@ -1017,11 +1018,11 @@ func parseMaterializedExecution(execution string, runningStartedAtMs *int64) (co
 // insertSession writes every field of a session, including the ones other
 // writers own. Only a flow that authors the whole record — creation, import,
 // resume, or orphan adoption — may use this.
-func insertSession(tx *sql.Tx, session *core.SessionRecord) error {
-	return insertSessionWithParent(tx, session, nil)
+func insertSession(tx *sql.Tx, session *core.SessionRecord, sessionsRoot string) error {
+	return insertSessionWithParent(tx, session, nil, sessionsRoot)
 }
 
-func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *string) error {
+func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *string, sessionsRoot string) error {
 	previousError, err := previousSessionError(tx, session.ID)
 	if err != nil {
 		return err
@@ -1192,7 +1193,7 @@ func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *st
 	if err := replaceMounts(tx, session.ID, session.AdditionalMounts); err != nil {
 		return err
 	}
-	if err := replaceCheckpoint(tx, session); err != nil {
+	if err := replaceCheckpoint(tx, session, sessionsRoot); err != nil {
 		return err
 	}
 	if err := recordSessionFaultTransition(tx, session, previousError); err != nil {
@@ -1320,19 +1321,131 @@ func replaceTargetsWithParent(tx *sql.Tx, session *core.SessionRecord, parent *s
 		return err
 	}
 	if session.Target != nil {
-		return insertTarget(tx, session.ID, session.Target)
+		return insertTarget(tx, session.ID, session.Target, session.MachineID)
 	}
 	return nil
 }
 
-func replaceCheckpoint(tx *sql.Tx, session *core.SessionRecord) error {
+// sessionsRootFor is the managed archive directory for the store at dbPath:
+// the `sessions/` directory beside the database file, derived from the path
+// the store was opened with, as dataDirFrom derives the tool details root.
+// SQLite's own name for the database file is absolute and normalized, so it
+// never matches the sessions directory writers store when the data
+// directory is relative or reached through a symlink.
+func sessionsRootFor(dbPath string) string {
+	return filepath.Join(dataDirFrom(dbPath), "sessions")
+}
+
+// configuredSessionsRoot is the root for the process's configured store,
+// for callers that run on the daemon's writer or reader, which are opened
+// at DatabasePath().
+func configuredSessionsRoot() string {
+	return sessionsRootFor(DatabasePath())
+}
+
+// encodeCheckpointArchivePath stores a direct child of sessionsRoot as its
+// bare file name so the store resolves it under whatever directory it now
+// lives in. Other paths stay absolute. Writers store the raw sessions_dir()
+// join, so stripping the prefix lexically is exact.
+func encodeCheckpointArchivePath(path, sessionsRoot string) string {
+	parent, hasParent := core.HostPathParent(path)
+	name, hasName := core.HostPathFileName(path)
+	if hasParent && hasName && core.HostPathEqual(parent, sessionsRoot) {
+		return name
+	}
+	return path
+}
+
+// decodeCheckpointArchivePath is the inverse of encodeCheckpointArchivePath.
+// A bare file name joins onto sessionsRoot. Every other value, absolute or
+// not, is returned as stored (the pre-revision-160 behavior): a legacy value
+// must never fail the whole state load, and resume rejects a non-absolute
+// archive for that one session.
+func decodeCheckpointArchivePath(stored, sessionsRoot string) string {
+	if name, ok := core.HostPathSingleNormal(stored); ok {
+		return filepath.Join(sessionsRoot, name)
+	}
+	return stored
+}
+
+// checkpointArchiveBlob encodes a path for a session_checkpoints row.
+func checkpointArchiveBlob(path, sessionsRoot string) []byte {
+	return pathToBlob(encodeCheckpointArchivePath(path, sessionsRoot))
+}
+
+// relativizeCheckpointArchivePaths is migration 160: rewrite managed
+// absolute archive paths to bare file names. The table holds one small row
+// per suspended session. Rows outside `sessions/` are left alone.
+//
+// Writers stored the lexical `sessions_dir()` join, but the store may now be
+// opened through another spelling of the same directory (a symlink, `..`).
+// A row that misses the lexical match is also compared by canonical parent
+// directory, so it is not left absolute while the revision advances. A
+// parent that cannot be canonicalized leaves the row unchanged.
+func relativizeCheckpointArchivePaths(connection Queryer, sessionsRoot string) error {
+	type storedRow struct {
+		sessionID string
+		stored    string
+	}
+	rows, err := connection.Query("SELECT session_id, archive_path FROM session_checkpoints")
+	if err != nil {
+		return err
+	}
+	var stored []storedRow
+	for rows.Next() {
+		var row storedRow
+		var blob []byte
+		if err := rows.Scan(&row.sessionID, &blob); err != nil {
+			rows.Close()
+			return err
+		}
+		row.stored = blobToPath(blob)
+		stored = append(stored, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	canonicalRoot, rootErr := core.Canonicalize(sessionsRoot)
+	// Rows share a parent, so each distinct parent is canonicalized once.
+	managedParents := map[string]bool{}
+	for _, row := range stored {
+		encoded := encodeCheckpointArchivePath(row.stored, sessionsRoot)
+		if encoded == row.stored && filepath.IsAbs(row.stored) && rootErr == nil {
+			parent, hasParent := core.HostPathParent(row.stored)
+			name, hasName := core.HostPathFileName(row.stored)
+			if hasParent && hasName {
+				managed, seen := managedParents[parent]
+				if !seen {
+					real, err := core.Canonicalize(parent)
+					managed = err == nil && core.HostPathEqual(real, canonicalRoot)
+					managedParents[parent] = managed
+				}
+				if managed {
+					encoded = name
+				}
+			}
+		}
+		if encoded != row.stored {
+			if _, err := connection.Exec("UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
+				row.sessionID, pathToBlob(encoded)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func replaceCheckpoint(tx *sql.Tx, session *core.SessionRecord, sessionsRoot string) error {
 	if _, err := tx.Exec("DELETE FROM session_checkpoints WHERE session_id = ?1", session.ID); err != nil {
 		return err
 	}
 	if checkpoint := session.Checkpoint; checkpoint != nil {
+		archive := checkpointArchiveBlob(checkpoint.ArchivePath, sessionsRoot)
 		if _, err := tx.Exec(`INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier)
              VALUES (?1, ?2, ?3, ?4, ?5)`,
-			session.ID, pathToBlob(checkpoint.ArchivePath), checkpoint.Sha256, checkpoint.CreatedAt, checkpoint.EventFrontier); err != nil {
+			session.ID, archive, checkpoint.Sha256, checkpoint.CreatedAt, checkpoint.EventFrontier); err != nil {
 			return err
 		}
 	}
@@ -1411,7 +1524,7 @@ func storedTargetValues(target core.TargetLocator) (storedTargetColumns, error) 
 	return storedTargetColumns{}, fmt.Errorf("unknown target locator %T", target)
 }
 
-func insertTarget(tx *sql.Tx, sessionID string, target core.TargetLocator) error {
+func insertTarget(tx *sql.Tx, sessionID string, target core.TargetLocator, machineID *core.MachineID) error {
 	values, err := storedTargetValues(target)
 	if err != nil {
 		return err
@@ -1420,10 +1533,14 @@ func insertTarget(tx *sql.Tx, sessionID string, target core.TargetLocator) error
 	if values.Workspace != nil {
 		workspace = values.Workspace
 	}
-	_, err = tx.Exec(`INSERT INTO session_targets(session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`,
+	var machine any
+	if machineID != nil {
+		machine = machineID.String()
+	}
+	_, err = tx.Exec(`INSERT INTO session_targets(session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, machine_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`,
 		sessionID, values.Kind, values.Host, values.Resource, values.Address, workspace, values.WorkerID,
-		values.WorkspaceStorage, values.BorrowedFrom)
+		values.WorkspaceStorage, values.BorrowedFrom, machine)
 	return err
 }
 
@@ -1445,10 +1562,54 @@ func loadTargetsSelected(connection Queryer, state *core.StateState, id *string)
 		session.Target = target
 		updated[sessionID] = session
 	}
+	machines, err := readTargetMachines(connection, id)
+	if err != nil {
+		return err
+	}
+	for sessionID, machineID := range machines {
+		session, ok := updated[sessionID]
+		if !ok {
+			if session, ok = state.Sessions.Get(sessionID); !ok {
+				continue
+			}
+		}
+		session.MachineID = &machineID
+		updated[sessionID] = session
+	}
 	if len(updated) != 0 {
 		state.Sessions.Extend(maps.All(updated))
 	}
 	return nil
+}
+
+// readTargetMachines is the machine each placement records. Separate from
+// readTargets, which revision 122's backfill also runs, before the column
+// exists. A placement with no machine recorded is absent from the result.
+func readTargetMachines(connection Queryer, id *string) (map[string]core.MachineID, error) {
+	predicate := ""
+	var arguments []any
+	if id != nil {
+		predicate = " AND session_id=?1"
+		arguments = append(arguments, *id)
+	}
+	rows, err := connection.Query("SELECT session_id, machine_id FROM session_targets WHERE machine_id IS NOT NULL"+predicate, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	machines := map[string]core.MachineID{}
+	for rows.Next() {
+		var sessionID, text string
+		if err := rows.Scan(&sessionID, &text); err != nil {
+			return nil, err
+		}
+		machineID, err := core.NewMachineID(text)
+		if err != nil {
+			return nil, sqlConversionFailure(1, err)
+		}
+		machines[sessionID] = machineID
+	}
+	return machines, rows.Err()
 }
 
 func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator, error) {
@@ -1481,6 +1642,19 @@ func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator,
 		targets[sessionID] = target
 	}
 	return targets, rows.Err()
+}
+
+// decodeMachine is the optional machine id in column index.
+func decodeMachine(row []any, index int) (*core.MachineID, error) {
+	text, err := sqlRowOptText(row, index)
+	if err != nil || text == nil {
+		return nil, err
+	}
+	machineID, err := core.NewMachineID(*text)
+	if err != nil {
+		return nil, sqlConversionFailure(index, err)
+	}
+	return &machineID, nil
 }
 
 // sortedTargetIDs is readTargets' keys in Rust's BTreeMap order.
@@ -1686,12 +1860,12 @@ func loadMountsSelected(connection Queryer, state *core.StateState, id *string) 
 	return nil
 }
 
-func loadCheckpoints(connection Queryer, state *core.StateState) error {
-	return loadCheckpointsSelected(connection, state, nil)
+func loadCheckpoints(connection Queryer, state *core.StateState, sessionsRoot string) error {
+	return loadCheckpointsSelected(connection, state, nil, sessionsRoot)
 }
 
-func loadCheckpointsSelected(connection Queryer, state *core.StateState, id *string) error {
-	checkpoints, err := readCheckpoints(connection, id)
+func loadCheckpointsSelected(connection Queryer, state *core.StateState, id *string, sessionsRoot string) error {
+	checkpoints, err := readCheckpoints(connection, id, sessionsRoot)
 	if err != nil {
 		return err
 	}
@@ -1727,7 +1901,7 @@ func LoadSessionCheckpoints() ([]SessionCheckpointRow, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	return readCheckpoints(reader, nil)
+	return readCheckpoints(reader, nil, configuredSessionsRoot())
 }
 
 func LoadSessionCheckpoint(id string) (*core.CheckpointMetadata, error) {
@@ -1736,14 +1910,14 @@ func LoadSessionCheckpoint(id string) (*core.CheckpointMetadata, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	checkpoints, err := readCheckpoints(reader, &id)
+	checkpoints, err := readCheckpoints(reader, &id, configuredSessionsRoot())
 	if err != nil || len(checkpoints) == 0 {
 		return nil, err
 	}
 	return &checkpoints[len(checkpoints)-1].Checkpoint, nil
 }
 
-func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, error) {
+func readCheckpoints(connection Queryer, id *string, sessionsRoot string) ([]SessionCheckpointRow, error) {
 	predicate := ""
 	var arguments []any
 	if id != nil {
@@ -1770,7 +1944,7 @@ func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, er
 			return nil, err
 		}
 		var checkpoint core.CheckpointMetadata
-		checkpoint.ArchivePath = blobToPath(archivePath)
+		checkpoint.ArchivePath = decodeCheckpointArchivePath(blobToPath(archivePath), sessionsRoot)
 		if checkpoint.Sha256, err = sqlRowText(row, 2); err != nil {
 			return nil, err
 		}
@@ -1783,6 +1957,152 @@ func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, er
 		checkpoints = append(checkpoints, SessionCheckpointRow{sessionID, checkpoint})
 	}
 	return checkpoints, rows.Err()
+}
+
+// TemplateMachine is a target template's machine, by id and as configured,
+// for BackfillMachineIDs (Rust's `(MachineId, Machine)` tuple).
+type TemplateMachine struct {
+	MachineID core.MachineID
+	Machine   core.Machine
+}
+
+// localTargetKinds are the target kinds that run on this computer, so on the
+// machine `local` whatever the configuration says.
+const localTargetKinds = "'local-bare','local-podman','local-docker','apple-container'"
+
+// remoteTargetKinds are the target kinds on another host, whose machine only
+// the target template names.
+const remoteTargetKinds = "'ssh-bare','ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro','aws-ec2'"
+
+// BackfillMachineIDs fills the machine on stored placements that have none,
+// and returns the session placements filled so the caller can update its
+// copies.
+//
+// A local placement is on `local` by its kind. An SSH placement takes the
+// machine of its target template, from templates, only when that machine is
+// where the placement itself says it runs
+// (core.MachineHostsPlacement): a template repointed to another host since
+// the placement was made would otherwise hand the placement the wrong
+// machine. A placement whose template is gone, or whose template no longer
+// names its host, stays NULL: nothing else records which machine it ran on,
+// and a guess could send sessions to the wrong host. Only rows still NULL
+// change, so a concurrent writer's value is kept. Legacy EC2 placements
+// always stay NULL (see core.MachineHostsPlacement).
+func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.MachineID, error) {
+	templates = maps.Clone(templates)
+	return submitDatabaseWrite("backfill_machine_ids", func(*Connection) (map[string]core.MachineID, error) {
+		connection, err := open(DatabasePath())
+		if err != nil {
+			return nil, err
+		}
+		defer connection.Close()
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		candidate := func(templateID string, host, runtimeJSON *string) (*core.MachineID, error) {
+			template, ok := templates[templateID]
+			if !ok {
+				return nil, nil
+			}
+			var runtime *core.TargetRuntimeSettings
+			if runtimeJSON != nil {
+				runtime = new(core.TargetRuntimeSettings)
+				if err := json.Unmarshal([]byte(*runtimeJSON), runtime); err != nil {
+					return nil, fmt.Errorf("read placement access settings for its machine: %w", err)
+				}
+			}
+			if !core.MachineHostsPlacement(template.Machine, host, runtime) {
+				return nil, nil
+			}
+			machineID := template.MachineID
+			return &machineID, nil
+		}
+		type placementRow struct {
+			key, templateID string
+			host, runtime   *string
+		}
+		placements := func(query string) ([]placementRow, error) {
+			rows, err := tx.Query(query)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			var result []placementRow
+			for rows.Next() {
+				var row placementRow
+				if err := rows.Scan(&row.key, &row.templateID, &row.host, &row.runtime); err != nil {
+					return nil, err
+				}
+				result = append(result, row)
+			}
+			return result, rows.Err()
+		}
+		filled := map[string]core.MachineID{}
+		local, err := tx.Query("SELECT session_id FROM session_targets WHERE machine_id IS NULL AND kind IN (" + localTargetKinds + ")")
+		if err != nil {
+			return nil, err
+		}
+		for local.Next() {
+			var sessionID string
+			if err := local.Scan(&sessionID); err != nil {
+				local.Close()
+				return nil, err
+			}
+			filled[sessionID] = core.LocalMachineID
+		}
+		if err := local.Err(); err != nil {
+			local.Close()
+			return nil, err
+		}
+		local.Close()
+		remote, err := placements(`SELECT t.session_id, s.target_template_id, t.host, s.target_runtime_json
+                 FROM session_targets t JOIN sessions s USING(session_id)
+                 WHERE t.machine_id IS NULL AND t.kind IN (` + remoteTargetKinds + ")")
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range remote {
+			machineID, err := candidate(row.templateID, row.host, row.runtime)
+			if err != nil {
+				return nil, err
+			}
+			if machineID != nil {
+				filled[row.key] = *machineID
+			}
+		}
+		for _, sessionID := range slices.Sorted(maps.Keys(filled)) {
+			if _, err := tx.Exec("UPDATE session_targets SET machine_id = ?2 WHERE session_id = ?1 AND machine_id IS NULL",
+				sessionID, filled[sessionID].String()); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.Exec("UPDATE environment_workers SET machine_id = 'local' WHERE machine_id IS NULL AND kind IN (" + localTargetKinds + ")"); err != nil {
+			return nil, err
+		}
+		workers, err := placements(`SELECT lease_id, target_template_id, host, runtime_json FROM environment_workers
+                 WHERE machine_id IS NULL AND kind IN (` + remoteTargetKinds + ")")
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range workers {
+			machineID, err := candidate(row.templateID, row.host, row.runtime)
+			if err != nil {
+				return nil, err
+			}
+			if machineID != nil {
+				if _, err := tx.Exec("UPDATE environment_workers SET machine_id = ?2 WHERE lease_id = ?1 AND machine_id IS NULL",
+					row.key, machineID.String()); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return filled, nil
+	})
 }
 
 // BackfillTargetRuntime fills a missing snapshot without overwriting a
@@ -2080,14 +2400,14 @@ func ReadDurableSessionRecord(id string) (*core.SessionRecord, error) {
 		return nil, err
 	}
 	defer snapshot.Rollback()
-	return loadSessionWith(snapshot, id)
+	return loadSessionWith(snapshot, id, configuredSessionsRoot())
 }
 
-func loadSessionWith(connection Queryer, id string) (*core.SessionRecord, error) {
-	return loadSessionInternedWith(connection, id, newSessionInterns())
+func loadSessionWith(connection Queryer, id string, sessionsRoot string) (*core.SessionRecord, error) {
+	return loadSessionInternedWith(connection, id, newSessionInterns(), sessionsRoot)
 }
 
-func loadSessionInternedWith(connection Queryer, id string, interns *sessionInterns) (*core.SessionRecord, error) {
+func loadSessionInternedWith(connection Queryer, id string, interns *sessionInterns, sessionsRoot string) (*core.SessionRecord, error) {
 	record, err := func() (*core.SessionRecord, error) {
 		rows, err := connection.Query(sessionQuery+" WHERE s.session_id=?1", id)
 		if err != nil {
@@ -2114,7 +2434,7 @@ func loadSessionInternedWith(connection Queryer, id string, interns *sessionInte
 	if err := loadMountsSelected(connection, &state, &id); err != nil {
 		return nil, err
 	}
-	if err := loadCheckpointsSelected(connection, &state, &id); err != nil {
+	if err := loadCheckpointsSelected(connection, &state, &id, sessionsRoot); err != nil {
 		return nil, err
 	}
 	if err := state.Validate(); err != nil {

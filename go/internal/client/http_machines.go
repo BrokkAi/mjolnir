@@ -99,8 +99,8 @@ func (v *TestTargetRequest) UnmarshalJSON(data []byte) error {
 }
 
 type DiscoverSetupRequest struct {
-	Scope    DetectScope                        `json:"scope"`
-	Machines []DaemonPair[string, core.Machine] `json:"machines"`
+	Scope    DetectScope                                `json:"scope"`
+	Machines []DaemonPair[core.MachineID, core.Machine] `json:"machines"`
 }
 
 func (v DiscoverSetupRequest) MarshalJSON() ([]byte, error) {
@@ -227,7 +227,7 @@ func (c *HttpDaemonClient) ProfileLoginStatuses(ctx context.Context) (ProfileLog
 func (c *HttpDaemonClient) DiscoverSetup(
 	ctx context.Context,
 	scope DetectScope,
-	machines []DaemonPair[string, core.Machine],
+	machines []DaemonPair[core.MachineID, core.Machine],
 ) (SetupDetection, error) {
 	body, err := HttpPostJSON[daemonBody[SetupDetection]](ctx, c, "/api/v1/setup/discover",
 		DiscoverSetupRequest{Scope: scope, Machines: machines})

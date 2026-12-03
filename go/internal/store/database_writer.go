@@ -68,6 +68,9 @@ type DatabaseWriter struct {
 	stopped   chan struct{}
 	path      string
 	committed *core.Watch[CommittedPublication]
+	// identity is the ownership identity the controller guard resolved for
+	// this store. Only the daemon's installed writer carries one.
+	identity *core.InstanceIdentity
 }
 
 // String is the Debug form: DatabaseWriter { id: .., .. }.
@@ -104,7 +107,7 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	beginOperation(w.path)
 	value, operationErr := operation(conn)
-	next, err := finishOperation(conn, previous)
+	next, err := finishOperation(conn, previous, sessionsRootFor(w.path))
 	if err != nil {
 		detail := fmt.Sprintf("database publication failed after %s; a commit may have occurred, do not replay this mutation: %v", label, err)
 		w.committed.SendReplace(CommittedPublication{Err: detail})
@@ -309,6 +312,22 @@ func DatabaseWriterInstalled() bool {
 	return slot.writer != nil
 }
 
+// OwnershipIdentity is the ownership identity this daemon stamps on the
+// workers and containers it creates and filters recovery scans by. The
+// controller guard resolves it once from `<data_dir>/instance-identity` and
+// the daemon's writer carries it, so every reader asks this one owner. It
+// fails when the process holds no daemon writer; nothing recomputes it from
+// the data directory.
+func OwnershipIdentity() (core.InstanceIdentity, error) {
+	slot := databaseWriterSlot()
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.writer == nil || slot.writer.identity == nil {
+		return "", errors.New("this process holds no daemon database writer, so it has no ownership identity")
+	}
+	return *slot.writer.identity, nil
+}
+
 // WriterCommittedState is the daemon's current durable records (Rust's
 // database::committed_state, named apart from the CommittedState type).
 // Client/offline readers have no writer and get nil; they use explicit store
@@ -360,22 +379,35 @@ func clearDatabaseWriter(id uint64) {
 // This fixture is compiled unconditionally because the controller package's
 // tests need it. It is a thin wrapper over StartDatabaseWriter.
 func InstallIsolatedTestWriter() *DatabaseWriterOwner {
-	owner, err := StartDatabaseWriter()
+	instance, _ := core.InstanceName()
+	identity, err := core.EnsureInstanceIdentityAt(instance, core.CurrentDataLayout().Root())
+	if err != nil {
+		panic(fmt.Sprintf("resolve the instance identity for an isolated test child: %v", err))
+	}
+	owner, err := StartDatabaseWriter(identity)
 	if err != nil {
 		panic(fmt.Sprintf("install the writer for an isolated test child: %v", err))
 	}
 	return owner
 }
 
-func StartDatabaseWriter() (*DatabaseWriterOwner, error) {
-	return startDatabaseWriterAt(DatabasePath(), true)
+// StartDatabaseWriter starts the process-wide writer under the ownership
+// identity the controller guard resolved.
+func StartDatabaseWriter(identity core.InstanceIdentity) (*DatabaseWriterOwner, error) {
+	return startDatabaseWriterWith(DatabasePath(), true, &identity)
+}
+
+// startDatabaseWriterAt starts a writer with no ownership identity; Rust
+// compiles it for tests only.
+func startDatabaseWriterAt(path string, installGlobally bool) (*DatabaseWriterOwner, error) {
+	return startDatabaseWriterWith(path, installGlobally, nil)
 }
 
 // nextWriterID numbers writers so a stopped one clears only its own slot;
 // nextWriterID.Add(1) hands out 1 first, as Rust's fetch_add from 1 does.
 var nextWriterID atomic.Uint64
 
-func startDatabaseWriterAt(path string, installGlobally bool) (*DatabaseWriterOwner, error) {
+func startDatabaseWriterWith(path string, installGlobally bool, identity *core.InstanceIdentity) (*DatabaseWriterOwner, error) {
 	connection, err := openWriter(path)
 	if err != nil {
 		return nil, err
@@ -401,7 +433,7 @@ func startDatabaseWriterAt(path string, installGlobally bool) (*DatabaseWriterOw
 		return nil, err
 	}
 	observedRevision := state.revision
-	initial, err := committedStateBootstrap(connection)
+	initial, err := committedStateBootstrap(connection, sessionsRootFor(path))
 	if err != nil {
 		_ = connection.Close()
 		return nil, err
@@ -417,6 +449,7 @@ func startDatabaseWriterAt(path string, installGlobally bool) (*DatabaseWriterOw
 		stopped:   disconnected,
 		path:      path,
 		committed: core.NewWatch(CommittedPublication{State: initial}),
+		identity:  identity,
 	}
 	if installGlobally {
 		slot := databaseWriterSlot()

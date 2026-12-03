@@ -263,6 +263,29 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 
 // configureKimiSubagentMCP binds stdio servers to a runtime through Kimi's
 // private MCP profile.
+// configureDshNativeSubagents: DSH composes every profile over a home-level
+// `cordis.patch.yml`, the supported deployment seam for removing plugins. A
+// session whose delegation policy suppresses native sub-agents gets DSH's
+// native-delegation rows disabled there, so DSH never presents itself as the
+// root agent above Mjolnir's tree. A native session gets an empty patch, so
+// a retained home cannot keep an earlier launch's suppression.
+//
+// The worker writes this on every harness start, because an upgrade or
+// recovery replaces the launch configuration without restaging the profile.
+// A home that is not the session's private staged profile may be the
+// person's own and is left alone.
+func configureDshNativeSubagents(root string, sessionID string, home string, suppressNative bool) error {
+	if !privateStagedHome(root, sessionID, home) {
+		return nil
+	}
+	path := filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile)
+	patch := core.DshNativeSubagentsPatch(suppressNative)
+	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
+		return fmt.Errorf("write DSH home patch %s: %w", path, err)
+	}
+	return nil
+}
+
 func configureKimiSubagentMCP(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool) error {
 	path := filepath.Join(home, "mcp.json")
 	if !(filepath.IsAbs(root) && privateStagedHome(root, sessionID, home) && regularFileOrAbsent(path)) {

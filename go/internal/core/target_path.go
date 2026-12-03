@@ -281,3 +281,22 @@ func pathStartsWith(path, base string) bool {
 	}
 	return true
 }
+
+// HostPathParent is Rust's `Path::parent` on this host's path rules.
+func HostPathParent(path string) (string, bool) { return pathParent(path) }
+
+// HostPathFileName is Rust's `Path::file_name` on this host's path rules.
+func HostPathFileName(path string) (string, bool) { return pathFileName(path) }
+
+// HostPathEqual is Rust's `Path ==`: equal component by component.
+func HostPathEqual(a, b string) bool { return comparePaths(a, b) == 0 }
+
+// HostPathSingleNormal is the name when Rust's `Path::components` of path
+// is exactly one normal component (a bare file name).
+func HostPathSingleNormal(path string) (string, bool) {
+	components := pathComponents(path)
+	if len(components) != 1 || components[0].kind != pathComponentNormal {
+		return "", false
+	}
+	return components[0].text, true
+}

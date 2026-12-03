@@ -1233,20 +1233,7 @@ var ReleaseContainerImage = ContainerImageRepository + ":latest"
 
 // DefaultSessionImage is the session image used when neither its project nor
 // target selects one.
-const DefaultSessionImage = "docker.io/library/buildpack-deps:noble"
-
-// LegacyDefaultContainerImage is the image name every configuration up to
-// legacyDefaultImageLastVersion wrote into a container target a user had
-// touched.
-//
-// Loading such a file replaces this literal with DefaultSessionImage, so an
-// upgraded install follows the current default session image instead of
-// pinning whatever was current when the file was written.
-const LegacyDefaultContainerImage = "ghcr.io/brokkai/mjolnir/agent-dev:latest"
-
-// legacyDefaultImageLastVersion is the last configuration version that wrote
-// the default image into a file.
-const legacyDefaultImageLastVersion = 14
+const DefaultSessionImage = "ghcr.io/brokkai/mjolnir/session-base:latest"
 
 // ContainerImageFor is the rule ReleaseContainerImage is resolved from.
 //
@@ -1256,21 +1243,6 @@ func ContainerImageFor(version string, release bool) string {
 		return ContainerImageRepository + ":" + version
 	}
 	return ContainerImageRepository + ":latest"
-}
-
-// migrateLegacyDefaultImage moves a container target still carrying the
-// historical default image onto defaultImage.
-//
-// A target the user customized -- any other image -- is left alone. Split from
-// configFromStored to exercise legacy config migration directly.
-func migrateLegacyDefaultImage(target *TargetTemplate, defaultImage string) {
-	container := (*target).Container()
-	if container == nil || container.Image != LegacyDefaultContainerImage {
-		return
-	}
-	updated := *container
-	updated.Image = defaultImage
-	*target = (*target).withContainer(updated)
 }
 
 // refuseUnreadKeys refuses a configuration file that carries keys no setting
@@ -1583,7 +1555,7 @@ type Config struct {
 	Images        ImagesConfig
 	// Machines is the hosts runtimes run on. `local` is implied even when it
 	// is absent.
-	Machines map[string]Machine
+	Machines map[MachineID]Machine
 	Targets  map[string]TargetTemplate
 	// DefaultTargets is the ids in Targets that Config.WithLocalTargets
 	// inserted because the file names no target of that id. They are
@@ -1665,7 +1637,7 @@ type storedConfig struct {
 	Profiles      map[string]HarnessProfile `json:"profiles" toml:"profiles"`
 	Bundles       map[string]ProjectBundle  `json:"bundles" toml:"bundles"`
 	Images        ImagesConfig              `json:"images" toml:"images"`
-	Machines      map[string]Machine        `json:"machines" toml:"machines"`
+	Machines      map[MachineID]Machine     `json:"machines" toml:"machines"`
 	Targets       map[string]targetEntry    `json:"targets" toml:"targets"`
 }
 
@@ -1723,7 +1695,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 		Keys:         DefaultKeysConfig(),
 		Profiles:     map[string]HarnessProfile{},
 		Bundles:      map[string]ProjectBundle{},
-		Machines:     map[string]Machine{},
+		Machines:     map[MachineID]Machine{},
 		Targets:      map[string]targetEntry{},
 	}
 	if _, ok := fields["version"]; !ok {
@@ -1767,8 +1739,13 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 			if err = json.Unmarshal(raw, &machines); err != nil {
 				break
 			}
-			for id, encoded := range machines {
-				machine, machineErr := UnmarshalMachineJSON(encoded)
+			for _, text := range sortedKeys(machines) {
+				id, idErr := NewMachineID(text)
+				if idErr != nil {
+					err = idErr
+					break
+				}
+				machine, machineErr := UnmarshalMachineJSON(machines[text])
 				if machineErr != nil {
 					err = machineErr
 					break
@@ -2005,7 +1982,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		profile.InheritProviderKey()
 		profiles[id] = profile
 	}
-	machines := make(map[string]Machine, len(stored.Machines))
+	machines := make(map[MachineID]Machine, len(stored.Machines))
 	for id, machine := range stored.Machines {
 		machines[id] = machine
 	}
@@ -2077,15 +2054,6 @@ func configFromStored(stored storedConfig) (Config, error) {
 			return Config{}, err
 		}
 		resolved[id] = target
-	}
-	// Up to version 14, a container target the user had touched carried the
-	// then-current default image in the file. Move that literal back onto the
-	// current session default; a customized image is left alone.
-	if stored.Version <= legacyDefaultImageLastVersion {
-		for id, target := range resolved {
-			migrateLegacyDefaultImage(&target, DefaultSessionImage)
-			resolved[id] = target
-		}
 	}
 	// Versions 1 through 23 acquire this build's defaults in memory and
 	// upgrade on the next ordinary save. Version 12 splits machines from
@@ -2163,7 +2131,7 @@ func stripProjectCredentials(bundles map[string]ProjectBundle) {
 func storedConfigFrom(config Config) storedConfig {
 	config.Bundles = cloneProjectBundles(config.Bundles)
 	stripProjectCredentials(config.Bundles)
-	machines := make(map[string]Machine, len(config.Machines))
+	machines := make(map[MachineID]Machine, len(config.Machines))
 	for id, machine := range config.Machines {
 		machines[id] = machine
 	}
@@ -2228,7 +2196,7 @@ func DefaultConfig() Config {
 		Keys:            DefaultKeysConfig(),
 		Profiles:        map[string]HarnessProfile{},
 		Bundles:         map[string]ProjectBundle{},
-		Machines:        map[string]Machine{},
+		Machines:        map[MachineID]Machine{},
 		Targets:         map[string]TargetTemplate{},
 		DefaultTargets:  map[string]struct{}{},
 		DisabledTargets: map[string]struct{}{},
@@ -2278,12 +2246,12 @@ func (c Config) SessionTarget(bundleID *string, targetID, platform string) (Targ
 
 // configAdditions is the entries of discovered that existing does not hold
 // yet (by same), under collision-free ids derived from base.
-func configAdditions[T any](existing, discovered map[string]T, same func(T, T) bool, base func(string, T) string) map[string]T {
-	known := make(map[string]T, len(existing))
+func configAdditions[K ~string, T any](existing, discovered map[K]T, same func(T, T) bool, base func(string, T) string, key func(string) (K, error)) map[K]T {
+	known := make(map[K]T, len(existing))
 	for id, value := range existing {
 		known[id] = value
 	}
-	added := map[string]T{}
+	added := map[K]T{}
 	for _, id := range sortedKeys(discovered) {
 		value := discovered[id]
 		duplicate := false
@@ -2296,7 +2264,12 @@ func configAdditions[T any](existing, discovered map[string]T, same func(T, T) b
 		if duplicate {
 			continue
 		}
-		unique := UniqueConfigID(known, base(id, value))
+		// Derived ids are valid configuration ids, so this only skips a
+		// value whose id the key type refuses.
+		unique, err := key(UniqueConfigID(known, base(string(id), value)))
+		if err != nil {
+			continue
+		}
 		known[unique] = value
 		added[unique] = value
 	}
@@ -2309,14 +2282,15 @@ func configAdditions[T any](existing, discovered map[string]T, same func(T, T) b
 func (c Config) SetupAdditions(discovered Config) Config {
 	additions := DefaultConfig()
 	sameID := func(id string, _ any) string { return id }
+	text := func(id string) (string, error) { return id, nil }
 	additions.Profiles = configAdditions(c.Profiles, discovered.Profiles, HarnessProfile.SameInstallation,
-		func(id string, _ HarnessProfile) string { return id })
+		func(id string, _ HarnessProfile) string { return id }, text)
 	additions.Bundles = configAdditions(c.Bundles, discovered.Bundles, func(a, b ProjectBundle) bool { return serdeEqual(a, b) },
-		func(_ string, bundle ProjectBundle) string { return bundle.PrimaryRepo })
+		func(_ string, bundle ProjectBundle) string { return bundle.PrimaryRepo }, text)
 	additions.Machines = configAdditions(c.Machines, discovered.Machines, func(a, b Machine) bool { return serdeEqual(a, b) },
-		func(id string, machine Machine) string { return sameID(id, machine) })
+		func(id string, machine Machine) string { return sameID(id, machine) }, NewMachineID)
 	additions.Targets = configAdditions(c.Targets, discovered.Targets, func(a, b TargetTemplate) bool { return serdeEqual(a, b) },
-		func(id string, target TargetTemplate) string { return sameID(id, target) })
+		func(id string, target TargetTemplate) string { return sameID(id, target) }, text)
 	return additions
 }
 
@@ -2330,7 +2304,7 @@ func serdeEqual(a, b any) bool {
 }
 
 // MachineRuntimes is the runtimes that run on machine machineID, in id order.
-func (c Config) MachineRuntimes(machineID string) iter.Seq2[string, TargetTemplate] {
+func (c Config) MachineRuntimes(machineID MachineID) iter.Seq2[string, TargetTemplate] {
 	return func(yield func(string, TargetTemplate) bool) {
 		for _, id := range sortedKeys(c.Targets) {
 			target := c.Targets[id]
@@ -2344,10 +2318,22 @@ func (c Config) MachineRuntimes(machineID string) iter.Seq2[string, TargetTempla
 	}
 }
 
+// TemplateMachineID is the machine a placement made from the target
+// targetTemplateID runs on, or false when that target is gone or its machine
+// is no longer configured. This is the one place a placement's machine is
+// decided.
+func (c Config) TemplateMachineID(targetTemplateID string) (MachineID, bool) {
+	target, ok := c.Targets[targetTemplateID]
+	if !ok {
+		return "", false
+	}
+	return TargetMachineID(target, c.Machines)
+}
+
 // MachinesWithoutRuntimes is the SSH and EC2 machines no runtime runs on,
 // which no session can use until one does, in id order.
-func (c Config) MachinesWithoutRuntimes() iter.Seq2[string, Machine] {
-	return func(yield func(string, Machine) bool) {
+func (c Config) MachinesWithoutRuntimes() iter.Seq2[MachineID, Machine] {
+	return func(yield func(MachineID, Machine) bool) {
 		for _, id := range sortedKeys(c.Machines) {
 			machine := c.Machines[id]
 			if _, local := machine.(MachineLocal); local {
@@ -2375,7 +2361,7 @@ func (c Config) MachinesWithoutRuntimes() iter.Seq2[string, Machine] {
 // because what was found describes a host this configuration no longer names.
 // Every surface that adds a machine's runtimes, from the file under its lock
 // to the Settings draft, decides here.
-func (c Config) MachineRuntimeAdditions(machineID string, probed Machine, found iter.Seq2[string, TargetTemplate]) map[string]TargetTemplate {
+func (c Config) MachineRuntimeAdditions(machineID MachineID, probed Machine, found iter.Seq2[string, TargetTemplate]) map[string]TargetTemplate {
 	added := map[string]TargetTemplate{}
 	current, ok := c.Machines[machineID]
 	if !ok || !serdeEqual(current, probed) {

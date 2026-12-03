@@ -16,7 +16,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -57,7 +56,7 @@ type seenHints struct {
 // seenHintsLoad reads the hints already shown from `client-hints.json` in
 // the configuration directory (SeenHints::load).
 func seenHintsLoad() seenHints {
-	return seenHintsLoadFrom(filepath.Join(core.ConfigDir(), "client-hints.json"))
+	return seenHintsLoadFrom(core.CurrentConfigLayout().ClientHints())
 }
 
 // seenHintsLoadFrom reads the hints already shown from path. A missing or
