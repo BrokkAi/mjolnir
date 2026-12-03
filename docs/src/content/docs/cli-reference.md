@@ -378,6 +378,10 @@ mj respond --session <id> --elicitation <id> [<response JSON>|-] [--response-fil
 mj models [--profile <id>] [--model <name> | --unrestricted] [--with-disabled] [--json]
 mj quota [--profile <id>] [--refresh] [--with-disabled] [--json]
 mj set-config --session <id> [--key <key> --value <value>] [--json]
+mj mcp add <name> [--env KEY=VALUE]... [--env-from-env KEY[=SOURCE]]...
+         [--env-from-secret KEY[=SECRET]]... -- <command> [args]...
+mj mcp list [--json]
+mj mcp remove <name>
 mj ui pane (sessions | targets | profiles) (minimized | standard | maximized) [--json]
 mj ui show <session-id> [--right | --below] [--json]
 mj ui settings <path>=<value>... [--json]
@@ -525,6 +529,13 @@ mj new --workspace eval --bundle product --target builder \
   settings; use plan mode to enter or leave Plan.
   Without `--key` and `--value` it lists the settings the session's agent
   offers, with their choices.
+- `mj mcp` adds, lists, or removes the stdio MCP servers every session
+  receives in addition to Mjolnir's own. `add` takes the command and its
+  arguments after `--`, and `--env-from-secret KEY` keeps a credential in
+  `secrets.toml`. New sessions pick up a change automatically; apply it to a
+  running session with `mj restart` or a stopped one with `mj resume`. A
+  server must be installed on the session's target. See
+  [MCP servers](/profiles/#mcp-servers).
 - `mj ui` changes what an open dashboard shows, as if you had pressed the keys,
   so an agent you ask to "maximize the Profiles pane" or "turn the bell off" can
   do it for you. `pane` sets one support pane's size. `show` opens a session in

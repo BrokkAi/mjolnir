@@ -3395,6 +3395,7 @@ async fn apply_profile_configuration(
                 .get("HOME")
                 .or_else(|| base_environment.get("HOME"))
                 .map(PathBuf::from);
+            let extra_mcp_servers = config.mcp_servers.clone();
             let (registered, mailbox_hook_available) =
                 bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
                     if step_cancel.is_cancelled() {
@@ -3408,6 +3409,13 @@ async fn apply_profile_configuration(
                         capabilities,
                         subtle_subagents,
                         review_tools,
+                    )?;
+                    super::subagents::configure_extra_mcp_profile(
+                        &root,
+                        &session_id,
+                        &home,
+                        HarnessKind::Claude,
+                        &extra_mcp_servers,
                     )?;
                     let mailbox_hook_available =
                         super::subagents::configure_claude_mailbox_hook(&root, &session_id, &home)?;
@@ -3526,6 +3534,7 @@ async fn apply_profile_configuration(
                 let root = root.to_owned();
                 let session_id = config.session_id.clone();
                 let role = subagent_role;
+                let extra_mcp_servers = config.mcp_servers.clone();
                 bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
                     if step_cancel.is_cancelled() {
                         bail!("preparation cancelled before configuring the Kimi profile");
@@ -3536,6 +3545,13 @@ async fn apply_profile_configuration(
                         &home,
                         role,
                         review_tools,
+                    )?;
+                    super::subagents::configure_extra_mcp_profile(
+                        &root,
+                        &session_id,
+                        &home,
+                        HarnessKind::Kimi,
+                        &extra_mcp_servers,
                     )
                 })
                 .await?;

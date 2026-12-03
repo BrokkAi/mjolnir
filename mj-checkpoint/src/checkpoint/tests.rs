@@ -2588,6 +2588,7 @@ fn checkpoint_collects_the_configured_memory_replica_for_non_claude_harnesses() 
         orchestrators_enabled: false,
         initial_commands: Vec::new(),
         reviewer_launch: None,
+        mcp_servers: Vec::new(),
         goal_resume_request: Default::default(),
         target_environment: Default::default(),
         seed_image_environment: false,

@@ -554,6 +554,7 @@ pub fn worker_launch_config_with_checkout(
             oracle: false,
             initial_commands: Vec::new(),
             reviewer_launch: None,
+            mcp_servers: config.mcp.launch_servers(),
             goal_resume_request: None,
             target_environment,
             seed_image_environment: worker_runs_in_image(backend),

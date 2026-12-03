@@ -1067,6 +1067,42 @@ Credential bytes travel only in direct controller-to-worker messages. They are
 excluded from the durable event journal and recovery archives. Fingerprints and
 freshness timestamps may appear in logs; credential contents do not.
 
+## MCP servers
+
+A stdio MCP server added with `mj mcp add` is available to every session, not
+one harness profile. This is how a person adds a third-party server such as
+Context7 or a company code index; entries put in a harness profile reach only
+that harness and never Mjolnir's sub-agents or reviewers.
+
+```sh
+mj mcp add context7 -- npx -y @upstash/context7-mcp
+mj mcp add linear --env-from-secret LINEAR_API_KEY -- npx -y mcp-remote https://mcp.linear.app/mcp
+mj mcp list
+mj mcp remove context7
+```
+
+The configuration lives under `[mcp.servers.<name>]` in `config.toml`, with
+`command`, optional `args`, and optional `env`. Environment entries take the
+same literal, `{ from_env = "NAME" }`, and `{ from_secret = "NAME" }` forms as
+a profile, so keys belong in `secrets.toml` rather than the configuration file.
+Names are limited to ASCII letters, digits, `-`, and `_`; `mj-agents`,
+`mj-memory`, `mj-review`, and `mj-claude` are reserved for Mjolnir's servers.
+
+Mjolnir passes a configured server to Codex, DSH, OpenCode, Grok, Muse, and
+Antigravity over ACP, and writes it into the staged `.claude.json` or Kimi
+`mcp.json` for those two harnesses. Sub-agents and reviewer children receive it
+through the same launch configuration. New sessions pick it up automatically;
+apply it to a running session with `mj restart <session>` and to a stopped one
+with `mj resume <session>`. The command must exist on the session's target, so
+a container or SSH session needs the server installed there.
+
+A configured server is the person's, not Mjolnir's: Mjolnir adds no approval
+rule for it. Claude and other harnesses prompt for its tools as they would for
+a server in the profile, and Antigravity does not grant it. Only localhost
+sessions receive the managed `mj` skill, so a container session cannot edit the
+daemon's configuration; make the change from a localhost session or on the
+daemon host.
+
 ## Native session history
 
 A harness writes its own record of a session, such as a Codex rollout under

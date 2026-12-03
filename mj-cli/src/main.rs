@@ -33,6 +33,7 @@ mod ec2;
 mod go;
 mod hints;
 mod import;
+mod mcp;
 mod migrate;
 mod pollers;
 mod session_presentation;
@@ -239,6 +240,8 @@ enum Command {
     Hosts(api_commands::HostsArgs),
     /// Apply a session configuration setting.
     SetConfig(api_commands::SetConfigArgs),
+    /// Add, list, or remove the MCP servers every session receives.
+    Mcp(mcp::McpArgs),
     /// Removed; kept so the old name says what replaced it.
     #[command(hide = true)]
     Close(RemovedCommandArgs),
@@ -1036,6 +1039,7 @@ fn command_name(command: Option<&Command>) -> &'static str {
         Some(Command::Quota(_)) => "quota",
         Some(Command::Hosts(_)) => "hosts",
         Some(Command::SetConfig(_)) => "set-config",
+        Some(Command::Mcp(_)) => "mcp",
         Some(Command::Close(_)) => "close",
         Some(Command::CancelTurn(_)) => "cancel-turn",
     }
@@ -1413,6 +1417,7 @@ async fn run_command(
         Some(Command::SetConfig(args)) => api_commands::set_config(args)
             .await
             .map(|()| DashboardExit::Normal),
+        Some(Command::Mcp(args)) => mcp::run(args).map(|()| DashboardExit::Normal),
         Some(Command::ApiToken) => api_commands::api_token()
             .await
             .map(|()| DashboardExit::Normal),

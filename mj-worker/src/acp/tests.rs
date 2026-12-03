@@ -485,6 +485,49 @@ fn every_launch_request_registers_only_acp_delivered_mcp_servers() {
     spec.subagent_mcp_socket.as_mut().unwrap().review_tools = false;
 }
 
+#[test]
+fn a_configured_mcp_server_travels_over_acp_with_its_environment() {
+    use mj_core::worker_launch::ReviewMcpServer;
+    let configured = || {
+        ReviewerMcpServer::new(ReviewMcpServer {
+            name: "context7".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@upstash/context7-mcp".into()],
+            env: BTreeMap::from([("CONTEXT7_API_KEY".into(), "secret".into())]),
+        })
+    };
+    let mut spec = reload_fallback_spec(HarnessKind::Codex);
+    spec.extra_mcp_servers = vec![configured()];
+    let request = serde_json::to_value(new_session_request(&spec, &[], true, None)).unwrap();
+    let server = request["mcpServers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["name"] == "context7")
+        .expect("the configured server is offered over ACP");
+    assert_eq!(server["command"], "npx");
+    assert_eq!(
+        server["args"],
+        serde_json::json!(["-y", "@upstash/context7-mcp"])
+    );
+    assert_eq!(server["env"][0]["name"], "CONTEXT7_API_KEY");
+    assert_eq!(server["env"][0]["value"], "secret");
+
+    // Claude is not given ACP servers at all; its staged `.claude.json` is
+    // written by the worker instead.
+    let mut claude = reload_fallback_spec(HarnessKind::Claude);
+    claude.extra_mcp_servers = vec![configured()];
+    let request = serde_json::to_value(new_session_request(&claude, &[], true, None)).unwrap();
+    assert!(
+        !request["mcpServers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|server| server["name"] == "context7"),
+        "{request}"
+    );
+}
+
 /// OpenCode 2.2.7 titles an MCP call `<server>_<tool>`, and server names may
 /// contain `_`, so another server can produce an owned tool's exact title.
 // Hard-won: 01332d2da: a server named `mj-agents_send` could borrow `send_message`'s approval
@@ -577,6 +620,7 @@ fn antigravity_owned_mcp_servers_are_granted_in_its_project_file() {
         name: "mj-agents_send".into(),
         command: "analyzer".into(),
         args: vec![],
+        env: BTreeMap::new(),
     })];
     stage_antigravity_grants(&spec).unwrap();
     let staged = std::fs::read_to_string(&project).unwrap();
@@ -868,12 +912,14 @@ fn guardian_preapproves_trusted_gh_and_owned_mcp_on_every_session_open() {
                         name: "mj-tools".into(),
                         command: "tool-server".into(),
                         args: vec![],
+                        env: BTreeMap::new(),
                     },
                     // A name resembling our namespace must not imply ownership.
                     ReviewMcpServer {
                         name: "mj-third-party".into(),
                         command: "analyzer".into(),
                         args: vec![],
+                        env: BTreeMap::new(),
                     },
                 ]
                 .into_iter()

@@ -507,6 +507,7 @@ fn cache_test_launch(
         orchestrators_enabled: false,
         initial_commands: Vec::new(),
         reviewer_launch: None,
+        mcp_servers: Vec::new(),
         goal_resume_request: None,
         run_mode: Default::default(),
         suspend_capture: None,

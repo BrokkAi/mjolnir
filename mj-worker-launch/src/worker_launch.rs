@@ -1339,6 +1339,12 @@ pub fn configure_staged_review_mcp(
                 .expect("the server entry is a JSON object");
             object.insert("type".into(), "stdio".into());
         }
+        if !server.env.is_empty() {
+            entry
+                .as_object_mut()
+                .expect("the server entry is a JSON object")
+                .insert("env".into(), serde_json::json!(server.env));
+        }
         configured.insert(server.name.clone(), entry);
     }
     let mut body = serde_json::to_vec_pretty(&document)?;

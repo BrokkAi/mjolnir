@@ -349,6 +349,7 @@ pub(crate) fn config() -> Config {
     crate::pin_no_color_override_for_test(true);
     Config {
         images: Default::default(),
+        mcp: Default::default(),
         keys: Default::default(),
         jev: Default::default(),
         quota: Default::default(),

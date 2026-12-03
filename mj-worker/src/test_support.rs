@@ -104,6 +104,7 @@ pub(crate) fn launch_config(profile_home: &str) -> mj_core::worker_launch::Worke
         oracle: false,
         initial_commands: Vec::new(),
         reviewer_launch: None,
+        mcp_servers: Vec::new(),
         subagents: mj_core::subagent::SubagentPolicy::Native,
         handback_tool: false,
         subagent_kind: None,

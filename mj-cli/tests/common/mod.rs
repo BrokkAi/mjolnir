@@ -90,6 +90,8 @@ pub struct DaemonStorage {
 }
 
 impl DaemonStorage {
+    // Not every test that includes this module starts a daemon.
+    #[allow(dead_code)]
     pub fn new(directory: tempfile::TempDir, config: PathBuf, data: PathBuf) -> Self {
         Self {
             directory: Some(directory),
