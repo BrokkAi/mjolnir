@@ -2194,11 +2194,12 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 // caches come from exactly the variables the ACP launch sees, with
 // ExcludedEnvironment already removed.
 func harnessSandbox(config *core.WorkerLaunchConfig, launchEnvironment map[string]string) gitHarnessSandbox {
-	roots := append([]string{config.Cwd}, config.AdditionalDirectories...)
-	roots = append(roots, config.WritableDirectories...)
+	gitRoots := append([]string{config.Cwd}, config.AdditionalDirectories...)
+	approvedRoots := append(slices.Clone(gitRoots), config.WritableDirectories...)
 	return gitHarnessSandbox{
-		directories: acpSessionDirectories(config, launchEnvironment),
-		gitRoots:    roots,
+		directories:   acpSessionDirectories(config, launchEnvironment),
+		gitRoots:      gitRoots,
+		approvedRoots: approvedRoots,
 	}
 }
 

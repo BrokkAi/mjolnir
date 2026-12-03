@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -49,7 +51,7 @@ func gitSandboxTestRepositories(t *testing.T) gitSandboxRepositories {
 }
 
 func gitSandboxTestSandbox(gitRoots, directories []string) *gitHarnessSandbox {
-	return &gitHarnessSandbox{directories: directories, gitRoots: gitRoots}
+	return &gitHarnessSandbox{directories: directories, gitRoots: gitRoots, approvedRoots: slices.Clone(gitRoots)}
 }
 
 func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testing.T) {
@@ -61,7 +63,7 @@ func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testi
 	gitDir := filepath.Join(repositories.clone, ".git")
 	worktreeDir := filepath.Join(gitDir, "worktrees/linked")
 
-	targets := resolveGitSandboxTargets([]string{
+	roots := []string{
 		filepath.Join(repositories.clone, "crates/foo"),
 		repositories.clone,
 		repositories.worktree,
@@ -69,7 +71,8 @@ func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testi
 		plain,
 		filepath.Join(repositories.base, "missing"),
 		"relative",
-	})
+	}
+	targets := resolveGitSandboxTargets(roots, roots)
 	// The scratch directory may itself sit inside a repository; the plain
 	// directory resolves to that one, which is not under test.
 	targets = slices.DeleteFunc(targets, func(target gitSandboxTarget) bool {
@@ -135,9 +138,12 @@ func TestCodexProfileGrantsGitDirectoriesAndKeepsHooksAndConfigReadOnly(t *testi
 	// and a worktree its (here absent) `config.worktree`. Other missing
 	// paths (`config.lock`) are not listed: Codex mounts an empty file
 	// there, and an empty `commondir` breaks Git.
+	// The worktrees directory is read-only around the session's own.
 	for _, protected := range []string{
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
+		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
 	} {
@@ -185,18 +191,197 @@ func TestCodexProfileProtectsHooksAndWorktreeConfigThatDoNotExistYet(t *testing.
 	if got, want := profile([]string{repositories.worktree}), sorted(
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
+		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(gitDir, "worktrees"),
 		filepath.Join(worktreeDir, "config.worktree"),
 		filepath.Join(worktreeDir, "commondir"),
 	); !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
 	}
-	// A clone has no `commondir`, and an empty one breaks Git; its
-	// optional files are listed only when they exist.
+	// A clone has no `commondir` (an empty one breaks Git) but may name a
+	// `config.worktree` into being; its existing worktree is protected.
 	if got, want := profile([]string{repositories.clone}), sorted(
 		filepath.Join(gitDir, "hooks"),
 		filepath.Join(gitDir, "config"),
+		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(worktreeDir, "config.worktree"),
+		filepath.Join(worktreeDir, "commondir"),
+		filepath.Join(worktreeDir, "gitdir"),
 	); !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// gitSandboxSiblingFixture is the repositories plus a second linked
+// worktree, `sibling`.
+func gitSandboxSiblingFixture(t *testing.T) (gitSandboxRepositories, string) {
+	t.Helper()
+	repositories := gitSandboxTestRepositories(t)
+	sibling := filepath.Join(repositories.base, "sibling")
+	testSupportGit(repositories.clone, "worktree", "add", "-q", "-b", "sibling", sibling)
+	return repositories, sibling
+}
+
+func gitSandboxClaudeDenials(t *testing.T, home string) []string {
+	t.Helper()
+	settings := gitSandboxClaudeSettings(t, home)
+	var deny []string
+	for _, entry := range settings["sandbox"].(map[string]any)["filesystem"].(map[string]any)["denyWrite"].([]any) {
+		deny = append(deny, entry.(string))
+	}
+	return deny
+}
+
+func TestAWorktreeSessionCannotReachItsSiblingsInCodexOrClaude(t *testing.T) {
+	repositories, _ := gitSandboxSiblingFixture(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	mine := filepath.Join(gitDir, "worktrees/linked")
+	theirs := filepath.Join(gitDir, "worktrees/sibling")
+	// The worktree alone, and a borrowed child whose owner clone is an
+	// approved root but not a place it works in.
+	for _, approved := range [][]string{
+		{repositories.worktree},
+		{repositories.worktree, repositories.clone},
+	} {
+		sandbox := &gitHarnessSandbox{
+			gitRoots:      []string{repositories.worktree},
+			approvedRoots: approved,
+		}
+		config := map[string]any{}
+		if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+			t.Fatal(err)
+		}
+		filesystem := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
+		access := func(path string) any { return filesystem[path] }
+		// Codex lets the child entry beat the read-only directory above.
+		for path, want := range map[string]any{
+			filepath.Join(gitDir, "worktrees"):       "read",
+			mine:                                     "write",
+			filepath.Join(mine, "config.worktree"):   "read",
+			theirs:                                   nil,
+			filepath.Join(gitDir, "config.worktree"): "read",
+		} {
+			if got := access(path); got != want {
+				t.Fatalf("%q with approved %q: %v, want %v", path, approved, got, want)
+			}
+		}
+
+		root := filepath.Join(repositories.base, "worker")
+		home := gitSandboxClaudeHome(t, root)
+		if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+			t.Fatal(err)
+		}
+		deny := gitSandboxClaudeDenials(t, home)
+		for _, denied := range []string{
+			theirs,
+			filepath.Join(mine, "config.worktree"),
+			filepath.Join(mine, "commondir"),
+			filepath.Join(gitDir, "hooks"),
+			filepath.Join(gitDir, "config.worktree"),
+		} {
+			if !slices.Contains(deny, denied) {
+				t.Fatalf("denyWrite %q lacks %s", deny, denied)
+			}
+		}
+		if slices.Contains(deny, mine) {
+			t.Fatalf("denyWrite %q holds the session's own directory", deny)
+		}
+		if err := os.RemoveAll(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestACloneSessionProtectsTheConfigurationAndBacklinksOfExistingWorktrees(t *testing.T) {
+	repositories, _ := gitSandboxSiblingFixture(t)
+	gitDir := filepath.Join(repositories.clone, ".git")
+	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
+
+	config := map[string]any{}
+	if _, err := configureCodexPermissions(config, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	filesystem := config["permissions"].(map[string]any)[codexSandboxProfile].(map[string]any)["filesystem"].(map[string]any)
+	for _, name := range []string{"linked", "sibling"} {
+		for _, file := range []string{"config.worktree", "commondir", "gitdir"} {
+			protected := filepath.Join(gitDir, "worktrees", name, file)
+			if filesystem[protected] != "read" {
+				t.Fatalf("%s: %v", protected, filesystem[protected])
+			}
+		}
+	}
+	// The clone may add worktrees, so their directory stays writable.
+	if _, ok := filesystem[filepath.Join(gitDir, "worktrees")]; ok {
+		t.Fatal("the worktrees directory was listed")
+	}
+
+	root := filepath.Join(repositories.base, "worker")
+	home := gitSandboxClaudeHome(t, root)
+	if err := configureClaudeGitSandbox(root, "session", home, core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
+		t.Fatal(err)
+	}
+	if deny := gitSandboxClaudeDenials(t, home); !slices.Contains(deny, filepath.Join(gitDir, "worktrees/sibling/gitdir")) {
+		t.Fatalf("denyWrite %q", deny)
+	}
+}
+
+func TestAPointerFileThatIsNotARegularFileIsSkippedWithoutBlocking(t *testing.T) {
+	repositories, _ := gitSandboxSiblingFixture(t)
+	workspace := filepath.Join(repositories.base, "workspace")
+	fifo := func(path string) {
+		t.Helper()
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolve := func(roots []string) []gitSandboxTarget {
+		t.Helper()
+		done := make(chan []gitSandboxTarget, 1)
+		go func() { done <- resolveGitSandboxTargets(roots, roots) }()
+		select {
+		case targets := <-done:
+			return targets
+		case <-time.After(10 * time.Second):
+			t.Fatal("a FIFO pointer file blocked the resolver")
+			return nil
+		}
+	}
+
+	// `.git` itself.
+	if err := os.MkdirAll(filepath.Join(workspace, "a"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	fifo(filepath.Join(workspace, "a/.git"))
+	if got := resolve([]string{filepath.Join(workspace, "a")}); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+
+	// `commondir` of a Git directory the workspace made.
+	forged := filepath.Join(workspace, "b")
+	for _, directory := range []string{"fake/objects", "fake/refs"} {
+		if err := os.MkdirAll(filepath.Join(forged, directory), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(forged, "fake/HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(forged, ".git"), []byte("gitdir: fake\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifo(filepath.Join(forged, "fake/commondir"))
+	if got := resolve([]string{forged}); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+
+	// `gitdir` of an external worktree's administrative directory.
+	backlink := filepath.Join(repositories.clone, ".git/worktrees/linked/gitdir")
+	if err := os.Remove(backlink); err != nil {
+		t.Fatal(err)
+	}
+	fifo(backlink)
+	if got := resolve([]string{repositories.worktree}); len(got) != 0 {
+		t.Fatalf("%+v", got)
 	}
 }
 
@@ -240,7 +425,7 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 		}
 		return root
 	}
-	resolve := func(root string) []gitSandboxTarget { return resolveGitSandboxTargets([]string{root}) }
+	resolve := func(root string) []gitSandboxTarget { return resolveGitSandboxTargets([]string{root}, []string{root}) }
 	pointingAt := func(directory string) string { return fmt.Sprintf("gitdir: %s\n", directory) }
 
 	// A directory that is no repository (an `.ssh`).
@@ -305,7 +490,7 @@ func TestAWorkspaceCannotPointTheSandboxAtGitDirectoriesThatAreNotItsOwn(t *test
 	if got := resolve(moved); len(got) != 0 {
 		t.Fatalf("the backlink no longer matches: %+v", got)
 	}
-	trusted := resolveGitSandboxTargets([]string{moved, repositories.clone})
+	trusted := resolveGitSandboxTargets([]string{moved}, []string{moved, repositories.clone})
 	if !slices.ContainsFunc(trusted, func(target gitSandboxTarget) bool {
 		return target.isWorktree && target.gitDir == filepath.Join(repositories.clone, ".git/worktrees/other")
 	}) {
