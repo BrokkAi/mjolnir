@@ -956,6 +956,30 @@ fn clipped_display(value: &str, width: usize) -> String {
 pub struct ChoiceList;
 
 impl ChoiceList {
+    /// Draws only visible rows of a large, uniformly enabled list.
+    pub fn render_windowed<'a, K: Copy + Eq>(
+        frame: &mut Frame<'_>,
+        area: Rect,
+        len: usize,
+        selected: usize,
+        mut row: impl FnMut(usize) -> Line<'a>,
+        form: &mut Form<K>,
+        id: K,
+    ) {
+        let offset = centered_unit_offset(selected, len, usize::from(area.height));
+        form.register(id, ControlKind::ChoiceList { len, selected }, area, true);
+        form.set_list_offset(id, offset);
+        let items = (offset..len.min(offset.saturating_add(usize::from(area.height))))
+            .map(|index| ListItem::new(row(index)))
+            .collect::<Vec<_>>();
+        let mut state = ListState::default().with_selected(Some(selected.saturating_sub(offset)));
+        frame.render_stateful_widget(
+            List::new(items).highlight_style(theme::selection(form.is_focused(id))),
+            area,
+            &mut state,
+        );
+    }
+
     /// Draws and registers a list. The selected row remains metadata in the form until the
     /// screen applies the emitted [`Interaction`](super::Interaction).
     pub fn render<K: Copy + Eq>(
