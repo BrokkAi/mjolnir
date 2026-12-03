@@ -246,10 +246,21 @@ func supportBands(dimensions [4]supportPaneDimensions, sizes [4]supportPaneSize,
 	for index := range bands {
 		pane := dimensions[index].dimensions
 		band := sizedBand(sizes[index].size, pane.minimized, pane.full, pane.standardCap)
-		if sizes[index].pane == SupportPaneNotifications &&
-			sizes[index].size != core.PaneSizeMinimized &&
-			notificationMinimum != nil {
-			band.minimum = *notificationMinimum
+		if dimensions[index].pane == SupportPaneNotifications {
+			switch sizes[index].size {
+			case core.PaneSizeStandard:
+				// A Standard Notifications band is content-independent:
+				// cards and forms appear and vanish without moving any
+				// other band.
+				band = PaneBand{minimum: pane.standardCap, full: pane.standardCap, cap: pane.standardCap}
+			case core.PaneSizeMaximized:
+				// Maximized still grows to the content, with the form's
+				// readable minimum reserved.
+				if notificationMinimum != nil {
+					band.minimum = *notificationMinimum
+				}
+			case core.PaneSizeMinimized:
+			}
 		}
 		bands[index] = band
 	}
@@ -659,9 +670,6 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	proportionalSupportHeight := area.Dy() / 4
 	_, syncing := dashboard.sessionsSyncLabel()
 	notificationsCap := min(max(proportionalSupportHeight, 9), standardSupportPaneHeight)
-	if notificationMinimum != nil {
-		notificationsCap = max(notificationsCap, *notificationMinimum)
-	}
 	dimensions := [4]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
@@ -683,7 +691,9 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			minimized: combinedSummaryRow,
 			full:      notificationFull,
 			// Nine rows fit one line of notification text and the reply
-			// controls.
+			// controls. Standard is fixed at this cap (its minimum, full
+			// and cap in supportBands), so a card or form appearing never
+			// resizes the band or moves the transcript.
 			standardCap: notificationsCap,
 		}},
 	}
