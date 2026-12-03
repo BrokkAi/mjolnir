@@ -641,33 +641,25 @@ fn presentation_from_title(title: &str, tool_kind: ToolKind) -> ToolCallPresenta
 /// `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
 /// `<server>.<tool>`, or Antigravity's `Run mcp_<server>_<tool>` /
 /// `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-/// ` [in_progress]`, which is kept. For any other tool titled `Run <...>`,
-/// the leading `Run ` prefix is stripped. Stored titles and the logic that
-/// matches on them keep the raw spelling.
+/// ` [in_progress]`, which is kept. For any other tool titled `Run <tool>`
+/// (a single tool-name token, optionally followed by a bracketed status),
+/// the leading `Run ` prefix is stripped. Multi-word titles and other
+/// strings are left alone. Stored titles and the logic that matches on them
+/// keep the raw spelling.
 pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = title.trim();
     let (stripped_run, rest) = match trimmed.strip_prefix("Run ") {
-        Some(after) => {
-            let after = after.trim_start();
-            if !after.is_empty() && !after.starts_with('[') {
-                (true, after)
-            } else {
-                (false, trimmed)
-            }
-        }
+        Some(after) => (true, after.trim_start()),
         None => (false, trimmed),
     };
     let (name, suffix) = match rest.split_once(' ') {
         Some((name, tail)) if tail.starts_with('[') => (name, &rest[name.len()..]),
-        Some(_) => {
-            return if stripped_run {
-                rest.into()
-            } else {
-                title.into()
-            };
-        }
+        Some(_) => return title.into(),
         None => (rest, ""),
     };
+    if stripped_run && !is_tool_name_token(name) {
+        return title.into();
+    }
     let tool = name
         .strip_prefix("mcp__")
         .and_then(|rest| rest.split_once("__"))
@@ -690,6 +682,13 @@ pub fn tool_display_title(title: &str) -> std::borrow::Cow<'_, str> {
         None if stripped_run => rest.into(),
         None => title.into(),
     }
+}
+
+fn is_tool_name_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/'))
 }
 
 fn title_source(title: &str) -> String {
@@ -2612,7 +2611,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_display_title_strips_run_prefix_for_all_tools() {
+    fn tool_display_title_strips_run_prefix_for_tool_names_only() {
         for (raw, expected) in [
             ("Run update_steps", "update_steps"),
             (
@@ -2620,7 +2619,7 @@ mod tests {
                 "update_steps [in_progress]",
             ),
             ("Run manage_task", "manage_task"),
-            ("Run cargo test", "cargo test"),
+            ("Run default_api:update_steps", "default_api:update_steps"),
             ("Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"),
             (
                 "Run mcp_mj-agents_spawn_worker [in_progress]",
@@ -2629,6 +2628,12 @@ mod tests {
             ("Run mcp_github_list_issues", "mcp_github_list_issues"),
             ("Run", "Run"),
             ("Run [in_progress]", "Run [in_progress]"),
+            ("Run it?", "Run it?"),
+            (
+                "Run the migration before deployment?",
+                "Run the migration before deployment?",
+            ),
+            ("Run cargo test", "Run cargo test"),
             ("Running: ls -la", "Running: ls -la"),
         ] {
             assert_eq!(tool_display_title(raw), expected, "title: {raw}");
@@ -2652,10 +2657,17 @@ mod tests {
         assert_eq!(repaired.source.text(), "update_steps");
         assert_eq!(repaired.summary_version, TOOL_SUMMARY_VERSION);
 
-        let exec_call = ToolCall::new("exec", "Run cargo test").kind(ToolKind::Execute);
-        let exec_presentation = tool_call_presentation(&exec_call);
-        assert_eq!(exec_presentation.summary, "cargo test");
-        assert_eq!(exec_presentation.source.text(), "cargo test");
+        let question_call =
+            ToolCall::new("question", "Run the migration before deployment?").kind(ToolKind::Other);
+        let question_presentation = tool_call_presentation(&question_call);
+        assert_eq!(
+            question_presentation.summary,
+            "Run the migration before deployment?"
+        );
+        assert_eq!(
+            question_presentation.source.text(),
+            "Run the migration before deployment?"
+        );
     }
 
     #[test]
