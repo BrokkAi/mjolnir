@@ -85,7 +85,7 @@ func (s *ChatState) reviewerAnswerPending(role *string, request *core.Elicitatio
 }
 
 func (s *ChatState) reportReviewRefusal(message string) {
-	s.SetNotice(message)
+	s.reportTurnReviewFailure(message)
 }
 
 func finishReviewerAnswer(chat *ChatState, draft *ChatElicitationDraft, result error) {

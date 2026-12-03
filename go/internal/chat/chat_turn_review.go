@@ -8,6 +8,7 @@ import (
 	"iter"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -15,7 +16,8 @@ import (
 
 // TurnReview is one open review the daemon projected into this conversation.
 type TurnReview struct {
-	view client.RuntimeReviewView
+	view    client.RuntimeReviewView
+	failure *string
 }
 
 func newTurnReview(view client.RuntimeReviewView) TurnReview {
@@ -53,6 +55,16 @@ func (r *TurnReview) pendingElicitations() []reviewerElicitation {
 	return pending
 }
 
+// reportFailure records message as the review's failure, reporting whether
+// that changed anything.
+func (r *TurnReview) reportFailure(message string) bool {
+	if r.failure != nil && *r.failure == message {
+		return false
+	}
+	r.failure = &message
+	return true
+}
+
 // TurnReviewIntent is what a review control asks for. chat.rs re-exports it
 // as TurnReviewRequest.
 type TurnReviewIntent int
@@ -81,8 +93,40 @@ func (s *ChatState) hasTurnReview() bool {
 	return len(s.turnReviews) > 0
 }
 
+// turnReviewFailure keeps review failures visible without showing routine
+// review progress.
+func (s *ChatState) turnReviewFailure() (string, bool) {
+	var failures []string
+	for index := range s.turnReviews {
+		review := &s.turnReviews[index]
+		if review.failure == nil {
+			continue
+		}
+		failure := *review.failure
+		if roots := review.view.RootsLabel(); len(s.turnReviews) > 1 && roots != "" {
+			failure = roots + ": " + failure
+		}
+		failures = append(failures, failure)
+	}
+	if len(failures) == 0 {
+		return "", false
+	}
+	return strings.Join(failures, " · "), true
+}
+
+// reportTurnReviewFailure reports a refusal on the review it is about when
+// exactly one is open; with several, a refusal cannot be tied to one of
+// them, so it is a notice.
+func (s *ChatState) reportTurnReviewFailure(message string) {
+	if len(s.turnReviews) == 1 {
+		s.turnReviews[0].reportFailure(message)
+		return
+	}
+	s.SetNotice(message)
+}
+
 // setTurnReviews replaces the open reviews with the daemon's latest
-// projection.
+// projection. A review that stays open keeps the failure it reported.
 func (s *ChatState) setTurnReviews(views []client.RuntimeReviewView) {
 	s.reviewProjectionKnown = true
 	previous := s.turnReviews

@@ -407,7 +407,8 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 }
 
 // composerFeedback is the status row the composer band shows above its
-// border: shared feedback, then running operations, then the connection.
+// border: shared feedback, then running operations, then the connection,
+// then a review's failure.
 func composerFeedback(chat *ChatState) (string, bool) {
 	if feedback, ok := chat.feedback.Current(); ok {
 		return feedback, true
@@ -427,7 +428,7 @@ func composerFeedback(chat *ChatState) (string, bool) {
 	if chat.connectionFeedback != nil {
 		return *chat.connectionFeedback, true
 	}
-	return "", false
+	return chat.turnReviewFailure()
 }
 
 // promptTitle is the prompt's title text. Only tests use this.

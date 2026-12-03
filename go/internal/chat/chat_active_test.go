@@ -2767,8 +2767,9 @@ func TestGoldenActiveChatRender(t *testing.T) {
 		[]string{activeGoldenRect(chat, SurfaceIdPromptInput{})})
 
 	chat.reportReviewRefusal("Review request refused: repository is already under review")
+	chat.setInput("Continue while the review is open")
 	buffer = activeGoldenBuffer(chat, 100, 24)
-	appendActiveGoldenState(&output, "review refusal remains visible", buffer, nil)
+	appendActiveGoldenState(&output, "review refusal survives composer edit", buffer, nil)
 
 	// Several reviews at once leave the composer free of passive status text.
 	chat = activeTestSnapshotChat()
