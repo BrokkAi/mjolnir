@@ -415,6 +415,40 @@ func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 	}
 }
 
+// Shutdown returns only after every monitor has killed and reaped its
+// process group, so a worker that exits right after leaves no persistent
+// monitor running (Rust kills the group when the runtime drops the task).
+func TestClaudeMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
+	root := t.TempDir()
+	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	defer guard.Shutdown()
+	if _, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+		{Key: "description", Value: "persistent"},
+		{Key: "command", Value: "echo $$ > leader.pid; exec tail -f /dev/null"},
+		{Key: "persistent", Value: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	group := 0
+	for deadline := time.Now().Add(3 * time.Second); group == 0; {
+		if text, err := os.ReadFile(filepath.Join(root, "leader.pid")); err == nil {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil {
+				group = parsed
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no monitor pid")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	guard.Shutdown()
+	if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
+		syscall.Kill(-group, syscall.SIGKILL)
+		t.Fatalf("the monitor's process group %d outlived Shutdown: %v", group, err)
+	}
+}
+
 func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
