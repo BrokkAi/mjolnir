@@ -713,6 +713,7 @@ type AppliedReloadRuntime struct {
 	committed         bool
 	environment       map[string]string
 	subagentMCPSocket *SubagentMcpSocket
+	claudeMCPSocket   *ClaudeMcpSocket
 	managedSubagent   bool
 }
 

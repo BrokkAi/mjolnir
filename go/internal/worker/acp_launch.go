@@ -150,6 +150,13 @@ func readClaudeLoginFingerprint(ctx context.Context, path string) (*string, erro
 	})
 }
 
+// ClaudeMcpSocket is the worker's `mj-claude` utility socket and whether the
+// harness's staged profile already registers the server.
+type ClaudeMcpSocket struct {
+	Path                string
+	ProfileRegistration bool
+}
+
 // SubagentMcpSocket is the worker's sub-agent socket and the `mj-agents`
 // role it backs: a parent delegates through it, a child only hands its
 // report back.
@@ -243,6 +250,7 @@ type LaunchSpec struct {
 	// SubagentMCPSocket is the private Mjolnir socket: parent delegation or
 	// child handback.
 	SubagentMCPSocket *SubagentMcpSocket
+	ClaudeMCPSocket   *ClaudeMcpSocket
 	// BridgeSpecPath is the supervisor spec the bridge command reads, when
 	// this launch has one. It is rewritten from AcceptedConfig before every
 	// bridge start, so a harness that can only take a selector before it
@@ -479,7 +487,26 @@ func extraMCP(spec *LaunchSpec) []schema.McpServer {
 	if server := reviewACPMCP(spec); server != nil {
 		servers = append(servers, *server)
 	}
+	if server := claudeACPMCP(spec); server != nil {
+		servers = append(servers, *server)
+	}
 	return servers
+}
+
+// claudeACPMCP is the `mj-claude` server, when this launch delivers it over
+// ACP rather than through the staged profile.
+func claudeACPMCP(spec *LaunchSpec) *schema.McpServer {
+	socket := spec.ClaudeMCPSocket
+	if socket == nil {
+		return nil
+	}
+	if socket.ProfileRegistration || core.ClaudeMcpCapabilitiesForHarness(spec.Harness).IsEmpty() {
+		return nil
+	}
+	server := stdioMCPServer(approveOwnedMCP(spec, schema.McpServerStdio{
+		Name: core.ClaudeMCPServer, Command: workerExecutable(), Args: core.ClaudeMcpServerArgs(socket.Path, spec.Harness),
+	}))
+	return &server
 }
 
 // workerExecutable is the worker program the MCP servers it hosts run as:
@@ -574,6 +601,11 @@ func ownedACPMCPTools(spec *LaunchSpec) []ownedMcpServerTools {
 	if server := reviewACPMCP(spec); server != nil && server.Stdio != nil {
 		owned = append(owned, ownedMcpServerTools{server: server.Stdio.Name, tools: slices.Clone(core.ReviewMCPTools)})
 	}
+	if server := claudeACPMCP(spec); server != nil && server.Stdio != nil {
+		owned = append(owned, ownedMcpServerTools{
+			server: server.Stdio.Name, tools: core.ClaudeMcpCapabilitiesForHarness(spec.Harness).ToolNames(),
+		})
+	}
 	return owned
 }
 
@@ -598,8 +630,9 @@ const antigravityProjectID = "default-cli-project"
 // ownedMCPServers is every server name Mjolnir may register, so a grant left
 // by an earlier launch for a server this launch no longer registers is
 // removed.
-var ownedMCPServers = [3]string{
+var ownedMCPServers = [4]string{
 	memoryMCPServer,
+	core.ClaudeMCPServer,
 	core.SubagentMCPServer,
 	core.ReviewMCPServer,
 }

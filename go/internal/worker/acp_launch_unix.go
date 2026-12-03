@@ -11,6 +11,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// launchClaudeMcpSocket is the worker's utility socket for a harness that
+// lacks some Claude Code utility tool, nil for one that has them all.
+func launchClaudeMcpSocket(root string, harness core.HarnessKind, profileRegistration bool) *ClaudeMcpSocket {
+	if core.ClaudeMcpCapabilitiesForHarness(harness).IsEmpty() {
+		return nil
+	}
+	return &ClaudeMcpSocket{Path: filepath.Join(root, ClaudeMCPSocket), ProfileRegistration: profileRegistration}
+}
+
 // launchSubagentMcpSocket is the worker's sub-agent socket a launch
 // configuration offers in the given role, nil without one. Initial startup
 // and an in-place reload both build it here.

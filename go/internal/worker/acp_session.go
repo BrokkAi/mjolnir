@@ -1115,6 +1115,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		return SessionRestartReloadLaunchConfig{
 			LaunchConfig:          request.LaunchConfig,
 			SubagentMCPSocket:     request.SubagentMCPSocket,
+			ClaudeMCPSocket:       request.ClaudeMCPSocket,
 			ManagedSubagent:       request.ManagedSubagent,
 			Environment:           request.Environment,
 			Command:               request.Command,
