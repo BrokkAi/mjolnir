@@ -9055,7 +9055,7 @@ func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *t
 			t.Fatalf("protocol 89 accepted %T: %#v", request, body)
 		}
 	}
-	protocol := core.RelayFileAttachmentProtocol
+	protocol := core.RelayProtocolVersion
 	if body := exchange(protocol, present); !reflect.DeepEqual(body, core.RelayResponseBody(core.RelayResponseBodyOk{
 		Payload: core.RelayResponsePayloadAttachmentPresent{Present: false},
 	})) {

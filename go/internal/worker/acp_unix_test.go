@@ -2028,14 +2028,17 @@ func TestDroppingTheConnectionKillsTerminalProcessGroups(t *testing.T) {
 
 // acpTestsAwaitResolution waits for a oneshot command resolution, failing
 // the test when none arrives in time.
-func acpTestsAwaitResolution(t *testing.T, resolution <-chan error, what string) error {
+func acpTestsAwaitResolution(t *testing.T, resolution <-chan ReloadResolution, what string) ReloadResolution {
 	t.Helper()
 	select {
-	case outcome := <-resolution:
+	case outcome, ok := <-resolution:
+		if !ok {
+			t.Fatal(what)
+		}
 		return outcome
 	case <-time.After(30 * time.Second):
 		t.Fatal(what)
-		return nil
+		return ReloadResolution{}
 	}
 }
 
@@ -2091,7 +2094,7 @@ for line in sys.stdin:
 
 	badLaunch := launchConfig(temp)
 	badLaunch.Cwd = filepath.Join(temp, "nonexistent-reload-cwd")
-	resolution := make(chan error, 1)
+	resolution := make(chan ReloadResolution, 1)
 	requests <- CommandRequestReloadLaunchConfig{
 		Environment:           badLaunch.Environment,
 		LaunchConfig:          &badLaunch,
@@ -2099,11 +2102,12 @@ for line in sys.stdin:
 		Resolved:              resolution,
 	}
 
-	err := acpTestsAwaitResolution(t, resolution, "reload reply channel should carry the startup failure")
-	if err == nil {
-		t.Fatal("replacement bridge startup failure must not ack Ok")
+	outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should carry the startup failure")
+	if outcome.Kind != ReloadResolutionRefusedBeforeCommit {
+		t.Fatalf("replacement bridge startup failure must not ack Started: %+v", outcome)
 	}
-	if !strings.Contains(err.Error(), "does not exist") && !strings.Contains(err.Error(), "nonexistent-reload-cwd") {
+	err := outcome.Message
+	if !strings.Contains(err, "does not exist") && !strings.Contains(err, "nonexistent-reload-cwd") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	runtime.abort()
@@ -2154,7 +2158,7 @@ for line in sys.stdin:
 	nextSupervisor := AcpSupervisorSpecFrom(&nextLaunch)
 	nextSupervisor.Command = nextCommand
 	nextSupervisor.Args = slices.Clone(nextArgs)
-	resolution := make(chan error, 1)
+	resolution := make(chan ReloadResolution, 1)
 	requests <- CommandRequestReloadLaunchConfig{
 		Environment:           nextLaunch.Environment,
 		Command:               &nextCommand,
@@ -2163,6 +2167,7 @@ for line in sys.stdin:
 		AdditionalDirectories: []string{},
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: nextSupervisor},
 		OnRestart: &HarnessReloadTransition{
+			commit:                       nil,
 			harness:                      core.HarnessKindClaude,
 			claudeLoginPath:              nil,
 			boundaryMailboxHookAvailable: false,
@@ -2173,7 +2178,7 @@ for line in sys.stdin:
 		Resolved: resolution,
 	}
 
-	var applied chan<- error
+	var applied chan<- reloadOutcome
 	for applied == nil {
 		event, closed, timedOut := acpTestsNext(events, runtime, ioTimeout)
 		if closed || timedOut {
@@ -2198,10 +2203,10 @@ for line in sys.stdin:
 	if _, err := os.Stat(spawned); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("replacement process started before the barrier: %v", err)
 	}
-	applied <- nil
+	applied <- reloadOutcome{}
 
-	if err := acpTestsAwaitResolution(t, resolution, "reload reply channel should resolve"); err != nil {
-		t.Fatalf("replacement bridge should open cleanly: %v", err)
+	if outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should resolve"); outcome.Kind != ReloadResolutionStarted {
+		t.Fatalf("replacement bridge should open cleanly: %+v", outcome)
 	}
 
 	writtenSpec, err := os.ReadFile(supervisorPath)
@@ -2281,7 +2286,7 @@ for line in sys.stdin:
 			config.Environment["MJ_ANTIGRAVITY_HOME"] = home
 			socket.ProfileRegistration = harness == core.HarnessKindCodex
 			reloaded := socket
-			resolution := make(chan error, 1)
+			resolution := make(chan ReloadResolution, 1)
 			requests <- CommandRequestReloadLaunchConfig{
 				LaunchConfig:          &config,
 				SubagentMCPSocket:     &reloaded,
@@ -2290,8 +2295,8 @@ for line in sys.stdin:
 				AdditionalDirectories: []string{},
 				Resolved:              resolution,
 			}
-			if err := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); err != nil {
-				t.Fatal(err)
+			if outcome := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); outcome.Kind != ReloadResolutionStarted {
+				t.Fatalf("%+v", outcome)
 			}
 		}
 		for {

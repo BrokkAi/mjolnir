@@ -761,9 +761,6 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		nativeSessionUsed: nativeSessionUsed,
 	}
 	unlockOpened()
-	if resolved := takePendingReloadAck(sessionOpen.pendingReloadAck); resolved != nil {
-		sendResolution(resolved, nil)
-	}
 	// Drop anything the worker queued for the bridge this one replaced. The
 	// worker dispatches only while it believes the session is configured; it
 	// clears that flag on `HarnessRestarting` and sets it again only after
@@ -860,6 +857,10 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	if err := session.sessionConfigured(); err != nil {
 		return nil, err
 	}
+	if resolved := takePendingReloadAck(sessionOpen.pendingReloadAck); resolved != nil {
+		sendReloadResolution(resolved, ReloadResolution{Kind: ReloadResolutionStarted})
+	}
+
 	if err := session.sessionModesConfigured(); err != nil {
 		return nil, err
 	}
@@ -1783,7 +1784,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestStopBackgroundTask:
 				resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, command.Target, command.Resolved)
 			case CommandRequestReloadLaunchConfig:
-				sendResolution(command.Resolved, errors.New("cannot reload launch configuration while a turn is active"))
+				sendReloadResolution(command.Resolved, reloadResolutionRefused("cannot reload launch configuration while a turn is active"))
 				releaseReloadLeases(command.Leases)
 			}
 		case turnModeRestored:

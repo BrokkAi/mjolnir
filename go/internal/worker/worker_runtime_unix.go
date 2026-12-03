@@ -2190,12 +2190,347 @@ type preparedHarnessEnvironment struct {
 	projectToolsInstall          *projectToolsInstall
 }
 
+// profileCapabilities is what a launch's profile configuration registers in
+// the harness home.
+type profileCapabilities struct {
+	managedSubagent bool
+	subagentRole    *core.SubagentMcpRole
+	reviewTools     bool
+}
+
+// applyProfileConfiguration runs the profile configurators that write the
+// live harness home (Phase B of a staged reload, after the old bridge is
+// retired), then links the build cache configuration. baseEnvironment is
+// the launch's resolved environment without config's overrides. It returns
+// whether the profile registered Mjolnir's MCP servers, whether the
+// boundary mailbox hook is available, and the mailbox delivery mode.
+func applyProfileConfiguration(
+	ctx context.Context,
+	root string,
+	config *core.WorkerLaunchConfig,
+	capabilities profileCapabilities,
+	baseEnvironment map[string]string,
+	status *core.Watch[preparationSnapshot],
+) (profileRegistration bool, boundaryMailboxHookAvailable bool, mailboxDeliveryMode *core.MailboxDeliveryMode, err error) {
+	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
+	credentialHome := func() (string, error) {
+		if credentialsErr != nil {
+			return "", errors.New(credentialsErr.Error())
+		}
+		return credentialsEndpoint.Home, nil
+	}
+	managedSubagent := capabilities.managedSubagent
+	reviewTools := capabilities.reviewTools
+	subagentRole := capabilities.subagentRole
+	// Every launch records its `gh` approval where the selected harness
+	// reads it, and OpenCode's denials apply in every execution policy.
+	{
+		budget, err := preparationStep(ctx, root, status, "command-permissions", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		harness := config.Harness
+		policy := config.ExecutionPolicy
+		// A child, a None choice and a Mjolnir choice all leave delegation to
+		// Mjolnir (or to nobody), so OpenCode's own `subagent` tool goes.
+		denials := openCodeDenials{nativeSubagent: config.Subagents.SuppressesNative()}
+		nativeExplicitEnvironment := maps.Clone(config.Environment)
+		environment := maps.Clone(baseEnvironment)
+		if environment == nil {
+			environment = map[string]string{}
+		}
+		maps.Copy(environment, nativeExplicitEnvironment)
+		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
+			if stepCtx.Err() != nil {
+				return nil, errors.New("preparation cancelled before configuring command permissions")
+			}
+			if err := configureNativeRules(root, sessionID, home, harness, policy, denials, environment); err != nil {
+				return nil, err
+			}
+			retainChangedEnvironment(environment, nativeExplicitEnvironment, baseEnvironment)
+			return environment, nil
+		})
+		if err != nil {
+			return false, false, nil, err
+		}
+	}
+
+	switch {
+	case config.Harness == core.HarnessKindCodex:
+		budget, err := preparationStep(ctx, root, status, "subagent-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		environment := maps.Clone(config.Environment)
+		policy := config.ExecutionPolicy
+		subtleSubagents := config.SubtleSubagents
+		type codexProfile struct {
+			registered  bool
+			environment map[string]string
+			mode        core.MailboxDeliveryMode
+		}
+		configured, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (codexProfile, error) {
+			if stepCtx.Err() != nil {
+				return codexProfile{}, errors.New("preparation cancelled before configuring the Codex profile")
+			}
+			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent)
+			if err != nil {
+				return codexProfile{}, err
+			}
+			// The staged home holds the configuration Codex runs with,
+			// overlay included. An unreadable one fails startup here rather
+			// than guessing a delivery mode.
+			provider, err := core.ReadCodexProvider(home, nil)
+			if err != nil {
+				return codexProfile{}, fmt.Errorf("resolve the Codex provider for mailbox delivery: %w", err)
+			}
+			return codexProfile{registered, environment, core.MailboxDeliveryModeForCodexProvider(provider)}, nil
+		})
+		if err != nil {
+			return false, false, nil, err
+		}
+		config.Environment = configured.environment
+		mailboxDeliveryMode = &configured.mode
+		profileRegistration = configured.registered
+	case config.Harness == core.HarnessKindClaude:
+		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		oracle, orchestratorsEnabled := config.Oracle, config.OrchestratorsEnabled
+		subtleSubagents := config.SubtleSubagents
+		if managedSubagent {
+			// Marketplace refreshes on every child start fetch from Git or
+			// HTTP sources; the child's staged plugins are copied from the
+			// person's profile, which keeps refreshing them. The same switch
+			// stops Claude Code's own updater, which the pinned managed
+			// install does not use.
+			if _, ok := config.Environment["DISABLE_AUTOUPDATER"]; !ok {
+				config.Environment["DISABLE_AUTOUPDATER"] = "1"
+			}
+			// Claude Code otherwise reminds a child that has gone several
+			// steps without text that "the user hasn't heard from you",
+			// prompting status messages nobody reads; the parent sees only
+			// the child's report.
+			if _, ok := config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"]; !ok {
+				config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"] = "false"
+			}
+		}
+		// config.Environment keeps only overrides; the login shell's HOME,
+		// which the harness inherits, is in the base environment.
+		var userHome *string
+		if home, ok := config.Environment["HOME"]; ok {
+			userHome = &home
+		} else if home, ok := baseEnvironment["HOME"]; ok {
+			userHome = &home
+		}
+		type claudeProfile struct {
+			registered           bool
+			mailboxHookAvailable bool
+		}
+		configured, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (claudeProfile, error) {
+			if stepCtx.Err() != nil {
+				return claudeProfile{}, errors.New("preparation cancelled before configuring the Claude profile")
+			}
+			registered, err := configureClaudeSubagentMCP(root, sessionID, home, subagentRole, oracle, orchestratorsEnabled, subtleSubagents, reviewTools)
+			if err != nil {
+				return claudeProfile{}, err
+			}
+			mailboxHookAvailable, err := configureClaudeMailboxHook(root, sessionID, home)
+			if err != nil {
+				return claudeProfile{}, err
+			}
+			if err := excludeDefaultClaudeInstructions(root, sessionID, home, userHome); err != nil {
+				return claudeProfile{}, err
+			}
+			if managedSubagent {
+				if err := configureClaudeSubagentSettings(root, sessionID, home); err != nil {
+					return claudeProfile{}, err
+				}
+			}
+			return claudeProfile{registered, mailboxHookAvailable}, nil
+		})
+		if err != nil {
+			return false, false, nil, fmt.Errorf("prepare Claude profile: %w", err)
+		}
+		boundaryMailboxHookAvailable = configured.mailboxHookAvailable
+		profileRegistration = configured.registered
+	case config.Harness == core.HarnessKindAntigravity:
+		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		available, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (bool, error) {
+			if stepCtx.Err() != nil {
+				return false, errors.New("preparation cancelled before configuring the Antigravity profile")
+			}
+			return configureAntigravityMailboxHook(root, sessionID, home)
+		})
+		if err != nil {
+			return false, false, nil, fmt.Errorf("prepare Antigravity profile: %w", err)
+		}
+		boundaryMailboxHookAvailable = available
+		mode := core.MailboxDeliveryModeTurnBoundary
+		if available {
+			mode = core.MailboxDeliveryModeToolBoundary
+		}
+		mailboxDeliveryMode = &mode
+		// Antigravity receives its MCP servers through ACP.
+		profileRegistration = false
+	case config.Harness == core.HarnessKindOpenCode:
+		budget, err := preparationStep(ctx, root, status, "mailbox-plugin", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		environment := maps.Clone(config.Environment)
+		// Under configured approvals the Mjolnir guardian answers OpenCode's
+		// permission requests, and its hook makes OpenCode ask.
+		var guardianRoots []string
+		if config.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
+			guardianRoots = append([]string{config.Cwd}, config.AdditionalDirectories...)
+		}
+		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
+			if stepCtx.Err() != nil {
+				return nil, errors.New("preparation cancelled before configuring the OpenCode mailbox plugin")
+			}
+			if err := configureOpencodeMailboxHook(root, environment); err != nil {
+				return nil, err
+			}
+			if guardianRoots != nil {
+				if err := configureOpencodeGuardian(root, guardianRoots, environment); err != nil {
+					return nil, err
+				}
+			}
+			return environment, nil
+		})
+		if err != nil {
+			return false, false, nil, err
+		}
+		// OpenCode receives its MCP servers through ACP.
+		profileRegistration = false
+	case config.Harness == core.HarnessKindKimi && subagentRole != nil:
+		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		role := *subagentRole
+		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+			if stepCtx.Err() != nil {
+				return struct{}{}, errors.New("preparation cancelled before configuring the Kimi profile")
+			}
+			return struct{}{}, configureKimiSubagentMCP(root, sessionID, home, role, reviewTools)
+		}); err != nil {
+			return false, false, nil, err
+		}
+		profileRegistration = true
+	}
+	cacheEnvironment := maps.Clone(baseEnvironment)
+	if cacheEnvironment == nil {
+		cacheEnvironment = map[string]string{}
+	}
+	maps.Copy(cacheEnvironment, config.Environment)
+	if err := linkBuildCacheConfiguration(ctx, cacheEnvironment); err != nil {
+		return false, false, nil, err
+	}
+	return profileRegistration, boundaryMailboxHookAvailable, mailboxDeliveryMode, nil
+}
+
+// applyProfileEnvironmentDelta carries what the profile configurators
+// changed in config's environment (since before) into a prepared launch's
+// environment and its supervisor spec, and keeps the excluded variables out
+// of both.
+func applyProfileEnvironmentDelta(config *core.WorkerLaunchConfig, before map[string]string, environment map[string]string, spec *AcpSupervisorSpec) {
+	if spec.Environment == nil {
+		spec.Environment = map[string]string{}
+	}
+	for name := range before {
+		if _, ok := config.Environment[name]; !ok {
+			delete(environment, name)
+			delete(spec.Environment, name)
+		}
+	}
+	for name, value := range config.Environment {
+		if previous, ok := before[name]; !ok || previous != value {
+			environment[name] = value
+			spec.Environment[name] = value
+		}
+	}
+	for _, name := range append(slices.Clone(config.ExcludedEnvironment), core.FastinoKeyEnvironment) {
+		delete(environment, name)
+		delete(spec.Environment, name)
+	}
+}
+
 // prepareHarnessEnvironment builds the process environment and its
-// worker-owned files for every primary harness launch, including a
-// replacement of the bridge in a running worker (status nil). ctx is the
-// preparation's cancellation token. The returned launch owns its runtime
-// leases.
+// worker-owned files for every primary harness launch (status non-nil at
+// worker startup): the private preparation, then the profile configurators.
+// ctx is the preparation's cancellation token. The returned launch owns its
+// runtime leases.
 func prepareHarnessEnvironment(
+	ctx context.Context,
+	root string,
+	config *core.WorkerLaunchConfig,
+	relay *RelayCell,
+	status *core.Watch[preparationSnapshot],
+	recordLaunchBaseline bool,
+) (*preparedHarnessEnvironment, error) {
+	prepared, err := prepareHarnessPrivate(ctx, root, config, relay, status, recordLaunchBaseline)
+	if err != nil {
+		return nil, err
+	}
+	before := maps.Clone(config.Environment)
+	registered, boundary, mailbox, err := applyProfileConfiguration(ctx, root, config, profileCapabilities{
+		managedSubagent: prepared.managedSubagent,
+		subagentRole:    prepared.subagentRole,
+		reviewTools:     config.ReviewTools(),
+	}, prepared.launch.environment, status)
+	if err != nil {
+		// Rust drops the prepared launch: its leases and Git setup go.
+		prepared.launch.Release()
+		if prepared.gitSetup != nil {
+			prepared.gitSetup.remove()
+		}
+		return nil, err
+	}
+	applyProfileEnvironmentDelta(config, before, prepared.launch.environment, &prepared.launch.Spec)
+	prepared.profileRegistration = registered
+	prepared.boundaryMailboxHookAvailable = boundary
+	prepared.mailboxDeliveryMode = mailbox
+	return prepared, nil
+}
+
+// prepareHarnessPrivate is the part of a harness launch's preparation that
+// writes nothing into the live profile home or worker root files a running
+// harness reads (Phase A of a staged reload): the environment, the Git setup
+// generation, and the resolved harness launch. The profile configurators run
+// afterwards, in applyProfileConfiguration. ctx is the preparation's
+// cancellation token. The returned launch owns its runtime leases.
+func prepareHarnessPrivate(
 	ctx context.Context,
 	root string,
 	config *core.WorkerLaunchConfig,
@@ -2223,16 +2558,9 @@ func prepareHarnessEnvironment(
 	}
 	managedSubagent := config.IsManagedSubagent()
 	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
-	reviewTools := config.ReviewTools()
 	var subagentRole *core.SubagentMcpRole
 	if role, ok := config.SubagentMCPRole(); ok {
 		subagentRole = &role
-	}
-	credentialHome := func() (string, error) {
-		if credentialsErr != nil {
-			return "", errors.New(credentialsErr.Error())
-		}
-		return credentialsEndpoint.Home, nil
 	}
 	loginBudget, err := preparationStep(ctx, root, status, "login-resolve", localPreparationStepTimeout)
 	if err != nil {
@@ -2340,44 +2668,6 @@ func prepareHarnessEnvironment(
 	// exports.
 	config.Environment = maps.Clone(sessionEnvironment)
 
-	// Every launch records its `gh` approval where the selected harness
-	// reads it, and OpenCode's denials apply in every execution policy.
-	{
-		budget, err := preparationStep(ctx, root, status, "command-permissions", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		home, err := credentialHome()
-		if err != nil {
-			return nil, err
-		}
-		sessionID := config.SessionID
-		harness := config.Harness
-		policy := config.ExecutionPolicy
-		// A child, a None choice and a Mjolnir choice all leave delegation to
-		// Mjolnir (or to nobody), so OpenCode's own `subagent` tool goes.
-		denials := openCodeDenials{nativeSubagent: config.Subagents.SuppressesNative()}
-		nativeExplicitEnvironment := maps.Clone(config.Environment)
-		environment := maps.Clone(baseEnvironment)
-		if environment == nil {
-			environment = map[string]string{}
-		}
-		maps.Copy(environment, nativeExplicitEnvironment)
-		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
-			if stepCtx.Err() != nil {
-				return nil, errors.New("preparation cancelled before configuring command permissions")
-			}
-			if err := configureNativeRules(root, sessionID, home, harness, policy, denials, environment); err != nil {
-				return nil, err
-			}
-			retainChangedEnvironment(environment, nativeExplicitEnvironment, baseEnvironment)
-			return environment, nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	if recordRawLaunch && recordLaunchBaseline {
 		budget, err := preparationStep(ctx, root, status, "raw-launch-record", localPreparationStepTimeout)
 		if err != nil {
@@ -2401,198 +2691,6 @@ func prepareHarnessEnvironment(
 		}
 	}
 
-	boundaryMailboxHookAvailable := false
-	var mailboxDeliveryMode *core.MailboxDeliveryMode
-	profileRegistration := false
-	switch {
-	case config.Harness == core.HarnessKindCodex:
-		budget, err := preparationStep(ctx, root, status, "subagent-profile", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		home, err := credentialHome()
-		if err != nil {
-			return nil, err
-		}
-		sessionID := config.SessionID
-		environment := maps.Clone(config.Environment)
-		policy := config.ExecutionPolicy
-		subtleSubagents := config.SubtleSubagents
-		type codexProfile struct {
-			registered  bool
-			environment map[string]string
-			mode        core.MailboxDeliveryMode
-		}
-		configured, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (codexProfile, error) {
-			if stepCtx.Err() != nil {
-				return codexProfile{}, errors.New("preparation cancelled before configuring the Codex profile")
-			}
-			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent)
-			if err != nil {
-				return codexProfile{}, err
-			}
-			// The staged home holds the configuration Codex runs with,
-			// overlay included. An unreadable one fails startup here rather
-			// than guessing a delivery mode.
-			provider, err := core.ReadCodexProvider(home, nil)
-			if err != nil {
-				return codexProfile{}, fmt.Errorf("resolve the Codex provider for mailbox delivery: %w", err)
-			}
-			return codexProfile{registered, environment, core.MailboxDeliveryModeForCodexProvider(provider)}, nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		config.Environment = configured.environment
-		mailboxDeliveryMode = &configured.mode
-		profileRegistration = configured.registered
-	case config.Harness == core.HarnessKindClaude:
-		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		home, err := credentialHome()
-		if err != nil {
-			return nil, err
-		}
-		sessionID := config.SessionID
-		oracle, orchestratorsEnabled := config.Oracle, config.OrchestratorsEnabled
-		subtleSubagents := config.SubtleSubagents
-		if managedSubagent {
-			// Marketplace refreshes on every child start fetch from Git or
-			// HTTP sources; the child's staged plugins are copied from the
-			// person's profile, which keeps refreshing them. The same switch
-			// stops Claude Code's own updater, which the pinned managed
-			// install does not use.
-			if _, ok := config.Environment["DISABLE_AUTOUPDATER"]; !ok {
-				config.Environment["DISABLE_AUTOUPDATER"] = "1"
-			}
-			// Claude Code otherwise reminds a child that has gone several
-			// steps without text that "the user hasn't heard from you",
-			// prompting status messages nobody reads; the parent sees only
-			// the child's report.
-			if _, ok := config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"]; !ok {
-				config.Environment["CLAUDE_CODE_SILENT_TURN_REMINDER"] = "false"
-			}
-		}
-		// config.Environment keeps only overrides; the login shell's HOME,
-		// which the harness inherits, is in the base environment.
-		var userHome *string
-		if home, ok := config.Environment["HOME"]; ok {
-			userHome = &home
-		} else if home, ok := baseEnvironment["HOME"]; ok {
-			userHome = &home
-		}
-		type claudeProfile struct {
-			registered           bool
-			mailboxHookAvailable bool
-		}
-		configured, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (claudeProfile, error) {
-			if stepCtx.Err() != nil {
-				return claudeProfile{}, errors.New("preparation cancelled before configuring the Claude profile")
-			}
-			registered, err := configureClaudeSubagentMCP(root, sessionID, home, subagentRole, oracle, orchestratorsEnabled, subtleSubagents, reviewTools)
-			if err != nil {
-				return claudeProfile{}, err
-			}
-			mailboxHookAvailable, err := configureClaudeMailboxHook(root, sessionID, home)
-			if err != nil {
-				return claudeProfile{}, err
-			}
-			if err := excludeDefaultClaudeInstructions(root, sessionID, home, userHome); err != nil {
-				return claudeProfile{}, err
-			}
-			if managedSubagent {
-				if err := configureClaudeSubagentSettings(root, sessionID, home); err != nil {
-					return claudeProfile{}, err
-				}
-			}
-			return claudeProfile{registered, mailboxHookAvailable}, nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("prepare Claude profile: %w", err)
-		}
-		boundaryMailboxHookAvailable = configured.mailboxHookAvailable
-		profileRegistration = configured.registered
-	case config.Harness == core.HarnessKindAntigravity:
-		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		home, err := credentialHome()
-		if err != nil {
-			return nil, err
-		}
-		sessionID := config.SessionID
-		available, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (bool, error) {
-			if stepCtx.Err() != nil {
-				return false, errors.New("preparation cancelled before configuring the Antigravity profile")
-			}
-			return configureAntigravityMailboxHook(root, sessionID, home)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("prepare Antigravity profile: %w", err)
-		}
-		boundaryMailboxHookAvailable = available
-		mode := core.MailboxDeliveryModeTurnBoundary
-		if available {
-			mode = core.MailboxDeliveryModeToolBoundary
-		}
-		mailboxDeliveryMode = &mode
-		// Antigravity receives its MCP servers through ACP.
-		profileRegistration = false
-	case config.Harness == core.HarnessKindOpenCode:
-		budget, err := preparationStep(ctx, root, status, "mailbox-plugin", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		environment := maps.Clone(config.Environment)
-		// Under configured approvals the Mjolnir guardian answers OpenCode's
-		// permission requests, and its hook makes OpenCode ask.
-		var guardianRoots []string
-		if config.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
-			guardianRoots = append([]string{config.Cwd}, config.AdditionalDirectories...)
-		}
-		config.Environment, err = boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (map[string]string, error) {
-			if stepCtx.Err() != nil {
-				return nil, errors.New("preparation cancelled before configuring the OpenCode mailbox plugin")
-			}
-			if err := configureOpencodeMailboxHook(root, environment); err != nil {
-				return nil, err
-			}
-			if guardianRoots != nil {
-				if err := configureOpencodeGuardian(root, guardianRoots, environment); err != nil {
-					return nil, err
-				}
-			}
-			return environment, nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		// OpenCode receives its MCP servers through ACP.
-		profileRegistration = false
-	case config.Harness == core.HarnessKindKimi && subagentRole != nil:
-		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		home, err := credentialHome()
-		if err != nil {
-			return nil, err
-		}
-		sessionID := config.SessionID
-		role := *subagentRole
-		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-			if stepCtx.Err() != nil {
-				return struct{}{}, errors.New("preparation cancelled before configuring the Kimi profile")
-			}
-			return struct{}{}, configureKimiSubagentMCP(root, sessionID, home, role, reviewTools)
-		}); err != nil {
-			return nil, err
-		}
-		profileRegistration = true
-	}
 	if status != nil && config.PreparesReview() {
 		budget, err := preparationStep(ctx, root, status, "review-gate", localPreparationStepTimeout)
 		if err != nil {
@@ -2662,7 +2760,7 @@ func prepareHarnessEnvironment(
 	freezeHandoff := newStepHandoff((*gitSetup).remove)
 	preparedHarness, err := boundedPreparationStep(ctx, &harnessBudget, func(ctx context.Context) (*PreparedHarnessLaunch, error) {
 		defer freezeHandoff.deliver(freezing)
-		prepared, err := PrepareHarnessLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
+		prepared, err := prepareHarnessPrivateLaunch(ctx, config.Harness, config.HarnessRuntime, config.ExecutionPolicy, primarySupervisorSpec(config))
 		if err != nil {
 			return nil, err
 		}
@@ -2700,14 +2798,11 @@ func prepareHarnessEnvironment(
 	accepted := setup
 	setup = nil
 	return &preparedHarnessEnvironment{
-		launch:                       preparedHarness,
-		gitSetup:                     accepted,
-		profileRegistration:          profileRegistration,
-		managedSubagent:              managedSubagent,
-		subagentRole:                 subagentRole,
-		boundaryMailboxHookAvailable: boundaryMailboxHookAvailable,
-		mailboxDeliveryMode:          mailboxDeliveryMode,
-		projectToolsInstall:          projectToolsPlanned,
+		launch:              preparedHarness,
+		gitSetup:            accepted,
+		managedSubagent:     managedSubagent,
+		subagentRole:        subagentRole,
+		projectToolsInstall: projectToolsPlanned,
 	}, nil
 }
 
@@ -3954,10 +4049,60 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 	}
 }
 
+// committedReloadAction is what the coordinator does to a reload at its
+// HarnessRestarting, once the old bridge is retired: commit and apply a
+// staged candidate (a non-empty pending.CandidateID) or publish the legacy
+// launch, then run the profile configurators and write the supervisor spec.
+//
+// gitSetup is the reload's Git setup generation. Rust drops the action, and
+// with it the TempDir, wherever the reload is discarded; here the
+// coordinator claims the action before using it, and the requester discards
+// one nobody claimed once the reload has ended.
+type committedReloadAction struct {
+	root           string
+	capabilities   profileCapabilities
+	pending        core.PendingInPlaceReload
+	launchConfig   core.WorkerLaunchConfig
+	diskLaunch     core.WorkerLaunchConfig
+	environment    map[string]string
+	supervisorSpec AcpSupervisorSpec
+
+	mu       sync.Mutex
+	gitSetup *gitSetup
+	settled  bool
+}
+
+// claim hands the Git setup to the coordinator, once; false when the
+// requester already discarded the action.
+func (a *committedReloadAction) claim() (*gitSetup, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.settled {
+		return nil, false
+	}
+	a.settled = true
+	setup := a.gitSetup
+	a.gitSetup = nil
+	return setup, true
+}
+
+// discard removes the Git setup of an action the coordinator never claimed.
+func (a *committedReloadAction) discard() {
+	a.mu.Lock()
+	setup := a.gitSetup
+	a.gitSetup = nil
+	a.settled = true
+	a.mu.Unlock()
+	if setup != nil {
+		setup.remove()
+	}
+}
+
 // HarnessReloadTransition is the harness state an in-place restart installs.
 // The coordinator applies it at the restart's HarnessRestarting, after the
 // old harness's state is retired and before the replacement bridge starts.
 type HarnessReloadTransition struct {
+	commit                       *committedReloadAction
 	harness                      core.HarnessKind
 	claudeLoginPath              *string
 	boundaryMailboxHookAvailable bool
@@ -4028,14 +4173,39 @@ func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
 	return HarnessTurnPolicyDisabled
 }
 
+// reloadErrorResponse answers a reload that ended without starting its
+// harness: a failure after the candidate was committed is recorded on the
+// hold and answered as ReloadFailedAfterCommit, any other as InvalidState.
+func reloadErrorResponse(relay *RelayCell, operationID, message string) core.RelayResponseBody {
+	resolution, err := reloadFailureResolution(relay, message)
+	switch {
+	case err != nil:
+		return core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal,
+			fmt.Sprintf("%s; persist reload failure: %v", message, err), false,
+			core.RelayErrorDetailReloadFailedAfterCommit{OperationID: operationID})}
+	case resolution.Kind == ReloadResolutionFailedAfterCommit:
+		return core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInternal,
+			resolution.Message, false, core.RelayErrorDetailReloadFailedAfterCommit{OperationID: operationID})}
+	}
+	return compactionError(core.RelayErrorCodeInvalidState, message)
+}
+
 // restartHarnessInPlaceResponse answers RestartHarnessInPlace: it restarts
 // only the harness bridge under the updated launch configuration while the
-// in-place move hold of the operation holds dispatch.
+// in-place move hold of the operation holds dispatch. From protocol 91 the
+// launch is the staged candidate's, committed by the coordinator at the
+// restart's HarnessRestarting.
 // preparationStatus is the preparation watch a lazily started sub-agent
 // socket is published through; nil without one (Rust's preparation_tx).
 func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *core.Watch[preparationSnapshot]) core.RelayResponseEnvelope {
-	if body := core.RelayProtocolRejection(&envelope); body != nil {
-		return core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: body}
+	// Retain the pre-staging handler contract while old reload callers
+	// migrate.
+	legacyReload := envelope.ProtocolVersion >= core.RelayInPlaceMoveProtocol &&
+		envelope.ProtocolVersion < core.RelayStagedInPlaceReloadProtocol
+	if !legacyReload {
+		if body := core.RelayProtocolRejection(&envelope); body != nil {
+			return core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: body}
+		}
 	}
 	protocolVersion, requestID := envelope.ProtocolVersion, envelope.RequestID
 	request, ok := envelope.Request.(core.RelayRequestRestartHarnessInPlace)
@@ -4048,6 +4218,18 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	if commands == nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState,
 			"session is closed; no ACP runtime can restart the harness in place"))
+	}
+	staged := protocolVersion >= core.RelayStagedInPlaceReloadProtocol
+	if staged {
+		var validation error
+		if request.CandidateID == nil {
+			validation = errors.New("staged reload requires candidate_id")
+		} else {
+			_, validation = validateReloadCandidate(relayRoot, *request.CandidateID, request.OperationID, request.ExpectedStoreID)
+		}
+		if validation != nil {
+			return answer(compactionError(core.RelayErrorCodeInvalidState, validation.Error()))
+		}
 	}
 	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart "+request.OperationID)
 	if busy != nil {
@@ -4070,7 +4252,15 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	defer restartGuard.Close()
 	launchConfig := request.LaunchConfig
-	persistedLaunchConfig := request.LaunchConfig
+	if staged {
+		path := filepath.Join(relayRoot, core.ReloadCandidatesDir, *request.CandidateID, "launch.json")
+		launch, err := core.WorkerLaunchConfigRead(path)
+		if err != nil {
+			return answer(compactionError(core.RelayErrorCodeInvalidState, "read candidate launch: "+err.Error()))
+		}
+		launchConfig = launch
+	}
+	diskLaunch := launchConfig
 	startupDirectory, getwdErr := os.Getwd()
 	if getwdErr != nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState, fmt.Sprintf("resolve worker startup directory: %v", getwdErr)))
@@ -4085,30 +4275,23 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		err         error
 	}
 	preparation := preparationWriterTrack(ctx, writer, func(prepCtx context.Context) preparedEnvironment {
-		environment, err := prepareHarnessEnvironment(prepCtx, relayRoot, &launchConfig, relay, nil, false)
+		environment, err := prepareHarnessPrivate(prepCtx, relayRoot, &launchConfig, relay, nil, false)
 		return preparedEnvironment{environment, err}
 	})
 	if preparation.err != nil {
-		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("prepare updated harness launch: %v", preparation.err)))
+		return answer(compactionError(core.RelayErrorCodeInvalidState, fmt.Sprintf("prepare updated harness launch: %v", preparation.err)))
 	}
 	environment := preparation.environment
-	// The candidate Git setup is removed unless the reload is accepted and
-	// it is published; the running harness keeps its own.
-	candidateGitSetup := environment.gitSetup
-	defer func() {
-		if candidateGitSetup != nil {
-			candidateGitSetup.remove()
-		}
-	}()
 	prepared := environment.launch
-	boundaryMailboxHookAvailable := environment.boundaryMailboxHookAvailable
-	updatedMailboxDeliveryMode := environment.mailboxDeliveryMode
 	// A worker started without a sub-agent socket starts it now, once the
 	// launch is prepared, so a reload that brings in sub-agent tools finds it.
 	if environment.subagentRole != nil {
 		if _, err := shared.ensureServing(core.CurrentRuntime(), relayRoot, relay, launchConfig.Harness,
 			launchConfig.SubagentKind, preparationStatus); err != nil {
 			prepared.Release()
+			if environment.gitSetup != nil {
+				environment.gitSetup.remove()
+			}
 			return answer(compactionError(core.RelayErrorCodeInvalidState, "start sub-agent socket: "+err.Error()))
 		}
 	}
@@ -4118,10 +4301,36 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness
+	candidateID := ""
+	if request.CandidateID != nil {
+		candidateID = *request.CandidateID
+	}
+	action := &committedReloadAction{
+		root: relayRoot,
+		capabilities: profileCapabilities{
+			managedSubagent: environment.managedSubagent,
+			subagentRole:    environment.subagentRole,
+			reviewTools:     launchConfig.ReviewTools(),
+		},
+		pending: core.PendingInPlaceReload{
+			OperationID:     restartGuard.operationID,
+			ExpectedStoreID: restartGuard.expectedStoreID,
+			CandidateID:     candidateID,
+		},
+		gitSetup:       environment.gitSetup,
+		launchConfig:   launchConfig,
+		diskLaunch:     diskLaunch,
+		environment:    maps.Clone(prepared.environment),
+		supervisorSpec: prepared.Spec,
+	}
+	// The coordinator edits its own copy of the spec's environment (Rust
+	// clones the spec); the reload below carries the prepared one.
+	action.supervisorSpec.Environment = maps.Clone(prepared.Spec.Environment)
 	transition := &HarnessReloadTransition{
+		commit:                       action,
 		harness:                      updatedHarness,
-		boundaryMailboxHookAvailable: boundaryMailboxHookAvailable,
-		mailboxDeliveryMode:          updatedMailboxDeliveryMode,
+		boundaryMailboxHookAvailable: environment.boundaryMailboxHookAvailable,
+		mailboxDeliveryMode:          environment.mailboxDeliveryMode,
 		credentials:                  updatedCredentials,
 		sharedCredentials:            credentials,
 	}
@@ -4131,7 +4340,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		}
 	}
 	writer.gate.setStep("reload harness", time.Now())
-	resolved := make(chan error, 1)
+	resolved := make(chan ReloadResolution, 1)
 	reload := CommandRequestReloadLaunchConfig{
 		SubagentMCPSocket: launchSubagentMcpSocket(relayRoot, &launchConfig, environment.subagentRole,
 			environment.profileRegistration),
@@ -4146,60 +4355,27 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	if err := commands.send(ctx, reload); err != nil {
 		prepared.Release()
-		return answer(compactionError(core.RelayErrorCodeInvalidState, "ACP runtime is unavailable for in-place harness restart"))
+		action.discard()
+		return answer(reloadErrorResponse(relay, restartGuard.operationID, "ACP runtime is unavailable for in-place harness restart"))
 	}
-	var resolution error
+	var resolution ReloadResolution
 	var resolutionOK bool
 	select {
 	case resolution, resolutionOK = <-resolved:
 	case <-ctx.Done():
-	}
-	if !resolutionOK {
-		return answer(compactionError(core.RelayErrorCodeInvalidState,
-			"ACP runtime stopped before completing in-place harness restart"))
-	}
-	if resolution != nil {
-		return answer(compactionError(core.RelayErrorCodeInvalidState, resolution.Error()))
-	}
-	guard = relay.Lock()
-	loginIdentity := guard.loginIdentity
-	guard.Unlock()
-	if updatedEndpointErr == nil {
-		if err := observeInitialLogin(ctx, &updatedEndpoint, loginIdentity); err != nil {
-			if ctx.Err() != nil {
-				// Aborted at the login read: Rust drops the request there,
-				// so nothing is published and the restart guard cancels.
-				return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
-			}
-			slog.Warn("could not read staged login after in-place harness restart", "error", err)
-		}
-	} else {
-		loginIdentity.observeFile(nil)
-	}
-	writer.gate.setStep("publish harness launch", time.Now())
-	accepted := candidateGitSetup
-	candidateGitSetup = nil
-	persistErr := preparationWriterTrack(ctx, writer, func(context.Context) error {
-		if err := publishGitSetup(relayRoot, accepted); err != nil {
-			return err
-		}
-		if persistedLaunchConfig.NoGithubCredentials {
-			if err := core.RemoveGithubToken(filepath.Join(relayRoot, "github-token")); err != nil {
-				return err
-			}
-		}
-		if err := persistedLaunchConfig.Write(filepath.Join(relayRoot, "launch.json")); err != nil {
-			return fmt.Errorf("persist updated launch.json: %w", err)
-		}
-		return nil
-	})
-	if persistErr != nil {
-		return answer(compactionError(core.RelayErrorCodeInternal, persistErr.Error()))
-	}
-	if ctx.Err() != nil {
-		// Aborted while publishing: Rust drops the request at that await,
-		// before the restart is recorded complete.
+		// Aborted while the reload is in flight: Rust drops the request
+		// there, and the reload stays the coordinator's to apply or drop.
 		return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
+	}
+	if !resolutionOK || resolution.Kind != ReloadResolutionStarted {
+		// The reload has ended: a transition the coordinator did not claim
+		// will not be applied.
+		action.discard()
+		message := "ACP runtime stopped before completing in-place harness restart"
+		if resolutionOK {
+			message = resolution.Message
+		}
+		return answer(reloadErrorResponse(relay, restartGuard.operationID, message))
 	}
 	if err := restartGuard.complete(); err != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("persist in-place harness restart state: %v", err)))

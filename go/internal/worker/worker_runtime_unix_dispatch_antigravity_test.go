@@ -1257,6 +1257,7 @@ func (f *antigravityReloadFixture) reload(t *testing.T, harness core.HarnessKind
 	t.Helper()
 	endpoint := antigravityDispatchCredentialEndpoint(harness, home)
 	reload, applied := newHarnessReload(&HarnessReloadTransition{
+		commit:                       nil,
 		harness:                      harness,
 		claudeLoginPath:              nil,
 		mailboxDeliveryMode:          nil,
@@ -1268,9 +1269,9 @@ func (f *antigravityReloadFixture) reload(t *testing.T, harness core.HarnessKind
 		t.Fatal(err)
 	}
 	select {
-	case err := <-applied:
-		if err != nil {
-			t.Fatal(err)
+	case outcome := <-applied:
+		if outcome.failure != nil {
+			t.Fatal(outcome.failure.Message)
 		}
 	case <-time.After(antigravityDispatchWaitTimeout):
 		t.Fatal("timed out waiting for the reload")
@@ -1520,7 +1521,8 @@ func TestAntigravityInPlaceReloadDrainsOldStopBeforeRetiringItsWork(t *testing.T
 	monitors := &taskMonitors{}
 	reloadDone := make(chan error, 1)
 	go func() {
-		reloadDone <- applyHarnessReloadTransition(relay, monitors, &HarnessReloadTransition{
+		_, err := applyHarnessReloadTransition(context.Background(), relay, monitors, &HarnessReloadTransition{
+			commit:                       nil,
 			harness:                      core.HarnessKindAntigravity,
 			claudeLoginPath:              nil,
 			boundaryMailboxHookAvailable: false,
@@ -1528,6 +1530,7 @@ func TestAntigravityInPlaceReloadDrainsOldStopBeforeRetiringItsWork(t *testing.T
 			credentials:                  newEndpoint,
 			sharedCredentials:            credentials,
 		})
+		reloadDone <- err
 	}()
 	antigravityDispatchAwait(t, "the reload to wait for the credential write lock", func() bool {
 		if credentials.mu.TryRLock() {
@@ -2040,7 +2043,8 @@ func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoin
 	if epoch := antigravityDispatchReceive(t, reply); epoch != nil {
 		t.Fatalf("the detached scan answered %d", *epoch)
 	}
-	if err := applyHarnessReloadTransition(relay, monitors, &HarnessReloadTransition{
+	if _, err := applyHarnessReloadTransition(context.Background(), relay, monitors, &HarnessReloadTransition{
+		commit:            nil,
 		harness:           core.HarnessKindClaude,
 		credentials:       antigravityDispatchCredentialEndpoint(core.HarnessKindClaude, filepath.Join(temp, "claude")),
 		sharedCredentials: newSharedCredentials(antigravityDispatchCredentialEndpoint(core.HarnessKindAntigravity, temp)),

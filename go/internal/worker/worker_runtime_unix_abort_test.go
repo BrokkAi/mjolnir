@@ -12,6 +12,7 @@ package worker
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -316,135 +317,94 @@ func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 	assertNoDispatchWake(t, wake)
 }
 
-// An in-place harness restart aborted after the ACP runtime restarted the
-// harness neither publishes the launch when aborted at the login read nor is
-// recorded complete when aborted while publishing: Rust drops the request at
-// each of those awaits, and its restart guard cancels the restart.
-func TestAnAbortedInPlaceRestartIsNotPublishedOrRecordedComplete(t *testing.T) {
+// An in-place harness restart aborted while it waits for the ACP runtime to
+// resolve the reload is not recorded complete, and its reservation is
+// cancelled: Rust drops the request at that await, and its restart guard
+// cancels the restart. Since Rust a96f4a824 the coordinator publishes the
+// launch when it applies the reload, so the request has no later await.
+func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
-	for _, mode := range []string{"login-read", "publishing"} {
-		t.Run(mode, func(t *testing.T) {
-			root := t.TempDir()
-			relay := preparationTestRelay(t, root)
-			launchPath := filepath.Join(root, "launch.json")
-			if err := os.WriteFile(launchPath, []byte("original-launch-json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			guard := relay.Lock()
-			storeID := *guard.OperationalState().StoreID
-			hold := guard.Handle(core.RelayRequestEnvelope{
-				RequestID:       "hold",
-				ProtocolVersion: core.RelayProtocolVersion,
-				Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op", ExpectedStoreID: storeID},
-			})
-			held := *guard.snapshot.InPlaceMoveHold
-			guard.Unlock()
-			if _, ok := hold.Body.(core.RelayResponseBodyOk); !ok {
-				t.Fatalf("hold = %#v", hold.Body)
-			}
-			launch := launchConfig(root)
-			launch.Cwd = root
-			endpoint, endpointErr := credentialEndpoint(&launch)
-			if endpointErr != nil {
-				t.Fatal(endpointErr)
-			}
-			if err := os.WriteFile(endpoint.Marker, requestsCodexLogin(t, "2026-09-25T20:00:00Z"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			commands := newCommandChannel(1)
-			connection := defaultConnectionRuntime()
-			connection.commands = commands
-			connection.preparation = core.NewWatch(preparationSnapshot{})
-			server := startControlServer(t, root, relay, newDispatchWakeChannel(), connection,
-				newSharedCredentials(credentialEndpointResult{endpoint: endpoint}))
-			server.request(t, "hello", preparationHello())
-			observer := relay.Observe()
-			identity := observer.loginIdentity
-			observer.Unlock()
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	hold := guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move-op", ExpectedStoreID: storeID},
+	})
+	held := *guard.snapshot.InPlaceMoveHold
+	guard.Unlock()
+	if _, ok := hold.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("hold = %#v", hold.Body)
+	}
+	launch := launchConfig(root)
+	launch.Cwd = root
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	if endpointErr != nil {
+		t.Fatal(endpointErr)
+	}
+	commands := newCommandChannel(1)
+	connection := defaultConnectionRuntime()
+	connection.commands = commands
+	connection.preparation = core.NewWatch(preparationSnapshot{})
+	server := startControlServer(t, root, relay, newDispatchWakeChannel(), connection,
+		newSharedCredentials(credentialEndpointResult{endpoint: endpoint}))
+	server.request(t, "hello", preparationHello())
 
-			runtimeUnixSend(t, server.conn, "restart", core.RelayRequestRestartHarnessInPlace{
-				OperationID: "move-op", ExpectedStoreID: storeID, LaunchConfig: launch,
-			})
-			command := testSupportWaitFor("the restart to reach the ACP runtime", func() CommandRequest {
-				return <-commands.receiver()
-			})
-			reload, ok := command.(CommandRequestReloadLaunchConfig)
-			if !ok || reload.OnRestart == nil {
-				t.Fatalf("the runtime received %#v", command)
-			}
-			gate := relay.preparationWriter
-			gateHeld := false
-			defer func() {
-				if gateHeld {
-					gate.mu.Unlock()
-				}
-			}()
-			if mode == "login-read" {
-				makeAbortTestFifo(t, endpoint.Marker)
-			} else {
-				// The restart names its publishing step under the gate, so
-				// it waits there once its login read is done.
-				gate.mu.Lock()
-				gateHeld = true
-			}
-			if err := applyHarnessReloadTransition(relay, &taskMonitors{}, reload.OnRestart); err != nil {
-				t.Fatal(err)
-			}
-			identity.observeFile(nil)
-			reload.Resolved <- nil
-			if reload.Leases != nil {
-				reload.Leases.Release()
-			}
-			var writer *os.File
-			if mode == "login-read" {
-				writer = awaitFifoReader(t, "the restart to read the staged login", endpoint.Marker)
-				defer func() {
-					if writer != nil {
-						_ = writer.Close()
-					}
-				}()
-			} else {
-				awaitAbortCondition(t, "the restart to read the staged login", func() bool {
-					return identity.fileFingerprint() != nil
-				})
-			}
-			ordinal := observedOrdinal(relay)
+	// A staged candidate: the connection serves only the current protocol.
+	candidate := filepath.Join(root, core.ReloadCandidatesDir, "candidate")
+	if err := os.MkdirAll(filepath.Join(candidate, "profile"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), []byte("destination ownership"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(core.ReloadCandidateManifest{
+		OperationID: "move-op", ExpectedStoreID: storeID, CandidateID: "candidate", Harness: launch.Harness,
+		TargetProfileHome: launch.HarnessHome, ClearPaths: []string{}, ProtectedPaths: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, core.ReloadCandidateManifestFile), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	candidateID := "candidate"
+	runtimeUnixSend(t, server.conn, "restart", core.RelayRequestRestartHarnessInPlace{
+		OperationID: "move-op", ExpectedStoreID: storeID, LaunchConfig: launch, CandidateID: &candidateID,
+	})
+	command := testSupportWaitFor("the restart to reach the ACP runtime", func() CommandRequest {
+		return <-commands.receiver()
+	})
+	reload, ok := command.(CommandRequestReloadLaunchConfig)
+	if !ok || reload.OnRestart == nil {
+		t.Fatalf("the runtime received %#v", command)
+	}
+	defer func() {
+		if reload.Leases != nil {
+			reload.Leases.Release()
+		}
+	}()
+	ordinal := observedOrdinal(relay)
 
-			server.abort()
-			if mode == "login-read" {
-				// The abandoned read ends once the login it reads has ended.
-				err := writer.Close()
-				writer = nil
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				gateHeld = false
-				gate.mu.Unlock()
-			}
-			joinAbortedAcceptLoop(t, server)
+	server.abort()
+	joinAbortedAcceptLoop(t, server)
 
-			guard = relay.Lock()
-			restarting := guard.inPlaceHarnessRestartInFlight
-			after := guard.snapshot.InPlaceMoveHold
-			guard.Unlock()
-			if after == nil || !reflect.DeepEqual(*after, held) {
-				t.Fatalf("the aborted restart changed the move hold: %#v became %#v", held, after)
-			}
-			if restarting != nil {
-				t.Fatalf("the aborted restart is still in flight: %s", *restarting)
-			}
-			if after := observedOrdinal(relay); after != ordinal {
-				t.Fatalf("the aborted restart wrote to the relay: ordinal %d became %d", ordinal, after)
-			}
-			if mode == "login-read" {
-				if body, err := os.ReadFile(launchPath); err != nil || string(body) != "original-launch-json" {
-					t.Fatalf("the aborted restart published its launch: %q, %v", body, err)
-				}
-				if _, err := os.Lstat(filepath.Join(root, currentGitSetup)); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("the aborted restart published its Git setup: %v", err)
-				}
-			}
-		})
+	guard = relay.Lock()
+	restarting := guard.inPlaceHarnessRestartInFlight
+	after := guard.snapshot.InPlaceMoveHold
+	guard.Unlock()
+	if after == nil || !reflect.DeepEqual(*after, held) {
+		t.Fatalf("the aborted restart changed the move hold: %#v became %#v", held, after)
+	}
+	if restarting != nil {
+		t.Fatalf("the aborted restart is still in flight: %s", *restarting)
+	}
+	if after := observedOrdinal(relay); after != ordinal {
+		t.Fatalf("the aborted restart wrote to the relay: ordinal %d became %d", ordinal, after)
 	}
 }

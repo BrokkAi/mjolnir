@@ -2283,7 +2283,7 @@ func drainRequestsFromThePreviousBridge(requests <-chan CommandRequest) {
 			sendResolution(request.Resolved, errors.New("ACP bridge restarted before stopping task"))
 			variant = "StopBackgroundTask"
 		case CommandRequestReloadLaunchConfig:
-			sendResolution(request.Resolved, errors.New("ACP bridge restarted before applying launch configuration"))
+			sendReloadResolution(request.Resolved, reloadResolutionRefused("ACP bridge restarted before applying launch configuration"))
 			releaseReloadLeases(request.Leases)
 			variant = "ReloadLaunchConfig"
 		}

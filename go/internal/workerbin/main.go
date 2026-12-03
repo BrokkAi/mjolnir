@@ -663,6 +663,13 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	if exitRoot != "" {
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
+	if run, ok := parsed.command.(commandWorker).command.(workerCommandRun); ok {
+		// A reload that committed before the previous worker stopped is
+		// finished before anything reads launch.json.
+		if _, err := worker.RollForwardPendingReloadIfAny(run.root); err != nil {
+			return core.WorkerHarnessStartupFailure{Message: "recover committed harness reload: " + err.Error()}
+		}
+	}
 	if err := bootstrapLoginEnvironment(parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)
 	}

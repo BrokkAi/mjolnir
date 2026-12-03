@@ -1,0 +1,207 @@
+// Port of the tests in mj-worker/src/worker_runtime/reload_commit.rs
+// (`#[cfg(all(test, unix))]`).
+
+//go:build unix
+
+package worker
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func reloadCommitWrite(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func reloadCommitRead(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
+	t.Helper()
+	home := filepath.Join(root, "home")
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	for _, directory := range []string{filepath.Join(candidate, "profile/skills/user"), filepath.Join(home, "skills/.system")} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reloadCommitWrite(t, filepath.Join(home, "skills/.system/native"), "native skill")
+	reloadCommitWrite(t, filepath.Join(home, "history.jsonl"), "native history")
+	reloadCommitWrite(t, filepath.Join(home, "config.toml"), "source")
+	reloadCommitWrite(t, filepath.Join(candidate, "profile/config.toml"), "destination")
+	reloadCommitWrite(t, filepath.Join(candidate, "profile/skills/user/SKILL.md"), "new skill")
+	reloadCommitWrite(t, filepath.Join(candidate, "launch.json"), "destination launch")
+	reloadCommitWrite(t, filepath.Join(candidate, "ownership.json"), "destination ownership")
+	reloadCommitWrite(t, filepath.Join(root, "shared-auth"), "shared login")
+	manifest := core.ReloadCandidateManifest{
+		OperationID:       "move",
+		ExpectedStoreID:   "store",
+		CandidateID:       "candidate",
+		Harness:           core.HarnessKindCodex,
+		TargetProfileHome: home,
+		ClearPaths:        []string{"config.toml", "skills", "auth.json"},
+		ProtectedPaths:    []string{"skills/.system"},
+		SharedLogin: &core.ReloadSharedLogin{
+			RelativeMarker: "auth.json",
+			SourcePath:     filepath.Join(root, "shared-auth"),
+		},
+		ClearGithubToken: true,
+	}
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(candidate, "manifest.json"), string(encoded))
+	if err := os.Mkdir(filepath.Join(root, "harness-git-candidate"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	gitSetupName := "harness-git-candidate"
+	return core.PendingInPlaceReload{
+		OperationID:     "move",
+		ExpectedStoreID: "store",
+		CandidateID:     "candidate",
+		GitSetupName:    &gitSetupName,
+	}
+}
+
+func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchPromotion(t *testing.T) {
+	for cut := range 3 {
+		root := t.TempDir()
+		pending := reloadCommitFixture(t, root)
+		if err := os.MkdirAll(filepath.Join(root, "reload-candidates/orphan"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		reloadCommitWrite(t, filepath.Join(root, "github-token"), "old secret")
+		if err := commitPendingReload(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if cut >= 1 {
+			if err := os.Remove(filepath.Join(root, "home/config.toml")); err != nil {
+				t.Fatal(err)
+			}
+			reloadCommitWrite(t, filepath.Join(root, "home/skills/partial"), "partial")
+		}
+		if cut >= 2 {
+			if err := atomicPrivateWrite(filepath.Join(root, "launch.json"), []byte("destination launch")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		operation, err := RollForwardPendingReloadIfAny(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if operation == nil || *operation != "move" {
+			t.Fatalf("cut %d: rolled forward %v", cut, operation)
+		}
+		for path, want := range map[string]string{
+			"home/config.toml":           "destination",
+			"home/history.jsonl":         "native history",
+			"home/skills/.system/native": "native skill",
+			"home/auth.json":             "shared login",
+			"launch.json":                "destination launch",
+			"ownership.json":             "destination ownership",
+			"current-git-setup":          "harness-git-candidate",
+		} {
+			if got := reloadCommitRead(t, filepath.Join(root, path)); got != want {
+				t.Fatalf("cut %d: %s = %q, want %q", cut, path, got, want)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(root, "home/skills/partial")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("cut %d: the partial overlay file survived: %v", cut, err)
+		}
+		info, err := os.Lstat(filepath.Join(root, "home/auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			t.Fatalf("cut %d: the shared login is not a link", cut)
+		}
+		info, err = os.Stat(filepath.Join(root, "launch.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("cut %d: launch.json mode %o", cut, mode)
+		}
+		if _, err := os.Lstat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("cut %d: the write-ahead record survived: %v", cut, err)
+		}
+		if _, err := os.Lstat(filepath.Join(root, "github-token")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("cut %d: the GitHub token survived: %v", cut, err)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, core.ReloadCandidatesDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("cut %d: candidates left: %v", cut, entries)
+		}
+		again, err := RollForwardPendingReloadIfAny(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again != nil {
+			t.Fatalf("cut %d: rolled forward again: %s", cut, *again)
+		}
+	}
+}
+
+func TestReloadCommitRefusesWrongIdentityAndOverlayLinksBeforeLiveWrites(t *testing.T) {
+	dir := t.TempDir()
+	pending := reloadCommitFixture(t, dir)
+	if _, err := validateReloadCandidate(dir, "candidate", "other", "store"); err == nil {
+		t.Fatal("a candidate of another operation validated")
+	}
+	if _, err := validateReloadCandidate(dir, "../candidate", "move", "store"); err == nil {
+		t.Fatal("an unsafe candidate ID validated")
+	}
+	if err := os.Symlink(filepath.Join(dir, "shared-auth"), filepath.Join(dir, "reload-candidates/candidate/profile/escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitPendingReload(dir, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(dir, &pending); err == nil {
+		t.Fatal("an overlay holding a link was applied")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, core.PendingReloadFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "reload-candidates/candidate")); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(dir, "shared-auth")); got != "shared login" {
+		t.Fatal(got)
+	}
+}
+
+func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	reloadCommitWrite(t, filepath.Join(outside, "keep"), "outside data")
+	if err := os.Symlink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RollForwardPendingReloadIfAny(root); err == nil {
+		t.Fatal("the sweep followed a linked candidates root")
+	}
+	if got := reloadCommitRead(t, filepath.Join(outside, "keep")); got != "outside data" {
+		t.Fatal(got)
+	}
+}

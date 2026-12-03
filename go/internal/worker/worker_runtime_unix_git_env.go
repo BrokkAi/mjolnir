@@ -104,10 +104,25 @@ func publishGitSetup(root string, setup *gitSetup) error {
 	if !utf8.ValidString(name) || name == "" || name == "." || name == string(filepath.Separator) {
 		return errors.New("resolve accepted harness Git setup name")
 	}
+	return publishGitSetupName(root, name)
+}
+
+// publishGitSetupName records the setup directory name under root as the
+// accepted one.
+func publishGitSetupName(root, name string) error {
+	if err := core.ValidateCandidateID(name); err != nil {
+		return err
+	}
 	if err := core.AtomicWrite(filepath.Join(root, currentGitSetup), []byte(name)); err != nil {
 		return fmt.Errorf("publish accepted harness Git setup: %w", err)
 	}
 	return nil
+}
+
+// reloadPublishGitSetupName publishes a committed reload's Git setup
+// (Rust: `#[cfg(unix)] publish_git_setup_name`).
+func reloadPublishGitSetupName(root, name string) error {
+	return publishGitSetupName(root, name)
 }
 
 // currentGitSetupPath is the accepted setup of the worker at root.
