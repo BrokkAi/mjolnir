@@ -243,6 +243,25 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			return failure, nil
 		}
 		payload = answer
+	case core.RelayRequestReadCheckpointMailboxPage:
+		text, refusal, err := r.checkpointMailboxReadText(request.BarrierCommandID, &request.Cut)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
+		}
+		if request.Offset > uint64(len(text)) || !relayIsCharBoundary(text, int(request.Offset)) {
+			return core.RelayError(core.RelayErrorCodeInvalidRequest, "invalid checkpoint mailbox offset", false, nil), nil
+		}
+		answer, refusal, err := checkpointMailboxPage(text, int(request.Offset), envelope.RequestID, envelope.ProtocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
+		}
+		payload = answer
 	case core.RelayRequestReadCheckpointNativeUse:
 		evidence, pendingContext, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut)
 		if refusal != "" {

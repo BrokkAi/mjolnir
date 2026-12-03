@@ -374,6 +374,74 @@ fn in_place_move_hold_persists_across_reopen_and_releases_submit_front_first() {
 }
 
 #[test]
+fn in_place_move_preserves_uncertain_steering_hold() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = configured(&temp);
+    let store_id = relay.snapshot.store_id.clone().unwrap();
+    submit_relay(&mut relay, "prompt-first", prompt_command("first"));
+    relay.claim_pending_commands(true).unwrap();
+    submit_relay(&mut relay, "prompt-queued", prompt_command("next"));
+    submit_relay(
+        &mut relay,
+        "steer-first",
+        RelayCommand::Steer {
+            active_prompt_id: "prompt-first".into(),
+            queued_prompt_id: "prompt-queued".into(),
+        },
+    );
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .record_command_interrupted(
+            "steer-first",
+            mj_core::event_outcome::OutcomeReason::RuntimeFailure,
+            "connection lost",
+        )
+        .unwrap();
+    relay
+        .record_command_interrupted(
+            "prompt-first",
+            mj_core::event_outcome::OutcomeReason::RuntimeFailure,
+            "harness stopped",
+        )
+        .unwrap();
+    let held = relay.handle(req(
+        "r-hold",
+        RelayRequest::HoldInPlaceMoveDispatch {
+            operation_id: "move-op-reopen".into(),
+            expected_store_id: store_id.clone(),
+        },
+    ));
+    assert!(matches!(held.body, RelayResponseBody::Ok { .. }));
+    drop(relay);
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
+    let released = relay.handle(req(
+        "r-release",
+        RelayRequest::ReleaseInPlaceMoveDispatch {
+            expected_harness_restarted: None,
+            operation_id: "move-op-reopen".into(),
+            expected_store_id: store_id,
+        },
+    ));
+    assert!(matches!(released.body, RelayResponseBody::Ok { .. }));
+    assert_eq!(
+        relay.operational_state().steering.unwrap().status,
+        mj_core::relay::SteeringStatus::Unconfirmed
+    );
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+    submit_relay(
+        &mut relay,
+        "resolve-steering",
+        RelayCommand::ResolveSteering {
+            steering_id: "steer-first".into(),
+        },
+    );
+    assert_eq!(
+        relay.claim_pending_commands(true).unwrap()[0].command_id,
+        "prompt-queued"
+    );
+}
+
+#[test]
 fn relay_state_version_28_without_in_place_move_hold_decodes_cleanly() {
     let temp = tempfile::tempdir().unwrap();
     {

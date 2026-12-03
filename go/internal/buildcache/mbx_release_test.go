@@ -658,6 +658,14 @@ func TestAWorkspaceThatIsNotTheSessionsOwnHasNoReleaseRoot(t *testing.T) {
 	if release := buildStateReleaseForTarget(&session, &sharedBare, &config); release != nil {
 		t.Fatalf("%#v", release)
 	}
+	hostBare := core.TargetsTargetLocator{
+		Kind:     core.TargetsTargetLocatorSshHostBare,
+		SSH:      &core.SshTarget{Destination: "builder.test", SSHArgs: []string{}},
+		DataRoot: "/source/data",
+	}
+	if release := buildStateReleaseForTarget(&session, &hostBare, &config); release != nil {
+		t.Fatalf("%#v", release)
+	}
 
 	legacy, backend := containerSession(t, id, nil)
 	legacy.ContainerWorkspace = stringPointer("/workspace")

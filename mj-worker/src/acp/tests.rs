@@ -11118,6 +11118,45 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
     }
     original_rx.recv().await.unwrap();
     let temp = tempfile::tempdir().unwrap();
+    let mut checkpoint_relay = if scenario == 1 {
+        let mut relay =
+            crate::relay::DurableRelay::open(temp.path(), "agy-test-session", "test").unwrap();
+        crate::relay::test_support::submit_relay(
+            &mut relay,
+            "prompt-first",
+            mj_core::relay::RelayCommand::Prompt {
+                prompt: vec![ContentBlock::from("one")],
+            },
+        );
+        relay.claim_pending_commands(true).unwrap();
+        crate::relay::test_support::submit_relay(
+            &mut relay,
+            "prompt-queued",
+            mj_core::relay::RelayCommand::Prompt {
+                prompt: vec![ContentBlock::from("second")],
+            },
+        );
+        crate::relay::test_support::submit_relay(
+            &mut relay,
+            "steer-first",
+            mj_core::relay::RelayCommand::Steer {
+                active_prompt_id: "prompt-first".into(),
+                queued_prompt_id: "prompt-queued".into(),
+            },
+        );
+        relay.claim_pending_commands(true).unwrap();
+        crate::relay::test_support::submit_relay(
+            &mut relay,
+            "checkpoint-first",
+            mj_core::relay::RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: true,
+            },
+        );
+        Some(relay)
+    } else {
+        None
+    };
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     if scenario == 5 || scenario == 7 {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -11237,6 +11276,16 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
                 |e| matches!(e, RuntimeEvent::SteerApplied { request_id, .. } if request_id == id),
             )
             .await;
+            if let Some(relay) = checkpoint_relay.as_mut() {
+                relay
+                    .record_command_completed(
+                        "steer-first",
+                        mj_core::relay::RelayCommandOutcome::Steered {
+                            queued_command_id: "prompt-queued".into(),
+                        },
+                    )
+                    .unwrap();
+            }
         }
     }
     if scenario == 0 || scenario == 2 || scenario == 6 {
@@ -11298,6 +11347,22 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
     );
     if scenario == 1 {
         assert_eq!(stop_reason, "Cancelled");
+        let relay = checkpoint_relay.as_mut().unwrap();
+        relay
+            .record_command_completed(
+                "prompt-first",
+                mj_core::relay::RelayCommandOutcome::Prompt {
+                    work_facts: None,
+                    diagnostic: None,
+                    stop_reason: stop_reason.clone(),
+                    usage: None,
+                },
+            )
+            .unwrap();
+        let claimed = relay.claim_pending_commands(true).unwrap();
+        assert_eq!(claimed[0].command_id, "checkpoint-first");
+        relay.record_checkpoint_ready("checkpoint-first").unwrap();
+        assert!(relay.operational_state().checkpoint_ready.is_some());
     }
     assert_eq!(usage.scope, mj_core::usage::UsageScope::Turn);
     drop(tx);

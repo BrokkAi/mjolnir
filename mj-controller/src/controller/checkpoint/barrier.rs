@@ -385,6 +385,9 @@ impl CheckpointDeferred {
 impl From<mj_core::activity::CheckpointWait> for CheckpointDeferred {
     fn from(wait: mj_core::activity::CheckpointWait) -> Self {
         match wait {
+            mj_core::activity::CheckpointWait::SteeringSettling => {
+                Self("steering delivery is still settling".to_owned())
+            }
             mj_core::activity::CheckpointWait::ProviderWork(reason) => Self(reason.to_owned()),
             mj_core::activity::CheckpointWait::WorkInFlight => Self::harness_busy(),
         }

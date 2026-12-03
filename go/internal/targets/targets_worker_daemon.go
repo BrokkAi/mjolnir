@@ -396,7 +396,7 @@ func ClearRelayStatePlan(locator *core.TargetsTargetLocator, sessionID string) (
 			return core.NewCommandSpec("sh", []string{"-c", script}).
 				WithPurpose("stop a leaked local Mjolnir worker and clear its relay state")
 		})
-	case core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		command = script.IntoCommand(func(script string) core.CommandSpec {
 			return core.SSHCommand(core.SshTrafficClassControl, locator.SSH, []string{"sh", "-c", script}).
 				WithPurpose("stop a leaked remote Mjolnir worker and clear its relay state")

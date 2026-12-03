@@ -6017,6 +6017,7 @@ async fn restart_intent_checks_cancellation_and_records_its_sealed_checkpoint() 
 /// The smallest archived snapshot a hand-off step can carry.
 fn empty_archive_snapshot() -> mj_core::archive::CanonicalSessionSnapshot {
     mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         command_ledger: None,
         assessment_state: None,
         notification_stack: None,
@@ -10846,7 +10847,10 @@ async fn sealed_suspend_retains_its_checkpoint_when_capture_contact_fails() {
     relay
         .submit(
             barrier.clone(),
-            RelayCommand::BeginCheckpoint { reason: None },
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
         )
         .await
         .unwrap();

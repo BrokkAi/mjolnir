@@ -126,7 +126,7 @@ func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string
 			found.AwsProfile = &profile
 		}
 		return found, true
-	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare:
+	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		for _, identity := range SSHIdentityFiles(locator.SSH) {
 			if found, ok := ec2RecordForIdentity(identity, recordsRoot); ok {
 				return found, true

@@ -755,6 +755,20 @@ pub fn serve_latch_relay() {
                             .unwrap();
                         continue;
                     }
+                    if let Some(steering) = relay
+                        .operational_state()
+                        .steering
+                        .filter(|s| s.status == mj_core::relay::SteeringStatus::Pending)
+                    {
+                        relay
+                            .record_command_completed(
+                                &steering.command_id,
+                                RelayCommandOutcome::SteeringReturned {
+                                    queued_command_id: steering.queued_prompt_id,
+                                },
+                            )
+                            .expect("return the pending steer");
+                    }
                     relay
                         .record_command_completed(
                             &prompt_id,

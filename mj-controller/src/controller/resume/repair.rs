@@ -1369,7 +1369,7 @@ impl Controller {
 /// keeps no payload for a queued wake, and the worker that held it is gone:
 /// take it from the recovery copy when that holds it, and otherwise leave the
 /// wake out. The caller reports those once its restore has succeeded.
-fn current_parent_projection(
+pub(super) fn current_parent_projection(
     session_id: &str,
     archived: Option<&CanonicalSessionSnapshot>,
     queue_policy: mj_checkpoint::checkpoint::QueueRestorePolicy,
@@ -1406,6 +1406,15 @@ fn current_parent_projection(
         lost.push(queued.command_id.clone());
         false
     });
+    canonical.uncertain_steering = archived
+        .and_then(|archive| archive.uncertain_steering.as_ref())
+        .filter(|steering| {
+            canonical
+                .queued_prompts
+                .iter()
+                .any(|queued| queued.command_id == steering.queued_prompt_id)
+        })
+        .cloned();
     Ok((canonical, lost))
 }
 

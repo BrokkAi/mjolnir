@@ -514,6 +514,9 @@ type DurableRelay struct {
 	holdEndedFor *string
 	// cutSpoiledFor is the barrier whose cut background work started after.
 	cutSpoiledFor *string
+	// checkpointMailboxText is the serialized mailbox read of the ready
+	// barrier's cut. See relay_checkpoint_hold.go.
+	checkpointMailboxText *checkpointMailboxText
 	// knownBackgroundWork is the background work the relay last saw, to tell
 	// work that starts from work already running.
 	knownBackgroundWork map[string]struct{}

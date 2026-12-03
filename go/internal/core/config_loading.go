@@ -434,6 +434,42 @@ func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b) && filepath.IsAbs(a) == filepath.IsAbs(b)
 }
 
+// SessionIndexDBPath resolves the SessionWiki database without creating or
+// migrating its directory.
+func SessionIndexDBPath() (string, error) {
+	explicit, hasExplicit := os.LookupEnv(SessionIndexEnv)
+	override, hasOverride := EnvOverride("DATA_DIR")
+	instance, _ := InstanceName()
+	defaultDir := withInstanceDir(defaultDataDir(), instance)
+	directory := ""
+	switch {
+	case hasExplicit:
+		directory = explicit
+	default:
+		if dir, ok := sessionIndexDirFor(nil, optional(override, hasOverride), defaultDir); ok {
+			directory = dir
+		} else if root, ok := userDataDir(); ok {
+			directory = filepath.Join(root, "sessionwiki")
+		} else {
+			return "", errors.New("cannot determine SessionWiki data directory")
+		}
+	}
+	return filepath.Join(directory, "index.db"), nil
+}
+
+// userDataDir is the platform's per-user data directory (Rust's
+// dirs::data_dir): the roaming application data on Windows, and the same
+// directory as userDataLocalDir elsewhere.
+func userDataDir() (string, bool) {
+	if runtime.GOOS == "windows" {
+		if dir := os.Getenv("APPDATA"); dir != "" {
+			return dir, true
+		}
+		return "", false
+	}
+	return userDataLocalDir()
+}
+
 // SessionIndexIsResolved reports whether process startup has chosen where the
 // session index lives. Only ApplyInstanceFlag sets this, and only a real
 // Mjolnir binary runs it.

@@ -115,7 +115,10 @@ const (
 	layoutLogs                   = "logs"
 	layoutDiagnostics            = "diagnostics"
 	layoutJevDecisions           = "jev-decisions"
-	layoutInstances              = instanceDir
+	// layoutMigrateStage is receiver staging for `mj migrate`; never carried
+	// to another host.
+	layoutMigrateStage = ".mj-migrate-stage"
+	layoutInstances    = instanceDir
 )
 
 // Configuration directory names.
@@ -186,6 +189,15 @@ var dataEntries = []layoutEntry{
 	{layoutLogs, MigrateActionCopyOptional},
 	{layoutDiagnostics, MigrateActionCopyOptional},
 	{layoutJevDecisions, MigrateActionCopyOptional},
+	{layoutMigrateStage, MigrateActionSkip},
+	// Legacy leftovers; current code no longer writes these diagnostics.
+	{"backups", MigrateActionCopyOptional},
+	{"moves", MigrateActionCopyOptional},
+	// Legacy caches and log, no longer written by current code.
+	{"git-brokers", MigrateActionSkip},
+	{"git-seeds", MigrateActionSkip},
+	{"update-check.json", MigrateActionSkip},
+	{"node.log", MigrateActionSkip},
 }
 
 // configEntries are the top-level configuration entries.
@@ -269,10 +281,14 @@ func ClassifyDataEntry(relative string) Classification {
 	case first == layoutSessions && strings.HasSuffix(second, layoutCheckpointArchiveSuffix):
 		return knownClassification(MigrateActionCopy)
 	case first == layoutSessions:
-		// `sessions/<session-id>/attachments`. Nothing else is written there.
+		// The tombstone prevents a late upload from recreating deleted
+		// attachments.
 		third, ok := layoutThirdName(relative)
-		if !ok || third == AttachmentDir {
+		switch {
+		case !ok || third == AttachmentDir || third == "attachments.deleted":
 			return knownClassification(MigrateActionCopy)
+		case third == "attachments.lock":
+			return knownClassification(MigrateActionSkip)
 		}
 		return Classification{Kind: ClassificationUnknown}
 	default:
@@ -330,6 +346,8 @@ func (l DataLayout) Root() string { return l.root }
 func (l DataLayout) entry(name string) string { return filepath.Join(l.root, name) }
 
 func (l DataLayout) Database() string       { return l.entry(layoutDatabase) }
+func (l DataLayout) DatabaseWAL() string    { return l.entry(layoutDatabaseWAL) }
+func (l DataLayout) DatabaseSHM() string    { return l.entry(layoutDatabaseSHM) }
 func (l DataLayout) ToolDetailsDir() string { return l.entry(layoutToolDetails) }
 
 // SessionsDir holds checkpoint archives, and one directory per session for
@@ -391,6 +409,10 @@ func (l DataLayout) DaemonLog() string              { return l.entry(layoutDaemo
 func (l DataLayout) LogsDir() string                { return l.entry(layoutLogs) }
 func (l DataLayout) DiagnosticsDir() string         { return l.entry(layoutDiagnostics) }
 func (l DataLayout) JevDecisionsDir() string        { return l.entry(layoutJevDecisions) }
+
+// MigrateStage is where `mj migrate-receive` stages an incoming store before
+// publication.
+func (l DataLayout) MigrateStage() string { return l.entry(layoutMigrateStage) }
 
 // InstancesDir holds named instances under the default data directory; each
 // child is a complete store.

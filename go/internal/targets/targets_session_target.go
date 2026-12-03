@@ -43,12 +43,14 @@ func RecordedBackendLocator(
 // WorkspaceRoot is the directory the session's repositories are checked out
 // under. containerWorkspace is the session record's recorded container
 // workspace, which only container locators use.
-func WorkspaceRoot(backend *core.TargetsTargetLocator, containerWorkspace *string) string {
+func WorkspaceRoot(backend *core.TargetsTargetLocator, containerWorkspace *string, sessionID string) string {
 	switch backend.Kind {
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		return backend.Workspace
 	case core.TargetsTargetLocatorLocalBare:
 		return backend.WorkerRoot
+	case core.TargetsTargetLocatorSshHostBare:
+		return core.Text(core.DataLayoutAt(backend.DataRoot).WorkerRoot(sessionID))
 	default:
 		return core.ContainerWorkspaceRoot(containerWorkspace)
 	}

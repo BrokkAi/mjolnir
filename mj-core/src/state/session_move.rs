@@ -656,6 +656,9 @@ pub struct MoveSourceSnapshot {
     /// Pending worker mail captured at the source barrier for post-commit admission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox: Option<crate::archive::CanonicalMailbox>,
+    /// Uncertain steering captured at the same barrier as the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain_steering: Option<crate::archive::CanonicalUncertainSteering>,
 }
 
 /// The single durable state of an in-place Move's worker dispatch hold,

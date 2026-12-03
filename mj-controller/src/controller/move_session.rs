@@ -5265,7 +5265,16 @@ impl Controller {
                     tracing::info!(session_id = %id, %error, "worker rejected superseded child quota continuation");
                 }
             }
+            let held_prompt = relay
+                .snapshot()
+                .operational
+                .steering
+                .as_ref()
+                .and_then(|s| s.uncertain_held_prompt().map(str::to_owned));
             for queued in queued_prompts {
+                if held_prompt.as_deref() == Some(queued.command_id.as_str()) {
+                    continue;
+                }
                 ensure!(
                     !executor.cancellation_requested(),
                     "move cancelled during queue admission; destination retained"

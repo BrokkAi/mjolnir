@@ -578,6 +578,7 @@ impl DurableRelay {
                         command_id,
                         RelayCommand::BeginCheckpoint {
                             reason: Some("idle worker replacement".into()),
+                            preserves_uncertain_steering: true,
                         },
                     )? {
                         Ok(RelayResponsePayload::Accepted { ordinal, .. }) => {

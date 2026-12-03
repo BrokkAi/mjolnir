@@ -24,7 +24,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const schemaVersion int64 = 162
+const schemaVersion int64 = 164
+
+// StoreSchemaVersion is the schema revision this build reads and writes,
+// for migration peers to compare.
+const StoreSchemaVersion int64 = schemaVersion
 
 // TestSession is a fully populated stopped session record for tests.
 func TestSession(id, bundle string) core.SessionRecord {

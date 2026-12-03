@@ -22,7 +22,7 @@ import (
 func WorkspacePaths(locator *core.TargetsTargetLocator, bundle *core.ProjectBundle, sessionID string, containerWorkspace *string) (string, []string, error) {
 	var root string
 	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalBare:
+	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorSshHostBare:
 		return "", nil, errors.New("local bare projects use their selected directory")
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		root = locator.Workspace

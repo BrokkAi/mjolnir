@@ -5977,6 +5977,7 @@ enabled = false
                 "barrier-command-1",
                 mj_core::relay::RelayCommand::BeginCheckpoint {
                     reason: Some("test barrier".into()),
+                    preserves_uncertain_steering: false,
                 },
             );
             relay.claim_pending_commands(true).unwrap();

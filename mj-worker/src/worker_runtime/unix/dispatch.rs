@@ -2496,7 +2496,10 @@ mod startup_tests {
                 submit(
                     &relay,
                     "startup-cut",
-                    RelayCommand::BeginCheckpoint { reason: None },
+                    RelayCommand::BeginCheckpoint {
+                        reason: None,
+                        preserves_uncertain_steering: false,
+                    },
                 );
                 relay
                     .lock()
@@ -2682,7 +2685,10 @@ mod startup_tests {
                     submit(
                         &relay,
                         "handoff-checkpoint",
-                        RelayCommand::BeginCheckpoint { reason: None },
+                        RelayCommand::BeginCheckpoint {
+                            reason: None,
+                            preserves_uncertain_steering: false,
+                        },
                     );
                     wake.send(()).await.unwrap();
                 }

@@ -236,6 +236,23 @@ func ProjectMemorySyncTarget(config *core.Config, state *core.StateState, sessio
 	panic("unported: mj-worker-launch/src/worker_launch.rs project_memory_sync_target")
 }
 
+// pinnedLegacyMemoryKey is the legacy project-memory key a host migration
+// pinned for a session without a project, or else for its workspace owner;
+// nil when none is.
+func pinnedLegacyMemoryKey(session, owner *core.SessionRecord) (*string, error) {
+	if session.Project != nil {
+		return nil, nil
+	}
+	key, err := store.ReadPinnedMemoryKey(session.ID)
+	if err != nil {
+		return nil, err
+	}
+	if key != nil || session.ID == owner.ID {
+		return key, nil
+	}
+	return store.ReadPinnedMemoryKey(owner.ID)
+}
+
 // ConfigureStagedReviewMCP writes servers into the staged profile of a
 // harness that reads its MCP configuration from disk.
 //

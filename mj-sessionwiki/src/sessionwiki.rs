@@ -3229,6 +3229,7 @@ fn snapshot_of(
     let event_frontier = transcript.len() as u64;
     let last_activity_at_ms = transcript.last().map(|item| item.last_changed_at_ms);
     Ok(CanonicalSessionSnapshot {
+        uncertain_steering: None,
         command_ledger: None,
         assessment_state: None,
         notification_stack: None,
@@ -3611,6 +3612,7 @@ mod tests {
                     primary_repository: "project".into(),
                 },
                 canonical_session: CanonicalSessionSnapshot {
+                    uncertain_steering: None,
                     command_ledger: None,
                     assessment_state: None,
                     notification_stack: None,
@@ -4839,6 +4841,7 @@ mod tests {
                     primary_repository: "workspace".into(),
                 },
                 canonical_session: CanonicalSessionSnapshot {
+                    uncertain_steering: None,
                     command_ledger: None,
                     assessment_state: None,
                     notification_stack: None,

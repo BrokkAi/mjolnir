@@ -15,6 +15,7 @@ pub struct CheckpointArtifact {
     pub captured_queue: Option<(
         Vec<mj_core::archive::CanonicalQueuedPrompt>,
         Option<mj_core::archive::CanonicalMailbox>,
+        Option<mj_core::archive::CanonicalUncertainSteering>,
     )>,
 }
 
