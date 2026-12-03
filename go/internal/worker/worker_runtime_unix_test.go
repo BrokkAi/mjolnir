@@ -1423,7 +1423,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		Request: core.RelayRequestRestartHarnessInPlace{
 			OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: launch,
 		},
-	}, commands, relay, credentials, root)
+	}, commands, relay, credentials, root, true)
 	environments, err := reload.Join(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -1607,7 +1607,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-bc", ExpectedStoreID: storeID, LaunchConfig: launch,
 			},
-		}, commands, relay, credentials, root)
+		}, commands, relay, credentials, root, true)
 	}
 	refused := make(chan core.RelayResponseEnvelope, 1)
 	go func() { refused <- restart("restart-b") }()
@@ -1702,6 +1702,98 @@ func exerciseTimedOutPreparationWriterRefusal(
 	}
 }
 
+// Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
+func TestRestartHarnessInPlaceRefreshesSocketAndRefusesEnablingIt(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	guard := relay.Lock()
+	storeID := *guard.OperationalState().StoreID
+	guard.Unlock()
+	config := launchConfig(root)
+	config.Cwd = root
+	config.Harness = core.HarnessKindAntigravity
+	config.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	config.ReviewTrigger = core.ReviewTriggerPush
+	home := filepath.Join(root, "agy-home")
+	config.Environment["MJ_ANTIGRAVITY_HOME"] = home
+	config.Environment["MJ_SESSION_MESSAGE_MCP"] = "1"
+	endpoint, endpointErr := credentialEndpoint(&config)
+	credentials := newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr})
+	request := func() core.RelayRequestEnvelope {
+		return core.RelayRequestEnvelope{
+			RequestID:       "restart",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestRestartHarnessInPlace{
+				OperationID: "move", ExpectedStoreID: storeID, LaunchConfig: config,
+			},
+		}
+	}
+	guard = relay.Lock()
+	_ = guard.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: storeID},
+	})
+	guard.Unlock()
+	commands := newCommandChannel(1)
+	response := restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, false)
+	refusal, ok := response.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected refusal, got %#v", response.Body)
+	}
+	if refusal.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %v", refusal.Error.Code)
+	}
+	if !strings.Contains(refusal.Error.Message, "without a sub-agent socket") {
+		t.Fatalf("message = %q", refusal.Error.Message)
+	}
+	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal must precede profile staging: %v", err)
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("the refusal sent %#v", command)
+	default:
+	}
+	acceptor := core.Spawn(func() error {
+		command := <-commands.receiver()
+		reload, ok := command.(CommandRequestReloadLaunchConfig)
+		if !ok {
+			return fmt.Errorf("expected reload, got %#v", command)
+		}
+		if reload.Leases != nil {
+			defer reload.Leases.Release()
+		}
+		socket := reload.SubagentMCPSocket
+		switch {
+		case socket == nil:
+			return errors.New("the reload carries no sub-agent socket")
+		case socket.ProfileRegistration:
+			return errors.New("the reload kept profile registration")
+		case socket.Role != core.SubagentMcpRoleParent:
+			return fmt.Errorf("role = %v", socket.Role)
+		case !socket.ReviewTools:
+			return errors.New("the reload dropped the review tools")
+		case reload.ManagedSubagent:
+			return errors.New("the reload is a managed sub-agent")
+		}
+		reload.Resolved <- nil
+		return nil
+	})
+	response = restartHarnessInPlaceResponse(context.Background(), request(), commands, relay, credentials, root, true)
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("response = %#v", response)
+	}
+	if err, joinErr := acceptor.Join(context.Background()); joinErr != nil || err != nil {
+		t.Fatal(joinErr, err)
+	}
+}
+
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.
 func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
@@ -1750,7 +1842,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 			Request: core.RelayRequestRestartHarnessInPlace{
 				OperationID: "move-op-1", ExpectedStoreID: storeID, LaunchConfig: config,
 			},
-		}, commands, relay, shared, root)
+		}, commands, relay, shared, root, true)
 	}
 	restart := func(id string, config core.WorkerLaunchConfig) core.RelayResponseEnvelope {
 		return restartOn(commands, id, config)

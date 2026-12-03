@@ -180,6 +180,27 @@ func (s *SubagentMcpSocket) toolNames() []string {
 	return slices.Clone(s.Role.ToolNames(s.Oracle, s.OrchestratorsEnabled))
 }
 
+// launchSubagentPolicy is the sub-agent policy a launch configuration gives
+// the harness: none for a hand-back child, the configured one otherwise.
+func launchSubagentPolicy(config *core.WorkerLaunchConfig) core.SubagentPolicy {
+	if config.HandbackTool {
+		return core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	}
+	return config.Subagents
+}
+
+// launchExtraMcpServers are the reviewer's configured MCP servers a launch
+// configuration exposes, none outside a reviewer launch.
+func launchExtraMcpServers(config *core.WorkerLaunchConfig) []ReviewerMcpServer {
+	var servers []ReviewerMcpServer
+	if config.ReviewerLaunch != nil {
+		for _, server := range config.ReviewerLaunch.MCPServers {
+			servers = append(servers, NewReviewerMcpServer(server))
+		}
+	}
+	return servers
+}
+
 // ReviewerMcpServer is one configured MCP server exposed to the reviewer
 // harness.
 type ReviewerMcpServer struct {

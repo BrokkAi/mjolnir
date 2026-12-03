@@ -534,7 +534,11 @@ type CommandRequestStopBackgroundTask struct {
 // as for CommandRequestResolveElicitation: nil once the replacement bridge
 // has opened its session, or the refusal.
 type CommandRequestReloadLaunchConfig struct {
-	LaunchConfig          *core.WorkerLaunchConfig
+	LaunchConfig *core.WorkerLaunchConfig
+	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
+	// the new launch prepared, which replace the running bridge's.
+	SubagentMCPSocket     *SubagentMcpSocket
+	ManagedSubagent       bool
 	Environment           map[string]string
 	Command               *string
 	Args                  *[]string
@@ -704,6 +708,8 @@ type SessionRestartReloadLogins struct {
 // bridge reopens, nil for a new one.
 type SessionRestartReloadLaunchConfig struct {
 	LaunchConfig          *core.WorkerLaunchConfig
+	SubagentMCPSocket     *SubagentMcpSocket
+	ManagedSubagent       bool
 	Environment           map[string]string
 	Command               *string
 	Args                  *[]string
@@ -737,6 +743,8 @@ func releaseSessionRestart(restart SessionRestart) {
 // before the next bridge starts.
 type launchConfigReload struct {
 	launchConfig          *core.WorkerLaunchConfig
+	subagentMCPSocket     *SubagentMcpSocket
+	managedSubagent       bool
 	environment           map[string]string
 	command               *string
 	args                  *[]string
@@ -1005,6 +1013,10 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			}
 			spec.InstructionRole = core.InstructionRoleFromLaunch(launchConfig)
 			spec.ProjectMemory = launchConfig.ProjectMemory
+			spec.SubagentMCPSocket = reload.subagentMCPSocket
+			spec.ManagedSubagent = reload.managedSubagent
+			spec.SubagentPolicy = launchSubagentPolicy(launchConfig)
+			spec.ExtraMCPServers = launchExtraMcpServers(launchConfig)
 			releaseReloadLeases(activeReloadLeases)
 			activeReloadLeases = reload.leases
 			pendingReloadAck = reload.resolved
@@ -1363,6 +1375,8 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 			resumeSession: restart.ResumeSession,
 			reloadLaunchConfig: &launchConfigReload{
 				launchConfig:          restart.LaunchConfig,
+				subagentMCPSocket:     restart.SubagentMCPSocket,
+				managedSubagent:       restart.ManagedSubagent,
 				environment:           restart.Environment,
 				command:               restart.Command,
 				args:                  restart.Args,

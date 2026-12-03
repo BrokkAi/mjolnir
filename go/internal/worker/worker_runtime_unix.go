@@ -372,7 +372,6 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	if err := publishGitSetup(root, setup.gitSetup); err != nil {
 		return nil, err
 	}
-	reviewTools := config.ReviewTools()
 	workerExecutable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate Hel worker executable: %w", err)
@@ -441,28 +440,6 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	})
 	additionalDirectories := acpAdditionalDirectories(&config)
 	extendWritableDirectories(config.Harness, setup.sessionEnvironment, &additionalDirectories)
-	var extraMCPServers []ReviewerMcpServer
-	if config.ReviewerLaunch != nil {
-		for _, server := range config.ReviewerLaunch.MCPServers {
-			extraMCPServers = append(extraMCPServers, NewReviewerMcpServer(server))
-		}
-	}
-	subagentPolicy := config.Subagents
-	if config.HandbackTool {
-		subagentPolicy = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-	}
-	var subagentSocket *SubagentMcpSocket
-	if setup.subagentRole != nil {
-		subagentSocket = &SubagentMcpSocket{
-			Path:                 filepath.Join(root, SubagentSocket),
-			Role:                 *setup.subagentRole,
-			Oracle:               config.Oracle,
-			OrchestratorsEnabled: config.OrchestratorsEnabled,
-			SubtleSubagents:      config.SubtleSubagents,
-			ReviewTools:          reviewTools,
-			ProfileRegistration:  setup.profileRegistration,
-		}
-	}
 	terminalOwner := weak.Make(relay)
 	acpSpec := LaunchSpec{
 		OperatorAway:  operatorAway,
@@ -480,11 +457,11 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		BridgeSpecPath:        &supervisorPath,
 		Cwd:                   config.Cwd,
 		AdditionalDirectories: additionalDirectories,
-		ExtraMCPServers:       extraMCPServers,
-		SubagentPolicy:        subagentPolicy,
+		ExtraMCPServers:       launchExtraMcpServers(&config),
+		SubagentPolicy:        launchSubagentPolicy(&config),
 		ManagedSubagent:       setup.managedSubagent,
 		InstructionRole:       core.InstructionRoleFromLaunch(&config),
-		SubagentMCPSocket:     subagentSocket,
+		SubagentMCPSocket:     launchSubagentMcpSocket(root, &config, setup.subagentRole, setup.profileRegistration),
 		ProjectMemory:         config.ProjectMemory,
 		ResumeSession:         setup.resumeSession,
 		NativeSessionHistory:  setup.nativeSessionHistory,
@@ -3515,7 +3492,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				if message, unavailable := preparationError(&prepSnapshot, "in-place harness restart"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else {
-					response = restartHarnessInPlaceResponse(ctx, envelope, requestCommands, relay, credentials, relayRoot)
+					response = restartHarnessInPlaceResponse(ctx, envelope, requestCommands, relay, credentials, relayRoot, requestSubagents != nil)
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -3948,7 +3925,7 @@ func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
 // restartHarnessInPlaceResponse answers RestartHarnessInPlace: it restarts
 // only the harness bridge under the updated launch configuration while the
 // in-place move hold of the operation holds dispatch.
-func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string) core.RelayResponseEnvelope {
+func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, hasSubagentSocket bool) core.RelayResponseEnvelope {
 	if body := core.RelayProtocolRejection(&envelope); body != nil {
 		return core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: body}
 	}
@@ -3995,6 +3972,10 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		return answer(compactionError(core.RelayErrorCodeInvalidState,
 			fmt.Sprintf("enforce execution policy for in-place harness restart: %v", err)))
 	}
+	if _, enables := launchConfig.SubagentMCPRole(); !hasSubagentSocket && enables {
+		return answer(compactionError(core.RelayErrorCodeInvalidState,
+			"An in-place harness restart cannot enable sub-agent MCP tools on a worker started without a sub-agent socket; restart the worker instead."))
+	}
 	type preparedEnvironment struct {
 		environment *preparedHarnessEnvironment
 		err         error
@@ -4039,6 +4020,9 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan error, 1)
 	reload := CommandRequestReloadLaunchConfig{
+		SubagentMCPSocket: launchSubagentMcpSocket(relayRoot, &launchConfig, environment.subagentRole,
+			environment.profileRegistration),
+		ManagedSubagent:       environment.managedSubagent,
 		LaunchConfig:          &launchConfig,
 		Environment:           prepared.environment,
 		AdditionalDirectories: additionalDirectories,

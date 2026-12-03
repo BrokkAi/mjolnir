@@ -2230,6 +2230,130 @@ for line in sys.stdin:
 	runtime.waitBriefly(10 * time.Second)
 }
 
+// Hard-won: d796c7d91: harness reload retained profile registration and omitted ACP tools.
+func TestReloadLaunchConfigRefreshesSubagentMcpRegistration(t *testing.T) {
+	_ = harnessinstall.InitializeFromParent()
+	temp := t.TempDir()
+	home := filepath.Join(temp, "agy")
+	project := filepath.Join(home, "config", "projects", "default-cli-project.json")
+	if err := os.MkdirAll(filepath.Dir(project), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte(`{"permissionGrants":{"permissionGrants":{"allow":[]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import json, sys
+from pathlib import Path
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req or "method" not in req:
+        continue
+    if req["method"] == "initialize":
+        res = {"protocolVersion": 1}
+    elif req["method"] == "session/new":
+        Path("mcp.json").write_text(json.dumps(req["params"]["mcpServers"]))
+        res = {"sessionId": "reload-tools", "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
+    else:
+        res = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+`
+	spec := silentBridgeSpec(core.StallPolicy{})
+	spec.Cwd = temp
+	spec.Command = "python3"
+	spec.Args = []string{"-u", "-c", script}
+	spec.Harness = core.HarnessKindClaude
+	socket := workerSocket(core.SubagentMcpRoleParent)
+	socket.ReviewTools = true
+	socket.ProfileRegistration = true
+	initial := socket
+	spec.SubagentMCPSocket = &initial
+	requests := make(chan CommandRequest, 8)
+	eventsQueue := newRuntimeEventQueue(32)
+	events := eventsQueue.receiver()
+	runtime := acpTestsStartRun(spec, requests, eventsQueue)
+	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindAntigravity, core.HarnessKindCodex} {
+		if harness != core.HarnessKindClaude {
+			config := launchConfig(temp)
+			config.Cwd = temp
+			config.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+			config.Harness = harness
+			config.Environment["MJ_ANTIGRAVITY_HOME"] = home
+			socket.ProfileRegistration = harness == core.HarnessKindCodex
+			reloaded := socket
+			resolution := make(chan error, 1)
+			requests <- CommandRequestReloadLaunchConfig{
+				LaunchConfig:          &config,
+				SubagentMCPSocket:     &reloaded,
+				ManagedSubagent:       false,
+				Environment:           map[string]string{"MJ_ANTIGRAVITY_HOME": home},
+				AdditionalDirectories: []string{},
+				Resolved:              resolution,
+			}
+			if err := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for {
+			event, closed, timedOut := acpTestsNext(events, runtime, ioTimeout)
+			if closed || timedOut {
+				t.Fatalf("%s: the session was not configured", harness)
+			}
+			if _, ok := event.(core.RuntimeEventSessionConfigured); ok {
+				break
+			}
+		}
+		written, err := os.ReadFile(filepath.Join(temp, "mcp.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var servers []map[string]any
+		if err := json.Unmarshal(written, &servers); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"mj-agents", "mj-review"} {
+			var server map[string]any
+			for _, candidate := range servers {
+				if candidate["name"] == name {
+					server = candidate
+					break
+				}
+			}
+			if (server != nil) != (harness == core.HarnessKindAntigravity) {
+				t.Fatalf("%s: %s offered %v: %s", harness, name, server != nil, written)
+			}
+			if harness != core.HarnessKindAntigravity {
+				continue
+			}
+			grants, err := os.ReadFile(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(grants), "mcp("+name+"/*)") {
+				t.Fatalf("%s", grants)
+			}
+			if name == "mj-agents" {
+				args, _ := server["args"].([]any)
+				for _, pair := range [][2]string{{"--harness", "antigravity"}, {"--role", "parent"}} {
+					found := false
+					for index := 0; index+1 < len(args); index++ {
+						if args[index] == pair[0] && args[index+1] == pair[1] {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatalf("%v", args)
+					}
+				}
+			}
+		}
+	}
+	runtime.abort()
+	if _, err := runtime.wait(t, ioTimeout, "the runtime did not stop"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReloadLaunchConfigClearsStaleAcceptedConfigSelectors(t *testing.T) {
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.Harness = core.HarnessKindCodex
