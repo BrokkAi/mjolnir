@@ -202,3 +202,57 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		t.Fatal("no relay type holds a collection")
 	}
 }
+
+// The retired-login wire types carry secrets, so they refuse exactly what
+// serde refuses: nulls for fields that are not Options, keys that differ in
+// case (serde ignores them, leaving the field missing), and base64 that the
+// STANDARD engine would not decode.
+func TestRetiredLoginWireTypesRefuseWhatSerdeRefuses(t *testing.T) {
+	snapshot := func(id, bytes string) string {
+		return `{"id":` + id + `,"profile_id":"p","harness":"claude","store_id":"s","login_relative_path":".credentials.json","bytes":` + bytes + `}`
+	}
+	response := func(fields string) string {
+		return `{"type":"retired_logins","data":{` + fields + `}}`
+	}
+	decoded, err := UnmarshalRelayResponsePayloadJSON([]byte(response(`"logins":[` + snapshot(`"a"`, `"aGk="`) + `]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logins := decoded.(RelayResponsePayloadRetiredLogins)
+	if len(logins.Logins) != 1 || string(logins.Logins[0].Bytes) != "hi" || logins.HasMore || logins.Deferred {
+		t.Fatalf("%+v", logins)
+	}
+	for _, refused := range []string{
+		response(`"logins":[` + snapshot(`null`, `"aGk="`) + `]`),
+		response(`"logins":[` + snapshot(`"a"`, `"aG\nk="`) + `]`),
+		response(`"logins":[` + snapshot(`"a"`, `"aG\rk="`) + `]`),
+		response(`"logins":[` + snapshot(`"a"`, `"aGl="`) + `]`),
+		response(`"logins":[` + snapshot(`"a"`, `"aGk"`) + `]`),
+		response(`"logins":[` + strings.Replace(snapshot(`"a"`, `"aGk="`), `"id"`, `"ID"`, 1) + `]`),
+		response(`"logins":[],"has_more":null`),
+		response(`"logins":[],"deferred":null`),
+		response(`"logins":null`),
+		response(`"Logins":[]`),
+	} {
+		if value, err := UnmarshalRelayResponsePayloadJSON([]byte(refused)); err == nil {
+			t.Fatalf("accepted %s as %+v", refused, value)
+		}
+	}
+
+	request, err := UnmarshalRelayRequestJSON([]byte(`{"method":"ack_retired_login","params":{"id":"a","fingerprint":"f"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack := request.(RelayRequestAckRetiredLogin); ack.ID != "a" || ack.Fingerprint != "f" {
+		t.Fatalf("%+v", ack)
+	}
+	for _, refused := range []string{
+		`{"method":"ack_retired_login","params":{"id":null,"fingerprint":"f"}}`,
+		`{"method":"ack_retired_login","params":{"id":"a","fingerprint":null}}`,
+		`{"method":"ack_retired_login","params":{"ID":"a","fingerprint":"f"}}`,
+	} {
+		if value, err := UnmarshalRelayRequestJSON([]byte(refused)); err == nil {
+			t.Fatalf("accepted %s as %+v", refused, value)
+		}
+	}
+}
