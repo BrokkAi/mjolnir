@@ -504,7 +504,12 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return 33
 	case RelayRequestReserveIdle:
 		return 21
-	case RelayRequestHistoryQuery, RelayRequestHistoryRequests, RelayRequestCompleteHistoryRequest:
+	case RelayRequestHistoryQuery:
+		if _, ok := request.Query.(HistoryQuerySearchHistory); ok {
+			return RelaySearchHistoryProtocol
+		}
+		return 16
+	case RelayRequestHistoryRequests, RelayRequestCompleteHistoryRequest:
 		return 16
 	case RelayRequestGuardianRequests, RelayRequestCompleteGuardianRequest:
 		return RelayGuardianReviewProtocol

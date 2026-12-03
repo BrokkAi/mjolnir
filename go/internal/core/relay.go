@@ -251,7 +251,9 @@ const (
 	// 90 adds file attachment transfers and prompt references.
 	RelayFileAttachmentProtocol      uint32 = 90
 	RelayStagedInPlaceReloadProtocol uint32 = 91
-	RelayProtocolVersion             uint32 = RelayStagedInPlaceReloadProtocol
+	// 92 adds the unified `search_history` history query.
+	RelaySearchHistoryProtocol uint32 = 92
+	RelayProtocolVersion       uint32 = RelaySearchHistoryProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

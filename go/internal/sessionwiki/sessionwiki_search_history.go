@@ -9,8 +9,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// searchHistoryParams is one search_history request. The relay entry point
-// is added in a later Rust commit.
+// searchHistoryParams is one search_history request.
 type searchHistoryParams struct {
 	query           string
 	sessionIDs      []string

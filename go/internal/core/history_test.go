@@ -2,7 +2,109 @@
 
 package core
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func historySearch(query string, sessionIDs []string, sessionID *string) HistoryQuerySearchHistory {
+	var ids *[]string
+	if sessionIDs != nil {
+		ids = &sessionIDs
+	}
+	return HistoryQuerySearchHistory{
+		Query: query, SessionIDs: ids, SessionID: sessionID,
+		Limit: 20, ContextMessages: 0, MaxChars: 16_000,
+	}
+}
+
+func historyPtr(value string) *string { return &value }
+
+func TestSearchHistoryWireFormAcceptsSingularAliasAndUnionsIt(t *testing.T) {
+	wire := []byte(`{"tool":"search_history","arguments":{"query":"x","session_ids":["a","b"],"session_id":"b"}}`)
+	query, err := DecodeHistoryQuery(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search, ok := query.(HistoryQuerySearchHistory)
+	if !ok {
+		t.Fatalf("expected SearchHistory, got %T", query)
+	}
+	if search.Limit != 20 || search.MaxChars != 16_000 || search.ContextMessages != 0 {
+		t.Fatalf("%+v", search)
+	}
+	if got := MergedSearchHistorySessionIDs(*search.SessionIDs, search.SessionID); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("%q", got)
+	}
+	if err := query.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := MergedSearchHistorySessionIDs(nil, historyPtr("only")); !slices.Equal(got, []string{"only"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestSearchHistoryValidationBoundsQueryRoleOrderAndScope(t *testing.T) {
+	if historySearch("  ", nil, nil).Validate() == nil {
+		t.Fatal("a blank query passed")
+	}
+	if historySearch(strings.Repeat("q", 4097), nil, nil).Validate() == nil {
+		t.Fatal("a long query passed")
+	}
+	badRole := historySearch("q", nil, nil)
+	badRole.Role = historyPtr("system")
+	badRole.Order = nil
+	if badRole.Validate() == nil {
+		t.Fatal("a bad role passed")
+	}
+	badOrder := historySearch("q", nil, nil)
+	badOrder.Order = historyPtr("random")
+	if badOrder.Validate() == nil {
+		t.Fatal("a bad order passed")
+	}
+	many := make([]string, 0, 50)
+	for i := range 50 {
+		many = append(many, fmt.Sprintf("s%d", i))
+	}
+	atLimit := historySearch("q", nil, nil)
+	atLimit.SessionIDs = &many
+	if err := atLimit.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// The singular alias counts toward the 50-session limit after the union.
+	atLimit.SessionID = historyPtr("extra")
+	if atLimit.Validate() == nil {
+		t.Fatal("51 sessions passed")
+	}
+	if historySearch("q", []string{" "}, nil).Validate() == nil {
+		t.Fatal("a blank session id passed")
+	}
+	if historySearch("q", nil, historyPtr(strings.Repeat("x", 257))).Validate() == nil {
+		t.Fatal("a long session id passed")
+	}
+	// Oversized context is clamped at execution, never rejected here.
+	context := historySearch("q", nil, nil)
+	context.ContextMessages = 200
+	if err := context.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSearchHistoryNeedsTheSearchHistoryRelayProtocol(t *testing.T) {
+	request := RelayRequestHistoryQuery{Query: historySearch("q", nil, nil)}
+	if got := RelayRequestMinimumProtocol(request); got != RelaySearchHistoryProtocol {
+		t.Fatalf("%d", got)
+	}
+	if RelayRequestSupportedAt(request, RelaySearchHistoryProtocol-1) {
+		t.Fatal("search_history reaches a protocol 91 worker")
+	}
+	legacy := RelayRequestHistoryQuery{Query: HistoryQuerySearchSessions{Query: "q", Limit: 20}}
+	if got := RelayRequestMinimumProtocol(legacy); got != 16 {
+		t.Fatalf("%d", got)
+	}
+}
 
 func TestWorkersWithContextClearButWithoutHistoryDoNotReceiveHistoryQueries(t *testing.T) {
 	negotiated, ok := RelayVersionRangeCurrent.Negotiate(RelayVersionRange{Min: 1, Max: 15})

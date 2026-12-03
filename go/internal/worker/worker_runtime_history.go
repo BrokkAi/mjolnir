@@ -76,12 +76,38 @@ func (e *historyEndpoint) retainLive() {
 	}
 }
 
-// Requests are the live queries for the controller, after dropping expired
-// and abandoned ones.
-func (e *historyEndpoint) Requests() []core.HistoryRequest {
+// RequestsForProtocol are the live queries a controller speaking
+// protocolVersion can parse, after dropping expired and abandoned ones. A
+// controller older than `search_history` would fail to deserialize the
+// whole `HistoryRequests` reply, so such requests are failed here and never
+// listed.
+func (e *historyEndpoint) RequestsForProtocol(protocolVersion uint32) []core.HistoryRequest {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.retainLive()
+	if protocolVersion < core.RelaySearchHistoryProtocol {
+		for _, id := range slices.Sorted(maps.Keys(e.pending)) {
+			entry := e.pending[id]
+			if _, ok := entry.request.Query.(core.HistoryQuerySearchHistory); !ok {
+				continue
+			}
+			delete(e.pending, id)
+			result := core.HistoryResultFailed(id, fmt.Errorf(
+				"search_history requires controller relay protocol %d (connected controller uses %d); upgrade or restart the daemon",
+				core.RelaySearchHistoryProtocol, protocolVersion))
+			delivered := false
+			if !entry.replyClosed() {
+				select {
+				case entry.reply <- result:
+					delivered = true
+				default:
+				}
+			}
+			if !delivered {
+				slog.Debug("history caller disconnected before its response")
+			}
+		}
+	}
 	requests := make([]core.HistoryRequest, 0, len(e.pending))
 	for _, id := range slices.Sorted(maps.Keys(e.pending)) {
 		requests = append(requests, e.pending[id].request)

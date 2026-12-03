@@ -285,7 +285,7 @@ func TestMuseSessionsReceiveMcpServersAndSaySoWhenTheHostWithholdsThem(t *testin
 	if !containsString(opened.received[0], "mj-memory") || !containsString(opened.received[0], "mj-agents") {
 		t.Fatalf("received = %v", opened.received)
 	}
-	if !strings.Contains(opened.standing, "search_sessions") || !strings.Contains(opened.standing, "send_message") {
+	if !strings.Contains(opened.standing, "search_history") || !strings.Contains(opened.standing, "send_message") {
 		t.Fatal(opened.standing)
 	}
 
@@ -301,7 +301,7 @@ func TestMuseSessionsReceiveMcpServersAndSaySoWhenTheHostWithholdsThem(t *testin
 	if !containsString(opened.received[0], "mj-memory") || !containsString(opened.received[0], "mj-agents") {
 		t.Fatalf("received = %v", opened.received)
 	}
-	if strings.Contains(opened.standing, "search_sessions") || strings.Contains(opened.standing, "send_message") {
+	if strings.Contains(opened.standing, "search_history") || strings.Contains(opened.standing, "send_message") {
 		t.Fatal(opened.standing)
 	}
 	warned := false

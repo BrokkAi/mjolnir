@@ -3558,7 +3558,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				var err error
 				switch request := request.(type) {
 				case core.RelayRequestHistoryRequests:
-					payload = core.RelayResponsePayloadHistoryRequests{Requests: projectMemory.history.Requests()}
+					payload = core.RelayResponsePayloadHistoryRequests{Requests: projectMemory.history.RequestsForProtocol(envelope.ProtocolVersion)}
 				case core.RelayRequestCompleteHistoryRequest:
 					projectMemory.history.Complete(request.Result)
 					payload = core.RelayResponsePayloadHistoryRequestCompleted{}

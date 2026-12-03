@@ -7,6 +7,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,6 +29,26 @@ type HistoryQuery interface {
 	Validate() error
 }
 
+// HistoryQuerySearchHistory is the unified cross-session and scoped search.
+// Needs relay protocol RelaySearchHistoryProtocol.
+type HistoryQuerySearchHistory struct {
+	Query      string    `json:"query"`
+	SessionIDs *[]string `json:"session_ids" serde:"default"`
+	// SessionID is the unadvertised singular alias for blind callers;
+	// unioned with SessionIDs.
+	SessionID       *string `json:"session_id" serde:"default"`
+	Role            *string `json:"role" serde:"default"`
+	Order           *string `json:"order" serde:"default"`
+	Limit           int     `json:"limit" serde:"default"`
+	ContextMessages int     `json:"context_messages" serde:"default"`
+	MaxChars        int     `json:"max_chars" serde:"default"`
+	Cursor          *string `json:"cursor" serde:"default"`
+}
+
+// HistoryQuerySearchSessions is retained for resumed transcripts and older
+// workers. Delete this variant, HistoryQuerySearchSession, and
+// transcript_grep's grep_session once MinimumWorkerProtocol >=
+// RelaySearchHistoryProtocol.
 type HistoryQuerySearchSessions struct {
 	Query string `json:"query"`
 	Limit int    `json:"limit" serde:"default"`
@@ -38,6 +59,8 @@ type HistoryQueryGetSessionBrief struct {
 	MaxChars  int    `json:"max_chars" serde:"default"`
 }
 
+// HistoryQuerySearchSession is retained for resumed transcripts and older
+// workers; see HistoryQuerySearchSessions.
 type HistoryQuerySearchSession struct {
 	SessionID string `json:"session_id"`
 	Query     string `json:"query"`
@@ -73,6 +96,7 @@ type HistoryQueryBlameFile struct {
 	EndLine   int    `json:"end_line"`
 }
 
+func (HistoryQuerySearchHistory) isHistoryQuery()   {}
 func (HistoryQuerySearchSessions) isHistoryQuery()  {}
 func (HistoryQueryGetSessionBrief) isHistoryQuery() {}
 func (HistoryQuerySearchSession) isHistoryQuery()   {}
@@ -80,6 +104,11 @@ func (HistoryQueryReadSession) isHistoryQuery()     {}
 func (HistoryQueryTraceFile) isHistoryQuery()       {}
 func (HistoryQuerySessionFiles) isHistoryQuery()    {}
 func (HistoryQueryBlameFile) isHistoryQuery()       {}
+
+func (q HistoryQuerySearchHistory) MarshalJSON() ([]byte, error) {
+	type plain HistoryQuerySearchHistory
+	return transcriptMarshalAdjacent("tool", "search_history", "arguments", plain(q))
+}
 
 func (q HistoryQuerySearchSessions) MarshalJSON() ([]byte, error) {
 	type plain HistoryQuerySearchSessions
@@ -128,6 +157,11 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 	}
 	var err error
 	switch outer.Tool {
+	case "search_history":
+		type plain HistoryQuerySearchHistory
+		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
+		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		return HistoryQuerySearchHistory(v), err
 	case "search_sessions":
 		type plain HistoryQuerySearchSessions
 		v := plain{Limit: PageDefault()}
@@ -164,13 +198,55 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		err = transcriptStrictDecode(outer.Arguments, &v, true)
 		return HistoryQueryBlameFile(v), err
 	}
-	return nil, transcriptUnknownVariant(outer.Tool, "search_sessions", "get_session_brief",
+	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
 		"search_session", "read_session", "trace_file", "session_files", "blame_file")
 }
 
 func historyValidateQuery(query string) error {
 	if strings.TrimSpace(query) == "" || len(query) > 4096 {
 		return errors.New("query must contain 1–4096 bytes")
+	}
+	return nil
+}
+
+// MergedSearchHistorySessionIDs is the deduplicated union of sessionIDs and
+// the singular sessionID alias, preserving order with sessionIDs first.
+func MergedSearchHistorySessionIDs(sessionIDs []string, sessionID *string) []string {
+	merged := []string{}
+	ids := append([]string(nil), sessionIDs...)
+	if sessionID != nil {
+		ids = append(ids, *sessionID)
+	}
+	for _, id := range ids {
+		if !slices.Contains(merged, id) {
+			merged = append(merged, id)
+		}
+	}
+	return merged
+}
+
+func (q HistoryQuerySearchHistory) Validate() error {
+	if err := historyValidateQuery(q.Query); err != nil {
+		return err
+	}
+	if q.Role != nil && *q.Role != "user" && *q.Role != "assistant" && *q.Role != "tool" {
+		return errors.New("role must be user, assistant, or tool")
+	}
+	if q.Order != nil && *q.Order != "newest" && *q.Order != "oldest" {
+		return errors.New("order must be newest or oldest")
+	}
+	var sessionIDs []string
+	if q.SessionIDs != nil {
+		sessionIDs = *q.SessionIDs
+	}
+	ids := MergedSearchHistorySessionIDs(sessionIDs, q.SessionID)
+	if len(ids) > 50 {
+		return errors.New("session_ids accepts at most 50 sessions")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || len(id) > 256 {
+			return errors.New("each session id must contain 1–256 bytes")
+		}
 	}
 	return nil
 }

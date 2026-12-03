@@ -34,8 +34,9 @@ var historyPermits = make(chan struct{}, 4)
 // HistoryExecute is Rust's `history::execute`: answer one history request
 // within core.QueryTimeout and core.MaxResponseBytes. ctx is the caller's;
 // the query runs as blocking work and its answer is dropped when ctx ends
-// first.
-func HistoryExecute(ctx context.Context, request core.HistoryRequest) core.HistoryResult {
+// first. callerSessionID is the Mjolnir session that owns the worker
+// asking; the controller supplies it, never the request.
+func HistoryExecute(ctx context.Context, request core.HistoryRequest, callerSessionID *string) core.HistoryResult {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs execute")
 }
 
@@ -149,19 +150,19 @@ func historyBudget(value int) int { return min(max(value, 1), 64_000) }
 
 // historyQuery is Rust's `query`: one request against the readable index,
 // wrapped with the index state and the coverage note.
-func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget) (any, error) {
+func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget, callerSessionID *string) (any, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query")
 }
 
-// historyQueryInWith is Rust's `query_in_with`: one request against an open
-// index.
-func historyQueryInWith(conn store.Queryer, request *core.HistoryRequest, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (any, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query_in_with")
+// historyQueryInFor is Rust's `query_in_for`: one request against an open
+// index, on behalf of callerSessionID.
+func historyQueryInFor(conn store.Queryer, request *core.HistoryRequest, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache, callerSessionID *string) (any, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query_in_for")
 }
 
 // historyRunQuery is Rust's `run_query`: one request against an open index
 // under one query's visibility.
-func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibility *queryVisibility) (any, error) {
+func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibility *queryVisibility, callerSessionID *string) (any, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs run_query")
 }
 

@@ -142,3 +142,83 @@ func TestHistoryRepliesAreDeliveredAndCancelledRequestsDoNotAccumulate(t *testin
 		t.Fatal("a cancelled query must leave")
 	}
 }
+
+// Requests is Rust's test-only `requests`: the live queries for a
+// controller of this build's protocol.
+func (e *historyEndpoint) Requests() []core.HistoryRequest {
+	return e.RequestsForProtocol(core.RelayProtocolVersion)
+}
+
+func TestOlderControllersGetSearchHistoryFailedAndStillPollLegacyRequests(t *testing.T) {
+	endpoint := defaultHistoryEndpoint()
+	type outcome struct {
+		result core.HistoryResult
+		err    error
+	}
+	search := make(chan outcome, 1)
+	go func() {
+		result, err := endpoint.Query(context.Background(), core.HistoryQuerySearchHistory{
+			Query: "needle", Limit: 20, ContextMessages: 0, MaxChars: 16_000,
+		}, "/")
+		search <- outcome{result, err}
+	}()
+	legacy := make(chan outcome, 1)
+	go func() {
+		result, err := endpoint.Query(context.Background(), core.HistoryQueryTraceFile{Path: "a.rs", Limit: 20}, "/")
+		legacy <- outcome{result, err}
+	}()
+	for len(endpoint.Requests()) != 2 {
+		time.Sleep(time.Millisecond)
+	}
+	older := core.RelaySearchHistoryProtocol - 1
+	listed := endpoint.RequestsForProtocol(older)
+	if len(listed) != 1 {
+		t.Fatalf("listed %d", len(listed))
+	}
+	if _, ok := listed[0].Query.(core.HistoryQueryTraceFile); !ok {
+		t.Fatalf("%T", listed[0].Query)
+	}
+	// The reply serializes with only variants an older controller knows.
+	wire, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "search_history") {
+		t.Fatal(string(wire))
+	}
+	failed := <-search
+	if failed.err != nil {
+		t.Fatal(failed.err)
+	}
+	if !failed.result.IsError {
+		t.Fatal("the search was not failed")
+	}
+	var value map[string]any
+	if err := json.Unmarshal(failed.result.Value, &value); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := value["error"].(string)
+	if !strings.Contains(message, "requires controller relay protocol 92") {
+		t.Fatal(message)
+	}
+	if !strings.Contains(message, "connected controller uses 91") {
+		t.Fatal(message)
+	}
+	select {
+	case <-legacy:
+		t.Fatal("the legacy query finished before its answer")
+	default:
+	}
+	ok, err := json.Marshal(map[string]bool{"ok": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Complete(core.HistoryResult{RequestID: listed[0].RequestID, Value: ok, IsError: false})
+	answered := <-legacy
+	if answered.err != nil || answered.result.IsError {
+		t.Fatalf("%+v %v", answered.result, answered.err)
+	}
+	if len(endpoint.Requests()) != 0 {
+		t.Fatal("requests remain")
+	}
+}
