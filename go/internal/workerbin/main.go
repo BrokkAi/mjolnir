@@ -314,6 +314,18 @@ type workerCommandDiff struct {
 	json bool
 }
 
+// workerCommandBundle writes the session's committed history as a Git
+// bundle to standard output.
+type workerCommandBundle struct {
+	repository string
+	// base is the commit the session started from, when the controller
+	// recorded one.
+	base *string
+	// branch is the session branch, whose reflog names the commit it was
+	// created at.
+	branch *string
+}
+
 // workerCommandReadFile writes one file from the session workspace to
 // standard output.
 type workerCommandReadFile struct {
@@ -394,6 +406,7 @@ func (workerCommandMailboxHook) isWorkerCommand()          {}
 func (workerCommandMailboxRequest) isWorkerCommand()       {}
 func (workerCommandSubagentMcp) isWorkerCommand()          {}
 func (workerCommandDiff) isWorkerCommand()                 {}
+func (workerCommandBundle) isWorkerCommand()               {}
 func (workerCommandReadFile) isWorkerCommand()             {}
 func (workerCommandFetch) isWorkerCommand()                {}
 func (workerCommandStoreFetch) isWorkerCommand()           {}
@@ -491,7 +504,7 @@ func bootstrapLoginEnvironment(parsed *cli, owner *worker.WorkerRootOwner) error
 			return err
 		}
 		needsLogin = launch.RunMode != core.WorkerRunModeCheckpointOnly
-	case workerCommandPrepareHarness, workerCommandDiscoverConfig, workerCommandDiff, workerCommandPushBranch:
+	case workerCommandPrepareHarness, workerCommandDiscoverConfig, workerCommandDiff, workerCommandBundle, workerCommandPushBranch:
 		needsLogin = true
 	default:
 		return nil
@@ -851,6 +864,12 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return writeStdout(data)
 		}
 		return writeStdout([]byte(result.Diff))
+	case workerCommandBundle:
+		bundle, failure := checkpoint.SessionBundleBytes(checkpoint.SystemGit{}, command.repository, command.base, command.branch, false, nil)
+		if failure != nil {
+			return exportError(failure)
+		}
+		return writeStdout(bundle)
 	case workerCommandReadFile:
 		data, err := checkpoint.ReadSessionFile(command.root, command.path)
 		if err != nil {

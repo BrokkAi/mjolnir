@@ -496,10 +496,6 @@ func TestArchiveRoundTripVerifiesMultiRepoPayloadsAndMode(t *testing.T) {
 	if len(verified.ArchiveSha256) != 64 {
 		t.Fatalf("archive digest %q", verified.ArchiveSha256)
 	}
-	repositoryBundles := archiveMust[VerifiedRepositoryBundles](t)(VerifyRepositoryBundlesStreaming(path))
-	if repositoryBundles.ArchiveSha256 != verified.ArchiveSha256 {
-		t.Fatalf("bundle digest %q, want %q", repositoryBundles.ArchiveSha256, verified.ArchiveSha256)
-	}
 	want := [][2]string{{"hel", "bundle-hel"}, {"worker", "bundle-worker"}}
 	var read [][2]string
 	for _, repository := range archiveMust[[]CheckpointRepositoryBundle](t)(ReadCheckpointRepositoryBundles(path)) {
@@ -507,13 +503,6 @@ func TestArchiveRoundTripVerifiesMultiRepoPayloadsAndMode(t *testing.T) {
 	}
 	if !slices.Equal(read, want) {
 		t.Fatalf("checkpoint bundles = %q", read)
-	}
-	var verifiedBundles [][2]string
-	for _, repository := range repositoryBundles.Repositories {
-		verifiedBundles = append(verifiedBundles, [2]string{repository.Metadata.ID, string(repository.CommittedBundle)})
-	}
-	if !slices.Equal(verifiedBundles, want) {
-		t.Fatalf("verified bundles = %q", verifiedBundles)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(path)

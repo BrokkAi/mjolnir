@@ -615,6 +615,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		subtleSubagents:       true,
 	}
 	var diff workerCommandDiff
+	var bundle workerCommandBundle
 	var readFile workerCommandReadFile
 	var fetch workerCommandFetch
 	var storeFetch workerCommandStoreFetch
@@ -779,6 +780,12 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				})
 				flag(flags, &diff.json, "json", "Include the resolved base and HEAD commit in JSON output", false)
 			}, func() workerCommand { return diff }),
+		leaf("bundle", "Write the session's committed history as a Git bundle to standard output", false,
+			func(flags *pflag.FlagSet) {
+				path(flags, &bundle.repository, "repository", "")
+				optionalText(flags, &bundle.base, "base", "The commit the session started from, when the controller recorded one")
+				optionalText(flags, &bundle.branch, "branch", "The session branch, whose reflog names the commit it was created at")
+			}, func() workerCommand { return bundle }),
 		leaf("read-file", "Write one file from the session workspace to standard output", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &readFile.root, "root", "")

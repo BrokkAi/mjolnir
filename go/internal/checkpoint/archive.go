@@ -197,22 +197,6 @@ type VerifiedArchiveMetadata struct {
 	ArchiveSha256    string
 }
 
-// VerifiedRepositoryBundle is repository state retained by the resume source
-// preflight. The rest of the archive is still streamed, hashed, and validated
-// without being held in memory.
-type VerifiedRepositoryBundle struct {
-	Metadata        core.RepositoryMetadata
-	CommittedBundle []byte
-}
-
-type VerifiedRepositoryBundles struct {
-	ArchiveSha256 string
-	// PrimaryRepository is the id, within Repositories, of the repository the
-	// session's work is primarily in.
-	PrimaryRepository string
-	Repositories      []VerifiedRepositoryBundle
-}
-
 type CheckpointRepositoryBundle struct {
 	Metadata        core.RepositoryMetadata
 	CommittedBundle []byte
@@ -736,51 +720,6 @@ func verifyArchiveStreamingProbed(path string, cancelled *atomic.Bool, probe Arc
 		return VerifiedArchiveMetadata{}, err
 	}
 	return VerifiedArchiveMetadata{Manifest: contents.manifest, CanonicalSession: contents.canonicalSession, ArchiveSha256: digest}, nil
-}
-
-// VerifyRepositoryBundlesStreaming verifies an archive while retaining only
-// its Git bundle payloads.
-//
-// Resume uses this before provisioning to prove that the configured sources
-// still provide every prerequisite of each thin bundle. Native artifacts and
-// patches can be very large, so they stay on the streaming path.
-func VerifyRepositoryBundlesStreaming(path string) (VerifiedRepositoryBundles, error) {
-	contents, err := readVerifiedZip(path, payloadRetentionCanonicalAndGitBundles)
-	if err != nil {
-		return VerifiedRepositoryBundles{}, err
-	}
-	repositories := make([]VerifiedRepositoryBundle, 0, len(contents.manifest.Repositories))
-	for index := range contents.manifest.Repositories {
-		repository := &contents.manifest.Repositories[index]
-		descriptor, err := committedBundleDescriptor(&contents.manifest, repository)
-		if err != nil {
-			return VerifiedRepositoryBundles{}, err
-		}
-		committedBundle, ok := contents.payloads[descriptor.Path]
-		if !ok {
-			return VerifiedRepositoryBundles{}, fmt.Errorf(
-				"verified committed bundle for repository %s was not retained",
-				archiveDebugString(repository.Metadata.ID))
-		}
-		repositories = append(repositories, VerifiedRepositoryBundle{
-			Metadata:        repository.Metadata,
-			CommittedBundle: committedBundle,
-		})
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return VerifiedRepositoryBundles{}, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer file.Close()
-	digest, err := digestReader(file)
-	if err != nil {
-		return VerifiedRepositoryBundles{}, err
-	}
-	return VerifiedRepositoryBundles{
-		ArchiveSha256:     digest,
-		PrimaryRepository: contents.manifest.Bundle.PrimaryRepository,
-		Repositories:      repositories,
-	}, nil
 }
 
 // committedBundleDescriptor is the descriptor of repository's committed
@@ -1873,7 +1812,6 @@ const (
 	payloadRetentionRestore
 	payloadRetentionRepositories
 	payloadRetentionCanonicalOnly
-	payloadRetentionCanonicalAndGitBundles
 )
 
 type verifiedZipContents struct {
@@ -2034,8 +1972,6 @@ func retainsPayload(retention payloadRetention, role *core.PayloadRole) bool {
 			return false
 		}
 		return true
-	case payloadRetentionCanonicalAndGitBundles:
-		return role.Kind == core.PayloadRoleGitBundle
 	}
 	return false
 }
