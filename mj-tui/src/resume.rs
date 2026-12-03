@@ -1390,6 +1390,13 @@ impl DashboardState {
                 self.resume_rows_identity = answer.identity;
                 self.resume_hit_counts = answer.hits;
                 if let Some(dialog) = resume_dialog_mut(&mut self.mode) {
+                    // The first answer to a new query or tab opens on its best
+                    // row, as the synchronous rebuild did; a selection made on
+                    // the previous query's rows does not carry over.
+                    if dialog.rows_query.as_ref() != Some(&answer.inputs) {
+                        dialog.selected = None;
+                        dialog.row_index = 0;
+                    }
                     dialog.rows_query = Some(answer.inputs);
                 }
                 self.resync_resume_selection();
