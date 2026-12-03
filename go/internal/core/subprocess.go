@@ -514,6 +514,80 @@ func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutpu
 	return ProcessOutput{Status: status, Stdout: stdout, Stderr: stderr.Bytes()}, nil
 }
 
+// forwardedStderr forwards a child's stderr to this process's stderr as it
+// arrives. It is not an *os.File, so os/exec gives the child a pipe and
+// copies each chunk here as it reads it, and Wait returns once the pipe has
+// reached end of file.
+type forwardedStderr struct{}
+
+func (forwardedStderr) Write(chunk []byte) (int, error) {
+	written, err := os.Stderr.Write(chunk)
+	if err != nil {
+		return written, fmt.Errorf("forward subprocess stderr: %w", err)
+	}
+	return written, nil
+}
+
+// RunForwardedWithOptionalStdoutFile forwards output while the child runs,
+// spooling redirected stdout to an unnamed file to avoid the Win32 OpenSSH
+// stdout pipe hang.
+func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, inheritStdout, inheritStderr bool) (*os.ProcessState, error) {
+	var stdoutFile *os.File
+	if inheritStdout {
+		command.Stdout = os.Stdout
+	} else {
+		file, err := subprocessAnonymousFile()
+		if err != nil {
+			return nil, fmt.Errorf("create subprocess stdout file: %w", err)
+		}
+		defer file.Close()
+		stdoutFile = file
+		command.Stdout = file
+	}
+	if inheritStderr {
+		command.Stderr = os.Stderr
+	} else {
+		command.Stderr = forwardedStderr{}
+	}
+	command.Stdin = nil
+	prepareOwnedGroup(command)
+	if err := SpawnChild(command); err != nil {
+		return nil, fmt.Errorf("start forwarded subprocess: %w", err)
+	}
+	job, err := childJobAttach(command.Process)
+	if err != nil {
+		killAndReap(command)
+		return nil, err
+	}
+	defer job.close()
+	group := NewProcessGroupGuard(command.Process.Pid)
+	defer group.Close()
+	waited := make(chan waitResult, 1)
+	go func() { waited <- waitForExit(command) }()
+	var status *os.ProcessState
+	select {
+	case outcome := <-waited:
+		if outcome.err != nil {
+			return nil, fmt.Errorf("wait for forwarded subprocess: %w", outcome.err)
+		}
+		status = outcome.state
+	case <-ctx.Done():
+		group.Kill()
+		_ = command.Process.Kill()
+		<-waited
+		return nil, ctx.Err()
+	}
+	if stdoutFile != nil {
+		if _, err := stdoutFile.Seek(0, io.SeekStart); err != nil {
+			return nil, fmt.Errorf("forward subprocess stdout: %w", err)
+		}
+		if _, err := io.Copy(os.Stdout, stdoutFile); err != nil {
+			return nil, fmt.Errorf("forward subprocess stdout: %w", err)
+		}
+	}
+	return status, nil
+}
+
 // RunToFileAsync streams combined output straight to a log without a
 // deadline or pipe buffers. Cancelling ctx kills the process group, including
 // package-manager children.

@@ -6,6 +6,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -117,9 +118,36 @@ func sshDiagnostics(stderr []byte, logPath string) string {
 	return mergeDiagnostics(lossy, strings.ToValidUTF8(string(log), "\uFFFD"))
 }
 
-// RunRemoteCaptured runs a remote daemon command with captured output.
-func RunRemoteCaptured(ctx context.Context, placement core.DaemonConfig, host string, argv []string) (core.ProcessOutput, error) {
-	return captureRemote(ctx, placement, host, argv, false)
+// RunRemoteForwarded runs a remote daemon command, forwarding stderr and
+// console stdout live.
+func RunRemoteForwarded(ctx context.Context, placement core.DaemonConfig, host string, argv []string, inheritStdout, inheritStderr bool) (*os.ProcessState, error) {
+	if strings.HasPrefix(host, "-") {
+		return nil, errors.New("[daemon] host cannot be an SSH option")
+	}
+	var sshArgs []string
+	clientLog := ""
+	if !inheritStderr {
+		logArgs, path, err := redirectClientLog(placement.SSHArgs)
+		if err != nil {
+			return nil, err
+		}
+		defer removeClientLog(path)
+		sshArgs, clientLog = logArgs, path
+	}
+	sshArgs = append(sshArgs, placement.SSHArgs...)
+	sshArgs = append(sshArgs, host, core.DaemonLoginCommand(argv))
+	status, err := core.RunForwardedWithOptionalStdoutFile(ctx, exec.Command("ssh", sshArgs...), inheritStdout, inheritStderr)
+	if clientLog != "" {
+		if log, _ := os.ReadFile(clientLog); len(log) > 0 {
+			if !bytes.HasSuffix(log, []byte("\n")) {
+				log = append(log, '\n')
+			}
+			if _, writeErr := os.Stderr.Write(log); writeErr != nil {
+				return nil, fmt.Errorf("write OpenSSH client log to stderr: %w", writeErr)
+			}
+		}
+	}
+	return status, err
 }
 
 func captureRemote(ctx context.Context, placement core.DaemonConfig, host string, argv []string, batchMode bool) (core.ProcessOutput, error) {
