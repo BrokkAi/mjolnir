@@ -557,10 +557,19 @@ impl SteeringOperation {
         (self.status == SteeringStatus::Unconfirmed).then_some(self.queued_prompt_id.as_str())
     }
 
-    pub fn queued_work_count(queued_count: usize, steering: Option<&Self>) -> usize {
-        queued_count.saturating_sub(usize::from(
-            steering.and_then(Self::uncertain_held_prompt).is_some(),
-        ))
+    /// Restart continuations recover an interrupted turn even while steering holds the queue.
+    pub fn allows_queued_command(steering: Option<&Self>, command_id: Option<&str>) -> bool {
+        !steering.is_some_and(Self::holds_queue)
+            || command_id.is_some_and(crate::continuation::is_restart_continuation)
+    }
+
+    pub fn queued_work_count<'a>(
+        steering: Option<&Self>,
+        command_ids: impl Iterator<Item = &'a str>,
+    ) -> usize {
+        command_ids
+            .filter(|id| Self::allows_queued_command(steering, Some(id)))
+            .count()
     }
 
     pub fn holds_queue(&self) -> bool {
@@ -1114,8 +1123,10 @@ impl RelayOperationalState {
             harness_turn_started_at_ms: self.harness_turn.map(|turn| turn.started_at_ms),
             turn_started_at_ms: self.activity_turn_started_at_ms,
             queued_commands: SteeringOperation::queued_work_count(
-                self.queued_prompts.len(),
                 self.steering.as_ref(),
+                self.queued_prompts
+                    .iter()
+                    .map(|queued| queued.command_id.as_str()),
             ),
             steering_settling: self
                 .steering

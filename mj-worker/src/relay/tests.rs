@@ -821,6 +821,15 @@ fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
             .unwrap()
             .is_err()
     );
+    submit_relay(
+        &mut relay,
+        "prompt-behind",
+        RelayCommand::Prompt {
+            prompt: vec![ContentBlock::from("behind")],
+        },
+    );
+    assert_eq!(relay.operational_state().facts().queued_commands, 0);
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
     drop(relay);
     let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
     assert_eq!(

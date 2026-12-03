@@ -4645,10 +4645,23 @@ fn a_started_resume_failure_for_missing_native_history_is_not_wrapped_as_retryab
 
 #[test]
 fn direct_move_persisted_hold_reaches_deferred_restore_seed() {
+    const CHILD: &str = "MJ_TEST_HOLD_RECOVERY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "direct_move_persisted_hold_reaches_deferred_restore_seed",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
     let steering = mj_core::archive::CanonicalUncertainSteering {
         command_id: "steer".into(),
         active_prompt_id: "active".into(),
-        queued_prompt_id: "held".into(),
+        queued_prompt_id: "mailbox-wake-held".into(),
         message: Some("delivery uncertain".into()),
     };
     let snapshot = mj_core::state::MoveSourceSnapshot {
@@ -4656,7 +4669,7 @@ fn direct_move_persisted_hold_reaches_deferred_restore_seed() {
         sha256: "digest".into(),
         manifest: None,
         queued_prompts: vec![mj_core::archive::CanonicalQueuedPrompt {
-            command_id: "held".into(),
+            command_id: "mailbox-wake-held".into(),
             kind: Default::default(),
             content: vec![serde_json::json!({"type":"text", "text":"held"})],
             queued_at_ms: 1,
@@ -4676,4 +4689,37 @@ fn direct_move_persisted_hold_reaches_deferred_restore_seed() {
     .unwrap();
     assert_eq!(seed.uncertain_steering, Some(steering));
     assert_eq!(seed.queued_prompts, snapshot.queued_prompts);
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let (session, _) = missing_native_history_session(directory.path(), session_id);
+    crate::database::save_session(&session).unwrap();
+    let projection = materialized_session_from_canonical(session_id, &canonical).unwrap();
+    crate::database::save_materialized_session(&projection).unwrap();
+    let (recovered, lost) = repair::current_parent_projection(
+        session_id,
+        Some(&canonical),
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+    )
+    .unwrap();
+    assert!(lost.is_empty());
+    assert_eq!(recovered.queued_prompts, canonical.queued_prompts);
+    assert_eq!(recovered.uncertain_steering, canonical.uncertain_steering);
+    let (discarded, _) = repair::current_parent_projection(
+        session_id,
+        Some(&canonical),
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Discard,
+    )
+    .unwrap();
+    assert!(discarded.uncertain_steering.is_none());
+    let mut without_held = canonical.clone();
+    without_held.queued_prompts.clear();
+    let projection = materialized_session_from_canonical(session_id, &without_held).unwrap();
+    crate::database::save_materialized_session(&projection).unwrap();
+    let (removed, _) = repair::current_parent_projection(
+        session_id,
+        Some(&canonical),
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+    )
+    .unwrap();
+    assert!(removed.uncertain_steering.is_none());
 }

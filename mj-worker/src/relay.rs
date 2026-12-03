@@ -1895,8 +1895,11 @@ impl DurableRelay {
             expected_continuation: None,
             inferred_idle_since_ms: None,
             queued_commands: mj_core::relay::SteeringOperation::queued_work_count(
-                self.snapshot.queued_prompts.len(),
                 self.snapshot.steering.as_ref(),
+                self.snapshot
+                    .queued_prompts
+                    .iter()
+                    .map(|queued| queued.command_id.as_str()),
             ),
             steering_settling: self
                 .snapshot

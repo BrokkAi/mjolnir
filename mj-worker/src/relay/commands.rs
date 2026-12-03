@@ -3495,11 +3495,10 @@ impl DurableRelay {
             || self.turn_cancellation_pending()
             // Uncertain steering still holds its input, but must not block
             // recovery of the interrupted turn. We never redeliver that input.
-            || (recovery.is_none() && self
-                .snapshot
-                .steering
-                .as_ref()
-                .is_some_and(|s| s.holds_queue()))
+            || !mj_core::relay::SteeringOperation::allows_queued_command(
+                self.snapshot.steering.as_ref(),
+                recovery.as_ref().map(|queued| queued.command_id.as_str()),
+            )
             || self.configuration_dispatch_in_progress()
             || self.snapshot.checkpoint_barrier.is_some()
             || matches!(
