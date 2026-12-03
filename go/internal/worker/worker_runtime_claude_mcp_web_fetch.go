@@ -1,0 +1,164 @@
+// Port of mj-worker/src/worker_runtime/claude_mcp/web_fetch.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/jaytaylor/html2text"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// claudeMCPHTMLAngleProtect keeps `<` and `>` in text out of
+// html-to-markdown's entity escaping, which htmd does not do; the placeholders
+// are private-use code points restored after rendering.
+var (
+	claudeMCPHTMLAngleProtect = strings.NewReplacer("<", "\uE000", ">", "\uE001")
+	claudeMCPHTMLAngleRestore = strings.NewReplacer("\uE000", "<", "\uE001", ">")
+)
+
+// claudeMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
+// noscript and template skipped.
+func claudeMCPHTMLToMarkdown(html string) (string, error) {
+	conv := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin()))
+	for _, tag := range []string{"script", "style", "noscript", "template"} {
+		conv.Register.TagType(tag, converter.TagTypeRemove, converter.PriorityStandard)
+	}
+	conv.Register.TextTransformer(func(_ converter.Context, content string) string {
+		return claudeMCPHTMLAngleProtect.Replace(content)
+	}, converter.PriorityEarly)
+	conv.Register.PostRenderer(func(_ converter.Context, result []byte) []byte {
+		return []byte(claudeMCPHTMLAngleRestore.Replace(string(result)))
+	}, converter.PriorityLate)
+	return conv.ConvertString(html)
+}
+
+func claudeMCPASCIILower(text string) string {
+	bytes := []byte(text)
+	for i, b := range bytes {
+		if b >= 'A' && b <= 'Z' {
+			bytes[i] = b + ('a' - 'A')
+		}
+	}
+	return string(bytes)
+}
+
+// claudeMCPHTMLToText is html2text's plain rendering with no line width.
+func claudeMCPHTMLToText(html string) (string, error) {
+	return html2text.FromString(html, html2text.Options{})
+}
+
+// claudeMCPWebFetchRedirects is reqwest's `Policy::limited(10)`.
+const claudeMCPWebFetchRedirects = 10
+
+func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
+	address, err := claudeMCPRequired(arguments, "url")
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return nil, err
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, errors.New("URL must use HTTP or HTTPS")
+	}
+	format, ok := claudeMCPStr(arguments, "format")
+	if !ok {
+		format = "markdown"
+	}
+	if format != "markdown" && format != "text" && format != "raw" {
+		return nil, errors.New("invalid format")
+	}
+	offset, _ := claudeMCPU64(arguments, "offset")
+	maxChars, ok := claudeMCPU64(arguments, "max_chars")
+	if !ok {
+		maxChars = 32768
+	}
+	if maxChars == 0 {
+		return nil, errors.New("max_chars must be positive")
+	}
+	started := time.Now()
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if len(via) > claudeMCPWebFetchRedirects {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("User-Agent", "mjolnir-web-fetch/1.0")
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	finalURL := response.Request.URL.String()
+	contentType := response.Header.Get("Content-Type")
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	raw := core.LossyUTF8(body)
+	leading := claudeMCPASCIILower(strings.TrimLeftFunc(raw, unicode.IsSpace))
+	html := strings.Contains(contentType, "html") || strings.HasPrefix(leading, "<!doctype") || strings.HasPrefix(leading, "<html")
+	content := raw
+	if html && format != "raw" {
+		var err error
+		if format == "markdown" {
+			content, err = claudeMCPHTMLToMarkdown(raw)
+		} else {
+			content, err = claudeMCPHTMLToText(raw)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	runes := []rune(content)
+	total := uint64(len(runes))
+	start := min(offset, total)
+	stop := min(start+maxChars, total)
+	page := string(runes[start:stop])
+	next := offset + (stop - start)
+	if next < offset {
+		next = ^uint64(0)
+	}
+	var nextOffset any
+	if next < total {
+		nextOffset = next
+	}
+	return jsonvalue.Object{
+		{Key: "url", Value: address},
+		{Key: "final_url", Value: finalURL},
+		{Key: "status", Value: int64(response.StatusCode)},
+		{Key: "status_text", Value: http.StatusText(response.StatusCode)},
+		{Key: "content_type", Value: contentType},
+		{Key: "bytes", Value: int64(len(body))},
+		{Key: "duration_ms", Value: time.Since(started).Milliseconds()},
+		{Key: "format", Value: format},
+		{Key: "content", Value: page},
+		{Key: "offset", Value: offset},
+		{Key: "next_offset", Value: nextOffset},
+		{Key: "total_chars", Value: total},
+		{Key: "truncated", Value: next < total},
+	}, nil
+}

@@ -1,6 +1,6 @@
-// Port of mj-accounts/src/login_terminal.rs's wait_for_exit on Linux.
+// Rust's wait_for_exit (mj-accounts/src/login_terminal.rs) on Linux.
 
-package accounts
+package core
 
 import (
 	"errors"
@@ -8,9 +8,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// waitForExit waits for the unreaped child pid to exit, with WNOWAIT so its
-// group id stays reserved.
-func waitForExit(pid int) error {
+// WaitForExitWithoutReaping waits for the unreaped child pid to exit, with
+// WNOWAIT so its process and group ids stay reserved until it is reaped.
+func WaitForExitWithoutReaping(pid int) error {
 	for {
 		var info unix.Siginfo
 		// This is our unreaped child; WNOWAIT reserves its group id.

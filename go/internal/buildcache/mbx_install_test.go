@@ -4,6 +4,8 @@
 package buildcache
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -239,57 +241,105 @@ func TestLocalInstallCopiesAtomicallyRunsSetupAndVerifiesTheVersion(t *testing.T
 	}
 }
 
-func TestSshInstallUsesScpToAHomeRelativeSiblingThenRenamesAtomically(t *testing.T) {
+// shellSSHExecutor runs each SSH command's remote script with a local
+// shell, as the remote host would, decompressing gzip-wrapped stdin first.
+type shellSSHExecutor struct {
+	funcExecutor
+	home     string
+	mu       sync.Mutex
+	commands []core.CommandSpec
+}
+
+func (e *shellSSHExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, bytes.NewReader(nil))
+}
+
+func (e *shellSSHExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *shellSSHExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	e.mu.Lock()
+	e.commands = append(e.commands, command.Clone())
+	e.mu.Unlock()
+	local := command.Clone()
+	local.SSHSession = nil
+	local.Program = "/bin/sh"
+	remote := command.Args[len(command.Args)-1]
+	local.Args = []string{"-c", remote}
+	if local.Env == nil {
+		local.Env = map[string]string{}
+	}
+	local.Env["HOME"] = e.home
+	local.Env["PATH"] = "/usr/bin:/bin"
+	local.Env["XDG_DATA_HOME"] = filepath.Join(e.home, "data")
+	if command.SSHGzipStdin {
+		var compressed bytes.Buffer
+		writer := gzip.NewWriter(&compressed)
+		if _, err := io.Copy(writer, input); err != nil {
+			return core.CommandOutput{}, err
+		}
+		if err := writer.Close(); err != nil {
+			return core.CommandOutput{}, err
+		}
+		local.SSHGzipStdin = false
+		local.Args[1] = "gzip -dc | " + remote
+		return core.ProcessExecutor{}.ExecuteWithStdin(&local, &compressed)
+	}
+	return core.ProcessExecutor{}.ExecuteWithStdin(&local, input)
+}
+
+func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T) {
 	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	temp := t.TempDir()
+	home := filepath.Join(temp, "remote home with quotes '")
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
 	binary := filepath.Join(temp, "downloaded-mbx")
-	if err := os.WriteFile(binary, []byte("recorded mbx executable"), 0o666); err != nil {
+	content := []byte("#!/bin/sh\ncase $1 in --version) echo 'mbx " + MbxVersion + "';; setup) touch \"$HOME/setup-ran\";; esac\n")
+	content = append(content, []byte("#"+strings.Repeat("padding", 20000)+"\n")...)
+	if err := os.WriteFile(binary, content, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	home := "/remote home/O'Neil"
-	program := pathJoin(home, ".local/bin/mbx")
-	fake := fakeWithProbes(absentThen(program, MbxVersion)...)
-
-	result, err := installMbxWith(sshMachine(), fake.executor(), &home, func(string) (string, error) { return binary, nil })
-	if err != nil {
+	if err := setExecutable(binary); err != nil {
 		t.Fatal(err)
 	}
-
-	if result.Program != program {
-		t.Fatal(result.Program)
-	}
-	commands := fake.recorded()
-	find := func(purpose string) core.CommandSpec {
-		t.Helper()
-		index := slices.IndexFunc(commands, func(command core.CommandSpec) bool { return command.Purpose == purpose })
-		if index < 0 {
-			t.Fatalf("no command for %s", purpose)
+	executor := &shellSSHExecutor{home: home}
+	for _, expectedChanged := range []bool{true, false} {
+		executor.mu.Lock()
+		executor.commands = nil
+		executor.mu.Unlock()
+		result, err := installMbxWith(sshMachine(), executor, nil, func(string) (string, error) { return binary, nil })
+		if err != nil {
+			t.Fatal(err)
 		}
-		return commands[index]
-	}
-	upload := find("upload the pinned mbx binary to the SSH host")
-	if upload.Program != "scp" {
-		t.Fatal(upload.Program)
-	}
-	if upload.SSHSession == nil {
-		t.Fatal("the upload does not share the SSH connection")
-	}
-	if !slices.ContainsFunc(upload.Args, func(argument string) bool {
-		return strings.HasPrefix(argument, "build@builder.example.test:.local/bin/.mbx.mjolnir-") && strings.HasSuffix(argument, ".tmp")
-	}) {
-		t.Fatalf("%q", upload.Args)
-	}
-	quoted := `'/remote home/O'\''Neil/.local/bin/mbx'`
-	publish := find("publish the mbx binary atomically on the SSH host")
-	last := publish.Args[len(publish.Args)-1]
-	if !strings.Contains(last, "chmod 755") || !strings.Contains(last, "mv -f") || !strings.Contains(last, quoted) {
-		t.Fatal(last)
-	}
-	if !slices.ContainsFunc(commands, func(command core.CommandSpec) bool {
-		return command.Purpose == "run mbx setup on the container host" &&
-			strings.Contains(command.Args[len(command.Args)-1], quoted)
-	}) {
-		t.Fatal("setup did not run the installed program")
+		if result.ProfileChanged != expectedChanged {
+			t.Fatalf("profile changed %v, want %v", result.ProfileChanged, expectedChanged)
+		}
+		if installed, err := os.ReadFile(result.Program); err != nil || !bytes.Equal(installed, content) {
+			t.Fatalf("installed %s: %v", result.Program, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "setup-ran")); err != nil {
+			t.Fatal(err)
+		}
+		executor.mu.Lock()
+		commands := slices.Clone(executor.commands)
+		executor.mu.Unlock()
+		if len(commands) != 3 {
+			t.Fatalf("%d commands", len(commands))
+		}
+		if !commands[1].SSHGzipStdin {
+			t.Fatal("the upload is not compressed")
+		}
+		last := commands[2].Args[len(commands[2].Args)-1]
+		if !strings.Contains(last, "mv -f") || !strings.Contains(last, "setup") {
+			t.Fatal(last)
+		}
 	}
 }
 

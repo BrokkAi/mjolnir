@@ -127,6 +127,8 @@ func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, event
 
 // taskMonitors are the native task trackers the coordinator serves.
 type taskMonitors struct {
+	// claudeMCP is the utility service's controller, kept across reloads.
+	claudeMCP   *ClaudeMCPController
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
 	// abandonedScans are the scans of Antigravity monitors a reload
@@ -173,7 +175,9 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 	if m.antigravity != nil {
 		abandoned = append(abandoned, m.antigravity.release()...)
 	}
+	claudeMCP := m.claudeMCP
 	*m = *next
+	m.claudeMCP = claudeMCP
 	m.abandonedScans = append(m.abandonedScans, abandoned...)
 }
 
@@ -1323,10 +1327,21 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		}
 		transition.boundaryMailboxHookAvailable = boundary
 		transition.mailboxDeliveryMode = mailbox
+		claudeMCPActive := false
+		if monitors.claudeMCP != nil {
+			if claudeMCPActive, err = monitors.claudeMCP.reconcile(launchConfig.Harness, environment); err != nil {
+				return nil, err
+			}
+		}
+		var claudeSocket *ClaudeMcpSocket
+		if claudeMCPActive {
+			claudeSocket = launchClaudeMcpSocket(root, launchConfig.Harness, registered)
+		}
 		runtime = &AppliedReloadRuntime{
 			committed:         staged,
 			environment:       environment,
 			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
+			claudeMCPSocket:   claudeSocket,
 			managedSubagent:   action.capabilities.managedSubagent,
 		}
 	}

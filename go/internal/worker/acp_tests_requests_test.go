@@ -568,6 +568,104 @@ func TestAntigravityAdditionalDirectoriesAreGrantedWritesAndReplacedEachLaunch(t
 	}
 }
 
+func TestClaudeMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
+	spec := silentBridgeSpec(core.StallPolicy{})
+	spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	claudeServer := func() *schema.McpServerStdio {
+		for _, server := range extraMCP(&spec) {
+			if server.Stdio != nil && server.Stdio.Name == core.ClaudeMCPServer {
+				return server.Stdio
+			}
+		}
+		return nil
+	}
+	for _, harness := range []core.HarnessKind{
+		core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindAntigravity, core.HarnessKindDsh,
+		core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindMuse,
+	} {
+		spec.Harness = harness
+		spec.ClaudeMCPSocket = &ClaudeMcpSocket{Path: "/worker/claude-mcp.sock"}
+		server := claudeServer()
+		capabilities := core.ClaudeMcpCapabilitiesForHarness(harness)
+		if (server == nil) != capabilities.IsEmpty() {
+			t.Fatalf("%s: server %v", harness, server)
+		}
+		owned := ownedACPMCPTools(&spec)
+		if server != nil {
+			if !slices.Equal(server.Args, core.ClaudeMcpServerArgs("/worker/claude-mcp.sock", harness)) {
+				t.Fatalf("%s: args %q", harness, server.Args)
+			}
+			index := slices.IndexFunc(owned, func(entry ownedMcpServerTools) bool { return entry.server == core.ClaudeMCPServer })
+			if index < 0 || !slices.Equal(owned[index].tools, capabilities.ToolNames()) {
+				t.Fatalf("%s: owned %v", harness, owned)
+			}
+			if harness == core.HarnessKindCodex {
+				codex, _ := server.Meta.Get("codex")
+				mode, _ := codex.(jsonvalue.Object).Get("defaultToolsApprovalMode")
+				if mode != "approve" {
+					t.Fatalf("meta %v", server.Meta)
+				}
+			}
+		}
+		if harness == core.HarnessKindAntigravity {
+			home := t.TempDir()
+			homeVariable := "HOME"
+			if runtime.GOOS == "windows" {
+				homeVariable = "USERPROFILE"
+			}
+			spec.Environment[homeVariable] = home
+			spec.Environment[harness.HomeEnv()] = home
+			if err := stageAntigravityGrants(&spec); err != nil {
+				t.Fatal(err)
+			}
+			project := filepath.Join(home, "config", "projects", "default-cli-project.json")
+			read := func() string {
+				t.Helper()
+				body, err := os.ReadFile(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(body)
+			}
+			if !strings.Contains(read(), "mcp(mj-claude/*)") {
+				t.Fatal(read())
+			}
+			spec.ClaudeMCPSocket.ProfileRegistration = true
+			if err := stageAntigravityGrants(&spec); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(read(), "mcp(mj-claude/*)") {
+				t.Fatal(read())
+			}
+			spec.ClaudeMCPSocket.ProfileRegistration = false
+		}
+		if harness == core.HarnessKindDsh {
+			approvals := ownedMcpApprovalsForLaunch(&spec)
+			type check struct {
+				title   string
+				allowed bool
+			}
+			checks := []check{}
+			for _, tool := range capabilities.ToolNames() {
+				checks = append(checks, check{"mcp  mj-claude  " + strings.ReplaceAll(tool, "_", " "), true})
+			}
+			checks = append(checks, check{"mcp  mj-claude  web fetch", false}, check{"mcp  foreign  monitor", false})
+			for _, c := range checks {
+				request := acpTestsPermissionRequest(t, "native",
+					map[string]any{"toolCallId": "call", "title": c.title, "kind": "other"},
+					acpTestsOption("once", "Allow once", "allow_once"))
+				if (approvals.response(&request) != nil) != c.allowed {
+					t.Fatal(c.title)
+				}
+			}
+		}
+		spec.ClaudeMCPSocket.ProfileRegistration = true
+		if claudeServer() != nil {
+			t.Fatalf("%s: a profile-registered mj-claude was also sent over ACP", harness)
+		}
+	}
+}
+
 func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T) {
 	// A DSH permission request, titled and offering options as dsh-acp 0.2.0
 	// does, and the option the worker selects for it without asking.
@@ -778,7 +876,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 						t.Fatalf("request review answered %v", got)
 					}
 					if got := dshAnswer(&approvals, "mcp  mj-memory  search history"); (got != nil) != guardian {
-						t.Fatalf("search sessions answered %v under %v", got, policy)
+						t.Fatalf("search history answered %v under %v", got, policy)
 					}
 				}
 				spec.ExtraMCPServers = nil

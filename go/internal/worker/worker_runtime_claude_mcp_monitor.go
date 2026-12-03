@@ -1,0 +1,385 @@
+// Port of mj-worker/src/worker_runtime/claude_mcp/monitor.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// claudeMCPMonitor is one running monitor: the cancellation that stops it,
+// and done, closed once it has stopped. Only its supervisor signals its
+// process group.
+type claudeMCPMonitor struct {
+	cancel context.CancelFunc
+	view   jsonvalue.Object
+	events *atomic.Uint64
+	done   chan struct{}
+}
+
+// claudeMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
+// UTF-8 tail unless flushAll; invalid spans are taken (and replaced) too.
+// ok is false when there is nothing to take.
+func claudeMCPTakeUTF8Chunk(batch *[]byte, flushAll bool) (string, bool) {
+	if len(*batch) == 0 {
+		return "", false
+	}
+	if flushAll {
+		out := core.LossyUTF8(*batch)
+		*batch = nil
+		return out, true
+	}
+	end := 0
+	for end < len(*batch) {
+		rest := (*batch)[end:]
+		r, size := utf8.DecodeRune(rest)
+		if r == utf8.RuneError && size == 1 && !utf8.FullRune(rest) {
+			break
+		}
+		end += size
+	}
+	if end == 0 {
+		return "", false
+	}
+	out := core.LossyUTF8((*batch)[:end])
+	*batch = slices.Clone((*batch)[end:])
+	return out, true
+}
+
+func claudeMCPMonitorList(s *claudeMCPService) any {
+	s.monitorsMu.Lock()
+	defer s.monitorsMu.Unlock()
+	ids := make([]string, 0, len(s.monitors))
+	for id := range s.monitors {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	views := []any{}
+	for _, id := range ids {
+		monitor := s.monitors[id]
+		view := monitor.view.Clone()
+		view.Set("events_emitted", monitor.events.Load())
+		views = append(views, view)
+	}
+	return jsonvalue.Object{{Key: "monitors", Value: views}}
+}
+
+// claudeMCPExitDebug is Rust's Debug of the `io::Result<ExitStatus>` a
+// child's wait returned.
+func claudeMCPExitDebug(state *exec.ExitError, err error) string {
+	if state != nil {
+		if status, ok := state.Sys().(syscall.WaitStatus); ok {
+			return fmt.Sprintf("Ok(ExitStatus(unix_wait_status(%d)))", int(status))
+		}
+	}
+	if err != nil {
+		return fmt.Sprintf("Err(%s)", err)
+	}
+	return "Ok(ExitStatus(unix_wait_status(0)))"
+}
+
+func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
+	description, err := claudeMCPRequired(arguments, "description")
+	if err != nil {
+		return nil, err
+	}
+	command, err := claudeMCPRequired(arguments, "command")
+	if err != nil {
+		return nil, err
+	}
+	var timeout uint64
+	if persistent, _ := claudeMCPBool(arguments, "persistent"); !persistent {
+		var ok bool
+		if timeout, ok = claudeMCPU64(arguments, "timeout_ms"); !ok {
+			timeout = 300_000
+		}
+	}
+	taskID := claudeMCPID()
+	s.monitorsMu.Lock()
+	if s.ctx.Err() != nil {
+		s.monitorsMu.Unlock()
+		return nil, errors.New("service is shutting down")
+	}
+	child := exec.Command("sh", "-c", command)
+	child.Dir = s.cwd
+	child.Env = []string{}
+	for key, value := range s.environmentSnapshot() {
+		child.Env = append(child.Env, key+"="+value)
+	}
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Pipes the worker owns: exec's own pipes close when the shell is
+	// reaped, which would drop what its descendants still write.
+	stdout, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		s.monitorsMu.Unlock()
+		return nil, err
+	}
+	stderr, stderrWriter, err := os.Pipe()
+	if err != nil {
+		stdout.Close()
+		stdoutWriter.Close()
+		s.monitorsMu.Unlock()
+		return nil, err
+	}
+	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
+	err = core.SpawnChild(child)
+	stdoutWriter.Close()
+	stderrWriter.Close()
+	if err != nil {
+		stdout.Close()
+		stderr.Close()
+		s.monitorsMu.Unlock()
+		return nil, err
+	}
+	group := core.NewProcessGroupGuard(child.Process.Pid)
+	ctx, cancel := context.WithCancel(s.ctx)
+	events := &atomic.Uint64{}
+	done := make(chan struct{})
+	view := jsonvalue.Object{
+		{Key: "task_id", Value: taskID},
+		{Key: "description", Value: description},
+		{Key: "command", Value: command},
+		{Key: "started_at_ms", Value: time.Now().UnixMilli()},
+		{Key: "timeout_ms", Value: timeout},
+		{Key: "persistent", Value: timeout == 0},
+	}
+	s.monitors[taskID] = &claudeMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
+	s.monitorsMu.Unlock()
+	go func() {
+		// closeReads ends both pipe readers, as dropping Rust's read
+		// futures does.
+		var closeOnce sync.Once
+		closeReads := func() {
+			closeOnce.Do(func() {
+				stdout.Close()
+				stderr.Close()
+			})
+		}
+		defer closeReads()
+		// pipeDrain stops pipe reads but lets unsent output keep applying
+		// mailbox backpressure.
+		pipeDrain := make(chan struct{})
+		var pipeDrainOnce sync.Once
+		stopPipeReads := func() {
+			pipeDrainOnce.Do(func() {
+				close(pipeDrain)
+				closeReads()
+			})
+		}
+		output := make(chan struct{})
+		go func() {
+			defer close(output)
+			chunks := make(chan []byte)
+			go func() {
+				defer close(chunks)
+				buffer := make([]byte, 4096)
+				for {
+					n, err := stdout.Read(buffer)
+					if n > 0 {
+						select {
+						case chunks <- slices.Clone(buffer[:n]):
+						case <-ctx.Done():
+							return
+						case <-pipeDrain:
+							return
+						}
+					}
+					if err != nil {
+						if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) && ctx.Err() == nil {
+							slog.Warn("monitor stdout failed", "error", err)
+						}
+						return
+					}
+				}
+			}()
+			var batch []byte
+			tick := time.NewTicker(200 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				flush, end := false, false
+				select {
+				case <-ctx.Done():
+					return
+				case <-pipeDrain:
+					end = true
+				case chunk, ok := <-chunks:
+					if ok {
+						batch = append(batch, chunk...)
+					} else {
+						end = true
+					}
+				case <-tick.C:
+					flush = true
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				if end || len(batch) >= 16384 || flush {
+					if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, end); ok {
+						text := fmt.Sprintf("[mj-claude monitor %s: %s]\n%s", taskID, description, chunk)
+						for !s.deliverWake(taskID, text) {
+							backoff := time.NewTimer(time.Second)
+							select {
+							case <-ctx.Done():
+								backoff.Stop()
+								return
+							case <-backoff.C:
+							}
+						}
+						events.Add(1)
+					}
+				}
+				if end {
+					return
+				}
+			}
+		}()
+		tails := make(chan []byte, 1)
+		go func() {
+			var tail []byte
+			buffer := make([]byte, 4096)
+			for ctx.Err() == nil {
+				select {
+				case <-pipeDrain:
+					tails <- tail
+					return
+				default:
+				}
+				n, err := stderr.Read(buffer)
+				if n > 0 {
+					tail = append(tail, buffer[:n]...)
+					if len(tail) > 4096 {
+						tail = slices.Clone(tail[len(tail)-4096:])
+					}
+				}
+				if err != nil {
+					if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) && ctx.Err() == nil {
+						slog.Warn("monitor stderr failed", "error", err)
+					}
+					break
+				}
+			}
+			tails <- tail
+		}()
+		waited := make(chan error, 1)
+		go func() { waited <- child.Wait() }()
+		var deadline <-chan time.Time
+		if timeout != 0 {
+			timer := time.NewTimer(time.Duration(timeout) * time.Millisecond)
+			defer timer.Stop()
+			deadline = timer.C
+		}
+		// Shared group ownership also cleans up descendants when the shell
+		// exits.
+		var waitErr error
+		stopped, timedOut := false, false
+		select {
+		case <-ctx.Done():
+			group.Kill()
+			waitErr = <-waited
+			stopped = true
+		case <-deadline:
+			group.Kill()
+			waitErr = <-waited
+			timedOut = true
+		case waitErr = <-waited:
+		}
+		group.Close()
+		// Escaped descendants can retain pipes after the owned group
+		// exits. Bound only the pipe reads; cancellation always remains
+		// responsive.
+		var tail []byte
+		drained := func() bool {
+			drain := time.NewTimer(time.Second)
+			defer drain.Stop()
+			drainC := drain.C
+			for output != nil || tails != nil {
+				select {
+				case <-ctx.Done():
+					return false
+				case <-drainC:
+					stopPipeReads()
+					drainC = nil
+				case <-output:
+					output = nil
+				case tail = <-tails:
+					tails = nil
+				}
+			}
+			return true
+		}()
+		if !drained {
+			closeReads()
+			tail = nil
+		}
+		s.monitorsMu.Lock()
+		delete(s.monitors, taskID)
+		s.monitorsMu.Unlock()
+		close(done)
+		if !stopped && ctx.Err() == nil {
+			var exitErr *exec.ExitError
+			if !errors.As(waitErr, &exitErr) {
+				exitErr = nil
+			}
+			status := "timed out"
+			if !timedOut {
+				status = "exited: " + claudeMCPExitDebug(exitErr, waitErr)
+			}
+			detail := ""
+			if waitErr != nil {
+				detail = "\n" + core.LossyUTF8(tail)
+			}
+			// Delivered under mailbox backpressure without holding up
+			// monitor_stop, which done has already released.
+			message := fmt.Sprintf("[mj-claude monitor %s] %s%s", taskID, status, detail)
+			for !s.deliverWake(taskID, message) {
+				backoff := time.NewTimer(time.Second)
+				select {
+				case <-s.ctx.Done():
+					backoff.Stop()
+					return
+				case <-ctx.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
+			}
+		}
+	}()
+	return view, nil
+}
+
+func claudeMCPMonitorStop(ctx context.Context, s *claudeMCPService, id string) (any, error) {
+	s.monitorsMu.Lock()
+	monitor, ok := s.monitors[id]
+	if !ok {
+		s.monitorsMu.Unlock()
+		return nil, errors.New("unknown monitor")
+	}
+	delete(s.monitors, id)
+	monitor.cancel()
+	s.monitorsMu.Unlock()
+	select {
+	case <-monitor.done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return jsonvalue.Object{{Key: "task_id", Value: id}, {Key: "stopped", Value: true}}, nil
+}

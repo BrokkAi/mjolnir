@@ -11,7 +11,7 @@
 //! over what has already been received.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -865,25 +865,42 @@ pub(crate) fn merged_resume_rows(
     // rows of their own. A row is archived only when nothing on this machine
     // still holds the session: no Mjolnir record, and no native file an import
     // could adopt.
+    let mut hel_indices = HashMap::new();
+    let mut native_indices: BTreeMap<_, HashMap<_, _>> = BTreeMap::new();
+    if !wiki.is_empty() {
+        for (index, row) in rows.iter().enumerate() {
+            match &row.key {
+                ResumeRowKey::Hel(id) => {
+                    hel_indices.entry(id.clone()).or_insert(index);
+                }
+                ResumeRowKey::Native(harness, id) => {
+                    native_indices
+                        .entry(*harness)
+                        .or_default()
+                        .entry(id.clone())
+                        .or_insert(index);
+                }
+                _ => {}
+            }
+        }
+    }
     for (rank, hit) in wiki.iter().enumerate() {
         let native = hit
             .native_id
             .as_deref()
             .zip(harness_of_hit(hit))
-            .map(|(native_id, harness)| ResumeRowKey::Native(harness, native_id.to_owned()));
+            .and_then(|(native_id, harness)| native_indices.get(&harness)?.get(native_id).copied());
         let existing = hit
             .hel_session_id
             .as_deref()
-            .map(|session_id| ResumeRowKey::Hel(session_id.to_owned()))
-            .filter(|key| rows.iter().any(|row| &row.key == key))
-            .or_else(|| native.filter(|key| rows.iter().any(|row| &row.key == key)));
-        if let Some(key) = existing {
-            if let Some(row) = rows.iter_mut().find(|row| row.key == key) {
-                row.wiki_match = Some(hit.id.clone());
-                row.wiki_rank = Some(rank);
-                if let Some(snippet) = snippet_text(hit) {
-                    row.details = format!("{} · {snippet}", row.details);
-                }
+            .and_then(|session_id| hel_indices.get(session_id).copied())
+            .or(native);
+        if let Some(index) = existing {
+            let row = &mut rows[index];
+            row.wiki_match = Some(hit.id.clone());
+            row.wiki_rank = Some(rank);
+            if let Some(snippet) = snippet_text(hit) {
+                row.details = format!("{} · {snippet}", row.details);
             }
             continue;
         }
@@ -1155,6 +1172,10 @@ impl DashboardState {
     /// newest search answer. Every mutation of those inputs calls this.
     /// Moving the selection only reads the rows.
     pub fn rebuild_resume_rows(&mut self) {
+        if let Some(dirty) = &mut self.resume_rows_batch {
+            *dirty = true;
+            return;
+        }
         let Some(dialog) = resume_dialog(&self.mode) else {
             self.resume_rows.clear();
             self.resume_hit_counts = [0; ResumeTab::COUNT];
@@ -1162,12 +1183,16 @@ impl DashboardState {
         };
         // The Live list answers immediately from state, but the other tabs'
         // hit counts still come from the index while Live is selected.
-        let (history_rows, hits) = build_resume_rows(
-            &self.config,
-            &self.state,
-            dialog,
-            &self.checkpoint_archive_sizes,
-        );
+        let (history_rows, hits) = if dialog.tab == ResumeTab::Live && dialog.search.is_empty() {
+            (Vec::new(), [0; ResumeTab::COUNT])
+        } else {
+            build_resume_rows(
+                &self.config,
+                &self.state,
+                dialog,
+                &self.checkpoint_archive_sizes,
+            )
+        };
         let rows = if dialog.tab == ResumeTab::Live {
             self.live_resume_rows(dialog)
         } else {
@@ -1181,6 +1206,13 @@ impl DashboardState {
             })
             .collect();
         self.resume_hit_counts = hits;
+        if !dialog.search.is_empty() {
+            self.resume_hit_counts[ResumeTab::Live.index()] = if dialog.tab == ResumeTab::Live {
+                self.resume_rows.len()
+            } else {
+                self.live_resume_rows(dialog).len()
+            };
+        }
         for row in &mut self.resume_rows {
             // Recovery is the settled record's offer; Enter on a running session
             // goes to it, so a mark inviting a recovery here would not act.
@@ -1208,6 +1240,18 @@ impl DashboardState {
         // Repair the key and index together so the form never points outside
         // the freshly rebuilt list.
         self.resync_resume_selection();
+    }
+
+    /// Defer repeated feed updates until the entire batch has been applied.
+    pub fn begin_resume_rows_batch(&mut self) {
+        debug_assert!(self.resume_rows_batch.is_none());
+        self.resume_rows_batch = Some(false);
+    }
+
+    pub fn end_resume_rows_batch(&mut self) {
+        if self.resume_rows_batch.take().unwrap_or(false) {
+            self.rebuild_resume_rows();
+        }
     }
 
     /// The rows the open dialog shows; empty when no dialog is open.
@@ -1439,6 +1483,15 @@ impl DashboardState {
     /// Fold one profile's scan result into the open dialog, keeping the
     /// selection on the same row.
     pub fn apply_resume_profile(&mut self, discovery_id: u64, profile: ImportProfileOption) {
+        self.apply_resume_profiles(discovery_id, std::iter::once(profile));
+    }
+
+    /// Install a batch from one discovery before rebuilding the derived list.
+    pub fn apply_resume_profiles(
+        &mut self,
+        discovery_id: u64,
+        updates: impl IntoIterator<Item = ImportProfileOption>,
+    ) {
         let Mode::ResumeDialog(dialog) = &mut self.mode else {
             return;
         };
@@ -1446,20 +1499,23 @@ impl DashboardState {
             return;
         }
         let profiles = Arc::make_mut(&mut dialog.profiles);
-        let changed = match profiles
-            .iter()
-            .position(|candidate| candidate.profile_id == profile.profile_id)
-        {
-            Some(index) if profiles[index] == profile => false,
-            Some(index) => {
-                profiles[index] = profile;
-                true
+        let mut changed = false;
+        for profile in updates {
+            match profiles
+                .iter()
+                .position(|candidate| candidate.profile_id == profile.profile_id)
+            {
+                Some(index) if profiles[index] == profile => {}
+                Some(index) => {
+                    profiles[index] = profile;
+                    changed = true;
+                }
+                None => {
+                    profiles.push(profile);
+                    changed = true;
+                }
             }
-            None => {
-                profiles.push(profile);
-                true
-            }
-        };
+        }
         if !changed {
             return;
         }
@@ -2484,15 +2540,12 @@ pub(crate) fn render_resume_dialog(
             false,
         );
     } else {
-        let items = list_rows
-            .iter()
-            .map(|row| resume_row_line(row, &layout, &now))
-            .collect::<Vec<_>>();
-        ChoiceList::render(
+        ChoiceList::render_windowed(
             frame,
             list_area,
-            &items,
+            list_rows.len(),
             dialog.row_index,
+            |index| resume_row_line(&list_rows[index], &layout, &now),
             &mut form,
             ResumeFocus::Sessions,
         );
@@ -2684,9 +2737,14 @@ fn resume_tab_labels(dashboard: &DashboardState, dialog: &ResumeDialog) -> Vec<S
     .into_iter()
     .map(|(tab, name)| {
         let mut label = format!(" {name}");
-        // History counts belong to the limited index page. Live also has
-        // immediate metadata matches and a separate conversation answer.
-        if searching && tab != ResumeTab::Live {
+        if tab == ResumeTab::Live
+            && let Some(state) = dialog.live_state
+        {
+            label.push_str(&format!(" · {}", state.label()));
+        }
+        // History counts belong to the limited index page; Live includes
+        // metadata and conversation matches from the current session feed.
+        if searching {
             label.push_str(&format!(" · {}", hits[tab.index()]));
         }
         if tab == ResumeTab::Import && dialog.is_scanning() {

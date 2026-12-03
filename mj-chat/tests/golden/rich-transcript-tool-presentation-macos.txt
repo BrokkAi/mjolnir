@@ -241,6 +241,58 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 ╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
 
+=== expanded generic title keeps the command argument (100x24) ===
+╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
+│ ✓ Tool · done                                                                                   ▐│
+│ │ Bash                                                                                          ▐│
+│ │ Input arguments                                                                               ▐│
+│ │ command:                                                                                      ▐│
+│ │ git add src && cargo test --workspace | cat                                                   ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+│                                                                                                 ▐│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭  mic ────────────────────────────────────────────────────────────────────────────────────────────╮
+│> Message the agent, or / for commands                                                            │
+│                                                                                                  │
+│                                                                                                  │
+╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
+Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
+
+=== expanded multiline command title appears once (80x24) ===
+╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ ✓ Tool · done                                                               ▐│
+│ │ mj ec2 create --help                                                      ▐│
+│ │ printf '%s\n' '**done**'                                                  ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭  mic ────────────────────────────────────────────────────────────────────────╮
+│> Message the agent, or / for commands                                        │
+│                                                                              │
+│                                                                              │
+╰─────────────────────────────────────────────────── Enter  send   /  commands ╯
+Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
+
 === message input arrives while running (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ ● Tool · running                                                            ▐│
@@ -398,15 +450,15 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 │ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
 │ │ origin/master                                                             ▐│
 │ │ Input arguments                                                           ▐│
-│ │ command:                                                                  ▐│
-│ │ git fetch origin master && git worktree add -b                            ▐│
-│ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
-│ │ origin/master                                                             ▐│
-│ │                                                                           ▐│
 │ │ cwd:                                                                      ▐│
 │ │ /home/jonathan/Projects/bifrost                                           ▐│
 │ │ From github.com:BrokkAi/bifrost                                           ▐│
 │ │ fatal: a branch named 'experiment-bbtree-performance' already exists      ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
@@ -428,17 +480,17 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 │ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
 │ │ origin/master                                                             ▐│
 │ │ Input arguments                                                           ▐│
-│ │ command:                                                                  ▐│
-│ │ git fetch origin master && git worktree add -b                            ▐│
-│ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
-│ │ origin/master                                                             ▐│
-│ │                                                                           ▐│
 │ │ cwd:                                                                      ▐│
 │ │ /home/jonathan/Projects/bifrost                                           ▐│
 │ │ From github.com:BrokkAi/bifrost                                           ▐│
 │ │ fatal: a branch named 'experiment-bbtree-performance' already exists      ▐│
 │ │                                                                           ▐│
 │ │ exited 128                                                                ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│

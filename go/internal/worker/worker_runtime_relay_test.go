@@ -5388,11 +5388,28 @@ func TestDaemonRestartServesAClosedRelayWithoutStartingAcp(t *testing.T) {
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
 	stream := runtimeRelayConnectWhileRunning(t, root, daemon, 10*time.Second, "closed relay daemon stopped during startup")
 	defer stream.Close()
-	response := runtimeRelayExchange(t, bufio.NewReader(stream), stream, core.RelayRequestEnvelope{
+	encoded := runtimeRelayFrame(t, core.RelayRequestEnvelope{
 		RequestID:       "status-after-closed-restart",
 		ProtocolVersion: core.RelayProtocolVersion,
 		Request:         core.RelayRequestStatus{},
 	})
+	// Pipeline a second observation before reading either reply. The real
+	// Unix server must drain buffered frames in order without another send.
+	encoded = append(encoded, runtimeRelayFrame(t, core.RelayRequestEnvelope{
+		RequestID:       "pipelined-history",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHistoryRequests{},
+	})...)
+	runtimeRelayWrite(t, stream, encoded)
+	lines := bufio.NewReader(stream)
+	response := runtimeRelayReadResponse(t, lines)
+	second := runtimeRelayReadResponse(t, lines)
+	if second.RequestID != "pipelined-history" {
+		t.Fatalf("second reply answers %q", second.RequestID)
+	}
+	if _, ok := runtimeRelayOk(t, second, "the pipelined history request failed").(core.RelayResponsePayloadHistoryRequests); !ok {
+		t.Fatalf("the pipelined request was not answered with history requests: %#v", second.Body)
+	}
 	status, ok := runtimeRelayOk(t, response, "closed relay did not serve status after restart").(core.RelayResponsePayloadStatus)
 	if !ok {
 		t.Fatalf("closed relay did not serve status after restart: %#v", response.Body)

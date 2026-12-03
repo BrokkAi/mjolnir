@@ -542,6 +542,48 @@ func TestAMalformedGrantRecordIsAnErrorThatLeavesTheSettingsAlone(t *testing.T) 
 	}
 }
 
+// The grant record decodes as serde decodes it: what serde reads is never an
+// error here, and what serde refuses always is.
+func TestTheGrantRecordReadsWhatSerdeReads(t *testing.T) {
+	for _, accepted := range []struct {
+		record     string
+		allowWrite []string
+		denyWrite  []string
+	}{
+		{`[]`, nil, nil},
+		{`[["a"],["b"]]`, []string{"a"}, []string{"b"}},
+		{`[["b","a"]]`, []string{"a", "b"}, nil},
+		{`{"x":1e400,"allowWrite":["a"]}`, []string{"a"}, nil},
+		{`{"x":"\udc00","denyWrite":["d"]}`, nil, []string{"d"}},
+		{`{"AllowWrite":null,"allowWrite":[]}`, []string{}, nil},
+	} {
+		var grants claudeGrants
+		if err := json.Unmarshal([]byte(accepted.record), &grants); err != nil {
+			t.Fatalf("%s: %v", accepted.record, err)
+		}
+		if len(grants.allowWrite) != len(accepted.allowWrite) || len(grants.denyWrite) != len(accepted.denyWrite) ||
+			!slices.Equal(grants.allowWrite, accepted.allowWrite) && len(accepted.allowWrite) > 0 ||
+			!slices.Equal(grants.denyWrite, accepted.denyWrite) && len(accepted.denyWrite) > 0 {
+			t.Fatalf("%s: %+v", accepted.record, grants)
+		}
+	}
+	for _, refused := range []string{
+		`null`,
+		`{"allowWrite":null}`,
+		`{"allowWrite":[null]}`,
+		`{"denyWrite":[1]}`,
+		`{"allowWrite":[],"allowWrite":[]}`,
+		`[null]`,
+		`[[],[],[]]`,
+		`"text"`,
+	} {
+		var grants claudeGrants
+		if err := json.Unmarshal([]byte(refused), &grants); err == nil {
+			t.Fatalf("%s was accepted as %+v", refused, grants)
+		}
+	}
+}
+
 func TestCodexProfileKeepsAPersonsNetworkRefusal(t *testing.T) {
 	network := func(sandboxWorkspaceWrite string) bool {
 		t.Helper()

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 const mbxX8664SHA256 = "b523a9324d50fd434e355fc7a5af5f7155d62854dd6a5a74173d52655f168d45"
@@ -238,6 +239,9 @@ type preparedMbx struct {
 	program string
 	kind    MbxInstallKind
 	staged  *string
+	// sshShimDir is the mbx shim directory an SSH host's discovery
+	// reported; publication then batches its steps into one call.
+	sshShimDir *string
 }
 
 // drop removes the staged binary when it was never published (Rust: Drop).
@@ -280,30 +284,40 @@ func prepareMbxWith(machine core.Machine, executor core.CommandExecutor, homeOve
 	if !ok {
 		return nil, errors.New("this machine has no persistent container host where mbx can be installed")
 	}
-	platform, err := host.Platform(executor)
-	if err != nil {
-		return nil, err
-	}
-	if platform != HostPlatformLinux {
-		return nil, errors.New("mbx can only be installed on a Linux container host")
-	}
-	triple, err := hostArchitecture(host, executor)
-	if err != nil {
-		return nil, err
-	}
-	var home string
-	if homeOverride != nil {
-		home = *homeOverride
-	} else if home, err = canonicalHome(host, executor); err != nil {
-		return nil, err
-	}
+	var (
+		triple, home string
+		existing     *NativeMbx
+		sshShimDir   *string
+	)
+	if !host.IsLocal() {
+		discovered, err := discoverSSHMbxHost(host, executor, homeOverride)
+		if err != nil {
+			return nil, err
+		}
+		triple, home, existing, sshShimDir = discovered.triple, discovered.home, discovered.existing, &discovered.shimDir
+	} else {
+		platform, err := host.Platform(executor)
+		if err != nil {
+			return nil, err
+		}
+		if platform != HostPlatformLinux {
+			return nil, errors.New("mbx can only be installed on a Linux container host")
+		}
+		if triple, err = hostArchitecture(host, executor); err != nil {
+			return nil, err
+		}
+		if homeOverride != nil {
+			home = *homeOverride
+		} else if home, err = canonicalHome(host, executor); err != nil {
+			return nil, err
+		}
 
-	if err := checkCancelled(executor); err != nil {
-		return nil, err
-	}
-	existing, err := ProbeNativeVersion(host, executor)
-	if err != nil {
-		return nil, err
+		if err := checkCancelled(executor); err != nil {
+			return nil, err
+		}
+		if existing, err = ProbeNativeVersion(host, executor); err != nil {
+			return nil, err
+		}
 	}
 	selected, err := destination(home, existing)
 	if err != nil {
@@ -334,7 +348,104 @@ func prepareMbxWith(machine core.Machine, executor core.CommandExecutor, homeOve
 	if err != nil {
 		return nil, err
 	}
-	return &preparedMbx{host: host, home: home, program: program, kind: kind, staged: &staged}, nil
+	return &preparedMbx{host: host, home: home, program: program, kind: kind, staged: &staged, sshShimDir: sshShimDir}, nil
+}
+
+// sshMbxHost is what one batched discovery call learns about an SSH host.
+type sshMbxHost struct {
+	triple   string
+	home     string
+	existing *NativeMbx
+	shimDir  string
+}
+
+// discoverSSHMbxHost reads an SSH host's platform, architecture, physical
+// home, mbx shim directory and native mbx in one framed-probe round trip.
+func discoverSSHMbxHost(host CacheHost, executor core.CommandExecutor, homeOverride *string) (sshMbxHost, error) {
+	script := targets.ProbeHelperSh + `
+probe platform uname -sm
+probe arch uname -m
+probe home sh -c 'set -e; cd -- "$HOME" && pwd -P; data_home=${XDG_DATA_HOME:-$HOME/.local/share}; case "$data_home" in /*) ;; *) data_home=$HOME/.local/share ;; esac; data_home=${data_home%/}; [ -n "$data_home" ] || data_home=/; printf "%s/mbx/bin\n" "$data_home"'
+probe native sh -c ` + shellQuote(NativeVersionScript) + `
+exit 0`
+	command := host.ShellCommand(script, "hel-mbx-discover", nil, "discover the mbx installation host")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	if output, err = installChecked(output, &command); err != nil {
+		return sshMbxHost{}, err
+	}
+	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
+	get := func(key string) (*core.CommandOutput, error) {
+		probe, ok := probes[key]
+		if !ok {
+			return nil, fmt.Errorf("missing mbx discovery probe %s", key)
+		}
+		return &probe, nil
+	}
+	platform, err := get("platform")
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	if platform.Status != 0 {
+		return sshMbxHost{}, fmt.Errorf("detect mbx host platform failed with status %d: %s", platform.Status, trimmedLossy(platform.Stderr))
+	}
+	if !strings.HasPrefix(lossy(platform.Stdout), "Linux ") {
+		return sshMbxHost{}, errors.New("mbx can only be installed on a Linux container host")
+	}
+	arch, err := get("arch")
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	if arch.Status != 0 {
+		return sshMbxHost{}, fmt.Errorf("detect mbx host architecture failed with status %d: %s", arch.Status, trimmedLossy(arch.Stderr))
+	}
+	archText, err := fromUTF8(arch.Stdout)
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	var triple string
+	switch architecture := strings.TrimSpace(archText); architecture {
+	case "x86_64", "aarch64":
+		triple = architecture
+	default:
+		return sshMbxHost{}, fmt.Errorf("no pinned static mbx release for Linux architecture %s", core.RustDebugString(architecture))
+	}
+	homeProbe, err := get("home")
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	if homeProbe.Status != 0 {
+		return sshMbxHost{}, fmt.Errorf("resolve container host home failed with status %d: %s", homeProbe.Status, trimmedLossy(homeProbe.Stderr))
+	}
+	homeStdout, err := fromUTF8(homeProbe.Stdout)
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	lines := rustLines(homeStdout)
+	if len(lines) == 0 {
+		return sshMbxHost{}, errors.New("host home directory is empty")
+	}
+	home := lines[0]
+	if homeOverride != nil {
+		home = *homeOverride
+	}
+	if !filepath.IsAbs(home) {
+		return sshMbxHost{}, errors.New("container host home is not an absolute path")
+	}
+	native, err := get("native")
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	existing, err := nativeFromProbe(native)
+	if err != nil {
+		return sshMbxHost{}, err
+	}
+	if len(lines) < 2 {
+		return sshMbxHost{}, errors.New("host shim directory is empty")
+	}
+	return sshMbxHost{triple: triple, home: home, existing: existing, shimDir: lines[1]}, nil
 }
 
 // publish publishes the staged binary. Every Mj-owned mutation publishes a
@@ -345,6 +456,11 @@ func (p *preparedMbx) publish(executor core.CommandExecutor) (MbxInstallResult, 
 		return MbxInstallResult{}, errors.New("mbx install has no staged binary")
 	}
 	staged := *p.staged
+	if p.sshShimDir != nil {
+		shimDir := *p.sshShimDir
+		p.sshShimDir = nil
+		return p.publishOverSSH(executor, staged, shimDir)
+	}
 	command := host.ShellCommand(`chmod 755 -- "$1" && mv -f -- "$1" "$2"`, "hel-mbx-install-publish",
 		[]string{staged, program}, "publish the mbx binary atomically on the SSH host")
 	if host.IsLocal() {
@@ -395,6 +511,96 @@ func (p *preparedMbx) publish(executor core.CommandExecutor) (MbxInstallResult, 
 		Program:        program,
 		Version:        verified.Version,
 		ProfileChanged: profileChanged,
+		ProfileFile:    profile.File,
+		ProfileWarning: profile.Warning,
+		ManualPathLine: profile.ManualPathLine,
+		Kind:           kind,
+	}, nil
+}
+
+// publishOverSSH publishes, sets up, updates the login profile and
+// verifies in one framed-probe round trip.
+func (p *preparedMbx) publishOverSSH(executor core.CommandExecutor, staged, shimDir string) (MbxInstallResult, error) {
+	host, program, kind := p.host, p.program, p.kind
+	binaryDir, ok := pathParent(program)
+	if !ok {
+		return MbxInstallResult{}, errors.New("the selected mbx path has no parent directory")
+	}
+	script := targets.ProbeHelperSh + "\nprobe publish sh -c 'chmod 755 -- \"$1\" && mv -f -- \"$1\" \"$2\"' hel-mbx-publish " +
+		shellQuote(staged) + " " + shellQuote(program) + " || exit 0\n" +
+		"probe setup " + shellQuote(program) + " setup --yes || exit 0\n" +
+		"probe profile sh -c " + shellQuote(profileScript) + " hel-mbx-profile update " + shellQuote(binaryDir) + " " +
+		shellQuote(posixProfileBlock(binaryDir, shimDir)) + " " + shellQuote(fishProfileBlock(binaryDir, shimDir)) + " " +
+		shellQuote(pathJoin(p.home, ".mbx.lock")) + " || exit 0\n" +
+		"probe native sh -c " + shellQuote(NativeVersionScript) + "\nexit 0"
+	command := host.ShellCommand(script, "hel-mbx-install", nil, "publish and configure the pinned mbx binary")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return MbxInstallResult{}, err
+	}
+	if output, err = installChecked(output, &command); err != nil {
+		return MbxInstallResult{}, err
+	}
+	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
+	published, ok := probes["publish"]
+	if !ok {
+		return MbxInstallResult{}, errors.New("mbx publish step returned no result")
+	}
+	if _, err := installChecked(published, &command); err != nil {
+		return MbxInstallResult{}, err
+	}
+	p.staged = nil
+	for _, step := range []struct{ key, purpose string }{
+		{"setup", "run mbx setup"},
+		{"profile", "add the mbx PATH block to the container host login profile"},
+	} {
+		result, ok := probes[step.key]
+		if !ok {
+			return MbxInstallResult{}, fmt.Errorf("%s returned no result", step.purpose)
+		}
+		if result.Status != 0 {
+			return MbxInstallResult{}, fmt.Errorf("%s failed with status %d: %s", step.purpose, result.Status, lossy(result.Stderr))
+		}
+	}
+	profileOutput := probes["profile"]
+	text, err := fromUTF8(profileOutput.Stdout)
+	if err != nil {
+		return MbxInstallResult{}, err
+	}
+	lines := rustLines(text)
+	if len(lines) == 0 {
+		return MbxInstallResult{}, errors.New("profile update returned no result")
+	}
+	status := lines[0]
+	if status != "changed" && status != "unchanged" {
+		return MbxInstallResult{}, fmt.Errorf("profile update returned an unexpected result: %s", core.RustDebugString(status))
+	}
+	selection, err := selectionFromLines(lines[1:])
+	if err != nil {
+		return MbxInstallResult{}, err
+	}
+	profile := profileDetails(&selection, binaryDir)
+	native, ok := probes["native"]
+	if !ok {
+		return MbxInstallResult{}, errors.New("mbx verification returned no result")
+	}
+	verified, err := nativeFromProbe(&native)
+	if err != nil {
+		return MbxInstallResult{}, err
+	}
+	if verified == nil {
+		return MbxInstallResult{}, errors.New("mbx was not found after installation")
+	}
+	if !pathEqual(verified.Program, program) {
+		return MbxInstallResult{}, fmt.Errorf("mbx verification found %s instead of the installed path %s", verified.Program, program)
+	}
+	if verified.Version != MbxVersion {
+		return MbxInstallResult{}, fmt.Errorf("installed mbx reported version %s, expected %s", verified.Version, MbxVersion)
+	}
+	return MbxInstallResult{
+		Program:        program,
+		Version:        verified.Version,
+		ProfileChanged: status == "changed",
 		ProfileFile:    profile.File,
 		ProfileWarning: profile.Warning,
 		ManualPathLine: profile.ManualPathLine,
@@ -474,24 +680,20 @@ func stageBinary(host CacheHost, home, binary, program string, executor core.Com
 		return stageLocalBinary(parent, binary, executor)
 	}
 
-	command := host.Command([]string{"mkdir", "-p", "--", parent}, "create the mbx install directory")
-	output, err := executor.Execute(&command)
+	sequence := nextTemporary.Add(1) - 1
+	temporary := pathJoin(parent, fmt.Sprintf(".mbx.mjolnir-%d-%d.tmp", os.Getpid(), sequence))
+	if _, ok := pathStripPrefix(temporary, home); !ok {
+		return "", errors.New("mbx install directory is outside the SSH host home")
+	}
+	upload := core.SSHCommandOwned(core.SshTrafficClassBulk, host.SSH, []string{
+		"sh", "-c", `mkdir -p -- "$1" && cat > "$2"`, "hel-mbx-stage", parent, temporary,
+	}).WithPurpose("upload the pinned mbx binary to the SSH host").GzipSSHStdin()
+	file, err := os.Open(binary)
 	if err != nil {
 		return "", err
 	}
-	if _, err := installChecked(output, &command); err != nil {
-		return "", err
-	}
-
-	sequence := nextTemporary.Add(1) - 1
-	temporary := pathJoin(parent, fmt.Sprintf(".mbx.mjolnir-%d-%d.tmp", os.Getpid(), sequence))
-	remoteRelative, ok := pathStripPrefix(temporary, home)
-	if !ok {
-		return "", errors.New("mbx install directory is outside the SSH host home")
-	}
-	upload := core.SCPUpload(host.SSH, binary, remoteRelative, false).
-		WithPurpose("upload the pinned mbx binary to the SSH host")
-	output, err = executor.Execute(&upload)
+	output, err := executor.ExecuteWithStdin(&upload, file)
+	file.Close()
 	if err == nil {
 		_, err = installChecked(output, &upload)
 	}

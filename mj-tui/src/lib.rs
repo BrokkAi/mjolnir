@@ -1190,9 +1190,12 @@ pub struct DashboardState {
     /// scans, and the dialog's own search. Rebuilt where those change and once
     /// a second for the activity labels; empty when no dialog is open.
     pub(crate) resume_rows: Vec<crate::resume::ResumeRow>,
+    /// Set while the dashboard drains its feeds: `Some(dirty)` defers each
+    /// `rebuild_resume_rows` to one rebuild at the end of the drain.
+    pub(crate) resume_rows_batch: Option<bool>,
     /// How many rows the current query matched on each tab, indexed by
-    /// `ResumeTab::index`. All zero when nothing is typed, and always zero for
-    /// the Live tab, which matches names rather than the index. Rebuilt beside
+    /// `ResumeTab::index`. All zero when nothing is typed. The Live count is
+    /// the Live list's own length, metadata and conversation matches. Rebuilt beside
     /// `resume_rows`, from the same merge, so the tabs a person is not looking
     /// at can still say where their hits are.
     pub(crate) resume_hit_counts: [usize; crate::resume::ResumeTab::COUNT],
@@ -1487,6 +1490,7 @@ impl DashboardState {
             sessions_text: Default::default(),
             recent_commands: std::collections::VecDeque::new(),
             resume_rows: Vec::new(),
+            resume_rows_batch: None,
             resume_hit_counts: [0; crate::resume::ResumeTab::COUNT],
             session_row_areas: Vec::new(),
             project_heading_areas: Vec::new(),

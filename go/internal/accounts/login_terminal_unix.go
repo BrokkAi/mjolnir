@@ -77,7 +77,7 @@ func loginHangup(pid int) {
 // loginAbandonedCleanup waits for an abandoned root's exit without reaping
 // it, then kills what it left in its group.
 func loginAbandonedCleanup(pid int) {
-	if err := waitForExit(pid); err != nil {
+	if err := core.WaitForExitWithoutReaping(pid); err != nil {
 		slog.Warn("observe abandoned login cleanup", "error", err)
 	}
 	core.TerminateProcessGroup(pid, syscall.SIGKILL)
@@ -104,5 +104,5 @@ func observeExit(process *loginProcess) (*core.JoinHandle[error], error) {
 		return nil, errors.New("login child has no process id")
 	}
 	pid := process.child.Process.Pid
-	return core.SpawnBlocking(func() error { return waitForExit(pid) }), nil
+	return core.SpawnBlocking(func() error { return core.WaitForExitWithoutReaping(pid) }), nil
 }
