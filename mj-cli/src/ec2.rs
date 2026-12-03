@@ -2057,6 +2057,23 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
         "Destroying {} and its sessions, disks, and owned cloud resources.",
         record.target
     );
+    // A discovered spot instance names its own request, so cancelling that ID
+    // resolves the request even when request tags are missing or not visible.
+    let mut spot_request_id = record.spot_request_id.clone();
+    if record.launch_uncertain
+        && record.spot
+        && !spot_request_resolved
+        && let Some(id) = matches
+            .first()
+            .and_then(|instance| instance["SpotInstanceRequestId"].as_str())
+    {
+        let mut updated = record.clone();
+        updated.spot_request_id = Some(id.to_owned());
+        updated.spot_request_resolved = true;
+        updated.save(root)?;
+        spot_request_id = updated.spot_request_id;
+        spot_request_resolved = true;
+    }
     if record.launch_uncertain && record.spot && !spot_request_resolved {
         bail!(
             "launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys"
@@ -2103,7 +2120,7 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
             "saved instance {id} exists without expected ownership tags; restore its tags before destroying it"
         );
     }
-    if let Some(request_id) = &record.spot_request_id
+    if let Some(request_id) = &spot_request_id
         && let Err(error) = cloud.ec2(
             "cancel-spot-instance-requests",
             json!({"SpotInstanceRequestIds":[request_id]}),
@@ -2894,7 +2911,10 @@ else:
         let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
         let bin = fixture.join("bin");
         let root = mj_core::ec2_records::ec2_records_dir();
-        for forget in [false, true] {
+        // "tags" resolves the spot request by its tags, "instance" by the
+        // request ID on an instance found only by client token.
+        for mode in ["tags", "instance", "forget"] {
+            let forget = mode == "forget";
             fs::write(bin.join("lost-launch-response"), "").unwrap();
             let mut args = create_args();
             args.spot = true;
@@ -2923,19 +2943,10 @@ else:
             .unwrap();
             assert_eq!(rows[0]["client_token"], record.operation);
             assert_eq!(rows[0]["state"], "uncertain launch");
-            if !forget {
+            if mode == "instance" {
+                fs::write(bin.join("hide-tagged"), "").unwrap();
                 fs::remove_file(bin.join("hide-instances")).unwrap();
-                let error = destroy(
-                    DestroyArgs {
-                        forget_uncertain: false,
-                        host: record.operation.clone(),
-                        aws: AwsArgs::default(),
-                    },
-                    &root,
-                )
-                .unwrap_err();
-                assert!(format!("{error:#}").contains("no spot request"));
-                fs::write(bin.join("hide-instances"), "").unwrap();
+            } else if mode == "tags" {
                 fs::remove_file(bin.join("hide-spot")).unwrap();
                 destroy(
                     DestroyArgs {
@@ -2963,6 +2974,10 @@ else:
                 &root,
             )
             .unwrap();
+            if mode == "instance" {
+                fs::remove_file(bin.join("hide-spot")).unwrap();
+                assert!(!bin.join("spot.json").exists());
+            }
             if !forget {
                 fs::remove_file(bin.join("hide-tagged")).unwrap();
             }
