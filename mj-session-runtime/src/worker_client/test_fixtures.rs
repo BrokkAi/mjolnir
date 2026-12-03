@@ -13,6 +13,7 @@ pub fn skills_sync_target(profile_home: &std::path::Path) -> CredentialSyncTarge
         profile_id: "work".into(),
         harness: mj_core::config::HarnessKind::Claude,
         profile_home: profile_home.to_path_buf(),
+        skill_sources: mj_core::skills::SkillSources::for_home(profile_home),
         aws_credentials: None,
         skips_login_file_sync: false,
         sync_github_token: false,

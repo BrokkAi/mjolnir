@@ -54,7 +54,11 @@ pub fn prewarm_profile_content(
         .with_context(|| format!("profile {profile_id:?} is unavailable"))?;
     let staging = tempfile::tempdir().context("create profile prewarm staging")?;
     let stage = staging.path().join("profile");
-    harness::stage_profile(profile, &stage)?;
+    harness::stage_profile(
+        profile,
+        &mj_core::skills::SkillSources::canonical(profile.kind),
+        &stage,
+    )?;
     // The provider's model catalog (`models.json`) is a shared file, but
     // fetching it is a network wait a cancelled daemon cannot interrupt. Prewarm
     // offers the catalog only when this daemon already holds a copy from an
@@ -74,7 +78,11 @@ pub fn prewarm_profile_content(
         // A failed catalog step may have left a partial change in the stage;
         // stage the plain profile again rather than offer it.
         remove_tree::remove_dir_all(&stage).ok();
-        harness::stage_profile(profile, &stage)?;
+        harness::stage_profile(
+            profile,
+            &mj_core::skills::SkillSources::canonical(profile.kind),
+            &stage,
+        )?;
     }
     stage_managed_skills(profile.kind, &stage, locator.skills_scope())?;
     let roots = shared_profile_paths(profile.kind);

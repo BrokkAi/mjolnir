@@ -459,7 +459,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		guardian := c.MjolnirGuardian
 		out.MjolnirGuardian = &guardian
 	}
-	return json.Marshal(out)
+	return SerdeJSON(out)
 }
 
 type workerLaunchConfigWireIn struct {
@@ -1027,15 +1027,10 @@ func (c *WorkerLaunchConfig) Write(path string) error {
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return err
 	}
-	// serde_json::to_vec_pretty: two-space indent, no HTML escapes.
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(c); err != nil {
+	body, err := SerdeJSONPretty(c)
+	if err != nil {
 		return err
 	}
-	body := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	if err := os.WriteFile(path, body, 0o666); err != nil {
 		return err
 	}

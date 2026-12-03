@@ -17,10 +17,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -1143,10 +1145,29 @@ func restoredNativeRelativePath(harness core.HarnessKind, relativePath string, t
 		root, key = "sessions", kimiWorkspaceKey(cwd)
 	case core.HarnessKindGrok:
 		root, key = "sessions", grokCwdKey(cwd)
+	case core.HarnessKindDsh:
+		if !isDshNativeLogPath(relativePath) {
+			return relativePath, nil
+		}
+		components := checkpointComponents(relativePath)
+		if len(components) < 3 ||
+			components[0] != (checkpointComponent{checkpointComponentNormal, "dsh-home"}) ||
+			components[1] != (checkpointComponent{checkpointComponentNormal, "sessions"}) {
+			return relativePath, nil
+		}
+		projectKey, err := dshProjectKey(cwd)
+		if err != nil {
+			return "", err
+		}
+		rewritten := core.Join(core.Join("dsh-home", "sessions"), projectKey)
+		for _, component := range components[3:] {
+			rewritten = core.Join(rewritten, component.text)
+		}
+		return rewritten, nil
 	default:
-		// OpenCode's database records session directories itself, and
-		// dsh-acp records its directory inside the session file; neither has
-		// a per-workspace path key to rewrite.
+		// OpenCode's database records session directories itself. The
+		// dsh-acp projection records its directory inside the JSON file;
+		// only DSH's native log has a per-workspace path key.
 		return relativePath, nil
 	}
 	components := checkpointComponents(relativePath)
@@ -1174,7 +1195,8 @@ type nativeRelocation int
 
 const (
 	nativeRelocationMuse nativeRelocation = iota
-	nativeRelocationDsh
+	nativeRelocationDshProjection
+	nativeRelocationDshNativeLog
 	nativeRelocationAntigravity
 	nativeRelocationOpenCode
 	nativeRelocationGrokSummary
@@ -1192,8 +1214,11 @@ func nativeArtifactRelocation(harness core.HarnessKind, path string) (nativeRelo
 			return nativeRelocationMuse, true
 		}
 	case core.HarnessKindDsh:
+		if isDshNativeLogPath(path) {
+			return nativeRelocationDshNativeLog, true
+		}
 		if checkpointPathStartsWith(path, "sessions") {
-			return nativeRelocationDsh, true
+			return nativeRelocationDshProjection, true
 		}
 	case core.HarnessKindAntigravity:
 		if isSqliteNativeDatabase(harness, path) {
@@ -1232,8 +1257,10 @@ func restoredNativeArtifactBytes(harness core.HarnessKind, nativeSessionID strin
 	switch relocation {
 	case nativeRelocationMuse:
 		return MuseRelocate(data, cwd)
-	case nativeRelocationDsh:
+	case nativeRelocationDshProjection:
 		return rewriteDshSessionCwd(data, cwd)
+	case nativeRelocationDshNativeLog:
+		return rewriteDshNativeLogCwd(data, nativeSessionID, cwd)
 	case nativeRelocationAntigravity:
 		relocated, err := Relocate(data, cwd)
 		if err != nil {
@@ -1290,6 +1317,99 @@ func rewriteDshSessionCwd(data []byte, targetCwd string) ([]byte, error) {
 	}
 	record.Set("cwd", targetCwd)
 	return jsonvalue.Marshal(record)
+}
+
+// rewriteDshNativeLogCwd: DSH's native session log starts with its own zstd
+// frame containing exactly one JSON header line. Rewrite that frame and
+// recompress the remaining log separately; merging the frames makes DSH
+// reject the session.
+func rewriteDshNativeLogCwd(data []byte, nativeSessionID string, targetCwd string) ([]byte, error) {
+	decoder, err := zstd.NewReader(nil)
+	if err != nil {
+		return nil, err
+	}
+	defer decoder.Close()
+	unpacked, err := decoder.DecodeAll(data, nil)
+	if err != nil {
+		return nil, fmt.Errorf("decompress native DSH session log: %w", err)
+	}
+	newline := bytes.IndexByte(unpacked, '\n')
+	if newline < 0 {
+		return nil, errors.New("native DSH session log has no header line")
+	}
+	headerLine, rest := unpacked[:newline+1], unpacked[newline+1:]
+	value, err := jsonvalue.Parse(headerLine)
+	if err != nil {
+		return nil, fmt.Errorf("parse native DSH session header: %w", err)
+	}
+	header, ok := value.(jsonvalue.Object)
+	if !ok {
+		return nil, errors.New("native DSH session header is not a JSON object")
+	}
+	if kind, _ := header.Get("type"); kind != "session" {
+		return nil, errors.New("native DSH session log does not start with a session header")
+	}
+	if id, _ := header.Get("id"); id != nativeSessionID {
+		return nil, errors.New("native DSH session header names another session")
+	}
+	if !utf8.ValidString(targetCwd) {
+		return nil, errors.New("native DSH target cwd is not valid UTF-8")
+	}
+	header.Set("cwd", targetCwd)
+	encoded, err := jsonvalue.Marshal(header)
+	if err != nil {
+		return nil, err
+	}
+	encoded = append(encoded, '\n')
+	// Rust's zstd level 0 is the library default, level 3.
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	if err != nil {
+		return nil, err
+	}
+	defer encoder.Close()
+	rewritten := encoder.EncodeAll(encoded, nil)
+	return encoder.EncodeAll(rest, rewritten), nil
+}
+
+// dshProjectKey: DSH names a session-log directory after the UTF-16 code
+// units in its cwd.
+func dshProjectKey(cwd string) (string, error) {
+	if !utf8.ValidString(cwd) {
+		return "", errors.New("native DSH target cwd is not valid UTF-8")
+	}
+	if cwd == "" {
+		return "", errors.New("native DSH target cwd is empty")
+	}
+	var readable strings.Builder
+	separatorRun := false
+	for _, unit := range utf16.Encode([]rune(cwd)) {
+		switch {
+		case unit == '/' || unit == '\\' || unit == ':':
+			if !separatorRun {
+				readable.WriteByte('-')
+			}
+			separatorRun = true
+		case unit < 0x80 && unit != '~' && (isASCIIAlphanumeric(byte(unit)) || unit == '.' || unit == '_' || unit == '-'):
+			readable.WriteByte(byte(unit))
+			separatorRun = false
+		default:
+			fmt.Fprintf(&readable, "~%04X", unit)
+			separatorRun = false
+		}
+	}
+	slug := strings.TrimLeft(readable.String(), "-")
+	if slug == "" {
+		slug = "root"
+	}
+	// The slug is ASCII, so 251 characters are 251 bytes.
+	if len(slug) > 251 {
+		slug = slug[:251]
+	}
+	return "--" + slug + "--", nil
+}
+
+func isASCIIAlphanumeric(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 // restoreSubagentReports puts a checkpoint's sub-agent report files back

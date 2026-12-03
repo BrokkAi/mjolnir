@@ -160,12 +160,14 @@ func (preparationStopFailed) isPreparationStop()    {}
 
 // harnessPreparationSetup is everything the harness preparation owns.
 type harnessPreparationSetup struct {
+	// antigravityRefresh is the receiving side of the idle reservations'
+	// refresh requests, handed to the coordinator the harness starts.
+	antigravityRefresh   *antigravityRefreshChannel
 	root                 string
 	config               core.WorkerLaunchConfig
 	relay                *RelayCell
 	restarting           bool
-	kimiTaskHome         *kimiHome
-	antigravityTaskHome  *kimiHome
+	taskMonitors         *taskMonitors
 	resumeSession        *string
 	nativeSessionHistory NativeSessionHistory
 	// capture is what a sub-agent's worker observes at the end of each turn.
@@ -647,7 +649,7 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // exists, and nothing after the publication can fail, so a Started worker
 // always has a coordinator. ctx and cancel are the preparation's
 // cancellation token.
-func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, relay *RelayCell, dispatchWakes **dispatchWakeChannel, kimiTaskHome *kimiHome, antigravityTaskHome *kimiHome, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
+func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, antigravityRefresh *antigravityRefreshChannel, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
 		commands:  setup.commandsTx,
 		reviewer:  setup.reviewer,
@@ -679,21 +681,13 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 		defer commands.closeReceiver()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
-	var kimiTasks *KimiTaskMonitor
-	if kimiTaskHome != nil {
-		kimiTasks = newKimiTaskMonitor(*kimiTaskHome)
-	}
-	var antigravityTasks *AntigravityTaskMonitor
-	if antigravityTaskHome != nil {
-		antigravityTasks = newAntigravityTaskMonitor(*antigravityTaskHome)
-	}
-	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, kimiTasks, antigravityTasks, capture)
+	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture, antigravityRefresh)
 	return started, nil
 }
 
 // spawnEventCoordinator starts the relay coordinator on setup's runtime
 // events, outside any preparation's token, and returns its task and abort.
-func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, kimiTasks *KimiTaskMonitor, antigravityTasks *AntigravityTaskMonitor, capture *WorkObserver) (*core.JoinHandle[error], context.CancelFunc) {
+func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, antigravityRefresh *antigravityRefreshChannel) (*core.JoinHandle[error], context.CancelFunc) {
 	eventContext, eventAbort := context.WithCancel(context.Background())
 	events := setup.eventsTx
 	task := core.Spawn(func() error {
@@ -702,7 +696,7 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 		// when Rust drops the receiver with the coordinator.
 		defer events.closeReceiver()
 		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
-			setup.userShells, kimiTasks, antigravityTasks, capture, newHarnessStartup())
+			setup.userShells, monitors, capture, newHarnessStartup(), antigravityRefresh)
 	})
 	return task, eventAbort
 }
@@ -1075,14 +1069,6 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// ACP supervisor specification below.
 	endpoint, endpointErr := credentialEndpoint(&config)
 	credentials := credentialEndpointResult{endpoint: endpoint, err: endpointErr}
-	var kimiTaskHome *kimiHome
-	if config.Harness == core.HarnessKindKimi {
-		kimiTaskHome = &kimiHome{path: endpoint.Home, err: endpointErr}
-	}
-	var antigravityTaskHome *kimiHome
-	if config.Harness == core.HarnessKindAntigravity {
-		antigravityTaskHome = &kimiHome{path: endpoint.Home, err: endpointErr}
-	}
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return fmt.Errorf("create worker root %s: %w", root, err)
 	}
@@ -1191,17 +1177,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// must already be protected from ACP steering during that window.
 	durableRelay.SetSteeringDeliveryMode(config.Harness, false)
 	durableRelay.SetHarnessTurnPolicy(harnessTurnPolicyFor(config.Harness))
-	// Both adapters publish their background command lifecycle through AIR.
-	switch config.Harness {
-	case core.HarnessKindClaude, core.HarnessKindCodex:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
-	case core.HarnessKindKimi:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-	case core.HarnessKindAntigravity:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
-	default:
-		durableRelay.SetBackgroundWorkPolicy(BackgroundWorkPolicyHostedTerminals)
-	}
+	durableRelay.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(config.Harness))
 	if err := recordImportedNativeIdentity(&config, durableRelay); err != nil {
 		return err
 	}
@@ -1365,6 +1341,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	preparationStatus := core.NewWatch(preparationSnapshot{
 		state: core.HarnessPreparationPreparing{Step: initialStep, SinceMs: time.Now().UnixMilli()},
 	})
+	// Deferred before the preparation's cancellation and the client task's
+	// abort, so it runs after both on every return: no preparation can then
+	// be admitted, and the daemon returns only once every preparation writer,
+	// including blocking steps a cancelled preparation stopped waiting for,
+	// has exited. Its caller may remove the worker root and the checkout as
+	// soon as it returns.
+	defer func() { <-relay.preparationWriter.close() }()
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
 	dispatchWake := newDispatchWakeChannel()
@@ -1401,11 +1384,10 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime.cpu = cpu
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
-	if antigravityTaskHome != nil && antigravityTaskHome.err == nil {
-		home := antigravityTaskHome.path
-		runtime.antigravityHome = &home
-	}
 	runtime.hasSubagentTools = hasSubagentRole
+	antigravityRefresh := newAntigravityRefreshChannel()
+	runtime.antigravityRefresh = antigravityRefresh
+	monitors := newTaskMonitors(config.Harness, credentials)
 	sharedCredentials := newSharedCredentials(credentials)
 	clientContext, abortClients := context.WithCancel(context.Background())
 	clientTask := core.Spawn(func() error {
@@ -1421,16 +1403,20 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	finishSuspended := func(request core.SuspendRequest) error {
 		abortClients()
 		<-clientTask.Done()
+		// The receipt tells the controller the checkout is quiet, so the
+		// preparation writers (already stopped on every path here) are
+		// joined before it is written.
+		<-relay.preparationWriter.close()
 		return finishSuspend(context.Background(), root, suspendSessionID, request)
 	}
 
 	preparationSetup := harnessPreparationSetup{
+		antigravityRefresh:   antigravityRefresh,
 		root:                 root,
 		config:               config,
 		relay:                relay,
 		restarting:           restarting,
-		kimiTaskHome:         kimiTaskHome,
-		antigravityTaskHome:  antigravityTaskHome,
+		taskMonitors:         monitors,
 		resumeSession:        resumeSession,
 		nativeSessionHistory: nativeSessionHistory,
 		capture:              capture,
@@ -1455,10 +1441,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		abortClients()
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
+		// Joined on this path too, so the preparation has taken its writer
+		// before the deferred close of the gate, and the close joins it.
+		stopPreparation(ctx, preparationCancel, prepTask)
 		if suspended.err != nil {
 			return suspended.err
 		}
-		stopPreparation(ctx, preparationCancel, prepTask)
 		return finishSuspended(suspended.request)
 	case <-clientTask.Done():
 		stopPreparation(ctx, preparationCancel, prepTask)
@@ -1772,6 +1760,13 @@ type preparationWriter struct {
 func tryAcquirePreparationWriter(gate *preparationGate, attempt string) (*preparationWriter, *core.RelayProtocolError) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
+	if gate.drained != nil {
+		// The worker is stopping and joins the writers it has; it admits
+		// no new one that could outlive it.
+		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+			"the worker is stopping; no harness preparation can start", false, nil)
+		return nil, &refusal
+	}
 	if activity := gate.activity; activity != nil {
 		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, fmt.Sprintf(
 			"%s is already in progress at %s (started %s). Retry after it finishes, or restart the worker or session if it is stalled.",
@@ -2218,6 +2213,10 @@ func prepareHarnessEnvironment(
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
 	initialLaunch := status != nil
 	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
+	// The step owns the environment it edits (Rust moves it into the
+	// closure): a cancelled preparation assigns sessionEnvironment while the
+	// step it stopped waiting for may still be reading it.
+	gitEnvironment := sessionEnvironment
 	sessionEnvironment, err = boundedBlockingPreparationStep(ctx, &loginBudget, func(stepCtx context.Context) (_ map[string]string, err error) {
 		if stepCtx.Err() != nil {
 			return nil, errors.New("preparation cancelled before resolving Git credentials")
@@ -2236,7 +2235,7 @@ func prepareHarnessEnvironment(
 			}
 		}()
 		tokenPath := filepath.Join(root, "github-token")
-		if err := configureGitSetup(setup.path, tokenPath, sessionEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+		if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
 			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {
@@ -2251,8 +2250,8 @@ func prepareHarnessEnvironment(
 		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile)); err != nil {
 			return nil, err
 		}
-		retainChangedEnvironment(sessionEnvironment, explicitEnvironment, baseEnvironment)
-		return sessionEnvironment, nil
+		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)
+		return gitEnvironment, nil
 	})
 	if err != nil {
 		gitSetupHandoff.abandon()
@@ -2690,6 +2689,14 @@ func (h *stepHandoff[T]) abandon() {
 // prepareAndStartHarness prepares the session's harness and starts its
 // bridge. ctx and cancel are the preparation's cancellation token.
 func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *core.Watch[preparationSnapshot]) (*runningHarness, error) {
+	// The refresh requests are the coordinator's once the bridge starts;
+	// until then a failure ends them, as dropping Rust's setup does.
+	refreshHandedOff := false
+	defer func() {
+		if !refreshHandedOff && setup.antigravityRefresh != nil {
+			setup.antigravityRefresh.closeReceiver()
+		}
+	}()
 	root := setup.root
 	config := setup.config
 	relay := setup.relay
@@ -2773,13 +2780,14 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	// This stage only schedules prepared tasks; it performs no filesystem or
 	// process I/O and cannot block, so it needs no bound of its own.
-	started, err := startBridge(ctx, cancel, preparedACP, relay, dispatchWakes, setup.kimiTaskHome, setup.antigravityTaskHome, setup.capture, core.CurrentRuntime(), status)
+	started, err := startBridge(ctx, cancel, preparedACP, setup.antigravityRefresh, relay, dispatchWakes, setup.taskMonitors, setup.capture, core.CurrentRuntime(), status)
 	if err != nil {
 		if preparedACP.subagentSocketGuard != nil {
 			preparedACP.subagentSocketGuard.Release()
 		}
 		return nil, err
 	}
+	refreshHandedOff = true
 	running := started.intoRunning()
 	leasesTaken = true
 	running.managedHarness = preparedHarness.managed
@@ -2878,7 +2886,10 @@ func serveTerminalRelay(ctx context.Context, listener *net.UnixListener, relay *
 // beyond the durable relay: everything answered on the connection instead of
 // being journaled.
 type connectionRuntime struct {
-	projectMemory projectMemoryEndpoint
+	// antigravityRefresh sends idle reservations' refresh requests to the
+	// relay coordinator; nil where no coordinator serves them.
+	antigravityRefresh *antigravityRefreshChannel
+	projectMemory      projectMemoryEndpoint
 	// commands is the ACP coordinator's command channel, or nil once the
 	// session is sealed and no ACP runtime is left to serve scratch prompts.
 	commands *commandChannel
@@ -2890,9 +2901,7 @@ type connectionRuntime struct {
 	preparation *core.Watch[preparationSnapshot]
 	// preparationCancel cancels the harness preparation; nil without one.
 	preparationCancel context.CancelFunc
-	// antigravityHome is the Antigravity home an Antigravity Stop samples.
-	antigravityHome  *string
-	hasSubagentTools bool
+	hasSubagentTools  bool
 }
 
 func defaultConnectionRuntime() connectionRuntime {
@@ -2941,6 +2950,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	defer stream.Close()
 	stopClosing := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stopClosing()
+	antigravityRefresh := runtime.antigravityRefresh
 	projectMemory := runtime.projectMemory
 	commands := runtime.commands
 	reviewer := runtime.reviewer
@@ -2949,7 +2959,6 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	preparation := runtime.preparation
 	preparationCancel := runtime.preparationCancel
 	hasSubagentTools := runtime.hasSubagentTools
-	antigravityHome := runtime.antigravityHome
 
 	guard := relay.Lock()
 	relayRoot := guard.Root()
@@ -3062,6 +3071,10 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			switch request := envelope.Request.(type) {
 			case core.RelayRequestWaitForChange:
 				body, err := waitForChange(ctx, relay, preparation, requestSubagents, &feed, &guardianGeneration, request.AfterOrdinal, request.StateDigest)
+				if err != nil && ctx.Err() != nil {
+					// Aborted: Rust drops the wait at its await.
+					return ctx.Err()
+				}
 				if err != nil {
 					body = compactionError(core.RelayErrorCodeInternal, "wait for a relay change: "+err.Error())
 				}
@@ -3084,6 +3097,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					outcome, ended, err := awaitLiveBaseline(relay, frames, envelope, writer, sessionID)
 					if err != nil {
 						return err
+					}
+					// An abort closes the stream, which ends the wait with a
+					// read error. Rust drops the wait at its await instead,
+					// so nothing after it runs: the queue is not promoted
+					// and dispatch is not woken.
+					if ctx.Err() != nil {
+						return ctx.Err()
 					}
 					if err := func() error {
 						guard := relay.Lock()
@@ -3260,6 +3280,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					response = credentialResponse(ctx, envelope, currentCredentials, relayRoot, loginIdentity)
 				}
 				releaseCredentials()
+				if ctx.Err() != nil {
+					// Aborted during the credential operation: Rust drops
+					// it at its await, before the wake below.
+					return ctx.Err()
+				}
 				_, ok := response.Body.(core.RelayResponseBodyOk)
 				if loginInstalled && ok {
 					if err := wakeDispatch(relay, dispatchWake); err != nil {
@@ -3473,6 +3498,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay)
 				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if err := writeLoggedResponse(writer, &response, sessionID, "stop_background_task"); err != nil {
 					return err
 				}
@@ -3483,6 +3511,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					response = unavailableRequest(envelope, message)
 				} else {
 					response = restartHarnessInPlaceResponse(ctx, envelope, requestCommands, relay, credentials, relayRoot)
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				if err := writeLoggedResponse(writer, &response, sessionID, "restart_harness_in_place"); err != nil {
 					return err
@@ -3507,10 +3538,53 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			var response core.RelayResponseEnvelope
 			var err error
-			if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
-				response = handleAntigravityStop(ctx, relay, envelope, antigravityHome)
+			if reserve, ok := envelope.Request.(core.RelayRequestReserveIdle); ok {
+				// Admission and the reservation happen under the relay lock;
+				// a scan in between only supplies the epoch it synchronized
+				// to, which the second hold checks against the current one.
+				guard := relay.Lock()
+				// A malformed or incompatible request gets its protocol
+				// error, never an idle refusal.
+				rejection := guard.envelopeRejection(&envelope)
+				check := reserveIdleRefreshFirst
+				if rejection == nil {
+					check = guard.reserveIdleAntigravityCheck(reserve.CommandID)
+				}
+				switch {
+				case rejection != nil:
+					response = core.RelayResponseEnvelope{
+						RequestID:       envelope.RequestID,
+						ProtocolVersion: envelope.ProtocolVersion,
+						Body:            rejection,
+					}
+					guard.Unlock()
+				case check == reserveIdleProceedDirectly:
+					response = guard.Handle(envelope)
+					guard.Unlock()
+				case check == reserveIdleRejectNow:
+					response = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
+					guard.Unlock()
+				default:
+					guard.Unlock()
+					var syncedEpoch *uint64
+					if antigravityRefresh != nil {
+						syncedEpoch = antigravityRefresh.request(ctx)
+					}
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					guard := relay.Lock()
+					response = guard.reserveIdleAfterAntigravityRefresh(envelope, syncedEpoch)
+					guard.Unlock()
+				}
+			} else if _, stop := envelope.Request.(core.RelayRequestAntigravityStop); stop {
+				response, err = handleAntigravityStop(ctx, relay, envelope, credentials)
 			} else {
 				response, err = handleRequest(ctx, relay, envelope, attachPreparation)
+			}
+			if err != nil && ctx.Err() != nil {
+				// An aborted task is silent, as Rust's dropped future is.
+				return ctx.Err()
 			}
 			if err != nil {
 				slog.Error("relay request handling failed: "+err.Error(), "session_id", sessionID, "operation", operation)
@@ -3792,11 +3866,22 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 	}
 }
 
-// sharedCredentials is the worker-wide credential endpoint shared across all
-// active and future proxy connections. Credential requests hold a read guard
-// across both the in-place move hold check and the filesystem operation,
-// while HoldInPlaceMoveDispatch drains in-flight requests and
-// RestartHarnessInPlace swaps the endpoint under the write guard.
+// HarnessReloadTransition is the harness state an in-place restart installs.
+// The coordinator applies it at the restart's HarnessRestarting, after the
+// old harness's state is retired and before the replacement bridge starts.
+type HarnessReloadTransition struct {
+	harness                      core.HarnessKind
+	claudeLoginPath              *string
+	boundaryMailboxHookAvailable bool
+	mailboxDeliveryMode          *core.MailboxDeliveryMode
+	credentials                  credentialEndpointResult
+	sharedCredentials            *sharedCredentials
+}
+
+// sharedCredentials is the worker-wide credential endpoint shared across
+// proxy connections. Credential requests hold a read guard through their
+// filesystem operation. An in-place move drains those requests before
+// swapping the endpoint.
 type sharedCredentials struct {
 	mu    sync.RWMutex
 	value credentialEndpointResult
@@ -3829,6 +3914,18 @@ func (c *sharedCredentials) snapshot() credentialEndpointResult {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.value
+}
+
+func backgroundWorkPolicyFor(harness core.HarnessKind) BackgroundWorkPolicy {
+	switch harness {
+	case core.HarnessKindClaude, core.HarnessKindCodex:
+		return BackgroundWorkPolicyAirTasks
+	case core.HarnessKindKimi:
+		return BackgroundWorkPolicyKimiTasks
+	case core.HarnessKindAntigravity:
+		return BackgroundWorkPolicyAntigravityTasks
+	}
+	return BackgroundWorkPolicyHostedTerminals
 }
 
 func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
@@ -3922,10 +4019,16 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness
-	var updatedClaudeLoginPath *string
+	transition := &HarnessReloadTransition{
+		harness:                      updatedHarness,
+		boundaryMailboxHookAvailable: boundaryMailboxHookAvailable,
+		mailboxDeliveryMode:          updatedMailboxDeliveryMode,
+		credentials:                  updatedCredentials,
+		sharedCredentials:            credentials,
+	}
 	if updatedHarness == core.HarnessKindClaude {
 		if path, ok := core.ClaudeOauthLoginPath(launchConfig.Environment); ok {
-			updatedClaudeLoginPath = &path
+			transition.claudeLoginPath = &path
 		}
 	}
 	writer.gate.setStep("reload harness", time.Now())
@@ -3936,6 +4039,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		AdditionalDirectories: additionalDirectories,
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: prepared.Spec},
 		Leases:                prepared,
+		OnRestart:             transition,
 		Resolved:              resolved,
 	}
 	if err := commands.send(ctx, reload); err != nil {
@@ -3955,21 +4059,16 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	if resolution != nil {
 		return answer(compactionError(core.RelayErrorCodeInvalidState, resolution.Error()))
 	}
-	// The replacement bridge is now live under the updated launch config.
-	// Refresh the shared credential endpoint and harness policies
-	// immediately so subsequent credential RPCs and relay state match the
-	// live harness.
-	credentials.set(updatedCredentials)
 	guard = relay.Lock()
-	guard.SetTurnVerdictHarness(updatedHarness)
-	guard.authenticationLoginPath = updatedClaudeLoginPath
-	guard.SetSteeringDeliveryMode(updatedHarness, boundaryMailboxHookAvailable)
-	guard.updateMailboxDeliveryMode(updatedMailboxDeliveryMode)
-	guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(updatedHarness))
 	loginIdentity := guard.loginIdentity
 	guard.Unlock()
 	if updatedEndpointErr == nil {
 		if err := observeInitialLogin(ctx, &updatedEndpoint, loginIdentity); err != nil {
+			if ctx.Err() != nil {
+				// Aborted at the login read: Rust drops the request there,
+				// so nothing is published and the restart guard cancels.
+				return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
+			}
 			slog.Warn("could not read staged login after in-place harness restart", "error", err)
 		}
 	} else {
@@ -3994,6 +4093,11 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	})
 	if persistErr != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, persistErr.Error()))
+	}
+	if ctx.Err() != nil {
+		// Aborted while publishing: Rust drops the request at that await,
+		// before the restart is recorded complete.
+		return answer(compactionError(core.RelayErrorCodeInvalidState, "in-place harness restart aborted"))
 	}
 	if err := restartGuard.complete(); err != nil {
 		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("persist in-place harness restart state: %v", err)))

@@ -921,7 +921,7 @@ func (r *GuardianReviewRequest) renderRequest(actionInstructions string) string 
 			fmt.Fprintf(&text, "[%d] %s: %s — %s\n", index+1,
 				guardianCompactJSON(review.Tool), review.Outcome.asStr(), guardianCompactJSON(review.ActionSummary))
 			if review.RiskLevel != nil {
-				fmt.Fprintf(&text, "Risk level: %s\n", review.RiskLevel.asStr())
+				fmt.Fprintf(&text, "Risk level: %s\n", review.RiskLevel.AsStr())
 			}
 			if review.UserAuthorization != nil {
 				fmt.Fprintf(&text, "User authorization: %s\n", review.UserAuthorization.asStr())
@@ -1815,7 +1815,8 @@ const (
 	RiskLevelCritical RiskLevel = "critical"
 )
 
-func (l RiskLevel) asStr() string {
+// AsStr is the level as the reviewer and the forms write it.
+func (l RiskLevel) AsStr() string {
 	return string(l)
 }
 
@@ -1968,11 +1969,27 @@ func (a *Assessment) EnforcedOutcome() Outcome {
 	return a.Outcome
 }
 
-// DenialNotice is the transcript notice for a denied action: what was
-// refused, as the permission form would show it, then Codex's "Reason:"
-// line.
-func DenialNotice(subject, rationale string) string {
-	return fmt.Sprintf("Mjolnir guardian denied %s\nReason: %s", subject, rationale)
+// DeniedEscalationPreface is the line the person's form opens with when the
+// guardian flagged a request instead of allowing it.
+//
+// Kept to a single line with rationale bounded by TrimMiddle so compact
+// push/desktop alerts (`phone_line`) carry the risk and reason, and so a long
+// rationale cannot evict older human answers from `retained_count`.
+//
+// Corpus builders consuming stored permission form messages must strip this
+// preface: `wolf_action_text` only strips form headers whose first line ends
+// with `" requests permission:"`, so leaving this line attached would leak
+// the guardian's own verdict and rationale into offline training/eval inputs.
+func DeniedEscalationPreface(riskLevel *RiskLevel, rationale string) string {
+	collapsed := strings.Join(strings.Fields(rationale), " ")
+	reason := "auto-review did not approve this action"
+	if collapsed != "" {
+		reason = TrimMiddle(collapsed)
+	}
+	if riskLevel != nil {
+		return fmt.Sprintf("Mjolnir guardian flagged this as %s risk: %s\n", riskLevel.AsStr(), reason)
+	}
+	return fmt.Sprintf("Mjolnir guardian flagged this request: %s\n", reason)
 }
 
 // AskPersonPreface is the line the person's form opens with when the

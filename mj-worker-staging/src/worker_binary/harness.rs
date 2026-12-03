@@ -1,3 +1,4 @@
+use super::install::copy_profile_entry_within;
 use super::*;
 use mj_core::targets::SshTrafficClass;
 
@@ -245,7 +246,11 @@ pub fn shared_profile_paths(harness: HarnessKind) -> Vec<&'static Path> {
 
 /// The profile's own files only. Outside this module, stage through
 /// [`stage_profile_with_catalog`].
-pub fn stage_profile(profile: &mj_core::config::HarnessProfile, destination: &Path) -> Result<()> {
+pub fn stage_profile(
+    profile: &mj_core::config::HarnessProfile,
+    skill_sources: &mj_core::skills::SkillSources,
+    destination: &Path,
+) -> Result<()> {
     let harness = profile.kind;
     let source = profile.home.as_path();
     std::fs::create_dir_all(destination)?;
@@ -262,12 +267,16 @@ pub fn stage_profile(profile: &mj_core::config::HarnessProfile, destination: &Pa
         .map(|owned| source.join(owned))
         .collect::<Vec<_>>();
     allowlist.par_iter().try_for_each(|name| -> Result<()> {
+        if harness.synced_skill_dirs().contains(name) {
+            return Ok(());
+        }
         let from = source.join(name);
         if from.exists() {
             copy_profile_entry_except(&from, &destination.join(name), &harness_owned)?;
         }
         Ok(())
     })?;
+    stage_layered_skills(harness, skill_sources, destination)?;
     strip_staged_refresh_token(harness, destination)?;
     // `codex app-server` refuses `--profile`, so a Codex profile overlay
     // reaches the session already layered into the staged `config.toml`.
@@ -298,6 +307,65 @@ pub fn stage_profile(profile: &mj_core::config::HarnessProfile, destination: &Pa
             .join("model-catalog");
         if catalog.exists() {
             copy_profile_entry(&catalog, &destination.join(MUSE_MODEL_CATALOG))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy both user skill layers while retaining file permissions and large assets.
+fn stage_layered_skills(
+    harness: mj_core::config::HarnessKind,
+    sources: &mj_core::skills::SkillSources,
+    destination: &Path,
+) -> Result<()> {
+    for dir in harness.synced_skill_dirs() {
+        let harness_dir = sources.harness_home.as_ref().map(|home| home.join(dir));
+        let overridden = match &harness_dir {
+            Some(root) => mj_core::skills::harness_overridden_skill_names(harness, dir, root)?,
+            None => Default::default(),
+        };
+        let prefix = format!("{dir}/");
+        let owned: Vec<_> = harness
+            .harness_owned_skill_paths()
+            .iter()
+            .filter_map(|path| path.strip_prefix(&prefix))
+            .collect();
+        let mut layers = Vec::new();
+        if *dir == "skills"
+            && let Some(shared) = sources.shared_dir.as_ref()
+        {
+            layers.push((shared.as_path(), true));
+        }
+        if let Some(root) = harness_dir.as_deref() {
+            layers.push((root, false));
+        }
+        for (root, shared) in layers {
+            if !std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
+                continue;
+            }
+            let excluded: Vec<_> = owned.iter().map(|name| root.join(name)).collect();
+            let mut entered = std::collections::HashSet::new();
+            entered.insert(
+                std::fs::canonicalize(root)
+                    .with_context(|| format!("resolve skills directory {}", root.display()))?,
+            );
+            for child in std::fs::read_dir(root)
+                .with_context(|| format!("list skills directory {}", root.display()))?
+            {
+                let child = child?;
+                let name = child.file_name();
+                if name.to_str().is_some_and(|text| owned.contains(&text))
+                    || (shared && overridden.contains(&name))
+                {
+                    continue;
+                }
+                copy_profile_entry_within(
+                    &child.path(),
+                    &destination.join(dir).join(name),
+                    &entered,
+                    &excluded,
+                )?;
+            }
         }
     }
     Ok(())
@@ -341,10 +409,11 @@ pub fn strip_staged_refresh_token(
 pub fn stage_profile_with_catalog(
     profile_id: &str,
     profile: &mj_core::config::HarnessProfile,
+    skill_sources: &mj_core::skills::SkillSources,
     destination: &Path,
     fetch: CatalogFetch<'_>,
     cache: &dyn CatalogCache,
 ) -> Result<()> {
-    stage_profile(profile, destination)?;
+    stage_profile(profile, skill_sources, destination)?;
     stage_codex_catalog(profile_id, profile, destination, fetch, cache)
 }

@@ -308,6 +308,7 @@ pub fn stage_worker_files_for(
     let result = stage_profile_with_catalog(
         &session.last_profile,
         profile,
+        &mj_core::skills::SkillSources::canonical(profile.kind),
         &profile_stage,
         &fetch_catalog_over_https,
         &SharedCatalogCache,

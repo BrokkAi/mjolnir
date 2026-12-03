@@ -4972,3 +4972,18 @@ fn tool_call_detail_raw_mode_queues_only_tools_in_the_drawn_viewport() {
             .all(|entry| entry.start_seq < 10)
     );
 }
+
+#[test]
+fn feedback_bar_does_not_render_terminal_controls() {
+    let mut chat = ChatState::new(&snapshot(), &[]);
+    chat.operation_feedback
+        .insert("test".into(), "waiting\n\t\x1b[31merror\x1b[0m\rnow".into());
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal
+        .draw(|frame| render_full_frame(frame, &mut chat, false))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("waiting error now"), "{text}");
+    assert!(!text.chars().any(char::is_control));
+}

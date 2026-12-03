@@ -6,7 +6,7 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
     let key = path.last().map(String::as_str).unwrap_or("");
     match path.first().map(String::as_str).unwrap_or("") {
         "" => {
-            json!({"sessions_side":"left", "spinner":"scan", "theme":"midnight", "advanced":{}, "notify":{}, "phone":{}, "review":{}, "github":{}, "guardian":{}, "jev":{}, "quota":{}, "daemon":{}, "sessionwiki":{}, "subagents":{}, "keys":{"prefix":mj_core::config::DEFAULT_PREFIX}, "profiles":{}, "machines":{}, "targets":{}, "bundles":{}})
+            json!({"sessions_side":"left", "spinner":"scan", "theme":"midnight", "advanced":{}, "notify":{}, "phone":{}, "review":{}, "github":{}, "guardian":{}, "jev":{}, "daemon":{}, "sessionwiki":{}, "subagents":{}, "keys":{"prefix":mj_core::config::DEFAULT_PREFIX}, "profiles":{}, "machines":{}, "targets":{}, "bundles":{}})
         }
         "guardian" if path.len() == 1 => {
             let g = mj_core::config::GuardianConfig::default();
@@ -33,7 +33,6 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
             json!({"enabled":watch.enabled,"interval_seconds":watch.interval_seconds,"api_base":watch.api_base})
         }
         "jev" if path.len() == 1 => json!({"enabled":true,"fastino_key":null}),
-        "quota" => json!({}),
         "daemon" => json!({"runtime":"host","image":null,"mounts":[]}),
         "sessionwiki" => {
             json!({"archive_after_days":null})
@@ -308,7 +307,6 @@ pub fn label(key: &str) -> String {
         "watch" => "Watcher",
         "jev" => "Jev (hosted service)",
         "fastino_key" => "Fastino key",
-        "quota" => "Quota checks",
         "daemon" => "Daemon",
         "mounts" => "Extra host directories",
         "runtime" => "Run in",
@@ -601,7 +599,6 @@ pub fn section_summary(
                 "On · local classifier".to_owned()
             }
         }
-        "quota" => "Host".to_owned(),
         "daemon" => match section["runtime"].as_str() {
             Some("podman") => "Podman container".to_owned(),
             Some("docker") => "Docker container".to_owned(),
@@ -1095,9 +1092,6 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
             "Set either a local repository directory or a GitHub source for each repository."
         }
         "review" => "Reviewers for code review before push. With no reviewers, review is off.",
-        "quota" => {
-            "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation."
-        }
         "daemon" => {
             "Where the background daemon runs. Saving a change moves it there; running sessions keep going."
         }

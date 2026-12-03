@@ -257,9 +257,14 @@ type PermissionAnswers struct {
 // other modes. When Claude omits the policy's mode, lower modes stay
 // available for approval. Guardian keeps bypassPermissions hidden.
 //
+// On a guardian-flagged request, standing `AllowAlways` options are omitted
+// whenever the harness offers an `AllowOnce` option so later matching calls
+// still pass through the guardian. When no `AllowOnce` option is present, all
+// options stay so the person can still approve.
+//
 // A nil planPermission is a request that is no plan approval.
-func permissionChoices(request *schema.RequestPermissionRequest, planPermission *PlanPermission, enforcement *core.ExecutionEnforcement) PermissionAnswers {
-	choices := offeredPermissionChoices(request, planPermission, enforcement)
+func permissionChoices(request *schema.RequestPermissionRequest, planPermission *PlanPermission, enforcement *core.ExecutionEnforcement, guardianFlagged bool) PermissionAnswers {
+	choices := offeredPermissionChoices(request, planPermission, enforcement, guardianFlagged)
 	var skip *schema.PermissionOptionId
 	for _, option := range request.Options {
 		offered := slices.ContainsFunc(choices, func(choice PermissionChoice) bool { return choice.optionID == option.OptionID })
@@ -272,10 +277,16 @@ func permissionChoices(request *schema.RequestPermissionRequest, planPermission 
 	return PermissionAnswers{choices: choices, skip: skip}
 }
 
-func offeredPermissionChoices(request *schema.RequestPermissionRequest, planPermission *PlanPermission, enforcement *core.ExecutionEnforcement) []PermissionChoice {
+func offeredPermissionChoices(request *schema.RequestPermissionRequest, planPermission *PlanPermission, enforcement *core.ExecutionEnforcement, guardianFlagged bool) []PermissionChoice {
 	if planPermission == nil || *planPermission != PlanPermissionClaude {
+		dropAllowAlways := guardianFlagged && slices.ContainsFunc(request.Options, func(option schema.PermissionOption) bool {
+			return option.Kind == schema.PermissionOptionKindAllowOnce
+		})
 		choices := make([]PermissionChoice, 0, len(request.Options))
 		for _, option := range request.Options {
+			if dropAllowAlways && option.Kind == schema.PermissionOptionKindAllowAlways {
+				continue
+			}
 			choices = append(choices, PermissionChoice{optionID: option.OptionID, title: option.Name})
 		}
 		return choices

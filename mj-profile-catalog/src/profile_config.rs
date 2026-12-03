@@ -622,6 +622,7 @@ fn probe_profile(
     mj_worker_staging::worker_binary::stage_profile_with_catalog(
         profile_id,
         profile,
+        &mj_core::skills::SkillSources::canonical(profile.kind),
         &home,
         &mj_worker_staging::worker_binary::fetch_catalog_over_https,
         &mj_worker_staging::worker_binary::SharedCatalogCache,

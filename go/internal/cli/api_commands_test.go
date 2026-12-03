@@ -2198,6 +2198,26 @@ func TestAPIHostsMatchesCLIGolden(t *testing.T) {
 		filesystem("local", "/", 300*gib, 900*gib, core.StorageConditionOk),
 		filesystem("local", "/mnt/optane", 3*gib, 400*gib, core.StorageConditionLow),
 	}
+	// Hard-won: #1597: degraded storage must preserve healthy host readings.
+	encodedLocal, err := core.SerdeJSON(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var localValue map[string]any
+	if err := json.Unmarshal(encodedLocal, &localValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := localValue["storage_warning"]; present {
+		t.Fatalf("a healthy row writes storage_warning: %s", encodedLocal)
+	}
+	degraded := local
+	degraded.Filesystems = slices.Clone(local.Filesystems)
+	degraded.StorageWarning = stringPointer("mbx config: invalid TOML")
+	healthy := core.RenderHostCapacity([]core.HostCapacityRow{local}, now)
+	if warning := core.RenderHostCapacity([]core.HostCapacityRow{degraded}, now); warning != healthy+"\n  mbx config: invalid TOML" {
+		t.Fatalf("warning rendering\n%s\nhealthy\n%s", warning, healthy)
+	}
+
 	build := row("build.example", core.DeploymentCapacityKindHost, "build")
 	build.CPUPercent = nil
 	build.SampledAtEpochSeconds = sampled(now - 600)

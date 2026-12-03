@@ -33,13 +33,14 @@ type SuspendCapture struct {
 }
 
 // MarshalJSON writes a nil ChildSessions as an empty list, as serde writes a
-// Vec.
+// Vec, and escapes strings as serde does (SerdeJSON), because launch.json
+// carries the capture to Rust readers.
 func (c SuspendCapture) MarshalJSON() ([]byte, error) {
 	type plain SuspendCapture
 	if c.ChildSessions == nil {
 		c.ChildSessions = []string{}
 	}
-	return json.Marshal(plain(c))
+	return SerdeJSON(plain(c))
 }
 
 // UnmarshalJSON requires every field, as serde does, and refuses null for

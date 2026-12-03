@@ -402,7 +402,7 @@ func (workerCommandPushBranch) isWorkerCommand()           {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
 // value_parser list).
-var mailboxHookEvents = []string{"PostToolUse", "PostToolBatch"}
+var mailboxHookEvents = []string{"PostToolUse", "PostToolBatch", "Stop"}
 
 // mailboxHookFormats are the values `mailbox-hook --format` accepts; the
 // first is the default.

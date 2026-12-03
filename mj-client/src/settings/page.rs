@@ -15,14 +15,7 @@ pub const ROOT_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Sessions",
-        &[
-            "guardian",
-            "review",
-            "subagents",
-            "quota",
-            "sessionwiki",
-            "phone",
-        ],
+        &["guardian", "review", "subagents", "sessionwiki", "phone"],
     ),
     ("Display", &["interface", "notify", "advanced"]),
     ("Privacy", &["jev"]),

@@ -646,6 +646,28 @@ impl HarnessKind {
             .join(self.id())
     }
 
+    /// Canonical user home for this harness with explicit environment inputs.
+    pub fn canonical_home_in(
+        self,
+        user_home: Option<&Path>,
+        xdg_config_home: Option<&Path>,
+    ) -> Option<PathBuf> {
+        if self.nested_home()
+            && let Some(root) = xdg_config_home.filter(|p| p.is_absolute())
+        {
+            return Some(self.home_from_environment(root));
+        }
+        user_home.map(|home| home.join(self.default_home_leaf()))
+    }
+
+    /// Canonical user home for this harness on the current host.
+    pub fn canonical_home(self) -> Option<PathBuf> {
+        self.canonical_home_in(
+            crate::path_input::user_home().as_deref(),
+            absolute_environment_path("XDG_CONFIG_HOME").as_deref(),
+        )
+    }
+
     /// Whether `home` is the person's own home for a harness with an XDG home
     /// ([`HarnessKind::nested_home`]): `$XDG_CONFIG_HOME/<id>`, or
     /// `~/.config/<id>` when that variable is unset or relative, as XDG
@@ -654,12 +676,7 @@ impl HarnessKind {
         if !self.nested_home() {
             return false;
         }
-        let own = absolute_environment_path("XDG_CONFIG_HOME")
-            .map(|config| self.home_from_environment(config))
-            .or_else(|| {
-                crate::path_input::user_home().map(|user| user.join(self.default_home_leaf()))
-            });
-        own.as_deref() == Some(home)
+        self.canonical_home().as_deref() == Some(home)
     }
 
     /// Where a harness with an XDG home ([`HarnessKind::nested_home`]) keeps

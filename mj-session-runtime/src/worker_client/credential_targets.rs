@@ -153,6 +153,7 @@ pub fn credential_sync_targets_from_sources(
                 profile_id: session.last_profile.clone(),
                 harness: profile.kind,
                 profile_home: profile.home.clone(),
+                skill_sources: mj_core::skills::SkillSources::canonical(profile.kind),
                 aws_credentials,
                 skips_login_file_sync: *schemes.get(&session.last_profile)?
                     || staged.get(&session.id) == Some(&StagedProfileOwnership::OwnedSharedLogin)

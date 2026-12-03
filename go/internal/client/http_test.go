@@ -266,6 +266,30 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 	httpTestWaitServer(t, ctx, serverDone)
 }
 
+// Rust's provider is not an Option: serde refuses null for it, and a Rust
+// client cannot write it.
+func TestAProviderSelectionRequiresItsProviderAsSerdeDoes(t *testing.T) {
+	for _, body := range []string{
+		`{"provider":null,"profile_id":null,"target_template_id":null}`,
+		`{"profile_id":"codex-2","target_template_id":null}`,
+	} {
+		var selection ProviderProfileSelectionRequest
+		if err := json.Unmarshal([]byte(body), &selection); err == nil {
+			t.Fatalf("%s decoded as %#v", body, selection)
+		}
+	}
+	var selection ProviderProfileSelectionRequest
+	if err := json.Unmarshal([]byte(`{"provider":"OpenAI","profile_id":null,"target_template_id":null}`), &selection); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(selection, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}}) {
+		t.Fatalf("%#v", selection)
+	}
+	if encoded, err := json.Marshal(ProviderProfileSelectionRequest{}); err == nil {
+		t.Fatalf("a selection without a provider encoded as %s", encoded)
+	}
+}
+
 func TestRuntimeChangesReadsResetAndExposesShutdownWithoutReplay(t *testing.T) {
 	listener := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, listener, nil)
