@@ -379,6 +379,46 @@ func refusedAs[T SnapshotRefused](err error) (T, bool) {
 	return typed, ok
 }
 
+// The private index copy once had a fresh mtime, so an unstaged edit made
+// in the same timestamp tick as the staged edit to the same file, at the
+// same size, was missing from the snapshot.
+func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
+	r := newSnapRepo(t)
+	checkout := r.checkout
+	// Make the stat match decide, as it does within one coarse timestamp.
+	snapGit(checkout, "config", "core.checkStat", "minimal")
+	snapGit(checkout, "config", "core.trustctime", "false")
+	// Whole seconds, which every file system stores exactly.
+	tick := time.Unix(time.Now().Unix()-5, 0)
+	setMtime := func(path string) {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		snapMustDo(err)
+		snapMustDo(file.Close())
+		snapMustDo(os.Chtimes(path, time.Time{}, tick))
+	}
+	file := filepath.Join(checkout, "file")
+	snapMustDo(os.WriteFile(file, []byte("FIRST\nsecond\nthird\n"), 0o644))
+	setMtime(file)
+	snapGit(checkout, "add", "file")
+	// The same size as the staged content, so only content tells them
+	// apart, and the same timestamp as the entry Git just recorded.
+	snapMustDo(os.WriteFile(file, []byte("FIRST\nsecond\nTHIRD\n"), 0o644))
+	setMtime(file)
+	setMtime(filepath.Join(checkout, ".git/index"))
+	// Git itself still sees the edit, because the entry is racily clean.
+	if got := snapGit(checkout, "diff", "--name-only"); got != "file" {
+		t.Fatalf("git diff --name-only = %q, want %q", got, "file")
+	}
+
+	state := snapMust(workingState(fileGit{}, checkout, false))
+	if state == nil {
+		t.Fatal("working state is absent")
+	}
+	if got := snapGit(checkout, "show", *state+":file"); got != "FIRST\nsecond\nTHIRD" {
+		t.Fatalf("snapshot content = %q", got)
+	}
+}
+
 func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 	for seed := uint64(1); seed <= 32; seed++ {
 		t.Logf("snapshot property seed=%d", seed)

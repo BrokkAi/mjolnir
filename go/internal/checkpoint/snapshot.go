@@ -1599,10 +1599,35 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 			temporary.remove()
 			return snapshotTempFile{}, err
 		}
+		// Git trusts an entry whose file stat matches only when the entry is
+		// older than the index file; an entry as new as the index is
+		// "racily clean" and gets its content compared. A fresh copy is newer
+		// than every entry, so without the original's time an edit made in
+		// the same timestamp tick as the entry, to a file of the same size,
+		// looks unchanged and its content is left out of the snapshot.
+		if err := snapshotCopyModified(index, temporary.path); err != nil {
+			temporary.remove()
+			return snapshotTempFile{}, err
+		}
 	} else if err := os.Remove(temporary.path); err != nil {
 		return snapshotTempFile{}, err
 	}
 	return temporary, nil
+}
+
+// snapshotCopyModified sets destination's modification time to source's,
+// leaving its access time alone, as Rust's File::set_modified does.
+func snapshotCopyModified(source, destination string) error {
+	file, err := os.OpenFile(destination, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	file.Close()
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	return os.Chtimes(destination, time.Time{}, info.ModTime())
 }
 
 func workingState(runner GitCommandRunner, checkout string, skipped bool) (*string, error) {
