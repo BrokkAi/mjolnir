@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -550,14 +551,46 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 
 // SSHBulkVariant is this Control-lane `ssh` command moved to the Bulk lane,
 // keeping its proxy command; false for a command on no session or already
-// off the Control lane.
+// off the Control lane. The variant is a deep copy, as Rust's clone is.
 func (c CommandSpec) SSHBulkVariant() (CommandSpec, bool) {
 	request := c.SSHSession
 	if request == nil || request.Class != SshTrafficClassControl {
 		return CommandSpec{}, false
 	}
-	c.SSHSession = &SshSessionRequest{Target: request.Target.Clone(), Class: SshTrafficClassBulk}
-	return c, true
+	variant := c.Clone()
+	variant.SSHSession = &SshSessionRequest{Target: request.Target.Clone(), Class: SshTrafficClassBulk}
+	return variant, true
+}
+
+// Clone is Rust's derived Clone: owned fields are copied, so changing the
+// copy's arguments, environment or optional fields leaves c alone. The
+// sensitive input, stream reply and observer are shared, as Rust's Arcs are.
+func (c CommandSpec) Clone() CommandSpec {
+	clonePointer := func(value *string) *string {
+		if value == nil {
+			return nil
+		}
+		copied := *value
+		return &copied
+	}
+	c.arg0 = clonePointer(c.arg0)
+	c.Args = slices.Clone(c.Args)
+	c.Env = maps.Clone(c.Env)
+	c.EnvRemove = slices.Clone(c.EnvRemove)
+	c.Cwd = clonePointer(c.Cwd)
+	if c.Stage != nil {
+		stage := *c.Stage
+		c.Stage = &stage
+	}
+	if c.ParallelGroup != nil {
+		group := *c.ParallelGroup
+		c.ParallelGroup = &group
+	}
+	c.SSHDestination = clonePointer(c.SSHDestination)
+	if c.SSHSession != nil {
+		c.SSHSession = &SshSessionRequest{Target: c.SSHSession.Target.Clone(), Class: c.SSHSession.Class}
+	}
+	return c
 }
 
 // SSHProbeSession records that this command is a fail-fast `ssh` probe, such

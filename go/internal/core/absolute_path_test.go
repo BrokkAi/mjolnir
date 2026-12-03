@@ -3,7 +3,7 @@
 package core
 
 import (
-	"os"
+	"syscall"
 	"testing"
 )
 
@@ -12,7 +12,7 @@ import (
 // std::path::absolute returns on Unix; filepath.Abs would clean `..` and the
 // trailing separator away.
 func TestAbsolutePathKeepsParentComponentsAndTrailingSeparatorsWithoutCleaning(t *testing.T) {
-	cwd, err := os.Getwd()
+	cwd, err := syscall.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
