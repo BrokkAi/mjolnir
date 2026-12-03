@@ -50,13 +50,13 @@ pub enum SyncType {
     SqlitePages,
 }
 
-/// A file already present in the daemon mirror. Identity detects replacement
-/// even when the old prefix happens to be identical.
+/// A file already present in the daemon mirror. The inode detects replacement
+/// even when the tail happens to be identical.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownFile {
     pub path: String,
     pub sync_type: SyncType,
-    pub identity: Option<String>,
+    pub inode: Option<String>,
     pub state: KnownFileState,
 }
 
@@ -65,7 +65,7 @@ pub struct KnownFile {
 pub enum KnownFileState {
     Append {
         len: u64,
-        prefix_sha256: String,
+        tail_sha256: String,
     },
     Whole {
         sha256: String,
@@ -80,7 +80,7 @@ pub enum KnownFileState {
 pub struct SyncFile {
     pub path: String,
     pub sync_type: SyncType,
-    pub identity: Option<String>,
+    pub inode: Option<String>,
     pub delta: SyncFileDelta,
 }
 
@@ -1227,6 +1227,17 @@ pub struct CheckpointMailboxRead {
     pub mailbox: crate::archive::CanonicalMailbox,
     /// The prompt blocks of each queued mailbox wake, by command ID.
     pub wake_prompts: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
+}
+
+/// Worker-owned restore fields read atomically with the relay ordinal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncWorkerFields {
+    pub ordinal: u64,
+    pub assessment_state: Option<serde_json::Value>,
+    pub notification_stack: Option<crate::attention::NotificationStack>,
+    pub mailbox: CheckpointMailboxRead,
+    pub native_use_evidence: Option<super::NativeSessionUseEvidence>,
+    pub pending_prompt_context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
