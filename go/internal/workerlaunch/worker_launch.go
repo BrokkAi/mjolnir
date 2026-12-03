@@ -130,7 +130,8 @@ type StagedWorkerProfile struct {
 // profile staged for it (nil when none). ctx must carry the session's worker
 // permit (Rust: worker_lifecycle::require).
 func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, history workerstaging.LaunchHistory) (*string, error) {
-	profile, err := PrepareWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, workerstaging.WorkerFilePreparationInstall, history)
+	profile, err := PrepareWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor,
+		workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationInstall}, history)
 	if err != nil {
 		return nil, err
 	}
@@ -141,11 +142,12 @@ func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.St
 // prepares the installed managed harness. Returns the AWS profile and login
 // identity staged for the worker.
 func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (StagedWorkerProfile, error) {
+	candidate := preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate
 	launch, stagedProfile, err := StageWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, preparation, history)
 	if err != nil {
 		return StagedWorkerProfile{}, err
 	}
-	if launch != nil {
+	if launch != nil && !candidate {
 		if err := workerstaging.PrepareInstalledManagedHarness(executor, backend, workerRoot, launch); err != nil {
 			return StagedWorkerProfile{}, err
 		}

@@ -249,8 +249,9 @@ const (
 	// requests.
 	RelayGuardianParentInstructionsProtocol uint32 = 89
 	// 90 adds file attachment transfers and prompt references.
-	RelayFileAttachmentProtocol uint32 = 90
-	RelayProtocolVersion        uint32 = RelayFileAttachmentProtocol
+	RelayFileAttachmentProtocol      uint32 = 90
+	RelayStagedInPlaceReloadProtocol uint32 = 91
+	RelayProtocolVersion             uint32 = RelayStagedInPlaceReloadProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

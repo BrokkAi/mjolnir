@@ -1278,21 +1278,14 @@ func workerFilesArchive(files []workerFile) ([]byte, error) {
 // history or skills the harness maintains itself. Absent destination
 // settings must not inherit the source's.
 func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, home string, harness core.HarnessKind) error {
-	paths := slices.Clone(ProfileConfigurationPaths(harness))
-	paths = append(paths, harness.CredentialFileName())
-	paths = append(paths, core.AwsCredentialsFiles[:]...)
-	if harness == core.HarnessKindCodex {
-		paths = append(paths, StagedCatalogFile)
-	}
-	slices.Sort(paths)
-	paths = slices.Compact(paths)
+	paths, protectedPaths := ProfileClearSpec(harness)
 	var script strings.Builder
 	script.WriteString("set -eu\n")
 	for _, relative := range paths {
 		path := core.Join(home, relative)
 		quoted := core.PosixQuote(core.Text(path))
 		var protected []string
-		for _, owned := range harness.HarnessOwnedSkillPaths() {
+		for _, owned := range protectedPaths {
 			tail, ok := pathStripPrefix(owned, relative)
 			if !ok {
 				continue
@@ -1314,6 +1307,71 @@ func ClearProfileConfiguration(executor core.CommandExecutor, locator *core.Targ
 		return err
 	}
 	_, err = targets.ExecuteChecked(executor, command)
+	return err
+}
+
+// ProfileClearSpec is the shared overlay clearing contract for live refresh
+// and staged reload: the profile paths to clear, and the harness-owned paths
+// under them to keep.
+func ProfileClearSpec(harness core.HarnessKind) (paths []string, protectedPaths []string) {
+	paths = slices.Clone(ProfileConfigurationPaths(harness))
+	paths = append(paths, harness.CredentialFileName())
+	paths = append(paths, core.AwsCredentialsFiles[:]...)
+	if harness == core.HarnessKindCodex {
+		paths = append(paths, StagedCatalogFile)
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	protectedPaths = append([]string{}, harness.HarnessOwnedSkillPaths()...)
+	return paths, protectedPaths
+}
+
+// InstallReloadCandidate stages a reload candidate under
+// `<worker_root>/reload-candidates/<candidate_id>`, through the same transfer
+// paths as a worker's own files, with no login links in the private overlay,
+// then uploads its manifest. Live files are not touched.
+func InstallReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, workerRoot string, candidateID string, manifest string, staged StagedWorkerProfile) error {
+	if err := core.ValidateCandidateID(candidateID); err != nil {
+		return err
+	}
+	root := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
+	// Reuse the exact transfer paths, with no login links in the private overlay.
+	if err := InstallWorkerProfileFiles(executor, locator, sessionID, root, root+"/profile", StagedWorkerProfile{
+		Launch:      staged.Launch,
+		Ownership:   staged.Ownership,
+		Profile:     staged.Profile,
+		SharedLogin: nil,
+		SharedPaths: staged.SharedPaths,
+	}); err != nil {
+		return err
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
+		"sh", "-c", "umask 077; exec cat > \"$1\"", "mj-reload-manifest", root + "/manifest.json",
+	}, "upload reload candidate manifest")
+	if err != nil {
+		return err
+	}
+	input, err := os.Open(manifest)
+	if err != nil {
+		return rustIOError(err)
+	}
+	defer input.Close()
+	output, err := executor.ExecuteWithStdin(&command, input)
+	if err != nil {
+		return err
+	}
+	_, err = core.CheckedCommandOutput(&command, output)
+	return err
+}
+
+// RemoveReloadCandidate removes a staged reload candidate.
+func RemoveReloadCandidate(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string, candidateID string) error {
+	if err := core.ValidateCandidateID(candidateID); err != nil {
+		return err
+	}
+	path := workerRoot + "/" + core.ReloadCandidatesDir + "/" + candidateID
+	_, err := targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator,
+		[]string{"rm", "-rf", "--", path}).WithPurpose("remove reload candidate"))
 	return err
 }
 
