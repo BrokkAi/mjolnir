@@ -118,6 +118,9 @@ func configurationReconcileContainerConfig(text string, cache *core.SessionBuild
 	document, err := core.TOMLTableFromStr(text)
 	if err != nil {
 		if offset, ok := core.TOMLErrorOffset(err); ok {
+			// The parser's offset can differ from toml's (an unterminated
+			// array at end of file is reported a line earlier); only the
+			// error text is affected.
 			line := strings.Count(text[:min(offset, len(text))], "\n") + 1
 			return "", fmt.Errorf("the host mbx configuration is not valid TOML (line %d)", line)
 		}
