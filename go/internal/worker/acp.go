@@ -1159,7 +1159,6 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 				return environmentErr
 			}
 			launchConfig := reload.launchConfig
-			spec.applyReloadAcceptedConfig(launchConfig)
 			spec.Environment = resolvedEnvironment
 			if reload.command != nil {
 				spec.Command = *reload.command

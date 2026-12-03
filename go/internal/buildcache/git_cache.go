@@ -88,6 +88,13 @@ func (h CacheHost) gitShellCommand(script string, arguments []string, purpose st
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning})
 }
 
+// gitShellCommandWithAgentForwarding is gitShellCommand with the
+// controller's SSH agent forwarded to an SSH host.
+func (h CacheHost) gitShellCommandWithAgentForwarding(script string, arguments []string, purpose string) core.CommandSpec {
+	return h.ShellCommandWithAgentForwarding(cacheLockFunctions+"\n"+script, "hel-git-cache", arguments, purpose).
+		WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning})
+}
+
 // managedSessions is the sessions engine still has containers for on this
 // host. The engine is a property of the runtime, not of the machine, so the
 // caller names it.
@@ -616,7 +623,7 @@ func prepareRepository(host CacheHost, cacheRoot, key, source, snapshot string, 
 		}
 		arguments = append(arguments, cutoff.Commits()...)
 	}
-	command := host.gitShellCommand(prepareRepositoryScript, arguments,
+	command := host.gitShellCommandWithAgentForwarding(prepareRepositoryScript, arguments,
 		fmt.Sprintf("prepare cached Git objects for %s", core.DisplayURL(source)))
 	if watchStdin {
 		command = command.WithKeepStdinOpen()

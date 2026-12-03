@@ -692,6 +692,55 @@ func (c *NotificationCard) UnmarshalJSON(data []byte) error {
 // ItemDestination: stack messages belong to the card session; only the
 // live form uses its holder. item is the oldest-first entry index, with the
 // form after the entries.
+// OldestItemMs is the time of the oldest entry or form on the card; 0 when
+// it has none.
+func (c *NotificationCard) OldestItemMs() int64 {
+	var oldest *int64
+	for _, entry := range c.Entries {
+		if oldest == nil || entry.CompletedAtMs < *oldest {
+			at := entry.CompletedAtMs
+			oldest = &at
+		}
+	}
+	if c.Form != nil && (oldest == nil || c.Form.RaisedAtMs < *oldest) {
+		at := c.Form.RaisedAtMs
+		oldest = &at
+	}
+	if oldest == nil {
+		return 0
+	}
+	return *oldest
+}
+
+// UnreadThrough is the card as seen by a reader whose receipt is
+// viewedThrough: entries that reader no longer owes are dropped. ok is false
+// when that leaves no entry and no form. changed is false when the card
+// loses nothing (Rust returns it borrowed), and then the card is c itself.
+func (c *NotificationCard) UnreadThrough(viewedThrough uint64) (card *NotificationCard, changed bool, ok bool) {
+	all := true
+	for index := range c.Entries {
+		if !c.Entries[index].IsUnread(viewedThrough) {
+			all = false
+			break
+		}
+	}
+	if all {
+		return c, false, true
+	}
+	copied := *c
+	copied.Entries = nil
+	for _, entry := range c.Entries {
+		if entry.IsUnread(viewedThrough) {
+			copied.Entries = append(copied.Entries, entry)
+		}
+	}
+	if len(copied.Entries) == 0 && copied.Form == nil {
+		return nil, true, false
+	}
+	copied.SinceMs = copied.OldestItemMs()
+	return &copied, true, true
+}
+
 func (c *NotificationCard) ItemDestination(session string, item int) string {
 	if c.Form != nil && item >= len(c.Entries) && c.Holder != nil {
 		return *c.Holder

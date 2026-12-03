@@ -944,6 +944,8 @@ fn backend_container(
     extra_run_args.extend(container_environment(container, overrides));
     ContainerTemplate {
         image: container.image.clone(),
+        gpus: container.gpus.clone(),
+        shm_size: container.shm_size.clone(),
         pull_policy: container.pull_policy,
         extra_run_args,
         workspace_storage: targets::PodmanWorkspaceStorage::ContainerLayer,

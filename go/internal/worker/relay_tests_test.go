@@ -8536,6 +8536,9 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	if answer.PendingPromptContext == nil || *answer.PendingPromptContext != context {
 		t.Fatal("the pending prompt context did not come back at the cut")
 	}
+	if answer.NextContextOffset != nil {
+		t.Fatalf("next context offset %d", *answer.NextContextOffset)
+	}
 
 	// Wrong barrier ID is refused.
 	refused := relay.Handle(relayRequest("read-native-use-refused", core.RelayRequestReadCheckpointNativeUse{
@@ -8546,24 +8549,24 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 		t.Fatalf("off-cut read was not refused: %#v", refused.Body)
 	}
 
-	// JSON escaping can make a context exceed the frame even when its raw
-	// length is below the transport limit. Refuse instead of dropping bytes.
-	oversizedRoot := t.TempDir()
-	oversized := rtMust(DurableRelayOpen(oversizedRoot, session, "oversized"))
-	escaped := strings.Repeat("\x01", core.MaxFrameBytes/6+1)
-	if len(escaped) >= core.MaxFrameBytes {
-		t.Fatalf("raw context is %d bytes", len(escaped))
-	}
-	if err := oversized.InstallPromptContext(escaped); err != nil {
-		t.Fatal(err)
-	}
-	oversizedCut := readyCheckpoint(oversized, "oversized-barrier")
-	refused = oversized.Handle(relayRequest("read-oversized-context", core.RelayRequestReadCheckpointNativeUse{
-		BarrierCommandID: "oversized-barrier",
-		Cut:              oversizedCut,
+	beyond := uint64(len(context)) + 1
+	refused = relay.Handle(relayRequest("invalid-offset", core.RelayRequestReadCheckpointNativeUse{
+		BarrierCommandID:     barrierID,
+		Cut:                  cut,
+		PendingContextOffset: &beyond,
 	}))
-	if failure, isError := refused.Body.(core.RelayResponseBodyError); !isError || !strings.Contains(failure.Error.Message, "frame limit") {
-		t.Fatalf("oversized context was not refused: %#v", refused.Body)
+	if failure, isError := refused.Body.(core.RelayResponseBodyError); !isError || failure.Error.Code != core.RelayErrorCodeInvalidRequest {
+		t.Fatalf("an offset past the context was not refused as invalid: %#v", refused.Body)
+	}
+
+	// Native-use evidence also changes without a journal event.
+	rtNoErr(relay.MarkNativeSessionUsed())
+	refused = relay.Handle(relayRequest("evidence-changed", core.RelayRequestReadCheckpointNativeUse{
+		BarrierCommandID: barrierID,
+		Cut:              cut,
+	}))
+	if _, isError := refused.Body.(core.RelayResponseBodyError); !isError {
+		t.Fatalf("a read after the evidence changed was not refused: %#v", refused.Body)
 	}
 
 	// A checkpoint-only worker first recovers an interrupted in-flight
@@ -8576,8 +8579,11 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	submitRelay(source, "interrupted-prompt", prompt("start"))
 	rtEqual(t, rtMust(source.ClaimPendingCommands(true))[0].HiddenPromptContext, rtString("interrupted handoff"))
 	recovered := rtMust(DurableRelayOpenForCheckpoint(recoveredRoot, session, "checkpoint-only"))
-	if pending := recovered.snapshot.PendingPromptContext; pending == nil || pending.AttachedCommandID != nil {
+	if pending := recovered.snapshot.PendingPromptContext; pending != nil {
 		t.Fatalf("recovered context %#v", pending)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(recovered.snapshot.FrozenPromptContexts)), "interrupted handoff") {
+		t.Fatalf("frozen contexts %#v", recovered.snapshot.FrozenPromptContexts)
 	}
 	submitRelay(recovered, "recovered-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	if err := recovered.DispatchCheckpointOnly(); err != nil {
@@ -8593,8 +8599,29 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	}))
 	ok, isOk = response.Body.(core.RelayResponseBodyOk)
 	answer, isNativeUse = ok.Payload.(core.RelayResponsePayloadCheckpointNativeUse)
-	if !isOk || !isNativeUse || answer.PendingPromptContext == nil || *answer.PendingPromptContext != "interrupted handoff" {
+	if !isOk || !isNativeUse || answer.PendingPromptContext != nil {
 		t.Fatalf("unexpected recovered response: %#v", response.Body)
+	}
+	recoveredCut = recovered.OperationalState().CheckpointReady
+	if recoveredCut == nil {
+		t.Fatal("the checkpoint-only barrier is not ready")
+	}
+	response = recovered.Handle(relayRequest("read-recovered-frozen-context", core.RelayRequestReadCheckpointQuotaInput{
+		BarrierCommandID: "recovered-barrier",
+		Cut:              *recoveredCut,
+		Offset:           0,
+	}))
+	ok, isOk = response.Body.(core.RelayResponseBodyOk)
+	page, isQuotaInput := ok.Payload.(core.RelayResponsePayloadCheckpointQuotaInput)
+	if !isOk || !isQuotaInput || page.NextOffset != nil {
+		t.Fatalf("missing frozen context page: %#v", response.Body)
+	}
+	var input core.CanonicalQuotaInput
+	if err := json.Unmarshal([]byte(page.Page), &input); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(input.FrozenPromptContexts)), "interrupted handoff") {
+		t.Fatalf("frozen contexts %#v", input.FrozenPromptContexts)
 	}
 }
 

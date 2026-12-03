@@ -4,7 +4,10 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,8 +32,62 @@ func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
 	}
 }
 
+func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
+	skipUnlessUnix(t)
+	// The pin is 0.8.1; 0.8.0 fails every turn longer than 180 s.
+	if DshACPVersion != "0.8.1" {
+		t.Fatal("update the cases with the pin")
+	}
+	cases := []struct {
+		output   string
+		expected bool
+	}{
+		{"dsh-acp 0.8.0", false},
+		{"dsh-acp 0.8.1", true},
+		{"dsh-acp 0.8.2", true},
+		{"dsh-acp 0.9.0", true},
+		{"dsh-acp 1.0.0", true},
+		{"dsh-acp 0.7.9", false},
+		{"dsh-acp 0.8", false},
+		{"dsh-acp 0.8.x", false},
+		{"dsh-acp 0.9.0-rc.1", false},
+		{"dsh-acp ", false},
+		{"dsh-acp", false},
+		{"0.8.1", false},
+		{"other 0.9.0", false},
+		{"", false},
+		{"garbage", false},
+	}
+	script := DshACPVersionSupportedScript()
+	root := t.TempDir()
+	for _, testCase := range cases {
+		if got := DshACPVersionSupported(testCase.output); got != testCase.expected {
+			t.Fatalf("rust: %q: got %v, want %v", testCase.output, got, testCase.expected)
+		}
+		bin := filepath.Join(root, "bin")
+		if err := os.MkdirAll(bin, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		InstallFakeCommand(bin, "dsh-acp", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", testCase.output))
+		command := exec.Command("/bin/sh", "-c", script)
+		command.Env = []string{"PATH=" + bin}
+		err := command.Run()
+		var exitErr *exec.ExitError
+		if err != nil && !errors.As(err, &exitErr) {
+			t.Fatal(err)
+		}
+		if (err == nil) != testCase.expected {
+			t.Fatalf("shell: %q: success %v, want %v", testCase.output, err == nil, testCase.expected)
+		}
+	}
+}
+
 func TestDshLaunchPrecedenceIsPathThenBakedThenNpx(t *testing.T) {
 	script := DshACPLaunchScript()
+	bakedEntry := fmt.Sprintf("%s/harnesses/%s/%s/%s", BakedHarnessRoot, HarnessKindDsh.ID(), Pin(HarnessKindDsh).InstallID, Pin(HarnessKindDsh).Entrypoint)
+	if !strings.Contains(script, fmt.Sprintf("[ -x '%s' ]", bakedEntry)) || !strings.Contains(script, fmt.Sprintf("set -- '%s'", bakedEntry)) {
+		t.Fatalf("the baked launcher %s is not in %s", bakedEntry, script)
+	}
 	path := strings.Index(script, "command -v dsh-acp")
 	baked := strings.Index(script, "/opt/mj-harnesses/")
 	npx := strings.Index(script, "set -- npx")

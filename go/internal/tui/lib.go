@@ -797,7 +797,7 @@ type DashboardActionDiscoverSetup struct {
 	Scope      DetectScope
 	// Machines are the SSH and EC2 machines in the Settings draft, whose
 	// runtimes a runtime detection probes as well as this machine's.
-	Machines []client.DaemonPair[string, core.Machine]
+	Machines []client.DaemonPair[core.MachineID, core.Machine]
 }
 
 type DashboardActionSaveSetup struct {
@@ -1355,7 +1355,16 @@ type workspaceScrollSelection struct {
 // The fields wrapped in Tracked are the inputs the session facts and the
 // Sessions pane's order are derived from (see session_view.go).
 type DashboardState struct {
-	// notificationCards is nil until the daemon publishes cards.
+	// conversationsOnScreen is the conversations the user is reading, as the
+	// last frame drew them. A card entry for one of these is read even before
+	// its receipt catches up.
+	conversationsOnScreen map[string]struct{}
+	// publishedCards is the daemon's cards as published; nil until the
+	// daemon publishes cards. Readers use notificationCards.
+	publishedCards *core.SnapshotMap[string, client.NotificationCard]
+	// notificationCards is publishedCards read through this client's own
+	// read frontier (see refreshNotificationCards). Every reader of cards
+	// uses this map.
 	notificationCards      *core.SnapshotMap[string, client.NotificationCard]
 	formHolders            core.SnapshotMap[string, string]
 	unreadFrontiers        core.SnapshotMap[string, uint64]

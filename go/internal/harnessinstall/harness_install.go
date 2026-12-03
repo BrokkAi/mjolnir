@@ -480,8 +480,8 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 			return Located{}, fmt.Errorf("check the image's dsh-acp version: %w", err)
 		}
 		reported := strings.ToValidUTF8(string(output.Stdout), "�")
-		if !(output.Status != nil && output.Status.Success() && core.DshACPVersionSupportsNativeInstructions(reported)) {
-			return Located{}, fmt.Errorf("the daemon's image carries %s, which cannot load AGENTS.md; it needs dsh-acp %s or newer",
+		if !(output.Status != nil && output.Status.Success() && core.DshACPVersionSupported(reported)) {
+			return Located{}, fmt.Errorf("the daemon's image carries %s; it needs dsh-acp %s or newer",
 				strings.TrimSpace(reported), core.DshACPVersion)
 		}
 		command = "sh"
@@ -1772,10 +1772,16 @@ func EnsureNodeRuntimeFor(ctx context.Context, harness core.HarnessKind, environ
 	return ensureNodeRuntimeWithMinimum(ctx, environment, core.HarnessNodeMinimumVersion(harness))
 }
 
-// bakedHarnessStoreRoot is where a session image bakes harnesses; tests
-// point it at a fixture with MJ_TEST_BAKED_HARNESS_ROOT, or have none.
+// bakedHarnessRootForTests is set by this package's own tests, as Rust's
+// cfg(test) is on only for the crate's own tests; other packages' tests read
+// the real root.
+var bakedHarnessRootForTests bool
+
+// bakedHarnessStoreRoot is where a session image bakes harnesses; this
+// package's tests point it at a fixture with MJ_TEST_BAKED_HARNESS_ROOT, or
+// have none.
 func bakedHarnessStoreRoot(environment map[string]string) (string, bool) {
-	if testing.Testing() {
+	if bakedHarnessRootForTests {
 		root := environment["MJ_TEST_BAKED_HARNESS_ROOT"]
 		return root, root != ""
 	}

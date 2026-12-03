@@ -380,6 +380,72 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 	}
 }
 
+// Hard-won: in-place Move: boot configuration promoted a terminal reload failure.
+func TestFailedAfterCommitSurvivesBootAndLaterErrorResponse(t *testing.T) {
+	root := t.TempDir()
+	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := *durable.OperationalState().StoreID
+	durable.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: store},
+	})
+	if err := durable.markInPlaceHarnessFailedAfterCommit("move", store, "original failure"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(reopened)
+	configuration := sessionConfigurationOpening
+	startup := newHarnessStartup()
+	if _, err := recordRuntimeEventWithStartup(relay, map[string]core.RelayCommand{},
+		core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}, &configuration, nil, &startup); err != nil {
+		t.Fatal(err)
+	}
+	failedAfterCommit := func(hold *core.InPlaceMoveHold) bool {
+		return hold.ReloadPhase != nil &&
+			hold.ReloadPhase.Phase == core.InPlaceReloadPhaseFailedAfterCommit &&
+			hold.ReloadPhase.Message == "original failure"
+	}
+	guard := relay.Lock()
+	hold := guard.OperationalState().InPlaceMoveHold
+	guard.Unlock()
+	if hold == nil {
+		t.Fatal("the hold is gone")
+	}
+	if hold.HarnessRestarted {
+		t.Fatal("boot configuration recorded a restart")
+	}
+	if !failedAfterCommit(hold) {
+		t.Fatalf("phase = %#v", hold.ReloadPhase)
+	}
+	response := reloadErrorResponse(relay, "move", "later error")
+	body, ok := response.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected error, got %#v", response)
+	}
+	if body.Error.Message != "original failure" {
+		t.Fatalf("message = %q", body.Error.Message)
+	}
+	if _, ok := body.Error.Detail.(core.RelayErrorDetailReloadFailedAfterCommit); !ok {
+		t.Fatalf("detail = %#v", body.Error.Detail)
+	}
+	guard = relay.Lock()
+	hold = guard.OperationalState().InPlaceMoveHold
+	guard.Unlock()
+	if hold == nil {
+		t.Fatal("the hold is gone")
+	}
+	if !failedAfterCommit(hold) {
+		t.Fatalf("phase = %#v", hold.ReloadPhase)
+	}
+}
+
 func TestReloadCommitReadyAfterBootSettlesTheDurableHold(t *testing.T) {
 	root := t.TempDir()
 	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")

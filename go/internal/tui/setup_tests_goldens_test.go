@@ -427,7 +427,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 	}
 	var ids []string
 	for _, pair := range discover.Machines {
-		ids = append(ids, pair.First)
+		ids = append(ids, pair.First.String())
 	}
 	if !slices.Equal(ids, []string{"builder", "nas"}) {
 		t.Fatalf("machines = %v", ids)

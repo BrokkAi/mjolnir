@@ -329,7 +329,7 @@ func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	))
 
 	verified := core.CheckpointMetadata{
-		ArchivePath:   "sessions/verified.hel.zip",
+		ArchivePath:   fixtureArchive("verified"),
 		Sha256:        strings.Repeat("c", 64),
 		CreatedAt:     "2026-08-15T00:02:00Z",
 		EventFrontier: 21,
@@ -403,7 +403,7 @@ func TestDisplayUpdatesCannotRestoreAStaleCheckpoint(t *testing.T) {
 	stale.LastError = dtPtr("worker bootstrap failed: upload failed")
 	dtOK(t, SaveSessionTo(database, &stale))
 	recovered := core.CheckpointMetadata{
-		ArchivePath:   "sessions/recovered.hel.zip",
+		ArchivePath:   fixtureArchive("recovered"),
 		Sha256:        strings.Repeat("b", 64),
 		CreatedAt:     "2026-08-14T12:00:00Z",
 		EventFrontier: 42,
@@ -492,14 +492,14 @@ func TestLifecycleWritePreservesIndependentlyOwnedSessionFields(t *testing.T) {
 	stale.ACPSessionTitle = dtPtr("Old harness title")
 	stale.SessionTitleOverride = dtPtr("Old user title")
 	stale.Checkpoint = &core.CheckpointMetadata{
-		ArchivePath:   "sessions/old.hel.zip",
+		ArchivePath:   fixtureArchive("old"),
 		Sha256:        strings.Repeat("a", 64),
 		CreatedAt:     "2026-08-14T11:00:00Z",
 		EventFrontier: 10,
 	}
 	dtOK(t, SaveSessionTo(database, &stale))
 	recovered := core.CheckpointMetadata{
-		ArchivePath:   "sessions/recovered.hel.zip",
+		ArchivePath:   fixtureArchive("recovered"),
 		Sha256:        strings.Repeat("b", 64),
 		CreatedAt:     "2026-08-14T12:00:00Z",
 		EventFrontier: 42,

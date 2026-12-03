@@ -327,7 +327,11 @@ func prepareMbxWith(machine core.Machine, executor core.CommandExecutor, homeOve
 		return nil, fmt.Errorf("mbx at %s is managed outside Mjolnir's install locations. Upgrade it with its package manager (for mise, run `mise upgrade`).", selected.program)
 	}
 	program, kind := selected.program, selected.kind
-	if !filepath.IsAbs(program) {
+	absolute := filepath.IsAbs(program)
+	if !host.IsLocal() {
+		absolute = core.IsAbsolute(program)
+	}
+	if !absolute {
 		return nil, errors.New("the selected mbx destination is not absolute")
 	}
 
@@ -431,7 +435,7 @@ exit 0`
 	if homeOverride != nil {
 		home = *homeOverride
 	}
-	if !filepath.IsAbs(home) {
+	if !core.IsAbsolute(home) {
 		return sshMbxHost{}, errors.New("container host home is not an absolute path")
 	}
 	native, err := get("native")
@@ -461,8 +465,8 @@ func (p *preparedMbx) publish(executor core.CommandExecutor) (MbxInstallResult, 
 		p.sshShimDir = nil
 		return p.publishOverSSH(executor, staged, shimDir)
 	}
-	command := host.ShellCommand(`chmod 755 -- "$1" && mv -f -- "$1" "$2"`, "hel-mbx-install-publish",
-		[]string{staged, program}, "publish the mbx binary atomically on the SSH host")
+	command := host.ShellCommand(`chmod -- 755 "$1" && mv -f -- "$1" "$2"`, "hel-mbx-install-publish",
+		[]string{core.Text(staged), core.Text(program)}, "publish the mbx binary atomically on the SSH host")
 	if host.IsLocal() {
 		if err := setExecutable(staged); err != nil {
 			return MbxInstallResult{}, err
@@ -526,12 +530,12 @@ func (p *preparedMbx) publishOverSSH(executor core.CommandExecutor, staged, shim
 	if !ok {
 		return MbxInstallResult{}, errors.New("the selected mbx path has no parent directory")
 	}
-	script := targets.ProbeHelperSh + "\nprobe publish sh -c 'chmod 755 -- \"$1\" && mv -f -- \"$1\" \"$2\"' hel-mbx-publish " +
-		shellQuote(staged) + " " + shellQuote(program) + " || exit 0\n" +
-		"probe setup " + shellQuote(program) + " setup --yes || exit 0\n" +
-		"probe profile sh -c " + shellQuote(profileScript) + " hel-mbx-profile update " + shellQuote(binaryDir) + " " +
+	script := targets.ProbeHelperSh + "\nprobe publish sh -c 'chmod -- 755 \"$1\" && mv -f -- \"$1\" \"$2\"' hel-mbx-publish " +
+		shellQuote(core.Text(staged)) + " " + shellQuote(core.Text(program)) + " || exit 0\n" +
+		"probe setup " + shellQuote(core.Text(program)) + " setup --yes || exit 0\n" +
+		"probe profile sh -c " + shellQuote(profileScript) + " hel-mbx-profile update " + shellQuote(core.Text(binaryDir)) + " " +
 		shellQuote(posixProfileBlock(binaryDir, shimDir)) + " " + shellQuote(fishProfileBlock(binaryDir, shimDir)) + " " +
-		shellQuote(pathJoin(p.home, ".mbx.lock")) + " || exit 0\n" +
+		shellQuote(core.Text(core.Join(p.home, ".mbx.lock"))) + " || exit 0\n" +
 		"probe native sh -c " + shellQuote(NativeVersionScript) + "\nexit 0"
 	command := host.ShellCommand(script, "hel-mbx-install", nil, "publish and configure the pinned mbx binary")
 	output, err := executor.Execute(&command)
@@ -613,7 +617,7 @@ func canonicalHome(host CacheHost, executor core.CommandExecutor) (string, error
 	if err != nil {
 		return "", err
 	}
-	command := host.ShellCommand(`cd -- "$1" && pwd -P`, "hel-mbx-home", []string{home},
+	command := host.ShellCommand(`cd -- "$1" && pwd -P`, "hel-mbx-home", []string{core.Text(home)},
 		"resolve the container host's physical home directory")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -628,7 +632,11 @@ func canonicalHome(host CacheHost, executor core.CommandExecutor) (string, error
 		return "", fmt.Errorf("host home directory is not UTF-8: %w", err)
 	}
 	home = strings.TrimSpace(text)
-	if !filepath.IsAbs(home) {
+	absolute := filepath.IsAbs(home)
+	if !host.IsLocal() {
+		absolute = core.IsAbsolute(home)
+	}
+	if !absolute {
 		return "", errors.New("container host home is not an absolute path")
 	}
 	return home, nil
@@ -658,12 +666,12 @@ func hostArchitecture(host CacheHost, executor core.CommandExecutor) (string, er
 
 func destination(home string, existing *NativeMbx) (installDestination, error) {
 	if existing == nil {
-		return installDestination{supported: true, program: pathJoin(home, ".local/bin/mbx"), kind: MbxInstallKindInstall}, nil
+		return installDestination{supported: true, program: core.Join(home, ".local/bin/mbx"), kind: MbxInstallKindInstall}, nil
 	}
-	if !filepath.IsAbs(existing.Program) {
+	if !core.IsAbsolute(existing.Program) {
 		return installDestination{}, errors.New("native mbx probe returned a non-absolute path")
 	}
-	for _, directory := range []string{pathJoin(home, ".local/bin"), pathJoin(home, ".cargo/bin")} {
+	for _, directory := range []string{core.Join(home, ".local/bin"), core.Join(home, ".cargo/bin")} {
 		if _, ok := pathStripPrefix(existing.Program, directory); ok {
 			return installDestination{supported: true, program: existing.Program, kind: MbxInstallKindUpgrade}, nil
 		}
@@ -681,12 +689,12 @@ func stageBinary(host CacheHost, home, binary, program string, executor core.Com
 	}
 
 	sequence := nextTemporary.Add(1) - 1
-	temporary := pathJoin(parent, fmt.Sprintf(".mbx.mjolnir-%d-%d.tmp", os.Getpid(), sequence))
+	temporary := core.Join(parent, fmt.Sprintf(".mbx.mjolnir-%d-%d.tmp", os.Getpid(), sequence))
 	if _, ok := pathStripPrefix(temporary, home); !ok {
 		return "", errors.New("mbx install directory is outside the SSH host home")
 	}
 	upload := core.SSHCommandOwned(core.SshTrafficClassBulk, host.SSH, []string{
-		"sh", "-c", `mkdir -p -- "$1" && cat > "$2"`, "hel-mbx-stage", parent, temporary,
+		"sh", "-c", `mkdir -p -- "$1" && cat > "$2"`, "hel-mbx-stage", core.Text(parent), core.Text(temporary),
 	}).WithPurpose("upload the pinned mbx binary to the SSH host").GzipSSHStdin()
 	file, err := os.Open(binary)
 	if err != nil {
@@ -757,7 +765,7 @@ func cleanupRemoteStaging(host CacheHost, path string) {
 }
 
 func removeRemoteTemporary(host CacheHost, path string, executor core.CommandExecutor) {
-	command := host.Command([]string{"rm", "-f", "--", path}, "remove partial mbx install upload")
+	command := host.Command([]string{"rm", "-f", "--", core.Text(path)}, "remove partial mbx install upload")
 	output, err := executor.ExecuteCleanup(&command)
 	switch {
 	case err != nil:
@@ -787,7 +795,7 @@ func runSetup(host CacheHost, program string, executor core.CommandExecutor) err
 	// Interruption can leave it non-executable until Install runs again. The
 	// structural fix belongs in mbx: set the temporary file's mode before
 	// persist, then bump our pin.
-	command := host.Command([]string{program, "setup", "--yes"}, "run mbx setup on the container host")
+	command := host.Command([]string{core.Text(program), "setup", "--yes"}, "run mbx setup on the container host")
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
@@ -827,7 +835,7 @@ func LoginProfileDetails(host CacheHost, executor core.CommandExecutor) (*MbxPro
 }
 
 func inspectProfileSelection(host CacheHost, binaryDir string, executor core.CommandExecutor) (profileSelection, error) {
-	command := host.ShellCommand(profileScript, "hel-mbx-profile", []string{"preview", binaryDir},
+	command := host.ShellCommand(profileScript, "hel-mbx-profile", []string{"preview", core.Text(binaryDir)},
 		"resolve the host login profile for the mbx PATH block")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -891,10 +899,10 @@ func updateProfile(host CacheHost, home, program string, executor core.CommandEx
 	fishBlock := fishProfileBlock(binaryDir, selection.shimDir)
 	lockArgument := ""
 	if lock == nil {
-		lockArgument = pathJoin(home, ".mbx.lock")
+		lockArgument = core.Text(core.Join(home, ".mbx.lock"))
 	}
 	command := host.ShellCommand(profileScript, "hel-mbx-profile",
-		[]string{"update", binaryDir, posixBlock, fishBlock, lockArgument},
+		[]string{"update", core.Text(binaryDir), posixBlock, fishBlock, lockArgument},
 		"add the mbx PATH block to the container host login profile")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -963,7 +971,7 @@ func selectionFromLines(lines []string) (profileSelection, error) {
 		return profileSelection{}, errors.New("profile selection returned no mbx shim directory")
 	}
 	shimDir := lines[2]
-	if !filepath.IsAbs(shimDir) {
+	if !core.IsAbsolute(shimDir) {
 		return profileSelection{}, fmt.Errorf("host selected a non-absolute mbx shim directory: %s", core.RustDebugString(shimDir))
 	}
 	if len(lines) > 3 {
@@ -986,7 +994,7 @@ func rustLines(text string) []string {
 }
 
 func validateProfileFile(file string) error {
-	if strings.HasPrefix(file, "~/") || filepath.IsAbs(file) {
+	if strings.HasPrefix(file, "~/") || core.IsAbsolute(file) {
 		return nil
 	}
 	return fmt.Errorf("host selected a non-absolute login profile path: %s", core.RustDebugString(file))
@@ -995,7 +1003,7 @@ func validateProfileFile(file string) error {
 func profileDetails(selection *profileSelection, binaryDir string) MbxProfileDetails {
 	var manualPathLine, warning *string
 	if selection.shellKind == "unknown" {
-		directories := selection.shimDir + ":" + binaryDir
+		directories := core.Text(selection.shimDir) + ":" + core.Text(binaryDir)
 		line := "export PATH=" + shellQuote(directories) + "${PATH:+:$PATH}"
 		manualPathLine = &line
 		text := "Your login shell may not read ~/.profile. Add this PATH line to a startup file it reads:"
@@ -1049,14 +1057,14 @@ export PATH
 
 func posixProfileBlock(binaryDir, shimDir string) string {
 	block := strings.Replace(posixProfileBlockTemplate, "_mjolnir_mbx_prepend_path BINARY_DIR",
-		"_mjolnir_mbx_prepend_path "+shellQuote(binaryDir), 1)
+		"_mjolnir_mbx_prepend_path "+shellQuote(core.Text(binaryDir)), 1)
 	return strings.Replace(block, "_mjolnir_mbx_prepend_path SHIM_DIR",
-		"_mjolnir_mbx_prepend_path "+shellQuote(shimDir), 1)
+		"_mjolnir_mbx_prepend_path "+shellQuote(core.Text(shimDir)), 1)
 }
 
 func fishProfileBlock(binaryDir, shimDir string) string {
-	return "# >>> mbx (added by Mjolnir) >>>\nfish_add_path --path --prepend --move -- " + fishQuote(binaryDir) +
-		"\nfish_add_path --path --prepend --move -- " + fishQuote(shimDir) + "\n# <<< mbx <<<"
+	return "# >>> mbx (added by Mjolnir) >>>\nfish_add_path --path --prepend --move -- " + fishQuote(core.Text(binaryDir)) +
+		"\nfish_add_path --path --prepend --move -- " + fishQuote(core.Text(shimDir)) + "\n# <<< mbx <<<"
 }
 
 func shellQuote(value string) string {
@@ -1111,11 +1119,11 @@ func PinnedLinuxBinary(triple string, executor core.CommandExecutor) (string, er
 	}
 	// Keep the original verified cache layout for offline retries and other
 	// hosts.
-	destination := pathJoin(pathJoin(pathJoin(pathJoin(core.DataDir(), "mbx"), MbxVersion), triple), "mbx")
+	destination := pathJoin(pathJoin(pathJoin(core.CurrentDataLayout().MbxDir(), MbxVersion), triple), "mbx")
 	if info, err := os.Stat(destination); err == nil && info.Mode().IsRegular() {
 		return destination, nil
 	}
-	root := pathJoin(core.DataDir(), "mbx-download")
+	root := core.CurrentDataLayout().MbxDownloadDir()
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		return "", fmt.Errorf("create mbx download staging root: %w", err)
 	}

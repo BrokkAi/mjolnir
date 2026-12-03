@@ -4,6 +4,7 @@ package tui
 import (
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -238,6 +239,45 @@ func renderQuotas(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardStat
 	renderQuotasAt(frame, area, dashboard, size, now)
 }
 
+// quotaRefreshStatus is the title's refresh status. The age is the oldest
+// reading among profiles the daemon is free to check; a profile whose check
+// was refused is waiting for its next check, which a refresh does not bring
+// forward, so it is named as pending instead of holding the age back.
+func quotaRefreshStatus(quotas map[string]client.ProfileQuota, now uint64) string {
+	pending := func(quota *client.ProfileQuota) bool {
+		next, ok := quota.NextCheckAt()
+		return ok && next > now
+	}
+	var age, oldestOverall *uint64
+	var waiting []string
+	for _, id := range slices.Sorted(maps.Keys(quotas)) {
+		quota := quotas[id]
+		refreshed := quota.RefreshedAtEpochSeconds
+		if oldestOverall == nil || refreshed < *oldestOverall {
+			oldestOverall = &refreshed
+		}
+		if pending(&quota) {
+			waiting = append(waiting, id)
+			continue
+		}
+		if age == nil || refreshed < *age {
+			age = &refreshed
+		}
+	}
+	if age == nil {
+		// Every profile is waiting: show how old the oldest reading is.
+		age = oldestOverall
+	}
+	refreshed := "not refreshed"
+	if age != nil {
+		refreshed = "refreshed " + refreshAge(now, *age)
+	}
+	if len(waiting) == 0 {
+		return refreshed
+	}
+	return refreshed + ", pending: " + strings.Join(waiting, ", ")
+}
+
 // renderQuotasAt draws the Quota pane at now. size is set on the combined surface, where the pane carries its
 // size controls and its title opens the pane's menu.
 func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, size *core.PaneSize, now uint64) {
@@ -247,18 +287,7 @@ func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if len(dashboard.quotaRefreshing) > 0 {
 		refreshStatus = "refreshing" + chat.ThemeGlyphs().Ellipsis
 	} else {
-		var oldest *uint64
-		for _, quota := range dashboard.quotas {
-			if oldest == nil || quota.RefreshedAtEpochSeconds < *oldest {
-				refreshed := quota.RefreshedAtEpochSeconds
-				oldest = &refreshed
-			}
-		}
-		if oldest != nil {
-			refreshStatus = "refreshed " + refreshAge(now, *oldest)
-		} else {
-			refreshStatus = "not refreshed"
-		}
+		refreshStatus = quotaRefreshStatus(dashboard.quotas, now)
 	}
 	// On the combined surface (size is set) the title opens the pane's
 	// menu, and says so with a dropdown mark.

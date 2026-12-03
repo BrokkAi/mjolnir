@@ -1459,16 +1459,46 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		t.Fatal("no graph base row")
 	}
 	column := slices.Index([]rune(lines[baseRow]), '▂')
-	click := func(usage *DashboardState) {
+	nextColumn := slices.Index([]rune(lines[baseRow]), '▆')
+	if column < 0 || nextColumn < 0 {
+		t.Fatalf("no ▂ or ▆ bar on the graph base row %q", lines[baseRow])
+	}
+	pitch := nextColumn - column
+	click := func(usage *DashboardState, position uv.Position, modifiers tea.KeyMod) {
 		for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
-			usage.HandleMouse(mouseAt(kind, uv.Pos(column, baseRow)))
+			mouse := mouseAt(kind, position).Mouse()
+			mouse.Mod = modifiers
+			usage.HandleMouse(mouseLike(kind, mouse))
 		}
 	}
-	click(usage)
-	hourRequest, query, _ := usage.SessionUsageRequest()
-	if query.HourStartMs == nil || *query.HourStartMs != (490_000+2)*core.HourMs {
-		t.Fatalf("hour %v", query.HourStartMs)
+	at := func(index int) uv.Position { return uv.Pos(column+(index-2)*pitch, baseRow) }
+	hour := func(index int64) int64 { return (490_000 + index) * core.HourMs }
+	// expectSelected checks the selected hours: nil for All, otherwise the
+	// set of the given bars (an empty set selects no hours).
+	expectSelected := func(query core.SessionUsageQuery, indexes []int64) {
+		t.Helper()
+		if indexes == nil {
+			if query.HourStartsMs != nil {
+				t.Fatalf("hours %v, want all", *query.HourStartsMs)
+			}
+			return
+		}
+		want := make([]int64, 0, len(indexes))
+		for _, index := range indexes {
+			want = append(want, hour(index))
+		}
+		want = []int64(core.NewUsageHours(want...))
+		if query.HourStartsMs == nil || !slices.Equal([]int64(*query.HourStartsMs), want) {
+			t.Fatalf("hours %v, want %v", query.HourStartsMs, want)
+		}
 	}
+	request := func() core.SessionUsageQuery {
+		_, query, _ := usage.SessionUsageRequest()
+		return query
+	}
+	click(usage, at(2), 0)
+	hourRequest, query, _ := usage.SessionUsageRequest()
+	expectSelected(query, []int64{2})
 	hourReport := usageReportCopy(codexReport)
 	for index := range hourReport.QuotaUsage {
 		hourReport.QuotaUsage[index].ConsumedBasisPoints = u64(125)
@@ -1476,31 +1506,187 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	usage.ApplySessionUsageResult(hourRequest, hourReport, nil)
 	appendDialogRender(&output, "Usage one hour selected", 120, 36, drawn(usage, 120, 36))
-	// Clicking the selected hour again goes back to all hours.
-	click(usage)
-	if _, query, _ := usage.SessionUsageRequest(); query.HourStartMs != nil {
-		t.Fatalf("hour %d", *query.HourStartMs)
+	// A plain click stays on the hour. Ctrl adds a discontiguous hour.
+	click(usage, at(2), 0)
+	expectSelected(request(), []int64{2})
+	click(usage, at(7), tea.ModCtrl)
+	multiRequest, query, _ := usage.SessionUsageRequest()
+	expectSelected(query, []int64{2, 7})
+	usage.ApplySessionUsageResult(multiRequest, codexReport, nil)
+	appendDialogRender(&output, "Usage discontiguous hours selected", 120, 36, drawn(usage, 120, 36))
+	// The text golden cannot show bar colors, so check both selected bars and the gap.
+	colored := newDialogsTerminal(120, 36)
+	colored.draw(usage)
+	styleAt := func(index int) *uv.Style {
+		position := at(index)
+		return &colored.buffer.CellAt(position.X, position.Y).Style
 	}
-	allRequest, _, _ := usage.SessionUsageRequest()
-	usage.ApplySessionUsageResult(allRequest, codexReport, nil)
+	if !styleAt(2).Equal(styleAt(7)) {
+		t.Fatal("the two selected bars are drawn differently")
+	}
+	if styleAt(2).Equal(styleAt(3)) {
+		t.Fatal("the gap between the selected bars is drawn as selected")
+	}
+	// Shift retains the Ctrl-click anchor while replacing the range.
+	click(usage, at(5), tea.ModShift)
+	expectSelected(request(), []int64{5, 6, 7})
+	click(usage, at(3), tea.ModShift)
+	expectSelected(request(), []int64{3, 4, 5, 6, 7})
+	click(usage, at(9), tea.ModCtrl|tea.ModShift)
+	rangeRequest, query, _ := usage.SessionUsageRequest()
+	expectSelected(query, []int64{3, 4, 5, 6, 7, 8, 9})
+	usage.ApplySessionUsageResult(rangeRequest, codexReport, nil)
+	appendDialogRender(&output, "Usage range added", 120, 36, drawn(usage, 120, 36))
+	// Deselecting the only selected hour is distinct from All.
+	click(usage, at(2), 0)
+	click(usage, at(2), tea.ModCtrl)
+	emptyRequest, query, _ := usage.SessionUsageRequest()
+	expectSelected(query, []int64{})
+	emptyReport := usageReportCopy(codexReport)
+	emptyReport.CostUsdTicks = core.KnownCost(0)
+	emptyReport.AgentUsage = []core.AgentUsageEstimate{}
+	emptyReport.ProfileUsage = []core.ProfileUsageEstimate{}
+	emptyReport.Sessions = slices.Clone(codexReport.Sessions)
+	for index := range emptyReport.Sessions {
+		emptyReport.Sessions[index].CostUsdTicks = core.KnownCost(0)
+		emptyReport.Sessions[index].Models = []core.ModelUsageEstimate{}
+		emptyReport.Sessions[index].Coverage = core.UsageCoverage{}
+	}
+	for index := range emptyReport.QuotaUsage {
+		emptyReport.QuotaUsage[index].ConsumedBasisPoints = u64(0)
+		emptyReport.QuotaUsage[index].Partial = false
+	}
+	usage.ApplySessionUsageResult(emptyRequest, emptyReport, nil)
+	appendDialogRender(&output, "Usage no hours selected", 120, 36, drawn(usage, 120, 36))
+	usage.HandleKey(key(tea.KeyEnter))
+	expectSelected(request(), nil)
+	// Ctrl from All starts with every displayed graph hour.
+	click(usage, at(2), tea.ModCtrl)
+	var everyOther []int64
+	for index := range int64(24) {
+		if index != 2 {
+			everyOther = append(everyOther, index)
+		}
+	}
+	expectSelected(request(), everyOther)
+	usage.HandleKey(key(tea.KeyEnter))
+	// A first Shift-click after reset establishes a new anchor.
+	click(usage, at(7), tea.ModShift)
+	expectSelected(request(), []int64{7})
+	click(usage, at(2), 0)
 	// The arrow keys move from the clicked bar to its neighbour; Enter goes
 	// back to all hours.
 	usage.HandleKey(key(tea.KeyLeft))
-	if _, query, _ := usage.SessionUsageRequest(); query.HourStartMs == nil || *query.HourStartMs != (490_000+1)*core.HourMs {
-		t.Fatalf("hour %v", query.HourStartMs)
-	}
+	expectSelected(request(), []int64{1})
 	// Holding an arrow past the oldest hour stays on it instead of clearing
 	// the choice.
 	for range 30 {
 		usage.HandleKey(key(tea.KeyLeft))
 	}
-	if _, query, _ := usage.SessionUsageRequest(); query.HourStartMs == nil || *query.HourStartMs != 490_000*core.HourMs {
-		t.Fatalf("hour %v", query.HourStartMs)
-	}
+	expectSelected(request(), []int64{0})
 	usage.HandleKey(key(tea.KeyEnter))
-	if _, query, _ := usage.SessionUsageRequest(); query.HourStartMs != nil {
+	if query := request(); query.HourStartMs != nil {
 		t.Fatalf("hour %d", *query.HourStartMs)
 	}
+	expectSelected(request(), nil)
+	// Enter resets the cursor immediately, even before another render.
+	usage.HandleKey(key(tea.KeyLeft))
+	expectSelected(request(), []int64{22})
+	usage.HandleKey(key(tea.KeyEnter))
+
+	// A refreshed graph can expire selected hours and their range anchor.
+	reportLoaded := func() bool {
+		t.Helper()
+		dialog, ok := usage.mode.(ModeSessionUsageReport)
+		if !ok {
+			t.Fatalf("mode %T", usage.mode)
+		}
+		return dialog.report != nil
+	}
+	currentRequest := func() uint64 {
+		generation, _, _ := usage.SessionUsageRequest()
+		return generation
+	}
+	oldest := uv.Pos(column-2*pitch, baseRow)
+	roll := func(report core.SessionUsageReport, newestHour int64) core.SessionUsageReport {
+		hours := slices.Clone(report.Hours[1:])
+		newest := hours[len(hours)-1]
+		newest.StartMs = hour(newestHour)
+		report.Hours = append(hours, newest)
+		return report
+	}
+	click(usage, at(2), 0)
+	click(usage, oldest, tea.ModCtrl)
+	oldRequest, query, _ := usage.SessionUsageRequest()
+	expectSelected(query, []int64{0, 2})
+	rolled := roll(usageReportCopy(codexReport), 24)
+	usage.ApplySessionUsageResult(oldRequest, rolled, nil)
+	replacement, query, _ := usage.SessionUsageRequest()
+	if replacement == oldRequest {
+		t.Fatal("expiring a selected hour asks again under a new request")
+	}
+	expectSelected(query, []int64{2})
+	if reportLoaded() {
+		t.Fatal("the report with expired hours was applied")
+	}
+	usage.ApplySessionUsageResult(oldRequest, codexReport, nil)
+	if reportLoaded() {
+		t.Fatal("a stale report was applied")
+	}
+	usage.ApplySessionUsageResult(replacement, rolled, nil)
+	if currentRequest() != replacement || !reportLoaded() {
+		t.Fatal("the replacement report was not applied")
+	}
+	drawn(usage, 120, 36)
+	// The expired anchor is cleared: Shift establishes a new singleton.
+	click(usage, at(2), tea.ModShift)
+	expectSelected(request(), []int64{3})
+	click(usage, oldest, tea.ModCtrl)
+	expectSelected(request(), []int64{1, 3})
+	// Expiring the last member preserves an explicit empty selection.
+	click(usage, oldest, 0)
+	oldRequest, _, _ = usage.SessionUsageRequest()
+	rolled = roll(rolled, 25)
+	usage.ApplySessionUsageResult(oldRequest, rolled, nil)
+	replacement, query, _ = usage.SessionUsageRequest()
+	if replacement == oldRequest {
+		t.Fatal("expiring the last selected hour asks again under a new request")
+	}
+	expectSelected(query, []int64{})
+	if reportLoaded() {
+		t.Fatal("the report with the expired hour was applied")
+	}
+	usage.ApplySessionUsageResult(replacement, rolled, nil)
+	if currentRequest() != replacement {
+		t.Fatal("the replacement request changed")
+	}
+	drawn(usage, 120, 36)
+	click(usage, oldest, tea.ModCtrl)
+	expectSelected(request(), []int64{2})
+	usage.HandleKey(key(tea.KeyEnter))
+	allRequest, _, _ := usage.SessionUsageRequest()
+	usage.ApplySessionUsageResult(allRequest, codexReport, nil)
+	// The full dashboard requires 60 columns; render the modal by itself to
+	// exercise hidden-hour mapping at a width where bars actually disappear.
+	narrowBuffer := uv.NewBuffer(28, 36)
+	renderModal(chat.NewFrame(narrowBuffer), narrowBuffer.Bounds(), usage)
+	narrow := bufferLines(narrowBuffer)
+	narrowRow := slices.IndexFunc(narrow, func(line string) bool { return strings.Contains(line, "$0 ") })
+	if narrowRow < 0 {
+		t.Fatal("no narrow graph base row")
+	}
+	lastBar := -1
+	for index, glyph := range []rune(narrow[narrowRow]) {
+		if strings.ContainsRune("▁▂▃▄▅▆▇█░", glyph) {
+			lastBar = index
+		}
+	}
+	if lastBar < 0 {
+		t.Fatal("no bar in the narrow graph")
+	}
+	click(usage, uv.Pos(lastBar, narrowRow), 0)
+	expectSelected(request(), []int64{23})
+	usage.HandleKey(key(tea.KeyEnter))
 	drawn(usage, 120, 36)
 	usage.HandleKey(backTab)
 	usage.HandleKey(key(' '))
@@ -1689,10 +1875,10 @@ func TestGoldenTuiContainerEditorDetails(t *testing.T) {
 		SessionID:         "session-1",
 		SourceContainerID: "existing-container",
 		Warning:           core.ContainerUpgradeWarning,
-		CurrentImage:      "ghcr.io/brokkai/mjolnir/agent-dev:2.51.0",
+		CurrentImage:      "ghcr.io/brokkai/mjolnir/session-base:2.51.0",
 		CurrentImageID:    "sha256:previous",
 		TargetImageID:     &selectedImage,
-		TargetImage:       "ghcr.io/brokkai/mjolnir/agent-dev:2.52.0",
+		TargetImage:       "ghcr.io/brokkai/mjolnir/session-base:2.52.0",
 		Available:         true,
 		RetainedMounts:    []string{"/workspace", "/cache", "/tmp"},
 	}

@@ -1596,6 +1596,8 @@ impl Controller {
                     self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error)
                         .context(if harness_failure.is_some() {
                             LifecycleFailureReason::HarnessUnavailable
+                        } else if disposition == SourceTargetDisposition::RetainForInPlaceSwap {
+                            LifecycleFailureReason::RestartCheckpoint
                         } else {
                             LifecycleFailureReason::Checkpoint
                         })

@@ -148,6 +148,10 @@ fn target_defaults(kind: &str) -> Value {
             "cpus":null,"memory":null,"environment":{},"workspace_storage":{"kind":"podman-volume"}
         }).as_object().unwrap().clone());
     }
+    if matches!(kind, "podman" | "docker") {
+        fields["gpus"] = Value::Null;
+        fields["shm_size"] = Value::Null;
+    }
     if let Some(hard_limit) = target_memory_hard_limit_default(kind) {
         fields["memory_hard_limit"] = json!(hard_limit);
     }
@@ -285,6 +289,8 @@ pub fn is_local_runtime(draft: &Value, target: &str) -> bool {
 
 pub fn label(key: &str) -> String {
     match key {
+        "gpus" => "GPUs",
+        "shm_size" => "Shared memory (/dev/shm)",
         "interface" => "Interface",
         "prefix" => "Prefix key",
         "sessions_side" => "Session sidebar position",
@@ -977,6 +983,16 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["targets", _, "gpus"] => {
+            return Some(
+                "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.",
+            );
+        }
+        ["targets", _, "shm_size"] => {
+            return Some(
+                "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.",
+            );
+        }
         ["targets", _, "memory_hard_limit"] => {
             return Some(
                 "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.",

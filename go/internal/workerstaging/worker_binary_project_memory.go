@@ -81,7 +81,7 @@ func ProjectMemoryMCPDelivery(harness core.HarnessKind, target *core.TargetsTarg
 }
 
 func CanonicalMemoryRoot(projectKey string) string {
-	return pathJoin(core.DataDir(), "projects", projectKey, "memory")
+	return pathJoin(core.CurrentDataLayout().ProjectsDir(), projectKey, "memory")
 }
 
 // StageMemoryReplica copies the canonical memory into the stage as the

@@ -47,6 +47,19 @@ type NotificationStackEntry struct {
 	Message          EntryMessage     `json:"message"`
 }
 
+// IsUnread reports whether a reader whose receipt is viewedThrough still owes
+// this entry a card. The daemon and the TUI both apply this one rule, each
+// against its own read frontier.
+func (e *NotificationStackEntry) IsUnread(viewedThrough uint64) bool {
+	switch e.Kind {
+	case NotificationKindImportant:
+		return e.CompletedOrdinal > viewedThrough
+	case NotificationKindNeedsInput:
+		return true
+	}
+	panic(fmt.Sprintf("unknown notification kind %v", e.Kind))
+}
+
 func (e *NotificationStackEntry) UnmarshalJSON(data []byte) error {
 	type plain NotificationStackEntry
 	aux := struct {

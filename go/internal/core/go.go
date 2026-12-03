@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode"
 )
@@ -318,7 +317,7 @@ func GoPreferencesWorkspaceName(directory string) string {
 }
 
 func GoPreferencesPath() string {
-	return filepath.Join(filepath.Dir(ConfigPath()), "go.json")
+	return CurrentConfigLayout().GoJSON()
 }
 
 func GoPreferencesLoad(path string) (GoPreferences, error) {

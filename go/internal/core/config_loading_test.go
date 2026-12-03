@@ -61,21 +61,83 @@ func TestAnOverrideNamingTheDefaultDataDirectorySharesTheUserIndex(t *testing.T)
 	}
 }
 
+// A copied data directory must keep its ownership identity, and an existing
+// store that upgrades in place must keep the identity its workers carry.
+func TestInstanceIdentityIsSeededOnceAndFollowsACopiedDirectory(t *testing.T) {
+	root := t.TempDir()
+	fresh := filepath.Join(root, "fresh")
+	first, err := EnsureInstanceIdentityAt("", fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 16 {
+		t.Fatalf("identity %q", first)
+	}
+	if string(first) == LegacyInstanceIdentityFor("", fresh) {
+		t.Fatal("a new store gets a random identity, not the path hash")
+	}
+	if again, err := EnsureInstanceIdentityAt("", fresh); err != nil || again != first {
+		t.Fatalf("second read %q, %v", again, err)
+	}
+	if named, err := EnsureInstanceIdentityAt("other-name", fresh); err != nil || named != first {
+		t.Fatalf("an existing identity is never replaced: %q, %v", named, err)
+	}
+	copied := filepath.Join(root, "copy")
+	if err := os.Mkdir(copied, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(DataLayoutAt(fresh).InstanceIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(DataLayoutAt(copied).InstanceIdentity(), body, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := EnsureInstanceIdentityAt("", copied); err != nil || got != first {
+		t.Fatalf("copy %q, %v", got, err)
+	}
+
+	for _, existing := range []string{"mj.sqlite3", "workers"} {
+		store := filepath.Join(root, "store-"+existing)
+		if err := os.Mkdir(store, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(store, existing)
+		if existing == "workers" {
+			err = os.Mkdir(marker, 0o777)
+		} else {
+			err = os.WriteFile(marker, nil, 0o666)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := EnsureInstanceIdentityAt("", store)
+		if err != nil || string(got) != LegacyInstanceIdentityFor("", store) {
+			t.Fatalf("an existing store keeps the identity its workers were stamped with: %q, %v", got, err)
+		}
+	}
+
+	named := filepath.Join(root, "named")
+	if got, err := EnsureInstanceIdentityAt("qa0916", named); err != nil || got != "qa0916" {
+		t.Fatalf("named %q, %v", got, err)
+	}
+}
+
 // Hard-won: 18de1bb4: recovery could act on workers belonging to another instance
-func TestInstanceIdentityPrefersAValidInstanceName(t *testing.T) {
+func TestLegacyInstanceIdentityPrefersAValidInstanceName(t *testing.T) {
 	dir := "/home/user/.local/share/mjolnir"
-	if got := InstanceIdentityFor("qa0916", dir); got != "qa0916" {
+	if got := LegacyInstanceIdentityFor("qa0916", dir); got != "qa0916" {
 		t.Fatalf("got %q", got)
 	}
-	if InstanceIdentityFor("../escape", dir) != InstanceIdentityFor("", dir) {
+	if LegacyInstanceIdentityFor("../escape", dir) != LegacyInstanceIdentityFor("", dir) {
 		t.Fatal("an invalid name falls back to the data-dir fingerprint")
 	}
 }
 
 // Hard-won: 18de1bb4: recovery could act on workers belonging to another instance
-func TestInstanceIdentityFingerprintsTheDataDirStably(t *testing.T) {
-	first := InstanceIdentityFor("", "/srv/mj/one")
-	if first != InstanceIdentityFor("", "/srv/mj/one") || first == InstanceIdentityFor("", "/srv/mj/two") {
+func TestLegacyInstanceIdentityFingerprintsTheDataDirStably(t *testing.T) {
+	first := LegacyInstanceIdentityFor("", "/srv/mj/one")
+	if first != LegacyInstanceIdentityFor("", "/srv/mj/one") || first == LegacyInstanceIdentityFor("", "/srv/mj/two") {
 		t.Fatal("fingerprint is not stable and distinct")
 	}
 	// The value the Rust build produces, so both builds agree on worker ownership.

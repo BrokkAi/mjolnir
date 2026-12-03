@@ -68,10 +68,10 @@ func (args *imageArgs) bind(cmd *cobra.Command, run func() error) {
 	baseCmd := subcommand("base", "Print a Containerfile baking every pinned harness into a base image")
 	meta.subcommand(baseCmd)
 	baseClap := clapOf(baseCmd)
-	baseClap.option("base", "", storeString(&base.base), required())
-	baseClap.option("platform", "", storeString(&base.platform), required())
-	baseClap.option("user", "", storeString(&base.user), defaultValue(""))
-	baseClap.option("workdir", "", storeString(&base.workdir), defaultValue("/"))
+	baseClap.option("base", "Base image reference pinned by SHA-256 digest", storeString(&base.base), required())
+	baseClap.option("platform", "Target platform, such as linux/amd64 or linux/arm64", storeString(&base.platform), required())
+	baseClap.option("user", "User restored after installation; defaults to root", storeString(&base.user), defaultValue(""))
+	baseClap.option("workdir", "Working directory for the resulting image; defaults to /", storeString(&base.workdir), defaultValue("/"))
 	leaf(baseCmd, func() error {
 		args.command = base
 		return run()

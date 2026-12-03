@@ -115,7 +115,7 @@ func TestUnavailableHostGitLeavesAGithubBundleToCloneDirectly(t *testing.T) {
 	if !strings.Contains(recording.notices[0], "using direct clones") {
 		t.Fatal(recording.notices[0])
 	}
-	plan, err := targets.ProvisionPlan(target, sessionID, bundle, mounts, nil)
+	plan, err := targets.ProvisionPlan(target, sessionID, "test-instance", bundle, mounts, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

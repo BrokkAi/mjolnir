@@ -32,10 +32,17 @@ const (
 	managedResourceKindContainer managedResourceKind = iota
 )
 
+// SetupSmokeInstance is the `dev.mj.instance` label on disposable setup
+// smoke containers. `mj setup` and `mj doctor` run without a daemon, so there
+// is no store identity to stamp; no instance owns these containers, and each
+// smoke test removes its own.
+const SetupSmokeInstance = "setup-smoke"
+
 // managedResourceIdentityArgs builds command-line fragments that identify
-// resources Hel owns for a session.
-func managedResourceIdentityArgs(kind managedResourceKind, sessionID string) []string {
-	instance := core.InstanceIdentity()
+// resources Hel owns for a session. instance is the owning daemon's
+// ownership identity, resolved once by its controller guard; setup smoke
+// tests pass SetupSmokeInstance.
+func managedResourceIdentityArgs(kind managedResourceKind, sessionID string, instance string) []string {
 	switch kind {
 	case managedResourceKindContainer:
 		return []string{

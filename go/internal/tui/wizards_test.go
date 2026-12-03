@@ -4323,9 +4323,13 @@ func newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions(t *testing.T
 // wzAddMachine adds a machine to configuration.
 func wzAddMachine(configuration *core.Config, id string, machine core.Machine) {
 	if configuration.Machines == nil {
-		configuration.Machines = map[string]core.Machine{}
+		configuration.Machines = map[core.MachineID]core.Machine{}
 	}
-	configuration.Machines[id] = machine
+	machineID, err := core.NewMachineID(id)
+	if err != nil {
+		panic(err)
+	}
+	configuration.Machines[machineID] = machine
 }
 
 // aMachineWithoutARuntimeKeepsTheTargetStepAndSaysWhy: a machine no runtime
@@ -5488,8 +5492,8 @@ func wzIsExecutingMove(action DashboardAction) bool {
 }
 
 func TestRawMoveKeepsReviewAndSessionPolicyWhenBothDestinationPickersAreSkipped(t *testing.T) {
-	// DSH shows a stored Native as None, which is what it does there; an
-	// untouched Move still retains the stored policy.
+	// An untouched Move retains the stored policy for every destination,
+	// including one whose harness normalizes Native to another choice.
 	for _, destination := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindDsh} {
 		for _, stored := range []core.SubagentPolicy{
 			{Mode: core.SubagentPolicyNative},
@@ -5815,11 +5819,7 @@ func newSessionWizardKeepsItsFrameAcrossSteps(t *testing.T) {
 	}
 }
 
-// reviewWarnsOnceAndOffersASandboxedTarget: an agent using the Mjolnir
-// guardian on a raw machine is warned about once, at the review, with the
-// sandboxed target one press away; without one the warning says what is
-// missing instead.
-func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
+func newReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	build := func(withPodman bool) *DashboardState {
 		configuration := config()
 		configuration.Profiles = map[string]core.HarnessProfile{"kimi-1": wzKimiProfile()}
@@ -5846,41 +5846,16 @@ func reviewWarnsOnceAndOffersASandboxedTarget(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 
-	without := build(false)
-	screen := draw(without)
-	if count := strings.Count(screen, "runs directly on the host"); count != 1 {
-		t.Fatalf("warned %d times:\n%s", count, screen)
-	}
-	wzContains(t, screen, "No compatible sandbox is available")
-
-	with := build(true)
-	screen = draw(with)
-	if count := strings.Count(screen, "runs directly on the host"); count != 1 {
-		t.Fatalf("warned %d times:\n%s", count, screen)
-	}
-	wzContains(t, screen, "Use podman instead (sandboxed)")
-	// Activating the offer returns to the target step with the sandbox
-	// chosen.
-	wzClick(with, point(strings.Split(screen, "\n"), "Use podman instead"))
-	screen = draw(with)
-	if !strings.Contains(screen, "TARGET") || !strings.Contains(screen, "STATUS") {
-		t.Fatalf("the offer opens the target step:\n%s", screen)
-	}
-	wizard := newWizard(with)
-	if wizard.step != WizardStepTarget {
-		t.Fatalf("step %v, want Target", wizard.step)
-	}
-	if wizard.target == "localhost" {
-		t.Fatal("the sandbox is chosen")
+	for _, withPodman := range []bool{false, true} {
+		screen := draw(build(withPodman))
+		wzContains(t, screen, "kimi-1")
+		if strings.Contains(screen, "sandbox") || strings.Contains(screen, "runs directly on the host") {
+			t.Fatalf("a raw host is not warned about:\n%s", screen)
+		}
 	}
 }
 
-// Hard-won: 01a64d2e8: trimming blank lines could remove the sandbox button row.
-// resumeReviewKeepsTheSandboxButtonAsItsLastRow: resuming on a bare target
-// an agent using the Mjolnir guardian: the review carries the sandbox
-// button, and no worktree, sub-agent or attachment control follows it, so
-// its row is the last control row.
-func resumeReviewKeepsTheSandboxButtonAsItsLastRow(t *testing.T) {
+func resumeReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	session := stoppedSession()
 	session.TargetTemplateID = "localhost"
 	session.ProjectDirectory = wzPtr("/work/project")
@@ -5902,13 +5877,16 @@ func resumeReviewKeepsTheSandboxButtonAsItsLastRow(t *testing.T) {
 	wizard.targetStepSkipped = false
 	wizard.step = WizardStepReview
 	review := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
-	wzContains(t, review, "sandboxed")
+	wzContains(t, review, "kimi-1")
+	if strings.Contains(review, "sandbox") {
+		t.Fatalf("a raw host is not warned about:\n%s", review)
+	}
 }
 
 func TestGoldenWizardTargetStep(t *testing.T) {
 	wzCaptureGolden(t, "wizard-target-step", []wzScenario{
-		{"review_warns_once_and_offers_a_sandboxed_target", reviewWarnsOnceAndOffersASandboxedTarget},
-		{"resume_review_keeps_the_sandbox_button_as_its_last_row", resumeReviewKeepsTheSandboxButtonAsItsLastRow},
+		{"new_review_allows_mjolnir_guardian_on_raw_hosts", newReviewAllowsMjolnirGuardianOnRawHosts},
+		{"resume_review_allows_mjolnir_guardian_on_raw_hosts", resumeReviewAllowsMjolnirGuardianOnRawHosts},
 		{"new_session_wizard_keeps_its_frame_across_steps", newSessionWizardKeepsItsFrameAcrossSteps},
 		{"new_session_prefers_interactive_choices_over_newer_unattended_sessions", newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions},
 		{"new_session_skips_the_target_step_when_only_one_target_is_offered", newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered},
@@ -6088,17 +6066,17 @@ func TestGoldenCreateDelegationAvailabilityAndSubmission(t *testing.T) {
 		dashboard.takeSubagentDiscovery()
 		wzPolicyIs(t, newWizard(dashboard).subagents.policy, wzPolicyNone)
 	}
-	// DSH has no sub-agents of its own, so Native is not offered. Create
-	// starts on a remembered Mjolnir only when it is configured, and on None
-	// otherwise, and submits what it shows.
+	// DSH has sub-agents of its own, so Native is offered. Create starts on
+	// the remembered choice, falls back to Native when a remembered Mjolnir
+	// is unconfigured, and submits what it shows.
 	for _, scenario := range []struct {
 		remembered core.SubagentPolicy
 		configured bool
 		expected   core.SubagentPolicy
 	}{
-		{wzPolicyNative, true, wzPolicyNone},
+		{wzPolicyNative, true, wzPolicyNative},
 		{wzPolicyMjolnir, true, wzPolicyMjolnir},
-		{wzPolicyMjolnir, false, wzPolicyNone},
+		{wzPolicyMjolnir, false, wzPolicyNative},
 	} {
 		dashboard := dashboardWithSession(stoppedSession())
 		wzSetProfileKind(dashboard, "codex-1", core.HarnessKindDsh)
@@ -6113,7 +6091,7 @@ func TestGoldenCreateDelegationAvailabilityAndSubmission(t *testing.T) {
 		wizard.step = WizardStepReview
 		dashboard.takeSubagentDiscovery()
 		wzPolicyIs(t, newWizard(dashboard).subagents.selected(), scenario.expected)
-		if policies := newWizard(dashboard).subagents.policies(); !slices.Equal(policies, []string{"Mjolnir", "None"}) {
+		if policies := newWizard(dashboard).subagents.policies(); !slices.Equal(policies, []string{"Native", "Mjolnir", "None"}) {
 			t.Fatalf("policies %q", policies)
 		}
 		newWizard(dashboard).form.Focus(WizardControlSubagents)
@@ -6176,8 +6154,27 @@ func TestDelegationRejectsDisabledMjolnirOnCreateAndMove(t *testing.T) {
 	if reason, ok := draft.unavailableReason(); !ok || !strings.Contains(reason, "Claude, Codex, DSH, or OpenCode") {
 		t.Fatalf("reason %q (%t)", reason, ok)
 	}
-	// DSH lists Mjolnir and None only; unconfigured Mjolnir stays disabled.
+	// DSH has native sub-agents now, so it lists all three and keeps
+	// Native. Unconfigured Mjolnir stays disabled.
 	setKind(core.HarnessKindDsh)
+	draft.updateChoices("claude-1", &configuration)
+	if policies := draft.policies(); !slices.Equal(policies, []string{"Native", "Mjolnir", "None"}) {
+		t.Fatalf("policies %q", policies)
+	}
+	if enabled := draft.enabledPolicies(); !slices.Equal(enabled, []bool{true, false, true}) {
+		t.Fatalf("enabled %v", enabled)
+	}
+	wzPolicyIs(t, draft.selected(), wzPolicyNative)
+	if draft.selectPolicy(1) {
+		t.Fatal("unconfigured Mjolnir cannot be chosen")
+	}
+	if !draft.selectPolicy(2) {
+		t.Fatal("None can be chosen")
+	}
+	wzPolicyIs(t, draft.selected(), wzPolicyNone)
+	// Antigravity has no native sub-agents of its own, so Native reads as
+	// None.
+	setKind(core.HarnessKindAntigravity)
 	draft.updateChoices("claude-1", &configuration)
 	if policies := draft.policies(); !slices.Equal(policies, []string{"Mjolnir", "None"}) {
 		t.Fatalf("policies %q", policies)

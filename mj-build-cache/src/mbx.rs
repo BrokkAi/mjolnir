@@ -1437,6 +1437,8 @@ mod tests {
 
     fn container(build_cache: Option<TargetBuildCache>) -> ContainerTemplate {
         ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             image: "example/image:latest".into(),
             pull_policy: ImagePullPolicy::Missing,
             extra_run_args: Vec::new(),

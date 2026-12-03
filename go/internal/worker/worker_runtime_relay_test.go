@@ -39,6 +39,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go"
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -3148,11 +3149,12 @@ func TestAClaimedPromptCarriesItsHiddenContextFirst(t *testing.T) {
 	user := runtimeRelayTextBlock("ship it")
 	claimed := func(hiddenPromptContext *string) core.ClaimedRelayCommand {
 		return core.ClaimedRelayCommand{
-			CommandID:           "prompt-1",
-			AcceptedOrdinal:     1,
-			Command:             core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{user}},
-			HiddenPromptContext: hiddenPromptContext,
-			SteeringPrompt:      nil,
+			CommandID:             "prompt-1",
+			AcceptedOrdinal:       1,
+			Command:               core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{user}},
+			HiddenPromptContext:   hiddenPromptContext,
+			QuotaInterruptedInput: nil,
+			SteeringPrompt:        nil,
 		}
 	}
 	promptOf := func(claimed core.ClaimedRelayCommand) []acpschema.ContentBlock {
@@ -6306,6 +6308,104 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	}
 }
 
+// Hard-won: #1704: cross-harness Move left the old harness's model in the worker journal
+func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
+	temp := t.TempDir()
+	pair := func(model, effort *string) core.AcceptedSessionConfig {
+		return core.AcceptedSessionConfig{Model: model, Effort: effort}
+	}
+	record := func(relay *DurableRelay, key, value string) {
+		t.Helper()
+		_, err := relay.RecordObservation(core.RelayObservationConfigurationUpdated{Key: key, Value: value})
+		runtimeRelayMust(t, err)
+	}
+	shared := func(relay *DurableRelay) core.AcceptedSessionConfig {
+		value, unlock := relay.AcceptedConfig().Lock()
+		defer unlock()
+		return *value
+	}
+	setShared := func(relay *DurableRelay, value core.AcceptedSessionConfig) {
+		current, unlock := relay.AcceptedConfig().Lock()
+		defer unlock()
+		*current = value
+	}
+	expect := func(got, want core.AcceptedSessionConfig) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("accepted %s, want %s", runtimeRelayAcceptedText(got), runtimeRelayAcceptedText(want))
+		}
+	}
+	open := func() *DurableRelay { return runtimeRelayOpen(t, temp, "1.0.0") }
+	// Worker start: adopt the committed launch, then seed the shared view.
+	start := func(relay *DurableRelay, launch *core.WorkerLaunchConfig, thread string) core.AcceptedSessionConfig {
+		t.Helper()
+		runtimeRelayMust(t, relay.AdoptLaunch(launch))
+		accepted := acceptedConfigForBoot(launch, relay, &thread)
+		setShared(relay, accepted)
+		return accepted
+	}
+	text := runtimeRelayString
+
+	launch := launchConfig("/var/lib/hel/profiles/session")
+	launch.Harness = core.HarnessKindAntigravity
+	relay := open()
+	start(relay, &launch, "gemini-thread")
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	setShared(relay, pair(text("gemini-4-neon"), text("high")))
+
+	// A reload that names a new initial model supersedes only the model, in
+	// the journal and in the running worker's view.
+	launch.InitialModel = text("gemini-next")
+	runtimeRelayMust(t, relay.AdoptLaunch(&launch))
+	expect(shared(relay), pair(nil, text("high")))
+	expect(acceptedConfigForBoot(&launch, relay, text("gemini-thread")), pair(nil, text("high")))
+	record(relay, "model", "gemini-4-neon")
+	record(relay, "effort", "high")
+	// A later launch that names no initial model keeps the accepted model.
+	launch.InitialModel = nil
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(text("gemini-4-neon"), text("high")))
+
+	// The live sequence: an in-place Move to Claude commits its launch, and
+	// the worker exits before adopting it. The next start settles it.
+	launch.Harness = core.HarnessKindClaude
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "gemini-thread"), pair(nil, nil))
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "claude-thread"), pair(nil, nil))
+
+	// A parked Move that discards the native thread boots without the pair;
+	// committing the Move retires it for every later start too.
+	record(relay, "model", "opus")
+	record(relay, "effort", "xhigh")
+	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(&core.ParkedMoveLaunch{
+		OperationID:            "parked-move",
+		DiscardNativeSessionID: text("claude-thread"),
+		PromptContext:          nil,
+		DiscardQueuedPrompts:   false,
+		QuotaContinuation:      nil,
+	}))
+	runtimeRelaySessionOpened(t, relay, "destination-thread", false)
+	relay.Shutdown()
+	relay = open()
+	expect(start(relay, &launch, "destination-thread"), pair(nil, nil))
+}
+
+// runtimeRelayAcceptedText renders an accepted pair for a failure message.
+func runtimeRelayAcceptedText(value core.AcceptedSessionConfig) string {
+	text := func(field *string) string {
+		if field == nil {
+			return "None"
+		}
+		return *field
+	}
+	return "model=" + text(value.Model) + " effort=" + text(value.Effort)
+}
+
 func TestAQueuedPromptKeepsTheUnusedCodexThreadEligibleForReplacement(t *testing.T) {
 	temp := t.TempDir()
 	relay := runtimeRelayOpen(t, temp, "1.0.0")
@@ -9126,12 +9226,6 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "checkpoint-context")
-	pending := strings.Repeat("escaped \"hidden\" context\n", 4096)
-	if len(pending) <= 64*1024 {
-		t.Fatalf("context is %d bytes", len(pending))
-	}
-	runtimeRelayMust(t, durable.InstallPromptContext(pending))
-	cut := readyCheckpoint(durable, "context-barrier")
 	relay := NewRelayCell(durable)
 	server, client := runtimeRelayPair(t)
 	wakes := newDispatchWakeChannel()
@@ -9140,27 +9234,137 @@ func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing
 		return serveClient(context.Background(), server, relay, wakes, testCredentials(), nil, fatal)
 	})
 	lines := bufio.NewReader(client)
-	for _, barrier := range []string{"context-barrier", "wrong-barrier"} {
-		response := runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
-			RequestID:       barrier,
+	exchange := func(request core.RelayRequest) core.RelayResponseEnvelope {
+		t.Helper()
+		runtimeRelaySend(t, client, core.RelayRequestEnvelope{
+			RequestID:       "context-test",
 			ProtocolVersion: core.RelayProtocolVersion,
-			Request: core.RelayRequestReadCheckpointNativeUse{
-				BarrierCommandID: barrier,
-				Cut:              cut,
-			},
+			Request:         request,
 		})
-		if barrier == "context-barrier" {
-			ok, isOk := response.Body.(core.RelayResponseBodyOk)
-			answer, isNativeUse := ok.Payload.(core.RelayResponsePayloadCheckpointNativeUse)
-			if !isOk || !isNativeUse || answer.PendingPromptContext == nil || *answer.PendingPromptContext != pending {
-				t.Fatalf("unexpected response: %#v", response.Body)
-			}
-		} else if _, isError := response.Body.(core.RelayResponseBodyError); !isError {
-			t.Fatalf("off-cut read was not refused: %#v", response.Body)
+		line := runtimeRelayReadLine(t, lines)
+		if len(line) >= core.MaxFrameBytes {
+			t.Fatalf("a response line of %d bytes", len(line))
 		}
+		return runtimeRelayDecode(t, line)
+	}
+	var builder strings.Builder
+	for index := range 24 {
+		// Each installation fits; together the hidden text exceeds a frame.
+		part := fmt.Sprintf("%d:", index) + strings.Repeat("漢🌍\"\\\n\x01", 35_000)
+		command := core.RelayCommandInstallPromptContext{Text: part}
+		encoded, err := json.Marshal(command)
+		runtimeRelayMust(t, err)
+		if len(encoded) >= core.RelayCommandByteBudget {
+			t.Fatalf("installation %d is %d bytes", index, len(encoded))
+		}
+		installed := exchange(core.RelayRequestSubmit{CommandID: fmt.Sprintf("context-%d", index), Command: command})
+		if _, accepted := runtimeRelayOk(t, installed, "install").(core.RelayResponsePayloadAccepted); !accepted {
+			t.Fatalf("install %d: %#v", index, installed.Body)
+		}
+		if builder.Len() > 0 {
+			builder.WriteString("\n\n")
+		}
+		builder.WriteString(part)
+	}
+	pending := builder.String()
+	if len(pending) <= core.MaxFrameBytes {
+		t.Fatalf("context is %d bytes", len(pending))
+	}
+	guard := relay.Lock()
+	cut := readyCheckpoint(guard.DurableRelay, "context-barrier")
+	guard.Unlock()
+	read := func(barrier string, offset *uint64) core.RelayRequest {
+		return core.RelayRequestReadCheckpointNativeUse{BarrierCommandID: barrier, Cut: cut, PendingContextOffset: offset}
+	}
+	if refused := exchange(read("wrong-barrier", nil)); !runtimeRelayIsError(refused) {
+		t.Fatalf("wrong barrier: %#v", refused.Body)
+	}
+	inside := uint64(3)
+	if refused := runtimeRelayError(t, exchange(read("context-barrier", &inside)), "mid-character offset"); refused.Code != core.RelayErrorCodeInvalidRequest {
+		t.Fatalf("mid-character offset: %#v", refused)
+	}
+
+	var received strings.Builder
+	var offset *uint64
+	pages := 0
+	for {
+		response := exchange(read("context-barrier", offset))
+		answer, ok := runtimeRelayOk(t, response, "checkpoint page").(core.RelayResponsePayloadCheckpointNativeUse)
+		if !ok || answer.PendingPromptContext == nil {
+			t.Fatalf("unexpected checkpoint page: %#v", response.Body)
+		}
+		if pages == 0 {
+			// One more character would not fit the frame.
+			if answer.NextContextOffset == nil {
+				t.Fatal("context exceeds one frame")
+			}
+			boundary := int(*answer.NextContextOffset)
+			_, size := utf8.DecodeRuneInString(pending[boundary:])
+			longerPage := *answer.PendingPromptContext + pending[boundary:boundary+size]
+			longer := answer
+			longer.PendingPromptContext = &longerPage
+			longer.NextContextOffset = nil
+			if following := uint64(boundary + size); following < uint64(len(pending)) {
+				longer.NextContextOffset = &following
+			}
+			encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
+				RequestID:       response.RequestID,
+				ProtocolVersion: response.ProtocolVersion,
+				Body:            core.RelayResponseBodyOk{Payload: longer},
+			})
+			runtimeRelayMust(t, err)
+			if len(encoded)+1 <= core.MaxFrameBytes {
+				t.Fatalf("the first page could have held another character (%d bytes)", len(encoded))
+			}
+		}
+		received.WriteString(*answer.PendingPromptContext)
+		pages++
+		if answer.NextContextOffset == nil {
+			break
+		}
+		next := *answer.NextContextOffset
+		if next != uint64(received.Len()) {
+			t.Fatalf("next offset %d after %d bytes", next, received.Len())
+		}
+		if !utf8.RuneStart(pending[next]) {
+			t.Fatalf("next offset %d is inside a character", next)
+		}
+		offset = &next
+	}
+	if pages <= 1 {
+		t.Fatalf("%d pages", pages)
+	}
+	if received.String() != pending {
+		t.Fatal("the pages did not reassemble the context")
+	}
+
+	// An eventless installation after the first page spoils the cut even
+	// though the journal frontier can remain unchanged.
+	first := exchange(read("context-barrier", nil))
+	answer, ok := runtimeRelayOk(t, first, "first page").(core.RelayResponsePayloadCheckpointNativeUse)
+	if !ok || answer.NextContextOffset == nil {
+		t.Fatalf("expected first page: %#v", first.Body)
+	}
+	next := *answer.NextContextOffset
+	runtimeRelayOk(t, exchange(core.RelayRequestInstallPromptContext{Text: "late context"}), "late install")
+	if refused := exchange(read("context-barrier", &next)); !runtimeRelayIsError(refused) {
+		t.Fatalf("a page after the context changed: %#v", refused.Body)
+	}
+	closing := exchange(core.RelayRequestSubmit{
+		CommandID: "close-after-context-change",
+		Command:   core.RelayCommandClose{BarrierCommandID: "context-barrier", Expected: cut},
+	})
+	if !runtimeRelayIsError(closing) {
+		t.Fatalf("close after the context changed: %#v", closing.Body)
 	}
 	client.Close()
 	runtimeRelayJoinOk(t, serving, "relay client")
+}
+
+// runtimeRelayIsError is whether the response is a protocol error.
+func runtimeRelayIsError(response core.RelayResponseEnvelope) bool {
+	_, isError := response.Body.(core.RelayResponseBodyError)
+	return isError
 }
 
 func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *testing.T) {
@@ -9433,7 +9637,7 @@ func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T)
 	if _, ok := stored.HandledCommands["parked-move:quota-move"]; !ok {
 		t.Fatal("the parked Move receipt is not stored")
 	}
-	if text := runtimeRelayStoredContext(t, stored); text != "pre-existing context\n\nsource native prior handoff" {
+	if text := stored.FrozenPromptContexts["quota-continuation"]; text != "pre-existing context\n\nsource native prior handoff" {
 		t.Fatalf("stored context %q", text)
 	}
 	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
@@ -9612,7 +9816,7 @@ func TestParkedMoveLaunchFailedPrefixRetainsDestinationOwnershipAndRecovers(t *t
 	if _, ok := completed.HandledCommands["parked-move:failed-prefix"]; !ok {
 		t.Fatal("the completion receipt is not stored")
 	}
-	if text := runtimeRelayStoredContext(t, completed); text != "source context\n\ndestination handoff" {
+	if text := completed.FrozenPromptContexts["recover-quota-prompt"]; text != "source context\n\ndestination handoff" {
 		t.Fatalf("stored context %q", text)
 	}
 	destination = runtimeRelayOpenParkedMove(t, root, parked)
@@ -9663,4 +9867,448 @@ func TestParkedMoveLaunchStartedReceiptFailurePreventsDestinationIdentity(t *tes
 	}
 	guard.Unlock()
 	restore()
+}
+
+// runtimeRelayQuotaConfigured opens the fixture relay in root with its ACP
+// session configured.
+func runtimeRelayQuotaConfigured(t *testing.T, root string) *DurableRelay {
+	t.Helper()
+	relay := runtimeRelayOpen(t, root, "1.0.0")
+	_, err := relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	runtimeRelayMust(t, err)
+	return relay
+}
+
+// runtimeRelayClaimOne claims the pending commands and returns the first.
+func runtimeRelayClaimOne(t *testing.T, relay *DurableRelay) core.ClaimedRelayCommand {
+	t.Helper()
+	claimed, err := relay.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) == 0 {
+		t.Fatal("nothing was claimed")
+	}
+	return claimed[0]
+}
+
+// runtimeRelayDispatchedPrompt is the ACP prompt a claimed prompt command
+// dispatches.
+func runtimeRelayDispatchedPrompt(t *testing.T, claimed core.ClaimedRelayCommand) []acpschema.ContentBlock {
+	t.Helper()
+	command, ok := acpCommand(&claimed).(CommandRequestPrompt)
+	if !ok {
+		t.Fatal("not a prompt")
+	}
+	return command.Prompt
+}
+
+// runtimeRelayPromptJSON is serde_json::to_string of a prompt.
+func runtimeRelayPromptJSON(t *testing.T, prompt []acpschema.ContentBlock) string {
+	t.Helper()
+	encoded, err := core.SerdeJSON(prompt)
+	runtimeRelayMust(t, err)
+	return string(encoded)
+}
+
+func runtimeRelayFinishPrompt(t *testing.T, relay *DurableRelay, commandID, stop string) {
+	t.Helper()
+	_, err := relay.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: stop})
+	runtimeRelayMust(t, err)
+}
+
+// Hard-won: d3fd6f01e: quota-failed mailbox wake lost its peer message.
+func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayQuotaConfigured(t, temp)
+	runtimeRelayTestsSubmit(t, relay, "deliver-peer-message", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+		Key:         "peer-message-key",
+		Source:      "peer",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyPlainText{Text: "peer task: review the migration"},
+	}})
+	wake := runtimeRelayClaimOne(t, relay)
+	if _, ok := wake.Command.(core.RelayCommandMailboxWake); !ok {
+		t.Fatalf("claimed %#v", wake.Command)
+	}
+	runtimeRelayFinishPrompt(t, relay, wake.CommandID, core.QuotaStopReason)
+	if keys := relay.OperationalState().UndeliveredMailboxEventKeys; len(keys) != 0 {
+		t.Fatalf("undelivered %q", keys)
+	}
+	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed %#v, %v", claimed, err)
+	}
+	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	relay = runtimeRelayQuotaConfigured(t, temp)
+	for _, entry := range [][2]string{{"compact-command", "/compact"}, {"slash-command", "/review"}} {
+		id, command := entry[0], entry[1]
+		runtimeRelayTestsSubmit(t, relay, id, runtimeRelayTestsPrompt(command))
+		claimed := runtimeRelayClaimOne(t, relay)
+		if text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, claimed)); strings.Contains(text, "peer task") {
+			t.Fatalf("%s carried the retained input: %s", id, text)
+		}
+		runtimeRelayFinishPrompt(t, relay, id, "end_turn")
+	}
+	expectOnce := func(claimed core.ClaimedRelayCommand) {
+		t.Helper()
+		text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, claimed))
+		if count := strings.Count(text, "peer task"); count != 1 {
+			t.Fatalf("the peer message appears %d times: %s", count, text)
+		}
+	}
+	runtimeRelayTestsSubmit(t, relay, "quota-retry-first", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	first := runtimeRelayClaimOne(t, relay)
+	expectOnce(first)
+	runtimeRelayFinishPrompt(t, relay, first.CommandID, core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "quota-retry-second", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	second := runtimeRelayClaimOne(t, relay)
+	expectOnce(second)
+	_, err := relay.RecordCommandInterrupted(second.CommandID, core.OutcomeReasonWorkerRestarted, "test restart")
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	relay = runtimeRelayQuotaConfigured(t, temp)
+	recovered := runtimeRelayClaimOne(t, relay)
+	expectOnce(recovered)
+	runtimeRelayFinishPrompt(t, relay, recovered.CommandID, "end_turn")
+	if keys := relay.OperationalState().UndeliveredMailboxEventKeys; len(keys) != 0 {
+		t.Fatalf("undelivered %q", keys)
+	}
+	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed %#v, %v", claimed, err)
+	}
+
+	claim := func(relay *DurableRelay) {
+		t.Helper()
+		_, err := relay.ClaimPendingCommands(true)
+		runtimeRelayMust(t, err)
+	}
+	countIn := func(claimed core.ClaimedRelayCommand, needle string) int {
+		t.Helper()
+		return strings.Count(runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, claimed)), needle)
+	}
+
+	// An interruption or rejection returns its claim to the next prompt.
+	for _, rejected := range []bool{false, true} {
+		relay := runtimeRelayQuotaConfigured(t, t.TempDir())
+		runtimeRelayTestsSubmit(t, relay, "quota-original", runtimeRelayTestsPrompt("original interrupted input"))
+		claim(relay)
+		runtimeRelayFinishPrompt(t, relay, "quota-original", core.QuotaStopReason)
+		runtimeRelayTestsSubmit(t, relay, "quota-retry-interrupted", runtimeRelayTestsPrompt("recovery"))
+		claim(relay)
+		if rejected {
+			_, err := relay.RecordCommandRejected("quota-retry-interrupted", core.OutcomeReasonRuntimeFailure, "refused")
+			runtimeRelayMust(t, err)
+		} else {
+			_, err := relay.RecordCommandInterrupted("quota-retry-interrupted", core.OutcomeReasonRuntimeFailure, "interrupted")
+			runtimeRelayMust(t, err)
+		}
+		runtimeRelayTestsSubmit(t, relay, "next-after-interruption", runtimeRelayTestsPrompt("next"))
+		if count := countIn(runtimeRelayClaimOne(t, relay), "original interrupted input"); count != 1 {
+			t.Fatalf("rejected=%v: the input appears %d times", rejected, count)
+		}
+	}
+
+	// Hard-won: 74e095a3a: an authentication refusal dropped the quota replay.
+	for _, isAuth := range []bool{true, false} {
+		relay := runtimeRelayQuotaConfigured(t, t.TempDir())
+		runtimeRelayTestsSubmit(t, relay, "auth-source", runtimeRelayTestsPrompt("quota input before move"))
+		claim(relay)
+		runtimeRelayFinishPrompt(t, relay, "auth-source", core.QuotaStopReason)
+		runtimeRelayTestsSubmit(t, relay, "quota-retry-move-auth", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+		claim(relay)
+		var diagnostic core.TurnDiagnostic
+		if isAuth {
+			diagnostic = core.TurnDiagnosticFromACP(acpTestsRPCError(-32000, "Authentication required", nil))
+		} else {
+			diagnostic = core.TurnDiagnostic{Message: "context too long"}
+		}
+		failed := func(commandID string) {
+			t.Helper()
+			recorded := diagnostic
+			_, err := relay.RecordCommandCompleted(commandID, core.RelayCommandOutcomePrompt{StopReason: "error", Diagnostic: &recorded})
+			runtimeRelayMust(t, err)
+		}
+		failed("quota-retry-move-auth")
+		if isAuth {
+			runtimeRelayTestsSubmit(t, relay, "auth-retry-1", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+			claim(relay)
+			failed("auth-retry-1")
+		}
+		runtimeRelayTestsSubmit(t, relay, "after-auth-result", runtimeRelayTestsPrompt("next user request"))
+		text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+		want := 0
+		if isAuth {
+			want = 1
+		}
+		if count := strings.Count(text, "quota input before move"); count != want {
+			t.Fatalf("auth=%v: the retained input appears %d times: %s", isAuth, count, text)
+		}
+		if isAuth && !strings.Contains(text, core.QuotaReplayNote) {
+			t.Fatalf("no replay note: %s", text)
+		}
+		if strings.Contains(text, core.Prompt) {
+			t.Fatalf("the generated continuation was replayed: %s", text)
+		}
+	}
+
+	// Removing a queued restart continuation returns the input it inherited.
+	relay = runtimeRelayQuotaConfigured(t, t.TempDir())
+	runtimeRelayTestsSubmit(t, relay, "removed-original", runtimeRelayTestsPrompt("input of removed continuation"))
+	claim(relay)
+	runtimeRelayFinishPrompt(t, relay, "removed-original", core.QuotaStopReason)
+	runtimeRelayMust(t, relay.InstallPromptContext("frozen handoff to preserve"))
+	runtimeRelayTestsSubmit(t, relay, "removed-retry", runtimeRelayTestsPrompt("recovery"))
+	claim(relay)
+	relay.setAcpReady(false)
+	_, err = relay.RecordCommandInterrupted("removed-retry", core.OutcomeReasonWorkerRestarted, "restart")
+	runtimeRelayMust(t, err)
+	queuedPrompts := relay.OperationalState().QueuedPrompts
+	if len(queuedPrompts) == 0 {
+		t.Fatal("no restart continuation is queued")
+	}
+	runtimeRelayMust(t, relay.InstallPromptContext("later pending handoff"))
+	// Hard-won: 9d5826acf: queue removal discarded the restart's frozen context.
+	runtimeRelayTestsSubmit(t, relay, "remove-recovery", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: queuedPrompts[0].CommandID})
+	relay.setAcpReady(true)
+	runtimeRelayTestsSubmit(t, relay, "after-removal", runtimeRelayTestsPrompt("next"))
+	dispatched := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	if count := strings.Count(dispatched, "input of removed continuation"); count != 1 {
+		t.Fatalf("the removed continuation's input appears %d times: %s", count, dispatched)
+	}
+	if count := strings.Count(dispatched, "frozen handoff to preserve"); count != 1 {
+		t.Fatalf("the frozen handoff appears %d times: %s", count, dispatched)
+	}
+	frozenAt, laterAt := strings.Index(dispatched, "frozen handoff to preserve"), strings.Index(dispatched, "later pending handoff")
+	if frozenAt < 0 || laterAt < 0 || frozenAt >= laterAt {
+		t.Fatalf("the frozen handoff is not ahead of the later context: %s", dispatched)
+	}
+
+	// A quota failure in a restart continuation retains its original payload.
+	relay = runtimeRelayQuotaConfigured(t, t.TempDir())
+	runtimeRelayTestsSubmit(t, relay, "restart-original", runtimeRelayTestsPrompt("original restart payload"))
+	claim(relay)
+	_, err = relay.RecordCommandInterrupted("restart-original", core.OutcomeReasonWorkerRestarted, "restart")
+	runtimeRelayMust(t, err)
+	resumed := runtimeRelayClaimOne(t, relay)
+	runtimeRelayFinishPrompt(t, relay, resumed.CommandID, core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "after-restart-quota", runtimeRelayTestsPrompt("continue"))
+	text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	if count := strings.Count(text, "original restart payload"); count != 1 {
+		t.Fatalf("the restart payload appears %d times: %s", count, text)
+	}
+	if strings.Contains(text, core.RestartRecoveryNote) {
+		t.Fatalf("the recovery note was retained: %s", text)
+	}
+
+	// Clearing the context retires quota input along with the conversation.
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original"})
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, relay.MarkNativeSessionUsed())
+	runtimeRelayTestsSubmit(t, relay, "pre-clear-prompt", runtimeRelayTestsPrompt("obsolete quota input"))
+	claim(relay)
+	runtimeRelayFinishPrompt(t, relay, "pre-clear-prompt", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "clear-conversation", runtimeRelayTestsPrompt("/clear"))
+	claim(relay)
+	_, err = relay.RecordCommandCompleted("clear-conversation", core.RelayCommandOutcomeContextCleared{NativeSessionID: "new"})
+	runtimeRelayMust(t, err)
+	runtimeRelayTestsSubmit(t, relay, "post-clear-prompt", runtimeRelayTestsPrompt("new request"))
+	if count := countIn(runtimeRelayClaimOne(t, relay), "obsolete quota input"); count != 0 {
+		t.Fatalf("the cleared input appears %d times", count)
+	}
+
+	// Each confirmed ACP steer joins the receiving turn's retained input in
+	// order.
+	supported := true
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetSteeringSupported(&supported)
+	relay.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, relay, "steer-receiver", runtimeRelayTestsPrompt("original task"))
+	claim(relay)
+	for _, entry := range [][2]string{{"steer-first", "first correction"}, {"steer-second", "second correction"}} {
+		id, message := entry[0], entry[1]
+		runtimeRelayTestsSubmit(t, relay, id, runtimeRelayTestsPrompt(message))
+		steer := runtimeRelayClaimOne(t, relay)
+		if _, ok := steer.Command.(core.RelayCommandSteer); !ok {
+			t.Fatalf("claimed %#v", steer.Command)
+		}
+		_, err := relay.RecordCommandCompleted(steer.CommandID, core.RelayCommandOutcomeSteered{QueuedCommandID: id})
+		runtimeRelayMust(t, err)
+	}
+	_, err = relay.RecordCommandInterrupted("steer-receiver", core.OutcomeReasonWorkerRestarted, "restart")
+	runtimeRelayMust(t, err)
+	relay.setAcpReady(true)
+	resumed = runtimeRelayClaimOne(t, relay)
+	runtimeRelayFinishPrompt(t, relay, resumed.CommandID, core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "after-steered-quota", runtimeRelayTestsPrompt("continue"))
+	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	a := strings.Index(text, "original task")
+	b := strings.Index(text, "first correction")
+	c := strings.Index(text, "second correction")
+	if a < 0 || b < 0 || c < 0 || !(a < b && b < c) {
+		t.Fatalf("the steered input is missing or out of order: %s", text)
+	}
+	if strings.Count(text, "first correction") != 1 || strings.Count(text, "second correction") != 1 {
+		t.Fatalf("a steer was retained twice: %s", text)
+	}
+
+	// A legacy Cancel can be acknowledged after its receiving prompt hits
+	// quota.
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetSteeringSupported(&supported)
+	runtimeRelayTestsSubmit(t, relay, "legacy-steer-receiver", runtimeRelayTestsPrompt("legacy original"))
+	claim(relay)
+	runtimeRelayTestsSubmit(t, relay, "legacy-steer-queued", runtimeRelayTestsPrompt("late correction"))
+	runtimeRelayTestsSubmit(t, relay, "legacy-cancel", core.RelayCommandCancel{})
+	cancel := runtimeRelayClaimOne(t, relay)
+	if _, ok := cancel.Command.(core.RelayCommandCancel); !ok {
+		t.Fatalf("claimed %#v", cancel.Command)
+	}
+	if cancel.SteeringPrompt == nil || cancel.SteeringPrompt.QueuedCommandID != "legacy-steer-queued" {
+		t.Fatalf("steering prompt %#v", cancel.SteeringPrompt)
+	}
+	// Hard-won: 9d5826acf: a late legacy steer acknowledgement lost its receiver.
+	runtimeRelayFinishPrompt(t, relay, "legacy-steer-receiver", core.QuotaStopReason)
+	_, err = relay.RecordCommandCompleted("legacy-cancel", core.RelayCommandOutcomeSteered{QueuedCommandID: "legacy-steer-queued"})
+	runtimeRelayMust(t, err)
+	runtimeRelayTestsSubmit(t, relay, "after-late-cancel-steer", runtimeRelayTestsPrompt("continue"))
+	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	if strings.Count(text, "legacy original") != 1 || strings.Count(text, "late correction") != 1 {
+		t.Fatalf("the legacy steer was not retained once: %s", text)
+	}
+	if strings.Index(text, "legacy original") >= strings.Index(text, "late correction") {
+		t.Fatalf("the legacy steer is out of order: %s", text)
+	}
+
+	// A failed receiving turn returns confirmed steers for the next prompt.
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetSteeringSupported(&supported)
+	relay.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, relay, "failed-steer-receiver", runtimeRelayTestsPrompt("work"))
+	claim(relay)
+	runtimeRelayTestsSubmit(t, relay, "failed-steer-input", runtimeRelayTestsPrompt("preserve injected input"))
+	steer := runtimeRelayClaimOne(t, relay)
+	_, err = relay.RecordCommandCompleted(steer.CommandID, core.RelayCommandOutcomeSteered{QueuedCommandID: "failed-steer-input"})
+	runtimeRelayMust(t, err)
+	_, err = relay.RecordCommandInterrupted("failed-steer-receiver", core.OutcomeReasonRuntimeFailure, "interrupted")
+	runtimeRelayMust(t, err)
+	runtimeRelayTestsSubmit(t, relay, "after-failed-steer", runtimeRelayTestsPrompt("continue"))
+	if count := countIn(runtimeRelayClaimOne(t, relay), "preserve injected input"); count != 1 {
+		t.Fatalf("the injected input appears %d times", count)
+	}
+
+	// Claude's hook acknowledges the same ownership transfer.
+	relay, err = DurableRelayOpenForHarness(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
+	runtimeRelayMust(t, err)
+	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	relay.SetSteeringDeliveryMode(core.HarnessKindClaude, true)
+	relay.SetAutomaticSteering(true)
+	runtimeRelayTestsSubmit(t, relay, "hook-receiver", runtimeRelayTestsPrompt("hook original"))
+	claim(relay)
+	runtimeRelayTestsSubmit(t, relay, "hook-correction", runtimeRelayTestsPrompt("hook correction"))
+	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
+		t.Fatalf("claimed %#v, %v", claimed, err)
+	}
+	drained, err := relay.DrainMailbox("PostToolBatch", nil)
+	runtimeRelayMust(t, err)
+	lease, ok := drained.(core.RelayResponsePayloadMailboxDrained)
+	if !ok || lease.LeaseID == nil {
+		t.Fatalf("no hook steering lease: %#v", drained)
+	}
+	ack := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hook-ack",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestAckMailbox{LeaseID: *lease.LeaseID},
+	})
+	if _, ok := ack.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("ack refused: %#v", ack.Body)
+	}
+	runtimeRelayFinishPrompt(t, relay, "hook-receiver", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "after-hook-quota", runtimeRelayTestsPrompt("continue"))
+	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	original, correction := strings.Index(text, "hook original"), strings.Index(text, "hook correction")
+	if original < 0 || correction < 0 || original >= correction {
+		t.Fatalf("the hook steer is missing or out of order: %s", text)
+	}
+	if strings.Count(text, "hook correction") != 1 {
+		t.Fatalf("the hook steer was retained twice: %s", text)
+	}
+}
+
+func TestQuotaReplayPreservesHiddenContextAndUserBlocksInDispatchOrder(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayQuotaConfigured(t, temp)
+	installed := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "install-context",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestInstallPromptContext{Text: "hidden handoff"},
+	})
+	if _, ok := installed.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("install refused: %#v", installed.Body)
+	}
+	runtimeRelayTestsSubmit(t, relay, "deliver-context", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
+		Key:         "pending-context",
+		Source:      "peer",
+		Wake:        false,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyPlainText{Text: "hidden peer message"},
+	}})
+	runtimeRelayTestsSubmit(t, relay, "user-prompt", runtimeRelayTestsPrompt("explicit user instruction"))
+	original := runtimeRelayClaimOne(t, relay)
+	originalPrompt := runtimeRelayDispatchedPrompt(t, original)
+	runtimeRelayFinishPrompt(t, relay, "user-prompt", core.QuotaStopReason)
+	runtimeRelayTestsSubmit(t, relay, "quota-retry-prompt", core.RelayCommandPrompt{Prompt: core.PromptBlocks()})
+	replay := runtimeRelayClaimOne(t, relay)
+	replayPrompt := runtimeRelayDispatchedPrompt(t, replay)
+	if len(replayPrompt) < 1+len(originalPrompt) {
+		t.Fatalf("replay %#v is shorter than the original %#v", replayPrompt, originalPrompt)
+	}
+	if got, want := runtimeRelayPromptJSON(t, replayPrompt[1:1+len(originalPrompt)]), runtimeRelayPromptJSON(t, originalPrompt); got != want {
+		t.Fatalf("replayed %s, want %s", got, want)
+	}
+	text := runtimeRelayPromptJSON(t, replayPrompt)
+	for _, needle := range []string{"hidden handoff", "hidden peer message", "explicit user instruction"} {
+		if count := strings.Count(text, needle); count != 1 {
+			t.Fatalf("%q appears %d times: %s", needle, count, text)
+		}
+	}
+}
+
+func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayQuotaConfigured(t, temp)
+	runtimeRelayTestsSubmit(t, relay, "started-prompt", runtimeRelayTestsPrompt("first"))
+	runtimeRelayTestsSubmit(t, relay, "late-shell", core.RelayCommandRunUserShell{Command: "printf late"})
+	shells, err := relay.ClaimPendingUserShellCommandsUpTo(1)
+	runtimeRelayMust(t, err)
+	if len(shells) == 0 || shells[0].CommandID != "late-shell" {
+		t.Fatalf("claimed shells %#v", shells)
+	}
+	exitCode := int32(0)
+	_, err = relay.RecordCommandCompleted("late-shell", core.RelayCommandOutcomeUserShell{Result: core.UserShellResult{
+		Command:         "printf late",
+		Stdout:          "late hidden input",
+		Stderr:          "",
+		StdoutTruncated: false,
+		StderrTruncated: false,
+		ExitCode:        &exitCode,
+		Signal:          nil,
+		DurationMs:      1,
+		Status:          core.UserShellStatusExited,
+		Error:           nil,
+	}})
+	runtimeRelayMust(t, err)
+	first := runtimeRelayClaimOne(t, relay)
+	if text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, first)); strings.Contains(text, "late hidden input") {
+		t.Fatalf("the started prompt carried later context: %s", text)
+	}
+	runtimeRelayFinishPrompt(t, relay, "started-prompt", "end_turn")
+	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
+	relay = runtimeRelayQuotaConfigured(t, temp)
+	runtimeRelayTestsSubmit(t, relay, "next-prompt", runtimeRelayTestsPrompt("second"))
+	second := runtimeRelayClaimOne(t, relay)
+	text := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, second))
+	if count := strings.Count(text, "late hidden input"); count != 1 {
+		t.Fatalf("the late context appears %d times: %s", count, text)
+	}
 }

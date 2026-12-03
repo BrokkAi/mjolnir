@@ -74,7 +74,7 @@ func installStderrLogging() error {
 
 // NewTracingHandler is the handler installStderrLogging installs, for the
 // other Mjolnir processes that log through tracing-subscriber's fmt layer
-// (the mj CLI's ControllerLog in mj-cli/src/logging.rs): records spec lets
+// (the mj CLI's ControllerLog in mj-client/src/logging.rs): records spec lets
 // through, an EnvFilter directive string, written to writer as lines
 // without ANSI. An invalid spec is the error EnvFilter::try_new reports.
 func NewTracingHandler(spec string, writer io.Writer) (slog.Handler, error) {
@@ -557,17 +557,50 @@ func recordTarget(handlerAttrs []slog.Attr, record slog.Record) string {
 // mjolnirPackagePrefix is the import path of Mjolnir's Go packages.
 const mjolnirPackagePrefix = "github.com/BrokkAi/mjolnir/go/"
 
-// goPackageCrates are the Go packages whose crate name is not `mj_` and
-// the package name.
+// goPackageCrates is the Rust crate name (the first segment of tracing's
+// module-path target) of every Go package that ports Mjolnir code: a
+// library crate's `[lib]` name, a binary's name, an example's name. mj-cli
+// builds the binary `mj`, so its records are `mj::...`; mj-worker-bin builds
+// `mj-worker`, whose crate name is `mj_worker` like the mj-worker library's.
 var goPackageCrates = map[string]string{
-	"cmd/mj-worker":            "mj_worker",
-	"internal/workerbin":       "mj_worker",
-	"internal/workermcp":       "mj_worker_mcp",
-	"internal/workerreview":    "mj_worker_review",
-	"internal/harnessinstall":  "mj_harness_install",
-	"internal/buildid":         "mj_build_id",
-	"internal/sessiontypes":    "mj_session_types",
-	"internal/githubrelevance": "mj_github_relevance",
+	"cmd/mj":                    "mj",
+	"cmd/mj-worker":             "mj_worker",
+	"cmd/voice-worker":          "voice_worker",
+	"cmd/jev_evidence_probe":    "jev_evidence_probe",
+	"cmd/summary_probe":         "summary_probe",
+	"internal/accounts":         "mj_accounts",
+	"internal/anvilclient":      "anvil_client",
+	"internal/brokksessionwiki": "brokk_sessionwiki",
+	"internal/buildcache":       "mj_build_cache",
+	"internal/buildid":          "mj_build_id",
+	"internal/chat":             "mj_chat",
+	"internal/checkpoint":       "mj_checkpoint",
+	"internal/cli":              "mj",
+	"internal/client":           "mj_client",
+	"internal/controller":       "mj_controller",
+	"internal/core":             "mj_core",
+	"internal/daemon":           "mj_daemon",
+	"internal/githubrelevance":  "mj_github_relevance",
+	"internal/githubwatch":      "mj_github_watch",
+	"internal/harnessinstall":   "mj_harness_install",
+	"internal/microvm":          "mj_microvm",
+	"internal/mjimport":         "mj_import",
+	"internal/profilecatalog":   "mj_profile_catalog",
+	"internal/review":           "mj_review",
+	"internal/server":           "mj_server",
+	"internal/sessionruntime":   "mj_session_runtime",
+	"internal/sessiontypes":     "mj_session_types",
+	"internal/sessionwiki":      "mj_sessionwiki",
+	"internal/store":            "mj_store",
+	"internal/targets":          "mj_targets",
+	"internal/transcript":       "mj_transcript",
+	"internal/tui":              "mj_tui",
+	"internal/worker":           "mj_worker",
+	"internal/workerbin":        "mj_worker",
+	"internal/workerlaunch":     "mj_worker_launch",
+	"internal/workermcp":        "mj_worker_mcp",
+	"internal/workerreview":     "mj_worker_review",
+	"internal/workerstaging":    "mj_worker_staging",
 }
 
 // goPackageCrate is the Rust crate a Go function's package ports, from the
@@ -583,7 +616,6 @@ func goPackageCrate(function string) string {
 		if crate, ok := goPackageCrates[local]; ok {
 			return crate
 		}
-		return "mj_" + local[strings.LastIndexByte(local, '/')+1:]
 	}
 	name := path[strings.LastIndexByte(path, '/')+1:]
 	return strings.NewReplacer("-", "_", ".", "_").Replace(name)

@@ -343,7 +343,6 @@ func TestFailedPlatformProbeDoesNotAttemptCacheOperations(t *testing.T) {
 }
 
 func TestInstalledWorkerReadsCacheConfigurationFromItsRecordedHost(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	probes := newProbeExecutor([]probeAnswer{
 		{"XDG_CONFIG_HOME", 0, "/home/builder/.config/mbx"},
 		{"$HOME", 0, "/home/builder"},
@@ -364,6 +363,11 @@ func TestInstalledWorkerReadsCacheConfigurationFromItsRecordedHost(t *testing.T)
 	}
 	if !strings.Contains(*config, "50GB") {
 		t.Fatal(*config)
+	}
+	if !slices.ContainsFunc(probes.ran(), func(command string) bool {
+		return strings.Contains(command, "/home/builder/.config/mbx/config.toml")
+	}) {
+		t.Fatalf("%q", probes.ran())
 	}
 	if !all(probes.ran(), func(command string) bool { return strings.Contains(command, "builder@recorded-cache.test") }) {
 		t.Fatalf("%q", probes.ran())
@@ -486,8 +490,15 @@ func TestATargetRootInsideTheCacheIsRecordedWithoutASecondMount(t *testing.T) {
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	var mounts []core.AdditionalMount
+	// A Windows controller can share a Linux SSH host's cache, but not its
+	// own local host cache with a Linux container.
+	target := &core.TargetsTargetTemplate{
+		Kind:      core.TargetsTargetTemplateSshPodman,
+		SSH:       &core.SshTarget{Destination: "builder@linux.test", SSHArgs: []string{}},
+		Container: mbxContainer(nil),
+	}
 	session := mbxSession(stringPointer("/workspace/session-1"))
-	buildCache := MbxPrepare(podman(nil), &session, &mounts, probes.executor())
+	buildCache := MbxPrepare(target, &session, &mounts, probes.executor())
 	if buildCache == nil {
 		t.Fatal("a container session uses the build cache")
 	}
@@ -706,20 +717,32 @@ func resolvedEqual(left, right ResolvedBuildCache) bool {
 }
 
 func TestThePreviewReportsWhatTheCacheHasAlreadyDone(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	// Ahead of the configuration read, which tests the same `[ -f ]`.
 	answers := []probeAnswer{{
-		"tally.json", 0,
+		"/mnt/fast/mbx-cache/actions/savings/v1/tally.json", 0,
 		`{"version":1,"since_secs":1789824719,"builds":155,"cached_compilations":12050,"avoided_compiler_ns":6004997818721,"reflinked_bytes":47612059386}`,
 	}}
+	answers = append(answers, probeAnswer{"hel-home", 0, "/home/builder"})
+	answers = append(answers, probeAnswer{"hel-mbx-home", 0, "/home/builder"})
+	answers = append(answers, probeAnswer{"$resolved\" --version", 0, "/home/builder/.local/bin/mbx\nmbx 1.22.0"})
 	probes := newProbeExecutor(append(answers, nativeHost()...))
-	preview, err := PreviewBuildCache(configuredLocalMachine(t), probes.executor())
+	machine, err := core.UnmarshalMachineJSON([]byte(`{"kind": "ssh", "host": "linux.test", "user": "builder"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewBuildCache(machine, probes.executor())
 	if err != nil {
 		t.Fatalf("the host answers: %v", err)
 	}
 	if preview == nil {
-		t.Fatal("a local machine can hold a cache")
+		t.Fatal("an SSH machine can hold a cache")
+	}
+	if preview.MbxProfileFile == nil || *preview.MbxProfileFile != "~/.profile" {
+		t.Fatalf("profile file %v", preview.MbxProfileFile)
+	}
+	if !slices.ContainsFunc(probes.ran(), func(command string) bool { return strings.Contains(command, "/home/builder/.local/bin") }) {
+		t.Fatalf("%q", probes.ran())
 	}
 	want := core.BuildCacheStats{
 		Builds:             155,

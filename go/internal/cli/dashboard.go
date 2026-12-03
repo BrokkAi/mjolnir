@@ -25,6 +25,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -728,6 +729,21 @@ func (c *dashboardContext) refreshShutdownNotice() bool {
 // frame it is the one the focused pane would draw.
 func (c *dashboardContext) acknowledgeVisibleChats() {
 	panic("unported: mj-cli/src/dashboard.rs DashboardContext::acknowledge_visible_chats")
+}
+
+// conversationsOnScreen is the conversations the user is reading: those the
+// last frame drew plus the one the focused pane would draw. Nothing while a
+// modal covers them. Read receipts and the notification cards both follow
+// this set.
+func (c *dashboardContext) conversationsOnScreen() []string {
+	if c.login != nil {
+		return []string{}
+	}
+	sessions := slices.Clone(c.drawnChatSessions)
+	if chat := c.visibleChat(); chat != nil && !slices.Contains(sessions, chat.SessionID()) {
+		sessions = append(sessions, chat.SessionID())
+	}
+	return sessions
 }
 
 func (c *dashboardContext) acknowledgeChat(sessionID string) {

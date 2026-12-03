@@ -1088,8 +1088,8 @@ func TestTheSharedPreflightProbeHelperFramesLargeNoisyOutputFromARealShell(t *te
 }
 
 func TestManagedResourceIdentityArgsBuildContainerLabels(t *testing.T) {
-	instance := core.InstanceIdentity()
-	got := managedResourceIdentityArgs(managedResourceKindContainer, testSession)
+	instance := "test-instance"
+	got := managedResourceIdentityArgs(managedResourceKindContainer, testSession, instance)
 	want := []string{
 		"--label",
 		"dev.mj.session=018f9dd2-a3b4-7c8d-9000-123456789abc",

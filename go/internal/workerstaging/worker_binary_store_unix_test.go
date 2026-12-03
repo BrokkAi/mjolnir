@@ -1035,12 +1035,25 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 	temp := t.TempDir()
 	root := temp
 	storeMust(t, os.Mkdir(filepath.Join(root, "bin"), 0o777))
+	// These commands run inside the simulated Linux container even when the
+	// controller running this fixture is macOS.
+	sha256 := "/usr/bin/sha256sum"
+	if runtime.GOOS == "darwin" {
+		sha256 = "/usr/bin/shasum -a 256"
+	}
 	for _, shim := range []struct{ name, body string }{
 		{"podman", "#!/bin/sh\ncase $1 in exec) shift; if [ \"$1\" = --user ]; then shift 2; fi; shift; exec \"$@\";; cp) cp -- \"$2\" \"${3#*:}\" || exit $?; [ ! -e \"$HOME/fail-cp\" ];; *) exit 1;; esac\n"},
-		{"sha256sum", fmt.Sprintf("#!/bin/sh\necho hash >> '%s'\nexec /usr/bin/sha256sum \"$@\"\n", filepath.Join(root, "hashes"))},
+		{"uname", "#!/bin/sh\n[ \"$1\" = -s ] || exit 1\nprintf 'Linux\\n'\n"},
+		{"sha256sum", fmt.Sprintf("#!/bin/sh\necho hash >> '%s'\nexec %s \"$@\"\n", filepath.Join(root, "hashes"), sha256)},
 	} {
 		path := filepath.Join(root, "bin", shim.name)
 		storeMust(t, os.WriteFile(path, []byte(shim.body), 0o755))
+	}
+	if runtime.GOOS == "darwin" {
+		storeMust(t, os.WriteFile(filepath.Join(root, "bin/stat"),
+			[]byte("#!/bin/sh\nif [ \"$1\" = -c ] && [ \"$2\" = '%u:%g' ] && [ \"$3\" = -- ]; then shift 3; exec /usr/bin/stat -f '%u:%g' \"$@\"; fi\nexec /usr/bin/stat \"$@\"\n"), 0o755))
+		core.InstallFakeCommand(filepath.Join(root, "bin"), "chown",
+			"#!/bin/sh\nif [ \"$1\" = -R ] && [ \"$3\" = -- ]; then owner=$2; shift 3; exec /usr/sbin/chown -R -- \"$owner\" \"$@\"; fi\nexec /usr/sbin/chown \"$@\"\n")
 	}
 	id := "cccccccccccccccccccccccccccccccc"
 	containerID, err := core.ResourceName(id)

@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -384,7 +383,6 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				remotePreflightError:    wizard.remotePreflightError,
 				localChangesExcluded:    !rawProject,
 				reviewNotice:            reviewNotice,
-				sandboxOffer:            dashboard.sandboxOffer(wizard),
 			},
 			form,
 			surfaces,
@@ -803,8 +801,7 @@ type ReviewWizardView struct {
 	// conversion is present only when a move converts a local checkout into
 	// an isolated workspace, so the review can say what travels before the
 	// confirmation.
-	conversion   *core.RawConversionPreview
-	sandboxOffer *SandboxOffer
+	conversion *core.RawConversionPreview
 }
 
 // wizardsReviewCombo is a sub-agent selector drawn again on top after the rest of
@@ -958,16 +955,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if view.queue != nil {
 		lines = append(lines, blank, chat.RawLine(fmt.Sprintf("Queued prompts: %d", view.queue.count)))
 	}
-	sandboxRow := -1
-	if offer := view.sandboxOffer; offer != nil {
-		lines = append(lines, blank, chat.StyledLine(chat.ThemeGlyphs().Warning+" "+offer.warning, warning))
-		if offer.alternative != nil {
-			sandboxRow = len(lines)
-			lines = append(lines, blank)
-		} else {
-			lines = append(lines, chat.StyledLine("No compatible sandbox is available. Check Runtimes in Settings.", muted))
-		}
-	}
 	lines = append(lines, blank)
 	if canAttach {
 		lines = append(lines, chat.LineFrom(
@@ -995,7 +982,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 	}
 	lastControlRow := 0
-	for _, row := range []int{worktreeRow, sandboxRow, subagentRow, oracleRow, orchestratorsRow} {
+	for _, row := range []int{worktreeRow, subagentRow, oracleRow, orchestratorsRow} {
 		if row >= 0 {
 			lastControlRow = max(lastControlRow, row+1)
 		}
@@ -1020,7 +1007,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		return offsets[row]
 	}
 	worktreeRow = mapRow(worktreeRow)
-	sandboxRow = mapRow(sandboxRow)
 	subagentRow = mapRow(subagentRow)
 	oracleRow = mapRow(oracleRow)
 	orchestratorsRow = mapRow(orchestratorsRow)
@@ -1043,8 +1029,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		switch focused {
 		case WizardControlCreateManagedWorktree:
 			focusedRow = worktreeRow
-		case WizardControlUseSandboxedTarget:
-			focusedRow = sandboxRow
 		case WizardControlSubagents:
 			focusedRow = subagentRow
 		case WizardControlOracle:
@@ -1074,17 +1058,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			worktree.available,
 			&form.Form,
 			WizardControlCreateManagedWorktree,
-		)
-	}
-	if offer := view.sandboxOffer; sandboxRow >= 0 && offer != nil && offer.alternative != nil {
-		id := nthKey(config.Targets, *offer.alternative)
-		label := fmt.Sprintf("Use %s instead (sandboxed)", id)
-		row := viewport.Row(sandboxRow, 1)
-		buttonWidth := min(utf8.RuneCountInString(label)+4, dialogsMaxU16)
-		form.RenderActions(
-			frame,
-			uv.Rect(row.Min.X, row.Min.Y, min(buttonWidth, row.Dx()), row.Dy()),
-			[]chat.ButtonSpec[WizardControl]{{ID: WizardControlUseSandboxedTarget, Label: label, Enabled: true}},
 		)
 	}
 	if subagents != nil && orchestratorsRow >= 0 {
@@ -1708,7 +1681,6 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			queuedEntries:           queuedEntries,
 			preparedEntries:         preparedEntries,
 			conversion:              conversion,
-			sandboxOffer:            dashboard.sandboxOffer(wizard),
 		},
 		&wizard.form,
 		surfaces,

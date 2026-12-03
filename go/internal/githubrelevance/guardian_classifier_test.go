@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -278,7 +277,7 @@ func TestWolfOnnxMatchesPythonReferenceScores(t *testing.T) {
 	}
 	runtimeLibrary, ok := os.LookupEnv("MJ_ORT_TEST_LIB")
 	if !ok {
-		library, err := cachedCPULibrary(filepath.Join(core.DataDir(), "github-student-native"))
+		library, err := cachedCPULibrary(core.CurrentDataLayout().GithubStudentNativeDir())
 		if err != nil {
 			t.Fatalf("set MJ_ORT_TEST_LIB to the pinned ONNX Runtime shared library: %v", err)
 		}

@@ -141,7 +141,7 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 		t.Fatal(retained)
 	}
 	var reference core.EnvironmentValue = core.EnvironmentValueFromSecret{Value: "stored"}
-	scrubbed, err := loadSessionWith(connection, "scrubbed")
+	scrubbed, err := loadSessionWith(connection, "scrubbed", configuredSessionsRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 	if want := map[string]core.EnvironmentValue{"API_KEY": reference}; !maps.Equal(recorded.EnvironmentReferences, want) {
 		t.Fatalf("environment references %v, want %v", recorded.EnvironmentReferences, want)
 	}
-	untouched, err := loadSessionWith(connection, "other-target")
+	untouched, err := loadSessionWith(connection, "other-target", configuredSessionsRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 	if changed, err := scrubResolvedTargetSecretsIn(connection, &templates); err != nil || changed != 0 {
 		t.Fatalf("(%d, %v)", changed, err)
 	}
-	kept, err := loadSessionWith(connection, "later")
+	kept, err := loadSessionWith(connection, "later", configuredSessionsRoot())
 	if err != nil {
 		t.Fatal(err)
 	}

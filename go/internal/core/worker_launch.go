@@ -685,8 +685,22 @@ type ParkedMoveLaunch struct {
 
 func (p *ParkedMoveLaunch) UnmarshalJSON(data []byte) error {
 	type wire ParkedMoveLaunch
+	structType := reflect.TypeFor[ParkedMoveLaunch]()
+	// serde refuses a repeated field, null for every field that is not an
+	// Option, and an unknown or differently cased member
+	// (deny_unknown_fields).
+	known, _ := transcriptFields(structType)
+	if _, err := serdeObjectMembers(data, known); err != nil {
+		return err
+	}
+	if err := relayRequireKeys(data, structType, "operation_id"); err != nil {
+		return err
+	}
+	if err := workerLaunchRequireExactKeys(data, structType); err != nil {
+		return err
+	}
 	var decoded wire
-	if err := workerLaunchDecodeStrict(data, &decoded, "operation_id"); err != nil {
+	if err := workerLaunchDecodeStrict(data, &decoded); err != nil {
 		return err
 	}
 	*p = ParkedMoveLaunch(decoded)
