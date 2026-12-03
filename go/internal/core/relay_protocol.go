@@ -1577,6 +1577,7 @@ type RelayRequestRestartHarnessInPlace struct {
 	OperationID     string             `json:"operation_id"`
 	ExpectedStoreID string             `json:"expected_store_id"`
 	LaunchConfig    WorkerLaunchConfig `json:"launch_config"`
+	CandidateID     *string            `json:"candidate_id,omitempty"`
 }
 
 func (RelayRequestRestartHarnessInPlace) isRelayRequest() {}
@@ -3489,6 +3490,35 @@ type RelayErrorDetail interface {
 	isRelayErrorDetail()
 }
 
+// RelayErrorDetailReloadFailedAfterCommit: the in-place reload committed the
+// staged candidate, and the destination harness then failed to start.
+type RelayErrorDetailReloadFailedAfterCommit struct {
+	OperationID string `json:"operation_id"`
+}
+
+func (RelayErrorDetailReloadFailedAfterCommit) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of
+// RelayErrorDetailReloadFailedAfterCommit.
+func (v RelayErrorDetailReloadFailedAfterCommit) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailReloadFailedAfterCommit
+	return relayInternalJSON("kind", "reload_failed_after_commit", plain(v))
+}
+
+// UnmarshalJSON requires operation_id, as serde does. A bare null is a
+// no-op, as for any Go Unmarshaler; UnmarshalRelayErrorDetailJSON refuses it
+// before this runs, for want of a "kind".
+func (v *RelayErrorDetailReloadFailedAfterCommit) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
+	if err := relayRequireKeys(data, reflect.TypeFor[RelayErrorDetailReloadFailedAfterCommit](), "operation_id"); err != nil {
+		return err
+	}
+	type plain RelayErrorDetailReloadFailedAfterCommit
+	return json.Unmarshal(data, (*plain)(v))
+}
+
 type RelayErrorDetailDesynchronized struct {
 	RequestedAfter    uint64 `json:"requested_after"`
 	RequestedDigest   string `json:"requested_digest"`
@@ -3523,8 +3553,9 @@ func (v RelayErrorDetailStoreMismatch) MarshalJSON() ([]byte, error) {
 
 // relayErrorDetailVariants decodes each RelayErrorDetail variant by its wire name.
 var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetail, error){
-	"desynchronized": relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
-	"store_mismatch": relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
+	"reload_failed_after_commit": relayInternalVariant[RelayErrorDetailReloadFailedAfterCommit, RelayErrorDetail]("kind", false),
+	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
+	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
 }
 
 // UnmarshalRelayErrorDetailJSON decodes the serde-tagged form of RelayErrorDetail.

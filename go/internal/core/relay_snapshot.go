@@ -623,9 +623,10 @@ func (c *RelayCursor) UnmarshalJSON(data []byte) error {
 // in-place Move, bound to the relay's store_id. While present, queued
 // prompts and config entries are not promoted or claimed.
 type InPlaceMoveHold struct {
-	OperationID               string   `json:"operation_id"`
-	CapturedPendingCommandIDs []string `json:"captured_pending_command_ids"`
-	HarnessRestarted          bool     `json:"harness_restarted,omitempty"`
+	ReloadPhase               *InPlaceReloadPhase `json:"reload_phase,omitempty"`
+	OperationID               string              `json:"operation_id"`
+	CapturedPendingCommandIDs []string            `json:"captured_pending_command_ids"`
+	HarnessRestarted          bool                `json:"harness_restarted,omitempty"`
 }
 
 // UnmarshalJSON requires the fields serde requires; harness_restarted
@@ -3668,4 +3669,63 @@ func UnmarshalRelayCommandOutcomeJSON(data []byte) (RelayCommandOutcome, error) 
 		return nil, err
 	}
 	return value, nil
+}
+
+// InPlaceReloadPhaseKind names an InPlaceReloadPhase variant (serde tag
+// "phase", snake_case).
+type InPlaceReloadPhaseKind string
+
+const (
+	InPlaceReloadPhaseCommitted         InPlaceReloadPhaseKind = "committed"
+	InPlaceReloadPhaseStarted           InPlaceReloadPhaseKind = "started"
+	InPlaceReloadPhaseFailedAfterCommit InPlaceReloadPhaseKind = "failed_after_commit"
+)
+
+// InPlaceReloadPhase is how far a staged in-place reload has got (Rust enum
+// InPlaceReloadPhase, internally tagged by "phase"). Message is set only for
+// InPlaceReloadPhaseFailedAfterCommit.
+type InPlaceReloadPhase struct {
+	Phase   InPlaceReloadPhaseKind
+	Message string
+}
+
+// inPlaceReloadFailure is the content of the failed_after_commit phase.
+type inPlaceReloadFailure struct {
+	Message string `json:"message"`
+}
+
+// MarshalJSON writes serde's internally tagged form.
+func (p InPlaceReloadPhase) MarshalJSON() ([]byte, error) {
+	switch p.Phase {
+	case InPlaceReloadPhaseCommitted, InPlaceReloadPhaseStarted:
+		return relayInternalJSON("phase", string(p.Phase), nil)
+	case InPlaceReloadPhaseFailedAfterCommit:
+		return relayInternalJSON("phase", string(p.Phase), inPlaceReloadFailure{p.Message})
+	}
+	return nil, fmt.Errorf("unknown in-place reload phase %q", p.Phase)
+}
+
+// UnmarshalJSON reads serde's internally tagged form; failed_after_commit
+// requires its message.
+func (p *InPlaceReloadPhase) UnmarshalJSON(data []byte) error {
+	name, err := relaySplitInternal(data, "phase")
+	if err != nil {
+		return fmt.Errorf("decode InPlaceReloadPhase: %w", err)
+	}
+	switch kind := InPlaceReloadPhaseKind(name); kind {
+	case InPlaceReloadPhaseCommitted, InPlaceReloadPhaseStarted:
+		*p = InPlaceReloadPhase{Phase: kind}
+		return nil
+	case InPlaceReloadPhaseFailedAfterCommit:
+		var wire inPlaceReloadFailure
+		if err := relayRequireKeys(data, reflect.TypeFor[inPlaceReloadFailure](), "message"); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, &wire); err != nil {
+			return err
+		}
+		*p = InPlaceReloadPhase{Phase: kind, Message: wire.Message}
+		return nil
+	}
+	return fmt.Errorf("decode InPlaceReloadPhase: unknown variant %q", name)
 }

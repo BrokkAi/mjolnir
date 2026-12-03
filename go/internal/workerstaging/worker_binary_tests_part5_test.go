@@ -1271,3 +1271,63 @@ func TestWorkerURLOverridePrecedesBuildPinAndValidatesChecksum(t *testing.T) {
 		t.Fatal("unknown test case")
 	}
 }
+
+func TestReloadCandidateInstallAndCleanupLeaveLiveFilesIntact(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "test-session")
+	home := filepath.Join(dir, "home")
+	stage := filepath.Join(dir, "stage")
+	for _, path := range []string{root, home, stage} {
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		writeFixture(t, filepath.Join(root, name), []byte("live"))
+	}
+	writeFixture(t, filepath.Join(home, "config.toml"), []byte("live profile"))
+	writeFixture(t, filepath.Join(stage, "config.toml"), []byte("candidate profile"))
+	launch := filepath.Join(dir, "launch.json")
+	manifest := filepath.Join(dir, "manifest.json")
+	writeFixture(t, launch, []byte("candidate"))
+	writeFixture(t, manifest, []byte("manifest"))
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	if err := InstallReloadCandidate(core.ProcessExecutor{}, &locator, "test-session", root, "candidate", manifest, StagedWorkerProfile{
+		Launch:      launch,
+		Ownership:   launch,
+		Profile:     stage,
+		SharedLogin: nil,
+		SharedPaths: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	for _, name := range []string{"launch.json", "ownership.json", "manifest.json", "profile/config.toml"} {
+		info, err := os.Stat(filepath.Join(candidate, name))
+		if err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"launch.json", "ownership.json"} {
+		if got := readFixture(t, filepath.Join(root, name)); got != "live" {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+	if got := readFixture(t, filepath.Join(home, "config.toml")); got != "live profile" {
+		t.Fatal(got)
+	}
+	for _, unsafeID := range []string{"..", "/", "", "../worker", "a/b", "a\\b"} {
+		if err := RemoveReloadCandidate(core.ProcessExecutor{}, &locator, root, unsafeID); err == nil {
+			t.Fatalf("removed %q", unsafeID)
+		}
+	}
+	if err := RemoveReloadCandidate(core.ProcessExecutor{}, &locator, root, "candidate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+		t.Fatalf("the candidate is still there: %v", err)
+	}
+	if got := readFixture(t, filepath.Join(root, "launch.json")); got != "live" {
+		t.Fatal(got)
+	}
+}

@@ -27,10 +27,25 @@ func OracleLaunchEnabled(session *core.SessionRecord, ownsEnvironment bool, choi
 	return ownsEnvironment && len(session.EffectiveOracle(choices)) != 0
 }
 
-type WorkerFilePreparation int
+// WorkerFilePreparationKind names a WorkerFilePreparation variant.
+type WorkerFilePreparationKind int
+
+// WorkerFilePreparation is how a worker's files are prepared (Rust enum
+// WorkerFilePreparation). OperationID, ExpectedStoreID and CandidateID are
+// set only for WorkerFilePreparationStageCandidate.
+type WorkerFilePreparation struct {
+	Kind            WorkerFilePreparationKind
+	OperationID     string
+	ExpectedStoreID string
+	CandidateID     string
+}
 
 const (
-	WorkerFilePreparationInstall WorkerFilePreparation = iota
+	WorkerFilePreparationInstall WorkerFilePreparationKind = iota
+	// WorkerFilePreparationStageCandidate stages the profile privately as
+	// reload candidate CandidateID for in-place Move OperationID, without
+	// touching live files.
+	WorkerFilePreparationStageCandidate
 	// WorkerFilePreparationRefreshProfile restages the profile into a
 	// retained home, and replaces the worker binary when the retained
 	// worker's build differs.
