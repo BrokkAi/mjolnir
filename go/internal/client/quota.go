@@ -44,6 +44,11 @@ func AntigravityPoolOfWindow(window *QuotaWindow) (AntigravityQuotaPool, bool) {
 	return core.AntigravityQuotaPoolOfScope(*window.ModelScope)
 }
 
+// WeeklyPeriodSeconds is the length of a weekly allowance, in seconds: the
+// longest stretch over which consumption of one weekly window is a single
+// cycle.
+const WeeklyPeriodSeconds int64 = 7 * 24 * 60 * 60
+
 // QuotaWindow is a quota window reported by a harness.
 type QuotaWindow struct {
 	Label            string `json:"label"`
@@ -78,7 +83,7 @@ func (w *QuotaWindow) IsWeeklyPeriod() bool {
 		return false
 	}
 	if w.DurationSeconds != nil {
-		return *w.DurationSeconds == 7*24*60*60
+		return *w.DurationSeconds == WeeklyPeriodSeconds
 	}
 	switch asciiLowercase(w.Label) {
 	case "week", "weekly", "7d":
@@ -97,7 +102,7 @@ func (w *QuotaWindow) IsWeeklyOrLonger() bool {
 		}
 	}
 	return isWeeklyQuotaWindow(label) ||
-		(w.DurationSeconds != nil && *w.DurationSeconds >= 7*24*60*60)
+		(w.DurationSeconds != nil && *w.DurationSeconds >= WeeklyPeriodSeconds)
 }
 
 // QuotaSnapshot is what the daemon publishes about quota. The daemon is the
@@ -407,7 +412,7 @@ func (q *ProfileQuota) FableWeeklyWindow() *QuotaWindow {
 	for i := range q.Windows {
 		window := &q.Windows[i]
 		if window.ModelScope != nil && *window.ModelScope == "fable" &&
-			window.DurationSeconds != nil && *window.DurationSeconds == 7*24*60*60 {
+			window.DurationSeconds != nil && *window.DurationSeconds == WeeklyPeriodSeconds {
 			return window
 		}
 	}

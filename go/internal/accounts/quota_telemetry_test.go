@@ -431,10 +431,43 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	expect(crossing, 0, 4000, some(500, true))
 	expect(crossing, 3500, 4000, some(250, false))
 	expect(crossing, 0, 3000, nil)
-	// A deadline already past at the earlier probe leaves the interval
-	// unattributable; counting the later reading would repeat old use.
+	// A counter left standing after its own deadline is no reading: it
+	// cannot end an interval, so only the use before it is measured and the
+	// elapsed part of the span is partial; with nothing before it, nothing is
+	// measurable.
 	stale := []client.ProfileQuota{week(4000, 40, reset), week(8000, 5, afterReset)}
 	expect(stale, 4000, 8000, nil)
+	standing := []client.ProfileQuota{
+		week(0, 10, reset),
+		week(2000, 15, reset),
+		week(4000, 20, reset),
+	}
+	expect(standing, 0, 4000, some(500, true))
+	expect(standing, 3000, 4000, nil)
+	// Probes more than one weekly period apart hide whole cycles, so the
+	// interval between them is not interpolated.
+	weekS := client.WeeklyPeriodSeconds
+	far := at(T + 3*weekS)
+	apart := []client.ProfileQuota{week(0, 10, far), week(weekS+1, 40, far)}
+	expect(apart, 0, weekS+1, nil)
+	exactly := []client.ProfileQuota{week(0, 10, far), week(weekS, 40, far)}
+	expect(exactly, 0, weekS, some(3000, false))
+	// The report's span ends at an inclusive millisecond: a completed hour's
+	// last second counts, so a probe pair across the next hour's start still
+	// measures it.
+	hourMs := int64(3_600_000)
+	hourStartMs := telemetryDivEuclid(T*1000, hourMs)*hourMs + hourMs
+	since, until := weeklyUsageSpan(hourStartMs, hourStartMs+hourMs-1)
+	if since != hourStartMs/1000 || until != hourStartMs/1000+3600 {
+		t.Fatalf("span (%d, %d)", since, until)
+	}
+	lastSecond := []client.ProfileQuota{
+		telemetrySampleReport("p1", uint64(until-1), nil, &telemetryRemaining{remaining: 90, reset: steady}),
+		telemetrySampleReport("p1", uint64(until), nil, &telemetryRemaining{remaining: 80, reset: steady}),
+	}
+	if got, ok := WeeklyConsumptionOver(lastSecond, since, until); !ok || got.BasisPoints != 1000 || !got.Partial {
+		t.Fatalf("last second = (%+v, %v)", got, ok)
+	}
 
 	// A deadline that moved before it elapsed is provider jitter, and a fall
 	// in use with the same deadline is a top-up: neither is use.

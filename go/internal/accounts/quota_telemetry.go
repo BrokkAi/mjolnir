@@ -640,17 +640,18 @@ func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication)
 }
 
 // WeeklyQuotaUsage is each profile's unscoped weekly quota consumed over
-// sinceMs..untilMs, read from `quota_history`. Blocking: one bracketing read
+// sinceMs..=untilMs (the report's inclusive span), read from
+// `quota_history`. Blocking: one bracketing read
 // per profile. A profile with no identity, no measurable weekly reading or
 // an unreadable history yields nil, never zero (a failed read is logged).
 func WeeklyQuotaUsage(profiles []QuotaUsageProfile, sinceMs, untilMs int64) []core.ProfileQuotaUsage {
-	since, until := telemetryDivEuclid(sinceMs, 1000), telemetryDivEuclid(untilMs, 1000)
+	since, until := weeklyUsageSpan(sinceMs, untilMs)
 	usage := make([]core.ProfileQuotaUsage, 0, len(profiles))
 	for _, profile := range profiles {
 		var consumed *uint64
 		partial := false
 		if profile.CacheIdentity != nil && since >= 0 && until >= 0 {
-			history, err := store.LoadQuotaHistoryBracketing(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until), HasWeeklyReading)
+			history, err := store.LoadQuotaHistoryBracketing(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until), uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
 			if err != nil {
 				slog.Warn("could not read the stored quota probes for the usage report",
 					"profile_id", profile.ProfileID, "error", err.Error())
@@ -670,6 +671,18 @@ func WeeklyQuotaUsage(profiles []QuotaUsageProfile, sinceMs, untilMs int64) []co
 	return usage
 }
 
+// weeklyUsageSpan is a report span in whole seconds, since inclusive and
+// until exclusive, from the report's millisecond bounds, whose untilMs is
+// inclusive: a completed hour ends at HH:59:59.999, and its last second must
+// count.
+func weeklyUsageSpan(sinceMs, untilMs int64) (int64, int64) {
+	until := telemetryDivEuclid(untilMs, 1000)
+	if until < math.MaxInt64 {
+		until++
+	}
+	return telemetryDivEuclid(sinceMs, 1000), until
+}
+
 // telemetryDivEuclid is Rust's i64::div_euclid for a positive divisor.
 func telemetryDivEuclid(value, divisor int64) int64 {
 	quotient := value / divisor
@@ -681,7 +694,9 @@ func telemetryDivEuclid(value, divisor int64) int64 {
 
 // weeklyReading is the unscoped weekly reading of a successful probe: the
 // one interpretation both the history reader's edge search and the
-// measurement use.
+// measurement use. A reading whose own reset time has passed describes no
+// live weekly window (the provider has not yet reported the next one), so it
+// is not a reading.
 func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
 	if probe.Error != nil {
 		return samplePoint{}, false
@@ -691,11 +706,15 @@ func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
 		if !window.IsWeeklyPeriod() {
 			continue
 		}
+		ts := quotaRowTimestamp(probe)
+		if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= ts {
+			return samplePoint{}, false
+		}
 		used, ok := windowUsedPct(window)
 		if !ok {
 			return samplePoint{}, false
 		}
-		return samplePoint{ts: quotaRowTimestamp(probe), usedPct: used, resetsAt: window.ResetsAtEpochSeconds}, true
+		return samplePoint{ts: ts, usedPct: used, resetsAt: window.ResetsAtEpochSeconds}, true
 	}
 	return samplePoint{}, false
 }
@@ -718,21 +737,24 @@ type WeeklyConsumption struct {
 	Partial bool
 }
 
-// WeeklyConsumptionOver is the weekly quota consumed over since..=until
-// (epoch seconds), estimated from the probes around and inside the span
-// (Rust's weekly_consumption).
+// WeeklyConsumptionOver is the weekly quota consumed over since..until
+// (epoch seconds, until exclusive), estimated from the probes around and
+// inside the span (Rust's weekly_consumption).
 //   - Consecutive probes that both read the unscoped weekly window give the
 //     used-percent growth between them; an interval crossing a span edge
 //     counts in proportion to the part inside, as if use were even, which
 //     can over- or under-count that edge.
-//   - When the weekly deadline fell inside the interval (prev < old deadline
-//     <= cur) and the next deadline is later, only the later reading counts,
-//     spread from the old deadline to that probe. What was used before the
-//     reset is lost, so that part of the span is not covered.
+//   - A probe whose own reset time has passed is no reading (weeklyReading),
+//     so a counter left standing after its deadline is never an endpoint.
+//   - When the weekly deadline fell inside the interval (the old deadline is
+//     at or before the later probe) and the next deadline is later, only the
+//     later reading counts, spread from the old deadline to that probe. What
+//     was used before the reset is lost, so that part of the span is not
+//     covered.
 //   - Intervals that cannot be read as use count for nothing and are not
 //     covered: a deadline that moved without elapsing (provider jitter), a
-//     deadline already past at the previous probe, and a fall in use with
-//     no reset.
+//     fall in use with no reset, and probes more than one weekly period
+//     apart, which hide whole allowance cycles.
 //   - Nothing is extrapolated before the first reading or past the last, so
 //     a span ending now is partial.
 //
@@ -758,7 +780,7 @@ func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (W
 	consumedPct := 0.0
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
-		if cur.ts <= prev.ts {
+		if cur.ts <= prev.ts || cur.ts-prev.ts > client.WeeklyPeriodSeconds {
 			continue
 		}
 		var from int64
@@ -768,8 +790,9 @@ func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (W
 			(*cur.resetsAt-*prev.resetsAt > resetShiftToleranceSeconds || *cur.resetsAt-*prev.resetsAt < -resetShiftToleranceSeconds):
 			old := *prev.resetsAt
 			// A reset happened between the probes only if the old deadline
-			// fell inside the interval; otherwise the use cannot be split.
-			if !(prev.ts < old && old <= cur.ts) {
+			// (after the earlier probe, which weeklyReading ensures) fell by
+			// the later one; otherwise the use cannot be split.
+			if old > cur.ts {
 				continue
 			}
 			from, used = old, cur.usedPct

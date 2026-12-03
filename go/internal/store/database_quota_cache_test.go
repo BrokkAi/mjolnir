@@ -259,9 +259,9 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 		}
 		return false
 	}
-	times := func(since, until uint64) []uint64 {
+	times := func(since, until, reach uint64) []uint64 {
 		t.Helper()
-		history, err := quotaCacheHistoryBracketing(connection, "a", "test", since, until, weekly)
+		history, err := quotaCacheHistoryBracketing(connection, "a", "test", since, until, reach, weekly)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -272,20 +272,29 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 		return times
 	}
 	for _, c := range []struct {
-		since, until uint64
-		want         []uint64
+		since, until, reach uint64
+		want                []uint64
 	}{
-		// Probes at the span's own edges are inside it, and in-range probes
-		// of every kind stay for the caller to skip.
-		{100, 200, []uint64{10, 100, 150, 200, 250}},
-		{101, 199, []uint64{100, 150, 200}},
+		// Probes at the span's start are inside it, those at its exclusive
+		// end are the after edge, and in-range probes of every kind stay for
+		// the caller to skip.
+		{100, 201, 1000, []uint64{10, 100, 150, 200, 250}},
+		{101, 200, 1000, []uint64{100, 150, 200}},
 		// An edge with no readable probe beyond it is simply absent.
-		{5, 300, []uint64{10, 50, 90, 95, 100, 150, 200, 210, 220, 250, 260}},
-		{300, 400, []uint64{260}},
-		{60, 80, []uint64{10, 100}},
+		{5, 301, 1000, []uint64{10, 50, 90, 95, 100, 150, 200, 210, 220, 250, 260}},
+		{300, 400, 1000, []uint64{260}},
+		{60, 80, 1000, []uint64{10, 100}},
+		// A readable probe beyond the reach is not used, however near the
+		// nearest readable one inside it is; within the reach it still is.
+		// The reach bounds are inclusive.
+		{100, 201, 40, []uint64{100, 150, 200}},
+		{100, 201, 49, []uint64{100, 150, 200, 250}},
+		{100, 201, 90, []uint64{10, 100, 150, 200, 250}},
+		{60, 80, 50, []uint64{10, 100}},
+		{60, 80, 49, []uint64{100}},
 	} {
-		if got := times(c.since, c.until); !reflect.DeepEqual(got, c.want) {
-			t.Fatalf("%d..=%d: %v, want %v", c.since, c.until, got, c.want)
+		if got := times(c.since, c.until, c.reach); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%d..%d reach %d: %v, want %v", c.since, c.until, c.reach, got, c.want)
 		}
 	}
 }
