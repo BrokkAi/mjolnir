@@ -125,12 +125,12 @@ while True:
 `
 
 // guardianScriptedSession is a scripted session: its command sender, its
-// events, the end of its runtime (abort ends it, and ended then carries its
-// result), and its turn context.
+// events, the end of its runtime (abort ends it and returns once it has
+// returned, and ended then carries its result), and its turn context.
 type guardianScriptedSession struct {
 	requests chan CommandRequest
 	events   <-chan core.RuntimeEvent
-	abort    context.CancelFunc
+	abort    func()
 	ended    <-chan error
 	context  *transcript.TurnContext
 }
@@ -193,10 +193,29 @@ func startScriptedHarness(
 	requests := make(chan CommandRequest, 4)
 	eventsQueue := newRuntimeEventQueue(256)
 	events := eventsQueue.receiver()
-	ctx, abort := context.WithCancel(context.Background())
-	t.Cleanup(abort)
+	ctx, shutdown := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
-	go func() { ended <- runWithGuardian(ctx, spec, requests, eventsQueue, endpoint) }()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		ended <- runWithGuardian(ctx, spec, requests, eventsQueue, endpoint)
+	}()
+	// Rust's abort drops the runtime, and its kill_on_drop bridge with it,
+	// before the harness hears anything more. A Go runtime lets go of its
+	// bridge only by returning: its shutdown first answers the permission
+	// the harness still waits on, which the harness records in root, and
+	// runBridge reaps the harness before runWithGuardian returns. So abort
+	// waits for that return, and the cleanup runs it before the earlier
+	// cleanup that removes root: nothing this session started writes there
+	// after abort.
+	abort := func() {
+		shutdown()
+		testSupportWaitFor("the aborted runtime to return", func() struct{} {
+			<-returned
+			return struct{}{}
+		})
+	}
+	t.Cleanup(abort)
 	requests <- CommandRequestPrompt{RequestID: "turn", Prompt: []schema.ContentBlock{acpFeaturesText("tidy up the repository")}}
 	return guardianScriptedSession{requests: requests, events: events, abort: abort, ended: ended, context: turnContext}
 }
