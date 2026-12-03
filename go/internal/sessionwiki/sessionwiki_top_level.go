@@ -83,6 +83,16 @@ func (s *topLevelSnapshot) resolveNativeSessionID(idOrPrefix string) (string, bo
 	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::resolve_native_session_id")
 }
 
+func (s *topLevelSnapshot) exactNativeSessionID(id string) (string, bool) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::exact_native_session_id")
+}
+
+// nativeSessionIDs is the Mjolnir ids of the top-level sessions whose native
+// id is id or, for a dashed UUID prefix, starts with it.
+func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
+	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::native_session_ids")
+}
+
 // knownTopLevel is the top-level session Mjolnir records under idOrPrefix
 // or a prefix only it has, whether or not SessionWiki has indexed it yet.
 func (s *topLevelSnapshot) knownTopLevel(idOrPrefix string) (string, bool) {
