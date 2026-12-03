@@ -82,6 +82,17 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Evidence: `podman run` checks on this host; `mise.toml` line 79 in this repository and line 58 in `/home/jonathan/Projects/bifrost`.
 
 
+- Observation (Prototype B, partial): measurements so far support append-offset.
+  - **Codex:** the rollout JSONL grew by appends: 22,712 and 13,556 new bytes per turn, against totals of 209,244 and 222,800. No `.jsonl.zst` rollout appeared.
+  - **DSH:** its zstd-compressed session log grew by appends, while its small `sessions/<id>.json` was atomically replaced each turn (75–118 KB). Append-offset sends 77–119 KB per turn against totals of 91–138 KB, mostly that JSON file.
+  - **Antigravity:** its two transcript JSONLs grew by appends. Its SQLite writes sit in the WAL, so the online backup is the transferable artifact. It grew 512 KiB to 704 KiB over three turns, sent whole each time.
+  - **DSH recovery:** it resumed from a live copy with a fresh worker and recalled the established fact. The existing restart continuation started re-running the interrupted turn, which is expected, not a command replay.
+  - **Not yet measured:** Claude (the largest files), Grok, Kimi and mcode. Codex, OpenCode, Antigravity and Muse recovery were inconclusive because of driver defects.
+  Evidence: `.mj/agents/694b966e1bdcd30cb5a1d60c9feb3293/findings.md` and its trace directories.
+
+- Observation: DSH's session log is zstd-compressed (`.jsonl.zstd`), so "trim to the last complete line" doesn't apply as written. The equivalent rule for a compressed log is to trim to the last complete frame. DSH resumed from an untrimmed live copy in Prototype B.
+  Evidence: as above.
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume and recovery after target loss all use it, and bundle export uses its Git part. No separate snapshot path exists.
