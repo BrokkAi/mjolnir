@@ -8116,7 +8116,9 @@ fn staging_and_sync_skip_non_directory_skill_roots() {
     }
 }
 
-#[cfg(unix)]
+// macOS filesystems reject non-UTF-8 names with EILSEQ, so the names this test
+// needs can only exist where the platform allows arbitrary bytes.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn non_utf8_skill_names_stage_and_sync_without_blocking_valid_skills() {
     use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};

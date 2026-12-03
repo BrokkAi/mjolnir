@@ -1832,7 +1832,9 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    // macOS filesystems reject non-UTF-8 names with EILSEQ, so the names this
+    // test needs can only exist where the platform allows arbitrary bytes.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn non_utf8_skills_entries_are_skipped_without_losing_valid_skills() {
         use std::os::unix::ffi::OsStringExt;
