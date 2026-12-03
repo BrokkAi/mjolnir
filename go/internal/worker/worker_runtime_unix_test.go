@@ -1702,6 +1702,42 @@ func exerciseTimedOutPreparationWriterRefusal(
 	}
 }
 
+// changeWaitPass is the goroutine ID of the release watcher the running
+// waitForChange started for its current pass (each pass starts one and joins
+// it before the next), or "" when none runs, and whether waitForChange is
+// parked in its select. A new watcher ID with the wait parked means the wait
+// looked at its inputs again and found nothing to report.
+func changeWaitPass() (watcher string, parked bool) {
+	buffer := make([]byte, 1<<20)
+	n := runtime.Stack(buffer, true)
+	for n == len(buffer) {
+		buffer = make([]byte, 2*len(buffer))
+		n = runtime.Stack(buffer, true)
+	}
+	const wait = "github.com/BrokkAi/mjolnir/go/internal/worker.waitForChange("
+	const created = "created by github.com/BrokkAi/mjolnir/go/internal/worker.waitForChange in goroutine "
+	waitGoroutine := ""
+	stacks := strings.Split(string(buffer[:n]), "\n\n")
+	for _, stack := range stacks {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(stack, wait) && !strings.Contains(stack, created) {
+			id, _, _ := strings.Cut(strings.TrimPrefix(header, "goroutine "), " ")
+			waitGoroutine = id
+			parked = strings.Contains(header, "[select")
+		}
+	}
+	if waitGoroutine == "" {
+		return "", false
+	}
+	for _, stack := range stacks {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(stack, created+waitGoroutine+"\n") || strings.HasSuffix(stack, created+waitGoroutine) {
+			watcher, _, _ = strings.Cut(strings.TrimPrefix(header, "goroutine "), " ")
+		}
+	}
+	return watcher, parked
+}
+
 func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	root := t.TempDir()
 	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
@@ -1757,7 +1793,12 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 		body, err := waitForChange(ctx, relay, preparation, nil, &feed, &guardianGeneration, state.LatestOrdinal, &digest)
 		result <- waited{body, err}
 	}()
-	awaitGoroutineParkedIn(t, "the change wait", "worker.waitForChange(")
+	var firstPass string
+	awaitAbortCondition(t, "the change wait", func() bool {
+		var parked bool
+		firstPass, parked = changeWaitPass()
+		return firstPass != "" && parked
+	})
 	select {
 	case returned := <-result:
 		t.Fatalf("wait returned before socket creation: %+v", returned)
@@ -1770,10 +1811,24 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The publication alone changes nothing the wait reports: the wait must
-	// subscribe to the new endpoint's generation changes, which the queued
-	// request below makes. Had the publication ended the wait, its answer
-	// would not report the queue change.
+	// Consume the publication without a queued request: the wait takes the
+	// preparation change, adopts the new endpoint and waits again, which a
+	// new pass (a new release watcher) parked in its select shows. Had the
+	// publication alone ended the wait, the result would arrive instead.
+	awaitAbortCondition(t, "the change wait to take the publication and wait again", func() bool {
+		select {
+		case returned := <-result:
+			t.Fatalf("empty socket publication changed state: %+v", returned)
+		default:
+		}
+		pass, parked := changeWaitPass()
+		return pass != "" && pass != firstPass && parked
+	})
+	select {
+	case returned := <-result:
+		t.Fatalf("empty socket publication changed state: %+v", returned)
+	default:
+	}
 	if _, err := endpoint.enqueue(core.SubagentToolRequest{
 		RequestID:   "lazy-queue",
 		CreatedAtMs: 1,
