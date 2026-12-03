@@ -2086,7 +2086,6 @@ impl Controller {
                     bail!("Could not establish the existing environment for session {session_id}: {error:#}. Everything was kept. Retry Resume when the target is reachable.");
                 }
                 ResumeEnvironment::Absent => {
-                    if previous.checkpoint.is_none() {
                         let record = self.state.sessions.get_mut(session_id).context("session disappeared")?;
                         // Presentation loses the absent target; the environment
                         // ledger retains all physical ownership for explicit Destroy.
@@ -2095,13 +2094,15 @@ impl Controller {
                         record.updated_at = now();
                         let reason = format!("The target is confirmed absent and this session has no checkpoint. Run `mj destroy --session {session_id}` to clean its remaining resources, or restore another recovery archive.");
                         record.last_error = Some(reason.clone());
-                        crate::database::save_lifecycle_session(record)?;
-                        self.retire_dead_in_place_move_after_full_restore(
-                            session_id,
-                            "The target is confirmed absent and this session has no checkpoint, so its in-place Move was cancelled.",
-                        )?;
-                        bail!("{reason}");
-                    }
+                        if !crate::database::save_lost_if_no_checkpoint(record)? {
+                            *record = previous.clone();
+                        } else {
+                            self.retire_dead_in_place_move_after_full_restore(
+                                session_id,
+                                "The target is confirmed absent and this session has no checkpoint, so its in-place Move was cancelled.",
+                            )?;
+                            bail!("{reason}");
+                        }
                 },
             }
         }

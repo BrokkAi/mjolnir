@@ -3278,6 +3278,7 @@ impl Controller {
             session_id,
             session.checkpoint.as_deref(),
         )?;
+        remove_session_mirror_data(session_id)?;
         mj_core::attachment::AttachmentStore::controller(session_id)?
             .remove_session_data()
             .context("remove session image attachments")?;
@@ -3691,6 +3692,7 @@ impl Controller {
                         );
                     }
                 }
+                remove_session_mirror_data(session_id)?;
                 mj_core::attachment::AttachmentStore::controller(session_id)?
                     .remove_session_data()
                     .context("remove session image attachments")?;
@@ -3867,6 +3869,17 @@ pub fn has_nothing_to_checkpoint(session: &SessionRecord) -> bool {
     }
 }
 
+fn remove_session_mirror_data(session_id: &str) -> Result<()> {
+    let path = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
+    match std::fs::remove_dir_all(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("remove session mirror {}", path.display()))
+        }
+    }
+}
+
 fn finish_retired_session_destroy(session_id: &str) -> Result<()> {
     let checkpoint = crate::database::load_session_checkpoint(session_id)?;
     super::checkpoint::remove_session_checkpoint_archives(
@@ -3874,6 +3887,7 @@ fn finish_retired_session_destroy(session_id: &str) -> Result<()> {
         session_id,
         checkpoint.as_ref(),
     )?;
+    remove_session_mirror_data(session_id)?;
     mj_core::attachment::AttachmentStore::controller(session_id)?
         .remove_session_data()
         .context("remove retired-harness session image attachments")?;

@@ -6,6 +6,70 @@ use mj_github_relevance::guardian_classifier::{GuardianClassifier, GuardianStage
 use mj_github_watch::service::{GithubWatchHost, GithubWatchSnapshot};
 use std::{future::Future, pin::Pin, time::Instant};
 
+fn sweep_session_mirrors(
+    root: &std::path::Path,
+    started: SystemTime,
+    sessions: &std::collections::BTreeSet<String>,
+    referenced: &std::collections::BTreeSet<(String, String)>,
+) -> Result<()> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for session in entries {
+        let session = session?;
+        if !session.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(session_id) = session.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !sessions.contains(&session_id) {
+            if session.metadata()?.modified()? < started {
+                std::fs::remove_dir_all(session.path())?;
+            }
+            continue;
+        }
+        for build in std::fs::read_dir(session.path())? {
+            let build = build?;
+            if !build.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(build_dir) = build.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if build_dir != mj_core::config::SESSION_MIRROR_LIVE_DIR
+                && !referenced.contains(&(session_id.clone(), build_dir))
+                && build.metadata()?.modified()? < started
+            {
+                std::fs::remove_dir_all(build.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn session_mirror_sweep_keeps_referenced_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["keep", "old", mj_core::config::SESSION_MIRROR_LIVE_DIR] {
+        std::fs::create_dir_all(dir.path().join("session").join(name)).unwrap();
+    }
+    let started = SystemTime::now() + Duration::from_secs(1);
+    std::fs::create_dir_all(dir.path().join("orphan/live")).unwrap();
+    let sessions = ["session".to_string()].into_iter().collect();
+    let referenced = [("session".to_string(), "keep".to_string())]
+        .into_iter()
+        .collect();
+    sweep_session_mirrors(dir.path(), started, &sessions, &referenced).unwrap();
+    assert!(!dir.path().join("orphan").exists());
+    assert!(dir.path().join("session/keep").exists());
+    assert!(!dir.path().join("session/old").exists());
+    assert!(dir.path().join("session/live").exists());
+}
+
 impl GithubWatchHost for RuntimeState {
     fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
         let projection = self.controller_projection();
@@ -484,6 +548,16 @@ pub(super) async fn run_daemon_runtime(
             );
         })
     };
+    let mirror_sweep = mj_core::runtime::spawn_blocking(move || {
+        if let Err(error) = (|| -> Result<()> {
+            let snapshot = mj_controller::database::session_mirror_sweep_snapshot()?;
+            let layout = mj_core::config::DataLayout::current();
+            let path = layout.session_mirror_build_dir("", "");
+            sweep_session_mirrors(&path, started, &snapshot.sessions, &snapshot.builds)
+        })() {
+            tracing::warn!(error = %format!("{error:#}"), "session mirror sweep failed");
+        }
+    });
     // Host snapshot cache 48-hour expiry sweep and timer. Holds no daemon
     // handoff admission; stops on cancellation and rebuilds from SQLite rows
     // at the next daemon startup.
@@ -1322,6 +1396,11 @@ pub(super) async fn run_daemon_runtime(
             tombstone_sweep.await.map_err(anyhow::Error::new),
         );
     }
+    epilogue.record(
+        &mut outcome,
+        "join session mirror sweep",
+        mirror_sweep.await.map_err(anyhow::Error::new),
+    );
     epilogue.record(
         &mut outcome,
         "join checkpoint leftover sweep",

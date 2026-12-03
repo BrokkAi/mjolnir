@@ -121,14 +121,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.sqlite");
         let db = open(&path).unwrap();
-        db.execute_batch("DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version=171; PRAGMA user_version=170;").unwrap();
+        db.execute_batch("DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=171; PRAGMA user_version=170;").unwrap();
         drop(db);
         forget_verified_schema(&path);
         let db = open(&path).unwrap();
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 171);
+        assert_eq!(version, super::super::SCHEMA_VERSION);
         let floor: i64 = db
             .query_row(
                 "SELECT minimum_compatible_version FROM schema_compatibility WHERE singleton=1",

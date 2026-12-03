@@ -1433,7 +1433,11 @@ fn refuse_adoption_with(
     );
     let previous_error = super::events::previous_session_error(&tx, &current.id)?;
     current.target = None;
-    current.state = SessionState::Lost;
+    current.state = if super::session_mirrors::has_checkpoint_with(&tx, &current.id)? {
+        SessionState::Error
+    } else {
+        SessionState::Lost
+    };
     current.last_error = Some(match current.last_error {
         Some(previous) => format!("{previous}\n{detail}"),
         None => detail.to_owned(),
@@ -2051,21 +2055,22 @@ pub(super) fn mark_session_target_missing_if_current_to(
         return Ok(None);
     }
     let previous_error = super::events::previous_session_error(&tx, session_id)?;
+    let has_checkpoint = super::session_mirrors::has_checkpoint_with(&tx, session_id)?;
     let changed = tx.execute(
         "UPDATE sessions
-         SET state = CASE
-                 WHEN EXISTS(
-                     SELECT 1 FROM session_checkpoints
-                     WHERE session_checkpoints.session_id = sessions.session_id
-                 ) THEN 'error'
-                 ELSE 'lost'
-             END,
+         SET state = CASE WHEN ?5 THEN 'error' ELSE 'lost' END,
              last_error = ?2,
              updated_at = ?3
          WHERE session_id = ?1
            AND (?4 IS NULL OR updated_at = ?4)
            AND state IN ('running', 'disconnected')",
-        params![session_id, detail, updated_at, observed_updated_at],
+        params![
+            session_id,
+            detail,
+            updated_at,
+            observed_updated_at,
+            has_checkpoint
+        ],
     )?;
     ensure!(changed <= 1, "updated {changed} sessions for {session_id}");
     let state = if changed == 1 {
@@ -2579,6 +2584,28 @@ pub(super) fn save_lifecycle_session_to(path: &Path, session: &SessionRecord) ->
     Ok(())
 }
 
+/// Mark an absent session lost only if neither checkpoint form exists at commit.
+pub fn save_lost_if_no_checkpoint(session: &SessionRecord) -> Result<bool> {
+    let session = session.clone();
+    submit_database_write("mark absent session lost", move |connection| {
+        save_lost_if_no_checkpoint_with(connection, &session)
+    })
+}
+
+fn save_lost_if_no_checkpoint_with(
+    connection: &mut Connection,
+    session: &SessionRecord,
+) -> Result<bool> {
+    validate_session_record(session)?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if super::session_mirrors::has_checkpoint_with(&tx, &session.id)? {
+        return Ok(false);
+    }
+    update_lifecycle_fields(&tx, session)?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Settle teardown and archive failed children in the same owner transaction.
 pub fn save_startup_cleanup_outcome(session: &SessionRecord, archive: bool) -> Result<()> {
     let session = session.clone();
@@ -2843,6 +2870,84 @@ mod ownership_tests {
             .unwrap(),
             stopped
         );
+    }
+
+    #[test]
+    fn session_mirror_loss_writers_preserve_checkpoints() {
+        for kind in ["none", "mirror", "legacy"] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("store.sqlite");
+            let mut session = super::super::tests::session("session", "project");
+            session.state = SessionState::Disconnected;
+            session.native_session_id = None;
+            session.checkpoint = None;
+            save_session_to(&path, &session).unwrap();
+            let mut connection = open(&path).unwrap();
+            if kind == "mirror" {
+                connection.execute("INSERT INTO session_mirrors VALUES ('session', 1, 1, 'now', 'build', '{}')", []).unwrap();
+            } else if kind == "legacy" {
+                connection.execute("INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('session', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1)", []).unwrap();
+            }
+            let mut lost = session.clone();
+            lost.state = SessionState::Lost;
+            lost.target = None;
+            assert_eq!(
+                save_lost_if_no_checkpoint_with(&mut connection, &lost).unwrap(),
+                kind == "none"
+            );
+            let state: String = connection
+                .query_row(
+                    "SELECT state FROM sessions WHERE session_id='session'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                state,
+                if kind == "none" {
+                    "lost"
+                } else {
+                    "disconnected"
+                }
+            );
+            connection
+                .execute(
+                    "UPDATE sessions SET state='disconnected' WHERE session_id='session'",
+                    [],
+                )
+                .unwrap();
+            let expected = if kind == "none" {
+                SessionState::Lost
+            } else {
+                SessionState::Error
+            };
+            assert_eq!(
+                mark_session_target_missing_to(&path, "session", "absent", "now").unwrap(),
+                Some(expected)
+            );
+            connection
+                .execute(
+                    "UPDATE sessions SET state='disconnected' WHERE session_id='session'",
+                    [],
+                )
+                .unwrap();
+            let current = super::super::state_io::load_session_with(
+                &connection,
+                "session",
+                &crate::database::state_io::configured_sessions_root(),
+            )
+            .unwrap()
+            .unwrap();
+            let refused = refuse_adoption_with(
+                &mut connection,
+                &current,
+                "absent",
+                "now",
+                &crate::database::state_io::configured_sessions_root(),
+            )
+            .unwrap();
+            assert_eq!(refused.state, expected);
+        }
     }
 
     // Hard-won: b8acf76: a legacy refusal rewrote concurrent title/notification edits from a stale record.
