@@ -42,6 +42,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **Not yet done:** the 400 MiB measurement of wire bytes, daemon bytes written and wall time.
   - **Follow-up, pre-existing:** stopped destroy runs synchronous controller work on an async worker thread.
 - [ ] Milestone 3: restore from a mirror generation through the seed path, with the three restore-time steps.
+- [ ] Milestone 3.5: multi-repository live capture (the daemon passes bundle repositories in PrepareSync; the worker stages per-repository Git parts; synthesis and assembly cover all of them).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
 - [ ] Milestone 5: keep directory to S3 on EC2 through presigned URLs; spot interruption trigger.
 - [ ] Milestone 6: end-to-end scenarios.
@@ -255,6 +256,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
 
 - Decision (revised): repository metadata is split by owner. The worker stages only the facts live Git knows, as `git/checkout.json` (`checkout_subdirectory` via `locate_checkout`), beside the Git snapshot metadata (head, refs, origin). The controller assembles the full `RepositoryMetadata` at restore from the session record (repository identity, destination, accepted bundle, primary repository, checkout kind, and the managed base if an OriginDelta restore needs it), plus those two files. There is no standalone capture-side constructor, and the worker's launch config lacks the daemon-owned facts. Queued wake prompts in the projection whose mailbox payload isn't in the seed's worker fields (wakes accepted in (S, F]) are dropped from the canonical session; their messages return through the outbox re-offer as fresh wakes.
   Rationale: capture-time metadata needs a live checkout. Wakes without payloads fail the seed builder, and the re-offer already redelivers them (raised by the integration and canonical slices).
+  Date/Author: 2026-12-03, plan author.
+
+- Decision: live capture currently covers only the primary repository (the worker's launch cwd). Milestone 3 records which repositories a generation covers. The selector treats a mirror missing any bundle repository as incomplete: it prefers a legacy archive if one exists, and otherwise restores what the mirror has, with a resume notice naming every repository not restored. Before Milestone 4 (when suspend stops writing archives), live capture must cover every repository in the session's bundle. The daemon passes the repository list (IDs and checkout paths, daemon-owned facts) in PrepareSync, and the worker stages `git/<repository-id>/…` per repository. This is a required slice, "Milestone 3.5: multi-repository live capture".
+  Rationale: today's suspend captures every repository, so Milestone 4 can't regress multi-repository sessions. Restoring only the primary repository silently would lose work (raised by the integration slice).
   Date/Author: 2026-12-03, plan author.
 
 ## Outcomes & Retrospective
