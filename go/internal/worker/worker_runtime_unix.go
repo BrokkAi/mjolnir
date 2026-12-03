@@ -1216,6 +1216,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// records queued until then are written before the daemon returns, and
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
+	if operationID := config.AcceptedReloadOperationID; operationID != nil {
+		if err := durableRelay.reconcileCommittedReload(*operationID); err != nil {
+			return err
+		}
+	}
 	// A sealed relay only finishes its accepted close. An unsealed capture
 	// must drain writers before it can admit a checkpoint barrier.
 	if capture := config.SuspendCapture; checkpointOnly && !durableRelay.SealedByClose() && capture != nil {
@@ -1540,6 +1545,13 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	case preparationOutcomeStarted:
 		running = outcome.Value
 	case preparationOutcomeFailed:
+		guard := relay.Lock()
+		if operationID, storeID, ok := guard.committedReloadOperation(); ok {
+			if err := guard.markInPlaceHarnessFailedAfterCommit(operationID, storeID, outcome.Value.Error()); err != nil {
+				slog.Warn("could not persist committed reload preparation failure", "persist_error", err)
+			}
+		}
+		guard.Unlock()
 		// The exit record carries the typed failure, so the daemon stops
 		// restarting this harness and reports why it could not start.
 		abortClients()

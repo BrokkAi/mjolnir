@@ -80,6 +80,107 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 	}
 }
 
+func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *testing.T) {
+	root := t.TempDir()
+	relay, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := *relay.OperationalState().StoreID
+	pending := reloadCommitFixture(t, root)
+	pending.ExpectedStoreID = store
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	var manifest core.ReloadCandidateManifest
+	if err := json.Unmarshal([]byte(reloadCommitRead(t, filepath.Join(candidate, "manifest.json"))), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.ExpectedStoreID = store
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(candidate, "manifest.json"), string(encoded))
+	launch := launchConfig(filepath.Join(root, "home"))
+	operation := "move"
+	launch.AcceptedReloadOperationID = &operation
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "hold",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "move", ExpectedStoreID: store},
+	})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("%#v", response.Body)
+	}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	// Crash before the relay's Committed phase is persisted.
+	if _, err := RollForwardPendingReloadIfAny(root); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase := func(relay *DurableRelay) *core.InPlaceReloadPhase {
+		t.Helper()
+		hold := relay.OperationalState().InPlaceMoveHold
+		if hold == nil {
+			t.Fatal("the hold is gone")
+		}
+		return hold.ReloadPhase
+	}
+	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.reconcileCommittedReload("older-move"); err != nil {
+		t.Fatal(err)
+	}
+	if got := phase(relay); got != nil {
+		t.Fatalf("phase = %#v", got)
+	}
+	if err := relay.reconcileCommittedReload(*accepted.AcceptedReloadOperationID); err != nil {
+		t.Fatal(err)
+	}
+	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := phase(relay); got == nil || *got != (core.InPlaceReloadPhase{Phase: core.InPlaceReloadPhaseCommitted}) {
+		t.Fatalf("phase = %#v", got)
+	}
+	if err := relay.finishCommittedReload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.reconcileCommittedReload("move"); err != nil {
+		t.Fatal(err)
+	}
+	hold := *relay.OperationalState().InPlaceMoveHold
+	if hold.ReloadPhase == nil || *hold.ReloadPhase != (core.InPlaceReloadPhase{Phase: core.InPlaceReloadPhaseStarted}) {
+		t.Fatalf("phase = %#v", hold.ReloadPhase)
+	}
+	if !hold.HarnessRestarted {
+		t.Fatal("the hold does not record the restart")
+	}
+	if err := relay.markInPlaceHarnessFailedAfterCommit("move", store, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := relay.reconcileCommittedReload("move"); err != nil {
+		t.Fatal(err)
+	}
+	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := phase(relay); got == nil || *got != (core.InPlaceReloadPhase{Phase: core.InPlaceReloadPhaseFailedAfterCommit, Message: "failed"}) {
+		t.Fatalf("phase = %#v", got)
+	}
+}
+
 func TestReloadCommitResolvesRelativeSSHProfileHomeFromStartupDirectory(t *testing.T) {
 	cwd, err := os.Getwd()
 	if err != nil {

@@ -693,6 +693,20 @@ func (r *DurableRelay) markInPlaceHarnessRestarted(operationID, expectedStoreID 
 	return nil
 }
 
+// reconcileCommittedReload marks the hold of operationID Committed when the
+// worker's launch was accepted from that operation's reload but the relay
+// had not yet recorded the commit (a crash between the write-ahead record
+// and the relay's Committed phase). A hold with a phase, or one whose harness
+// restarted, is left as it is.
+func (r *DurableRelay) reconcileCommittedReload(operationID string) error {
+	hold := r.snapshot.InPlaceMoveHold
+	if hold != nil && hold.OperationID == operationID && hold.ReloadPhase == nil && !hold.HarnessRestarted {
+		hold.ReloadPhase = &core.InPlaceReloadPhase{Phase: core.InPlaceReloadPhaseCommitted}
+		return r.persistSnapshot()
+	}
+	return nil
+}
+
 // finishCommittedReload records that the harness a committed reload started
 // has configured its session.
 func (r *DurableRelay) finishCommittedReload() error {
