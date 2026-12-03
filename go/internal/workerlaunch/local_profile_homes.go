@@ -44,6 +44,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -100,41 +102,54 @@ func SessionHasAStagedHomeOfItsOwn(session *core.SessionRecord) bool {
 // profile, failing closed when it cannot be reached. Call from supervised
 // background work.
 func SessionHasAStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) bool {
+	owned, known := ProbeStagedHomeOnTarget(session, config, executor)
+	return known && owned
+}
+
+// ProbeStagedHomeOnTarget returns an ownership verdict only when the target
+// can prove one; known is false otherwise.
+func ProbeStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (owned bool, known bool) {
 	locator, ok := session.Target.(core.TargetLocatorSshHostBare)
 	if !ok {
-		return SessionHasAStagedHomeOfItsOwn(session)
+		return SessionHasAStagedHomeOfItsOwn(session), true
 	}
 	if session.HarnessKind.NestedHome() {
-		return true
+		return SessionHasAStagedHomeOfItsOwn(session), true
 	}
 	backend, err := targets.BackendLocator(locator, session, config)
 	if err != nil {
-		return false
+		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
+		return false, false
 	}
 	home := filepath.Join(core.DataLayoutAt(locator.DataRoot).WorkerRoot(session.ID), "profile")
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID, []string{
 		"sh",
 		"-c",
-		`test ! -L "$1" && test -d "$1"`,
+		`if [ ! -L "$1" ] && [ -d "$1" ]; then printf 'owned\n'; else printf 'shared\n'; fi`,
 		"mj-profile-ownership",
 		core.Text(home),
 	}, "check remote profile ownership")
 	if err != nil {
-		return false
+		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
+		return false, false
 	}
 	output, err := executor.Execute(&command)
-	switch {
-	case err != nil:
+	if err != nil {
 		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
-		return false
-	case output.Status == 0:
-		return true
-	case output.Status == 1:
-		return false
-	default:
-		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "status", output.Status)
-		return false
+		return false, false
 	}
+	answer := ""
+	if utf8.Valid(output.Stdout) {
+		answer = strings.TrimSpace(string(output.Stdout))
+	}
+	switch {
+	case output.Status == 0 && answer == "owned":
+		return true, true
+	case output.Status == 0 && answer == "shared":
+		return false, true
+	}
+	slog.Warn("could not check remote profile ownership", "session_id", session.ID, "status", output.Status)
+	return false, false
 }
 
 // SessionSharesProfileLogin is whether a local session's login file is a link
