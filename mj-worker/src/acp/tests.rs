@@ -11075,7 +11075,7 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     if scenario == 5 || scenario == 7 {
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        tokio::task::spawn_blocking(move || {
+        mj_core::runtime::spawn_blocking(move || {
             let _ = started_tx.send(());
             let _ = release_rx.recv();
         });
