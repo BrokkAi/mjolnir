@@ -96,7 +96,7 @@ func TestAMacPreparesNativeCachesForBareSessionsButNotContainers(t *testing.T) {
 
 	// Its containers run Linux in a VM that these host paths do not describe.
 	container := &macHost{}
-	if ToolCachePrepare(&config, "podman", &mounts, container.executor()) != nil {
+	if ToolCachePrepare(&config, "docker", &mounts, container.executor()) != nil {
 		t.Fatal("a container on a Mac must not get native caches")
 	}
 	if len(mounts) != 0 {

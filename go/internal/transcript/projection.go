@@ -228,7 +228,11 @@ func (x *ProjectionIndex) insertAt(item *core.TranscriptItem, position int) {
 		if !ok {
 			status = "pending"
 		}
-		if !body.Call.IsFallback() && (status == "pending" || status == "in_progress") {
+		// A tool that hands work to a terminal may outlive the turn that
+		// launched it. Its terminal result owns completion; a turn boundary
+		// must not turn the still-running tool into a failed foreground call.
+		if !body.Call.IsFallback() && (status == "pending" || status == "in_progress") &&
+			len(body.Call.TerminalIDs()) == 0 {
 			x.openForegroundTools[stream] = struct{}{}
 		}
 		for _, terminalID := range toolTerminalIDs(&body) {

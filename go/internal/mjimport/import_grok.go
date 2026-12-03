@@ -325,7 +325,7 @@ func grokListingMetadata(sessionPath string) (title *string, cwd *string) {
 			title = &normalized
 		}
 	}
-	if text, ok := importJSONStr(importJSONPointer(summary, "info", "cwd")); ok && filepath.IsAbs(text) {
+	if text, ok := importJSONStr(importJSONPointer(summary, "info", "cwd")); ok && core.IsAbsoluteOnHostOrTarget(text) {
 		cwd = &text
 	}
 	return title, cwd
