@@ -73,6 +73,9 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Pinned and latest versions: Claude 2.1.326 and 2.1.336, Codex 0.170.0 and 0.173.0, Grok 1.0.89 and 1.0.100, Kimi 2.6.3 and 2.9.0, OpenCode 2.2.7 and 2.4.4, DSH bridge 0.8.2 (runtime 0.2.2-rc.5), Antigravity 1.5.16 and 1.5.23, Muse 1.4.25-R9361.1 (latest unknown). MiniMax mcode has no pin yet.
   Evidence: per-harness reconnaissance, `.mj/agents/a47b44d81ba72c740cc432508df48de1/native-investigation.md`; `mj-checkpoint/src/checkpoint/native_scan.rs` around lines 548–563, 588–667, 812–891.
 
+- Observation: MiniMax mcode 0.8.2 keeps history in `$MINIMAX_DATA_DIR/v2/sessions/YYYY/MM/DD/<time>-session_<id>/messages.jsonl` (with `manifest.json`, `snapshots/` and `reports/`), metadata in `v2/sqlite/runtime-state.sqlite` (WAL), and per-session extras in `sessions/<mvs_id>/`. Normal turns append, but compaction, rewind and turn settlement replace `messages.jsonl` atomically. Strict reads reject a truncated last line. mcode has its own repair path, but whether ACP resume triggers it is unverified.
+  Evidence: notes from the mcode integration session, `/home/jonathan/Projects/mjolnir/.mj/clones/da74a447b3f711f32a8528539f953714/.mj/agents/5f1e72a225e9b8aa9d7b8352914bb7d7/session-storage.md`.
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume, recovery after target loss and bundle export all use it. No separate snapshot path exists.
@@ -114,6 +117,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
 
 - Decision: the worker on an EC2 spot instance watches the instance-metadata interruption notice and, on notice, runs an immediate final sync: the checkpoint to the daemon and the keep directory to S3. Detecting a terminated instance through the AWS API, as definitive evidence that the target is gone, and replacing the instance automatically, are recorded as follow-ups, not part of this plan.
   Rationale: about two minutes of warning is usually enough for a delta sync, which turns most interruptions into a clean save. The user scoped automatic failover out earlier.
+  Date/Author: 2026-12-03, plan author.
+
+- Decision: restore trims every restored JSONL native file to its last complete, newline-terminated record before starting the harness, the same rule the worker's own journal recovery applies. A live copy of an append-only file can end mid-line, and at least one harness (mcode) rejects a truncated last line. Prototype B confirms per harness whether the trim is needed and sufficient.
+  Rationale: this is the generic crash-recovery step for append-only logs, applied once at the restore boundary instead of relying on each harness's own repair.
   Date/Author: 2026-12-03, plan author.
 
 ## Outcomes & Retrospective
@@ -184,7 +191,7 @@ Relay protocol: the next version after the current one adds `PrepareSync` and `R
 
 Milestone 3, restore from the mirror as crash recovery. When Resume, Move or recovery restores a session whose latest checkpoint is a mirror generation:
 - **Provision:** set up the destination as today.
-- **Push the files:** rsync the generation's relay snapshot plus the mirror journal tail from the snapshot's ordinal into the destination worker root, the native files into the harness home, and the launch state into place.
+- **Push the files:** rsync the generation's relay snapshot plus the mirror journal tail from the snapshot's ordinal into the destination worker root, the native files into the harness home, and the launch state into place. Then trim each restored JSONL native file to its last complete line (Decision Log).
 - **Git:** restore the checkout with the existing `restore_workspace_snapshot`, which clones origin and applies the delta, working state included.
 - **Start:** start the worker, which opens its relay through ordinary recovery. The daemon reattaches; because the mirror journal is never behind the projection, the frontiers agree.
 - **Conversation:** same harness and profile continues the native conversation. A cross-harness or cross-profile Move keeps today's canonical handoff summary.
@@ -287,3 +294,5 @@ Revision note (2026-12-03): added the EC2 spot goal, the keep directory in S3 (m
 Revision note (2026-12-03, transfer): the harness check ruled out append-only everywhere, so rsync was chosen as a pinned managed binary; completed Context, Plan of Work, Validation and Interfaces.
 
 Revision note (2026-12-03, keep lifetime): the keep prefix is also deleted on suspend, at the user's direction, matching the existing rule that the keep directory disappears at suspend.
+
+Revision note (2026-12-03, mcode): recorded mcode's native storage and added the JSONL trim at restore.
