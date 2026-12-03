@@ -890,6 +890,12 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 				}
 			}
 		}
+		if _, cancel := command.(RelayCommandCancel); cancel && snapshot.CancellingPromptID != nil {
+			if snapshot.CancelSteerReceivers == nil {
+				snapshot.CancelSteerReceivers = map[string]string{}
+			}
+			snapshot.CancelSteerReceivers[commandID] = *snapshot.CancellingPromptID
+		}
 		// Without a prompt or queued recovery target, the stop is aimed at
 		// the harness's own turn. A second stop of the same turn never
 		// downgrades an acknowledged first one.
@@ -1322,6 +1328,12 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 		delete(snapshot.SteeredPromptContexts, commandID)
 	}
 	delete(snapshot.FrozenPromptContexts, commandID)
+	cancelReceiver, hasCancelReceiver := snapshot.CancelSteerReceivers[commandID]
+	delete(snapshot.CancelSteerReceivers, commandID)
+	var cancelReceiverID *string
+	if hasCancelReceiver {
+		cancelReceiverID = &cancelReceiver
+	}
 	incompatible := func() error {
 		return fmt.Errorf("relay command %s has incompatible completion outcome %s",
 			relayKindDebug(RelayCommandKindOf(command)), relayOutcomeDebug(outcome))
@@ -1459,7 +1471,7 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 			if isCancelTurn {
 				return incompatible()
 			}
-			return applySteered(snapshot, commandID, command, outcome.QueuedCommandID, isCancel, ordinal)
+			return applySteered(snapshot, commandID, command, cancelReceiverID, outcome.QueuedCommandID, isCancel, ordinal)
 		case RelayCommandOutcomeSteeringReturned:
 			if isCancelTurn {
 				return incompatible()
@@ -1568,7 +1580,7 @@ func releaseCheckpointBarrier(snapshot *RelaySnapshot, barrierCommandID string, 
 	})
 }
 
-func applySteered(snapshot *RelaySnapshot, commandID string, control RelayCommand, queuedCommandID string, isCancel bool, ordinal uint64) error {
+func applySteered(snapshot *RelaySnapshot, commandID string, control RelayCommand, cancelReceiver *string, queuedCommandID string, isCancel bool, ordinal uint64) error {
 	if snapshot.Steering != nil && snapshot.Steering.CommandID == commandID {
 		steering := *snapshot.Steering
 		steering.Status = SteeringStatusApplied
@@ -1597,10 +1609,7 @@ func applySteered(snapshot *RelaySnapshot, commandID string, control RelayComman
 		activePromptID := control.ActivePromptID
 		receiver = &activePromptID
 	case RelayCommandCancel:
-		if snapshot.CancellingPromptID != nil {
-			cancelling := *snapshot.CancellingPromptID
-			receiver = &cancelling
-		}
+		receiver = cancelReceiver
 	default:
 		panic("unreachable: a steer is a Cancel or a Steer")
 	}
@@ -1661,6 +1670,7 @@ func applyContextCleared(snapshot *RelaySnapshot, cleared *RelayCommandOutcomeCo
 	snapshot.QuotaInterruptedInput = nil
 	snapshot.QuotaPromptContexts = nil
 	snapshot.SteeredPromptContexts = nil
+	snapshot.CancelSteerReceivers = nil
 	snapshot.ActivityTurnStartedAtMs = nil
 	snapshot.HarnessTurn = nil
 	snapshot.CapacityRetry = nil
@@ -1755,6 +1765,7 @@ func applyCommandTerminated(snapshot *RelaySnapshot, event *RelayEvent, commandI
 	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 		return queued.CommandID == commandID
 	})
+	delete(snapshot.CancelSteerReceivers, commandID)
 	mailboxContext, hasMailboxContext := snapshot.MailboxPromptContexts[commandID]
 	delete(snapshot.MailboxPromptContexts, commandID)
 	quotaContext, hasQuotaContext := snapshot.QuotaPromptContexts[commandID]
@@ -2178,6 +2189,7 @@ func ReleasesHistory(command RelayCommand) bool {
 
 func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []string, terminalOrdinal uint64) error {
 	var retained []acpschema.ContentBlock
+	var frozenContexts []string
 	for _, commandID := range removedCommandIDs {
 		dispatch, ok := snapshot.Dispatches[commandID]
 		if !ok {
@@ -2197,6 +2209,9 @@ func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []stri
 		// A removed entry never starts, so nothing else will release the
 		// mailbox context it holds (a restart continuation inherits one).
 		delete(snapshot.MailboxPromptContexts, commandID)
+		if context, ok := snapshot.FrozenPromptContexts[commandID]; ok {
+			frozenContexts = append(frozenContexts, context)
+		}
 		delete(snapshot.FrozenPromptContexts, commandID)
 		retained = append(retained, snapshot.QuotaPromptContexts[commandID]...)
 		delete(snapshot.QuotaPromptContexts, commandID)
@@ -2204,6 +2219,9 @@ func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []stri
 		delete(snapshot.SteeredPromptContexts, commandID)
 	}
 	snapshot.QuotaInterruptedInput = append(retained, snapshot.QuotaInterruptedInput...)
+	for index := len(frozenContexts) - 1; index >= 0; index-- {
+		PrependPendingPromptContext(&snapshot.PendingPromptContext, frozenContexts[index])
+	}
 	snapshot.QueuedPrompts = slices.DeleteFunc(snapshot.QueuedPrompts, func(queued QueuedRelayPrompt) bool {
 		return slices.Contains(removedCommandIDs, queued.CommandID)
 	})

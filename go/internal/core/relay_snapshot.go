@@ -1710,11 +1710,14 @@ type RelaySnapshot struct {
 	DelegatedParentInstructionsOmitted bool                         `json:"delegated_parent_instructions_omitted,omitempty"`
 	PriorGuardianReviews               []PriorGuardianReview        `json:"prior_guardian_reviews,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
-	TurnCompletion     *TurnCompletion        `json:"turn_completion,omitempty"`
-	Continuation       ContinuationState      `json:"continuation"`
-	Steering           *SteeringOperation     `json:"steering,omitempty"`
-	CancellingPromptID *string                `json:"cancelling_prompt_id,omitempty"`
-	NativeAgents       map[string]NativeAgent `json:"native_agents,omitempty"`
+	TurnCompletion *TurnCompletion    `json:"turn_completion,omitempty"`
+	Continuation   ContinuationState  `json:"continuation"`
+	Steering       *SteeringOperation `json:"steering,omitempty"`
+	// Receiver of each accepted legacy Cancel, retained until that command
+	// settles.
+	CancelSteerReceivers map[string]string      `json:"cancel_steer_receivers,omitempty"`
+	CancellingPromptID   *string                `json:"cancelling_prompt_id,omitempty"`
+	NativeAgents         map[string]NativeAgent `json:"native_agents,omitempty"`
 	// Nil means None (serialized as null).
 	NativeAgentReplay       *map[string]NativeAgent `json:"native_agent_replay"`
 	Goal                    GoalState               `json:"goal"`

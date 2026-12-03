@@ -10055,6 +10055,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	runtimeRelayTestsSubmit(t, relay, "removed-original", runtimeRelayTestsPrompt("input of removed continuation"))
 	claim(relay)
 	runtimeRelayFinishPrompt(t, relay, "removed-original", core.QuotaStopReason)
+	runtimeRelayMust(t, relay.InstallPromptContext("frozen handoff to preserve"))
 	runtimeRelayTestsSubmit(t, relay, "removed-retry", runtimeRelayTestsPrompt("recovery"))
 	claim(relay)
 	relay.setAcpReady(false)
@@ -10064,11 +10065,21 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	if len(queuedPrompts) == 0 {
 		t.Fatal("no restart continuation is queued")
 	}
+	runtimeRelayMust(t, relay.InstallPromptContext("later pending handoff"))
+	// Hard-won: 9d5826acf: queue removal discarded the restart's frozen context.
 	runtimeRelayTestsSubmit(t, relay, "remove-recovery", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: queuedPrompts[0].CommandID})
 	relay.setAcpReady(true)
 	runtimeRelayTestsSubmit(t, relay, "after-removal", runtimeRelayTestsPrompt("next"))
-	if count := countIn(runtimeRelayClaimOne(t, relay), "input of removed continuation"); count != 1 {
-		t.Fatalf("the removed continuation's input appears %d times", count)
+	dispatched := runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	if count := strings.Count(dispatched, "input of removed continuation"); count != 1 {
+		t.Fatalf("the removed continuation's input appears %d times: %s", count, dispatched)
+	}
+	if count := strings.Count(dispatched, "frozen handoff to preserve"); count != 1 {
+		t.Fatalf("the frozen handoff appears %d times: %s", count, dispatched)
+	}
+	frozenAt, laterAt := strings.Index(dispatched, "frozen handoff to preserve"), strings.Index(dispatched, "later pending handoff")
+	if frozenAt < 0 || laterAt < 0 || frozenAt >= laterAt {
+		t.Fatalf("the frozen handoff is not ahead of the later context: %s", dispatched)
 	}
 
 	// A quota failure in a restart continuation retains its original payload.
@@ -10139,6 +10150,34 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	}
 	if strings.Count(text, "first correction") != 1 || strings.Count(text, "second correction") != 1 {
 		t.Fatalf("a steer was retained twice: %s", text)
+	}
+
+	// A legacy Cancel can be acknowledged after its receiving prompt hits
+	// quota.
+	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	relay.SetSteeringSupported(&supported)
+	runtimeRelayTestsSubmit(t, relay, "legacy-steer-receiver", runtimeRelayTestsPrompt("legacy original"))
+	claim(relay)
+	runtimeRelayTestsSubmit(t, relay, "legacy-steer-queued", runtimeRelayTestsPrompt("late correction"))
+	runtimeRelayTestsSubmit(t, relay, "legacy-cancel", core.RelayCommandCancel{})
+	cancel := runtimeRelayClaimOne(t, relay)
+	if _, ok := cancel.Command.(core.RelayCommandCancel); !ok {
+		t.Fatalf("claimed %#v", cancel.Command)
+	}
+	if cancel.SteeringPrompt == nil || cancel.SteeringPrompt.QueuedCommandID != "legacy-steer-queued" {
+		t.Fatalf("steering prompt %#v", cancel.SteeringPrompt)
+	}
+	// Hard-won: 9d5826acf: a late legacy steer acknowledgement lost its receiver.
+	runtimeRelayFinishPrompt(t, relay, "legacy-steer-receiver", core.QuotaStopReason)
+	_, err = relay.RecordCommandCompleted("legacy-cancel", core.RelayCommandOutcomeSteered{QueuedCommandID: "legacy-steer-queued"})
+	runtimeRelayMust(t, err)
+	runtimeRelayTestsSubmit(t, relay, "after-late-cancel-steer", runtimeRelayTestsPrompt("continue"))
+	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
+	if strings.Count(text, "legacy original") != 1 || strings.Count(text, "late correction") != 1 {
+		t.Fatalf("the legacy steer was not retained once: %s", text)
+	}
+	if strings.Index(text, "legacy original") >= strings.Index(text, "late correction") {
+		t.Fatalf("the legacy steer is out of order: %s", text)
 	}
 
 	// A failed receiving turn returns confirmed steers for the next prompt.

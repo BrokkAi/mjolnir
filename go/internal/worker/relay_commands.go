@@ -129,6 +129,7 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 		}
 	}
 	next.FrozenPromptContexts = maps.Clone(snapshot.FrozenPromptContexts)
+	next.CancelSteerReceivers = maps.Clone(snapshot.CancelSteerReceivers)
 	next.ActiveUserShells = maps.Clone(snapshot.ActiveUserShells)
 	next.HandledCommands = maps.Clone(snapshot.HandledCommands)
 	next.Dispatches = maps.Clone(snapshot.Dispatches)
