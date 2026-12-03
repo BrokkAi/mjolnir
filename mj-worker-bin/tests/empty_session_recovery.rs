@@ -218,6 +218,7 @@ for line in sys.stdin:
             std::fs::write(
                 mj_core::relay::restored_relay_seed_path(&root),
                 serde_json::to_vec(&mj_core::relay::RestoredRelaySeed {
+                    uncertain_steering: None,
                     command_ledger: None,
                     assessment_state: None,
                     notification_stack: None,

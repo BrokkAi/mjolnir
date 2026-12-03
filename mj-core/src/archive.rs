@@ -61,6 +61,8 @@ pub const ARCHIVE_SCHEMA_VERSION_NATIVE_USE: u32 = 15;
 pub const ARCHIVE_SCHEMA_VERSION_PROMPT_CONTEXT: u32 = 16;
 /// Quota-interrupted and confirmed steered input must survive restore.
 pub const ARCHIVE_SCHEMA_VERSION_QUOTA_INPUT: u32 = 17;
+/// Carries an uncertain steer whose prompt must remain held.
+pub const ARCHIVE_SCHEMA_VERSION_UNCERTAIN_STEERING: u32 = 18;
 /// Mjolnir's private Git refs: review baselines, review points and reviewed
 /// trees. They are bookkeeping, never pushed, and some name a bare tree.
 pub const MJOLNIR_REF_NAMESPACE: &str = "refs/mj/";
@@ -449,6 +451,8 @@ pub struct RepositoryManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanonicalSessionSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain_steering: Option<CanonicalUncertainSteering>,
     /// Ignored. Archives written by protocol 26 workers carried a command
     /// receipt ledger here; it is accepted so those archives still restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,6 +482,27 @@ pub struct CanonicalSessionSnapshot {
     /// Worker-owned context awaiting the next prompt, without dispatch bookkeeping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_prompt_context: Option<String>,
+}
+
+/// A steer whose delivery cannot be determined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanonicalUncertainSteering {
+    pub command_id: String,
+    pub active_prompt_id: String,
+    pub queued_prompt_id: String,
+    pub message: Option<String>,
+}
+
+impl From<&crate::relay::SteeringOperation> for CanonicalUncertainSteering {
+    fn from(steering: &crate::relay::SteeringOperation) -> Self {
+        Self {
+            command_id: steering.command_id.clone(),
+            active_prompt_id: steering.active_prompt_id.clone(),
+            queued_prompt_id: steering.queued_prompt_id.clone(),
+            message: steering.message.clone(),
+        }
+    }
 }
 
 /// Mail a worker accepted, as its relay held it at a checkpoint cut. The
@@ -958,6 +983,16 @@ pub fn validate_native_use_evidence(
 }
 
 fn validate_canonical_session(snapshot: &CanonicalSessionSnapshot) -> Result<()> {
+    if let Some(steering) = &snapshot.uncertain_steering {
+        ensure!(
+            snapshot
+                .queued_prompts
+                .iter()
+                .any(|p| p.command_id == steering.queued_prompt_id
+                    && matches!(p.kind, CanonicalQueuedCommandKind::Prompt)),
+            "uncertain steering prompt is not in the archived queue"
+        );
+    }
     if let Some(stack) = &snapshot.notification_stack {
         stack.validate_at(snapshot.event_frontier)?;
     }

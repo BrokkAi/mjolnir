@@ -307,7 +307,10 @@ async fn completed_turn_response(
         barrier(
             &mut relay.lock().unwrap(),
             "checkpoint-barrier",
-            RelayCommand::BeginCheckpoint { reason: None },
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
         );
         wakes_tx.send(()).await.unwrap();
         wait_for("the checkpoint cut", async {

@@ -274,7 +274,9 @@ pub const RELAY_COLOCATED_P2P_PROTOCOL: u32 = 101;
 /// 102 admits ordinal child quota retries ahead of held Move input and
 /// atomically withdraws queued retries when their turn is handed back.
 pub const RELAY_HELD_QUOTA_RETRY_PROTOCOL: u32 = 102;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_HELD_QUOTA_RETRY_PROTOCOL;
+/// Checkpoint requests can preserve uncertain steering at the cut.
+pub const RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL: u32 = 103;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 
@@ -490,6 +492,8 @@ impl AcpActivityClock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RestoredRelaySeed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain_steering: Option<crate::archive::CanonicalUncertainSteering>,
     /// Ignored. Archives written by protocol 26 workers carried a command
     /// receipt ledger here; it is accepted so those archives still restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -540,6 +544,15 @@ impl RestoredRelaySeed {
     /// The same frontier checks a canonical session snapshot carries, so a
     /// malformed seed is refused before it can become relay state.
     pub fn validate(&self) -> Result<()> {
+        if let Some(steering) = &self.uncertain_steering {
+            anyhow::ensure!(
+                self.queued_prompts
+                    .iter()
+                    .any(|p| p.command_id == steering.queued_prompt_id
+                        && matches!(p.kind, crate::archive::CanonicalQueuedCommandKind::Prompt)),
+                "uncertain steering prompt is not in the restored queue"
+            );
+        }
         if let Some(stack) = &self.notification_stack {
             stack.validate_at(self.event_frontier)?;
         }

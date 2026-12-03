@@ -1399,7 +1399,15 @@ impl Controller {
                     .context("a resume into a fresh native session has no handoff")?;
                 relay.install_prompt_context(handoff).await?;
                 if replay_queue {
+                    let held_prompt = relay
+                        .operational()
+                        .steering
+                        .as_ref()
+                        .and_then(|s| s.uncertain_held_prompt().map(str::to_owned));
                     for prompt in &canonical_session.queued_prompts {
+                        if held_prompt.as_deref() == Some(prompt.command_id.as_str()) {
+                            continue;
+                        }
                         // A queued configuration change is replayed as itself;
                         // rebuilding it as a prompt would send `/model x` to
                         // the agent as text.

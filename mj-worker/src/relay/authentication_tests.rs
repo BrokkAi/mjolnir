@@ -180,7 +180,10 @@ fn authentication_recovery_yields_to_new_input_cancellation_and_checkpoints() {
                 submit_relay(
                     &mut relay,
                     "checkpoint-request",
-                    RelayCommand::BeginCheckpoint { reason: None },
+                    RelayCommand::BeginCheckpoint {
+                        reason: None,
+                        preserves_uncertain_steering: false,
+                    },
                 );
             }
             "harness turn" => {

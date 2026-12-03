@@ -192,6 +192,8 @@ pub enum RelayCommand {
     },
     BeginCheckpoint {
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preserves_uncertain_steering: bool,
     },
     CompleteCheckpoint {
         barrier_command_id: String,
@@ -309,6 +311,10 @@ impl RelayCommand {
 
     pub fn minimum_protocol(&self) -> u32 {
         match self {
+            Self::BeginCheckpoint {
+                preserves_uncertain_steering: true,
+                ..
+            } => super::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
             Self::SetReviewOpen { .. }
             | Self::RecordLocalHandback { .. }
             | Self::RecordLocalFinish { .. } => super::RELAY_COLOCATED_P2P_PROTOCOL,
@@ -543,11 +549,22 @@ pub struct SteeringOperation {
 }
 
 impl SteeringOperation {
+    pub fn is_settling(&self) -> bool {
+        self.status == SteeringStatus::Pending
+    }
+
+    pub fn uncertain_held_prompt(&self) -> Option<&str> {
+        (self.status == SteeringStatus::Unconfirmed).then_some(self.queued_prompt_id.as_str())
+    }
+
+    pub fn queued_work_count(queued_count: usize, steering: Option<&Self>) -> usize {
+        queued_count.saturating_sub(usize::from(
+            steering.and_then(Self::uncertain_held_prompt).is_some(),
+        ))
+    }
+
     pub fn holds_queue(&self) -> bool {
-        matches!(
-            self.status,
-            SteeringStatus::Pending | SteeringStatus::Unconfirmed
-        )
+        self.is_settling() || self.uncertain_held_prompt().is_some()
     }
 }
 
@@ -1096,7 +1113,14 @@ impl RelayOperationalState {
                 .or(self.clear_context_started_at_ms),
             harness_turn_started_at_ms: self.harness_turn.map(|turn| turn.started_at_ms),
             turn_started_at_ms: self.activity_turn_started_at_ms,
-            queued_commands: self.queued_prompts.len(),
+            queued_commands: SteeringOperation::queued_work_count(
+                self.queued_prompts.len(),
+                self.steering.as_ref(),
+            ),
+            steering_settling: self
+                .steering
+                .as_ref()
+                .is_some_and(SteeringOperation::is_settling),
             // A worker too old to list its open tool calls still reports the
             // newest one's start, and that is enough to know a tool is
             // running. Reading only the list would quietly lose the fact and

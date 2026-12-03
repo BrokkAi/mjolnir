@@ -211,8 +211,7 @@ impl DurableRelay {
             .steering
             .as_ref()
             .filter(|steering| {
-                steering.active_prompt_id == active_prompt_id
-                    && steering.status == SteeringStatus::Pending
+                steering.active_prompt_id == active_prompt_id && steering.is_settling()
             })
             .cloned()
         else {
@@ -407,7 +406,7 @@ impl DurableRelay {
                 .snapshot
                 .steering
                 .as_ref()
-                .is_some_and(|s| s.status == SteeringStatus::Unconfirmed)
+                .is_some_and(|s| s.uncertain_held_prompt().is_some())
             {
                 controls.status = TurnControlStatus::Unconfirmed;
                 controls.message = Some("Delivery unconfirmed".into());
@@ -416,7 +415,7 @@ impl DurableRelay {
         };
         controls.interrupt = Some(interrupt.clone());
         if let Some(steering) = self.snapshot.steering.as_ref().filter(|s| s.holds_queue()) {
-            controls.status = if steering.status == SteeringStatus::Unconfirmed {
+            controls.status = if steering.uncertain_held_prompt().is_some() {
                 TurnControlStatus::Unconfirmed
             } else {
                 TurnControlStatus::Pending
@@ -525,12 +524,15 @@ impl DurableRelay {
                     return Err(mj_core::relay::public_refusal::QUESTION_INACTIVE.into());
                 }
             }
-            RelayCommand::BeginCheckpoint { .. }
-                if self
-                    .snapshot
-                    .steering
-                    .as_ref()
-                    .is_some_and(|s| s.holds_queue()) =>
+            RelayCommand::BeginCheckpoint {
+                preserves_uncertain_steering: false,
+                ..
+            } if self
+                .snapshot
+                .steering
+                .as_ref()
+                .and_then(|s| s.uncertain_held_prompt())
+                .is_some() =>
             {
                 return Err(mj_core::relay::public_refusal::UNCERTAIN_STEERING.into());
             }
@@ -585,7 +587,7 @@ impl DurableRelay {
                 else {
                     return Err(mj_core::relay::public_refusal::STEERING_CHANGED.into());
                 };
-                if steering.status != mj_core::relay::SteeringStatus::Unconfirmed
+                if steering.uncertain_held_prompt().is_none()
                     || self.snapshot.active_prompt.is_some()
                 {
                     return Err(mj_core::relay::public_refusal::WAIT_ORIGINAL_TURN.into());
@@ -2304,9 +2306,25 @@ impl DurableRelay {
             .snapshot
             .steering
             .as_ref()
-            .is_some_and(|s| s.holds_queue())
+            .is_some_and(|s| s.uncertain_held_prompt().is_some())
         {
-            while let Some((barrier_id, _)) = self.next_queued_checkpoint() {
+            let incompatible: Vec<_> = self
+                .snapshot
+                .dispatches
+                .iter()
+                .filter_map(|(id, dispatch)| {
+                    (dispatch.state == RelayDispatchState::Queued
+                        && matches!(
+                            dispatch.command,
+                            RelayCommand::BeginCheckpoint {
+                                preserves_uncertain_steering: false,
+                                ..
+                            }
+                        ))
+                    .then_some(id.clone())
+                })
+                .collect();
+            for barrier_id in incompatible {
                 self.record_command_rejected(
                     &barrier_id,
                     mj_core::event_outcome::OutcomeReason::AdmissionRejected,
@@ -2327,7 +2345,7 @@ impl DurableRelay {
                         .snapshot
                         .steering
                         .as_ref()
-                        .is_some_and(|s| s.holds_queue())
+                        .is_some_and(|s| s.is_settling())
                     && !self.turn_in_progress()
                 {
                     self.append_relay_event(
@@ -2627,6 +2645,34 @@ impl DurableRelay {
         commands.sort();
         for (_, id) in commands {
             let command = self.snapshot.dispatches[&id].command.clone();
+            if matches!(command, RelayCommand::BeginCheckpoint { .. })
+                && self
+                    .snapshot
+                    .steering
+                    .as_ref()
+                    .is_some_and(|s| s.is_settling())
+            {
+                continue;
+            }
+            if matches!(
+                command,
+                RelayCommand::BeginCheckpoint {
+                    preserves_uncertain_steering: false,
+                    ..
+                }
+            ) && self
+                .snapshot
+                .steering
+                .as_ref()
+                .is_some_and(|s| s.uncertain_held_prompt().is_some())
+            {
+                self.record_command_rejected(
+                    &id,
+                    mj_core::event_outcome::OutcomeReason::AdmissionRejected,
+                    mj_core::relay::public_refusal::UNCERTAIN_STEERING,
+                )?;
+                continue;
+            }
             // Close is sealed by acceptance but executes only after the controller
             // releases its verified barrier, just like the ordinary coordinator.
             if self.snapshot.checkpoint_barrier.is_some() {
@@ -3607,7 +3653,7 @@ impl DurableRelay {
             .snapshot
             .steering
             .as_ref()
-            .filter(|steering| steering.status == SteeringStatus::Pending)?;
+            .filter(|steering| steering.is_settling())?;
         if self.snapshot.active_prompt.as_ref()?.command_id != operation.active_prompt_id {
             return None;
         }

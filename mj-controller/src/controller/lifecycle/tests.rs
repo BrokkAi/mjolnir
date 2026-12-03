@@ -5645,7 +5645,10 @@ async fn legacy_closing_with_closed_relay_finishes_from_installed_checkpoint() {
             .connection_mut()
             .submit(
                 barrier_id.clone(),
-                RelayCommand::BeginCheckpoint { reason: None },
+                RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false,
+                },
             )
             .await
             .unwrap();
@@ -5746,7 +5749,10 @@ async fn legacy_closing_with_closing_relay_waits_and_finishes_from_installed_che
             .connection_mut()
             .submit(
                 barrier_id.clone(),
-                RelayCommand::BeginCheckpoint { reason: None },
+                RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false,
+                },
             )
             .await
             .unwrap();

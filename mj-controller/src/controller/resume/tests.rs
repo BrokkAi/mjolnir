@@ -79,6 +79,7 @@ fn claude_prior_snapshot() -> Arc<CanonicalSessionSnapshot> {
     })
     .collect();
     Arc::new(CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -3605,6 +3606,7 @@ fn cross_target_resume_refuses_originless_and_origin_backed_raw_origin_delta_arc
             },
         ));
         let canonical = mj_core::archive::CanonicalSessionSnapshot {
+            uncertain_steering: None,
             pending_prompt_context: None,
             command_ledger: None,
             assessment_state: None,
@@ -3923,6 +3925,7 @@ fn history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin() 
     }));
     let archive_path = temp.path().join("cutoff.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -4150,6 +4153,7 @@ fn cross_target_resume_refuses_legacy_managed_clone_still_on_disk() {
     let session_id = "legacy-clone-on-disk".to_owned();
     let archive_path = temp.path().join("legacy-clone.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,

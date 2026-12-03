@@ -6014,7 +6014,10 @@ mod preparation_tests {
                 "checkpoint-before-close",
                 RelayRequest::Submit {
                     command_id: "close-barrier".into(),
-                    command: RelayCommand::BeginCheckpoint { reason: None },
+                    command: RelayCommand::BeginCheckpoint {
+                        reason: None,
+                        preserves_uncertain_steering: false,
+                    },
                 },
             )
             .await;
@@ -6170,7 +6173,10 @@ mod preparation_tests {
             "checkpoint-before-close",
             RelayRequest::Submit {
                 command_id: "close-barrier".into(),
-                command: RelayCommand::BeginCheckpoint { reason: None },
+                command: RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false,
+                },
             },
         )
         .await;

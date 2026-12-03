@@ -357,6 +357,7 @@ fn cross_device_linked_worktree_restores_an_originless_legacy_clone() {
 
     let archive_path = fixture.main_root.path().join("cross-device.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -3294,6 +3295,7 @@ fn origin_seeded_clone_restores_and_retires_after_source_repository_deletion() {
     .unwrap();
     let archive_path = temp.path().join("origin-seed.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -3882,6 +3884,7 @@ fn legacy_linked_worktree_origin_delta_capture_and_restore_as_clone() {
 
         let archive_path = temp.path().join("worktree-origin-delta.hel.zip");
         let canonical = mj_core::archive::CanonicalSessionSnapshot {
+            uncertain_steering: None,
             pending_prompt_context: None,
             command_ledger: None,
             assessment_state: None,
@@ -4155,6 +4158,7 @@ fn legacy_worktree_archive_resumes_onto_fresh_managed_clone_fetching_missing_bas
 
     let archive_path = temp.path().join("legacy-worktree.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -4385,6 +4389,7 @@ fn legacy_clone_restore_repairs_nested_linked_worktree_after_publish_and_preserv
 
     let archive_path = temp.path().join("legacy-nested.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -4660,6 +4665,7 @@ fn history_only_archive_preserves_conversation_and_restores_fresh_clone_despite_
     assert!(snapshot.linked_worktrees.is_empty());
     let archive_path = temp.path().join("history.hel.zip");
     let canonical = mj_core::archive::CanonicalSessionSnapshot {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,

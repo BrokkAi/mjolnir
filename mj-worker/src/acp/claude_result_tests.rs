@@ -991,6 +991,7 @@ async fn a_move_checkpoint_waits_for_the_cancelled_claude_prompt_response() {
             "move-cut",
             RelayCommand::BeginCheckpoint {
                 reason: Some("Move".into()),
+                preserves_uncertain_steering: false,
             },
         );
         submit_relay(&mut durable, "cancel-1", RelayCommand::CancelTurn);
