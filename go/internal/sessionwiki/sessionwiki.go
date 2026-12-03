@@ -1038,10 +1038,10 @@ func ensureSearchTokenizer(conn store.Queryer) error {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs ensure_search_tokenizer")
 }
 
-// waitForTokenizer waits, until deadline or cancel, for the tokenizer
-// migration to finish.
-func waitForTokenizer(conn store.Queryer, deadline time.Time, cancel *atomic.Bool) error {
-	panic("unported: mj-sessionwiki/src/sessionwiki.rs wait_for_tokenizer")
+// tokenizerIsMigrating is whether the readable index still uses the
+// trigram tokenizer.
+func tokenizerIsMigrating() (bool, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs tokenizer_is_migrating")
 }
 
 // migrateTokenizer moves a trigram index to targetTokenizer, leaving a

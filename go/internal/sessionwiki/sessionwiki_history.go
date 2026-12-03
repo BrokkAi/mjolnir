@@ -19,6 +19,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
+// historyWork is Rust's `Work`: one request's query, run under a budget.
+type historyWork func(request *core.HistoryRequest, budget *historyQueryBudget, callerSessionID *string) (any, error)
+
+// historyExecuteWith is Rust's `execute_with`: HistoryExecute with its
+// permits and work given. A full-text query waits for a tokenizer migration
+// before it takes one of the shared permits, so waiting searches never
+// starve the other tools.
+func historyExecuteWith(ctx context.Context, permits chan struct{}, request core.HistoryRequest, callerSessionID *string, work historyWork) core.HistoryResult {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs execute_with")
+}
+
 // historyBackstop is how long the blocking work may run past the query's
 // own deadline before the waiting caller gives up on it. SQLite stops itself
 // at the deadline; this only covers work outside SQLite (reading native
@@ -160,11 +171,18 @@ func historyQueryInFor(conn store.Queryer, request *core.HistoryRequest, ownersh
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query_in_for")
 }
 
-// historyWaitForTokenizerIfSearching: only the full-text tools read the FTS
-// table, so only they wait for a tokenizer migration. The rest work on a
-// trigram index at once.
-func historyWaitForTokenizerIfSearching(conn store.Queryer, request *core.HistoryRequest, budget *historyQueryBudget) error {
-	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs wait_for_tokenizer_if_searching")
+// historyReadsFullText: only the full-text tools read the FTS table, so
+// only they wait for a tokenizer migration. The rest work on a trigram index
+// at once.
+func historyReadsFullText(request *core.HistoryRequest) bool {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs reads_full_text")
+}
+
+// historyWaitForTokenizerMigration waits until the index leaves the trigram
+// tokenizer, polling with a short blocking probe so no goroutine or
+// transaction is held across the sleep.
+func historyWaitForTokenizerMigration(ctx context.Context, timeout time.Duration) error {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs wait_for_tokenizer_migration")
 }
 
 // historyRunQuery is Rust's `run_query`: one request against an open index
