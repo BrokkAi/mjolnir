@@ -39,6 +39,28 @@ pub use mj_client::discovery::{DetectScope, SetupDetection};
 pub use mj_client::settings::RejectedRuntime;
 pub use results::SetupLoginOutcome;
 
+#[derive(Debug, Clone)]
+enum GuardianStatsState {
+    Idle,
+    Loading,
+    Loaded(mj_core::guardian::GuardianStats),
+    Failed(String),
+}
+
+impl PartialEq for GuardianStatsState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Idle, Self::Idle) | (Self::Loading, Self::Loading) => true,
+            (Self::Failed(a), Self::Failed(b)) => a == b,
+            (Self::Loaded(a), Self::Loaded(b)) => {
+                serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+            }
+            _ => false,
+        }
+    }
+}
+impl Eq for GuardianStatsState {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupControl {
     Row(u64),
@@ -233,6 +255,9 @@ fn obviously_no_interactive_login(profile: &mj_core::config::HarnessProfile) -> 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SetupDialog {
+    guardian_stats: GuardianStatsState,
+    guardian_request: u64,
+    available_gpus: Vec<mj_core::guardian::GuardianGpuDevice>,
     generation: u64,
     original: String,
     draft: Value,
@@ -257,6 +282,7 @@ pub(crate) struct SetupDialog {
     /// The saved, expanded value of each profile. Sign in targets the file on
     /// disk, so it is only offered while the draft still matches that shape.
     saved_profile_values: std::collections::BTreeMap<String, Value>,
+    saved_archive_after_days: Option<u32>,
     /// Saved-profile statuses, used to keep Sign in off API-key profiles.
     login_statuses: std::collections::BTreeMap<String, mj_core::credentials::LoginStatus>,
     pub(crate) notice: Option<String>,
@@ -272,7 +298,7 @@ pub(crate) struct SetupDialog {
     /// One owner for each machine's cache resolution, retained across navigation.
     /// Each result is guarded by the settings it was requested for.
     build_cache_previews: BTreeMap<String, BuildCachePreviewState>,
-    /// What the SessionWiki page's archive window would reclaim, keyed by the
+    /// What the Session History page's archive window would reclaim, keyed by the
     /// number of days it was measured for.
     archive_space_preview: Option<ArchiveSpacePreviewState>,
     /// The machine-wide mbx install in flight, if settings initiated one.
@@ -341,6 +367,7 @@ impl SetupDialog {
     fn new(config: &Config) -> Self {
         let (original, draft) = mj_client::settings::draft::open(config);
         let original = original.to_string();
+        let saved_archive_after_days = draft::archive_after_days_from_draft(&draft);
         let saved_profile_values = draft
             .get("profiles")
             .and_then(Value::as_object)
@@ -367,6 +394,9 @@ impl SetupDialog {
         static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let preferred = preferred_size(&draft);
         let mut dialog = Self {
+            guardian_stats: GuardianStatsState::Idle,
+            guardian_request: 0,
+            available_gpus: Vec::new(),
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             original,
             draft,
@@ -387,6 +417,7 @@ impl SetupDialog {
             discovering: false,
             saved_profiles: config.profiles.keys().cloned().collect(),
             saved_profile_values,
+            saved_archive_after_days,
             login_statuses,
             notice: None,
             notice_anchor: None,

@@ -100,13 +100,13 @@ type SuspendRequest struct {
 }
 
 // MarshalJSON writes a nil ChildSessions as an empty list, as serde writes a
-// Vec.
+// Vec, and escapes strings as serde does (SerdeJSON).
 func (r SuspendRequest) MarshalJSON() ([]byte, error) {
 	type plain SuspendRequest
 	if r.ChildSessions == nil {
 		r.ChildSessions = []string{}
 	}
-	return json.Marshal(plain(r))
+	return SerdeJSON(plain(r))
 }
 
 // UnmarshalJSON requires the fields serde requires; child_sessions defaults
@@ -147,13 +147,13 @@ type SuspendProgress struct {
 }
 
 // MarshalJSON writes a nil RemainingPids as an empty list, as serde writes a
-// Vec.
+// Vec, and escapes strings as serde does (SerdeJSON).
 func (p SuspendProgress) MarshalJSON() ([]byte, error) {
 	type plain SuspendProgress
 	if p.RemainingPids == nil {
 		p.RemainingPids = []uint32{}
 	}
-	return json.Marshal(plain(p))
+	return SerdeJSON(plain(p))
 }
 
 // WorkerSuspendRead reads root/name; false when it does not exist.
@@ -173,9 +173,11 @@ func WorkerSuspendRead[T any](root, name string) (T, bool, error) {
 	return value, true, nil
 }
 
-// WorkerSuspendWrite atomically replaces root/name with value.
+// WorkerSuspendWrite atomically replaces root/name with value, written as
+// serde_json::to_vec writes it (SerdeJSON): json.Marshal would escape <, >,
+// &, U+2028 and U+2029, even in the output of a type's own MarshalJSON.
 func WorkerSuspendWrite(root, name string, value any) error {
-	body, err := json.Marshal(value)
+	body, err := SerdeJSON(value)
 	if err != nil {
 		return err
 	}

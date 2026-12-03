@@ -4035,6 +4035,28 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
         )?;
         transaction.commit()?;
     }
+    // Revision 171 is compatible: older writers leave this additive table untouched.
+    if version < 171 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(r#"CREATE TABLE IF NOT EXISTS guardian_reviews (
+    id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    harness TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    stage1_status TEXT NOT NULL,
+    stage1_elapsed_ms INTEGER,
+    UNIQUE(session_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_reviews_harness ON guardian_reviews(harness);
+CREATE INDEX IF NOT EXISTS idx_guardian_reviews_created ON guardian_reviews(created_at_ms);
+INSERT INTO schema_migrations(version, applied_at) VALUES (171, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+PRAGMA user_version=171;"#)?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -6238,10 +6260,10 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("170.sqlite3");
         let connection = open_writer(&path).unwrap();
-        connection.execute_batch("DROP TABLE quota_preferred_profiles; DELETE FROM schema_migrations WHERE version=170; PRAGMA user_version=169;").unwrap();
+        connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=170; PRAGMA user_version=169;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, 170);
+        assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(169));
         state.ensure_supported_by(169).unwrap();
         connection

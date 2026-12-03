@@ -456,7 +456,7 @@ pub enum DashboardAction {
         machine: Box<mj_core::config::Machine>,
     },
     /// Measure how much disk Mjolnir's session copies use, and how much an
-    /// `archive_after_days` value would free, for the SessionWiki settings
+    /// `archive_after_days` value would free, for the history index settings
     /// page. `older_than_days` is the value being shown or typed.
     PreviewArchiveSpace {
         generation: u64,
@@ -655,7 +655,7 @@ pub enum DashboardAction {
         native_session_id: String,
         display_title: String,
     },
-    /// Search the SessionWiki index for the resume dialog. Answers can arrive
+    /// Search the history index for the resume dialog. Answers can arrive
     /// out of order, so the request id decides which one the dialog keeps.
     SearchArchivedSessions {
         request_id: u64,

@@ -1868,6 +1868,17 @@ pub(crate) fn session_permission_badge(
         .and_then(|operation| operation.resume_destination.as_ref())
         .map(|(_, target_id)| target_id)
         .unwrap_or(&session.target_template_id);
+    let target = config.targets.get(target_id);
+    if operation
+        .and_then(|op| op.resume_destination.as_ref())
+        .is_none()
+        && target.is_some_and(|target| target.container().is_some())
+        && session.target_runtime.as_ref().is_some_and(|runtime| {
+            runtime.execution_policy == mj_core::config::ExecutionPolicy::ConfiguredApprovals
+        })
+    {
+        return permission_badge(Some(PermissionMode::Guardian));
+    }
     config
         .targets
         .get(target_id)
@@ -1921,11 +1932,9 @@ pub(crate) fn capacity_target_labels(
             continue;
         }
         spans.push(Span::raw(target_id.clone()));
-        if let Some(badge) = config
-            .targets
-            .get(target_id)
-            .and_then(|target| permission_badge(target.permission_mode()))
-        {
+        if let Some(badge) = config.targets.get(target_id).and_then(|target| {
+            permission_badge(target.permission_mode_with(config.guardian.container_permissions))
+        }) {
             spans.push(Span::raw(" "));
             spans.push(badge);
         }

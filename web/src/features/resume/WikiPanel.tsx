@@ -89,7 +89,7 @@ function HitBlockView({ block }: { block: WikiHitBlock }) {
   );
 }
 
-/** Search, read, and restore archived SessionWiki transcripts. */
+/** Search, read, and restore session history transcripts. */
 export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
   const meta = useSessionStore(state => state.meta);
   const pushToast = useUiStore(state => state.pushToast);
@@ -275,7 +275,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
         setSyncError(`Sync failed: ${status.outcome.failed}`);
         return;
       }
-      pushToast('success', 'SessionWiki index synced.');
+      pushToast('success', 'History index synced.');
       await runSearch(query);
     } catch (error) {
       if (!controller.signal.aborted) setSyncError(describe(error));
@@ -363,7 +363,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
             role="search"
           >
             <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted">
-              <span>Search the SessionWiki</span>
+              <span>Search session history</span>
               <input
                 value={query}
                 onChange={event => setQuery(event.target.value)}
@@ -391,7 +391,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
               {searchError}
             </p>
           )}
-          <ul className="flex flex-col gap-1.5" aria-label="SessionWiki results">
+          <ul className="flex flex-col gap-1.5" aria-label="Session history results">
             {results.map(row => (
               <li key={row.id}>
                 <button

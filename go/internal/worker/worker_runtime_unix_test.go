@@ -216,19 +216,26 @@ type preparationControlServer struct {
 
 func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
 	t.Helper()
+	runtime := defaultConnectionRuntime()
+	runtime.preparation = preparation
+	runtime.preparationCancel = preparationCancel
+	return startControlServer(t, root, relay, dispatchWake, runtime,
+		newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}))
+}
+
+// startControlServer publishes root's control socket, serves it with runtime
+// and credentials, and connects one client.
+func startControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, runtime connectionRuntime, credentials *sharedCredentials) preparationControlServer {
+	t.Helper()
 	socket := filepath.Join(root, "control.sock")
 	listener, guard, err := publishControlSocket(root, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fatal := make(chan error, 1)
-	runtime := defaultConnectionRuntime()
-	runtime.preparation = preparation
-	runtime.preparationCancel = preparationCancel
 	ctx, abort := context.WithCancel(context.Background())
 	accept := core.Spawn(func() error {
-		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake,
-			newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}), runtime, fatal)
+		return acceptWorkerClients(ctx, listener, guard, relay, dispatchWake, credentials, runtime, fatal)
 	})
 	conn, err := core.ConnectUnixStream(socket)
 	if err != nil {
@@ -472,21 +479,21 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 					t.Fatal("the wait ended while the terminal ran")
 				}
 			}
-			// Let the connection reach its wait before the abort.
-			time.Sleep(50 * time.Millisecond)
-			guard := relay.Lock()
-			before := guard.LatestOrdinal()
-			guard.Unlock()
+			// The connection has reached its wait once it is parked there.
+			if mode == "barrier" {
+				awaitGoroutineParkedIn(t, "the change wait", "worker.waitForChange(")
+			} else {
+				awaitGoroutineParkedIn(t, "the live baseline wait", "worker.awaitLiveBaseline(")
+			}
+			// Observe, unlike Lock, is not a release that would wake the wait.
+			observer := relay.Observe()
+			before := observer.LatestOrdinal()
+			observer.Unlock()
 
 			server.abort()
-			testSupportWaitFor("the aborted accept loop", func() struct{} {
-				if _, err := server.accept.Join(context.Background()); err != nil {
-					panic(err)
-				}
-				return struct{}{}
-			})
+			joinAbortedAcceptLoop(t, server)
 
-			guard = relay.Lock()
+			guard := relay.Lock()
 			after := guard.LatestOrdinal()
 			barrier := guard.snapshot.CheckpointBarrier
 			queued := len(guard.snapshot.QueuedPrompts)

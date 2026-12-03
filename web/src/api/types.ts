@@ -1752,6 +1752,37 @@ export interface WikiRestoreResponse {
 /* Settings, git identity, push                                               */
 /* -------------------------------------------------------------------------- */
 
+export interface GuardianGpuDevice {
+  index: number;
+  name: string;
+}
+
+export interface GuardianProviderStats {
+  harness: string;
+  display_name: string;
+  total_reviews: number;
+  local_reviews: number;
+  stage2_reviews: number;
+  local_scored: number;
+  avg_local_latency_ms?: number | null;
+  p50_local_latency_ms?: number | null;
+}
+
+export interface GuardianStats {
+  providers: GuardianProviderStats[];
+  total_reviews: number;
+  local_reviews: number;
+  stage2_reviews: number;
+  local_scored: number;
+  avg_local_latency_ms?: number | null;
+  p50_local_latency_ms?: number | null;
+}
+
+export interface GuardianStatsResponse {
+  stats: GuardianStats;
+  available_gpus: GuardianGpuDevice[];
+}
+
 export type SettingsControl =
   | { control: 'page'; summary: string }
   | { control: 'checkbox'; checked: boolean }

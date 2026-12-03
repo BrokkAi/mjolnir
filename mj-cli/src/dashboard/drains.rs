@@ -843,6 +843,9 @@ impl DashboardContext {
     }
 
     pub(crate) fn drain_dashboard_io(&mut self) -> bool {
+        if let Some(generation) = self.dashboard.take_guardian_stats_request() {
+            super::io::spawn_guardian_stats(generation, self.dashboard_io_tx.clone());
+        }
         let mut completed = false;
         for pending in std::mem::take(&mut self.pending_runtime_updates) {
             if !pending

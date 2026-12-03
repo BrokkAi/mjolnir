@@ -31,7 +31,7 @@ use mj_core::workspace::{
     new_workspace_id, normalize_workspace_name,
 };
 
-const SCHEMA_VERSION: i64 = 170;
+const SCHEMA_VERSION: i64 = 171;
 /// The schema revision this build reads and writes, for migration peers to compare.
 pub const STORE_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 
@@ -73,6 +73,8 @@ mod usage;
 pub use usage::*;
 mod role_changes;
 pub use role_changes::*;
+mod guardian_stats;
+pub use guardian_stats::*;
 mod usage_report;
 pub use usage_report::load_session_usage_report;
 mod subagent_questions;

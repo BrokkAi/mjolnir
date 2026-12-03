@@ -23,6 +23,7 @@ import type {
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type Theme } from '../../stores/useUiStore';
+import { GuardianStatsCard } from './GuardianStatsCard';
 import { GitIdentityCard } from './GitIdentityCard';
 import { PushBanner } from '../push/PushBanner';
 
@@ -864,6 +865,8 @@ export default function SettingsView({ path }: SettingsViewProps) {
           </div>
         </section>
       ))}
+
+      {page.path.length === 1 && page.path[0] === 'guardian' && pathKey === JSON.stringify(page.path) && <GuardianStatsCard />}
 
       {add && (
         <section aria-label="Add entry" className="flex flex-col gap-2">

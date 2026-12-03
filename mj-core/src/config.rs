@@ -61,6 +61,13 @@ pub struct GuardianConfig {
     /// available; false keeps Stage-1 inference on CPU.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub use_gpu: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<u32>,
+    #[serde(
+        default = "guardian_default_yolo",
+        skip_serializing_if = "guardian_is_yolo"
+    )]
+    pub container_permissions: PermissionMode,
 }
 
 impl Default for GuardianConfig {
@@ -69,8 +76,18 @@ impl Default for GuardianConfig {
             enabled: true,
             local_classifier: true,
             use_gpu: true,
+            gpu_device: None,
+            container_permissions: PermissionMode::Yolo,
         }
     }
+}
+
+fn guardian_default_yolo() -> PermissionMode {
+    PermissionMode::Yolo
+}
+
+fn guardian_is_yolo(mode: &PermissionMode) -> bool {
+    *mode == PermissionMode::Yolo
 }
 
 impl GuardianConfig {
@@ -2207,6 +2224,12 @@ impl Config {
                 self.version
             );
         }
+        ensure!(
+            self.guardian
+                .gpu_device
+                .is_none_or(|id| i32::try_from(id).is_ok()),
+            "guardian.gpu_device exceeds the supported device index"
+        );
         self.phone.validate()?;
         for (id, profile) in &self.profiles {
             profile.validate(id)?;

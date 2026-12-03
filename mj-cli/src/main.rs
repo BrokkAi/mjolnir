@@ -255,7 +255,7 @@ pub(crate) struct WorkspaceName {
     /// Workspace to work in, by name. `mj new` and `mj acp` require it.
     /// `mj sessions` and `mj events` show only that workspace when it is
     /// given, and every workspace when it is not. `mj import`, and `mj resume
-    /// --wiki` when it imports another tool's session, put the session in it,
+    /// --history` when it imports another tool's session, put the session in it,
     /// and need it when the instance has more than one workspace.
     #[arg(long = "workspace", id = "workspace_name", value_name = "NAME")]
     pub(crate) name: Option<String>,
@@ -3389,7 +3389,7 @@ mod tests {
             vec!["mj", "new", "--workspace", "w", "--project-directory", "/p"],
             vec!["mj", "sessions", "--workspace", "w"],
             vec!["mj", "events", "--workspace", "w"],
-            vec!["mj", "resume", "--wiki", "x", "--workspace", "w"],
+            vec!["mj", "resume", "--history", "x", "--workspace", "w"],
             vec!["mj", "import", "codex", "--latest", "--workspace", "w"],
             vec!["mj", "acp", "--workspace", "w"],
             vec!["mj", "--workspace", "w", "new", "--project-directory", "/p"],

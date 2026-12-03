@@ -10,6 +10,13 @@ fn incomplete_subagent_notice(task: &str, index: usize) -> String {
     )
 }
 
+pub(super) fn archive_after_days_from_draft(draft: &Value) -> Option<u32> {
+    match &draft["sessionwiki"]["archive_after_days"] {
+        Value::String(text) => text.trim().parse().ok(),
+        value => value.as_u64().and_then(|days| u32::try_from(days).ok()),
+    }
+}
+
 impl SetupDialog {
     pub(super) fn current(&self) -> &Value {
         self.draft
@@ -42,6 +49,7 @@ impl SetupDialog {
     pub(super) fn refresh_saved_profiles(&mut self, config: &Config) {
         self.saved_profiles = config.profiles.keys().cloned().collect();
         let (_, saved) = mj_client::settings::draft::open(config);
+        self.saved_archive_after_days = archive_after_days_from_draft(&saved);
         self.saved_profile_values = saved
             .get("profiles")
             .and_then(Value::as_object)
@@ -85,6 +93,9 @@ impl SetupDialog {
     }
 
     pub(super) fn open_page(&mut self, path: Vec<String>) {
+        if path == ["guardian"] && self.path != path {
+            self.guardian_stats = GuardianStatsState::Idle;
+        }
         self.review_editor = None;
         self.path = path;
         self.combo = ComboBoxState::default();

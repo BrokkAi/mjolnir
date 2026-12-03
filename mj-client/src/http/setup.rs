@@ -70,6 +70,10 @@ pub struct RenameTargetRequest {
 }
 
 impl HttpDaemonClient {
+    pub async fn guardian_stats(&self) -> anyhow::Result<mj_core::guardian::GuardianStatsResponse> {
+        self.get_json("/api/v1/guardian/stats").await
+    }
+
     pub async fn config(&self) -> anyhow::Result<Config> {
         self.get_json("/api/v1/setup/configuration").await
     }

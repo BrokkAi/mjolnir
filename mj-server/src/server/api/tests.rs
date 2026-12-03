@@ -73,17 +73,17 @@ async fn wiki_backend_failures_are_not_retryable_shutdowns() {
         (
             "GET",
             "/api/v1/wiki/search?q=needle",
-            "SessionWiki search failed: SessionWiki search is unavailable",
+            "session history search failed: session history search is unavailable",
         ),
         (
             "POST",
             "/api/v1/wiki/sync",
-            "SessionWiki sync failed: SessionWiki sync is unavailable",
+            "session history sync failed: session history sync is unavailable",
         ),
         (
             "GET",
             "/api/v1/wiki/sync/watch?epoch=fixture&after=0",
-            "SessionWiki sync watch failed: SessionWiki sync is unavailable",
+            "session history sync watch failed: session history sync is unavailable",
         ),
     ] {
         let response = app
@@ -224,6 +224,33 @@ async fn profile_config_with_disabled_discovers_profiles_the_snapshot_omits() {
     let value: serde_json::Value =
         serde_json::from_slice(&answered.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(value["model"], "kimi-code/k3");
+}
+
+#[tokio::test]
+async fn guardian_stats_http_contract() {
+    let (app, _, _, _) = api_app(Arc::new(FakeBackend::default()), |_| {});
+    let denied = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/guardian/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let response = app
+        .oneshot(
+            bearer(Request::get("/api/v1/guardian/stats"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let stats: mj_core::guardian::GuardianStatsResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(stats, Default::default());
 }
 
 // HTTP contract integration: optional All and encoded profile names must reach

@@ -110,3 +110,8 @@ pub fn fill_reviewer_options(
     draft["_reviewer_options"] = Value::Object(options);
     Ok(())
 }
+
+/// Attach host GPU discovery to a draft without persisting it.
+pub fn set_guardian_gpus(draft: &mut Value, gpus: &[mj_core::guardian::GuardianGpuDevice]) {
+    draft["__guardian_gpus"] = serde_json::to_value(gpus).expect("GPUs serialize");
+}

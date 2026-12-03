@@ -236,16 +236,37 @@ fn capabilities(state: &ServerState) -> ProfileCapabilitiesSnapshot {
         .into_inner()
 }
 
+async fn guardian_gpus(
+    state: &ServerState,
+    page: &[String],
+) -> Vec<mj_core::guardian::GuardianGpuDevice> {
+    if page != ["guardian"] {
+        return Vec::new();
+    }
+    match &state.subagent {
+        Some(backend) => backend
+            .guardian_stats()
+            .await
+            .map(|response| response.available_gpus)
+            .unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
 pub(super) async fn render_settings_page(
     State(state): State<ServerState>,
     Json(request): Json<SettingsPageRequest>,
 ) -> Result<Json<SettingsPageResponse>, ApiError> {
     check_draft(&request.draft)?;
+    let gpus = guardian_gpus(&state, &request.path).await;
     let capabilities = capabilities(&state);
     let backend = state.subagent.clone();
     // Discovery reads the configuration file.
     mj_core::runtime::spawn_blocking(move || {
         let mut draft = request.draft;
+        if request.path == ["guardian"] {
+            discovery::set_guardian_gpus(&mut draft, &gpus);
+        }
         let unreachable = discover(&mut draft, &capabilities, backend.as_deref());
         let page =
             render(&draft, &request.path, unreachable.as_deref()).map_err(ApiError::not_found)?;
@@ -265,6 +286,7 @@ pub(super) async fn edit_settings(
     Json(request): Json<SettingsEditRequest>,
 ) -> Result<Json<SettingsEditResponse>, ApiError> {
     check_draft(&request.draft)?;
+    let gpus = guardian_gpus(&state, &request.page).await;
     let capabilities = capabilities(&state);
     let backend = state.subagent.clone();
     if let view::SettingsEdit::Action { id } = &request.edit {
@@ -277,6 +299,9 @@ pub(super) async fn edit_settings(
     // against this user's home directory.
     mj_core::runtime::spawn_blocking(move || {
         let mut before = request.draft;
+        if request.page == ["guardian"] {
+            discovery::set_guardian_gpus(&mut before, &gpus);
+        }
         let unreachable = discover(&mut before, &capabilities, None);
         let mut draft = before.clone();
         match view::apply(&mut draft, &request.page, request.edit) {
@@ -502,8 +527,17 @@ pub(super) async fn save_settings(
         )
             .into_response();
     };
+    let gpus = guardian_gpus(&state, &request.page).await;
     match save_draft_settings(request, capabilities(&state)).await {
-        Ok(document) => Json(document).into_response(),
+        Ok(mut document) => {
+            if document.page.path == ["guardian"] {
+                discovery::set_guardian_gpus(&mut document.draft, &gpus);
+                if let Ok(page) = render(&document.draft, &["guardian".into()], None) {
+                    document.page = page;
+                }
+            }
+            Json(document).into_response()
+        }
         Err(error) => error.into_response(),
     }
 }

@@ -22,9 +22,9 @@ export default function ResumeView({ workspaceId, sessionId, wikiId }: ResumeVie
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-fg">Resume and SessionWiki</h1>
+        <h1 className="text-lg font-semibold tracking-tight text-fg">Resume &amp; History</h1>
         <p className="mt-0.5 text-xs text-muted">
-          Bring a stopped session back, or restore a conversation from Mjolnir&apos;s archive.
+          Bring a stopped session back, or restore a conversation from session history.
         </p>
       </div>
       <div
@@ -52,7 +52,7 @@ export default function ResumeView({ workspaceId, sessionId, wikiId }: ResumeVie
             tab === 'wiki' ? 'bg-accent text-accent-fg' : 'text-muted hover:text-fg'
           }`}
         >
-          Session Wiki
+          Session history
         </button>
       </div>
       {tab === 'suspended' ? (
