@@ -406,7 +406,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 				if read, err := stream.Read(request); err != nil || read == 0 {
 					return fmt.Errorf("read request: %v", err)
 				}
-				body := "<html><script src='ignored' /><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after</p></html>"
+				body := "<html><script src='ignored' /><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after</p><a title=\"a > b\" href=\"/docs\">Docs</a></html>"
 				reply := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 				if n == 0 {
 					reply = fmt.Sprintf("HTTP/1.1 302 Found\r\nLocation: http://%s/final\r\nContent-Length: 0\r\n\r\n", address)
@@ -442,7 +442,8 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 			t.Fatalf("%q lacks %q", text, wanted)
 		}
 	}
-	if strings.Contains(text.(string), "bad") || strings.Contains(text.(string), "console.log") || !strings.Contains(text.(string), "after") {
+	if strings.Contains(text.(string), "bad") || strings.Contains(text.(string), "console.log") || !strings.Contains(text.(string), "after") ||
+		!strings.Contains(text.(string), "[Docs](/docs)") || strings.Contains(text.(string), `b" href=`) {
 		t.Fatal(text)
 	}
 	if err := <-served; err != nil {

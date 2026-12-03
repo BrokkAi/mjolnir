@@ -165,6 +165,27 @@ func claudeMCPIsASCIIOnly(text string) bool {
 	return true
 }
 
+// claudeMCPFindTagEnd is the index of the `>` that closes the tag rest
+// starts with, outside quoted attribute values; an unclosed quote falls back
+// to the first `>`.
+func claudeMCPFindTagEnd(rest string) int {
+	var quote byte
+	for i := 1; i < len(rest); i++ {
+		b := rest[i]
+		switch {
+		case quote != 0:
+			if b == quote {
+				quote = 0
+			}
+		case b == '\'' || b == '"':
+			quote = b
+		case b == '>':
+			return i
+		}
+	}
+	return strings.IndexByte(rest, '>')
+}
+
 func claudeMCPConvert(html string, markdown bool) string {
 	var out strings.Builder
 	rest := html
@@ -191,7 +212,7 @@ func claudeMCPConvert(html string, markdown bool) string {
 			continue
 		}
 		if strings.HasPrefix(rest, "<") {
-			end := strings.IndexByte(rest, '>')
+			end := claudeMCPFindTagEnd(rest)
 			if end < 0 {
 				break
 			}

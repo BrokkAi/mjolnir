@@ -250,12 +250,31 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		case <-ctx.Done():
 		case <-timer.C:
 			// Cancellation and replacement are decided under the same lock
-			// as this delivery, so a replaced wakeup never fires.
-			s.wakeupMu.Lock()
-			defer s.wakeupMu.Unlock()
-			if s.wakeup != nil && s.wakeup.generation == generation {
-				s.wakeup = nil
-				s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt))
+			// as this delivery, so a replaced wakeup never fires. A full
+			// mailbox keeps the wakeup pending and retries.
+			for {
+				delivered := func() bool {
+					s.wakeupMu.Lock()
+					defer s.wakeupMu.Unlock()
+					if s.wakeup == nil || s.wakeup.generation != generation {
+						return true
+					}
+					if s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt)) {
+						s.wakeup = nil
+						return true
+					}
+					return false
+				}()
+				if delivered {
+					return
+				}
+				backoff := time.NewTimer(time.Second)
+				select {
+				case <-s.ctx.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
 			}
 		}
 	}()

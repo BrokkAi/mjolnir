@@ -146,6 +146,10 @@ func (s *claudeMCPSchedule) nextFireAfter(after time.Time) (time.Time, bool) {
 			day = dom || dow
 		}
 		if slices.Contains(s.fields[3], int(date.Month())) && day {
+			// On a fall-back day a later wall-clock minute can be the
+			// earlier instant, so the day's earliest instant wins.
+			var best time.Time
+			found := false
 			for hour := 0; hour < 24; hour++ {
 				if !slices.Contains(s.fields[1], hour) {
 					continue
@@ -157,10 +161,16 @@ func (s *claudeMCPSchedule) nextFireAfter(after time.Time) (time.Time, bool) {
 					// An ambiguous fall-back time checks both instants.
 					for _, t := range claudeMCPLocalInstants(date.Year(), date.Month(), date.Day(), hour, minute) {
 						if t.After(after) {
-							return t, true
+							if !found || t.Before(best) {
+								best, found = t, true
+							}
+							break
 						}
 					}
 				}
+			}
+			if found {
+				return best, true
 			}
 		}
 		date = date.AddDate(0, 0, 1)

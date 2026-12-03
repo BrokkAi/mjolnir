@@ -684,7 +684,7 @@ func excludeDefaultClaudeInstructions(root string, sessionID string, home string
 	})
 }
 
-func configureCodexMCPProfile(root string, sessionID string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, sandbox *gitHarnessSandbox) (bool, error) {
+func configureCodexMCPProfile(root string, sessionID string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, claudeMCP bool, sandbox *gitHarnessSandbox) (bool, error) {
 	if !privateStagedHome(root, sessionID, home) {
 		return false, nil
 	}
@@ -695,7 +695,7 @@ func configureCodexMCPProfile(root string, sessionID string, home string, role *
 	if err != nil {
 		return false, err
 	}
-	changed, err := configureCodexMCPServers(config, path, root, role, policy, subtleSubagents, reviewTools, true)
+	changed, err := configureCodexMCPServers(config, path, root, role, policy, subtleSubagents, reviewTools, claudeMCP)
 	if err != nil {
 		return false, err
 	}
@@ -902,7 +902,8 @@ func configureCodexProfile(root string, sessionID string, home string, environme
 	if err := configureCodexMailboxHook(root, environment); err != nil {
 		return false, err
 	}
-	return configureCodexMCPProfile(root, sessionID, home, role, policy, subtleSubagents, reviewTools, managedSubagent, sandbox)
+	return configureCodexMCPProfile(root, sessionID, home, role, policy, subtleSubagents, reviewTools, managedSubagent,
+		!core.ClaudeMcpCapabilitiesForHarness(core.HarnessKindCodex).IsEmpty(), sandbox)
 }
 
 // configureCodexMailboxHook puts the mailbox hook in codex-acp's per-thread
