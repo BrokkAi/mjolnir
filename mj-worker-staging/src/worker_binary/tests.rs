@@ -8098,3 +8098,44 @@ fn staging_and_sync_skip_non_directory_skill_roots() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_skill_names_stage_and_sync_without_blocking_valid_skills() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    use std::os::unix::ffi::OsStringExt;
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join("shared");
+    let home = root.path().join("home");
+    let staged = root.path().join("staged");
+    let bad = std::ffi::OsString::from_vec(b"bad-\xff".to_vec());
+    std::fs::create_dir_all(shared.join("valid")).unwrap();
+    std::fs::write(shared.join("valid/file"), b"valid").unwrap();
+    std::fs::write(shared.join("valid").join(&bad), b"nested").unwrap();
+    std::fs::write(shared.join(&bad), b"shared").unwrap();
+    std::fs::create_dir_all(home.join("skills")).unwrap();
+    std::fs::write(home.join("skills").join(&bad), b"harness").unwrap();
+    let profile = mj_core::config::HarnessProfile::new(
+        mj_core::config::HarnessKind::Claude,
+        root.path().join("secondary"),
+    );
+    let sources = SkillSources::layered(&shared, &home);
+    stage_profile(&profile, &sources, &staged).unwrap();
+    assert_eq!(
+        std::fs::read(staged.join("skills").join(&bad)).unwrap(),
+        b"harness"
+    );
+    assert!(staged.join("skills/valid").join(&bad).is_file());
+    let expected = mj_core::skills::session_skills_from_sources(
+        profile.kind,
+        &sources,
+        SkillsArchiveFormat::Gzip,
+        SkillsScope::Isolated,
+    )
+    .unwrap();
+    assert_eq!(expected.entries().len(), 1);
+    assert_eq!(
+        mj_core::skills::collect_skills(profile.kind, &staged).unwrap(),
+        expected
+    );
+}

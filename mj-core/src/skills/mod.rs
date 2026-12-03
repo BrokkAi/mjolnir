@@ -453,7 +453,7 @@ pub fn harness_overridden_skill_names(
     kind: HarnessKind,
     dir: &str,
     harness_root: &Path,
-) -> Result<std::collections::BTreeSet<String>> {
+) -> Result<std::collections::BTreeSet<std::ffi::OsString>> {
     let mut names = std::collections::BTreeSet::new();
     if !harness_root.is_dir() {
         return Ok(names);
@@ -463,20 +463,14 @@ pub fn harness_overridden_skill_names(
     {
         let child = child?;
         let name = child.file_name();
-        let name = name.to_str().with_context(|| {
-            format!(
-                "skills file name {} is not valid UTF-8",
-                child.path().display()
-            )
-        })?;
-        if kind
-            .harness_owned_skill_paths()
-            .contains(&format!("{dir}/{name}").as_str())
-        {
+        if name.to_str().is_some_and(|text| {
+            kind.harness_owned_skill_paths()
+                .contains(&format!("{dir}/{text}").as_str())
+        }) {
             continue;
         }
         if std::fs::metadata(child.path()).is_ok() {
-            names.insert(name.to_owned());
+            names.insert(name);
         }
     }
     Ok(names)
@@ -563,7 +557,7 @@ fn collect_tree(
     entries: &mut Vec<SkillsEntry>,
     walk: Walk,
     entered: &[std::path::PathBuf],
-    skip_top_level: Option<&std::collections::BTreeSet<String>>,
+    skip_top_level: Option<&std::collections::BTreeSet<std::ffi::OsString>>,
 ) -> Result<()> {
     let links = walk.links;
     let mut entered = entered.to_vec();
@@ -580,12 +574,13 @@ fn collect_tree(
     for child in children {
         let path = child.path();
         let name = child.file_name();
-        let Some(name) = name.to_str() else {
-            bail!("skills file name {} is not valid UTF-8", path.display());
-        };
-        if skip_top_level.is_some_and(|names| names.contains(name)) {
+        if skip_top_level.is_some_and(|names| names.contains(&name)) {
             continue;
         }
+        let Some(name) = name.to_str() else {
+            skip_skill_file(&path, "name is not valid UTF-8");
+            continue;
+        };
         let relative = format!("{prefix}/{name}");
         if walk.harness_owned.contains(&relative.as_str()) {
             continue;
@@ -1834,6 +1829,41 @@ mod tests {
                 assert_eq!(archive.entries()[0].path, expected);
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_skills_entries_are_skipped_without_losing_valid_skills() {
+        use std::os::unix::ffi::OsStringExt;
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let home = root.path().join("home");
+        let bad = std::ffi::OsString::from_vec(b"bad-\xff".to_vec());
+        std::fs::create_dir_all(shared.join("valid")).unwrap();
+        std::fs::write(shared.join(&bad), b"invalid name").unwrap();
+        std::fs::write(
+            shared.join(std::ffi::OsString::from_vec(b"other-\xfe".to_vec())),
+            b"unoverridden",
+        )
+        .unwrap();
+        std::fs::write(shared.join("valid").join(&bad), b"invalid nested name").unwrap();
+        std::fs::write(shared.join("valid/file"), b"shared").unwrap();
+        std::fs::create_dir_all(home.join("skills/other")).unwrap();
+        std::fs::write(home.join("skills/other/file"), b"home").unwrap();
+        std::fs::write(home.join("skills").join(&bad), b"override").unwrap();
+        let archive = session_skills_from_sources(
+            HarnessKind::Claude,
+            &SkillSources::layered(shared, home),
+            SkillsArchiveFormat::Gzip,
+            SkillsScope::Isolated,
+        )
+        .unwrap();
+        let paths: Vec<_> = archive
+            .entries()
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(paths, ["skills/other/file", "skills/valid/file"]);
     }
 
     #[test]

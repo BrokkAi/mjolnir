@@ -354,13 +354,9 @@ fn stage_layered_skills(
             {
                 let child = child?;
                 let name = child.file_name();
-                let name_text = name.to_str().with_context(|| {
-                    format!(
-                        "skills file name {} is not valid UTF-8",
-                        child.path().display()
-                    )
-                })?;
-                if owned.contains(&name_text) || (shared && overridden.contains(name_text)) {
+                if name.to_str().is_some_and(|text| owned.contains(&text))
+                    || (shared && overridden.contains(&name))
+                {
                     continue;
                 }
                 copy_profile_entry_within(
