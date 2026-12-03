@@ -3599,6 +3599,15 @@ pub fn log_command_warnings(command: &CommandSpec, output: &CommandOutput) {
     }
 }
 
+pub fn cdi_gpu_remediation_hint(stderr: &str) -> &'static str {
+    let stderr = stderr.to_ascii_lowercase();
+    if stderr.contains("cdi") && stderr.contains("nvidia.com/gpu") {
+        "\nHint: generate the NVIDIA CDI specification on the container host with: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
+    } else {
+        ""
+    }
+}
+
 /// Fail the same way [`CommandPlan::execute`] does for a non-zero exit
 /// status; kept as a shared helper so [`CommandPlan::execute_concurrent`]
 /// reports identical error text.
@@ -3606,15 +3615,18 @@ pub fn checked_command_output(
     command: &CommandSpec,
     output: CommandOutput,
 ) -> Result<CommandOutput> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let hint = cdi_gpu_remediation_hint(&stderr);
     if let Some(error) = step_script_error(&output) {
-        bail!("{error}");
+        bail!("{error}{hint}");
     }
     if output.status != 0 {
         bail!(
-            "{} failed with status {}: {}",
+            "{} failed with status {}: {}{}",
             command.purpose,
             output.status,
-            String::from_utf8_lossy(&output.stderr)
+            stderr.trim_end(),
+            hint
         );
     }
     log_command_warnings(command, &output);
@@ -3761,6 +3773,10 @@ pub enum PodmanWorkspaceStorage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerTemplate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size: Option<String>,
     pub image: String,
     #[serde(default)]
     pub pull_policy: ImagePullPolicy,
@@ -4692,6 +4708,29 @@ exit 125
 
 #[cfg(all(test, unix))]
 mod executor_tests {
+    #[test]
+    fn checked_command_output_reports_cdi_gpu_remediation() {
+        let command = CommandSpec::new("podman", Vec::<String>::new()).purpose("start container");
+        for (stderr, expected) in [
+            ("CDI nvidia.com/gpu missing", true),
+            ("unrelated failure", false),
+        ] {
+            let output = CommandOutput {
+                status: 1,
+                stdout: vec![],
+                stderr: stderr.as_bytes().to_vec(),
+            };
+            let error = checked_command_output(&command, output)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error.contains("sudo nvidia-ctk cdi generate"),
+                expected,
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     #[cfg(unix)]
     fn step_script_reports_partial_failure_and_runs_cleanup() {

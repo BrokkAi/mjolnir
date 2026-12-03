@@ -602,6 +602,8 @@ fn sample_config() -> Config {
             "podman".into(),
             TargetTemplate::LocalPodman {
                 container: ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
                     memory_hard_limit: None,
                     build_cache: None,
                     image: "ubuntu:24.04".into(),

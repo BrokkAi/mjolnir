@@ -900,6 +900,8 @@ mod tests {
 
     fn podman_fixture_bundle(source: &str) -> (TargetTemplate, ProjectBundleSpec) {
         let target = TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1101,6 +1103,8 @@ mod tests {
             ..Default::default()
         };
         let target = TargetTemplate::LocalDocker(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
             pull_policy: ImagePullPolicy::Auto,
@@ -1340,6 +1344,8 @@ mod tests {
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ]));
         let target = TargetTemplate::LocalPodman(ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: "ubuntu:24.04".into(),
             pull_policy: ImagePullPolicy::Auto,
