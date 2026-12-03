@@ -160,6 +160,9 @@ struct ListArgs {
 
 #[derive(Debug, Args)]
 struct DestroyArgs {
+    /// Forget an uncertain local operation and its keys without verifying or deleting AWS resources.
+    #[arg(long)]
+    forget_uncertain: bool,
     /// Managed target name, EC2 instance ID, or interrupted create operation ID.
     host: String,
     #[command(flatten)]
@@ -184,6 +187,10 @@ struct Record {
     instance_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     spot: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    launch_uncertain: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    spot_request_resolved: bool,
     #[serde(default)]
     state: RecordState,
     #[serde(default)]
@@ -243,10 +250,11 @@ impl std::error::Error for PlacementUnavailable {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refusal {
     Placement,
+    InstanceType,
     Region,
 }
 
-fn refusal(error: &anyhow::Error) -> Option<Refusal> {
+fn refusal(error: &anyhow::Error, spot: bool) -> Option<Refusal> {
     if error.is::<PlacementUnavailable>() {
         return Some(Refusal::Placement);
     }
@@ -257,7 +265,14 @@ fn refusal(error: &anyhow::Error) -> Option<Refusal> {
     match failure.code.as_deref()? {
         "OptInRequired" => Some(Refusal::Region),
         "VcpuLimitExceeded" | "InstanceLimitExceeded" if failure.operation == "run-instances" => {
-            Some(Refusal::Region)
+            Some(if spot {
+                Refusal::InstanceType
+            } else {
+                Refusal::Region
+            })
+        }
+        "MaxSpotInstanceCountExceeded" if spot && failure.operation == "run-instances" => {
+            Some(Refusal::InstanceType)
         }
         "InsufficientInstanceCapacity"
         | "SpotMaxPriceTooLow"
@@ -490,6 +505,8 @@ fn new_record(
         aws_profile: profile.clone(),
         instance_id: None,
         spot: false,
+        launch_uncertain: false,
+        spot_request_resolved: false,
         state: RecordState::Preparing,
         attempts: attempts.to_vec(),
     })
@@ -663,7 +680,7 @@ fn create(mut args: CreateArgs, root: &Path) -> Result<()> {
         let zones = match region_setup {
             Ok(zones) => zones,
             Err(error) => {
-                let skip = refusal(&error) == Some(Refusal::Region);
+                let skip = refusal(&error, args.spot) == Some(Refusal::Region);
                 attempts.push(Attempt {
                     region: region.clone(),
                     zone: None,
@@ -729,10 +746,13 @@ fn create(mut args: CreateArgs, root: &Path) -> Result<()> {
                     }
                     Err(error) => {
                         let advance = if record.instance_id.is_none() {
-                            refusal(&error)
+                            refusal(&error, args.spot)
                         } else {
                             None
                         };
+                        if advance.is_some() {
+                            record.launch_uncertain = false;
+                        }
                         let last = record.attempts.last_mut().expect("current attempt");
                         last.outcome = if advance == Some(Refusal::Region) {
                             "skipped_region"
@@ -759,6 +779,9 @@ fn create(mut args: CreateArgs, root: &Path) -> Result<()> {
                             attempts = record.attempts;
                             if advance == Refusal::Region {
                                 break 'types;
+                            }
+                            if advance == Refusal::InstanceType {
+                                break;
                             }
                         } else {
                             return Err(error).with_context(|| {
@@ -1301,12 +1324,15 @@ fn create_attempt(
         },
         None => None,
     };
+    record.launch_uncertain = true;
+    record.save(root)?;
     let (launched, remote_enabled) = launch_instance(cloud, launch_request, profile.as_deref())?;
     let id = launched["Instances"][0]["InstanceId"]
         .as_str()
         .context("AWS launch response has no instance ID")?
         .to_owned();
     record.instance_id = Some(id.clone());
+    record.launch_uncertain = false;
     record.save(root)?;
     eprintln!("Launched {id}; waiting for EC2 running state and cloud-init.");
     cloud.call(
@@ -1661,7 +1687,7 @@ fn inventory(args: &ListArgs, root: &Path) -> Result<(Vec<Value>, bool)> {
             Err(error) => {
                 // A region not opted in must not hide hosts in other regions.
                 // Other inventory errors remain visible and fail the command.
-                if refusal(&error) != Some(Refusal::Region) {
+                if refusal(&error, false) != Some(Refusal::Region) {
                     complete = false;
                 }
                 rows.push(json!({"region":region,"state":"inventory unavailable","error":format!("{error:#}")}));
@@ -1688,6 +1714,15 @@ fn inventory(args: &ListArgs, root: &Path) -> Result<(Vec<Value>, bool)> {
             rows.len() - 1
         };
         rows[index]["market"] = json!(if record.spot { "spot" } else { "on-demand" });
+        if record.launch_uncertain {
+            rows[index]["state"] = json!("uncertain launch");
+            rows[index]["client_token"] = json!(record.operation);
+            rows[index]["discovery"] = json!(if record.spot {
+                "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags"
+            } else {
+                "list searched instance operation tags; destroy searches instance client-token and operation tags"
+            });
+        }
         rows[index]["attempts"] = serde_json::to_value(&record.attempts)?;
     }
     Ok((rows, complete))
@@ -1712,6 +1747,12 @@ fn list(args: ListArgs, root: &Path) -> Result<()> {
                 text_field(row, "public_ip"),
                 text_field(row, "operation")
             );
+            if let Some(token) = row["client_token"].as_str() {
+                println!(
+                    "  Client token: {token}; discovery: {}",
+                    text_field(row, "discovery")
+                );
+            }
             if let Some(error) = row["error"].as_str() {
                 println!("  {error}");
             }
@@ -1815,6 +1856,21 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
         "provisioning operation {:?} no longer exists",
         args.host
     );
+    if args.forget_uncertain {
+        let record = saved
+            .as_ref()
+            .context("--forget-uncertain requires a local record")?;
+        ensure!(
+            record.launch_uncertain,
+            "--forget-uncertain applies only to an uncertain launch"
+        );
+        fs::remove_dir_all(record.directory(root)?)?;
+        println!(
+            "Forgot local operation {} and its keys; AWS resources and configuration were not checked or deleted.",
+            record.operation
+        );
+        return Ok(());
+    }
     if let Some(record) = &saved {
         ensure!(
             record.target == location.target,
@@ -1868,6 +1924,8 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
             aws_profile: cloud.options.aws_profile.clone(),
             instance_id: instance["InstanceId"].as_str().map(str::to_owned),
             spot: instance["InstanceLifecycle"] == "spot",
+            launch_uncertain: false,
+            spot_request_resolved: false,
             state: RecordState::Active,
             attempts: Vec::new(),
         }
@@ -1880,14 +1938,25 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
 // Caller owns the target lock. Keys/config disappear only after cloud cleanup.
 fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
     let directory = record.directory(root)?;
+    let mut spot_request_resolved = record.spot_request_resolved;
     if record.spot {
         let requests = cloud.ec2(
             "describe-spot-instance-requests",
             json!({"Filters":managed_filters(Some(&record.operation))}),
         )?;
-        let ids: Vec<_> = requests["SpotInstanceRequests"]
+        let requests = requests["SpotInstanceRequests"]
             .as_array()
-            .context("AWS returned no SpotInstanceRequests")?
+            .context("AWS returned no SpotInstanceRequests")?;
+        for request in requests {
+            ensure!(
+                matches!(
+                    request["State"].as_str(),
+                    Some("open" | "active" | "closed" | "cancelled" | "failed")
+                ),
+                "spot request has an unknown state; retain the operation for inspection"
+            );
+        }
+        let ids: Vec<_> = requests
             .iter()
             .filter(|request| request["State"] == "open" || request["State"] == "active")
             .map(|request| {
@@ -1902,11 +1971,42 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
                 json!({"SpotInstanceRequestIds":ids}),
             )?;
         }
+        if record.launch_uncertain && !requests.is_empty() && !spot_request_resolved {
+            let mut updated = record.clone();
+            updated.spot_request_resolved = true;
+            updated.save(root)?;
+            spot_request_resolved = true;
+        }
     }
-    let instances = cloud.instances()?;
+    let mut instances = cloud.instances()?;
+    if record.launch_uncertain {
+        let response = cloud.ec2(
+            "describe-instances",
+            json!({"Filters":[{"Name":"client-token","Values":[record.operation]}]}),
+        )?;
+        for reservation in response["Reservations"]
+            .as_array()
+            .context("AWS returned no Reservations")?
+        {
+            for instance in reservation["Instances"]
+                .as_array()
+                .context("AWS returned no Instances")?
+            {
+                if !instances
+                    .iter()
+                    .any(|i| i["InstanceId"] == instance["InstanceId"])
+                {
+                    instances.push(instance.clone());
+                }
+            }
+        }
+    }
     let matches: Vec<_> = instances
         .iter()
-        .filter(|instance| tag(instance, "mj:operation").as_deref() == Some(&record.operation))
+        .filter(|instance| {
+            tag(instance, "mj:operation").as_deref() == Some(&record.operation)
+                || (record.launch_uncertain && instance["ClientToken"] == record.operation)
+        })
         .collect();
     ensure!(
         matches.len() <= 1,
@@ -1917,9 +2017,25 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
         "Destroying {} and its sessions, disks, and owned cloud resources.",
         record.target
     );
+    if record.launch_uncertain && record.spot && !spot_request_resolved {
+        bail!(
+            "launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys"
+        );
+    }
+    if record.launch_uncertain && matches.is_empty() {
+        bail!(
+            "launch outcome is uncertain; instance client-token and operation tags{} found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys",
+            if record.spot {
+                " and spot request operation tags"
+            } else {
+                ""
+            }
+        );
+    }
     if let Some(instance) = matches.first() {
         ensure!(
-            tag(instance, "mj:operation").as_deref() == Some(&record.operation),
+            tag(instance, "mj:operation").as_deref() == Some(&record.operation)
+                || (record.launch_uncertain && instance["ClientToken"] == record.operation),
             "instance ownership does not match provisioning record"
         );
         if instance["State"]["Name"] != "terminated" {
@@ -2203,7 +2319,11 @@ elif service == 'iam':
         sys.exit('unexpected IAM operation: '+op)
 elif op == 'describe-instances':
     instance = json.loads(state.read_text()) if state.exists() else None
-    instances = [instance] if instance else []
+    by_token = any(f['Name']=='client-token' for f in request.get('Filters', []))
+    instances = [instance] if instance and not (root/'hide-instances').exists() and (by_token or not (root/'hide-tagged').exists()) else []
+    if instances and by_token and (root/'hide-tagged').exists():
+        import copy
+        instances = [copy.deepcopy(instance)]; instances[0]['Tags'] = []
     if (root/'historical').exists() and instance:
         import copy
         old=copy.deepcopy(instance);old['InstanceId']='i-old';old['State']['Name']='terminated'
@@ -2317,7 +2437,7 @@ elif op == 'run-instances':
     if (root/'fail-launch').exists(): sys.exit('An error occurred (InsufficientInstanceCapacity) when calling the RunInstances operation: capacity unavailable')
     tags = next(t['Tags'] for t in request['TagSpecifications'] if t['ResourceType']=='instance')
     assert next(t['Value'] for t in tags if t['Key']=='mj:operation') == request['ClientToken']
-    instance = {'InstanceId':'i-test','State':{'Name':'running'},'Placement':request['Placement'],'InstanceType':request['InstanceType'],'PublicIpAddress':'192.0.2.1','Tags':tags}
+    instance = {'InstanceId':'i-test','State':{'Name':'running'},'Placement':request['Placement'],'InstanceType':request['InstanceType'],'ClientToken':request['ClientToken'],'PublicIpAddress':'192.0.2.1','Tags':tags}
     if 'InstanceMarketOptions' in request:
         instance['InstanceLifecycle'] = 'spot'
         (resources/'spot.json').write_text(json.dumps({'SpotInstanceRequestId':'sir-test','State':'active'}))
@@ -2330,7 +2450,7 @@ elif op == 'allocate-address':
 elif op == 'associate-address':
     address=json.loads((resources/'address.json').read_text());address['AssociationId']='eipassoc-test';(resources/'address.json').write_text(json.dumps(address))
 elif op == 'describe-spot-instance-requests':
-    response = {'SpotInstanceRequests':[json.loads((resources/'spot.json').read_text())] if (resources/'spot.json').exists() else []}
+    response = {'SpotInstanceRequests':[json.loads((resources/'spot.json').read_text())] if (resources/'spot.json').exists() and not (root/'hide-spot').exists() else []}
 elif op == 'cancel-spot-instance-requests':
     assert request['SpotInstanceRequestIds'] == ['sir-test']
     (resources/'spot.json').unlink()
@@ -2613,6 +2733,7 @@ else:
         assert_eq!(rows[0]["market"], "spot");
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: "builder".into(),
                 aws: AwsArgs::default(),
             },
@@ -2652,6 +2773,7 @@ else:
         );
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },
@@ -2662,6 +2784,100 @@ else:
         let instance: Value =
             serde_json::from_slice(&fs::read(bin.join("instance.json")).unwrap()).unwrap();
         assert_eq!(instance["State"]["Name"], "terminated");
+    }
+
+    #[test]
+    fn uncertain_launch_retains_record_until_discovery_or_explicit_forget() {
+        if fixture_child(
+            "ec2::tests::uncertain_launch_retains_record_until_discovery_or_explicit_forget",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        for forget in [false, true] {
+            fs::write(bin.join("lost-launch-response"), "").unwrap();
+            let mut args = create_args();
+            args.spot = true;
+            create(args, &root).unwrap_err();
+            let record = records(&root).unwrap().pop().unwrap();
+            fs::write(bin.join("hide-instances"), "").unwrap();
+            fs::write(bin.join("hide-spot"), "").unwrap();
+            let error = destroy(
+                DestroyArgs {
+                    forget_uncertain: false,
+                    host: record.operation.clone(),
+                    aws: AwsArgs::default(),
+                },
+                &root,
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("uncertain"));
+            assert!(record.directory(&root).unwrap().exists());
+            let (rows, _) = inventory(
+                &ListArgs {
+                    aws: AwsArgs::default(),
+                    json: true,
+                },
+                &root,
+            )
+            .unwrap();
+            assert_eq!(rows[0]["client_token"], record.operation);
+            assert_eq!(rows[0]["state"], "uncertain launch");
+            if !forget {
+                fs::remove_file(bin.join("hide-instances")).unwrap();
+                let error = destroy(
+                    DestroyArgs {
+                        forget_uncertain: false,
+                        host: record.operation.clone(),
+                        aws: AwsArgs::default(),
+                    },
+                    &root,
+                )
+                .unwrap_err();
+                assert!(format!("{error:#}").contains("no spot request"));
+                fs::write(bin.join("hide-instances"), "").unwrap();
+                fs::remove_file(bin.join("hide-spot")).unwrap();
+                destroy(
+                    DestroyArgs {
+                        forget_uncertain: false,
+                        host: record.operation.clone(),
+                        aws: AwsArgs::default(),
+                    },
+                    &root,
+                )
+                .unwrap_err();
+                assert!(records(&root).unwrap()[0].spot_request_resolved);
+                assert!(!bin.join("spot.json").exists());
+                fs::write(bin.join("hide-tagged"), "").unwrap();
+                fs::remove_file(bin.join("hide-instances")).unwrap();
+            } else {
+                fs::remove_file(bin.join("hide-instances")).unwrap();
+                fs::remove_file(bin.join("hide-spot")).unwrap();
+            }
+            destroy(
+                DestroyArgs {
+                    forget_uncertain: forget,
+                    host: record.operation,
+                    aws: AwsArgs::default(),
+                },
+                &root,
+            )
+            .unwrap();
+            if !forget {
+                fs::remove_file(bin.join("hide-tagged")).unwrap();
+            }
+            if forget {
+                assert!(bin.join("spot.json").exists());
+                fs::remove_file(bin.join("spot.json")).unwrap();
+                fs::remove_file(bin.join("key.json")).unwrap();
+                fs::remove_file(bin.join("group.json")).unwrap();
+            }
+            fs::remove_file(bin.join("instance.json")).unwrap();
+            fs::remove_file(bin.join("lost-launch-response")).unwrap();
+        }
     }
 
     #[test]
@@ -2690,6 +2906,49 @@ else:
             assert_eq!(record.attempts[1].zone.as_deref(), Some("us-east-1b"));
             destroy(
                 DestroyArgs {
+                    forget_uncertain: false,
+                    host: "builder".into(),
+                    aws: AwsArgs::default(),
+                },
+                &root,
+            )
+            .unwrap();
+            fs::remove_file(bin.join("instance.json")).unwrap();
+        }
+    }
+
+    #[test]
+    fn spot_quota_refusals_skip_zones_but_try_next_type() {
+        if fixture_child(
+            "ec2::tests::spot_quota_refusals_skip_zones_but_try_next_type",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        for code in [
+            "MaxSpotInstanceCountExceeded",
+            "VcpuLimitExceeded",
+            "InstanceLimitExceeded",
+        ] {
+            fs::write(bin.join("errors.json"), serde_json::to_vec(&json!([{"operation":"run-instances", "instance_type":"c8id.16xlarge", "code":code, "message":"quota exceeded"}])).unwrap()).unwrap();
+            let mut args = create_args();
+            args.spot = true;
+            args.zone.push("us-east-1b".into());
+            args.instance_type.push("m8id.8xlarge".into());
+            create(args, &root).unwrap();
+            let record = records(&root).unwrap().pop().unwrap();
+            assert_eq!(record.attempts.len(), 2, "{code}");
+            assert_eq!(
+                record.attempts[1].instance_type.as_deref(),
+                Some("m8id.8xlarge")
+            );
+            assert_eq!(record.attempts[1].zone.as_deref(), Some("us-east-1a"));
+            destroy(
+                DestroyArgs {
+                    forget_uncertain: false,
                     host: "builder".into(),
                     aws: AwsArgs::default(),
                 },
@@ -3016,6 +3275,7 @@ else:
         }
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: "builder".into(),
                 aws: AwsArgs::default(),
             },
@@ -3050,11 +3310,13 @@ else:
         create(create_args(), &root).unwrap_err();
         let superseded = records(&root).unwrap().pop().unwrap();
         let args = DestroyArgs {
+            forget_uncertain: false,
             host: "builder".into(),
             aws: AwsArgs::default(),
         };
         let location = locate_host(&args, &root).unwrap();
         let old_operation = DestroyArgs {
+            forget_uncertain: false,
             host: superseded.operation.clone(),
             aws: AwsArgs::default(),
         };
@@ -3117,6 +3379,7 @@ else:
         fs::remove_file(bin.join("errors.json")).unwrap();
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },
@@ -3170,6 +3433,7 @@ else:
             .unwrap();
             destroy(
                 DestroyArgs {
+                    forget_uncertain: false,
                     host: record.operation,
                     aws: AwsArgs::default(),
                 },
@@ -3308,6 +3572,7 @@ else:
         fs::write(bin.join("account"), "999999999999").unwrap();
         let wrong_account = destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: "builder".into(),
                 aws: AwsArgs::default(),
             },
@@ -3323,6 +3588,7 @@ else:
         fs::remove_file(bin.join("account")).unwrap();
         fs::write(bin.join("fail-terminate"), "").unwrap();
         let destroy_args = || DestroyArgs {
+            forget_uncertain: false,
             host: "builder".into(),
             aws: AwsArgs::default(),
         };
@@ -3589,6 +3855,7 @@ else:
         let record = records(&root).unwrap().pop().unwrap();
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },
@@ -3621,6 +3888,7 @@ else:
         let record = records(&root).unwrap().pop().unwrap();
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },
@@ -3668,6 +3936,7 @@ else:
         let record = records(&root).unwrap().pop().unwrap();
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },
@@ -3709,6 +3978,7 @@ else:
         assert!(!Config::load().unwrap().targets.contains_key("builder"));
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },
@@ -3967,6 +4237,7 @@ else:
         ));
         destroy(
             DestroyArgs {
+                forget_uncertain: false,
                 host: record.operation,
                 aws: AwsArgs::default(),
             },

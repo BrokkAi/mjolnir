@@ -100,7 +100,13 @@ resources. If bootstrap, target registration, or a cloud request fails, the
 owned resources and SSH key remain available for inspection. Use `list`, then
 `destroy <operation-id>` to clean up before retrying. A lost launch response is
 recoverable through the same operation's AWS tags; do not manually retry an
-uncertain launch with a fresh client token.
+uncertain launch with a fresh client token. An uncertain launch remains in `list`
+with its client token and the discovery searches. Each `destroy` retry searches
+again by instance client token and operation tags (and spot request tags for a
+Spot launch). If AWS still returns no instance, the record and keys are retained.
+After checking the AWS console yourself, `mj ec2 destroy <operation-id>
+--forget-uncertain` deletes only the local operation record and its keys; it does
+not verify or delete AWS resources or remove configuration.
 
 `destroy` accepts a target name, instance ID, or operation ID. It permanently
 terminates the selected managed VM, including all sessions and its EBS disks,
