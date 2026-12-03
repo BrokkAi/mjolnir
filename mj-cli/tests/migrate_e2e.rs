@@ -840,8 +840,7 @@ fn activated_publication_with_fresh_sessionwiki_resumes_without_overwrite() {
 
     let hooks = world.b.path().join("hooks");
     fs::create_dir(&hooks).unwrap();
-    let mut cmd =
-        world.migration_command(&["--include-history"], Some("migrate_before_unfence"));
+    let mut cmd = world.migration_command(&["--include-history"], Some("migrate_before_unfence"));
     let log = world.a.path().join("wiki-migration-test.log");
     cmd.stdout(Stdio::null())
         .stderr(fs::File::create(&log).unwrap())
@@ -1015,7 +1014,8 @@ fn rollback_and_destination_refusals() {
         "a locked index must refuse publication"
     );
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("session history index is currently in use"),
+        String::from_utf8_lossy(&output.stderr)
+            .contains("session history index is currently in use"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );

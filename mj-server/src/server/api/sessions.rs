@@ -800,7 +800,9 @@ pub(super) async fn wiki_session(
     let info = backend
         .wiki_session(wiki_id.clone())
         .await
-        .map_err(|error| ApiFailure::unavailable(format!("session history lookup failed: {error:#}")))?
+        .map_err(|error| {
+            ApiFailure::unavailable(format!("session history lookup failed: {error:#}"))
+        })?
         .ok_or_else(|| ApiFailure::not_found(format!("no indexed session {wiki_id}")))?;
     Ok(Json(info))
 }

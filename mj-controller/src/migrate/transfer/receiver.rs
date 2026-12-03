@@ -1876,7 +1876,10 @@ fn publish_sessionwiki(
         }
     }
     if !installed {
-        ensure!(exists(&staged)?, "the staged session history index is missing");
+        ensure!(
+            exists(&staged)?,
+            "the staged session history index is missing"
+        );
         fold_staged_sessionwiki(&raw, &staged)?;
         std::fs::create_dir_all(parent)?;
         publish_entry_no_replace(&staged, &pending, PublishMode::Move, &mut || {
