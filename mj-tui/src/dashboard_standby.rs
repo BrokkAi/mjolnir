@@ -88,6 +88,7 @@ impl DashboardState {
     ) {
         if *self.session_verdicts != verdicts {
             *self.session_verdicts = verdicts;
+            self.rebuild_resume_rows();
         }
     }
 
@@ -99,6 +100,7 @@ impl DashboardState {
     ) {
         if self.session_verdicts.get(session_id) != Some(&verdict) {
             self.session_verdicts.insert(session_id.to_owned(), verdict);
+            self.rebuild_resume_rows();
         }
     }
 

@@ -801,7 +801,10 @@ impl DashboardState {
 
     pub fn set_project_source(&mut self, session_id: &str, source: ProjectSourceIdentity) {
         if self.state.owns_environment(session_id) == Some(true) {
-            self.project_sources.insert(session_id.to_owned(), source);
+            if self.project_sources.get(session_id) != Some(&source) {
+                self.project_sources.insert(session_id.to_owned(), source);
+                self.rebuild_resume_rows();
+            }
             self.clamp_selections();
         }
     }

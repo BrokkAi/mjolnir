@@ -643,6 +643,7 @@ impl DashboardState {
         if self.served_attention.get(session_id) != Some(&attention) {
             self.served_attention
                 .insert(session_id.to_owned(), attention);
+            self.rebuild_resume_rows();
         }
     }
     pub fn set_form_holders(
@@ -691,10 +692,14 @@ impl DashboardState {
     ) {
         if self.served_attention != attention {
             *self.served_attention = attention;
+            self.rebuild_resume_rows();
         }
     }
     pub fn set_workspace_names(&mut self, names: BTreeMap<String, String>) {
-        self.workspace_names = names;
+        if self.workspace_names != names {
+            self.workspace_names = names;
+            self.rebuild_resume_rows();
+        }
         let workspace_name = self
             .active_workspace_id
             .as_deref()
@@ -740,6 +745,7 @@ impl DashboardState {
         };
         let profiles_changed = self.config.profiles != config.profiles;
         *self.config = config;
+        self.rebuild_resume_rows();
         if profiles_changed {
             self.invalidate_profile_login_statuses();
         } else {
@@ -1327,6 +1333,7 @@ impl DashboardState {
         detail.pending_elicitations = prepared.pending_elicitations;
         detail.pending_elicitations_applied_event_ordinal = Some(prepared.applied_event_ordinal);
         detail.update_unread(through);
+        self.rebuild_resume_rows();
         true
     }
 
@@ -1368,6 +1375,7 @@ impl DashboardState {
         detail.interruption_event_ordinals = prepared.interruption_event_ordinals;
         detail.unread_interruptions = prepared.unread_interruptions;
         detail.update_unread(through);
+        self.rebuild_resume_rows();
         true
     }
 

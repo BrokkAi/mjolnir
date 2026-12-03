@@ -1905,6 +1905,21 @@ fn the_live_tab_shows_each_sessions_last_activity() {
         .find(|row| row.key == ResumeRowKey::Live(session_id.clone()))
         .expect("the session is listed");
     assert_eq!(row.last_activity_ms, active);
+
+    let mut projection = crate::test_support::materialized_session_for(&session_id, Vec::new());
+    projection.last_activity_at_ms = Some(active + 60_000);
+    dashboard.apply_prepared_materialized_session(
+        crate::ingest::PreparedMaterializedSessionDetail::from_materialized(
+            projection,
+            0,
+            Default::default(),
+        ),
+    );
+    let updated = rows(&dashboard)
+        .into_iter()
+        .find(|row| row.key == ResumeRowKey::Live(session_id.clone()))
+        .expect("the session remains listed");
+    assert_eq!(updated.last_activity_ms, active + 60_000);
 }
 
 /// The arrows go on walking the strip after landing on a tab with nothing in
@@ -2605,6 +2620,21 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
         started.elapsed() / ROUNDS as u32
     );
     dashboard.resume_build_auto = false;
+    if let Mode::ResumeDialog(dialog) = &mut dashboard.mode {
+        dialog.search.clear();
+    }
+    dashboard.rebuild_resume_rows();
+    let build = dashboard.take_resume_rows_build().unwrap();
+    dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
+    let previous_rows = dashboard.resume_rows.len();
+    let started = Instant::now();
+    for _ in 0..ROUNDS {
+        dashboard.handle_key(key(KeyCode::Char('x')));
+    }
+    println!(
+        "loop typed key with {previous_rows} previous rows {:?}",
+        started.elapsed() / ROUNDS as u32
+    );
     dashboard.rebuild_resume_rows();
     let _ = &mut *dashboard.state;
     let started = Instant::now();

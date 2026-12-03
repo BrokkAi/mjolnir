@@ -406,7 +406,7 @@ impl ResumeDialog {
             .unwrap_or(ResumeFocus::Sessions)
     }
 
-    fn prepare(&self, rows: &[ResumeRow]) {
+    fn prepare(&self, rows: &[ResumeRow], identity: &Arc<str>) {
         use ResumeFocus::*;
         let mut form = self.form.borrow_mut();
         form.begin_update();
@@ -443,10 +443,7 @@ impl ResumeDialog {
             form.declare_with_enabled(Destroy, ControlKind::Button, self.can_destroy(rows));
         }
         form.declare_with_enabled(Open, ControlKind::Button, self.can_open(rows));
-        form.set_list_identity(
-            ResumeFocus::Sessions,
-            format!("{:?}", rows.iter().map(|row| &row.key).collect::<Vec<_>>()),
-        );
+        form.set_shared_list_identity(ResumeFocus::Sessions, identity.clone());
         form.end_frame(Sessions);
     }
 
@@ -1155,6 +1152,7 @@ pub struct ResumeRowsBuild {
 pub struct ResumeRowsAnswer {
     inputs: ResumeRowsInputs,
     rows: Vec<ResumeRow>,
+    identity: Arc<str>,
     hits: [usize; ResumeTab::COUNT],
 }
 
@@ -1303,7 +1301,9 @@ impl ResumeRowsBuild {
             .filter(|operation| operation.offers_retry())
             .cloned();
         }
+        let identity = format!("{:?}", rows.iter().map(|row| &row.key).collect::<Vec<_>>()).into();
         ResumeRowsAnswer {
+            identity,
             inputs: self.dialog.inputs.clone(),
             rows,
             hits,
@@ -1330,11 +1330,20 @@ impl DashboardState {
 
     /// Capture the newest inputs only when no other build is outstanding.
     pub fn take_resume_rows_build(&mut self) -> Option<ResumeRowsBuild> {
+        if resume_dialog(&self.mode).is_some()
+            && self
+                .resume_facts_inputs
+                .is_some_and(|inputs| inputs != self.session_facts_inputs())
+            && !self.resume_build_dirty
+        {
+            self.rebuild_resume_rows();
+        }
         if !self.resume_build_dirty || self.resume_build_in_flight.is_some() {
             return None;
         }
         let dialog = ResumeRowsQuery::from(resume_dialog(&self.mode)?);
         let (attention, activity) = self.session_facts().resume_facts();
+        self.resume_facts_inputs = Some(self.session_facts_inputs());
         let build = ResumeRowsBuild {
             generation: self.resume_build_generation,
             config: (*self.config).clone(),
@@ -1378,6 +1387,7 @@ impl DashboardState {
             {
                 let was_empty = self.resume_rows.is_empty();
                 crate::retire::retire(std::mem::replace(&mut self.resume_rows, answer.rows));
+                self.resume_rows_identity = answer.identity;
                 self.resume_hit_counts = answer.hits;
                 if let Some(dialog) = resume_dialog_mut(&mut self.mode) {
                     dialog.rows_query = Some(answer.inputs);
@@ -1947,7 +1957,7 @@ impl DashboardState {
         };
         dialog.row_index = index;
         dialog.selected = key;
-        dialog.prepare(&self.resume_rows);
+        dialog.prepare(&self.resume_rows, &self.resume_rows_identity);
         self.sync_resume_preview_key();
     }
 
@@ -2057,7 +2067,7 @@ impl DashboardState {
         };
         dialog.row_index = index;
         dialog.selected = key;
-        dialog.prepare(&self.resume_rows);
+        dialog.prepare(&self.resume_rows, &self.resume_rows_identity);
         self.sync_resume_preview_key();
     }
 

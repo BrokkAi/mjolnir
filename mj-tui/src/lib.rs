@@ -1190,9 +1190,13 @@ pub struct DashboardState {
     /// The commands run lately, newest first, for the palette's Recent group.
     pub(crate) recent_commands: std::collections::VecDeque<CommandId>,
     /// The rows the open resume dialog shows, derived from the records, the
-    /// scans, and the dialog's own search. Rebuilt where those change and once
-    /// a second for the activity labels; empty when no dialog is open.
+    /// scans, and the dialog's own search. Rebuilt in the background where
+    /// those change; empty when no dialog is open.
     pub(crate) resume_rows: Vec<crate::resume::ResumeRow>,
+    pub(crate) resume_rows_identity: std::sync::Arc<str>,
+    /// The session-facts revisions the last build read, so derived attention
+    /// and activity changes without their own invalidation still rebuild.
+    pub(crate) resume_facts_inputs: Option<[u64; 7]>,
     /// One build in flight; invalidations coalesce into one newer request.
     pub(crate) resume_build_generation: u64,
     pub(crate) resume_build_in_flight: Option<u64>,
@@ -1496,6 +1500,8 @@ impl DashboardState {
             sessions_text: Default::default(),
             recent_commands: std::collections::VecDeque::new(),
             resume_rows: Vec::new(),
+            resume_rows_identity: std::sync::Arc::from("[]"),
+            resume_facts_inputs: None,
             resume_build_generation: 0,
             resume_build_in_flight: None,
             resume_build_dirty: false,

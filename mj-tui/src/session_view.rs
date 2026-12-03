@@ -473,7 +473,7 @@ impl SessionOrder {
 }
 
 impl DashboardState {
-    fn session_facts_inputs(&self) -> [u64; 7] {
+    pub(crate) fn session_facts_inputs(&self) -> [u64; 7] {
         [
             self.state.revision(),
             self.session_details.revision(),
