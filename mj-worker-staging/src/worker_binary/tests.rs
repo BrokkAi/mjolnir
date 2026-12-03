@@ -4453,6 +4453,8 @@ fn the_jev_switch_reaches_the_worker_and_removes_the_key() {
     };
     let template = mj_core::config::TargetTemplate::LocalPodman {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
@@ -4722,6 +4724,8 @@ fn launches_on_every_target(
     let bundle = crate::database::test_fixtures::local_bundle(Path::new("/src/project"));
     let container = mj_core::config::TargetTemplate::LocalPodman {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
@@ -4908,6 +4912,8 @@ fn podman_harnesses_inherit_container_home_and_claude_gets_the_sandbox_marker() 
     session.container_workspace = Some(workspace.clone());
     let docker = mj_core::config::TargetTemplate::LocalDocker {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: mj_core::config::DEFAULT_SESSION_IMAGE.to_owned(),
@@ -4952,6 +4958,8 @@ fn a_cached_container_launch_pins_the_recorded_target_root_and_container_policy(
     let workspace = targets::new_container_workspace(session_id).unwrap();
     let docker = mj_core::config::TargetTemplate::LocalDocker {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: mj_core::config::DEFAULT_SESSION_IMAGE.to_owned(),
@@ -5256,6 +5264,8 @@ fn a_child_in_a_remote_container_takes_its_login_in_its_own_staged_home() {
             extra_args: Vec::new(),
         },
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ghcr.io/brokkai/mjolnir/session-base:latest".to_owned(),

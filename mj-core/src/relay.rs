@@ -1,4 +1,33 @@
 //! Shared relay messages, deterministic state and framing. Durable execution lives in mj-worker.
+/// Fixed worker admission outcomes safe to show to a person.
+pub mod public_refusal {
+    pub const QUESTION_INACTIVE: &str = "The prose question is no longer active";
+    pub const UNCERTAIN_STEERING: &str =
+        "Resolve uncertain steering delivery before checkpointing or moving this session";
+    pub const TURN_CHANGED: &str = "Turn or queue changed; refresh the available controls";
+    pub const CANCEL_PENDING: &str = "Cancellation is already pending";
+    pub const STEERING_CHANGED: &str = "The steering operation changed";
+    pub const WAIT_ORIGINAL_TURN: &str =
+        "Wait for the original turn to settle before retrying uncertain input";
+    pub const WAIT_REMOVE_PROMPT: &str = "Wait for steering to settle before removing its prompt";
+    pub const WAIT_CLEAR_QUEUE: &str = "Wait for steering to settle before clearing the queue";
+    pub const TURN_CHANGED_BEFORE_DELIVERY: &str = "Turn or queue changed before control delivery";
+
+    pub fn is_public(message: &str) -> bool {
+        matches!(
+            message,
+            QUESTION_INACTIVE
+                | UNCERTAIN_STEERING
+                | TURN_CHANGED
+                | CANCEL_PENDING
+                | STEERING_CHANGED
+                | WAIT_ORIGINAL_TURN
+                | WAIT_REMOVE_PROMPT
+                | WAIT_CLEAR_QUEUE
+                | TURN_CHANGED_BEFORE_DELIVERY
+        )
+    }
+}
 pub mod capacity;
 pub mod protocol;
 #[doc(hidden)]

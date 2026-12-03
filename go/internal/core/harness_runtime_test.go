@@ -4,10 +4,97 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
+	legacy := LegacyDshACPLaunchScript()
+	if strings.Contains(legacy, BakedHarnessRoot) || legacy == DshACPLaunchScript() {
+		t.Fatal(legacy)
+	}
+	for _, policy := range []ExecutionPolicy{ExecutionPolicyConfiguredApprovals, ExecutionPolicyUnconstrained} {
+		command, args := FallbackLaunch(HarnessKindDsh, policy)
+		if !IsFallbackLaunch(HarnessKindDsh, policy, command, args) {
+			t.Fatal("the current launch is not the fallback")
+		}
+		if !IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", legacy}) {
+			t.Fatal("a launch persisted before baked images is not the fallback")
+		}
+		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "exec custom-dsh"}) {
+			t.Fatal("a custom launch was taken for the fallback")
+		}
+	}
+}
+
+func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
+	skipUnlessUnix(t)
+	// The pin is 0.8.1; 0.8.0 fails every turn longer than 180 s.
+	if DshACPVersion != "0.8.1" {
+		t.Fatal("update the cases with the pin")
+	}
+	cases := []struct {
+		output   string
+		expected bool
+	}{
+		{"dsh-acp 0.8.0", false},
+		{"dsh-acp 0.8.1", true},
+		{"dsh-acp 0.8.2", true},
+		{"dsh-acp 0.9.0", true},
+		{"dsh-acp 1.0.0", true},
+		{"dsh-acp 0.7.9", false},
+		{"dsh-acp 0.8", false},
+		{"dsh-acp 0.8.x", false},
+		{"dsh-acp 0.9.0-rc.1", false},
+		{"dsh-acp ", false},
+		{"dsh-acp", false},
+		{"0.8.1", false},
+		{"other 0.9.0", false},
+		{"", false},
+		{"garbage", false},
+	}
+	script := DshACPVersionSupportedScript()
+	root := t.TempDir()
+	for _, testCase := range cases {
+		if got := DshACPVersionSupported(testCase.output); got != testCase.expected {
+			t.Fatalf("rust: %q: got %v, want %v", testCase.output, got, testCase.expected)
+		}
+		bin := filepath.Join(root, "bin")
+		if err := os.MkdirAll(bin, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		InstallFakeCommand(bin, "dsh-acp", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", testCase.output))
+		command := exec.Command("/bin/sh", "-c", script)
+		command.Env = []string{"PATH=" + bin}
+		err := command.Run()
+		var exitErr *exec.ExitError
+		if err != nil && !errors.As(err, &exitErr) {
+			t.Fatal(err)
+		}
+		if (err == nil) != testCase.expected {
+			t.Fatalf("shell: %q: success %v, want %v", testCase.output, err == nil, testCase.expected)
+		}
+	}
+}
+
+func TestDshLaunchPrecedenceIsPathThenBakedThenNpx(t *testing.T) {
+	script := DshACPLaunchScript()
+	bakedEntry := fmt.Sprintf("%s/harnesses/%s/%s/%s", BakedHarnessRoot, HarnessKindDsh.ID(), Pin(HarnessKindDsh).InstallID, Pin(HarnessKindDsh).Entrypoint)
+	if !strings.Contains(script, fmt.Sprintf("[ -x '%s' ]", bakedEntry)) || !strings.Contains(script, fmt.Sprintf("set -- '%s'", bakedEntry)) {
+		t.Fatalf("the baked launcher %s is not in %s", bakedEntry, script)
+	}
+	path := strings.Index(script, "command -v dsh-acp")
+	baked := strings.Index(script, "/opt/mj-harnesses/")
+	npx := strings.Index(script, "set -- npx")
+	if path < 0 || baked < 0 || npx < 0 || path >= baked || baked >= npx {
+		t.Fatalf("PATH at %d, baked at %d, npx at %d", path, baked, npx)
+	}
+}
 
 func TestManagedCacheRootPrefersXdgAndFallsBackWhenItIsEmpty(t *testing.T) {
 	// `TempDir` is absolute on every target; a hardcoded Unix-style

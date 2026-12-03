@@ -37,7 +37,7 @@ func catalogGit(t *testing.T, directory string, purpose string, args ...string) 
 }
 
 func memoryRoot(key string) string {
-	return filepath.Join(core.DataDir(), "projects", key, "memory")
+	return filepath.Join(core.CurrentDataLayout().ProjectsDir(), key, "memory")
 }
 
 func mustMemoryKey(t *testing.T, identity core.ProjectMemoryIdentity, err error) string {
@@ -123,13 +123,21 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 	record.TargetTemplateID = "localhost"
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "workers", record.ID)}
 	rawIdentity, err := core.ProjectMemoryIdentityForLegacySession(&record, record.RecordCheckout(), &legacyBundle, nil)
-	rawRoot := memoryRoot(mustMemoryKey(t, rawIdentity, err))
+	rawKey := mustMemoryKey(t, rawIdentity, err)
+	pinnedKey := strings.Repeat("b", 64)
+	if rawKey == pinnedKey {
+		t.Fatal("the pinned key is the raw key")
+	}
+	rawRoot := memoryRoot(pinnedKey)
 	memory := core.ProjectMemorySnapshot{Files: map[string]string{"/notes.md": "Keep this raw-session memory"}}
 	rawStore := core.NewProjectMemoryStore(rawRoot)
 	if _, err := rawStore.InstallSnapshot(&memory); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PinSessionMemoryKey(record.ID, pinnedKey); err != nil {
 		t.Fatal(err)
 	}
 
@@ -465,11 +473,17 @@ func TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted(t *testin
 	record := store.TestSession("managed-gone", "legacy-raw")
 	record.ProjectDirectory = nil
 	record.TargetTemplateID = "localhost"
+	// The saved descriptor names a POSIX target. A Windows controller's
+	// native temporary directory is only a host I/O path, not that target.
+	sourceRepository := repository
+	if runtime.GOOS == "windows" {
+		sourceRepository = "/fixture/source"
+	}
 	record.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: repository,
-		SourceRepository:       repository,
-		WorktreeRoot:           filepath.Join(repository, ".mj/clones/managed-gone"),
+		SourceProjectDirectory: sourceRepository,
+		SourceRepository:       sourceRepository,
+		WorktreeRoot:           filepath.Join(sourceRepository, ".mj/clones/managed-gone"),
 		Branch:                 "main",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,
@@ -496,6 +510,22 @@ func TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted(t *testin
 	}
 	if state.Sessions.ContainsKey(record.ID) {
 		t.Fatal("the deleted session is still loaded")
+	}
+	queued, err = store.ProjectDiscoveryChanges(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("%d queued changes", len(queued))
+	}
+	if managed := queued[0].ManagedWorktree; managed == nil || managed.SourceProjectDirectory != sourceRepository {
+		t.Fatalf("queued managed checkout %+v", queued[0].ManagedWorktree)
+	}
+
+	// Local discovery operates on the actual POSIX target's files. Windows
+	// still exercises the durable queued descriptor and session deletion.
+	if runtime.GOOS == "windows" {
+		return
 	}
 
 	errs, err := refresh(core.CancellableProcessExecutorWithTimeout(30*time.Second), false)

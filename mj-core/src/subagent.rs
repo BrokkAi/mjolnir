@@ -182,7 +182,7 @@ impl SubagentPolicy {
             self.clone()
         }
     }
-    /// Whether this harness can remember the selected policy for its profile.
+    /// Whether this harness can remember the selected policy for its provider.
     pub fn updates_remembered_choice(&self, harness: crate::config::HarnessKind) -> bool {
         harness.supports_delegation_tools()
     }

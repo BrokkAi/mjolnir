@@ -308,7 +308,7 @@ mod tests {
         session.state = SessionState::Disconnected;
         session.acp_session_title = Some("Retired title".into());
         session.native_session_id = Some("retired-native".into());
-        save_new_session(&session, None, false, false).unwrap();
+        save_new_session(&session, None, None, false).unwrap();
         let intents = load_session_create_intents().unwrap();
         assert_eq!(intents.len(), 1);
 
@@ -440,7 +440,7 @@ mod tests {
         let owner = install_isolated_test_writer();
         let mut session = super::super::tests::session("cancelled-create", "project");
         session.state = SessionState::Provisioning;
-        save_new_session(&session, None, false, false).unwrap();
+        save_new_session(&session, None, None, false).unwrap();
 
         let id = session.id.clone();
         session.state = SessionState::StartupCleanup;

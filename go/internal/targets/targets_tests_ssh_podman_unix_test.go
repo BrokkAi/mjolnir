@@ -53,6 +53,9 @@ volume)
             printf 'true|%s\n' "$FAKE_SESSION"
         fi
         ;;
+    ls)
+        cat "$state/volumes" 2>/dev/null || true
+        ;;
     create)
         printf '%s\n' "$last" >>"$state/volumes"
         echo "$last"
@@ -65,6 +68,12 @@ volume)
     ;;
 container)
     case "$*" in
+    'container ls'*)
+        # The engine's listing: ID and name of each container.
+        if [ -f "$state/container" ]; then
+            printf 'fakeid %s\n' "$(cat "$state/container")"
+        fi
+        ;;
     *Mounts*)
         printf '[{"Type":"volume","Name":"%s","Destination":"/tmp","RW":true}]\n' "$FAKE_TMP_VOLUME"
         ;;
@@ -75,7 +84,12 @@ container)
     esac
     ;;
 run)
-    : >"$state/container"
+    name=
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = --name ]; then name=$2; fi
+        shift
+    done
+    printf '%s' "$name" >"$state/container"
     echo fake-container-id
     ;;
 rm)
@@ -100,7 +114,7 @@ func runSSHPodmanCreation(t *testing.T, environment, name string, gate LaunchIma
 	template := containerTemplate("fake:image", core.ImagePullPolicyMissing, nil,
 		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
 	ssh := testSSH()
-	command, err := podmanContainerRunGated(&template, name, testSession, nil, &ssh, "/workspace", gate)
+	command, err := podmanContainerRunGated(&template, name, testSession, "test-instance", nil, &ssh, "/workspace", gate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +475,7 @@ func TestAnSshPodmanCleanupRunsInOneCommandAndStopsAtARefusedContainer(t *testin
 		environment := fakeSSHPodmanEnvironment(t)
 		home := filepath.Join(environment, "home")
 		state := filepath.Join(home, "fake-podman")
-		if err := os.WriteFile(filepath.Join(state, "container"), nil, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(state, "container"), []byte(name), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(state, "volumes"), []byte(workspace+"\n"+temporary+"\n"), 0o644); err != nil {
@@ -530,5 +544,168 @@ func TestAnSshPodmanCleanupRunsInOneCommandAndStopsAtARefusedContainer(t *testin
 				t.Fatalf("the cache remains: %v", err)
 			}
 		}
+	}
+}
+
+// Hard-won: #1708: Podman returned exit 1 for a broken rootless namespace and live sessions were discarded.
+func TestPodmanRuntimeFailureIsNotResourceAbsence(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	// `exists` always answers 1 and `info` always passes: the namespace has
+	// recovered between the calls a health-check-after-the-fact design
+	// makes. Only the single listing, which fails when the engine cannot
+	// answer, may decide presence.
+	core.InstallFakeCommand(bin, "podman", `#!/bin/sh
+printf '%s\n' "$*" >>"$MJ_PODMAN_TEST_LOG"
+n=$MJ_PODMAN_TEST_NAME
+case "$1 $2" in
+    'container exists'|'volume exists') exit 1 ;;
+    'info ') exit 0 ;;
+    'container ls'|'volume ls')
+        case $MJ_PODMAN_TEST_MODE in
+            broken)
+                echo 'invalid internal status: could not find any running process' >&2
+                exit 1 ;;
+            live)
+                if [ "$2" = ls ] && [ "$1" = container ]; then
+                    printf '%s other,%s\n' "$MJ_PODMAN_TEST_ID" "$n"
+                else
+                    printf '%s\n%s-tmp\n' "$n-workspace" "$n"
+                fi ;;
+            sibling)
+                if [ "$1" = container ]; then
+                    printf '%s %s-move-0123456789abcdef\n' "$MJ_PODMAN_TEST_ID" "$n"
+                else
+                    printf '%s-workspace-old\n' "$n"
+                fi ;;
+        esac
+        exit 0 ;;
+    'container inspect')
+        case "$*" in
+            *State.Running*) echo false ;;
+            *) printf 'true|%s\n' "$MJ_PODMAN_TEST_SESSION" ;;
+        esac
+        exit 0 ;;
+    'volume inspect') printf 'true|%s\n' "$MJ_PODMAN_TEST_SESSION"; exit 0 ;;
+    'stop '*|'rm '*|'volume rm') exit 0 ;;
+    *) echo 'unexpected Podman test invocation' >&2; exit 90 ;;
+esac
+`)
+	name := mustResourceName(t, testSession)
+	locator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{
+		Kind: core.TargetsPodmanWorkspaceLocatorVolume,
+		Name: name + "-workspace",
+	})
+	recovery, err := TargetRecoveryPlan(locator, testSession)
+	if err != nil || recovery == nil {
+		t.Fatalf("%v %v", recovery, err)
+	}
+	absence := podmanAbsenceCommand(nil, name, &locator.WorkspaceStorage, testSession)
+	quiesce, err := QuiescePlan(locator, testSession)
+	if err != nil || quiesce == nil {
+		t.Fatalf("%v %v", quiesce, err)
+	}
+	cleanup, err := podmanCleanupPlan(locator, testSession, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(root, "calls")
+	run := func(command *core.CommandSpec, mode string) int {
+		t.Helper()
+		cloned := command.Clone()
+		if cloned.Env == nil {
+			cloned.Env = map[string]string{}
+		}
+		cloned.Env["PATH"] = bin + ":/usr/bin:/bin"
+		for _, entry := range [][2]string{
+			{"MJ_PODMAN_TEST_LOG", calls},
+			{"MJ_PODMAN_TEST_SESSION", testSession},
+			{"MJ_PODMAN_TEST_NAME", name},
+			{"MJ_PODMAN_TEST_ID", id},
+			{"MJ_PODMAN_TEST_MODE", mode},
+		} {
+			cloned.Env[entry[0]] = entry[1]
+		}
+		output, err := core.ProcessExecutor{}.Execute(&cloned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output.Status
+	}
+	logLines := func() []string {
+		contents, err := os.ReadFile(calls)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return strings.Split(string(contents), "\n")
+	}
+	cleanupStatuses := func(mode string) []int {
+		statuses := make([]int, 0, len(cleanup.Commands))
+		for index := range cleanup.Commands {
+			statuses = append(statuses, run(&cleanup.Commands[index], mode))
+		}
+		return statuses
+	}
+	expect := func(got, want int) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("status %d, want %d", got, want)
+		}
+	}
+
+	// A failed listing is unknown everywhere, including post-stop/remove
+	// verification and the storage steps, and nothing is removed.
+	expect(run(&recovery.Exists, "broken"), 125)
+	expect(run(&absence, "broken"), 2)
+	if run(&quiesce.Commands[0], "broken") == 0 {
+		t.Fatal("quiesce succeeded on a broken engine")
+	}
+	if !slices.ContainsFunc(cleanupStatuses("broken"), func(status int) bool { return status != 0 }) {
+		t.Fatal("cleanup succeeded on a broken engine")
+	}
+	for _, line := range logLines() {
+		if strings.HasPrefix(line, "volume rm") || strings.HasPrefix(line, "rm ") || strings.HasPrefix(line, "stop ") {
+			t.Fatalf("a broken engine changed a resource: %q", line)
+		}
+	}
+
+	// The listing shows live resources while `exists` still says 1 and
+	// `info` is healthy: they are present, whether the locator is the name
+	// or an ID.
+	expect(run(&recovery.Exists, "live"), 0)
+	byID := recovery.Exists.Clone()
+	byID.Args[len(byID.Args)-1] = id[:12]
+	expect(run(&byID, "live"), 0)
+	expect(run(&absence, "live"), 1)
+	expect(run(&quiesce.Commands[0], "live"), 0)
+	if run(&cleanup.Commands[0], "live") == 0 {
+		t.Fatal("the fake keeps listing the container after rm")
+	}
+	// Storage steps remove only volumes the listing shows, after an owner
+	// check.
+	if len(cleanup.Commands) <= 2 {
+		t.Fatalf("%d cleanup commands", len(cleanup.Commands))
+	}
+	for index := range cleanup.Commands[1:] {
+		expect(run(&cleanup.Commands[1+index], "live"), 0)
+	}
+	if !slices.ContainsFunc(logLines(), func(line string) bool { return strings.HasPrefix(line, "volume rm") }) {
+		t.Fatal("no volume was removed")
+	}
+
+	// A sibling generation (`<name>-move-…`) is not this container.
+	expect(run(&recovery.Exists, "sibling"), 1)
+	expect(run(&absence, "sibling"), 0)
+
+	// Healthy and truly absent is accepted.
+	expect(run(&recovery.Exists, "empty"), 1)
+	expect(run(&absence, "empty"), 0)
+	expect(run(&quiesce.Commands[0], "empty"), 0)
+	for _, status := range cleanupStatuses("empty") {
+		expect(status, 0)
 	}
 }

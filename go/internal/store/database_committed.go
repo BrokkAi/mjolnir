@@ -400,13 +400,13 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 
 // committedStateBootstrap is CommittedState::bootstrap: every published
 // record, read from one snapshot when the writer starts.
-func committedStateBootstrap(connection *Connection) (*CommittedState, error) {
+func committedStateBootstrap(connection *Connection, sessionsRoot string) (*CommittedState, error) {
 	transaction, err := connection.BeginWith(TransactionDeferred)
 	if err != nil {
 		return nil, err
 	}
 	defer transaction.Rollback()
-	state, err := loadStateWith(transaction)
+	state, err := LoadStateWith(transaction, sessionsRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +509,7 @@ func committedNativeAgents(transaction *Transaction) (core.SnapshotMap[string, c
 // finishOperation reads all changed records from one committed WAL snapshot.
 // The caller owns the sole write lane, so no later job can overtake this
 // publication. Nil when nothing published changed.
-func finishOperation(connection *Connection, previous *CommittedState) (*CommittedState, error) {
+func finishOperation(connection *Connection, previous *CommittedState, sessionsRoot string) (*CommittedState, error) {
 	var changes *pendingChanges
 	if path, ok := observedConnectionPath(connection); ok {
 		pending.Lock()
@@ -642,7 +642,7 @@ func finishOperation(connection *Connection, previous *CommittedState) (*Committ
 			if err != nil {
 				return nil, err
 			}
-			record, err := loadSessionInternedWith(transaction, key, local)
+			record, err := loadSessionInternedWith(transaction, key, local, sessionsRoot)
 			if err != nil {
 				return nil, err
 			}

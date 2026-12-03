@@ -40,7 +40,8 @@ func (PrewarmOutcomeNotApplicable) isPrewarmOutcome() {}
 // or another guest, and a local target has no link to spare.
 func SharedContentSSH(locator *core.TargetsTargetLocator) *core.SshTarget {
 	switch locator.Kind {
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshPodman,
+	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare,
+		core.TargetsTargetLocatorSshPodman,
 		core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer:
 		return locator.SSH
 	default:

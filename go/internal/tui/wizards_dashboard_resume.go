@@ -6,6 +6,7 @@
 package tui
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 
@@ -25,6 +26,25 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	targets := d.config.Get().Targets
 	switch wizard.step {
 	case WizardStepProfile:
+		if wizard.moving && d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
+			target := -1
+			if session := d.SessionRecord(wizard.sessionID); session != nil {
+				target = slices.Index(slices.Sorted(maps.Keys(targets)), session.TargetTemplateID)
+			}
+			if target < 0 {
+				d.notices.Set("The sub-agent's current target is no longer configured.")
+				d.mode = ModeResume{wizard}
+				return DashboardActionNone{}
+			}
+			wizard.target = target
+			wizard.targetStepSkipped = true
+			wizard.step = WizardStepReview
+			wizard.form.Focus(WizardControlSubmit)
+			if wizard.profile >= len(profiles) {
+				panic("move wizard has a compatible profile")
+			}
+			return d.requestMovePreparationForReview(wizard, profiles[wizard.profile].ID)
+		}
 		wizard.step = WizardStepTarget
 		if d.skipTargetStep(wizard) {
 			return d.advanceResumeWizard(wizard)
@@ -99,9 +119,11 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard, profileID st
 	targetTemplateID := nthKey(targets, wizard.target)
 	mounts := slices.Clone(wizard.mounts.mounts)
 	clearResourceAllocation := false
-	switch targets[targetTemplateID].(type) {
-	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-		clearResourceAllocation = true
+	if !d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
+		switch targets[targetTemplateID].(type) {
+		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
+			clearResourceAllocation = true
+		}
 	}
 	d.nextMovePreparationRequestID++
 	requestID := d.nextMovePreparationRequestID
@@ -111,7 +133,7 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard, profileID st
 	wizard.preparationError = nil
 	subagents := wizard.subagentChange(d)
 	var oracle *bool
-	if wizard.subagents.oracleAvailable() {
+	if wizard.subagentChoiceApplies(d) && wizard.subagents.oracleAvailable() {
 		if record := d.SessionRecord(wizard.sessionID); record != nil && record.Oracle != wizard.subagents.oracle {
 			enabled := wizard.subagents.oracle
 			oracle = &enabled

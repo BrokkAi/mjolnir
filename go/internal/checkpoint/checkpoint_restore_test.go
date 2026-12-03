@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -864,11 +865,14 @@ func checkpointSameJSON(t testing.TB, left, right any) bool {
 	return bytes.Equal(checkpointMust(checkpointMarshal(left))(t), checkpointMust(checkpointMarshal(right))(t))
 }
 
+// Hard-won: suspending before the first prompt lost the pending harness handoff.
 func TestCheckpointRoundTripsTheLatchedMaterializedSession(t *testing.T) {
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.CanonicalSession.EventFrontier = 9
 	spec.CanonicalSession.Transcript[0].Position = 7
+	pending := strings.Repeat("hidden note: 支持\n", 5_000)
+	spec.CanonicalSession.PendingPromptContext = &pending
 
 	target := checkpointMust(ExportCheckpoint(&spec))(t)
 	if target.EventFrontier != 9 {
@@ -877,6 +881,42 @@ func TestCheckpointRoundTripsTheLatchedMaterializedSession(t *testing.T) {
 	session := checkpointMust(ReadCheckpointSession(spec.OutputPath))(t)
 	if !checkpointSameJSON(t, session, spec.CanonicalSession) {
 		t.Fatalf("session = %+v", session)
+	}
+	verified := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	if verified.Manifest.SchemaVersion != core.ArchiveSchemaVersionPromptContext {
+		t.Fatalf("schema = %d", verified.Manifest.SchemaVersion)
+	}
+	for _, restore := range []struct {
+		native bool
+		policy QueueRestorePolicy
+		name   string
+	}{
+		{true, QueueRestorePolicyRestore, "Restore"},
+		{true, QueueRestorePolicyDiscard, "Discard"},
+		{true, QueueRestorePolicyDefer, "Defer"},
+		{false, QueueRestorePolicyRestore, "Restore"},
+		{false, QueueRestorePolicyDiscard, "Discard"},
+		{false, QueueRestorePolicyDefer, "Defer"},
+	} {
+		relayRoot := filepath.Join(temp, fmt.Sprintf("context-relay-%t-%s", restore.native, restore.name))
+		checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+			ReportRoot:            nil,
+			ArchivePath:           spec.OutputPath,
+			WorkspaceRoot:         spec.WorkspaceRoot,
+			RelayRoot:             relayRoot,
+			HarnessHome:           filepath.Join(temp, fmt.Sprintf("context-harness-%t-%s", restore.native, restore.name)),
+			RestoreRepositories:   false,
+			RestoreNative:         restore.native,
+			QueuePolicy:           restore.policy,
+			PrimaryRepositoryRoot: nil,
+		}, SystemGit{}))
+		seed := restoredSeed(t, relayRoot)
+		if seed.PendingPromptContext == nil || *seed.PendingPromptContext != pending {
+			t.Fatalf("%t %s: the seed lost the pending prompt context", restore.native, restore.name)
+		}
+		if got, want := len(seed.QueuedPrompts) == 0, restore.policy != QueueRestorePolicyRestore; got != want {
+			t.Fatalf("%t %s: queued prompts %d", restore.native, restore.name, len(seed.QueuedPrompts))
+		}
 	}
 }
 

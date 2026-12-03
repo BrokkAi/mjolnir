@@ -17,24 +17,28 @@ const ClaudeDisableAutoMemoryEnv = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 // ProjectMemoryLaunch is the project memory configuration of a launch whose
 // workspace is primary plus additional repository paths (Rust's
 // `&(String, Vec<String>)`). bundle and parentWorktree are nil when absent.
-func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bundle *core.ProjectBundle, primary string, additional []string, targetProfileHome string, parentWorktree *core.ManagedWorktree) (core.ProjectMemoryLaunchConfig, error) {
+func ProjectMemoryLaunch(session *core.SessionRecord, checkout core.Checkout, bundle *core.ProjectBundle, primary string, additional []string, targetProfileHome string, parentWorktree *core.ManagedWorktree, pinnedKey *string) (core.ProjectMemoryLaunchConfig, error) {
 	// A sub-agent works in its owner's checkout. For an isolated owner that
 	// is the owner's own clone, not the project, so the child takes the
 	// owner's checkout for its identity and shares the owner's memory
 	// (R10-4).
-	var identity core.ProjectMemoryIdentity
-	var err error
-	if session.Project != nil {
-		identity, err = session.Project.MemoryIdentity()
+	var projectKey string
+	if session.Project != nil || pinnedKey == nil {
+		var identity core.ProjectMemoryIdentity
+		var err error
+		if session.Project != nil {
+			identity, err = session.Project.MemoryIdentity()
+		} else {
+			identity, err = core.ProjectMemoryIdentityForLegacySession(session, checkout, bundle, parentWorktree)
+		}
+		if err != nil {
+			return core.ProjectMemoryLaunchConfig{}, err
+		}
+		if projectKey, err = core.ProjectMemoryIdentityKey(identity); err != nil {
+			return core.ProjectMemoryLaunchConfig{}, err
+		}
 	} else {
-		identity, err = core.ProjectMemoryIdentityForLegacySession(session, checkout, bundle, parentWorktree)
-	}
-	if err != nil {
-		return core.ProjectMemoryLaunchConfig{}, err
-	}
-	projectKey, err := core.ProjectMemoryIdentityKey(identity)
-	if err != nil {
-		return core.ProjectMemoryLaunchConfig{}, err
+		projectKey = *pinnedKey
 	}
 	replicaSlug := ProjectMemoryReplicaSlug(projectKey, session.ID)
 	projectRoot := core.Join(targetProfileHome, pathJoin("projects", replicaSlug))
@@ -81,7 +85,7 @@ func ProjectMemoryMCPDelivery(harness core.HarnessKind, target *core.TargetsTarg
 }
 
 func CanonicalMemoryRoot(projectKey string) string {
-	return pathJoin(core.DataDir(), "projects", projectKey, "memory")
+	return pathJoin(core.CurrentDataLayout().ProjectsDir(), projectKey, "memory")
 }
 
 // StageMemoryReplica copies the canonical memory into the stage as the

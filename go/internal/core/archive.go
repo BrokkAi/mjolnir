@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 )
 
@@ -97,6 +98,14 @@ const ArchiveSchemaVersionOriginDelta uint32 = 14
 // archive that carries it declares this schema whatever else it carries
 // (including origin-delta and mailbox).
 const ArchiveSchemaVersionNativeUse uint32 = 15
+
+// ArchiveSchemaVersionPromptContext: pending hidden prompt context must
+// survive restore; older readers reject it.
+const ArchiveSchemaVersionPromptContext uint32 = 16
+
+// ArchiveSchemaVersionQuotaInput: quota-interrupted and confirmed steered
+// input must survive restore.
+const ArchiveSchemaVersionQuotaInput uint32 = 17
 
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
 // review points and reviewed trees. They are bookkeeping, never pushed, and
@@ -809,6 +818,9 @@ type CanonicalSessionSnapshot struct {
 	// session was used. Absent in legacy archives (schema <= 14) and from
 	// workers older than relay protocol 80.
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
+	// PendingPromptContext is worker-owned context awaiting the next prompt,
+	// without dispatch bookkeeping.
+	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
 }
 
 func (s *CanonicalSessionSnapshot) UnmarshalJSON(data []byte) error {
@@ -844,6 +856,7 @@ func (s *CanonicalSessionSnapshot) ContentMatches(other *CanonicalSessionSnapsho
 		TranscriptValuesEqual(s.QueuedPrompts, other.QueuedPrompts) &&
 		TranscriptValuesEqual(s.Mailbox, other.Mailbox) &&
 		TranscriptValuesEqual(s.NativeUseEvidence, other.NativeUseEvidence) &&
+		TranscriptValuesEqual(s.PendingPromptContext, other.PendingPromptContext) &&
 		TranscriptValuesEqual(s.Session.withoutActivityWatermark(), other.Session.withoutActivityWatermark())
 }
 
@@ -1289,6 +1302,67 @@ type CanonicalMailbox struct {
 	// moves an interrupted prompt's claim to its recovery prompt, which
 	// carries it from then on.
 	PromptContexts map[string]string `json:"prompt_contexts,omitempty"`
+	// QuotaInput is the ACP content blocks retained after a quota stop.
+	QuotaInput CanonicalQuotaInput `json:"quota_input,omitzero" serde:"default"`
+}
+
+// CanonicalQuotaInput is a relay's quota-interrupted input: blocks awaiting
+// the next eligible prompt, blocks a queued prompt has claimed, and hidden
+// context frozen for queued restart continuations.
+type CanonicalQuotaInput struct {
+	Pending []json.RawMessage            `json:"pending,omitempty"`
+	Claimed map[string][]json.RawMessage `json:"claimed,omitempty"`
+	Steered map[string][]json.RawMessage `json:"steered,omitempty"`
+	// FrozenPromptContexts is hidden context frozen for queued restart
+	// continuations.
+	FrozenPromptContexts map[string]string `json:"frozen_prompt_contexts,omitempty"`
+}
+
+// UnmarshalJSON decodes as serde's derive with deny_unknown_fields does:
+// every field defaults when absent, and null is refused for the
+// collections and for their String and Vec values.
+func (q *CanonicalQuotaInput) UnmarshalJSON(data []byte) error {
+	type plain CanonicalQuotaInput
+	var v plain
+	if err := historyStrictDecode(data, &v, true); err != nil {
+		return err
+	}
+	var values struct {
+		Claimed              map[string]*[]json.RawMessage `json:"claimed"`
+		Steered              map[string]*[]json.RawMessage `json:"steered"`
+		FrozenPromptContexts map[string]*string            `json:"frozen_prompt_contexts"`
+	}
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	for _, blocks := range values.Claimed {
+		if blocks == nil {
+			return errors.New("invalid type: null, expected a sequence")
+		}
+	}
+	for _, blocks := range values.Steered {
+		if blocks == nil {
+			return errors.New("invalid type: null, expected a sequence")
+		}
+	}
+	for _, text := range values.FrozenPromptContexts {
+		if text == nil {
+			return errors.New("invalid type: null, expected a string")
+		}
+	}
+	*q = CanonicalQuotaInput(v)
+	return nil
+}
+
+// IsEmpty reports input with nothing pending, claimed or frozen.
+func (q CanonicalQuotaInput) IsEmpty() bool {
+	return len(q.Pending) == 0 && len(q.Claimed) == 0 && len(q.Steered) == 0 && len(q.FrozenPromptContexts) == 0
+}
+
+// IsZero lets `omitzero` skip an empty value, as serde's
+// skip_serializing_if = "CanonicalQuotaInput::is_empty" does.
+func (q CanonicalQuotaInput) IsZero() bool {
+	return q.IsEmpty()
 }
 
 func (m *CanonicalMailbox) UnmarshalJSON(data []byte) error {
@@ -1302,12 +1376,26 @@ func (m *CanonicalMailbox) UnmarshalJSON(data []byte) error {
 }
 
 func (m *CanonicalMailbox) IsEmpty() bool {
-	return len(m.PendingEvents) == 0 && len(m.DeliveredEventKeys) == 0 && len(m.PromptContexts) == 0
+	return len(m.PendingEvents) == 0 && len(m.DeliveredEventKeys) == 0 && len(m.PromptContexts) == 0 &&
+		m.QuotaInput.IsEmpty()
 }
 
 // Validate checks the shape the worker's own admission guarantees, again
 // before an archive or seed can become relay state.
 func (m *CanonicalMailbox) Validate() error {
+	blocks := slices.Clone(m.QuotaInput.Pending)
+	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Claimed)) {
+		blocks = append(blocks, m.QuotaInput.Claimed[commandID]...)
+	}
+	for _, commandID := range slices.Sorted(maps.Keys(m.QuotaInput.Steered)) {
+		blocks = append(blocks, m.QuotaInput.Steered[commandID]...)
+	}
+	for _, block := range blocks {
+		var decoded acpschema.ContentBlock
+		if err := json.Unmarshal(block, &decoded); err != nil {
+			return fmt.Errorf("invalid archived quota input block: %w", err)
+		}
+	}
 	pending := map[string]bool{}
 	for i := range m.PendingEvents {
 		event := &m.PendingEvents[i]
@@ -1745,7 +1833,11 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 		if err := mailbox.Validate(); err != nil {
 			return err
 		}
-		for _, commandID := range slices.Sorted(maps.Keys(mailbox.PromptContexts)) {
+		commandIDs := slices.Sorted(maps.Keys(mailbox.PromptContexts))
+		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.Claimed))...)
+		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.Steered))...)
+		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.FrozenPromptContexts))...)
+		for _, commandID := range commandIDs {
 			queued := slices.ContainsFunc(snapshot.QueuedPrompts, func(prompt CanonicalQueuedPrompt) bool {
 				return prompt.CommandID == commandID && prompt.Kind.isPrompt()
 			})

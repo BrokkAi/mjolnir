@@ -36,6 +36,35 @@ func TestProviderFailureAndUnknownStopRetainDifferentEvidence(t *testing.T) {
 	}
 }
 
+func TestARefusalIsAProviderFailureNotAnUnrecognizedStop(t *testing.T) {
+	accepted, start := uint64(1), uint64(2)
+	turn := MaterializedTurnOutcome{
+		WorkFacts:         nil,
+		AnsweredThrough:   nil,
+		CommandID:         "opaque",
+		AcceptedOrdinal:   &accepted,
+		TurnStartPosition: &start,
+		CompletedOrdinal:  3,
+		CompletedAtMs:     4,
+		Outcome:           TurnOutcomeKindCompleted{StopReason: "Refusal"},
+		Usage:             nil,
+		Diagnostic: &TurnDiagnostic{
+			Message:          "blocked by a content filter",
+			Code:             nil,
+			HTTPStatus:       nil,
+			ResetAt:          nil,
+			LoginFingerprint: nil,
+		},
+	}
+	result := turn.Result()
+	if result.Kind != TurnResultKindFailed {
+		t.Fatalf("kind = %v", result.Kind)
+	}
+	if result.Reason == nil || *result.Reason != OutcomeReasonProviderFailure {
+		t.Fatalf("reason = %v", result.Reason)
+	}
+}
+
 func TestShellExitFailureDoesNotMakeASuccessfulCancelCommandFail(t *testing.T) {
 	exitCode := int32(7)
 	shell := UserShellResult{

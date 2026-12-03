@@ -19,14 +19,15 @@ pub(crate) struct SubagentDraft {
     /// submits Native as None; see [`Self::selected`].
     pub(crate) policy: SubagentPolicy,
     chosen_policy: Option<Box<SubagentPolicy>>,
-    has_remembered_policy: bool,
     last_mjolnir_policy: Option<Box<SubagentPolicy>>,
     pub(crate) combo: ComboBoxState<WizardControl>,
     pub(crate) discovery: Option<SubagentDiscovery>,
     /// The harness of the profile the choice is for, once known.
     harness: Option<mj_core::config::HarnessKind>,
-    /// The profile whose remembered policy initialized this draft.
+    /// The profile and provider whose remembered settings initialized this draft.
     profile_id: Option<String>,
+    provider_key: Option<String>,
+    oracle_edited: bool,
 }
 
 /// One entry of the delegation combo box.
@@ -60,6 +61,30 @@ impl SubagentDraft {
     pub(crate) fn oracle_available(&self) -> bool {
         self.oracle_configured || self.oracle_choice.is_some()
     }
+    fn auto_primary(&self) -> bool {
+        self.profile_id.as_deref() == Some("")
+    }
+
+    pub(crate) fn oracle_options(&self) -> &[&str] {
+        if self.auto_primary() {
+            &["enabled", "disabled", "use the selected provider's default"]
+        } else {
+            &["enabled", "disabled"]
+        }
+    }
+
+    pub(crate) fn oracle_index(&self) -> usize {
+        if self.auto_primary() && !self.oracle_edited {
+            2
+        } else {
+            usize::from(!self.oracle)
+        }
+    }
+
+    pub(crate) fn create_oracle(&self) -> Option<bool> {
+        (self.oracle_available() && self.oracle_edited).then_some(self.oracle)
+    }
+
     pub(crate) fn orchestrators_available(&self) -> bool {
         self.policy.uses_mjolnir() && self.orchestrators_configured
     }
@@ -109,9 +134,9 @@ impl SubagentDraft {
     pub(crate) fn selected(&self) -> SubagentPolicy {
         self.shown(&self.policy)
     }
-    /// Admission resolves an untouched Create default against current capabilities.
+    /// Admission resolves the current provider default for an untouched draft.
     pub(crate) fn create_selection(&self) -> Option<SubagentPolicy> {
-        (self.chosen_policy.is_some() || self.has_remembered_policy).then(|| self.selected())
+        self.chosen_policy.is_some().then(|| self.selected())
     }
     /// Whether the combo box entry at `index` is Mjolnir.
     pub(crate) fn is_mjolnir_index(&self, index: usize) -> bool {
@@ -226,7 +251,7 @@ impl SubagentDraft {
     }
     pub(crate) fn activate(&mut self, id: WizardControl) -> bool {
         if id == WizardControl::Oracle && self.oracle_available() {
-            self.combo.open(id, usize::from(!self.oracle));
+            self.combo.open(id, self.oracle_index());
             return true;
         }
         if id != WizardControl::Subagents {
@@ -243,10 +268,14 @@ impl SubagentDraft {
             Interaction::ComboBoxCommit(WizardControl::Oracle, selected)
                 if self.oracle_available() =>
             {
-                let next = *selected == 0;
-                let changed = self.oracle != next;
-                self.oracle = next;
-                Some(changed)
+                let previous = self.oracle_index();
+                if self.auto_primary() && *selected == 2 {
+                    self.oracle_edited = false;
+                } else {
+                    self.oracle = *selected == 0;
+                    self.oracle_edited = true;
+                }
+                Some(previous != self.oracle_index())
             }
             Interaction::Toggle(WizardControl::Orchestrators) if self.orchestrators_available() => {
                 let SubagentPolicy::Mjolnir { orchestrators, .. } = &mut self.policy else {
@@ -277,10 +306,10 @@ impl SubagentDraft {
             form.declare_with_enabled(
                 WizardControl::Oracle,
                 ControlKind::ComboBox {
-                    len: 2,
+                    len: self.oracle_options().len(),
                     selected: self
                         .combo
-                        .selection(WizardControl::Oracle, usize::from(!self.oracle)),
+                        .selection(WizardControl::Oracle, self.oracle_index()),
                     expanded: self.combo.is_open(WizardControl::Oracle),
                 },
                 true,
@@ -290,22 +319,43 @@ impl SubagentDraft {
             form.declare_with_enabled(WizardControl::Orchestrators, ControlKind::Checkbox, true);
         }
     }
+    pub(crate) fn refresh_create_from_state(
+        &mut self,
+        profile: &str,
+        provider: Option<QuotaProvider>,
+        config: &Config,
+        state: &mj_core::state::State,
+    ) {
+        let key = provider.and_then(|provider| provider.launch_preference_key());
+        let policy = state.remembered_subagent_policy_for(profile, key.as_deref());
+        let oracle = state
+            .remembered_oracle_choice_for(profile, key.as_deref())
+            .unwrap_or(true);
+        self.refresh_create(profile, key, config, policy.as_ref(), oracle);
+    }
+
     pub(crate) fn refresh_create(
         &mut self,
         profile: &str,
+        provider_key: Option<String>,
         config: &Config,
         remembered: Option<&SubagentPolicy>,
         remembered_oracle: bool,
     ) {
-        if self.profile_id.as_deref() != Some(profile) {
-            self.oracle = remembered_oracle;
+        if self.profile_id.as_deref() != Some(profile)
+            || (self.provider_key.is_some() && self.provider_key != provider_key)
+        {
+            self.oracle_edited = false;
             self.profile_id = Some(profile.to_owned());
             self.chosen_policy = None;
             self.last_mjolnir_policy = None;
             self.policy = remembered.cloned().unwrap_or_default();
             self.combo = ComboBoxState::default();
         }
-        self.has_remembered_policy = remembered.is_some();
+        self.provider_key = provider_key;
+        if !self.oracle_edited {
+            self.oracle = remembered_oracle;
+        }
         // Keep the user's intent separate from the available displayed policy.
         let desired = self
             .chosen_policy
@@ -369,43 +419,43 @@ impl SubagentDraft {
 }
 
 impl DashboardState {
-    /// The review step's delegation draft, profile, and target, when
-    /// the open wizard offers the choice.
+    /// The Move review step's delegation draft and destination profile.
     fn review_subagent_draft(&mut self) -> Option<(&mut SubagentDraft, String)> {
-        let applies = matches!(&self.mode, Mode::New(_))
-            || matches!(&self.mode, Mode::Resume(wizard) if wizard.step == WizardStep::Review && wizard.subagent_choice_applies(self));
-        if !applies {
+        let Mode::Resume(wizard) = &self.mode else {
+            return None;
+        };
+        if wizard.step != WizardStep::Review || !wizard.subagent_choice_applies(self) {
             return None;
         }
-        let profile = match &self.mode {
-            Mode::New(wizard) => wizard.selected_profile_id(self)?,
-            Mode::Resume(wizard) => wizard.destination_profile(self),
-            _ => unreachable!("checked above"),
+        let profile = wizard.destination_profile(self);
+        let Mode::Resume(wizard) = &mut self.mode else {
+            unreachable!();
         };
-        match &mut self.mode {
-            Mode::New(wizard) => Some((&mut *wizard.subagents, profile)),
-            Mode::Resume(wizard) => Some((&mut *wizard.subagents, profile)),
-            _ => None,
-        }
+        Some((&mut wizard.subagents, profile))
     }
 
     pub(crate) fn take_subagent_discovery(&mut self) -> Option<DashboardAction> {
-        let creating = matches!(&self.mode, Mode::New(_));
-        let remembered = if let Mode::New(wizard) = &self.mode {
+        if let Mode::New(wizard) = &self.mode {
             let profile = wizard.selected_profile_id(self)?;
-            self.state.remembered_subagent_policy_for(&profile)
+            let provider = wizard
+                .resolved_profile
+                .as_ref()
+                .map(|(_, provider)| provider.clone())
+                .or_else(|| NewWizard::provider_for_profile(self, &profile));
+            let Mode::New(wizard) = &mut self.mode else {
+                unreachable!();
+            };
+            wizard.subagents.refresh_create_from_state(
+                &profile,
+                provider,
+                &self.config,
+                &self.state,
+            );
         } else {
-            None
-        };
-        let is_subagent = matches!(&self.mode, Mode::Resume(wizard)
-            if self.state.subagents.contains_key(&wizard.session_id));
-        let config = self.config.clone();
-        let oracle_choices = self.state.last_oracle_choices.clone();
-        let (draft, profile) = self.review_subagent_draft()?;
-        let remembered_oracle = oracle_choices.get(&profile).copied().unwrap_or(true);
-        if creating {
-            draft.refresh_create(&profile, &config, remembered.as_ref(), remembered_oracle);
-        } else {
+            let is_subagent = matches!(&self.mode, Mode::Resume(wizard)
+                if self.state.subagents.contains_key(&wizard.session_id));
+            let config = self.config.clone();
+            let (draft, profile) = self.review_subagent_draft()?;
             draft.update_choices(&profile, &config);
             // Depth-one orchestrators may delegate workers, but cannot add another level.
             if is_subagent {

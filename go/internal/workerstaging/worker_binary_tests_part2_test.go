@@ -177,7 +177,7 @@ func TestWarmingPinsTheSourcesForTheNextDaemonWithoutTakingItsSnapshot(t *testin
 		return
 	}
 	source := filepath.Join(os.Getenv("MJ_WORKER_DIR"), "mj-worker-x86_64-unknown-linux-musl")
-	cacheRoot := filepath.Join(core.DataDir(), "workers", "pinned")
+	cacheRoot := core.CurrentDataLayout().PinnedWorkersDir()
 	if _, ok := IndexedPinnedWorker(cacheRoot, source); ok {
 		t.Fatal("the source was indexed before warming")
 	}
@@ -314,7 +314,7 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 		t.Fatal(serveErr)
 	}
 	requireErrorContains(t, err, "missing worker build stamp")
-	cached := filepath.Join(core.DataDir(), "workers/pinned", digest, "hel")
+	cached := filepath.Join(core.CurrentDataLayout().PinnedWorkersDir(), digest, "hel")
 	if fixtureExists(cached) {
 		t.Fatal("a stale download was cached")
 	}
@@ -1031,6 +1031,37 @@ func bareLocatorOnTheContainerHost(session string) core.TargetsTargetLocator {
 		Kind:      core.TargetsTargetLocatorSshBare,
 		SSH:       &core.SshTarget{Destination: "user@example.test", SSHArgs: []string{}},
 		Workspace: ".local/share/hel/workspaces/" + session,
+	}
+}
+
+func TestHostBareStagingChecksTheProfileLinkAndUsesSSH(t *testing.T) {
+	fixture := NewPodmanInstallFixture()
+	defer fixture.Close()
+	executor := newSSHHostExecutor()
+	const session = "0123456789abcdef0123456789abcdef"
+	locator := core.TargetsTargetLocator{
+		Kind:     core.TargetsTargetLocatorSshHostBare,
+		SSH:      &core.SshTarget{Destination: "user@example.test", SSHArgs: []string{}},
+		DataRoot: "/old",
+	}
+	if err := ClearProfileConfiguration(executor, &locator, session, "/old/workers/"+session+"/profile", core.HarnessKindCodex); err != nil {
+		t.Fatal(err)
+	}
+	if rendered := renderedCommands(executor.recorder.take()); !slices.ContainsFunc(rendered, func(line string) bool {
+		return strings.Contains(line, "shared profile home")
+	}) {
+		t.Fatalf("%q", rendered)
+	}
+	lines := installOnSSHHost(t, executor, fixture, &locator, session)
+	check := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "rm -f --") })
+	upload := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "mj-upload") })
+	if check < 0 || upload < 0 || check >= upload {
+		t.Fatalf("the profile link is not checked before the upload: %q", lines)
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "ssh ") && strings.Contains(line, "/old/workers/"+session)
+	}) {
+		t.Fatalf("%q", lines)
 	}
 }
 

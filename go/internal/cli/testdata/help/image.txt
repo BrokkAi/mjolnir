@@ -3,6 +3,7 @@ Build and inspect project session images from mise recipes
 Usage: mj image [OPTIONS] <COMMAND>
 
 Commands:
+  base    Print a Containerfile baking every pinned harness into a base image
   build   Build, push, and assign an image from the repository's mise recipe
   status  Compare published project images with the repository's current recipe
   help    Print this message or the help of the given subcommand(s)

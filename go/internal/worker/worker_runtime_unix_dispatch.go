@@ -127,6 +127,8 @@ func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, event
 
 // taskMonitors are the native task trackers the coordinator serves.
 type taskMonitors struct {
+	// claudeMCP is the utility service's controller, kept across reloads.
+	claudeMCP   *ClaudeMCPController
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
 	// abandonedScans are the scans of Antigravity monitors a reload
@@ -173,7 +175,9 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 	if m.antigravity != nil {
 		abandoned = append(abandoned, m.antigravity.release()...)
 	}
+	claudeMCP := m.claudeMCP
 	*m = *next
+	m.claudeMCP = claudeMCP
 	m.abandonedScans = append(m.abandonedScans, abandoned...)
 }
 
@@ -1208,6 +1212,9 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution, error) {
 	guard := relay.Lock()
 	defer guard.Unlock()
+	if existing, ok := guard.failedAfterCommitReloadMessage(); ok {
+		return ReloadResolution{Kind: ReloadResolutionFailedAfterCommit, Message: existing}, nil
+	}
 	_, statErr := os.Stat(filepath.Join(guard.Root(), core.PendingReloadFile))
 	pendingExists := statErr == nil
 	operation, store, committed := guard.committedReloadOperation()
@@ -1307,6 +1314,15 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 				return nil, err
 			}
 		}
+		// Both paths have committed the launch. A crash before this line is
+		// settled when the next worker start adopts the same launch.
+		if err := func() error {
+			guard := relay.Lock()
+			defer guard.Unlock()
+			return guard.AdoptLaunch(&launchConfig)
+		}(); err != nil {
+			return nil, err
+		}
 		supervisorPath := filepath.Join(root, "acp-supervisor.json")
 		written, err := core.SpawnBlocking(func() error {
 			data, err := core.SerdeJSON(&supervisorSpec)
@@ -1323,11 +1339,21 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		}
 		transition.boundaryMailboxHookAvailable = boundary
 		transition.mailboxDeliveryMode = mailbox
+		claudeMCPActive := false
+		if monitors.claudeMCP != nil {
+			if claudeMCPActive, err = monitors.claudeMCP.reconcile(launchConfig.Harness, environment); err != nil {
+				return nil, err
+			}
+		}
+		var claudeSocket *ClaudeMcpSocket
+		if claudeMCPActive {
+			claudeSocket = launchClaudeMcpSocket(root, launchConfig.Harness, registered)
+		}
 		runtime = &AppliedReloadRuntime{
 			committed:         staged,
 			environment:       environment,
 			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
-			claudeMCPSocket:   launchClaudeMcpSocket(root, launchConfig.Harness, registered),
+			claudeMCPSocket:   claudeSocket,
 			managedSubagent:   action.capabilities.managedSubagent,
 		}
 	}
@@ -1581,12 +1607,18 @@ func recordRuntimeEventLocked(relay *RelayGuard, inFlight map[string]core.RelayC
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventSessionStarted:
 		RecordStartupStep(relay.Root(), "acp-session-open")
-		return observe(core.RelayObservationSessionOpened{
+		if err := relay.BeginPendingParkedMove(); err != nil {
+			return err
+		}
+		if err := observe(core.RelayObservationSessionOpened{
 			NativeSessionID:               event.NativeSessionID,
 			Resumed:                       event.Resumed,
 			NativeContinuityLost:          event.NativeContinuityLost,
 			ReplacedUnusedNativeSessionID: event.ReplacedUnusedNativeSessionID,
-		})
+		}); err != nil {
+			return err
+		}
+		return relay.CompletePendingParkedMove()
 	case core.RuntimeEventSessionConfigured:
 		return observe(core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions})
 	case core.RuntimeEventNativeSessionUsed:
@@ -2059,6 +2091,11 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		if claimed.HiddenPromptContext != nil {
 			prompt = slices.Insert(prompt, 0, hiddenContextBlock(*claimed.HiddenPromptContext))
 		}
+		if len(claimed.QuotaInterruptedInput) > 0 {
+			retained := []acpschema.ContentBlock{relayTextBlock(core.QuotaReplayNote)}
+			retained = append(retained, claimed.QuotaInterruptedInput...)
+			prompt = append(retained, prompt...)
+		}
 		return CommandRequestPrompt{RequestID: requestID, Prompt: prompt}
 	case core.RelayCommandSetConfig:
 		return CommandRequestSetConfig{RequestID: requestID, Key: command.Key, Value: command.Value}
@@ -2112,13 +2149,37 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	return nil
 }
 
+// parkedMoveDiscardNativeSessionID is the native identity a parked Move
+// launch discards, if any.
+func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
+	if config.ParkedMove == nil {
+		return nil
+	}
+	return config.ParkedMove.DiscardNativeSessionID
+}
+
+// acceptedConfigForBoot is the model settings the harness opens with: none
+// when the launch discards the recorded native identity and nothing else is
+// resumed, so a harness change does not carry the previous harness's model.
+func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
+	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
+		return core.AcceptedSessionConfig{}
+	}
+	state := relay.OperationalState()
+	return core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+}
+
 // selectResumeSession is which native thread this worker should try to
 // resume: always the identity the journal recorded last, if there is one.
 // The launch configuration can still name a thread this session already
 // replaced. ACP decides how to open that identity using
 // DurableRelay.nativeSessionHistory as evidence.
 func selectResumeSession(config *core.WorkerLaunchConfig, relay *DurableRelay) *string {
-	if recorded := relay.OperationalState().NativeSessionID; recorded != nil {
+	recorded := relay.OperationalState().NativeSessionID
+	if discarded := parkedMoveDiscardNativeSessionID(config); recorded != nil && discarded != nil && *recorded == *discarded {
+		return nil
+	}
+	if recorded != nil {
 		return recorded
 	}
 	if config.NativeSessionID != nil {

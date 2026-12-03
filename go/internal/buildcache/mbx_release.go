@@ -52,10 +52,6 @@ const releaseTimeout = 120 * time.Second
 // no build state to release.
 const absent = "mj-mbx: absent"
 
-// failuresFile holds failed releases, one JSON object per line, under the
-// data directory.
-const failuresFile = "mbx-release-failures.jsonl"
-
 // failuresMaxBytes: the journal starts over past this size; it reports
 // recent failures, not history.
 const failuresMaxBytes uint64 = 256 * 1024
@@ -290,7 +286,7 @@ func BuildStateReleaseForEnvironment(sessionID string, placement *store.Environm
 	}
 	var legacyMbxRoot *string
 	if releaseFrom.shared && host.IsLocal() {
-		legacy := pathJoin(core.DataDir(), "mbx")
+		legacy := core.CurrentDataLayout().MbxDir()
 		legacyMbxRoot = &legacy
 	}
 	if len(workspaces) == 0 {
@@ -504,8 +500,10 @@ func (f *failure) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// failuresPath holds failed releases, one JSON object per line, under the
+// data directory.
 func failuresPath() string {
-	return pathJoin(core.DataDir(), failuresFile)
+	return core.CurrentDataLayout().MbxReleaseFailures()
 }
 
 // recordFailure appends one line. A line this short is one `write` on an

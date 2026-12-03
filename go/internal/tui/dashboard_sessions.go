@@ -1470,6 +1470,9 @@ func (d *DashboardState) markAllRead() DashboardAction {
 			receipts = append(receipts, client.DaemonPair[string, uint64]{First: sessionID, Second: *through})
 		}
 	}
+	if len(receipts) != 0 {
+		d.refreshNotificationCards()
+	}
 	if len(receipts) == 0 {
 		d.SetNotice("No unread sessions in this workspace.")
 		return DashboardActionNone{}
@@ -1788,10 +1791,11 @@ func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.
 	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
 		return DashboardActionNone{}
 	}
-	if !preflight.HasBlockers() && !preflight.HasWarnings() {
+	if !suspend.ResolvingBlockers && !preflight.HasBlockers() && !preflight.HasWarnings() {
 		d.CancelModal()
 		return DashboardActionSuspend{SessionID: preflight.SessionID, Consent: core.SuspendConsent{}}
 	}
+	suspend.ResolvingBlockers = false
 
 	titles := make([]string, 0, len(preflight.ChildrenNotHandedBack))
 	for _, id := range preflight.ChildrenNotHandedBack {

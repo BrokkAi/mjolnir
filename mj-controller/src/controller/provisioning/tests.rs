@@ -89,6 +89,8 @@ impl CommandExecutor for ProbeExecutor {
 
 fn podman_target() -> targets::TargetTemplate {
     targets::TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".into(),
         pull_policy: Default::default(),
@@ -146,6 +148,8 @@ fn ssh_docker_registration_config() -> Config {
                 extra_args: Vec::new(),
             },
             container: ConfigContainer {
+                gpus: None,
+                shm_size: None,
                 memory_hard_limit: None,
                 build_cache: None,
                 image: "failimage:never".into(),
@@ -278,6 +282,8 @@ impl CommandExecutor for DockerDesktopExecutor {
 #[test]
 fn docker_desktop_attachments_are_mounted_read_only_and_reported() {
     let docker = targets::TargetTemplate::LocalDocker(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".into(),
         pull_policy: Default::default(),
@@ -446,6 +452,8 @@ fn a_probe_that_cannot_answer_keeps_the_overlay_and_says_so() {
 
 fn podman_target_with_image(image: &str) -> targets::TargetTemplate {
     targets::TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: image.into(),
         pull_policy: Default::default(),
@@ -571,7 +579,9 @@ fn stale_worker_fails_before_any_container_is_created() {
                 oracle: None,
                 oracle_choice: None,
                 remember_launch_choices: true,
-                skip_remembering_subagent_policy: false,
+                provider_key: mj_core::config::QuotaProvider::OpenAI.launch_preference_key(),
+                oracle_default: true,
+                subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
                 remember_container_size: true,
                 review: None,
                 no_project_memory: false,
@@ -661,7 +671,9 @@ fn failed_ssh_docker_preflight_retains_durable_error_record() {
                 oracle: None,
                 oracle_choice: None,
                 remember_launch_choices: true,
-                skip_remembering_subagent_policy: false,
+                provider_key: mj_core::config::QuotaProvider::OpenAI.launch_preference_key(),
+                oracle_default: true,
+                subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
                 remember_container_size: true,
                 review: None,
                 no_project_memory: false,
@@ -1147,7 +1159,9 @@ fn failed_node_preflight_retains_error_before_provisioning() {
                 oracle: None,
                 oracle_choice: None,
                 remember_launch_choices: true,
-                skip_remembering_subagent_policy: false,
+                provider_key: mj_core::config::QuotaProvider::OpenAI.launch_preference_key(),
+                oracle_default: true,
+                subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
                 remember_container_size: true,
                 review: None,
                 no_project_memory: false,
@@ -1422,7 +1436,9 @@ fn a_failed_launch_is_recorded_before_its_target_is_removed() {
                 oracle: None,
                 oracle_choice: None,
                 remember_launch_choices: true,
-                skip_remembering_subagent_policy: false,
+                provider_key: mj_core::config::QuotaProvider::OpenAI.launch_preference_key(),
+                oracle_default: true,
+                subagent_preference: crate::database::SubagentPreferenceWrite::Replace,
                 remember_container_size: true,
                 review: None,
                 no_project_memory: false,
@@ -1763,6 +1779,8 @@ fn raw_ssh_targets_select_permissions_and_ssh_podman_is_unconstrained() {
     let podman = TargetTemplate::SshPodman {
         ssh: ssh.clone(),
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "example.invalid/agent:latest".into(),
@@ -1872,6 +1890,8 @@ impl CommandExecutor for RecordingExecutor {
 
 fn container_targets() -> Vec<targets::TargetTemplate> {
     let container = ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".into(),
         pull_policy: Default::default(),
@@ -2262,6 +2282,8 @@ fn provisioning_reports_the_pull_stage_from_the_wait_until_the_pull_work_returns
     // Its own image, so a concurrent test cannot hold this lock.
     let image = "ghcr.io/example/pull-stage:latest";
     let target = targets::TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: image.to_owned(),
         pull_policy: mj_core::config::ImagePullPolicy::Auto,
@@ -2389,6 +2411,8 @@ impl CommandExecutor for CgroupExecutor {
 
 fn limited_podman_target() -> targets::TargetTemplate {
     targets::TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".into(),
         pull_policy: Default::default(),
@@ -2472,6 +2496,8 @@ fn docker_cgroup_limits_reuse_local_preflight_and_probe_ssh_once() {
     };
     let config = mj_core::config::TargetTemplate::LocalDocker {
         container: ConfigContainer {
+            gpus: None,
+            shm_size: None,
             image: container.image.clone(),
             memory_hard_limit: None,
             build_cache: None,
@@ -2772,6 +2798,8 @@ async fn the_git_cache_cleanup_holds_no_admission_and_a_handoff_cancels_it() {
         }
     };
     let target = targets::TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "ubuntu:24.04".to_owned(),
         pull_policy: Default::default(),

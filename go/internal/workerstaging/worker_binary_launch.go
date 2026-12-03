@@ -164,7 +164,7 @@ func WorkerWorkspaceForRecovery(backend *core.TargetsTargetLocator, directory st
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		target = core.ManagedWorktreeTargetLocal{}
-	case core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		target = core.ManagedWorktreeTargetSsh{
 			Destination: backend.SSH.Destination,
 			SSHArgs:     slices.Clone(backend.SSH.SSHArgs),
@@ -229,14 +229,15 @@ func WorkerLaunchConfig(session *core.SessionRecord, profile *core.HarnessProfil
 	if err != nil {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
-	return WorkerLaunchConfigWithCheckout(session, session.RecordCheckout(), profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource)
+	return WorkerLaunchConfigWithCheckout(session, session.RecordCheckout(), profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource, nil)
 }
 
 // WorkerLaunchConfigWithCheckout is WorkerLaunchConfig for checkout, with
 // the AWS credential source already resolved (nil when the session receives
 // none). targetEnvironment is target.LaunchEnvironment(), resolved once by
-// the caller; this function takes ownership of it.
-func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+// the caller; this function takes ownership of it. pinnedMemoryKey is the
+// legacy project-memory key a host migration pinned; nil when none is.
+func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource, pinnedMemoryKey *string) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
@@ -367,12 +368,12 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// Harnesses clear their environment. Host CLI commands must still
 		// address the daemon that created this session, including named
 		// instances.
-		configDir, err := core.AbsolutePath(core.ConfigDir())
+		configDir, err := core.AbsolutePath(core.CurrentConfigLayout().Root())
 		if err != nil {
 			return fail(fmt.Errorf("resolve host Mjolnir configuration directory: %w", err))
 		}
 		environment["MJ_CONFIG_DIR"] = configDir
-		dataDir, err := core.AbsolutePath(core.DataDir())
+		dataDir, err := core.AbsolutePath(core.CurrentDataLayout().Root())
 		if err != nil {
 			return fail(fmt.Errorf("resolve host Mjolnir data directory: %w", err))
 		}
@@ -390,7 +391,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	// The project's identity also keys the shared tool cache and names the
 	// Claude project directory, so it is worked out for every session. Only
 	// the memory launch config below depends on the session's choice.
-	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree)
+	projectMemory, err := ProjectMemoryLaunch(session, checkout, bundle, primary, additional, targetProfileHome, workerWorkspace.ParentWorktree, pinnedMemoryKey)
 	if err != nil {
 		return fail(err)
 	}
@@ -441,7 +442,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		// told the process is already running in an isolated sandbox. Every
 		// container engine can run the session as root. Podman and Nitro
 		// always do. Docker and Apple container do when the image user is
-		// root, as on the default buildpack-deps image.
+		// root, as on the default session-base image.
 		environment["IS_SANDBOX"] = "1"
 	}
 	// Placement owns this directive; profile/target environment cannot
@@ -563,7 +564,7 @@ func HarnessRuntimePolicy(backend *core.TargetsTargetLocator) core.HarnessRuntim
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalBare:
 		return core.LocalHarnessRuntime()
-	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare, core.TargetsTargetLocatorSshHostBare:
 		return core.HarnessRuntimePolicyManaged
 	default:
 		return core.HarnessRuntimePolicyAmbient

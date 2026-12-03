@@ -334,7 +334,7 @@ func spawnProfileLoginStatuses(generation uint64, updates *core.Unbounded[dashbo
 func spawnSetupDiscovery(
 	generation uint64,
 	scope tui.DetectScope,
-	machines []client.DaemonPair[string, core.Machine],
+	machines []client.DaemonPair[core.MachineID, core.Machine],
 	updates *core.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {

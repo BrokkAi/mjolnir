@@ -183,17 +183,14 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		return core.SessionUsageReport{}, err
 	}
 	defer tx.Rollback()
-	// The graph always spans the same hours; the rows cover one of them when
-	// the query names it.
 	graphStart := core.GraphStartMs(nowMs)
-	sinceMs, untilMs := graphStart, nowMs
-	if query.HourStartMs != nil {
-		hour := core.HourStartMs(*query.HourStartMs)
-		end := hour + (core.HourMs - 1)
-		if hour > math.MaxInt64-(core.HourMs-1) {
-			end = math.MaxInt64
-		}
-		sinceMs, untilMs = hour, min(nowMs, end)
+	intervals := query.SelectedIntervals(nowMs)
+	sinceMs, untilMs := nowMs, nowMs
+	if nowMs > math.MinInt64 {
+		untilMs = nowMs - 1
+	}
+	if len(intervals) > 0 {
+		sinceMs, untilMs = intervals[0][0], intervals[len(intervals)-1][1]
 	}
 	hours := make([]core.HourlyUsage, core.UsageGraphHours)
 	for n := range hours {
@@ -354,7 +351,13 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		if err != nil {
 			return core.SessionUsageReport{}, err
 		}
-		inRows := sinceMs <= turn.CompletedAtMs && turn.CompletedAtMs <= untilMs
+		inRows := false
+		for _, interval := range intervals {
+			if interval[0] <= turn.CompletedAtMs && turn.CompletedAtMs <= interval[1] {
+				inRows = true
+				break
+			}
+		}
 		bar := -1
 		if offset := turn.CompletedAtMs - graphStart; offset >= 0 {
 			if hour := offset / core.HourMs; hour < int64(len(hours)) {
@@ -474,6 +477,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 	})
 	if err != nil {
 		return core.SessionUsageReport{}, err
+	}
+	if len(intervals) == 0 {
+		running = nil
 	}
 	for _, turn := range running {
 		if index, ok := owners[turn.member]; ok {

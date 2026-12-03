@@ -135,6 +135,16 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 			return WorkerControlPlan{}, err
 		}
 		command = ControlCommandFromCommandSpec(terminate)
+	case core.TargetsTargetLocatorSshHostBare:
+		script := stopScript().MapScript(func(kill string) string {
+			return fmt.Sprintf("%s\nrm -rf -- %s %s\n", kill,
+				core.PosixQuote(sessionWorkerRoot),
+				core.PosixQuote(core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).ProfilesDir(), sessionID))))
+		})
+		command = script.IntoCommand(func(script string) core.CommandSpec {
+			return core.SSHCommand(core.SshTrafficClassControl, locator.SSH, []string{"sh", "-c", script}).
+				WithPurpose("stop the remote worker and remove its exact host-bare state")
+		})
 	case core.TargetsTargetLocatorSshBare:
 		// Same ordering constraint as the local bare target: stop the daemon
 		// before deleting the root it keeps writing to.
@@ -221,7 +231,7 @@ exit "$status"`
 // which lies under the data directory rather than the worker root, so
 // closing the session names it separately.
 func LocalNestedProfileRoot(sessionID string) string {
-	return filepath.Join(core.DataDir(), "profiles", sessionID)
+	return filepath.Join(core.CurrentDataLayout().ProfilesDir(), sessionID)
 }
 
 // BorrowedWorkerCleanupPlan stops and removes only a child session's private
@@ -259,20 +269,74 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 	return NewWorkerControlPlan("clean up sub-agent worker "+childSessionID, []ControlCommand{command}, locator, childSessionID)
 }
 
+// podmanResourceExistsScript: Podman 5.7 returns the same exit status from
+// `exists` for a missing resource and for a broken rootless runtime (#1708),
+// and a health check made after the fact can pass once the runtime has
+// recovered. Presence and absence therefore come from one successful engine
+// listing: the listing's own exit status is the proof that the engine could
+// answer. Status 0 means present, 1 means absent from a successful listing,
+// and 125 means unknown. A container locator is the generated name or an
+// immutable runtime ID (`verify_locator`); an ID matches by prefix, as
+// `podman container exists` does.
+const podmanResourceExistsScript = `podman_resource_exists() {
+    [ -n "$2" ] || return 125
+    case $1 in
+        container) mj_listing=$(podman container ls --all --no-trunc --format '{{.ID}} {{.Names}}') || return 125 ;;
+        volume) mj_listing=$(podman volume ls --format '{{.Name}}') || return 125 ;;
+        *) return 125 ;;
+    esac
+    mj_match=0
+    printf '%s\n' "$mj_listing" | awk -v kind="$1" -v want="$2" '
+        { gsub(",", " ") }
+        kind == "container" && index($1, want) == 1 { found = 1 }
+        { for (i = 1; i <= NF; i++) if ($i == want) found = 1 }
+        END { exit found ? 0 : 1 }
+    ' || mj_match=$?
+    case $mj_match in 0 | 1) return "$mj_match" ;; *) return 125 ;; esac
+}
+`
+
 const podmanContainerIdentityScript = `set -eu
 container=$1
 session=$2
-if identity=$(podman container inspect --format '{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}' "$container" 2>/dev/null); then
-    [ "$identity" = "true|$session" ] || {
-        echo 'refusing to operate on a Podman container Mjolnir does not own for this session' >&2
-        exit 2
+status=0
+podman_resource_exists container "$container" || status=$?
+case $status in
+    0) ;;
+    1) exit 0 ;;
+    *)
+        echo 'could not determine whether the Podman session container exists' >&2
+        exit 1
+        ;;
+esac
+identity=$(podman container inspect --format '{{index .Config.Labels "dev.mj.managed"}}|{{index .Config.Labels "dev.mj.session"}}' "$container")
+[ "$identity" = "true|$session" ] || {
+    echo 'refusing to operate on a Podman container Mjolnir does not own for this session' >&2
+    exit 2
+}
+`
+
+// podmanRemoveOwnedVolumeScript removes one volume only after a successful
+// listing shows it and its labels show this session owns it. The caller
+// sets `set -eu` after defining this.
+const podmanRemoveOwnedVolumeScript = `remove_owned_podman_volume() {
+    mj_volume_status=0
+    podman_resource_exists volume "$1" || mj_volume_status=$?
+    case $mj_volume_status in
+        0) ;;
+        1) return 0 ;;
+        *)
+            echo "could not determine whether the $3 exists" >&2
+            return 1
+            ;;
+    esac
+    mj_volume_identity=$(podman volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$1") || return 1
+    [ "$mj_volume_identity" = "true|$2" ] || {
+        echo "refusing to remove foreign $3 $1" >&2
+        return 2
     }
-elif ! podman info >/dev/null 2>&1; then
-    echo 'could not determine whether the Podman session container exists' >&2
-    exit 1
-else
-    exit 0
-fi
+    podman volume rm --force "$1" >/dev/null
+}
 `
 
 // QuiescePlan stops a Podman target without deleting its potentially large
@@ -300,24 +364,22 @@ func QuiescePlan(locator *core.TargetsTargetLocator, sessionID string) (*core.Co
 	default:
 		return nil, nil
 	}
-	script := podmanContainerIdentityScript + `if podman container inspect "$container" >/dev/null 2>&1; then
-    stop_err=$(podman stop --time 0 --ignore "$container" 2>&1 >/dev/null) || true
-    [ -z "$stop_err" ] || printf '%s\n' "$stop_err" >&2
-    # ` + "`container exists`" + ` exits 1 only for a definite absence; 125 is an error.
-    status=0
-    podman container exists "$container" || status=$?
-    case $status in
-        0)
-            running=$(podman container inspect --format '{{.State.Running}}' "$container")
-            [ "$running" = false ] || { echo 'Podman session container is still running' >&2; exit 1; }
-            ;;
-        1) ;;
-        *)
-            echo 'could not determine whether the Podman session container stopped' >&2
-            exit 1
-            ;;
-    esac
-fi
+	script := podmanResourceExistsScript + podmanContainerIdentityScript + `stop_err=$(podman stop --time 0 --ignore "$container" 2>&1 >/dev/null) || true
+[ -z "$stop_err" ] || printf '%s\n' "$stop_err" >&2
+# A second successful listing must still show the container before it is read.
+status=0
+podman_resource_exists container "$container" || status=$?
+case $status in
+    0)
+        running=$(podman container inspect --format '{{.State.Running}}' "$container")
+        [ "$running" = false ] || { echo 'Podman session container is still running' >&2; exit 1; }
+        ;;
+    1) ;;
+    *)
+        echo 'could not determine whether the Podman session container stopped' >&2
+        exit 1
+        ;;
+esac
 `
 	args := []string{"sh", "-c", script, "mj-quiesce", locator.ContainerID, sessionID}
 	var command core.CommandSpec
@@ -412,11 +474,11 @@ func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, rem
 		panic("Podman cleanup requires a Podman locator")
 	}
 	containerID, workspaceStorage := locator.ContainerID, locator.WorkspaceStorage
-	removeContainerScript := podmanContainerIdentityScript + `rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
+	removeContainerScript := podmanResourceExistsScript + podmanContainerIdentityScript + `rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
 [ -z "$rm_err" ] || printf '%s\n' "$rm_err" >&2
-# ` + "`container exists`" + ` exits 1 only for a definite absence; 125 is an error.
+# Confirm engine health before accepting absence.
 status=0
-podman container exists "$container" || status=$?
+podman_resource_exists container "$container" || status=$?
 case $status in
     1) ;;
     0) echo 'Podman session container is still present' >&2; exit 1 ;;
@@ -431,20 +493,7 @@ esac
 	removingStorage := core.ProvisionStage{Kind: core.ProvisionStageRemovingStorage}
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
-		script := `set -eu
-volume=$1
-session=$2
-if identity=$(podman volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$volume" 2>/dev/null); then
-    [ "$identity" = "true|$session" ] || {
-        echo 'refusing to remove a Podman volume Mjolnir does not own for this session' >&2
-        exit 2
-    }
-    podman volume rm --force "$volume" >/dev/null
-elif ! podman info >/dev/null 2>&1; then
-    echo 'could not determine whether the Podman workspace volume exists' >&2
-    exit 1
-fi
-`
+		script := podmanResourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman workspace volume'\n"
 		steps = append(steps, podmanCleanupStep{
 			purpose: "remove exact Podman session workspace volume",
 			stage:   removingStorage,
@@ -472,7 +521,7 @@ esac
 		})
 	}
 	temporaryVolume := ContainerTemporaryVolumeName(containerID)
-	temporaryCleanup := fmt.Sprintf("set -eu\nengine=podman\ntemporary_volume=$1\nsession=$2\n%s\nremove_temporary_volume\n", temporaryVolumeFunctions)
+	temporaryCleanup := podmanResourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman temporary volume'\n"
 	steps = append(steps, podmanCleanupStep{
 		purpose: "remove exact Podman session temporary volume",
 		stage:   removingStorage,
@@ -587,7 +636,7 @@ func podmanAbsenceCommand(ssh *core.SshTarget, containerID string, workspaceStor
 	var storageCheck, storage string
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
-		storageCheck = `podman volume exists "$3"
+		storageCheck = `podman_resource_exists volume "$3"
 case $? in
     0) exit 1 ;;
     1) exit 0 ;;
@@ -607,13 +656,13 @@ esac`, "{helper}", helper)
 		storageCheck = "exit 0"
 		storage = "-"
 	}
-	script := `podman container exists "$1"
+	script := podmanResourceExistsScript + `podman_resource_exists container "$1"
 case $? in
     0) exit 1 ;;
     1) ;;
     *) exit 2 ;;
 esac
-podman volume exists "$4"
+podman_resource_exists volume "$4"
 case $? in
     0) exit 1 ;;
     1) ;;

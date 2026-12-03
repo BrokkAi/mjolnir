@@ -269,6 +269,48 @@ func preparationPrompt(text string) []acpschema.ContentBlock {
 	return []acpschema.ContentBlock{{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}
 }
 
+// An upgrade or recovery replaces the launch configuration without
+// restaging the profile, so the worker's own harness start must write the DSH
+// home patch for a session that has none, and must rewrite it when the
+// effective policy changes.
+func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "profile")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	patch := filepath.Join(home, "dsh-home", "cordis.patch.yml")
+	config := launchConfig(home)
+	config.Harness = core.HarnessKindDsh
+	config.Environment = map[string]string{core.HarnessKindDsh.HomeEnv(): home}
+	apply := func(config *core.WorkerLaunchConfig) {
+		t.Helper()
+		if _, _, _, err := applyProfileConfiguration(context.Background(), root, config,
+			profileCapabilities{managedSubagent: false, reviewTools: false, subagentRole: nil},
+			map[string]string{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(patch); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the patch exists before the first start: %v", err)
+	}
+	for _, policy := range []core.SubagentPolicy{
+		{Mode: core.SubagentPolicyNone},
+		{Mode: core.SubagentPolicyNative},
+		{Mode: core.SubagentPolicyMjolnir, Orchestrators: false, Straightforward: nil, Subtle: nil},
+	} {
+		config.Subagents = policy
+		apply(&config)
+		written, err := os.ReadFile(patch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := core.DshNativeSubagentsPatch(policy.SuppressesNative()); string(written) != want {
+			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
+		}
+	}
+}
+
 func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *testing.T) {
 	for _, mode := range []string{"served", "disconnect", "another-waiter"} {
 		t.Run(mode, func(t *testing.T) {

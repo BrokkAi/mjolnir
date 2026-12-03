@@ -285,6 +285,12 @@ func TargetsTargetLocatorFromRecordedTarget(stored RecordedTarget) (TargetsTarge
 		return TargetsTargetLocator{Kind: TargetsTargetLocatorLocalDocker, ContainerID: locator.ContainerID, BorrowedFrom: cloned(locator.BorrowedFrom)}, nil
 	case TargetLocatorAppleContainer:
 		return TargetsTargetLocator{Kind: TargetsTargetLocatorAppleContainer, ContainerID: locator.ContainerID, BorrowedFrom: cloned(locator.BorrowedFrom)}, nil
+	case TargetLocatorSshHostBare:
+		target, err := ssh(locator.Host)
+		if err != nil {
+			return TargetsTargetLocator{}, err
+		}
+		return TargetsTargetLocator{Kind: TargetsTargetLocatorSshHostBare, SSH: target, DataRoot: locator.DataRoot}, nil
 	case TargetLocatorSshBare:
 		target, err := ssh(locator.Host)
 		if err != nil {
@@ -365,6 +371,8 @@ func LocatorKindName(locator TargetLocator) string {
 		return "aws-ec2"
 	case TargetLocatorSshBare:
 		return "ssh-bare"
+	case TargetLocatorSshHostBare:
+		return "ssh-host-bare"
 	case TargetLocatorSshPodman:
 		return "ssh-podman"
 	case TargetLocatorSshDocker:
@@ -381,7 +389,7 @@ func LocatorKindName(locator TargetLocator) string {
 // to reach the resource.
 func LocatorNeedsConnection(locator TargetLocator) bool {
 	switch locator.(type) {
-	case TargetLocatorSshBare, TargetLocatorSshPodman, TargetLocatorSshDocker,
+	case TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorSshPodman, TargetLocatorSshDocker,
 		TargetLocatorSshAppleContainer, TargetLocatorSshNitro, TargetLocatorAwsEc2:
 		return true
 	}

@@ -365,7 +365,7 @@ func ConnectOrStart(ctx context.Context) (*client.DaemonClient, error) {
 }
 
 func connectOrStartLocal(ctx context.Context) (*client.DaemonClient, error) {
-	lockPath := filepath.Join(core.DataDir(), "daemon-start.lock")
+	lockPath := core.CurrentDataLayout().DaemonStartLock()
 	// Most clients find a daemon they can use. Deciding that needs only a
 	// shared hold, so a burst of clients reconnecting after a handoff checks
 	// the daemon side by side instead of one at a time, which multiplied
@@ -433,11 +433,15 @@ func connectOrStartPrepared(ctx context.Context, startup *daemonStartGuard, laun
 	// not launch a child that can only fail to acquire that lock. A
 	// container daemon owns a store in its volume, so the host guard is not
 	// about it at all.
-	configuredContainer := false
-	if daemon, err := loadDaemonConfig(ctx); err == nil {
-		_, configuredContainer = daemon.Runtime.Engine()
-	}
+	configuredContainer := daemonConfiguredForContainer(ctx)
 	if !configuredContainer {
+		// A fenced store must not get a daemon. The fence is read under the
+		// start lock that `mj daemon fence` holds while it writes the row,
+		// so a client that waited for the fence sees it here instead of
+		// spawning.
+		if err := ensureStoreNotFenced(); err != nil {
+			return nil, err
+		}
 		released := time.Now()
 		handoffDeadline := released.Add(client.StopTimeout)
 		for {
@@ -472,7 +476,7 @@ func connectOrStartPrepared(ctx context.Context, startup *daemonStartGuard, laun
 		}
 	}
 
-	logPath := filepath.Join(core.DataDir(), "daemon.log")
+	logPath := core.CurrentDataLayout().DaemonLog()
 	launched, err := launchDaemon(ctx, logPath, priorUnpublished, launch)
 	if err != nil {
 		return nil, err
@@ -649,7 +653,7 @@ func writeLauncherMetadata(metadata *client.DaemonMetadata) error {
 	}
 	if runtime.GOOS == "windows" {
 		// Windows does not replace an existing destination with rename.
-		if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := client.RemoveFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("replace daemon metadata %s: %w", path, err)
 		}
 	}
@@ -848,11 +852,11 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	// Resolve against the client's cwd before the child changes directory.
 	// ConfigDir/DataDir own override and named-instance precedence.
-	config, err := core.AbsolutePath(core.ConfigDir())
+	config, err := core.AbsolutePath(core.CurrentConfigLayout().Root())
 	if err != nil {
 		return err
 	}
-	data, err := core.AbsolutePath(core.DataDir())
+	data, err := core.AbsolutePath(core.CurrentDataLayout().Root())
 	if err != nil {
 		return err
 	}
@@ -960,7 +964,7 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 	if err != nil {
 		return nil, err
 	}
-	exitDir, err := core.AbsolutePath(core.DaemonExitsDir(core.DataDir()))
+	exitDir, err := core.AbsolutePath(core.CurrentDataLayout().DaemonExitsDir())
 	if err != nil {
 		return nil, err
 	}
@@ -1071,9 +1075,9 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (system
 // after the old daemon is gone and before its replacement starts, retires
 // it. Delete this once no supported upgrade starts from those releases.
 func retireLegacyNode() {
-	data := core.DataDir()
+	data := core.CurrentDataLayout().Root()
 	for _, name := range []string{"node-endpoint.json", "node-id", "node.lock"} {
-		if err := removeFile(filepath.Join(data, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := client.RemoveFile(filepath.Join(data, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("could not remove a file of the retired node", "error", err, "file", name)
 		}
 	}
@@ -1697,14 +1701,20 @@ const restartAttempts = 2
 // daemon absent while another client is still launching it. It returns
 // whether a running daemon was stopped.
 func stopInstance(ctx context.Context, force bool) (bool, error) {
-	if err := core.EnsureMayControlStore(core.DataDir(), "stop the Mjolnir daemon"); err != nil {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "stop the Mjolnir daemon"); err != nil {
 		return false, err
 	}
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	if err != nil {
 		return false, err
 	}
 	defer startup.release()
+	return stopInstanceHolding(ctx, startup, force)
+}
+
+// stopInstanceHolding is stopInstance for a caller that already holds the
+// startup lock and needs it held after the stop, as `mj daemon fence` does.
+func stopInstanceHolding(ctx context.Context, startup *daemonStartGuard, force bool) (bool, error) {
 	fallback := stopFallbackGraceful
 	if force {
 		fallback = stopFallbackForce
@@ -1748,7 +1758,7 @@ func isDaemonNotRunning(err error) bool {
 
 func clearUnreadableContainerOwner() error {
 	path := client.ContainerOwnerPath()
-	if err := removeFile(path); err != nil {
+	if err := client.RemoveFile(path); err != nil {
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	fmt.Fprintf(os.Stderr, "Cleared the unreadable container daemon record in %s.\n", path)
@@ -1794,7 +1804,7 @@ func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record
 // that, an attached client running an older build wins the gap and the
 // restart reports someone else's daemon as the one it was asked for.
 func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
-	if err := core.EnsureMayControlStore(core.DataDir(), "restart the Mjolnir daemon"); err != nil {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "restart the Mjolnir daemon"); err != nil {
 		return RestartedDaemon{}, err
 	}
 	// A daemon that cannot read its configuration exits at once. Find that
@@ -1802,7 +1812,7 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 	if err := ensureConfigLoads(core.ConfigPath(), "restarted"); err != nil {
 		return RestartedDaemon{}, err
 	}
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	if err != nil {
 		return RestartedDaemon{}, err
 	}
@@ -2161,7 +2171,7 @@ func (d *launchedDaemon) failure(reason, output, logPath string) error {
 // launchDiagnostics finds the launched daemon's diagnostic log (nil when it
 // has none yet) and, for a daemon that already exited, its exit record.
 func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitRecord, error) {
-	path, found, err := daemonLogPath(directory, pid)
+	path, found, err := client.DaemonLogPath(directory, pid)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2180,7 +2190,7 @@ func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitR
 			if err != nil || record.WaiterPid == nil || *record.WaiterPid != pid {
 				continue
 			}
-			logPath, found, err := daemonLogPath(directory, record.Pid)
+			logPath, found, err := client.DaemonLogPath(directory, record.Pid)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -2193,7 +2203,7 @@ func launchDiagnostics(directory string, pid uint32) (*string, *core.DaemonExitR
 	// A launch that is still starting has a child process and no exit
 	// record.
 	for _, child := range childProcessIDs(pid) {
-		path, found, err := daemonLogPath(directory, child)
+		path, found, err := client.DaemonLogPath(directory, child)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2352,7 +2362,7 @@ func replaceDaemon(ctx context.Context, startup *daemonStartGuard, metadata *cli
 }
 
 func replaceDaemonWithResolver(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch, discover hostLoginDiscovery) error {
-	if err := core.EnsureMayControlStore(core.DataDir(),
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(),
 		fmt.Sprintf("replace Mjolnir daemon %d (build %s)", metadata.Pid, metadata.BuildVersion)); err != nil {
 		return err
 	}
@@ -2607,7 +2617,7 @@ func removeMatchingMetadata(previous *client.DaemonMetadata) (bool, error) {
 		return false, nil
 	}
 	path := client.MetadataPath()
-	switch err := removeFile(path); {
+	switch err := client.RemoveFile(path); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, fs.ErrNotExist):
@@ -2776,6 +2786,110 @@ const (
 	stopFallbackForce
 	stopFallbackRestart
 )
+
+// daemonConfiguredForContainer reports whether the configured daemon runs in
+// a container, whose store lives in the container's volume rather than in
+// this data directory.
+func daemonConfiguredForContainer(ctx context.Context) bool {
+	daemon, err := loadDaemonConfig(ctx)
+	if err != nil {
+		return false
+	}
+	_, engine := daemon.Runtime.Engine()
+	return engine
+}
+
+// readStoreFence is the fence on this data directory's store, read without
+// creating or migrating anything.
+func readStoreFence() (*store.StoreFenceRecord, error) {
+	return store.ReadConfiguredStoreFence()
+}
+
+// ensureStoreNotFenced refuses with core.StoreFenced when the store is
+// fenced.
+func ensureStoreNotFenced() error {
+	fence, err := readStoreFence()
+	if err != nil {
+		return err
+	}
+	if fence != nil {
+		return fence.Refusal(core.CurrentDataLayout().Root())
+	}
+	return nil
+}
+
+// fencedStore is what `mj daemon fence` did.
+type fencedStore struct {
+	fence         store.StoreFenceRecord
+	replaced      *store.StoreFenceRecord
+	stoppedDaemon bool
+}
+
+// fenceStore stops the daemon and marks the store so no daemon starts on it.
+//
+// The startup lock is held from before the stop until the fence row is
+// written. Every client that starts a daemon takes that lock first, so none
+// can start one in the gap between the stop and the fence: the gap does not
+// exist, rather than being narrow. A client that waited for the lock then
+// reads the fence and refuses instead of spawning.
+func fenceStore(ctx context.Context, destination string, note *string) (fencedStore, error) {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "fence the Mjolnir store"); err != nil {
+		return fencedStore{}, err
+	}
+	// Checked here, before the daemon is stopped, so a bad argument changes
+	// nothing.
+	if strings.TrimSpace(destination) == "" {
+		return fencedStore{}, errors.New("`mj daemon fence --to` needs a destination, such as the new host's name")
+	}
+	if daemonConfiguredForContainer(ctx) {
+		return fencedStore{}, errors.New("this instance runs its daemon in a container, so its store is in the container's volume " +
+			"and `mj daemon fence` cannot mark it")
+	}
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
+	if err != nil {
+		return fencedStore{}, err
+	}
+	defer startup.release()
+	stoppedDaemon, err := stopInstanceHolding(ctx, startup, false)
+	if err != nil {
+		return fencedStore{}, err
+	}
+	// The daemon has released the store; hold it while the row is written.
+	guard, err := controller.ControllerStoreGuardAcquire()
+	if err != nil {
+		return fencedStore{}, err
+	}
+	defer guard.Drop()
+	fence, replaced, err := store.FenceConfiguredStore(destination, note)
+	if err != nil {
+		return fencedStore{}, err
+	}
+	return fencedStore{fence: fence, replaced: replaced, stoppedDaemon: stoppedDaemon}, nil
+}
+
+// unfenceStore removes the fence, under the same locks as fenceStore. It
+// starts no daemon. It returns the fence that was removed, or nil if the
+// store was not fenced (in which case nothing is opened for writing).
+func unfenceStore(ctx context.Context) (*store.StoreFenceRecord, error) {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "unfence the Mjolnir store"); err != nil {
+		return nil, err
+	}
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
+	if err != nil {
+		return nil, err
+	}
+	defer startup.release()
+	fence, err := store.ReadConfiguredStoreFence()
+	if err != nil || fence == nil {
+		return nil, err
+	}
+	guard, err := controller.ControllerStoreGuardAcquire()
+	if err != nil {
+		return nil, err
+	}
+	defer guard.Drop()
+	return store.UnfenceConfiguredStore()
+}
 
 func stopDaemon(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, fallback stopFallback) (bool, error) {
 	answering := false

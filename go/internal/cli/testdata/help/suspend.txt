@@ -3,10 +3,12 @@ Save a recovery copy and release the environment for later Resume
 Usage: mj suspend [OPTIONS]
 
 Options:
+      --history-only        Save conversation history and resume into a fresh checkout. Tearing down a managed clone also removes the shared .git directory used by any external linked worktrees
   -i, --instance <NAME>     Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --fix-blockers        Clear hidden index flags and move eligible worktrees inside the clone
+      --no-splash           Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --session <SESSION>   Session id, as `mj sessions` lists it
       --discard-untracked   Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents
-      --no-splash           Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --abort-operation     Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)
       --without-checkpoint  Stop the session without taking a fresh checkpoint
       --yes                 Confirm `--without-checkpoint` when no verified checkpoint exists to resume from

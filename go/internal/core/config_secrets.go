@@ -36,7 +36,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,7 +48,7 @@ import (
 const SecretsFile = "secrets.toml"
 
 // SecretsPath is this instance's secrets file.
-func SecretsPath() string { return filepath.Join(ConfigDir(), SecretsFile) }
+func SecretsPath() string { return CurrentConfigLayout().SecretsTOML() }
 
 // SecretsPathBeside is the secrets file beside a configuration file.
 func SecretsPathBeside(configPath string) string {
@@ -660,11 +660,11 @@ func LooksLikeCredential(name string) bool {
 
 // sortedKeys is a map's keys in order, for the BTreeMap iteration order the
 // Rust code relies on.
-func sortedKeys[V any](values map[string]V) []string {
-	keys := make([]string, 0, len(values))
+func sortedKeys[K ~string, V any](values map[K]V) []K {
+	keys := make([]K, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

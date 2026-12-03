@@ -58,7 +58,7 @@ func SaveImportedSession(session *core.SessionRecord, materialized *core.Materia
 		if exists {
 			return unitResult{}, errors.New("imported session already exists")
 		}
-		if err := insertSession(tx, &sessionCopy); err != nil {
+		if err := insertSession(tx, &sessionCopy, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
 		if err := writeMaterializedSession(tx, &materializedCopy); err != nil {
@@ -133,7 +133,7 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	if session.LastProfile == "" {
 		return errors.New("a session profile id cannot use the reserved legacy preference key")
 	}
-	if err := insertSession(tx, session); err != nil {
+	if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
 		return err
 	}
 	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
@@ -275,7 +275,7 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 			parentID := subagentCopy.ParentSessionID
 			parent = &parentID
 		}
-		if err := insertSessionWithParent(tx, &sessionCopy, parent); err != nil {
+		if err := insertSessionWithParent(tx, &sessionCopy, parent, configuredSessionsRoot()); err != nil {
 			return unitResult{}, err
 		}
 		if _, err := insertCreateIntent(tx, &sessionCopy, false); err != nil {
@@ -982,7 +982,7 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		session.LaunchBase, session.LaunchBranch, checkout); err != nil {
 		return err
 	}
-	if err := replaceCheckpoint(tx, session); err != nil {
+	if err := replaceCheckpoint(tx, session, sessionsRootFor(path)); err != nil {
 		return err
 	}
 	if containerSize != nil {
@@ -1069,7 +1069,7 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 			return core.SessionRecord{}, fmt.Errorf("worker is already named by session %s", id)
 		}
 	}
-	current, err := loadSessionWith(tx, expected.ID)
+	current, err := loadSessionWith(tx, expected.ID, configuredSessionsRoot())
 	if err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1082,7 +1082,7 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		if err := validateSessionRecord(&expected); err != nil {
 			return core.SessionRecord{}, err
 		}
-		if err := insertSession(tx, &expected); err != nil {
+		if err := insertSession(tx, &expected, configuredSessionsRoot()); err != nil {
 			return core.SessionRecord{}, err
 		}
 	}
@@ -1098,7 +1098,7 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		expected.ID, updatedAt); err != nil {
 		return core.SessionRecord{}, err
 	}
-	current, err = loadSessionWith(tx, expected.ID)
+	current, err = loadSessionWith(tx, expected.ID, configuredSessionsRoot())
 	if err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1129,7 +1129,7 @@ func publishAdoptionConnectedWith(connection *Connection, expected *core.Session
 		return core.SessionRecord{}, err
 	}
 	defer tx.Rollback()
-	current, err := loadSessionWith(tx, expected.ID)
+	current, err := loadSessionWith(tx, expected.ID, configuredSessionsRoot())
 	if err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1148,7 +1148,7 @@ func publishAdoptionConnectedWith(connection *Connection, expected *core.Session
 			return core.SessionRecord{}, err
 		}
 	}
-	current, err = loadSessionWith(tx, expected.ID)
+	current, err = loadSessionWith(tx, expected.ID, configuredSessionsRoot())
 	if err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1176,7 +1176,7 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 		return core.SessionRecord{}, err
 	}
 	defer tx.Rollback()
-	current, err := loadSessionWith(tx, expected.ID)
+	current, err := loadSessionWith(tx, expected.ID, configuredSessionsRoot())
 	if err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1214,7 +1214,7 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 	if err := replaceTargets(tx, current); err != nil {
 		return core.SessionRecord{}, err
 	}
-	refused, err := loadSessionWith(tx, expected.ID)
+	refused, err := loadSessionWith(tx, expected.ID, configuredSessionsRoot())
 	if err != nil {
 		return core.SessionRecord{}, err
 	}
@@ -1248,7 +1248,7 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 		return nil, err
 	}
 	defer tx.Rollback()
-	current, err := loadSessionWith(tx, expected.ID)
+	current, err := loadSessionWith(tx, expected.ID, sessionsRootFor(path))
 	if err != nil || current == nil {
 		return nil, err
 	}
@@ -1280,7 +1280,7 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 			return nil, err
 		}
 		defer tx.Rollback()
-		record, err := loadSessionWith(tx, sessionID)
+		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil || record == nil {
 			return nil, err
 		}
@@ -1305,6 +1305,11 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 // Closing publication.
 func SaveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent) error {
 	sessionCopy := *session
+	if consent != nil {
+		if err := consent.Validate(); err != nil {
+			return err
+		}
+	}
 	consentJSON, err := optionalJSONColumn(consent)
 	if err != nil {
 		return err
@@ -1601,27 +1606,32 @@ func ClearRecordedLifecycleFailure(previous *core.SessionRecord, updatedAt strin
 // write is left alone. An illegal digest is an error from the table's check
 // constraint.
 func ReplaceCheckpointArchiveIfCurrent(sessionID string, expectedArchivePath string, expectedSha256 string, replacement *core.CheckpointMetadata) (bool, error) {
-	expectedArchive := pathToBlob(expectedArchivePath)
-	archivePath := pathToBlob(replacement.ArchivePath)
-	sha256 := replacement.Sha256
+	replacementCopy := *replacement
 	return submitDatabaseWrite("replace_checkpoint_archive_if_current", func(connection *Connection) (bool, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
-		if err != nil {
-			return false, err
-		}
-		defer tx.Rollback()
-		changed, err := changedRows(tx.Exec(`UPDATE session_checkpoints
-                 SET archive_path = ?3, sha256 = ?4
-                 WHERE session_id = ?1 AND archive_path = ?2 AND sha256 = ?5`,
-			sessionID, expectedArchive, archivePath, sha256, expectedSha256))
-		if err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
-		return changed == 1, nil
+		return replaceCheckpointArchiveIfCurrentOn(connection, sessionID, expectedArchivePath, expectedSha256, &replacementCopy, configuredSessionsRoot())
 	})
+}
+
+func replaceCheckpointArchiveIfCurrentOn(connection *Connection, sessionID string, expectedArchivePath string, expectedSha256 string, replacement *core.CheckpointMetadata, sessionsRoot string) (bool, error) {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// Every managed row is stored relative, and callers hold decoded paths.
+	expectedArchive := checkpointArchiveBlob(expectedArchivePath, sessionsRoot)
+	archivePath := checkpointArchiveBlob(replacement.ArchivePath, sessionsRoot)
+	changed, err := changedRows(tx.Exec(`UPDATE session_checkpoints
+             SET archive_path = ?3, sha256 = ?4
+             WHERE session_id = ?1 AND archive_path = ?2 AND sha256 = ?5`,
+		sessionID, expectedArchive, archivePath, replacement.Sha256, expectedSha256))
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return changed == 1, nil
 }
 
 func SaveCheckpointedSession(session *core.SessionRecord) error {
@@ -2271,7 +2281,7 @@ func saveSessionWithContainerSizeTo(path string, session *core.SessionRecord, co
 			return err
 		}
 	}
-	if err := insertSession(tx, &merged); err != nil {
+	if err := insertSession(tx, &merged, sessionsRootFor(path)); err != nil {
 		return err
 	}
 	if containerSize != nil {
@@ -2363,7 +2373,7 @@ func saveCheckpointedSessionTo(path string, session *core.SessionRecord) error {
 	if _, err := tx.Exec("UPDATE sessions SET native_session_id = ?2 WHERE session_id = ?1", session.ID, session.NativeSessionID); err != nil {
 		return err
 	}
-	if err := replaceCheckpoint(tx, session); err != nil {
+	if err := replaceCheckpoint(tx, session, sessionsRootFor(path)); err != nil {
 		return err
 	}
 	return tx.Commit()

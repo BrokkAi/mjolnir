@@ -29,7 +29,7 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		Blockers: []core.SuspendBlocker{{
 			Kind:   "unrepresented_git_state",
 			Paths:  []string{"/workspace/outside"},
-			Remedy: "unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git --git-dir /workspace/clone --work-tree /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending",
+			Remedy: "unrepresented worktree /workspace/outside; push or copy out anything wanted, then run `git -C /workspace/clone worktree remove --force /workspace/outside` or move it inside the clone before suspending",
 		}},
 		KeepDirEntries: []core.KeepDirEntry{{
 			Checkout: core.DefaultCheckoutKey(),
@@ -230,4 +230,11 @@ func TestHumanDoctorFailurePointsAtThePrintedFixes(t *testing.T) {
 
 func TestFailedArchiveRemovalRetainsSessionMetadataForRetry(t *testing.T) {
 	t.Skip("needs mj-controller (not yet ported): Controller::destroy_session_controlled with ProcessExecutor")
+}
+
+func TestSuspendFixBlockersConflictsWithDryRun(t *testing.T) {
+	_, err := parseCommandLine([]string{"suspend", "--fix-blockers", "--dry-run"})
+	if err == nil || !strings.Contains(err.Error(), "cannot be used with") {
+		t.Fatalf("%v", err)
+	}
 }

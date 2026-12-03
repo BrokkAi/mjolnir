@@ -194,8 +194,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			}
 			if node != nil {
 				launch.managedNode = node
-				lease := node.LeasePath()
-				spec.NodeLease = &lease
+				spec.NodeLease = node.LeasePath()
 				path, ok := environment["PATH"]
 				if !ok {
 					launch.Release()
@@ -226,8 +225,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	maps.Copy(environment, located.Environment)
 	launch.managed = located.Managed
 	if located.Managed != nil {
-		lease := located.Managed.LeasePath
-		spec.HarnessLease = &lease
+		spec.HarnessLease = located.Managed.LeasePath
 	}
 	command := spec.Command
 	if !filepath.IsAbs(command) && len(workerRuntimePathComponents(command)) > 1 {

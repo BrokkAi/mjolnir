@@ -205,6 +205,12 @@ type workerCommandExportCheckpoint struct {
 	spec string
 }
 
+// workerCommandResolveSuspendBlockers clears hidden index flags and moves
+// eligible external worktrees inside the clone.
+type workerCommandResolveSuspendBlockers struct {
+	spec string
+}
+
 // workerCommandSuspendPreflight runs read-only workspace inventory and an
 // optional dry-run size estimate on the target.
 type workerCommandSuspendPreflight struct {
@@ -387,39 +393,40 @@ type workerCommandPushBranch struct {
 	branch     string
 }
 
-func (workerCommandAuthorizedKeys) isWorkerCommand()       {}
-func (workerCommandExportMoveStream) isWorkerCommand()     {}
-func (workerCommandReceiveMoveStream) isWorkerCommand()    {}
-func (workerCommandLiveness) isWorkerCommand()             {}
-func (workerCommandHolder) isWorkerCommand()               {}
-func (workerCommandStop) isWorkerCommand()                 {}
-func (workerCommandQuiesce) isWorkerCommand()              {}
-func (workerCommandIdentityAlive) isWorkerCommand()        {}
-func (workerCommandBuildID) isWorkerCommand()              {}
-func (workerCommandDiscoverConfig) isWorkerCommand()       {}
-func (workerCommandRun) isWorkerCommand()                  {}
-func (workerCommandPrepareHarness) isWorkerCommand()       {}
-func (workerCommandProxy) isWorkerCommand()                {}
-func (workerCommandAcpSupervisor) isWorkerCommand()        {}
-func (workerCommandExportCheckpoint) isWorkerCommand()     {}
-func (workerCommandSuspendPreflight) isWorkerCommand()     {}
-func (workerCommandCaptureCheckpoint) isWorkerCommand()    {}
-func (workerCommandPackCheckpoint) isWorkerCommand()       {}
-func (workerCommandRestoreCheckpoint) isWorkerCommand()    {}
-func (workerCommandDiscardQueuedPrompts) isWorkerCommand() {}
-func (workerCommandInstallResource) isWorkerCommand()      {}
-func (workerCommandClaudeMcp) isWorkerCommand()            {}
-func (workerCommandMemoryMcp) isWorkerCommand()            {}
-func (workerCommandMailboxHook) isWorkerCommand()          {}
-func (workerCommandMailboxRequest) isWorkerCommand()       {}
-func (workerCommandSubagentMcp) isWorkerCommand()          {}
-func (workerCommandDiff) isWorkerCommand()                 {}
-func (workerCommandBundle) isWorkerCommand()               {}
-func (workerCommandReadFile) isWorkerCommand()             {}
-func (workerCommandFetch) isWorkerCommand()                {}
-func (workerCommandStoreFetch) isWorkerCommand()           {}
-func (workerCommandWriteFile) isWorkerCommand()            {}
-func (workerCommandPushBranch) isWorkerCommand()           {}
+func (workerCommandAuthorizedKeys) isWorkerCommand()         {}
+func (workerCommandExportMoveStream) isWorkerCommand()       {}
+func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
+func (workerCommandLiveness) isWorkerCommand()               {}
+func (workerCommandHolder) isWorkerCommand()                 {}
+func (workerCommandStop) isWorkerCommand()                   {}
+func (workerCommandQuiesce) isWorkerCommand()                {}
+func (workerCommandIdentityAlive) isWorkerCommand()          {}
+func (workerCommandBuildID) isWorkerCommand()                {}
+func (workerCommandDiscoverConfig) isWorkerCommand()         {}
+func (workerCommandRun) isWorkerCommand()                    {}
+func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandProxy) isWorkerCommand()                  {}
+func (workerCommandAcpSupervisor) isWorkerCommand()          {}
+func (workerCommandExportCheckpoint) isWorkerCommand()       {}
+func (workerCommandResolveSuspendBlockers) isWorkerCommand() {}
+func (workerCommandSuspendPreflight) isWorkerCommand()       {}
+func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
+func (workerCommandPackCheckpoint) isWorkerCommand()         {}
+func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
+func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
+func (workerCommandInstallResource) isWorkerCommand()        {}
+func (workerCommandClaudeMcp) isWorkerCommand()              {}
+func (workerCommandMemoryMcp) isWorkerCommand()              {}
+func (workerCommandMailboxHook) isWorkerCommand()            {}
+func (workerCommandMailboxRequest) isWorkerCommand()         {}
+func (workerCommandSubagentMcp) isWorkerCommand()            {}
+func (workerCommandDiff) isWorkerCommand()                   {}
+func (workerCommandBundle) isWorkerCommand()                 {}
+func (workerCommandReadFile) isWorkerCommand()               {}
+func (workerCommandFetch) isWorkerCommand()                  {}
+func (workerCommandStoreFetch) isWorkerCommand()             {}
+func (workerCommandWriteFile) isWorkerCommand()              {}
+func (workerCommandPushBranch) isWorkerCommand()             {}
 
 // mailboxHookEvents are the values `mailbox-hook --event` accepts (clap's
 // value_parser list).
@@ -799,6 +806,12 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writeStdout([]byte("dead\n"))
 	case workerCommandBuildID:
 		return writeStdout([]byte(core.WorkerBuildID() + "\n"))
+	case workerCommandResolveSuspendBlockers:
+		result, err := worker.ResolveSuspendBlockersFromSpecFile(command.spec)
+		if err != nil {
+			return err
+		}
+		return printJSONLine(result)
 	case workerCommandSuspendPreflight:
 		result, err := worker.SuspendPreflightFromSpecFile(command.spec)
 		if err != nil {

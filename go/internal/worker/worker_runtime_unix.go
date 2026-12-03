@@ -168,7 +168,7 @@ type runningHarness struct {
 	commands            *commandChannel
 	reviewer            *reviewCapture
 	subagentSocketGuard *sharedSubagentsShutdownGuard
-	claudeMCPGuard      *ClaudeMCPShutdownGuard
+	claudeMCPGuard      *claudeMCPControllerGuard
 	subagents           *SubagentEndpoint
 	// harnessGC aborts the managed harness garbage collector; nil when none
 	// runs.
@@ -356,7 +356,7 @@ type preparedAcpSetup struct {
 	reviewer            *reviewCapture
 	subagents           *SubagentEndpoint
 	subagentSocketGuard *sharedSubagentsShutdownGuard
-	claudeMCPGuard      *ClaudeMCPShutdownGuard
+	claudeMCPGuard      *claudeMCPControllerGuard
 	acpSpec             LaunchSpec
 	shellCleanup        *sync.WaitGroup
 	managedCacheRoot    *string
@@ -374,7 +374,7 @@ type startedBridgeTasks struct {
 	commands            *commandChannel
 	reviewer            *reviewCapture
 	subagentSocketGuard *sharedSubagentsShutdownGuard
-	claudeMCPGuard      *ClaudeMCPShutdownGuard
+	claudeMCPGuard      *claudeMCPControllerGuard
 	subagents           *SubagentEndpoint
 	shellCleanup        *sync.WaitGroup
 }
@@ -439,9 +439,13 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	guard := relay.Lock()
-	state := guard.OperationalState()
+	// Any committed reload has rolled forward into config by now.
+	if err := guard.AdoptLaunch(&config); err != nil {
+		guard.Unlock()
+		return nil, err
+	}
+	acceptedConfig := acceptedConfigForBoot(&config, guard.DurableRelay, setup.resumeSession)
 	guard.Unlock()
-	acceptedConfig := core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
 	supervisorPath := filepath.Join(root, "acp-supervisor.json")
 	if err := setup.supervisorSpec.writeSpec(supervisorPath); err != nil {
 		return nil, err
@@ -460,13 +464,12 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		AdditionalDirectories: reviewerWorkspaceDirectories(&config),
 		PrimaryRelay:          relay,
 	}
-	var claudeMCPGuard *ClaudeMCPShutdownGuard
-	if !core.ClaudeMcpCapabilitiesForHarness(config.Harness).IsEmpty() {
-		claudeMCPGuard, err = startClaudeMCPService(root, config.Cwd, setup.sessionEnvironment, config.Harness, relay, setup.dispatchWake)
-		if err != nil {
-			return nil, err
-		}
+	controller := newClaudeMCPController(root, config.Cwd, relay, setup.dispatchWake)
+	claudeMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment)
+	if err != nil {
+		return nil, err
 	}
+	claudeMCPGuard := &claudeMCPControllerGuard{controller: controller}
 	// The guard stops the shared owner unless the setup is handed on, as
 	// Rust drops it with the setup.
 	subagentGuard := &sharedSubagentsShutdownGuard{owner: setup.sharedSubagents}
@@ -492,8 +495,13 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	turnContext := guard.TurnContext()
 	loginIdentity := guard.loginIdentity
 	operatorAway := guard.operatorAway
+	accepted := guard.AcceptedConfig()
 	guard.Unlock()
-	accepted := NewShared(acceptedConfig)
+	{
+		shared, unlock := accepted.Lock()
+		*shared = acceptedConfig
+		unlock()
+	}
 	shellCleanup := userShells.completionTracker()
 	if request := config.GoalResumeRequest; request != nil {
 		if err := func() error {
@@ -534,6 +542,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	})
 	additionalDirectories := acpSessionDirectories(&config, setup.sessionEnvironment)
 	terminalOwner := weak.Make(relay)
+	var claudeSocket *ClaudeMcpSocket
+	if claudeMCPActive {
+		claudeSocket = launchClaudeMcpSocket(root, config.Harness, setup.profileRegistration)
+	}
 	acpSpec := LaunchSpec{
 		OperatorAway:  operatorAway,
 		LoginIdentity: loginIdentity,
@@ -554,7 +566,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		SubagentPolicy:        launchSubagentPolicy(&config),
 		ManagedSubagent:       setup.managedSubagent,
 		InstructionRole:       core.InstructionRoleFromLaunch(&config),
-		ClaudeMCPSocket:       launchClaudeMcpSocket(root, config.Harness, setup.profileRegistration),
+		ClaudeMCPSocket:       claudeSocket,
 		SubagentMCPSocket:     launchSubagentMcpSocket(root, &config, setup.subagentRole, setup.profileRegistration),
 		ProjectMemory:         config.ProjectMemory,
 		ResumeSession:         setup.resumeSession,
@@ -730,6 +742,9 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	})
 	if err != nil {
 		return nil, err
+	}
+	if setup.claudeMCPGuard != nil && monitors != nil {
+		monitors.claudeMCP = setup.claudeMCPGuard.controller
 	}
 	// The bridge and its coordinator outlive the preparation that started
 	// them, so neither runs under the preparation's token.
@@ -1223,7 +1238,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	if checkpointOnly {
 		durableRelay, err = DurableRelayOpenForCheckpointWithInitialCommands(root, config.SessionID, core.PackageVersion, config.InitialCommands)
 	} else {
-		durableRelay, err = DurableRelayOpenForHarness(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands)
+		durableRelay, err = DurableRelayOpenForHarnessWithParkedMove(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands, config.ParkedMove)
 	}
 	if err != nil {
 		return err
@@ -2516,6 +2531,27 @@ func applyProfileConfiguration(
 		} else {
 			profileRegistration = false
 		}
+	case config.Harness == core.HarnessKindDsh:
+		budget, err := preparationStep(ctx, root, status, "harness-profile", localPreparationStepTimeout)
+		if err != nil {
+			return false, false, nil, err
+		}
+		home, err := credentialHome()
+		if err != nil {
+			return false, false, nil, err
+		}
+		sessionID := config.SessionID
+		suppressNative := config.Subagents.SuppressesNative()
+		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
+			if stepCtx.Err() != nil {
+				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
+			}
+			return struct{}{}, configureDshNativeSubagents(root, sessionID, home, suppressNative)
+		}); err != nil {
+			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
+		}
+		// DSH receives its MCP servers through ACP.
+		profileRegistration = false
 	}
 	cacheEnvironment := maps.Clone(baseEnvironment)
 	if cacheEnvironment == nil {
@@ -2976,8 +3012,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 	var managedCacheRoot *string
 	if preparedHarness.managed != nil {
-		cacheRoot := preparedHarness.managed.CacheRoot
-		managedCacheRoot = &cacheRoot
+		managedCacheRoot = preparedHarness.managed.CacheRoot
 	}
 
 	acpBudget, err := preparationStep(ctx, root, status, "acp-setup", localPreparationStepTimeout)
@@ -4494,7 +4529,9 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	writer.gate.setStep("reload harness", time.Now())
 	resolved := make(chan ReloadResolution, 1)
 	reload := CommandRequestReloadLaunchConfig{
-		ClaudeMCPSocket: launchClaudeMcpSocket(relayRoot, launchConfig.Harness, environment.profileRegistration),
+		// The coordinator reconciles the service at committed reload
+		// admission.
+		ClaudeMCPSocket: nil,
 		SubagentMCPSocket: launchSubagentMcpSocket(relayRoot, &launchConfig, environment.subagentRole,
 			environment.profileRegistration),
 		ManagedSubagent:       environment.managedSubagent,

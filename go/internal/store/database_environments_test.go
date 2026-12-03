@@ -18,6 +18,52 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+func TestHostBareWorkerLeaseRoundTripsThroughLiveStore(t *testing.T) {
+	connection, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = connection.Close() })
+	if _, err := connection.Exec("INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','worker','active','{}')"); err != nil {
+		t.Fatal(err)
+	}
+	target := core.TargetLocatorSshHostBare{Host: "source", DataRoot: "/remote data"}
+	tx, err := connection.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeWorker(tx, "env", "worker", "target", nil, core.TargetLocatorSshHostBare{Host: "source", DataRoot: "/"}, nil); err == nil {
+		t.Fatal("a host-bare worker rooted at / was stored")
+	}
+	lease, err := storeWorker(tx, "env", "worker", "target", nil, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	workers, err := readEnvironmentWorkers(connection, "env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workers) != 1 {
+		t.Fatalf("%d workers", len(workers))
+	}
+	if workers[0].leaseID != lease {
+		t.Fatalf("lease %q, want %q", workers[0].leaseID, lease)
+	}
+	if got, ok := workers[0].Target.(core.TargetLocatorSshHostBare); !ok || got != target {
+		t.Fatalf("target %#v", workers[0].Target)
+	}
+	var workspace []byte
+	if err := connection.QueryRow("SELECT workspace FROM environment_workers WHERE lease_id=?1", lease).Scan(&workspace); err != nil {
+		t.Fatal(err)
+	}
+	if workspace != nil {
+		t.Fatalf("workspace %q", workspace)
+	}
+}
+
 func TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate(t *testing.T) {
 	const child = "MJ_ISOLATED_OWNED_ENVIRONMENT_REGISTRATION"
 	if os.Getenv(child) == "" {
@@ -157,8 +203,8 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, child.ID)}
 	transaction, err := connection.Begin()
 	must(err)
-	must(insertSession(transaction, &parent))
-	must(insertSessionWithParent(transaction, &child, &parent.ID))
+	must(insertSession(transaction, &parent, configuredSessionsRoot()))
+	must(insertSessionWithParent(transaction, &child, &parent.ID, configuredSessionsRoot()))
 	_, err = transaction.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,'fixture','{}')", child.ID, parent.ID)
 	must(err)
 	must(transaction.Commit())
@@ -211,7 +257,7 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
             PRAGMA user_version=121;
             CREATE TRIGGER interrupt_ownership_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=122 BEGIN SELECT RAISE(ABORT,'fixture interruption'); END;`)
 	must(err)
-	if migrateSchema(connection) == nil {
+	if migrateSchema(connection, nil) == nil {
 		t.Fatal("the interrupted ownership migration must fail")
 	}
 	queryInt := func(query string) int64 {
@@ -231,7 +277,7 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	}
 	_, err = connection.Exec("DROP TRIGGER interrupt_ownership_migration")
 	must(err)
-	must(migrateSchema(connection))
+	must(migrateSchema(connection, nil))
 	queryText := func(query string, args ...any) string {
 		t.Helper()
 		var value string

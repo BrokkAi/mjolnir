@@ -21,7 +21,7 @@ import (
 // Ec2RecordsDir is the directory holding one `<operation>/resources.json`
 // record per managed host.
 func Ec2RecordsDir() string {
-	return filepath.Join(ConfigDir(), "ec2")
+	return CurrentConfigLayout().EC2Dir()
 }
 
 // Ec2InstanceRef is the EC2 instance behind a target and where to reach the
@@ -126,7 +126,7 @@ func LookupEc2HostForLocatorIn(locator *TargetsTargetLocator, recordsRoot string
 			found.AwsProfile = &profile
 		}
 		return found, true
-	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare:
+	case TargetsTargetLocatorSshPodman, TargetsTargetLocatorSshNitro, TargetsTargetLocatorSshBare, TargetsTargetLocatorSshHostBare:
 		for _, identity := range SSHIdentityFiles(locator.SSH) {
 			if found, ok := ec2RecordForIdentity(identity, recordsRoot); ok {
 				return found, true

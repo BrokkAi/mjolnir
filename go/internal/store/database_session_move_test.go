@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -111,7 +112,7 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := insertSession(tx, &source); err != nil {
+	if err := insertSession(tx, &source, configuredSessionsRoot()); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -176,6 +177,122 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	}
 }
 
+func TestMigrationPreconditionsCarryTerminalMovesAndBlockActiveOrOwnedMoves(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "store.sqlite3")
+	source := session("source", "project")
+	schemaTestSaveSession(t, path, source)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "DELETE FROM session_targets")
+	intent := moveTestOperation(&source)
+	intent.RecoverySession = nil
+	intent.Phase = core.MovePhaseCompleted
+	encode := func(value any) string {
+		t.Helper()
+		encoded, err := core.SerdeJSON(value)
+		schemaTestMust(t, err)
+		return string(encoded)
+	}
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES (?1,?2,?3)",
+		source.ID, intent.OperationID, encode(intent))
+	inspect := func() MigrationPreconditions {
+		t.Helper()
+		result, err := InspectMigrationPreconditions(connection, root)
+		schemaTestMust(t, err)
+		return result
+	}
+	update := func(text string) {
+		t.Helper()
+		schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1", text)
+	}
+	carried := inspect()
+	if carried.CarriedMoves != 1 || len(carried.Blockers) != 0 {
+		t.Fatalf("%+v", carried)
+	}
+	intent.Phase = core.MovePhaseFailed
+	update(encode(intent))
+	if got := inspect().CarriedMoves; got != 1 {
+		t.Fatalf("failed: %d carried", got)
+	}
+	intent.Phase = core.MovePhaseCancelled
+	intent.QueueAdmissionFinished = true
+	update(encode(intent))
+	if got := inspect().CarriedMoves; got != 1 {
+		t.Fatalf("cancelled: %d carried", got)
+	}
+	intent.Phase = core.MovePhaseCapturing
+	update(encode(intent))
+	if got := inspect().Blockers; len(got) != 1 {
+		t.Fatalf("capturing: %q", got)
+	}
+	intent.Phase = core.MovePhaseFailed
+	intent.InPlace = true
+	store := "worker-store"
+	intent.InPlaceExpectedStoreID = &store
+	update(encode(intent))
+	if got := inspect().Blockers; len(got) != 1 {
+		t.Fatalf("in place: %q", got)
+	}
+	var legacy map[string]any
+	schemaTestMust(t, json.Unmarshal([]byte(encode(intent)), &legacy))
+	legacy["phase"] = "closing_source"
+	legacy["in_place"] = false
+	legacy["selection"] = nil
+	decoded, err := core.DecodeStoredMoveOperationJSON(encode(legacy))
+	schemaTestMust(t, err)
+	if decoded.Legacy == nil {
+		t.Fatal("the edited intent does not decode as a legacy Move")
+	}
+	update(encode(legacy))
+	if got := inspect().Blockers; len(got) != 1 {
+		t.Fatalf("legacy closing: %q", got)
+	}
+	legacy["phase"] = "completed"
+	update(encode(legacy))
+	if got := inspect().CarriedMoves; got != 1 {
+		t.Fatalf("legacy completed: %d carried", got)
+	}
+}
+
+func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T) {
+	const name = "TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive"
+	const marker = "MJ_TEST_MOVE_UPGRADE_FENCE"
+	if _, ok := os.LookupEnv(marker); !ok {
+		directory := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
+			Env(marker, "1").
+			IsolatedStore(directory).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent-session", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("borrower-session", "project")
+	child.State = core.SessionStateParked
+	relation := testSubagent(parent.ID, child.ID)
+	dtOK(t, SaveSubagentSession(&child, &relation))
+	moving := moveTestOperation(&child)
+	moving.InPlace = true
+	dtOK(t, AcceptMoveOperation(&moving))
+	dtMust(BeginContainerUpgrade(parent.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil))
+	if dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
+		t.Fatal("the upgrade committed across an active borrowed Move")
+	}
+	moving.Phase = core.MovePhaseCompleted
+	dtOK(t, SaveMoveOperation(&moving))
+	if !dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
+		t.Fatal("the upgrade did not commit once the Move completed")
+	}
+	moving.Phase = core.MovePhaseCapturing
+	err := AcceptMoveOperation(&moving)
+	if err == nil || !strings.Contains(err.Error(), "being upgraded") {
+		t.Fatalf("accepting a Move during the upgrade: %v", err)
+	}
+}
+
 func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *testing.T) {
 	const name = "TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers"
 	const child = "MJ_TEST_MOVE_BORROWED_TRANSCRIPTS"
@@ -207,13 +324,13 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 		}
 		dtOK(t, RegisterSubagentWithStartup(&record, &relation, []StartupDelivery{}, nil, nil, own))
 		body := string(dtMust(json.Marshal(core.TranscriptBody(core.TranscriptBodySystem{Text: id}))))
-		dtMust(AppendToolDetail(core.DataDir(), id, "detail", body))
+		dtMust(AppendToolDetail(core.CurrentDataLayout().Root(), id, "detail", body))
 	}
 	exists := func(id string) bool {
 		t.Helper()
 		row := dtMust(LoadSessionRecord(id)) != nil
 		// Rust's `is_file`: follows symlinks and accepts only a regular file.
-		info, err := os.Stat(filepath.Join(core.DataDir(), "tool-details", id+".mjtd"))
+		info, err := os.Stat(filepath.Join(core.CurrentDataLayout().ToolDetailsDir(), id+".mjtd"))
 		if file := err == nil && info.Mode().IsRegular(); row != file {
 			t.Fatalf("%s: row %v, tool details %v", id, row, file)
 		}
@@ -809,7 +926,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 		}
 	}
 	applyRequests()
-	retained, err := loadSessionWith(writer, stale.ID)
+	retained, err := loadSessionWith(writer, stale.ID, configuredSessionsRoot())
 	if err != nil || retained == nil {
 		t.Fatalf("load retained: %v, %v", retained, err)
 	}
@@ -825,7 +942,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 	selection.ClearResourceAllocation = true
 	selection.AdditionalMounts = &[]core.AdditionalMount{}
 	applyRequests()
-	changed, err := loadSessionWith(writer, stale.ID)
+	changed, err := loadSessionWith(writer, stale.ID, configuredSessionsRoot())
 	if err != nil || changed == nil {
 		t.Fatalf("load changed: %v, %v", changed, err)
 	}

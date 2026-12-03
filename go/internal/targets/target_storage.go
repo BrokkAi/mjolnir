@@ -145,7 +145,7 @@ var (
 func currentBoard() *board {
 	boardsMu.Lock()
 	defer boardsMu.Unlock()
-	key := core.DataDir()
+	key := core.CurrentDataLayout().Root()
 	b, ok := boards[key]
 	if !ok {
 		b = newBoard()
@@ -380,7 +380,8 @@ func StorageHost(locator *core.TargetsTargetLocator) string {
 // its storage in a VM image this board does not measure.
 func hostPath(locator *core.TargetsTargetLocator, path string) (string, bool) {
 	switch locator.Kind {
-	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
+	case core.TargetsTargetLocatorLocalBare, core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare,
+		core.TargetsTargetLocatorSshHostBare:
 		return path, true
 	case core.TargetsTargetLocatorLocalPodman:
 		return core.LocalHomePath(core.ContainerStoragePodman.Path()), true

@@ -1,14 +1,14 @@
-// Port of mj-cli/src/logging.rs.
+// Port of mj-client/src/logging.rs.
 //
 // Durable, non-blocking diagnostics for controller-facing Mjolnir processes.
 //
-// tracing-subscriber becomes log/slog: startControllerLog installs the
+// tracing-subscriber becomes log/slog: StartControllerLog installs the
 // process-wide slog default writing tracing's fmt lines (no ANSI) behind
 // RUST_LOG's EnvFilter. The handler and filter are the worker's
 // (workerbin.NewTracingHandler), so both kinds of process write the same
 // lines.
 
-package cli
+package client
 
 import (
 	"context"
@@ -25,7 +25,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
@@ -45,45 +44,47 @@ const recentLogLimit = 1000
 // without allowing a stuck writer to hold process shutdown indefinitely.
 const logFlushTimeout = 10 * time.Second
 
-// processKind is the kind of process writing a Mjolnir log, recorded in the
+// ProcessKind is the kind of process writing a Mjolnir log, recorded in the
 // log filename so retention can keep the newest logs of each kind
 // separately. A short-lived `mj sessions` or `mj wait` invocation must never
 // crowd the long-running daemon's own log out of a single shared newest-N
 // window.
-type processKind int
+type ProcessKind int
 
 const (
-	// processKindDaemon is the persistent per-user daemon (`mj daemon-run`).
-	processKindDaemon processKind = iota
-	// processKindTui is an interactive dashboard or other terminal-owning
+	// ProcessKindDaemon is the persistent per-user daemon (`mj daemon-run`).
+	ProcessKindDaemon ProcessKind = iota
+	// ProcessKindTui is an interactive dashboard or other terminal-owning
 	// surface (no subcommand, `go`, `workspaces`, `app`).
-	processKindTui
-	// processKindCli is a one-shot CLI invocation (everything else).
-	processKindCli
-	// processKindCrashedDaemon is a daemon log kept because that daemon
+	ProcessKindTui
+	// ProcessKindCli is a one-shot CLI invocation (everything else).
+	ProcessKindCli
+	// ProcessKindCrashedDaemon is a daemon log kept because that daemon
 	// crashed (see core.CrashedLogName). Never the kind of a new log.
-	processKindCrashedDaemon
+	ProcessKindCrashedDaemon
 )
 
-func (k processKind) label() string {
+func (k ProcessKind) label() string {
 	switch k {
-	case processKindDaemon, processKindCrashedDaemon:
+	case ProcessKindDaemon, ProcessKindCrashedDaemon:
 		return "daemon"
-	case processKindTui:
+	case ProcessKindTui:
 		return "tui"
 	}
 	return "cli"
 }
 
-// controllerLog keeps the log writer draining until the process ends;
+// ControllerLog keeps the log writer draining until the process ends;
 // Close is Rust's Drop of its guard.
-type controllerLog struct {
+type ControllerLog struct {
 	writerGuard *reliableWorkerGuard
 }
 
 // Close flushes the log before exit.
-func (l *controllerLog) Close() {
-	l.writerGuard.Close()
+func (l *ControllerLog) Close() {
+	if l.writerGuard != nil {
+		l.writerGuard.Close()
+	}
 }
 
 // reliableWriter is a non-blocking logger with reliable delivery to its
@@ -194,8 +195,8 @@ func writeLogMessages(file core.ResilientWriter, receiver *core.Unbounded[logMes
 // yet run. This is diagnostic I/O, not UI work. Set once, as OnceLock::set.
 var panicLogWriter atomic.Pointer[core.ResilientWriter]
 
-// panicLog reports reason on stderr and appends it to this process's log.
-func panicLog(reason string) {
+// PanicLog reports reason on stderr and appends it to this process's log.
+func PanicLog(reason string) {
 	core.DiagnosticStderr("%s", reason)
 	if writer := panicLogWriter.Load(); writer != nil {
 		_, _ = writer.Write([]byte(core.FormatChronoRFC3339(time.Now()) + " " + reason + "\n"))
@@ -234,12 +235,13 @@ func (f *deferredLogFile) Flush() error {
 	return nil
 }
 
-// startControllerLog starts this process's diagnostic log in
+// StartControllerLog starts this process's diagnostic log in
 // `<data>/logs`, pruning old logs first, and installs it as the slog
 // default (Rust `ControllerLog::start`).
-func startControllerLog(command string, kind processKind) (*controllerLog, error) {
-	dataDir := core.DataDir()
-	directory := filepath.Join(dataDir, "logs")
+func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error) {
+	layout := core.CurrentDataLayout()
+	dataDir := layout.Root()
+	directory := layout.LogsDir()
 	var prepared error
 	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
 		prepared = err
@@ -272,18 +274,21 @@ func startControllerLog(command string, kind processKind) (*controllerLog, error
 		return nil, errors.New("install Mjolnir log subscriber: a global default trace dispatcher has already been set")
 	}
 	slog.SetDefault(slog.New(handler))
+	// Preserve existing RUST_LOG filters after moving this module to
+	// mj-client.
 	slog.Info("Mjolnir started",
+		"target", "mj::logging",
 		"version", core.PackageVersion,
 		"process_id", os.Getpid(),
 		"command", command,
 		"log", path)
 	if filterError != nil {
-		slog.Warn("ignored invalid RUST_LOG filter", "error", *filterError)
+		slog.Warn("ignored invalid RUST_LOG filter", "target", "mj::logging", "error", *filterError)
 	}
-	return &controllerLog{writerGuard: writerGuard}, nil
+	return &ControllerLog{writerGuard: writerGuard}, nil
 }
 
-// controllerLogInstalled is whether startControllerLog has set the
+// controllerLogInstalled is whether StartControllerLog has set the
 // process-wide logger, which tracing allows once.
 var controllerLogInstalled atomic.Bool
 
@@ -305,7 +310,7 @@ func envFilter(defaultFilter string) (filter string, filterError *string) {
 	return value, nil
 }
 
-func logFilename(kind processKind) string {
+func logFilename(kind ProcessKind) string {
 	return fmt.Sprintf("mj-%s-%s-%d.log", kind.label(), time.Now().UTC().Format(core.LogTimestampFormat), os.Getpid())
 }
 
@@ -315,11 +320,11 @@ func logFilename(kind processKind) string {
 // started under this data directory yet, or its metadata predates this
 // process.
 func currentDaemonPID(dataDir string) (uint32, bool) {
-	body, err := os.ReadFile(filepath.Join(dataDir, "daemon.json"))
+	body, err := os.ReadFile(core.DataLayoutAt(dataDir).DaemonJSON())
 	if err != nil {
 		return 0, false
 	}
-	var metadata client.DaemonMetadata
+	var metadata DaemonMetadata
 	if err := metadata.UnmarshalJSON(body); err != nil {
 		return 0, false
 	}
@@ -333,22 +338,22 @@ func currentDaemonPID(dataDir string) (uint32, bool) {
 // treated as kind `cli` so its retention matches today's short CLI
 // invocations. The PID is nil when it cannot be parsed, which keeps the file
 // eligible for pruning as before this change.
-func parseLogFilename(name string) (kind processKind, pid *uint32, ok bool) {
+func parseLogFilename(name string) (kind ProcessKind, pid *uint32, ok bool) {
 	parsed := core.ParseLogName(name)
 	if parsed == nil {
 		return 0, nil, false
 	}
 	switch {
 	case parsed.Kind != nil && *parsed.Kind == "daemon" && parsed.Crashed:
-		kind = processKindCrashedDaemon
+		kind = ProcessKindCrashedDaemon
 	case parsed.Kind != nil && *parsed.Kind == "daemon":
-		kind = processKindDaemon
+		kind = ProcessKindDaemon
 	case parsed.Crashed:
 		return 0, nil, false
 	case parsed.Kind != nil && *parsed.Kind == "tui":
-		kind = processKindTui
+		kind = ProcessKindTui
 	case parsed.Kind == nil || *parsed.Kind == "cli":
-		kind = processKindCli
+		kind = ProcessKindCli
 	default:
 		return 0, nil, false
 	}
@@ -365,10 +370,10 @@ func logTimestamp(name string) (string, bool) {
 	return parsed.Started, true
 }
 
-// daemonLogPath is the newest diagnostic log of the daemon with pid under
+// DaemonLogPath is the newest diagnostic log of the daemon with pid under
 // dataDir, or false when there is none.
-func daemonLogPath(dataDir string, pid uint32) (string, bool, error) {
-	directory := filepath.Join(dataDir, "logs")
+func DaemonLogPath(dataDir string, pid uint32) (string, bool, error) {
+	directory := core.DataLayoutAt(dataDir).LogsDir()
 	entries, err := os.ReadDir(directory)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", false, nil
@@ -384,7 +389,7 @@ func daemonLogPath(dataDir string, pid uint32) (string, bool, error) {
 			continue
 		}
 		kind, entryPID, ok := parseLogFilename(name)
-		if !ok || kind != processKindDaemon || entryPID == nil || *entryPID != pid {
+		if !ok || kind != ProcessKindDaemon || entryPID == nil || *entryPID != pid {
 			continue
 		}
 		path := filepath.Join(directory, name)
@@ -409,7 +414,7 @@ func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent s
 	if err != nil {
 		return fmt.Errorf("read Mjolnir log directory %s: %w", directory, err)
 	}
-	logsByKind := map[processKind][]string{}
+	logsByKind := map[ProcessKind][]string{}
 	for _, entry := range entries {
 		name := entry.Name()
 		if !utf8.ValidString(name) {
@@ -423,14 +428,14 @@ func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent s
 		// filenames carried a kind.
 		kind, pid, ok := parseLogFilename(name)
 		if !ok {
-			kind, pid = processKindCli, nil
+			kind, pid = ProcessKindCli, nil
 		}
 		if pid != nil && protectedPID != nil && *pid == *protectedPID {
 			// Never prune the current daemon's own log, regardless of kind
 			// or age; it may still be writing to it.
 			continue
 		}
-		if pid != nil && client.ProcessIsAlive(*pid) {
+		if pid != nil && ProcessIsAlive(*pid) {
 			// A process that is still running may still be writing its log.
 			continue
 		}
@@ -456,7 +461,7 @@ func pruneLogsSince(directory string, retain int, protectedPID *uint32, recent s
 }
 
 func removeExpiredLog(path string) error {
-	err := removeFile(path)
+	err := RemoveFile(path)
 	switch {
 	case err == nil:
 		return nil
@@ -467,9 +472,9 @@ func removeExpiredLog(path string) error {
 	return fmt.Errorf("remove expired Mjolnir log %s: %w", path, err)
 }
 
-// removeFile is Rust's std::fs::remove_file: it unlinks a file or a link
+// RemoveFile is Rust's std::fs::remove_file: it unlinks a file or a link
 // and, unlike os.Remove, never removes a directory.
-func removeFile(path string) error {
+func RemoveFile(path string) error {
 	if err := syscall.Unlink(path); err != nil {
 		return &fs.PathError{Op: "remove", Path: path, Err: err}
 	}

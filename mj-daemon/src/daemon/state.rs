@@ -1,7 +1,7 @@
 /// Consecutive failed delivery rounds before a startup step is given up.
 pub(super) const STARTUP_STEP_ATTEMPTS: u32 = 5;
 
-use super::create::CreateDelegationDefault;
+use super::create::CreateDefaults;
 use super::*;
 
 #[derive(Debug)]
@@ -522,7 +522,7 @@ impl RuntimeState {
             session_title_override: Some(archived.title.clone()),
         };
         let registered = self
-            .start_create_session_with_delegation_default(create, CreateDelegationDefault::Harness)
+            .start_create_session_with_defaults(create, CreateDefaults::Harness)
             .await?;
         let session_id = registered.session.id.clone();
         // The hand-off rides the session's startup queue so that a prompt
@@ -819,6 +819,7 @@ impl RuntimeState {
     /// project paths and SSH hosts. A failure that said what the caller can do
     /// about it supplies that sentence; other failures use the trusted
     /// lifecycle boundary's cause and next action, followed by a log reference.
+    #[cfg(test)]
     pub(super) async fn record_failed_close(
         self: &Arc<Self>,
         session_id: &str,

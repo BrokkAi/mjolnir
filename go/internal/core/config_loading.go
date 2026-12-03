@@ -425,13 +425,49 @@ func sessionIndexDirFor(existing, dataDirOverride *string, defaultDataDir string
 	if samePath(*dataDirOverride, defaultDataDir) {
 		return "", false
 	}
-	return filepath.Join(*dataDirOverride, "sessionwiki"), true
+	return DataLayoutAt(*dataDirOverride).SessionwikiDir(), true
 }
 
 // samePath compares paths by component, as Rust's PathBuf equality does: a
 // trailing separator or repeated separators do not make two paths differ.
 func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b) && filepath.IsAbs(a) == filepath.IsAbs(b)
+}
+
+// SessionIndexDBPath resolves the SessionWiki database without creating or
+// migrating its directory.
+func SessionIndexDBPath() (string, error) {
+	explicit, hasExplicit := os.LookupEnv(SessionIndexEnv)
+	override, hasOverride := EnvOverride("DATA_DIR")
+	instance, _ := InstanceName()
+	defaultDir := withInstanceDir(defaultDataDir(), instance)
+	directory := ""
+	switch {
+	case hasExplicit:
+		directory = explicit
+	default:
+		if dir, ok := sessionIndexDirFor(nil, optional(override, hasOverride), defaultDir); ok {
+			directory = dir
+		} else if root, ok := userDataDir(); ok {
+			directory = filepath.Join(root, "sessionwiki")
+		} else {
+			return "", errors.New("cannot determine SessionWiki data directory")
+		}
+	}
+	return filepath.Join(directory, "index.db"), nil
+}
+
+// userDataDir is the platform's per-user data directory (Rust's
+// dirs::data_dir): the roaming application data on Windows, and the same
+// directory as userDataLocalDir elsewhere.
+func userDataDir() (string, bool) {
+	if runtime.GOOS == "windows" {
+		if dir := os.Getenv("APPDATA"); dir != "" {
+			return dir, true
+		}
+		return "", false
+	}
+	return userDataLocalDir()
 }
 
 // SessionIndexIsResolved reports whether process startup has chosen where the
@@ -450,8 +486,9 @@ func withInstanceDir(base, instance string) string {
 	return base
 }
 
-// ConfigDir is the directory holding config.toml.
-func ConfigDir() string {
+// configDir is the directory holding config.toml. Only CurrentConfigLayout
+// calls it; every path under it is built by ConfigLayout.
+func configDir() string {
 	if path, ok := EnvOverride("CONFIG_DIR"); ok {
 		return path
 	}
@@ -464,10 +501,11 @@ func ConfigDir() string {
 }
 
 // ConfigPath is the path of config.toml.
-func ConfigPath() string { return filepath.Join(ConfigDir(), "config.toml") }
+func ConfigPath() string { return CurrentConfigLayout().ConfigTOML() }
 
-// DataDir is the directory holding the database, sessions and logs.
-func DataDir() string {
+// dataDir is the directory holding the database, sessions and logs. Only
+// CurrentDataLayout calls it; every path under it is built by DataLayout.
+func dataDir() string {
 	if path, ok := EnvOverride("DATA_DIR"); ok {
 		return path
 	}
@@ -580,18 +618,22 @@ func developmentBuildDir(executable string) (string, bool) {
 	return "", false
 }
 
-// InstanceIdentity is stamped on every worker this Mjolnir instance creates,
-// so a recovery scan from another instance can tell the worker is not its
-// own. A named --instance uses its name; otherwise the data directory path is
-// fingerprinted so an explicit MJ_DATA_DIR override also gets its own identity.
-func InstanceIdentity() string {
-	instance, _ := InstanceName()
-	return InstanceIdentityFor(instance, DataDir())
-}
+// InstanceIdentity is stamped on every worker and container this store's
+// daemon creates, so a recovery scan can tell a worker it does not own. It is
+// read from `<data_dir>/instance-identity` once, by EnsureInstanceIdentityAt,
+// while the daemon holds the controller lock, and handed from there to the
+// code that stamps or filters ownership.
+type InstanceIdentity string
 
-// InstanceIdentityFor is the pure form of InstanceIdentity. An empty instance
-// means none.
-func InstanceIdentityFor(instance, dataDir string) string {
+func (i InstanceIdentity) String() string { return string(i) }
+
+// LegacyInstanceIdentityFor is the ownership identity an existing store used
+// before it kept one in `instance-identity`: a valid --instance name, else the
+// first 16 hex characters of SHA-256 of the data directory path. It seeds the
+// file for a store that already has workers, so those workers stay owned, and
+// names the host-local ControlMaster directory, which must not follow a moved
+// store. An empty instance means none.
+func LegacyInstanceIdentityFor(instance, dataDir string) string {
 	if instance != "" && IsValidInstanceName(instance) {
 		return instance
 	}
@@ -599,13 +641,72 @@ func InstanceIdentityFor(instance, dataDir string) string {
 	return LowerHex(digest[:])[:16]
 }
 
-// SessionsDir is where per-session files live.
-func SessionsDir() string { return filepath.Join(DataDir(), "sessions") }
+// EnsureInstanceIdentityAt reads the ownership identity stored in dataDir,
+// creating it on first use.
+//
+// The caller holds the controller lock, so nothing else writes the file. An
+// existing file must hold a valid identifier; a corrupt or unreadable one is
+// an error naming the file, because a silent replacement would orphan every
+// worker stamped with the old value. When the file is absent the seed is the
+// instance name if one is set; otherwise LegacyInstanceIdentityFor if
+// `mj.sqlite3` or `workers/` already exists (an existing store upgrading in
+// place keeps its workers owned); otherwise 16 random lowercase hex
+// characters.
+//
+// Existing container-native stores keep the identity they share today
+// because they are seeded with the old hash of the in-container data path. A
+// copied data directory carries the same identity; the store fence is what
+// keeps two daemons with one identity from running at once. An empty
+// instance means none.
+func EnsureInstanceIdentityAt(instance, dataDir string) (InstanceIdentity, error) {
+	layout := DataLayoutAt(dataDir)
+	path := layout.InstanceIdentity()
+	body, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		text := ""
+		if utf8.Valid(body) {
+			text = strings.TrimSpace(string(body))
+		}
+		if !utf8.Valid(body) || ValidateID("instance identity", text) != nil {
+			return "", fmt.Errorf("%s does not hold a valid instance identity; "+
+				"restore it from a copy of this store or delete it only if no workers "+
+				"were started under this data directory", path)
+		}
+		return InstanceIdentity(text), nil
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	var seed string
+	if instance != "" && IsValidInstanceName(instance) {
+		seed = instance
+	} else if pathExists(layout.Database()) || pathExists(layout.WorkersDir()) {
+		seed = LegacyInstanceIdentityFor("", dataDir)
+	} else {
+		var random [8]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return "", fmt.Errorf("generate instance identity: %w", err)
+		}
+		seed = LowerHex(random[:])
+	}
+	if err := AtomicWrite(path, []byte(seed)); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	return InstanceIdentity(seed), nil
+}
+
+// pathExists is Rust's Path::exists: the path names something, following
+// symbolic links; any error is false.
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
 
 // UniqueConfigID is the first available configuration identifier, retaining
 // a readable base.
-func UniqueConfigID[T any](entries map[string]T, base string) string {
-	if _, taken := entries[base]; !taken {
+func UniqueConfigID[K ~string, T any](entries map[K]T, base string) string {
+	if _, taken := entries[K(base)]; !taken {
 		return base
 	}
 	for number := 2; ; number++ {
@@ -616,7 +717,7 @@ func UniqueConfigID[T any](entries map[string]T, base string) string {
 			prefix = prefix[:64-len(suffix)]
 		}
 		candidate := string(prefix) + suffix
-		if _, taken := entries[candidate]; !taken {
+		if _, taken := entries[K(candidate)]; !taken {
 			return candidate
 		}
 	}

@@ -40,10 +40,13 @@
 package worker
 
 import (
+	"encoding/json"
 	"log/slog"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
+	"unicode/utf8"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
@@ -103,7 +106,7 @@ func (r *DurableRelay) closeCutRefusal(barrierCommandID string, expected *core.R
 	}
 	spoiled, barrier := r.cutSpoiledFor, r.snapshot.CheckpointBarrier
 	if (spoiled == nil) == (barrier == nil) && (spoiled == nil || *spoiled == *barrier) {
-		return "background work started after the checkpoint cut", true
+		return "background work started after the checkpoint cut or checkpoint state changed", true
 	}
 	return "", false
 }
@@ -130,16 +133,7 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 	if !r.atCheckpointCut(barrierCommandID, cut) {
 		return core.CanonicalMailbox{}, "the relay is no longer at this checkpoint cut", nil
 	}
-	var pendingEvents []core.MailboxEvent
-	if lease := r.snapshot.MailboxHookLease; lease != nil {
-		pendingEvents = slices.Clone(lease.Events)
-	}
-	pendingEvents = append(pendingEvents, r.snapshot.PendingMailboxEvents...)
-	mailbox = core.CanonicalMailbox{
-		PendingEvents:      pendingEvents,
-		DeliveredEventKeys: maps.Clone(r.snapshot.DeliveredMailboxEventKeys),
-		PromptContexts:     maps.Clone(r.snapshot.MailboxPromptContexts),
-	}
+	mailbox = r.mailboxAtCut()
 	// The answer travels in one relay frame, which the relay snapshot that
 	// holds these fields may exceed. Refuse with an answer rather than a
 	// frame the transport would drop.
@@ -149,21 +143,230 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 	return mailbox, "", nil
 }
 
-// checkpointNativeUse is the worker-owned native-session-use evidence at a
-// ready barrier's cut, or the reason it cannot be read there.
-func (r *DurableRelay) checkpointNativeUse(barrierCommandID string, cut *core.RelayCursor) (*core.NativeSessionUseEvidence, string) {
-	if !r.atCheckpointCut(barrierCommandID, cut) {
-		return nil, "the relay is no longer at this checkpoint cut"
+// mailboxAtCut is the mail held now, which at a cut is the mail at the cut.
+// Events leased to a hook come first.
+func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
+	var pendingEvents []core.MailboxEvent
+	if lease := r.snapshot.MailboxHookLease; lease != nil {
+		pendingEvents = slices.Clone(lease.Events)
 	}
-	if r.snapshot.NativeUseEvidence == nil {
-		return nil, ""
+	pendingEvents = append(pendingEvents, r.snapshot.PendingMailboxEvents...)
+	return core.CanonicalMailbox{
+		PendingEvents:      pendingEvents,
+		DeliveredEventKeys: maps.Clone(r.snapshot.DeliveredMailboxEventKeys),
+		PromptContexts:     maps.Clone(r.snapshot.MailboxPromptContexts),
+		QuotaInput:         core.CanonicalQuotaInput{},
 	}
-	evidence := *r.snapshot.NativeUseEvidence
-	return &evidence, ""
 }
 
-// spoilCheckpointCut marks the ready barrier's cut spoiled by background
-// work that started after it, and ends its hold.
+// checkpointMailboxText is the serialized CheckpointMailboxRead for one
+// barrier and cut.
+type checkpointMailboxText struct {
+	barrierCommandID string
+	cut              core.RelayCursor
+	json             string
+}
+
+// checkpointMailboxReadText is everything a checkpoint reads from the
+// worker's mailbox at the cut, serialized once per barrier and cut. The
+// pages of a read are slices of this text, so reading a large mailbox costs
+// one serialization, not one per page. A request for another barrier or cut
+// replaces it; the relay drops it as soon as it journals anything, which
+// ends the cut and with it every barrier, and refuses a request for a cut it
+// has moved past. err is a serialization failure; a non-empty refusal is
+// that refusal.
+func (r *DurableRelay) checkpointMailboxReadText(barrierCommandID string, cut *core.RelayCursor) (text string, refusal string, err error) {
+	if !r.atCheckpointCut(barrierCommandID, cut) {
+		r.checkpointMailboxText = nil
+		return "", "the relay is no longer at this checkpoint cut", nil
+	}
+	if cached := r.checkpointMailboxText; cached == nil || cached.barrierCommandID != barrierCommandID || cached.cut != *cut {
+		r.checkpointMailboxText = nil
+		// The controller holds the cut's queued wakes as projection rows
+		// without payloads, so the worker supplies the prompt of each one
+		// its queue holds, from the same cut as the mailbox.
+		wakePrompts := map[string][]json.RawMessage{}
+		// Only the current queue: Dispatches also keeps settled commands.
+		for _, queued := range r.snapshot.QueuedPrompts {
+			commandID := queued.CommandID
+			if !core.CarriesMailboxWake(commandID) {
+				continue
+			}
+			dispatch, ok := r.snapshot.Dispatches[commandID]
+			if !ok {
+				continue
+			}
+			prompt, ok := core.RelayCommandPromptBlocks(dispatch.Command)
+			if !ok || len(prompt) == 0 {
+				continue
+			}
+			blocks := make([]json.RawMessage, 0, len(prompt))
+			for index := range prompt {
+				encoded, err := core.SerdeJSON(prompt[index])
+				if err != nil {
+					return "", "", err
+				}
+				blocks = append(blocks, encoded)
+			}
+			wakePrompts[commandID] = blocks
+		}
+		mailbox := r.mailboxAtCut()
+		quotaInput, err := checkpointQuotaInput(&r.snapshot)
+		if err != nil {
+			return "", "", err
+		}
+		mailbox.QuotaInput = quotaInput
+		encoded, err := core.SerdeJSON(core.CheckpointMailboxRead{Mailbox: mailbox, WakePrompts: wakePrompts})
+		if err != nil {
+			return "", "", err
+		}
+		r.checkpointMailboxText = &checkpointMailboxText{
+			barrierCommandID: barrierCommandID,
+			cut:              *cut,
+			json:             string(encoded),
+		}
+	}
+	return r.checkpointMailboxText.json, "", nil
+}
+
+// checkpointQuotaInput is the snapshot's retained quota, claimed, steered
+// and frozen input as the archive holds it.
+func checkpointQuotaInput(snapshot *core.RelaySnapshot) (core.CanonicalQuotaInput, error) {
+	values := func(blocks []acpschema.ContentBlock) ([]json.RawMessage, error) {
+		var encoded []json.RawMessage
+		for index := range blocks {
+			value, err := core.SerdeJSON(blocks[index])
+			if err != nil {
+				return nil, err
+			}
+			encoded = append(encoded, value)
+		}
+		return encoded, nil
+	}
+	byCommand := func(contexts map[string][]acpschema.ContentBlock) (map[string][]json.RawMessage, error) {
+		if len(contexts) == 0 {
+			return nil, nil
+		}
+		encoded := make(map[string][]json.RawMessage, len(contexts))
+		for commandID, blocks := range contexts {
+			value, err := values(blocks)
+			if err != nil {
+				return nil, err
+			}
+			if value == nil {
+				value = []json.RawMessage{}
+			}
+			encoded[commandID] = value
+		}
+		return encoded, nil
+	}
+	var input core.CanonicalQuotaInput
+	var err error
+	if input.Pending, err = values(snapshot.QuotaInterruptedInput); err != nil {
+		return input, err
+	}
+	if input.Claimed, err = byCommand(snapshot.QuotaPromptContexts); err != nil {
+		return input, err
+	}
+	if input.Steered, err = byCommand(snapshot.SteeredPromptContexts); err != nil {
+		return input, err
+	}
+	if len(snapshot.FrozenPromptContexts) > 0 {
+		input.FrozenPromptContexts = maps.Clone(snapshot.FrozenPromptContexts)
+	}
+	return input, nil
+}
+
+// checkpointMailboxPage is one frame's worth of text from offset, which
+// must be a character boundary at or before the end. Sized by the escaped
+// length each character takes in the response and checked against the real
+// frame, so a page never fits only by an estimate. A non-empty refusal is
+// for the caller.
+func checkpointMailboxPage(text string, offset int, requestID string, protocolVersion uint32) (core.RelayResponsePayloadCheckpointMailboxPage, string, error) {
+	response := func(page string, nextOffset *uint64) core.RelayResponseEnvelope {
+		return core.RelayResponseEnvelope{
+			RequestID:       requestID,
+			ProtocolVersion: protocolVersion,
+			Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadCheckpointMailboxPage{
+				Page:       page,
+				NextOffset: nextOffset,
+			}},
+		}
+	}
+	const refusal = "checkpoint mailbox page cannot fit in a relay response frame"
+	// The widest next offset, and the newline that ends the frame.
+	widest := uint64(math.MaxUint64)
+	fixedFrame, err := core.SerdeJSON(response("", &widest))
+	if err != nil {
+		return core.RelayResponsePayloadCheckpointMailboxPage{}, "", err
+	}
+	budget := max(core.MaxFrameBytes-(len(fixedFrame)+1), 0)
+	used, end := 0, offset
+	for index, character := range text[offset:] {
+		width := utf8.RuneLen(character)
+		if character == utf8.RuneError && width != 1 {
+			// An invalid byte Go decodes as U+FFFD is one byte of text.
+			if _, size := utf8.DecodeRuneInString(text[offset+index:]); size == 1 {
+				width = 1
+			}
+		}
+		var escaped int
+		switch {
+		case character == '"' || character == '\\' || character == '\n' || character == '\r' || character == '\t' || character == '\b' || character == '\f':
+			escaped = 2
+		case character < ' ':
+			escaped = 6
+		default:
+			escaped = width
+		}
+		if used+escaped > budget {
+			break
+		}
+		used += escaped
+		end = offset + index + width
+	}
+	if end == offset && offset != len(text) {
+		return core.RelayResponsePayloadCheckpointMailboxPage{}, refusal, nil
+	}
+	var nextOffset *uint64
+	if end < len(text) {
+		next := uint64(end)
+		nextOffset = &next
+	}
+	page := text[offset:end]
+	frame, err := core.SerdeJSON(response(page, nextOffset))
+	if err != nil {
+		return core.RelayResponsePayloadCheckpointMailboxPage{}, "", err
+	}
+	if len(frame)+1 > core.MaxFrameBytes {
+		return core.RelayResponsePayloadCheckpointMailboxPage{}, refusal, nil
+	}
+	return core.RelayResponsePayloadCheckpointMailboxPage{Page: page, NextOffset: nextOffset}, "", nil
+}
+
+// checkpointNativeUse is the worker-owned native-session-use evidence at a
+// ready barrier's cut, or the reason it cannot be read there.
+func (r *DurableRelay) checkpointNativeUse(barrierCommandID string, cut *core.RelayCursor) (*core.NativeSessionUseEvidence, *string, string) {
+	if !r.atCheckpointCut(barrierCommandID, cut) ||
+		(r.cutSpoiledFor != nil && *r.cutSpoiledFor == barrierCommandID) {
+		return nil, nil, "the relay is no longer at this checkpoint cut"
+	}
+	var evidence *core.NativeSessionUseEvidence
+	if r.snapshot.NativeUseEvidence != nil {
+		copied := *r.snapshot.NativeUseEvidence
+		evidence = &copied
+	}
+	var context *string
+	if r.snapshot.PendingPromptContext != nil {
+		text := r.snapshot.PendingPromptContext.Text
+		context = &text
+	}
+	return evidence, context, ""
+}
+
+// spoilCheckpointCut spoils the ready barrier's cut for changes the frontier
+// cannot show (background work started after it, or checkpoint state
+// changed without a journal event), and ends its hold.
 func (r *DurableRelay) spoilCheckpointCut() error {
 	if r.snapshot.CheckpointReadyThrough == nil || r.snapshot.CheckpointBarrier == nil {
 		return nil

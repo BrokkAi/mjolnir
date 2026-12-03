@@ -23,6 +23,7 @@ import (
 func ProvisionPlan(
 	template *core.TargetsTargetTemplate,
 	sessionID string,
+	instance string,
 	bundle *core.ProjectBundleSpec,
 	additionalMounts []core.AdditionalMount,
 	containerWorkspace *string,
@@ -31,7 +32,7 @@ func ProvisionPlan(
 	if err != nil {
 		return core.CommandPlan{}, err
 	}
-	return ProvisionPlanNamed(template, sessionID, bundle, additionalMounts, containerWorkspace, name, ProvisionOptions{})
+	return ProvisionPlanNamed(template, sessionID, instance, bundle, additionalMounts, containerWorkspace, name, ProvisionOptions{})
 }
 
 type ProvisionOptions struct {
@@ -39,9 +40,12 @@ type ProvisionOptions struct {
 	NitroMbxRemote *NitroMbxRemote
 }
 
+// ProvisionPlanNamed builds the plan for the resource name. instance is the
+// owning daemon's ownership identity, stamped on the session's container.
 func ProvisionPlanNamed(
 	template *core.TargetsTargetTemplate,
 	sessionID string,
+	instance string,
 	bundle *core.ProjectBundleSpec,
 	additionalMounts []core.AdditionalMount,
 	containerWorkspace *string,
@@ -84,7 +88,7 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := podmanContainerRunGated(template.Container, name, sessionID, additionalMounts, nil, workspace,
+		run, err := podmanContainerRunGated(template.Container, name, sessionID, instance, additionalMounts, nil, workspace,
 			LaunchImageGateFor(template))
 		if err != nil {
 			return core.CommandPlan{}, err
@@ -112,9 +116,9 @@ func ProvisionPlanNamed(
 		var err error
 		if engine == "container" {
 			commands = append(commands, appleImagePrepareCommands(template.Container)...)
-			run, err = containerRun(engine, template.Container, name, sessionID, additionalMounts, workspace)
+			run, err = containerRun(engine, template.Container, name, sessionID, instance, additionalMounts, workspace)
 		} else {
-			run, err = dockerContainerRun(template.Container, name, sessionID, additionalMounts, workspace)
+			run, err = dockerContainerRun(template.Container, name, sessionID, instance, additionalMounts, workspace)
 		}
 		if err != nil {
 			return core.CommandPlan{}, err
@@ -155,7 +159,7 @@ func ProvisionPlanNamed(
 		// The engine creates the workspace and /tmp volumes and removes them
 		// again if the launch fails, so the plan is the engine's `run`
 		// directly, not a shell wrapper that does that itself.
-		run, err := nitroContainerRun(template.Container, name, sessionID, additionalMounts, ssh, workspace, options.NitroMbxRemote)
+		run, err := nitroContainerRun(template.Container, name, sessionID, instance, additionalMounts, ssh, workspace, options.NitroMbxRemote)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
@@ -172,7 +176,7 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := podmanContainerRunGated(template.Container, name, sessionID, additionalMounts, ssh, workspace,
+		run, err := podmanContainerRunGated(template.Container, name, sessionID, instance, additionalMounts, ssh, workspace,
 			LaunchImageGateFor(template))
 		if err != nil {
 			return core.CommandPlan{}, err
@@ -253,7 +257,7 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		create, err := nitroContainerRun(template.Container, name, smokeID, nil, ssh, core.ContainerWorkspace, nil)
+		create, err := nitroContainerRun(template.Container, name, smokeID, SetupSmokeInstance, nil, ssh, core.ContainerWorkspace, nil)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
@@ -294,7 +298,7 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 	var locator *core.TargetsTargetLocator
 	switch engine {
 	case "podman":
-		run, err = podmanContainerRun(container, name, smokeID, nil, nil, core.ContainerWorkspace)
+		run, err = podmanContainerRun(container, name, smokeID, SetupSmokeInstance, nil, nil, core.ContainerWorkspace)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
@@ -304,13 +308,13 @@ func SetupSmokePlan(template *core.TargetsTargetTemplate, smokeID string) (core.
 		}
 		locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman, ContainerID: name, WorkspaceStorage: storage}
 	case "docker":
-		run, err = dockerContainerRun(container, name, smokeID, nil, core.ContainerWorkspace)
+		run, err = dockerContainerRun(container, name, smokeID, SetupSmokeInstance, nil, core.ContainerWorkspace)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
 		locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
 	default:
-		run, err = containerRun(engine, container, name, smokeID, nil, core.ContainerWorkspace)
+		run, err = containerRun(engine, container, name, smokeID, SetupSmokeInstance, nil, core.ContainerWorkspace)
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
@@ -574,7 +578,7 @@ func runDockerAttachmentSmokeTest(ssh *core.SshTarget, container *core.TargetsCo
 		return command
 	}
 	result := func() error {
-		run, err := dockerContainerRun(container, name, smokeID, []core.AdditionalMount{mount}, core.ContainerWorkspace)
+		run, err := dockerContainerRun(container, name, smokeID, SetupSmokeInstance, []core.AdditionalMount{mount}, core.ContainerWorkspace)
 		if err != nil {
 			return err
 		}

@@ -47,7 +47,7 @@ func detailPath(dataDir, sessionID string) (string, error) {
 	if err := core.ValidateID("session", sessionID); err != nil {
 		return "", err
 	}
-	return filepath.Join(dataDir, "tool-details", sessionID+".mjtd"), nil
+	return filepath.Join(core.DataLayoutAt(dataDir).ToolDetailsDir(), sessionID+".mjtd"), nil
 }
 
 // ToolDetailFrame is where a frame landed: its byte offset and length (Rust's
@@ -257,7 +257,7 @@ func unlinkDeletedSessions(dbPath string, sessionIDs []string) {
 // the existence check and unlink cannot race a new session or tool detail
 // append.
 func sweepOrphanedToolDetails(connection Queryer, dbPath string) error {
-	entries, err := os.ReadDir(filepath.Join(dataDirFrom(dbPath), "tool-details"))
+	entries, err := os.ReadDir(core.DataLayoutAt(dataDirFrom(dbPath)).ToolDetailsDir())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

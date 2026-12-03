@@ -105,7 +105,7 @@ func ExitStatusDisplay(state *os.ProcessState) string { return daemonExitStatus(
 
 // MetadataPath is where a running daemon publishes its endpoint.
 func MetadataPath() string {
-	return filepath.Join(core.DataDir(), "daemon.json")
+	return core.CurrentDataLayout().DaemonJSON()
 }
 
 // APIEndpointMetadata is the daemon's loopback HTTP API, published in
@@ -130,11 +130,11 @@ func (v *APIEndpointMetadata) UnmarshalJSON(data []byte) error {
 }
 
 func APIEndpointPath() string {
-	return APIEndpointPathIn(core.DataDir())
+	return core.CurrentDataLayout().APIEndpoint()
 }
 
 func APIEndpointPathIn(dir string) string {
-	return filepath.Join(dir, "api-endpoint.json")
+	return core.DataLayoutAt(dir).APIEndpoint()
 }
 
 // ReadAPIEndpoint reads the loopback API endpoint; nil when the daemon has
@@ -286,7 +286,7 @@ func (v ContainerDaemonRecord) Matches(metadata *DaemonMetadata) bool {
 }
 
 func ContainerOwnerPath() string {
-	return filepath.Join(core.DataDir(), "daemon-container.json")
+	return core.CurrentDataLayout().DaemonContainer()
 }
 
 // ReadContainerOwner is the recorded container daemon, nil when none is.
@@ -1164,6 +1164,7 @@ type SessionLifecycleRequestSuspend struct {
 	AbortOperations     core.OperationConsent `json:"abort_operations" serde:"default"`
 	WithoutCheckpoint   bool                  `json:"without_checkpoint" serde:"default"`
 	ConfirmNoCheckpoint bool                  `json:"confirm_no_checkpoint,omitempty"`
+	HistoryOnly         bool                  `json:"history_only,omitempty"`
 }
 
 type SessionLifecycleRequestRestart struct {
@@ -2978,13 +2979,21 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 	return reply, nil
 }
 
-func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint bool) (core.SuspendPreflight, error) {
-	request := SuspendPreflightRequest{DryRun: dryRun, WithoutCheckpoint: withoutCheckpoint}
+func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
+	request := SuspendPreflightRequest{DryRun: dryRun, WithoutCheckpoint: withoutCheckpoint, HistoryOnly: historyOnly}
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return core.SuspendPreflight{}, err
 	}
 	return api.SuspendPreflight(ctx, sessionID, request)
+}
+
+func (c *DaemonClient) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	return api.ResolveSuspendBlockers(ctx, sessionID)
 }
 
 func (c *DaemonClient) SuspendSession(ctx context.Context, sessionID string) error {
@@ -3303,9 +3312,9 @@ const (
 	// policy.
 	OrchestratorsProtocol         = SupervisorsProtocol + 1
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
-	// ProtocolVersion: terminal operations, including streaming and
-	// interactive requests, use HTTP.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 6
+	// ProtocolVersion: SshHostBare adds a locator variant that older
+	// clients cannot decode.
+	ProtocolVersion = preHTTPSessionActionsProtocol + 7
 	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

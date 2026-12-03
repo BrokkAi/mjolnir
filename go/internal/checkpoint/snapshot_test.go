@@ -13,7 +13,9 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1460,7 +1462,7 @@ func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
 	if _, ok := refusedAs[SnapshotRefusedDirtySubmodule](refused); !ok {
 		t.Fatalf("%v", refused)
 	}
-	if !strings.Contains(refused.Error(), "submodule workspace::sub") {
+	if !strings.Contains(refused.Error(), "submodule workspace:sub") {
 		t.Fatal(refused)
 	}
 	raw := snapMust(capture(CheckoutOwnershipRaw(nil)))
@@ -2217,4 +2219,239 @@ func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *
 	if !strings.Contains(notice, "late-scratch.txt") || !strings.Contains(notice, ".mj/keep/note.txt") {
 		t.Fatal(notice)
 	}
+}
+
+func TestHiddenTrackedFlagsAreDetectedAndRemedyUsesSeparateCommands(t *testing.T) {
+	root := newSnapRepo(t)
+	snapGit(root.checkout, "update-index", "--skip-worktree", "--", "file")
+	hidden := snapMust(HiddenTrackedPaths(fileGit{}, root.checkout))
+	if len(hidden) == 0 {
+		t.Fatal("no hidden tracked path")
+	}
+	checkout := CheckoutKey{RepositoryID: "project", CheckoutPath: root.checkout}
+	var paths []Scoped[string]
+	for _, path := range hidden {
+		paths = append(paths, scoped(checkout, path))
+	}
+	remedy := SnapshotRefusedHiddenTrackedEdits(paths).Error()
+	for _, wanted := range []string{" update-index --no-skip-worktree -- ", " update-index --no-assume-unchanged -- ", " then `git -C "} {
+		if !strings.Contains(remedy, wanted) {
+			t.Fatalf("%q lacks %q", remedy, wanted)
+		}
+	}
+	if strings.Contains(remedy, "--no-skip-worktree --no-assume-unchanged") {
+		t.Fatal(remedy)
+	}
+}
+
+func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
+	var trees []Scoped[UnrepresentedWorktree]
+	for i := range 4 {
+		trees = append(trees, scoped(CheckoutKey{}, UnrepresentedWorktree{
+			Locked:        i == 3,
+			CanMoveInside: true,
+			GitDir:        "/clone/.git",
+			Path:          fmt.Sprintf("/outside/%d", i),
+		}))
+	}
+	remedy := SnapshotRefusedUnrepresentedGitState{Directories: nil, Worktrees: trees}.Error()
+	for _, wanted := range []string{
+		"3 unrepresented worktrees",
+		"locked unrepresented worktree /outside/3",
+		"git -C '/clone' worktree unlock '/outside/3'",
+		"git -C '/clone' worktree remove --force <path>",
+	} {
+		if !strings.Contains(remedy, wanted) {
+			t.Fatalf("%q lacks %q", remedy, wanted)
+		}
+	}
+	if strings.Contains(remedy, "--work-tree") {
+		t.Fatal(remedy)
+	}
+	if got := worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
+		t.Fatal(got)
+	}
+}
+
+func TestSafeSuspendRemediationPreservesSparseAndMissingPaths(t *testing.T) {
+	for _, sparse := range []bool{true, false} {
+		repo := newSnapRepo(t)
+		snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "present"), []byte("content"), 0o644))
+		snapGit(repo.checkout, "add", "present")
+		snapGit(repo.checkout, "commit", "-m", "present")
+		snapGit(repo.checkout, "config", "core.sparseCheckout", strconv.FormatBool(sparse))
+		snapGit(repo.checkout, "update-index", "--skip-worktree", "--", "file", "present")
+		snapMustDo(os.Remove(filepath.Join(repo.checkout, "file")))
+		input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
+		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+		want := 1
+		if sparse {
+			want = 0
+		}
+		if len(fixed.ClearedHiddenPaths) != want {
+			t.Fatalf("sparse %v: %+v", sparse, fixed)
+		}
+		flags := snapGit(repo.checkout, "ls-files", "-v")
+		if !strings.Contains(flags, "S file") || (!sparse && !strings.Contains(flags, "H present")) {
+			t.Fatal(flags)
+		}
+		if status := snapGit(repo.checkout, "status", "--porcelain"); status != "" {
+			t.Fatal(status)
+		}
+	}
+}
+
+func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	for _, symlinkDotMj := range []bool{false, true} {
+		repo := newSnapRepo(t)
+		// Git reports canonical worktree paths, including macOS /private/var.
+		fixtureRoot := snapMust(filepath.EvalSymlinks(repo.temp))
+		outside := filepath.Join(fixtureRoot, "outside-target")
+		snapMustDo(os.Mkdir(outside, 0o777))
+		external := filepath.Join(fixtureRoot, "external/lane")
+		snapMustDo(os.MkdirAll(filepath.Dir(external), 0o777))
+		snapGit(repo.checkout, "worktree", "add", "--detach", external, "HEAD")
+		if symlinkDotMj {
+			snapMustDo(os.Symlink(outside, filepath.Join(repo.checkout, ".mj")))
+		} else {
+			snapMustDo(os.Mkdir(filepath.Join(repo.checkout, ".mj"), 0o777))
+			snapMustDo(os.Symlink(outside, filepath.Join(repo.checkout, ".mj/worktrees")))
+		}
+
+		input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
+		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+
+		if len(fixed.MovedWorktrees) != 0 {
+			t.Fatalf("%+v", fixed)
+		}
+		if want := []string{external + " (.mj/worktrees escapes clone)"}; !reflect.DeepEqual(fixed.SkippedWorktrees, want) {
+			t.Fatalf("%q, want %q", fixed.SkippedWorktrees, want)
+		}
+		if info, err := os.Stat(external); err != nil || !info.IsDir() {
+			t.Fatal("external worktree must stay in place")
+		}
+		if entries := snapMust(os.ReadDir(outside)); len(entries) != 0 {
+			t.Fatal("symlink target must remain empty")
+		}
+	}
+}
+
+// nonUTF8Index answers `git ls-files -v -z` with one hidden entry whose
+// name is not UTF-8.
+type nonUTF8Index struct{ t *testing.T }
+
+func (r nonUTF8Index) Run(_ string, command *GitCommand) (GitOutput, error) {
+	if !slices.Equal(command.Arguments, []string{"ls-files", "-v", "-z"}) {
+		r.t.Errorf("unexpected git %q", command.Arguments)
+	}
+	return GitOutput{Status: 0, Stdout: []byte("S non-utf8-\xff\x00"), Stderr: []byte{}}, nil
+}
+
+func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("raw path bytes are a Unix property")
+	}
+	listed := snapMust(HiddenTrackedPaths(nonUTF8Index{t}, "/"))
+	if len(listed) != 1 || listed[0] != "non-utf8-\xff" {
+		t.Fatalf("%q", listed)
+	}
+
+	repo := newSnapRepo(t)
+	name := "non-utf8-\xff"
+	if err := os.WriteFile(filepath.Join(repo.checkout, name), []byte("content"), 0o644); errors.Is(err, syscall.EILSEQ) {
+		// Some filesystems require valid UTF-8 names. Still exercise
+		// remediation with a real Unicode path after checking raw Git bytes.
+		name = "unicode-資料"
+		snapMustDo(os.WriteFile(filepath.Join(repo.checkout, name), []byte("content"), 0o644))
+	} else if err != nil {
+		t.Fatalf("create non-UTF-8 fixture: %v", err)
+	}
+	snapGit(repo.checkout, "add", name)
+	snapGit(repo.checkout, "commit", "-m", "non utf8")
+	snapGit(repo.checkout, "update-index", "--skip-worktree", "--", name)
+	snapGit(repo.checkout, "update-index", "--assume-unchanged", "--", name)
+	input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
+	fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(fixed.ClearedHiddenPaths) != 1 {
+		t.Fatalf("%+v", fixed)
+	}
+	if hidden := snapMust(HiddenTrackedPaths(fileGit{}, repo.checkout)); len(hidden) != 0 {
+		t.Fatalf("%q", hidden)
+	}
+	if status := snapGit(repo.checkout, "status", "--porcelain"); status != "" {
+		t.Fatal(status)
+	}
+}
+
+func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *testing.T) {
+	root := newSnapRepo(t)
+	fixtureRoot := snapMust(filepath.EvalSymlinks(root.temp))
+	checkoutRoot := snapMust(filepath.EvalSymlinks(root.checkout))
+	module := newSnapRepo(t)
+	sub := addSubmodule(root, module)
+	inside := filepath.Join(root.checkout, ".mj/worktrees/inside")
+	snapMustDo(os.MkdirAll(filepath.Dir(inside), 0o777))
+	snapGit(root.checkout, "worktree", "add", "--detach", inside, "HEAD")
+	// Each index owns two flagged entries; both flags on one entry also
+	// survive detection.
+	for _, checkout := range []string{root.checkout, inside, sub} {
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "another"), []byte("content"), 0o644))
+		snapGit(checkout, "add", "another")
+		snapGit(checkout, "update-index", "--skip-worktree", "--", "file")
+		snapGit(checkout, "update-index", "--assume-unchanged", "--", "another")
+	}
+	external := []string{
+		filepath.Join(fixtureRoot, "a/lane"),
+		filepath.Join(fixtureRoot, "b/lane"),
+		filepath.Join(fixtureRoot, "locked"),
+	}
+	for _, path := range external {
+		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o777))
+		snapGit(root.checkout, "worktree", "add", "--detach", path, "HEAD^")
+	}
+	snapGit(root.checkout, "worktree", "lock", external[2])
+	input := snapMust(ManagedCloneSnapshotInput("project", root.checkout, nil, "", nil))
+	fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(fixed.ClearedHiddenPaths) != 6 || len(fixed.MovedWorktrees) != 2 || len(fixed.SkippedWorktrees) != 1 {
+		t.Fatalf("%+v", fixed)
+	}
+	if fixed.MovedWorktrees[0].To == fixed.MovedWorktrees[1].To {
+		t.Fatal("two worktrees moved to one place")
+	}
+	for _, tree := range fixed.MovedWorktrees {
+		if _, inside := snapshotStripPrefix(tree.To, filepath.Join(checkoutRoot, ".mj/worktrees")); !inside {
+			t.Fatalf("%s moved outside the clone", tree.To)
+		}
+		if _, err := os.Stat(filepath.Join(tree.To, "file")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(external[2]); err != nil {
+		t.Fatal("the locked worktree moved")
+	}
+	for _, checkout := range []string{root.checkout, inside, sub} {
+		flags := snapGit(checkout, "ls-files", "-v")
+		for _, line := range strings.Split(flags, "\n") {
+			if strings.HasPrefix(line, "S") || strings.HasPrefix(line, "s") || strings.HasPrefix(line, "h") {
+				t.Fatalf("%s: %s", checkout, flags)
+			}
+		}
+	}
+	inventory := snapMust(SessionInventory(fileGit{}, []RepositoryInput{input}))
+	if len(inventory["project"].HiddenTrackedEdits) != 0 || len(inventory["project"].UnrepresentedWorktrees) != 1 || len(inventory["project"].Worktrees) != 3 {
+		t.Fatalf("%+v", inventory["project"])
+	}
+	again := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(again.ClearedHiddenPaths) != 0 || len(again.MovedWorktrees) != 0 {
+		t.Fatalf("%+v", again)
+	}
+}
+
+// snapshotStripPrefix is Rust's Path::starts_with for the test.
+func snapshotStripPrefix(path, base string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, strings.TrimRight(base, "/")+"/")
+	return rest, ok || path == base
 }

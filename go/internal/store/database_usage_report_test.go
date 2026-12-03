@@ -108,7 +108,7 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	usageMust(t, err)
 	usageReportExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
              VALUES ('root','recent',1,?1)`, body)
-	usageMust(t, migrateSchema(connection))
+	usageMust(t, migrateSchema(connection, nil))
 	state, err := readSchemaState(connection)
 	usageMust(t, err)
 	usageMust(t, state.ensureSupportedBy(schemaVersion))
@@ -190,7 +190,7 @@ func TestUsageKindMigrationBackfillsLiveChildrenAndPreservesLegacyWrites(t *test
 	usageMust(t, err)
 	floor := initial.minimumCompatible
 	// Test revision 135's compatibility before the separate brief fence.
-	err = migrateSchema(connection)
+	err = migrateSchema(connection, nil)
 	if err == nil || !strings.Contains(err.Error(), "fixture boundary before brief fence") {
 		t.Fatalf("migration = %v", err)
 	}
@@ -760,6 +760,82 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	if totalByProfile(&unattributed) != totalBySession(&unattributed) {
 		t.Fatalf("profile coverage %v, session coverage %v", totalByProfile(&unattributed), totalBySession(&unattributed))
+	}
+
+	// A turn and an active turn in a gap cannot affect any selected row,
+	// though the graph still shows the completed turn.
+	connection, err = open(path)
+	usageMust(t, err)
+	gapTime := now - core.HourMs
+	var gap core.MaterializedTurnOutcome
+	usageMust(t, json.Unmarshal([]byte(fmt.Sprintf(`{"command_id":"gap","completed_ordinal":10,"completed_at_ms":%d,
+            "outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":{"scope":"turn","input_tokens":1000000,"output_tokens":100000,"total_tokens":1100000,"cached_read_tokens":500000,"cached_write_tokens":0}}`, gapTime)), &gap))
+	body, err = serializeTurnOutcome(&gap)
+	usageMust(t, err)
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','gap',10,?1)", body)
+	selection := usageConfiguration(t, map[string]string{"model": "global.openai.gpt-6-luna"})
+	usageMust(t, recordTurnSelection(connection, "root", "gap", selection))
+	second := gap
+	second.CommandID = "selected-second"
+	second.CompletedOrdinal = 11
+	second.CompletedAtMs = now - 2*core.HourMs
+	body, err = serializeTurnOutcome(&second)
+	usageMust(t, err)
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','selected-second',11,?1)", body)
+	usageMust(t, recordTurnSelection(connection, "root", "selected-second", selection))
+	usageReportExec(t, connection, "UPDATE session_turn_selections SET profile='codex-two' WHERE session_id='root' AND command_id IN ('gap','running')")
+	activeGap := fmt.Sprintf(`{"command_id":"running","turn_start_position":9,"started_at_ms":%d}`, gapTime)
+	usageReportExec(t, connection, "UPDATE materialized_sessions SET active_turn_json=?1 WHERE session_id='root'", activeGap)
+	usageMust(t, connection.Close())
+	nowHour := now
+	selectedHours := core.NewUsageHours(now-23*core.HourMs, now-23*core.HourMs+5, now-2*core.HourMs)
+	selected := usageReportLoad(t, path, core.SessionUsageQuery{HourStartMs: &nowHour, HourStartsMs: &selectedHours}, now)
+	if selected.CostUsdTicks != core.KnownCost(2_100_000_000) {
+		t.Fatalf("selected cost %+v", selected.CostUsdTicks)
+	}
+	if selected.Sessions[0].CostUsdTicks != selected.CostUsdTicks {
+		t.Fatalf("selected row cost %+v", selected.Sessions[0].CostUsdTicks)
+	}
+	if coverage := selected.Sessions[0].Coverage; coverage.RecordedTurns != 2 || coverage.UnfinishedTurns != 0 {
+		t.Fatalf("selected coverage %+v", coverage)
+	}
+	if tokens := selected.Sessions[0].Models[0].Totals["input_tokens"].Tokens; tokens != 2_000_000 {
+		t.Fatalf("selected input tokens %d", tokens)
+	}
+	if cost := usageReportRoleCost(t, &selected, core.UsageAgentRolePrimary); cost != selected.CostUsdTicks {
+		t.Fatalf("primary cost %+v", cost)
+	}
+	if len(selected.ProfileUsage) != 1 || selected.ProfileUsage[0].Profile == nil || *selected.ProfileUsage[0].Profile != "codex" ||
+		selected.ProfileUsage[0].CostUsdTicks != selected.CostUsdTicks {
+		t.Fatalf("selected profile groups %+v", selected.ProfileUsage)
+	}
+	if selected.SinceMs != now-23*core.HourMs || selected.UntilMs != now-core.HourMs-1 {
+		t.Fatalf("selected bounds (%d, %d)", selected.SinceMs, selected.UntilMs)
+	}
+	if selected.Hours[22].KnownCostUsdTicks == 0 {
+		t.Fatal("the graph lost the turn in the gap")
+	}
+	codexTwo := "codex-two"
+	gapHours := core.NewUsageHours(now-23*core.HourMs, now-2*core.HourMs)
+	gapProfile := usageReportLoad(t, path, core.SessionUsageQuery{Profile: &codexTwo, HourStartsMs: &gapHours}, now)
+	if len(gapProfile.Sessions) != 0 || len(gapProfile.ProfileUsage) != 0 {
+		t.Fatalf("gap profile %+v %+v", gapProfile.Sessions, gapProfile.ProfileUsage)
+	}
+	if gapProfile.Hours[22].KnownCostUsdTicks == 0 {
+		t.Fatal("the graph lost the gap profile's turn")
+	}
+	noHours := core.NewUsageHours()
+	empty := usageReportLoad(t, path, core.SessionUsageQuery{HourStartMs: &nowHour, HourStartsMs: &noHours}, now)
+	if !reflect.DeepEqual(empty.Hours, selected.Hours) {
+		t.Fatal("an empty selection changed the graph")
+	}
+	if empty.CostUsdTicks != core.KnownCost(0) || len(empty.ProfileUsage) != 0 {
+		t.Fatalf("empty selection %+v %+v", empty.CostUsdTicks, empty.ProfileUsage)
+	}
+	for _, row := range empty.Sessions {
+		if row.Coverage.RecordedTurns != 0 || row.Coverage.UnfinishedTurns != 0 {
+			t.Fatalf("empty selection row %+v", row.Coverage)
+		}
 	}
 }
 

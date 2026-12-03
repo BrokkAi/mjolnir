@@ -567,3 +567,57 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 		t.Fatal("the upload staging survived the install")
 	}
 }
+
+func TestHostBareRestageUnlinksPersonalHomeBeforeInstall(t *testing.T) {
+	localSSH := &workerTestExecutor{}
+	localSSH.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" {
+			t.Fatalf("program %q", command.Program)
+		}
+		local := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&local)
+	}
+	temp := t.TempDir()
+	personal := filepath.Join(temp, "personal")
+	if err := os.Mkdir(personal, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(personal, "auth.json"), []byte("personal"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	root := filepath.Join(temp, "data")
+	home := filepath.Join(root, "workers", id, "profile")
+	if err := os.MkdirAll(filepath.Dir(home), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(personal, home); err != nil {
+		t.Fatal(err)
+	}
+	locator := core.TargetsTargetLocator{
+		Kind:     core.TargetsTargetLocatorSshHostBare,
+		SSH:      &core.SshTarget{Destination: "test", SSHArgs: []string{}},
+		DataRoot: root,
+	}
+	if err := ClearProfileConfiguration(localSSH, &locator, id, home, core.HarnessKindCodex); err == nil {
+		t.Fatal("a profile home that is a link was cleared")
+	}
+	expectPersonal := func() {
+		t.Helper()
+		contents, err := os.ReadFile(filepath.Join(personal, "auth.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(contents) != "personal" {
+			t.Fatalf("personal login %q", contents)
+		}
+	}
+	expectPersonal()
+	if err := UnlinkHostBareProfileHome(localSSH, &locator, id, home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the link remains: %v", err)
+	}
+	expectPersonal()
+}

@@ -350,6 +350,17 @@ type SuspendConsent struct {
 	AbortOperations     OperationConsent `json:"abort_operations"`
 	WithoutCheckpoint   bool             `json:"without_checkpoint"`
 	ConfirmNoCheckpoint bool             `json:"confirm_no_checkpoint,omitempty"`
+	// HistoryOnly saves a verified checkpoint of the conversation history
+	// and native harness artifacts without the workspace's Git state.
+	HistoryOnly bool `json:"history_only,omitempty"`
+}
+
+// Validate refuses a history-only suspend that also skips the checkpoint.
+func (c *SuspendConsent) Validate() error {
+	if c.WithoutCheckpoint && c.HistoryOnly {
+		return RefusalPrecondition("history-only and without-checkpoint suspend are mutually exclusive")
+	}
+	return nil
 }
 
 func (c *SuspendConsent) UnmarshalJSON(data []byte) error {
@@ -429,6 +440,129 @@ type SuspendBlocker struct {
 	Kind   string   `json:"kind"`
 	Paths  []string `json:"paths"`
 	Remedy string   `json:"remedy"`
+}
+
+// Title is the blocker's human title; an unknown (or legacy Debug) kind is
+// shown as it is.
+func (b *SuspendBlocker) Title() string {
+	switch kind := b.NormalizedKind(); kind {
+	case "untracked":
+		return "Untracked items"
+	case "operation_in_progress":
+		return "Git operation in progress"
+	case "dirty_submodule":
+		return "Dirty submodule"
+	case "missing_managed_origin":
+		return "Missing Git origin"
+	case "origin_removed_by_teardown":
+		return "Origin depends on clone"
+	case "unrepresented_git_state":
+		return "External worktrees & Git state"
+	case "hidden_tracked_edits":
+		return "Hidden tracked edits"
+	case "intent_to_add":
+		return "Intent-to-add files"
+	case "untracked_submodule_registration":
+		return "Untracked submodule registration"
+	case "tracked_keep_files":
+		return "Tracked .mj/keep files"
+	default:
+		return kind
+	}
+}
+
+// IsAutoFixable says whether Mjolnir can repair the blocker itself.
+func (b *SuspendBlocker) IsAutoFixable() bool {
+	kind := b.NormalizedKind()
+	return kind == "hidden_tracked_edits" || kind == "unrepresented_git_state"
+}
+
+// NormalizedKind is the snake_case kind code, also for a legacy Rust Debug
+// `SnapshotRefused` string emitted by an older remote worker.
+func (b *SuspendBlocker) NormalizedKind() string {
+	raw := b.Kind
+	prefix := raw
+	if end := strings.IndexFunc(raw, func(c rune) bool {
+		return !(c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'))
+	}); end >= 0 {
+		prefix = raw[:end]
+	}
+	switch prefix {
+	case "Untracked", "untracked":
+		return "untracked"
+	case "OperationInProgress", "operation_in_progress":
+		return "operation_in_progress"
+	case "DirtySubmodule", "dirty_submodule":
+		return "dirty_submodule"
+	case "MissingManagedOrigin", "missing_managed_origin":
+		return "missing_managed_origin"
+	case "OriginRemovedByTeardown", "origin_removed_by_teardown":
+		return "origin_removed_by_teardown"
+	case "UnrepresentedGitState", "unrepresented_git_state":
+		return "unrepresented_git_state"
+	case "HiddenTrackedEdits", "hidden_tracked_edits":
+		return "hidden_tracked_edits"
+	case "IntentToAdd", "intent_to_add":
+		return "intent_to_add"
+	case "UntrackedSubmoduleRegistration", "untracked_submodule_registration":
+		return "untracked_submodule_registration"
+	case "TrackedKeepFiles", "tracked_keep_files":
+		return "tracked_keep_files"
+	}
+	return raw
+}
+
+// HasAutoFixableBlockers says whether any blocker can be repaired by
+// Mjolnir.
+func (p *SuspendPreflight) HasAutoFixableBlockers() bool {
+	for index := range p.Blockers {
+		if p.Blockers[index].IsAutoFixable() {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatSuspendBlockers is the human-readable refusal for a direct
+// `mj suspend` that still has blockers.
+func FormatSuspendBlockers(blockers []SuspendBlocker) string {
+	var text strings.Builder
+	text.WriteString("Cannot suspend until these blockers are resolved:\n")
+	for index := range blockers {
+		blocker := &blockers[index]
+		text.WriteByte('\n')
+		number := index + 1
+		title := blocker.Title()
+		switch count := len(blocker.Paths); count {
+		case 0:
+			fmt.Fprintf(&text, "%d. %s\n", number, title)
+		case 1:
+			fmt.Fprintf(&text, "%d. %s (1 item)\n", number, title)
+		default:
+			fmt.Fprintf(&text, "%d. %s (%d items)\n", number, title, count)
+		}
+		for _, path := range blocker.Paths {
+			fmt.Fprintf(&text, "  - %s\n", path)
+		}
+		fmt.Fprintf(&text, "  Fix: %s\n", blocker.Remedy)
+	}
+	return text.String()
+}
+
+// FormatBlockerCleanupPrompt is the prompt that asks a session to resolve
+// its suspend blockers.
+func FormatBlockerCleanupPrompt(blockers []SuspendBlocker) string {
+	var text strings.Builder
+	text.WriteString("Inspect and resolve these suspend blockers. Preserve or push wanted work, then report when ready to suspend.\n")
+	for index := range blockers {
+		blocker := &blockers[index]
+		fmt.Fprintf(&text, "\n%s\n", blocker.Title())
+		for _, path := range blocker.Paths {
+			fmt.Fprintf(&text, "- %s\n", path)
+		}
+		fmt.Fprintf(&text, "Fix: %s\n", blocker.Remedy)
+	}
+	return text.String()
 }
 
 func (b SuspendBlocker) MarshalJSON() ([]byte, error) {
@@ -717,4 +851,99 @@ func FormatMoveUntrackedRefusal(count int, firstPaths []string) string {
 	}
 	return fmt.Sprintf("%d untracked files will not be kept: %s%s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
 		count, strings.Join(preview, ", "), suffix)
+}
+
+// WorkerResolveBlockersSpec is the repositories `hel worker
+// resolve-suspend-blockers` repairs.
+type WorkerResolveBlockersSpec struct {
+	Repositories []WorkerPreflightRepo `json:"repositories"`
+}
+
+func (s *WorkerResolveBlockersSpec) UnmarshalJSON(data []byte) error {
+	type plain WorkerResolveBlockersSpec
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "repositories"); err != nil {
+		return err
+	}
+	*s = WorkerResolveBlockersSpec(decoded)
+	return nil
+}
+
+// MovedWorktreeSummary is one external worktree moved inside its clone.
+type MovedWorktreeSummary struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+func (s *MovedWorktreeSummary) UnmarshalJSON(data []byte) error {
+	type plain MovedWorktreeSummary
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "from", "to"); err != nil {
+		return err
+	}
+	*s = MovedWorktreeSummary(decoded)
+	return nil
+}
+
+// WorkerResolveBlockersResult is what the worker's safe remediation did.
+type WorkerResolveBlockersResult struct {
+	ClearedHiddenPaths []string               `json:"cleared_hidden_paths"`
+	MovedWorktrees     []MovedWorktreeSummary `json:"moved_worktrees"`
+	SkippedWorktrees   []string               `json:"skipped_worktrees"`
+}
+
+func (r WorkerResolveBlockersResult) MarshalJSON() ([]byte, error) {
+	type plain WorkerResolveBlockersResult
+	return json.Marshal(SerdeCollections(plain(r)))
+}
+
+func (r *WorkerResolveBlockersResult) UnmarshalJSON(data []byte) error {
+	type plain WorkerResolveBlockersResult
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "cleared_hidden_paths", "moved_worktrees", "skipped_worktrees"); err != nil {
+		return err
+	}
+	*r = WorkerResolveBlockersResult(decoded)
+	return nil
+}
+
+// ResolveSuspendBlockersResponse is the daemon's answer to a safe blocker
+// remediation: what changed, and the preflight after it.
+type ResolveSuspendBlockersResponse struct {
+	ClearedHiddenPaths []string               `json:"cleared_hidden_paths"`
+	MovedWorktrees     []MovedWorktreeSummary `json:"moved_worktrees"`
+	SkippedWorktrees   []string               `json:"skipped_worktrees"`
+	Preflight          SuspendPreflight       `json:"preflight"`
+}
+
+func (r ResolveSuspendBlockersResponse) MarshalJSON() ([]byte, error) {
+	type plain ResolveSuspendBlockersResponse
+	return json.Marshal(SerdeCollections(plain(r)))
+}
+
+func (r *ResolveSuspendBlockersResponse) UnmarshalJSON(data []byte) error {
+	type plain ResolveSuspendBlockersResponse
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "cleared_hidden_paths", "moved_worktrees", "skipped_worktrees", "preflight"); err != nil {
+		return err
+	}
+	*r = ResolveSuspendBlockersResponse(decoded)
+	return nil
+}
+
+// Summary is the one-line report of a remediation.
+func (r *ResolveSuspendBlockersResponse) Summary() string {
+	text := fmt.Sprintf("Cleared flags on %d paths; moved %d worktrees; skipped %d worktrees.",
+		len(r.ClearedHiddenPaths), len(r.MovedWorktrees), len(r.SkippedWorktrees))
+	if len(r.MovedWorktrees) > 0 {
+		moves := make([]string, len(r.MovedWorktrees))
+		for i, moved := range r.MovedWorktrees {
+			moves[i] = moved.From + " -> " + moved.To
+		}
+		text += " Moved: " + strings.Join(moves, ", ") + "."
+	}
+	if len(r.SkippedWorktrees) > 0 {
+		text += " Skipped: " + strings.Join(r.SkippedWorktrees, "; ") + "."
+	}
+	return text
 }

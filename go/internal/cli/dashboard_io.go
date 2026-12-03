@@ -559,6 +559,18 @@ type dashboardIoUpdateSuspendPreflight struct {
 	err       error
 }
 
+type dashboardIoUpdateSuspendBlockersResolved struct {
+	sessionID string
+	requestID uint64
+	result    core.ResolveSuspendBlockersResponse
+	err       error
+}
+
+type dashboardIoUpdateBlockerPromptSent struct {
+	sessionID string
+	err       error
+}
+
 type dashboardIoUpdateContainerUpgradeQueued struct{ err error }
 
 type dashboardIoUpdateMovePrepared struct {
@@ -746,6 +758,8 @@ func (dashboardIoUpdateLifecycleReloaded) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateLifecycleCancellation) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateContainerUpgradePreview) isDashboardIoUpdate()       {}
 func (dashboardIoUpdateSuspendPreflight) isDashboardIoUpdate()              {}
+func (dashboardIoUpdateSuspendBlockersResolved) isDashboardIoUpdate()       {}
+func (dashboardIoUpdateBlockerPromptSent) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateContainerUpgradeQueued) isDashboardIoUpdate()        {}
 func (dashboardIoUpdateMovePrepared) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateCheckpointArchiveSizes) isDashboardIoUpdate()        {}

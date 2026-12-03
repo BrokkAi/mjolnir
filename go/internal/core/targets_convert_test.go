@@ -39,6 +39,7 @@ func TestEverySshLocatorChecksHostAndPreservesTheSavedConnection(t *testing.T) {
 	}
 	owner := "owner"
 	locators := []TargetLocator{
+		TargetLocatorSshHostBare{Host: connection.Host, DataRoot: "/old"},
 		TargetLocatorSshBare{Host: connection.Host, Workspace: "workspace"},
 		TargetLocatorSshPodman{Host: connection.Host, ContainerID: "podman-id", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}, BorrowedFrom: &owner},
 		TargetLocatorSshDocker{Host: connection.Host, ContainerID: "docker-id"},

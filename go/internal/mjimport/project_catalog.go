@@ -249,7 +249,11 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 						if err != nil {
 							continue
 						}
-						sessions = append(sessions, sessionCheckout{session: session, checkout: checkout})
+						sessions = append(sessions, sessionCheckout{
+							session:  session,
+							checkout: checkout,
+							owner:    workspaceOwnerOrNil(&state, session.ID),
+						})
 					}
 				}
 				if err := migrateMemory(&project, &bundle, sessions); err != nil {
@@ -577,7 +581,11 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 		if err != nil {
 			checkout = known.RecordCheckout()
 		}
-		if err := migrateMemory(&project, nil, []sessionCheckout{{session: &known, checkout: checkout}}); err != nil {
+		if err := migrateMemory(&project, nil, []sessionCheckout{{
+			session:  &known,
+			checkout: checkout,
+			owner:    workspaceOwnerOrNil(&storedState, known.ID),
+		}}); err != nil {
 			return err
 		}
 	}
@@ -594,6 +602,18 @@ func discoverChange(config *core.Config, change *store.ProjectDiscoveryChange, e
 type sessionCheckout struct {
 	session  *core.SessionRecord
 	checkout core.Checkout
+	// owner is the session whose workspace this one works in; nil when it
+	// cannot be resolved.
+	owner *core.SessionRecord
+}
+
+// workspaceOwnerOrNil is Rust's `state.workspace_owner(id).ok()`.
+func workspaceOwnerOrNil(state *core.StateState, sessionID string) *core.SessionRecord {
+	owner, err := state.WorkspaceOwner(sessionID)
+	if err != nil {
+		return nil
+	}
+	return owner
 }
 
 // migrateMemory merges the project memory of a configured bundle's legacy
@@ -608,7 +628,7 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 		return err
 	}
 	root := func(key string) string {
-		return filepath.Join(core.DataDir(), "projects", key, "memory")
+		return filepath.Join(core.CurrentDataLayout().ProjectsDir(), key, "memory")
 	}
 	var legacy []string
 	if bundle != nil {
@@ -635,6 +655,24 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 		legacy = append(legacy, key)
 	}
 	for _, entry := range sessions {
+		var pinned *string
+		if entry.session.Project == nil {
+			key, err := store.ReadPinnedMemoryKey(entry.session.ID)
+			if err != nil {
+				return err
+			}
+			if key != nil {
+				pinned = key
+			} else if owner := entry.owner; owner != nil && owner.ID != entry.session.ID {
+				if pinned, err = store.ReadPinnedMemoryKey(owner.ID); err != nil {
+					return err
+				}
+			}
+		}
+		if pinned != nil {
+			legacy = append(legacy, *pinned)
+			continue
+		}
 		identity, err := core.ProjectMemoryIdentityForLegacySession(entry.session, entry.checkout, bundle, nil)
 		if err != nil {
 			return err

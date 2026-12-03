@@ -1456,6 +1456,13 @@ func TestContentMatchingRejectsNewTranscriptQueueOrTitleContent(t *testing.T) {
 	if archived.ContentMatches(&reconfigured) {
 		t.Fatal("a new configuration matched")
 	}
+
+	// A context install can change content without advancing the event frontier.
+	withPendingContext := archived
+	withPendingContext.PendingPromptContext = archiveRef("hidden notes")
+	if archived.ContentMatches(&withPendingContext) {
+		t.Fatal("new pending prompt context matched")
+	}
 }
 
 func archiveAssertNotExists(t testing.TB, path string) {
@@ -3581,6 +3588,7 @@ func TestArchiveRoundTripPreservesClearBoundaryAndRequiresContextSchema(t *testi
 	archiveAssertErrorContains(t, err, "message transcript entries require archive schema 9")
 }
 
+// Hard-won: suspending before the first prompt lost the pending harness handoff.
 func TestNativeUseEvidenceUsesSchema15WithAndWithoutOriginDeltaAndRejectsDowngrade(t *testing.T) {
 	directory := t.TempDir()
 	evidence := core.NativeSessionUseEvidence{
@@ -3612,6 +3620,44 @@ func TestNativeUseEvidenceUsesSchema15WithAndWithoutOriginDeltaAndRejectsDowngra
 	archiveWriteZip(t, downgraded, directory, &manifest, payloads)
 	_, err = ReadArchiveVerified(downgraded)
 	archiveAssertErrorContains(t, err, "native-session-use evidence requires archive schema 15")
+
+	// An older schema 15 archive remains readable; adding context selects 16.
+	text := strings.Repeat("hidden context: 支持\n", 5_000)
+	archiveInput.CanonicalSession.PendingPromptContext = archiveRef(text)
+	withContext := filepath.Join(directory, "pending-context.hel.zip")
+	contextVerified := archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(withContext, &archiveInput))
+	if contextVerified.Manifest.SchemaVersion != core.ArchiveSchemaVersionPromptContext {
+		t.Fatalf("schema = %d", contextVerified.Manifest.SchemaVersion)
+	}
+	if got := contextVerified.CanonicalSession.PendingPromptContext; got == nil || *got != text {
+		t.Fatal("the pending prompt context did not round-trip")
+	}
+	older := archiveMust[VerifiedArchive](t)(ReadArchiveVerified(path))
+	olderSession := archiveMust[core.CanonicalSessionSnapshot](t)(older.CanonicalSession())
+	if olderSession.PendingPromptContext != nil {
+		t.Fatalf("schema 15 archive context = %q", *olderSession.PendingPromptContext)
+	}
+
+	manifest, payloads, err = prepareArchive(&archiveInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.SchemaVersion = core.ArchiveSchemaVersionNativeUse
+	badVersion := filepath.Join(directory, "pending-context-downgraded.hel.zip")
+	archiveWriteZip(t, badVersion, directory, &manifest, payloads)
+	_, err = ReadArchiveVerified(badVersion)
+	archiveAssertErrorContains(t, err, "pending prompt context requires archive schema 16")
+
+	archiveInput.CanonicalSession.PendingPromptContext = nil
+	manifest, payloads, err = prepareArchive(&archiveInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.SchemaVersion = core.ArchiveSchemaVersionPromptContext
+	missingContext := filepath.Join(directory, "pending-context-missing.hel.zip")
+	archiveWriteZip(t, missingContext, directory, &manifest, payloads)
+	_, err = ReadArchiveVerified(missingContext)
+	archiveAssertErrorContains(t, err, "archive schema 16 requires pending prompt context")
 
 	// With origin_delta: also writes schema 15 and verifies cleanly.
 	deltaInput := input()
@@ -3645,6 +3691,14 @@ func TestNativeUseEvidenceUsesSchema15WithAndWithoutOriginDeltaAndRejectsDowngra
 	}
 	if !reflect.DeepEqual(deltaVerified.CanonicalSession.NativeUseEvidence, &evidence) {
 		t.Fatalf("evidence = %+v", deltaVerified.CanonicalSession.NativeUseEvidence)
+	}
+	deltaInput.CanonicalSession.PendingPromptContext = archiveRef(text)
+	deltaContext := archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(deltaPath, &deltaInput))
+	if deltaContext.Manifest.SchemaVersion != core.ArchiveSchemaVersionPromptContext {
+		t.Fatalf("schema = %d", deltaContext.Manifest.SchemaVersion)
+	}
+	if got := deltaContext.CanonicalSession.PendingPromptContext; got == nil || *got != text {
+		t.Fatal("the pending prompt context did not round-trip with origin_delta")
 	}
 }
 

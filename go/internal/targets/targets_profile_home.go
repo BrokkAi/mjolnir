@@ -5,6 +5,8 @@
 package targets
 
 import (
+	"path/filepath"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -36,6 +38,9 @@ func removableProfileRootForKind(locator *core.TargetsTargetLocator, sessionID s
 	if locator.Kind == core.TargetsTargetLocatorLocalBare && !kind.NestedHome() {
 		return core.Text(core.Join(locator.WorkerRoot, "profile"))
 	}
+	if locator.Kind == core.TargetsTargetLocatorSshHostBare && !kind.NestedHome() {
+		return core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).WorkerRoot(sessionID), "profile"))
+	}
 	return sessionProfileRoot(locator, sessionID)
 }
 
@@ -44,6 +49,8 @@ func removableProfileRootForKind(locator *core.TargetsTargetLocator, sessionID s
 // inside the worker root.
 func sessionProfileRoot(locator *core.TargetsTargetLocator, sessionID string) string {
 	switch locator.Kind {
+	case core.TargetsTargetLocatorSshHostBare:
+		return core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).ProfilesDir(), sessionID))
 	case core.TargetsTargetLocatorLocalBare:
 		return LocalNestedProfileRoot(sessionID)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:

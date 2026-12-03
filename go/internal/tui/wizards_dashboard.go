@@ -456,13 +456,6 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 		}
 	case WizardControlSubmit:
 		return wizard.SubmitReview(d)
-	case WizardControlUseSandboxedTarget:
-		if offer := d.sandboxOffer(wizard); offer != nil && offer.alternative != nil {
-			wizard.SetTargetStepSkipped(false)
-			wizard.SetStep(WizardStepTarget)
-			wizard.FormMut().Focus(WizardControlNext)
-			return d.selectWizardTarget(wizard, *offer.alternative)
-		}
 	default:
 		if action, handled := wizard.ActivateExtra(d, id); handled {
 			return action

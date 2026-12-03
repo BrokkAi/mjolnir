@@ -80,6 +80,7 @@ func (v *AbandonedPromptRequest) UnmarshalJSON(data []byte) error {
 type SuspendPreflightRequest struct {
 	DryRun            bool `json:"dry_run"`
 	WithoutCheckpoint bool `json:"without_checkpoint"`
+	HistoryOnly       bool `json:"history_only" serde:"default"`
 }
 
 func (v *SuspendPreflightRequest) UnmarshalJSON(data []byte) error {
@@ -342,6 +343,14 @@ func (c *HttpDaemonClient) SuspendPreflight(ctx context.Context, sessionID strin
 		return core.SuspendPreflight{}, err
 	}
 	return HttpPostJSON[core.SuspendPreflight](ctx, c, path, request)
+}
+
+func (c *HttpDaemonClient) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	path, err := sessionPath(sessionID, "/suspend-resolve-blockers")
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	return HttpPostJSON[core.ResolveSuspendBlockersResponse](ctx, c, path, map[string]any{})
 }
 
 func (c *HttpDaemonClient) SuspendSessionWithConsent(ctx context.Context, sessionID string, request core.SuspendConsent) error {

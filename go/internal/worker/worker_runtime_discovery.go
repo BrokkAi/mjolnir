@@ -61,8 +61,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	}
 	var leasePath *string
 	if located.Managed != nil {
-		lease := located.Managed.LeasePath
-		leasePath = &lease
+		leasePath = located.Managed.LeasePath
 		defer located.Managed.Release()
 	}
 	maps.Copy(environment, located.Environment)
@@ -81,8 +80,7 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		HarnessLease:        leasePath,
 	}
 	if managedNode != nil {
-		lease := managedNode.LeasePath()
-		supervisorSpec.NodeLease = &lease
+		supervisorSpec.NodeLease = managedNode.LeasePath()
 	}
 	if err := supervisorSpec.writeSpec(supervisor); err != nil {
 		return core.ProfileConfig{}, err

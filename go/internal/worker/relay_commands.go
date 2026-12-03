@@ -24,6 +24,32 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// retireSelectorValues removes the accepted model and/or effort from durable
+// configuration values. A harness may record a selector under its own option
+// id, which AcceptedSessionConfig's reader also reads, so both go.
+func retireSelectorValues(values map[string]string, options []acpschema.SessionConfigOption, model, effort bool) bool {
+	changed := false
+	for _, selector := range []struct {
+		canonical string
+		retire    bool
+	}{{"model", model}, {"effort", effort}} {
+		if !selector.retire {
+			continue
+		}
+		if _, ok := values[selector.canonical]; ok {
+			delete(values, selector.canonical)
+			changed = true
+		}
+		if option := core.FindSessionConfigOption(options, selector.canonical); option != nil {
+			if _, ok := values[string(option.ID)]; ok {
+				delete(values, string(option.ID))
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
 func validateIdentifier(value, name string) error {
 	valid := len(value) >= 8 && len(value) <= 128
 	for _, character := range value {
@@ -89,6 +115,21 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 	next.Config = maps.Clone(snapshot.Config)
 	next.DeliveredMailboxEventKeys = maps.Clone(snapshot.DeliveredMailboxEventKeys)
 	next.MailboxPromptContexts = maps.Clone(snapshot.MailboxPromptContexts)
+	next.QuotaInterruptedInput = slices.Clone(snapshot.QuotaInterruptedInput)
+	if snapshot.QuotaPromptContexts != nil {
+		next.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(snapshot.QuotaPromptContexts))
+		for commandID, blocks := range snapshot.QuotaPromptContexts {
+			next.QuotaPromptContexts[commandID] = slices.Clone(blocks)
+		}
+	}
+	if snapshot.SteeredPromptContexts != nil {
+		next.SteeredPromptContexts = make(map[string][]acpschema.ContentBlock, len(snapshot.SteeredPromptContexts))
+		for commandID, blocks := range snapshot.SteeredPromptContexts {
+			next.SteeredPromptContexts[commandID] = slices.Clone(blocks)
+		}
+	}
+	next.FrozenPromptContexts = maps.Clone(snapshot.FrozenPromptContexts)
+	next.CancelSteerReceivers = maps.Clone(snapshot.CancelSteerReceivers)
 	next.ActiveUserShells = maps.Clone(snapshot.ActiveUserShells)
 	next.HandledCommands = maps.Clone(snapshot.HandledCommands)
 	next.Dispatches = maps.Clone(snapshot.Dispatches)
@@ -137,6 +178,166 @@ func relayVerifyPromptAttachments(root string, prompt []acpschema.ContentBlock) 
 		}
 	}
 	return nil
+}
+
+// BeginPendingParkedMove claims destination ownership before recording its
+// identity or changing input.
+func (r *DurableRelay) BeginPendingParkedMove() error {
+	parked := r.pendingParkedMove
+	if parked == nil {
+		return nil
+	}
+	marker := "parked-move-started:" + parked.OperationID
+	if _, started := r.snapshot.HandledCommands[marker]; started {
+		return nil
+	}
+	next := r.snapshot.Clone()
+	if next.HandledCommands == nil {
+		next.HandledCommands = map[string]core.HandledRelayCommand{}
+	}
+	next.HandledCommands[marker] = r.parkedMoveReceipt()
+	return r.commitSnapshot(next)
+}
+
+func (r *DurableRelay) parkedMoveReceipt() core.HandledRelayCommand {
+	return core.HandledRelayCommand{
+		AcceptedOrdinal:  r.snapshot.LatestOrdinal,
+		TerminalIdentity: nil,
+		TerminalOrdinal:  nil,
+		Outcome:          nil,
+		Failure:          nil,
+	}
+}
+
+// ApplyParkedMoveLaunch applies the durable Move prefix before runtime
+// dispatch or control attachment. Each journal command tolerates a crash
+// before the final snapshot marker.
+func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) error {
+	marker := "parked-move:" + parked.OperationID
+	if _, handled := r.snapshot.HandledCommands[marker]; handled {
+		return nil
+	}
+	if parked.DiscardQueuedPrompts {
+		_, refusal, err := r.submitCommandInner("parked-move-discard-"+parked.OperationID, core.RelayCommandClearQueuedPrompts{}, false)
+		if err != nil {
+			return err
+		}
+		if refusal != nil {
+			return fmt.Errorf("apply parked Move queue discard: %s", refusal.Message)
+		}
+	}
+	if continuation := parked.QuotaContinuation; continuation != nil {
+		_, refusal, err := r.submitCommandInner(continuation.CommandID, continuation.Command, true)
+		if err != nil {
+			return err
+		}
+		if refusal != nil {
+			return fmt.Errorf("apply parked Move continuation: %s", refusal.Message)
+		}
+	}
+	next := r.snapshot.Clone()
+	// A Move that starts a fresh native conversation booted without the
+	// accepted pair (acceptedConfigForBoot). Retire it from the journal with
+	// the Move, or the next worker start restores it (#1704).
+	if parked.DiscardNativeSessionID != nil {
+		retireSelectorValues(next.Config, next.ConfigOptions, true, true)
+	}
+	if handoff := parked.PromptContext; handoff != nil {
+		if strings.TrimSpace(*handoff) == "" {
+			return errors.New("pending prompt context is empty")
+		}
+		if next.ActivePrompt != nil ||
+			(next.PendingPromptContext != nil && next.PendingPromptContext.AttachedCommandID != nil) {
+			return errors.New("cannot replace prompt context while its prompt is active")
+		}
+		switch context := next.PendingPromptContext; {
+		case context != nil && context.Text != *handoff:
+			context.Text += "\n\n" + *handoff
+		case context != nil:
+		default:
+			next.PendingPromptContext = &core.PendingPromptContext{Text: *handoff, AttachedCommandID: nil}
+		}
+	}
+	if next.HandledCommands == nil {
+		next.HandledCommands = map[string]core.HandledRelayCommand{}
+	}
+	// Context and marker share this atomic snapshot: replay cannot append
+	// twice. This receipt is a durable boot marker, not a dispatchable
+	// command.
+	next.HandledCommands[marker] = r.parkedMoveReceipt()
+	return r.commitSnapshot(next)
+}
+
+// AdoptLaunch makes launch the launch the accepted model and effort belong
+// to, retiring whatever it makes stale from the journal and from the
+// runtime's shared view in one step. Another harness cannot restore this
+// harness's model or effort, and a launch that names a new initial model
+// supersedes the accepted model.
+//
+// Call with every committed launch: at worker start, after any committed
+// reload has rolled forward, and when a reload commits in this process. The
+// journal records the launch it last adopted, so a crash between a reload's
+// commit and this call is settled by the next start (#1704).
+func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
+	previous := r.snapshot.AcceptedLaunch
+	var model, effort bool
+	switch {
+	case previous == nil:
+		// A journal from before the record: which launch accepted its pair
+		// is unknown, so keep it and start recording.
+	case previous.Harness != launch.Harness:
+		model, effort = true, true
+	default:
+		model = launch.InitialModel != nil &&
+			(previous.InitialModel == nil || *launch.InitialModel != *previous.InitialModel)
+	}
+	adopted := core.AcceptedLaunch{Harness: launch.Harness}
+	if launch.InitialModel != nil {
+		initial := *launch.InitialModel
+		adopted.InitialModel = &initial
+	} else if previous != nil && previous.Harness == launch.Harness && previous.InitialModel != nil {
+		initial := *previous.InitialModel
+		adopted.InitialModel = &initial
+	}
+	if previous != nil && previous.Harness == adopted.Harness &&
+		(previous.InitialModel == nil) == (adopted.InitialModel == nil) &&
+		(previous.InitialModel == nil || *previous.InitialModel == *adopted.InitialModel) {
+		return nil
+	}
+	next := r.snapshot.Clone()
+	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
+	next.AcceptedLaunch = &adopted
+	if err := r.commitSnapshot(next); err != nil {
+		return err
+	}
+	accepted, unlock := r.acceptedConfig.Lock()
+	defer unlock()
+	if model {
+		accepted.Model = nil
+	}
+	if effort {
+		accepted.Effort = nil
+	}
+	return nil
+}
+
+// CompletePendingParkedMove: the destination has opened; commit the Move
+// before permitting any work.
+func (r *DurableRelay) CompletePendingParkedMove() error {
+	if r.pendingParkedMove == nil {
+		return nil
+	}
+	parked := *r.pendingParkedMove
+	if err := r.BeginPendingParkedMove(); err != nil {
+		return err
+	}
+	// Keep the pending envelope installed until its atomic commit succeeds.
+	if err := r.ApplyParkedMoveLaunch(&parked); err != nil {
+		return err
+	}
+	r.pendingParkedMove = nil
+	_, _, err := r.promoteNextQueuedCommand()
+	return err
 }
 
 func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) error {
@@ -759,15 +960,23 @@ func (r *DurableRelay) committedReloadOperation() (operationID, storeID string, 
 	if hold == nil || hold.ReloadPhase == nil {
 		return "", "", false
 	}
-	switch hold.ReloadPhase.Phase {
-	case core.InPlaceReloadPhaseCommitted, core.InPlaceReloadPhaseFailedAfterCommit:
-	default:
+	if hold.ReloadPhase.Phase != core.InPlaceReloadPhaseCommitted {
 		return "", "", false
 	}
 	if r.snapshot.StoreID == nil {
 		panic("held store")
 	}
 	return hold.OperationID, *r.snapshot.StoreID, true
+}
+
+// failedAfterCommitReloadMessage is the message of a hold whose in-place
+// reload already settled as failed after commit (Unix only in Rust).
+func (r *DurableRelay) failedAfterCommitReloadMessage() (string, bool) {
+	hold := r.snapshot.InPlaceMoveHold
+	if hold == nil || hold.ReloadPhase == nil || hold.ReloadPhase.Phase != core.InPlaceReloadPhaseFailedAfterCommit {
+		return "", false
+	}
+	return hold.ReloadPhase.Message, true
 }
 
 func (r *DurableRelay) markInPlaceHarnessCommitted(operationID, expectedStoreID string) error {
@@ -1645,27 +1854,8 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			if context, ok := next.MailboxPromptContexts[commandID]; ok {
 				contexts = append(contexts, context)
 			}
-			if context := next.PendingPromptContext; context != nil {
-				if context.AttachedCommandID == nil {
-					attached := commandID
-					context.AttachedCommandID = &attached
-				}
-				if *context.AttachedCommandID == commandID {
-					contexts = append(contexts, context.Text)
-				}
-			}
-			for i := range next.PendingUserShellContexts {
-				context := &next.PendingUserShellContexts[i]
-				if context.AcceptedOrdinal >= acceptedOrdinal {
-					continue
-				}
-				if context.AttachedCommandID == nil {
-					attached := commandID
-					context.AttachedCommandID = &attached
-				}
-				if *context.AttachedCommandID == commandID {
-					contexts = append(contexts, context.Text)
-				}
+			if context, ok := next.FrozenPromptContexts[commandID]; ok {
+				contexts = append(contexts, context)
 			}
 			if len(contexts) > 0 {
 				joined := strings.Join(contexts, "\n\n")
@@ -1673,11 +1863,12 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			}
 		}
 		claimed = append(claimed, core.ClaimedRelayCommand{
-			CommandID:           commandID,
-			AcceptedOrdinal:     acceptedOrdinal,
-			Command:             dispatch.Command,
-			HiddenPromptContext: hiddenPromptContext,
-			SteeringPrompt:      steeringPrompt,
+			CommandID:             commandID,
+			AcceptedOrdinal:       acceptedOrdinal,
+			Command:               dispatch.Command,
+			HiddenPromptContext:   hiddenPromptContext,
+			QuotaInterruptedInput: slices.Clone(next.QuotaPromptContexts[commandID]),
+			SteeringPrompt:        steeringPrompt,
 		})
 	}
 	if len(claimed) > 0 {
@@ -1700,7 +1891,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 // without being asked. It goes through admission like an Escape steer, so
 // the journal and every client see the same steering operation.
 func (r *DurableRelay) submitAutomaticSteer() error {
-	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return nil
 	}
 	activePromptID, queuedPromptID, ok := r.automaticSteerTarget()
@@ -2563,7 +2754,7 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 // previously queued input. It returns the ordinal of the promotion it
 // journaled, if any.
 func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
-	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return 0, false, nil
 	}
 	var recovery *core.QueuedRelayPrompt
@@ -2988,12 +3179,5 @@ func (r *DurableRelay) pendingCheckpointBarrier() bool {
 }
 
 func mailboxPromptEligible(command core.RelayCommand) bool {
-	prompt, ok := core.RelayCommandPromptBlocks(command)
-	if !ok {
-		return false
-	}
-	if _, _, isContext := core.ContextCommandOf(prompt); isContext {
-		return false
-	}
-	return !core.PromptRequestsCompaction(prompt) && !core.PromptIsSlashCommand(prompt)
+	return core.RelayCommandAcceptsPromptContext(command)
 }

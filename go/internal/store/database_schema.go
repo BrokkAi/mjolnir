@@ -391,7 +391,7 @@ func readSchemaState(connection *Connection) (schemaState, error) {
 }
 
 func DatabasePath() string {
-	return filepath.Join(core.DataDir(), "mj.sqlite3")
+	return core.CurrentDataLayout().Database()
 }
 
 // CheckReadCompatibility verifies that this client can read the daemon's
@@ -439,7 +439,40 @@ func schemaPathParent(path string) (string, bool) {
 // storeBusyTimeout is rusqlite's busy_timeout(Duration::from_secs(5)).
 const storeBusyTimeout = "PRAGMA busy_timeout = 5000;"
 
+// readStoreFenceAt is the fence recorded in the store at path, read without
+// creating, migrating, or writing anything. A missing database is unfenced.
+// This reads the table directly, with no schema check, so any build can see
+// a fence.
+func readStoreFenceAt(path string) (*StoreFenceRecord, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil
+	}
+	connection, err := openConnectionWith(path, "mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
+	}
+	defer connection.Close()
+	if _, err := connection.Exec(storeBusyTimeout); err != nil {
+		return nil, err
+	}
+	if _, err := connection.Exec("PRAGMA query_only = ON;"); err != nil {
+		return nil, err
+	}
+	return readStoreFence(connection)
+}
+
 func openWritable(path string) (*Connection, error) {
+	return openWritableCheckingFence(path, true)
+}
+
+// openWritableIgnoringFence is openWritable for `mj daemon fence` and
+// `unfence`, which write the fence itself and so must open a fenced store.
+// Migrates it like any writable open.
+func openWritableIgnoringFence(path string) (*Connection, error) {
+	return openWritableCheckingFence(path, false)
+}
+
+func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, error) {
 	// A writable open migrates the store, so this is where the decision
 	// belongs: test binaries reach it without the controller lock.
 	if store, ok := schemaPathParent(path); ok {
@@ -463,6 +496,19 @@ func openWritable(path string) (*Connection, error) {
 		if _, err := connection.Exec(`PRAGMA foreign_keys = ON;
          PRAGMA synchronous = FULL;`); err != nil {
 			return err
+		}
+		// Before the schema is verified, because verifying migrates: a newer
+		// build must refuse a fenced store without advancing it. A store
+		// without the fence table is unfenced.
+		if refuseFenced {
+			fence, err := readStoreFence(connection)
+			if err != nil {
+				return err
+			}
+			if fence != nil {
+				dataDir, _ := schemaPathParent(path)
+				return fence.Refusal(dataDir)
+			}
 		}
 		if err := verifySchemaOnce(path, connection); err != nil {
 			return err
@@ -699,7 +745,8 @@ func verifySchemaOnce(path string, connection *Connection) error {
 	}
 	// Holding the lock across the ladder keeps two first opens of the same
 	// database from running the additive migration steps against each other.
-	if err := migrateSchema(connection); err != nil {
+	root := sessionsRootFor(path)
+	if err := migrateSchema(connection, &root); err != nil {
 		return err
 	}
 	state, err = readSchemaState(connection)
@@ -1656,7 +1703,10 @@ func migrateTranscriptMetadataV153(connection *Connection) error {
 	return nil
 }
 
-func migrateSchema(connection *Connection) error {
+// migrateSchema migrates the store. sessionsRoot is the managed archive
+// directory derived from the path the store was opened with; nil for
+// databases with no data directory.
+func migrateSchema(connection *Connection, sessionsRoot *string) error {
 	state, err := readSchemaState(connection)
 	if err != nil {
 		return err
@@ -4598,6 +4648,162 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 159 is breaking: sessions.closing_consent JSON may include
+	// history_only, which older daemons reject via deny_unknown_fields
+	// during crash recovery. O(1): only compatibility metadata changes; no
+	// session rows are scanned.
+	if version < 159 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 159 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (159, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=159;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 160 is breaking: session_checkpoints.archive_path holds a bare
+	// file name for archives under sessions/ so the store resolves them in
+	// whatever directory it now lives in. Older binaries read the column
+	// verbatim and reject a relative archive path on resume.
+	// O(1) on large tables: session_checkpoints has one small row per
+	// suspended session.
+	if version < 160 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if sessionsRoot != nil {
+				if err := relativizeCheckpointArchivePaths(transaction, *sessionsRoot); err != nil {
+					return err
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 160 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (160, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=160;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 161 is breaking: it adds the nullable `machine_id` placement
+	// column to `session_targets` and `environment_workers`. Older binaries
+	// rewrite `session_targets` with DELETE plus INSERT and would drop the
+	// column on every session save. `environment_workers` alone would be
+	// compatible, because its writer upserts named columns and keeps the rest.
+	// O(1) DDL plus an update of the two small placement tables: local rows
+	// get `'local'` here; SSH and legacy EC2 rows stay NULL until the daemon
+	// fills them from the target template at load.
+	if version < 161 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			for _, table := range []string{"session_targets", "environment_workers"} {
+				present, err := tableHasColumn(transaction, table, "machine_id")
+				if err != nil {
+					return err
+				}
+				if !present {
+					if _, err := transaction.Exec("ALTER TABLE " + table + " ADD COLUMN machine_id TEXT;"); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := transaction.Exec(`UPDATE session_targets SET machine_id = 'local'
+                 WHERE machine_id IS NULL
+                   AND kind IN ('local-bare','local-podman','local-docker','apple-container');
+             UPDATE environment_workers SET machine_id = 'local'
+                 WHERE machine_id IS NULL
+                   AND kind IN ('local-bare','local-podman','local-docker','apple-container');
+             UPDATE schema_compatibility SET minimum_compatible_version = 161 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (161, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=161;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 162 is breaking: store_fence marks a store that was moved to
+	// another machine. Older binaries do not read it and would start a daemon
+	// on a fenced store, so the floor rises in the same transaction.
+	// O(1): one new empty table; no existing row is touched.
+	if version < 162 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS store_fence (
+                 singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                 destination TEXT NOT NULL,
+                 fenced_at TEXT NOT NULL,
+                 fenced_host TEXT NOT NULL,
+                 fenced_data_dir BLOB NOT NULL,
+                 note TEXT
+             ) STRICT;
+             UPDATE schema_compatibility SET minimum_compatible_version = 162 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (162, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=162;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 163 is breaking: older readers cannot decode host-bare
+	// placements, and older writers would discard their additional fields.
+	if version < 163 {
+		if err := migrateHostBareTargetKind(connection); err != nil {
+			return err
+		}
+	}
+	// Revision 164 is breaking: older readers ignore pinned legacy
+	// project-memory identities and compute different directories after
+	// migration. O(1) DDL.
+	if version < 164 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS session_memory_keys (
+                 session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+                 memory_key TEXT NOT NULL CHECK(length(trim(memory_key)) > 0)
+             ) STRICT;
+             UPDATE schema_compatibility SET minimum_compatible_version = 164 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (164, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=164;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
@@ -4639,25 +4845,9 @@ func migrateSchema(connection *Connection) error {
 // classification rows are deleted last because the follower tests read them.
 func goneSessionRowsSQL(gone string) string {
 	id := gone + ".session_id"
-	otherLiveFollower := `EXISTS (SELECT 1 FROM github_watch_classifications c
-                     JOIN sessions s ON s.session_id = c.session_id
-                     WHERE c.owner = github_watch_items.owner
-                       AND c.repo = github_watch_items.repo
-                       AND c.number = github_watch_items.number
-                       AND c.interested = 1 AND c.created = 0
-                       AND c.session_id <> ` + id + `
-                       AND s.state <> 'destroyed-with-data-loss')`
+	watches := detachGithubWatchesSQL(id)
 	return `DELETE FROM mailbox_outbox WHERE target_session_id = ` + id + `;
-             DELETE FROM github_watch_items
-                 WHERE (creator_session_id = ` + id + `
-                        OR (creator_session_id IS NULL
-                            AND EXISTS (SELECT 1 FROM github_watch_classifications f
-                                        WHERE f.owner = github_watch_items.owner
-                                          AND f.repo = github_watch_items.repo
-                                          AND f.number = github_watch_items.number
-                                          AND f.session_id = ` + id + `)))
-                   AND NOT ` + otherLiveFollower + `;
-             UPDATE github_watch_items SET creator_session_id = NULL WHERE creator_session_id = ` + id + `;
+             ` + strings.Join(watches[:], "\n") + `
              DELETE FROM github_watch_classifications WHERE session_id = ` + id + `;
              DELETE FROM github_watch_classification_failures WHERE session_id = ` + id + `;`
 }
@@ -4780,6 +4970,61 @@ func schemaWithoutForeignKeys(connection *Connection, migrationContext string, r
 func schemaForeignKeysHold(transaction *Transaction, rebuiltTables ...string) (bool, error) {
 	violated, err := hasForeignKeyViolationForTables(transaction, rebuiltTables)
 	return !violated, err
+}
+
+// migrateHostBareTargetKind is revision 163: it moves evolving target-kind
+// checks into Rust decoding.
+func migrateHostBareTargetKind(connection *Connection) (err error) {
+	if _, err := connection.Exec("PRAGMA foreign_keys = OFF;"); err != nil {
+		return err
+	}
+	defer func() {
+		if _, restoreErr := connection.Exec("PRAGMA foreign_keys = ON;"); restoreErr != nil {
+			slog.Error("failed to restore foreign key enforcement", "error", restoreErr)
+		}
+	}()
+	transaction, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	if _, err := transaction.Exec(`CREATE TABLE session_targets_v163 (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+             kind TEXT NOT NULL, host TEXT, resource_id TEXT, address TEXT, workspace BLOB,
+             worker_id TEXT, workspace_storage TEXT, borrowed_from TEXT, machine_id TEXT,
+             data_root BLOB
+         ) STRICT;
+         INSERT INTO session_targets_v163(session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id)
+             SELECT session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id FROM session_targets;
+         DROP TABLE session_targets;
+         ALTER TABLE session_targets_v163 RENAME TO session_targets;
+         CREATE TABLE environment_workers_v163 (
+             lease_id TEXT PRIMARY KEY,
+             environment_id TEXT NOT NULL REFERENCES environments(environment_id) ON DELETE CASCADE,
+             worker_session_id TEXT NOT NULL, kind TEXT NOT NULL, host TEXT, resource_id TEXT,
+             address TEXT, workspace BLOB, worker_id TEXT, workspace_storage TEXT, borrowed_from TEXT,
+             target_template_id TEXT NOT NULL, machine_id TEXT, data_root BLOB,
+             runtime_json TEXT CHECK(runtime_json IS NULL OR json_valid(runtime_json))
+         ) STRICT;
+         INSERT INTO environment_workers_v163(lease_id,environment_id,worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id)
+             SELECT lease_id,environment_id,worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,target_template_id,runtime_json,machine_id FROM environment_workers;
+         DROP TABLE environment_workers;
+         ALTER TABLE environment_workers_v163 RENAME TO environment_workers;
+         CREATE INDEX environment_worker_identity ON environment_workers(worker_session_id);
+         CREATE INDEX environment_workers_environment ON environment_workers(environment_id, worker_session_id, lease_id);`); err != nil {
+		return err
+	}
+	if hold, err := schemaForeignKeysHold(transaction, "session_targets", "environment_workers"); err != nil {
+		return err
+	} else if !hold {
+		return errors.New("foreign key violation in host-bare migration")
+	}
+	if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 163 WHERE singleton = 1;
+         INSERT INTO schema_migrations(version, applied_at) VALUES (163, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+         PRAGMA user_version=163;`); err != nil {
+		return err
+	}
+	return transaction.Commit()
 }
 
 // migrateNitroTargetKind is migration 124: admit `'ssh-nitro'` in the

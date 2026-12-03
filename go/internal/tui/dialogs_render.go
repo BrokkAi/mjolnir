@@ -63,12 +63,23 @@ func confirmationButtons(confirmation Confirmation) []string {
 	case ConfirmationCloseFailed:
 		return []string{"Cancel", "Retry suspension", "Suspend without checkpoint…"}
 	case ConfirmationSuspendSession:
+		if c.ConfirmingHistoryOnly {
+			return []string{"Back", "Suspend with history only"}
+		}
 		preflight := c.Preflight
 		if preflight == nil {
 			return []string{"Cancel"}
 		}
 		if preflight.HasBlockers() {
-			return []string{"Cancel"}
+			buttons := []string{"Cancel"}
+			if preflight.HasAutoFixableBlockers() {
+				buttons = append(buttons, "Fix safe blockers")
+			}
+			if c.CanPrompt {
+				buttons = append(buttons, "Ask session to fix")
+			}
+			buttons = append(buttons, "Suspend (history only)…")
+			return buttons
 		}
 		if untracked := preflight.UntrackedCount(); untracked > 0 {
 			noun := "files"
@@ -1716,17 +1727,47 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	warning := dialogsWarningStyle()
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight
+	if c.ConfirmingHistoryOnly {
+		lines = append(lines,
+			chat.RawLine("Discard workspace Git changes and save session history only?"),
+			chat.RawLine("Resuming will start from a fresh checkout with your conversation history intact."),
+			chat.RawLine("Removing the clone removes its shared .git directory, invalidating linked worktrees outside the clone (including locked ones) and discarding their unpushed commits and staged changes."),
+		)
+	}
 	switch {
+	case preflight != nil && c.ConfirmingHistoryOnly:
 	case preflight == nil:
-		lines = append(lines, chat.RawLine("Checking workspace…"))
+		if c.ResolvingBlockers {
+			lines = append(lines, chat.RawLine("Fixing safe blockers…"))
+		} else {
+			lines = append(lines, chat.RawLine("Checking workspace…"))
+		}
 		return lines
 	case preflight.HasBlockers():
 		lines = append(lines, chat.StyledLine(
 			"Cannot suspend until these blockers are resolved:",
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
 		))
-		for _, blocker := range preflight.Blockers {
-			lines = append(lines, chat.RawLine(fmt.Sprintf("  %s — %s", blocker.Kind, blocker.Remedy)))
+		for index := range preflight.Blockers {
+			blocker := &preflight.Blockers[index]
+			if index > 0 {
+				lines = append(lines, chat.RawLine(""))
+			}
+			lines = append(lines, chat.StyledLine(
+				fmt.Sprintf("%d. %s (%d items)", index+1, blocker.Title(), len(blocker.Paths)),
+				chat.Style{}.Foreground(chat.ThemePalette().Warning),
+			))
+			limit := 5
+			if c.ViewingAllUntracked {
+				limit = len(blocker.Paths)
+			}
+			for _, path := range blocker.Paths[:min(limit, len(blocker.Paths))] {
+				lines = append(lines, chat.RawLine("  - "+path))
+			}
+			if len(blocker.Paths) > limit {
+				lines = append(lines, chat.RawLine(fmt.Sprintf("  and %d more (v to view all)", len(blocker.Paths)-limit)))
+			}
+			lines = append(lines, chat.RawLine("  Fix: "+blocker.Remedy))
 		}
 	default:
 		lines = append(lines,

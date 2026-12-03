@@ -766,10 +766,12 @@ pub struct SessionRegistration {
 }
 
 pub struct SessionLaunchOptions {
+    /// The provider preference key resolved alongside the admitted profile.
+    pub provider_key: Option<String>,
     /// Allow this interactive launch to seed later new-session forms.
     pub remember_launch_choices: bool,
-    /// An automatic fallback is not a delegation choice made by the user.
-    pub skip_remembering_subagent_policy: bool,
+    /// How an interactive launch may update the provider's delegation default.
+    pub subagent_preference: crate::database::SubagentPreferenceWrite,
     /// Save the selected container size for this physical host.
     pub remember_container_size: bool,
     pub create_managed_worktree: Option<bool>,
@@ -784,6 +786,7 @@ pub struct SessionLaunchOptions {
     pub no_later_history: bool,
     pub subagents: Option<mj_core::subagent::SubagentPolicy>,
     pub oracle: Option<bool>,
+    pub oracle_default: bool,
     pub oracle_choice: Option<mj_core::config::SubagentChoice>,
     /// Turn review for this session; `None` follows `[review]`.
     pub review: Option<mj_core::config::SessionReview>,
@@ -1065,8 +1068,9 @@ impl Controller {
     ) -> Result<SessionRegistration> {
         let options_oracle_explicit = options.oracle_choice.is_some();
         let SessionLaunchOptions {
+            provider_key,
             remember_launch_choices,
-            skip_remembering_subagent_policy,
+            subagent_preference,
             remember_container_size,
             create_managed_worktree,
             at,
@@ -1075,6 +1079,7 @@ impl Controller {
             no_later_history,
             subagents,
             oracle,
+            oracle_default,
             mut oracle_choice,
             review,
             no_project_memory,
@@ -1227,7 +1232,11 @@ impl Controller {
         let subagents = subagents
             .unwrap_or_else(|| mj_core::subagent::SubagentPolicy::default_for(profile.kind));
         let mut oracle_enabled = oracle.unwrap_or_else(|| {
-            oracle_choice.is_some() || self.state.last_oracle_choice_for(profile_id)
+            oracle_choice.is_some()
+                || self
+                    .state
+                    .remembered_oracle_choice_for(profile_id, provider_key.as_deref())
+                    .unwrap_or(oracle_default)
         });
         let mut oracle_notice = None;
         // Only an explicit request is turned off here; an implicit one keeps
@@ -1305,26 +1314,27 @@ impl Controller {
         // Creation authors the whole record, so it writes the whole row. The
         // record reaches memory only once it is durable: a session this process
         // alone knows about is one the database can never resume or clean up.
-        let remember_subagent_policy = remember_launch_choices && !skip_remembering_subagent_policy;
-        crate::database::save_new_session_with_preferences(
+        let saved = crate::database::save_new_session_with_preferences(
             &record,
             selected_container_size.clone(),
             crate::database::NewSessionPreferences {
                 remember_launch_choices,
                 remember_container_size,
-                remember_subagent_policy,
+                subagent_policy: subagent_preference,
+                replace_oracle: oracle.is_some() || options_oracle_explicit,
+                preference_key: provider_key.clone().filter(|_| remember_launch_choices),
             },
         )?;
         let policy = record.subagents.clone().unwrap_or_default();
-        if remember_subagent_policy && policy.updates_remembered_choice(record.harness_kind) {
-            self.state
-                .last_subagent_policies
-                .insert(profile_id.to_owned(), policy);
-        }
-        if remember_launch_choices {
-            self.state
-                .last_oracle_choices
-                .insert(profile_id.to_owned(), record.oracle);
+        if let Some(key) = provider_key.filter(|_| remember_launch_choices) {
+            if saved.subagent_policy {
+                self.state
+                    .last_subagent_policies
+                    .insert(key.clone(), policy);
+            }
+            if saved.oracle {
+                self.state.last_oracle_choices.insert(key, record.oracle);
+            }
         }
         self.state.environment_owners.insert(id.clone(), id.clone());
         self.state.sessions.insert(id.clone(), record);

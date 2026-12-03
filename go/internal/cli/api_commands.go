@@ -1231,6 +1231,13 @@ type suspendArgs struct {
 	abortOperation bool
 	// withoutCheckpoint stops the session without taking a fresh checkpoint.
 	withoutCheckpoint bool
+	// fixBlockers clears hidden index flags and moves eligible worktrees
+	// inside the clone first.
+	fixBlockers bool
+	// historyOnly saves conversation history and resumes into a fresh
+	// checkout. Tearing down a managed clone also removes the shared .git
+	// directory used by any external linked worktrees.
+	historyOnly bool
 	// yes confirms `--without-checkpoint` when no verified checkpoint exists
 	// to resume from.
 	yes bool
@@ -1244,6 +1251,8 @@ type suspendArgs struct {
 // bind declares the suspend options on cmd.
 func (args *suspendArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
+	meta.flag(&args.historyOnly, "history_only", "Save conversation history and resume into a fresh checkout. Tearing down a managed clone also removes the shared .git directory used by any external linked worktrees", conflictsWith("without_checkpoint", "fix_blockers"))
+	meta.flag(&args.fixBlockers, "fix_blockers", "Clear hidden index flags and move eligible worktrees inside the clone", conflictsWith("without_checkpoint", "dry_run"))
 	meta.option("session", sessionIDHelp, storeOptional(&args.session))
 	meta.positional("misplaced_session", "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted", storeOptional(&args.misplacedSession), withValueName("SESSION"), hidden())
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents")
@@ -2955,8 +2964,18 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	if err != nil {
 		return err
 	}
+	if args.fixBlockers && !args.dryRun {
+		result, err := api.resolveSuspendBlockers(ctx, session)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, result.Summary())
+		if result.Preflight.HasBlockers() && !args.dryRun {
+			return fmt.Errorf("Blockers remain after safe remediation:\n%s", formatSuspendDryRun(&result.Preflight))
+		}
+	}
 	if args.dryRun {
-		preflight, err := api.suspendPreflight(ctx, session, true, args.withoutCheckpoint)
+		preflight, err := api.suspendPreflight(ctx, session, true, args.withoutCheckpoint, args.historyOnly)
 		if err != nil {
 			return err
 		}
@@ -2967,7 +2986,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		return nil
 	}
 	if args.withoutCheckpoint {
-		preflight, err := api.suspendPreflight(ctx, session, false, true)
+		preflight, err := api.suspendPreflight(ctx, session, false, true, false)
 		if err != nil {
 			return err
 		}
@@ -2976,7 +2995,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 			return fmt.Errorf("Session %s has no verified checkpoint, so suspending without a checkpoint cannot be resumed. The session is still running; pass `--yes` to confirm stopping %s with no resumable checkpoint.", session, session)
 		}
 	}
-	consent := core.SuspendConsent{WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes}
+	consent := core.SuspendConsent{WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes, HistoryOnly: args.historyOnly}
 	if args.discardUntracked {
 		consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
 	}
@@ -3173,7 +3192,11 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 	if len(preflight.Blockers) > 0 {
 		out.WriteString("blockers:\n")
 		for _, blocker := range preflight.Blockers {
-			fmt.Fprintf(&out, "  - %s: %s\n", blocker.Kind, blocker.Remedy)
+			fmt.Fprintf(&out, "  %s\n", blocker.Title())
+			for _, path := range blocker.Paths {
+				fmt.Fprintf(&out, "    - %s\n", path)
+			}
+			fmt.Fprintf(&out, "    fix: %s\n", blocker.Remedy)
 		}
 	}
 	if len(preflight.Operations) > 0 {

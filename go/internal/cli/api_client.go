@@ -849,6 +849,9 @@ func (c *apiClient) usageReport(ctx context.Context, query *core.SessionUsageQue
 	if query.HourStartMs != nil {
 		request.withQuery([2]string{"hour_start_ms", strconv.FormatInt(*query.HourStartMs, 10)})
 	}
+	if query.HourStartsMs != nil {
+		request.withQuery([2]string{"hour_starts_ms", query.HourStartsMs.String()})
+	}
 	request.withQuery([2]string{"include_suspended", strconv.FormatBool(query.IncludeSuspended)}).
 		withTimeout(requestTimeout)
 	response, err := c.send(ctx, request)
@@ -978,8 +981,33 @@ func apiClientSuspendPreflightQuery(dryRun, withoutCheckpoint bool) string {
 	return ""
 }
 
-func (c *apiClient) suspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint bool) (core.SuspendPreflight, error) {
+func (c *apiClient) resolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	request := newAPIRequest(http.MethodPost, c.url("/sessions/"+sessionID+"/suspend-resolve-blockers"))
+	response, err := c.send(ctx, request)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	var result core.ResolveSuspendBlockersResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("decode blocker remediation result: %w", err)
+	}
+	return result, nil
+}
+
+func (c *apiClient) suspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
 	query := apiClientSuspendPreflightQuery(dryRun, withoutCheckpoint)
+	if historyOnly {
+		if query == "" {
+			query = "?history_only=true"
+		} else {
+			query += "&history_only=true"
+		}
+	}
 	request := newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID+"/suspend-preflight"+query)).
 		withTimeout(requestTimeout)
 	response, err := c.send(ctx, request)
@@ -1006,6 +1034,7 @@ func (c *apiClient) suspend(ctx context.Context, sessionID string, consent *core
 		{Key: "discard_untracked", Value: consent.DiscardUntracked},
 		{Key: "abort_operations", Value: consent.AbortOperations},
 		{Key: "without_checkpoint", Value: consent.WithoutCheckpoint},
+		{Key: "history_only", Value: consent.HistoryOnly},
 	}
 	if consent.ConfirmNoCheckpoint {
 		payload.Set("confirm_no_checkpoint", true)

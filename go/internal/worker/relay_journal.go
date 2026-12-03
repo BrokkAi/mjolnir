@@ -897,6 +897,8 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		// which RelayEventDigest already validated.
 		return 0, err
 	}
+	// A journaled event moves the frontier, which ends every cut.
+	r.checkpointMailboxText = nil
 	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
 		r.observeCommittedTools(&update.Update, event.RecordedAtMs)
 	}
@@ -1184,11 +1186,26 @@ func (r *DurableRelay) persistSnapshot() error {
 // write of relay-state.json goes through here or persistSnapshot, so
 // unpersistedJournalBytes == 0 means the file matches memory.
 func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
+	// These checkpoint fields can change without a journal event. A
+	// partially read cut must not combine their old and new values.
+	contextText := func(context *core.PendingPromptContext) *string {
+		if context == nil {
+			return nil
+		}
+		return &context.Text
+	}
+	cutChanged := r.snapshot.CheckpointReadyThrough != nil &&
+		(!reflect.DeepEqual(contextText(r.snapshot.PendingPromptContext), contextText(nextSnapshot.PendingPromptContext)) ||
+			!reflect.DeepEqual(r.snapshot.NativeUseEvidence, nextSnapshot.NativeUseEvidence))
 	if err := persistRelaySnapshot(r.root, &nextSnapshot); err != nil {
 		return err
 	}
 	r.snapshot = nextSnapshot
+	r.checkpointMailboxText = nil
 	r.unpersistedJournalBytes = 0
+	if cutChanged {
+		return r.spoilCheckpointCut()
+	}
 	return nil
 }
 

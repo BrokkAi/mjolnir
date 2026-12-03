@@ -127,6 +127,8 @@ fn a_create_waits_for_the_in_flight_pull_of_its_image() {
         waits: AtomicUsize::new(0),
     };
     let target = TargetTemplate::LocalPodman(ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         image: image.into(),
         pull_policy: ImagePullPolicy::Missing,
         extra_run_args: Vec::new(),

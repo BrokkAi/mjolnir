@@ -803,13 +803,13 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 		dialog.notice = &notice
 		// A draft that does not parse probes no machine; the result then
 		// asks for the draft to be reviewed.
-		machines := []client.DaemonPair[string, core.Machine]{}
+		machines := []client.DaemonPair[core.MachineID, core.Machine]{}
 		if scope == DetectScopeRuntimes {
 			if draft, err := client.ConfigFromDraft(dialog.draft); err == nil {
 				for _, id := range slices.Sorted(maps.Keys(draft.Machines)) {
 					machine := draft.Machines[id]
 					if _, local := machine.(core.MachineLocal); !local {
-						machines = append(machines, client.DaemonPair[string, core.Machine]{First: id, Second: machine})
+						machines = append(machines, client.DaemonPair[core.MachineID, core.Machine]{First: id, Second: machine})
 					}
 				}
 			}

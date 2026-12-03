@@ -639,26 +639,36 @@ func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication)
 	return profile, true
 }
 
-// WeeklyQuotaUsage is each profile's unscoped weekly quota consumed over
-// sinceMs..=untilMs (the report's inclusive span), read from
-// `quota_history`. Blocking: one bracketing read
-// per profile. A profile with no identity, no measurable weekly reading or
-// an unreadable history yields nil, never zero (a failed read is logged).
-func WeeklyQuotaUsage(profiles []QuotaUsageProfile, sinceMs, untilMs int64) []core.ProfileQuotaUsage {
-	since, until := weeklyUsageSpan(sinceMs, untilMs)
+// WeeklyQuotaUsage is each profile's unscoped weekly quota consumed in the
+// inclusive intervals, read from quota_history. Blocking: one bracketing
+// read per profile. A profile with no identity, no measurable weekly reading
+// or an unreadable history yields nil (a failed read is logged). An empty
+// selection is zero.
+func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64) []core.ProfileQuotaUsage {
+	spans := make([][2]int64, 0, len(intervals))
+	for _, interval := range intervals {
+		since, until := weeklyUsageSpan(interval[0], interval[1])
+		spans = append(spans, [2]int64{since, until})
+	}
 	usage := make([]core.ProfileQuotaUsage, 0, len(profiles))
 	for _, profile := range profiles {
 		var consumed *uint64
 		partial := false
-		if profile.CacheIdentity != nil && since >= 0 && until >= 0 {
-			history, err := store.LoadQuotaHistoryBracketing(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until), uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
-			if err != nil {
-				slog.Warn("could not read the stored quota probes for the usage report",
-					"profile_id", profile.ProfileID, "error", err.Error())
-			} else if consumption, ok := WeeklyConsumptionOver(history, since, until); ok {
-				points := consumption.BasisPoints
-				consumed = &points
-				partial = consumption.Partial
+		if len(spans) == 0 {
+			zero := uint64(0)
+			consumed = &zero
+		} else if profile.CacheIdentity != nil {
+			since, until := spans[0][0], spans[len(spans)-1][1]
+			if since >= 0 && until >= 0 {
+				history, err := store.LoadQuotaHistoryBracketing(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until), uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
+				if err != nil {
+					slog.Warn("could not read the stored quota probes for the usage report",
+						"profile_id", profile.ProfileID, "error", err.Error())
+				} else if consumption, ok := weeklyConsumptionInSpans(history, spans); ok {
+					points := consumption.BasisPoints
+					consumed = &points
+					partial = consumption.Partial
+				}
 			}
 		}
 		usage = append(usage, core.ProfileQuotaUsage{
@@ -762,7 +772,17 @@ type WeeklyConsumption struct {
 // interval. False when no interval overlapping the span could be measured,
 // which is not the same as measuring zero use.
 func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (WeeklyConsumption, bool) {
-	if until <= since {
+	return weeklyConsumptionInSpans(history, [][2]int64{{since, until}})
+}
+
+// weeklyConsumptionInSpans is WeeklyConsumptionOver for several spans
+// (each since inclusive, until exclusive).
+func weeklyConsumptionInSpans(history []client.ProfileQuota, spans [][2]int64) (WeeklyConsumption, bool) {
+	duration := int64(0)
+	for _, span := range spans {
+		duration += max(saturatingSubInt64(span[1], span[0]), 0)
+	}
+	if duration == 0 {
 		return WeeklyConsumption{}, false
 	}
 	var readings []samplePoint
@@ -772,9 +792,13 @@ func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (W
 		}
 	}
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
-	// Seconds of from..to inside the span.
+	// Seconds of from..to inside the spans.
 	inside := func(from, to int64) int64 {
-		return max(min(to, until)-max(from, since), 0)
+		total := int64(0)
+		for _, span := range spans {
+			total += max(min(to, span[1])-max(from, span[0]), 0)
+		}
+		return total
 	}
 	covered := int64(0)
 	consumedPct := 0.0
@@ -813,8 +837,20 @@ func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (W
 	}
 	return WeeklyConsumption{
 		BasisPoints: uint64(math.Round(consumedPct * 100)),
-		Partial:     covered < until-since,
+		Partial:     covered < duration,
 	}, true
+}
+
+// saturatingSubInt64 is Rust's i64::saturating_sub.
+func saturatingSubInt64(a, b int64) int64 {
+	difference := a - b
+	if (b > 0 && difference > a) || (b < 0 && difference < a) {
+		if b > 0 {
+			return math.MinInt64
+		}
+		return math.MaxInt64
+	}
+	return difference
 }
 
 // profilePlacement is a placement on a profile: Rust's `(String,
@@ -990,19 +1026,18 @@ func (s *QuotaTelemetryStore) Snapshot() QuotaTelemetrySnapshot {
 // lock. Rust's `QuotaTelemetryStore::draw_and_reserve`: a function because
 // Go methods cannot take type parameters. A nil reservation means no
 // candidate survived.
-func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, executionPolicy core.ExecutionPolicy, placement Placement, category *string, rankingAnchor *string, prefer []string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
+func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, prefer []string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.inner.buildSnapshot()
 	ctx := SchedulingContext{
-		ExecutionPolicy: executionPolicy,
-		Placement:       placement,
-		Category:        category,
-		RankingAnchor:   rankingAnchor,
-		Prefer:          prefer,
-		Telemetry:       &snapshot,
-		PowerRanking:    powerRanking,
-		NowSeconds:      nowSeconds,
+		Placement:     placement,
+		Category:      category,
+		RankingAnchor: rankingAnchor,
+		Prefer:        prefer,
+		Telemetry:     &snapshot,
+		PowerRanking:  powerRanking,
+		NowSeconds:    nowSeconds,
 	}
 	if err := DrawScheduledCandidates(candidates, &ctx); err != nil {
 		return nil, err

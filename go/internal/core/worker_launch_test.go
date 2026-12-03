@@ -3,11 +3,13 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +90,52 @@ func TestLegacyCPUWireAndLaunchDefaultToProcessTree(t *testing.T) {
 	saved := workerLaunchToValue(t, launch)
 	if workerLaunchMustDecode(t, saved).CPUAccounting != CpuAccountingModeContainer {
 		t.Fatal("container accounting lost")
+	}
+}
+
+// writable_directories is a #[serde(default)] list of paths: absent reads
+// empty, and serde refuses null for the list and for an entry.
+func TestWritableDirectoriesRefuseNullAsSerdeDoes(t *testing.T) {
+	if launch := workerLaunchMustDecode(t, workerLaunchJSON()); len(launch.WritableDirectories) != 0 {
+		t.Fatalf("%q", launch.WritableDirectories)
+	}
+	listed := workerLaunchJSON()
+	listed["writable_directories"] = []any{"/workspace/owner"}
+	if launch := workerLaunchMustDecode(t, listed); !slices.Equal(launch.WritableDirectories, []string{"/workspace/owner"}) {
+		t.Fatalf("%q", launch.WritableDirectories)
+	}
+	for _, refused := range []any{nil, []any{nil}, []any{"/a", nil}} {
+		launch := workerLaunchJSON()
+		launch["writable_directories"] = refused
+		if _, err := workerLaunchFromValue[WorkerLaunchConfig](t, launch); err == nil {
+			t.Fatalf("%v was accepted", refused)
+		}
+	}
+	// serde also refuses a path whose escapes name an unpaired surrogate,
+	// which encoding/json reads as U+FFFD.
+	for _, escaped := range []string{`"\udc00"`, `"/a\ud800"`, `"\ud800\u0041"`} {
+		launch := workerLaunchJSON()
+		launch["writable_directories"] = []any{"PLACEHOLDER"}
+		encoded, err := json.Marshal(launch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded = bytes.Replace(encoded, []byte(`"PLACEHOLDER"`), []byte(escaped), 1)
+		var decoded WorkerLaunchConfig
+		if err := json.Unmarshal(encoded, &decoded); err == nil {
+			t.Fatalf("%s was accepted as %q", escaped, decoded.WritableDirectories)
+		}
+	}
+	paired := workerLaunchJSON()
+	paired["writable_directories"] = []any{"PLACEHOLDER"}
+	encoded, err := json.Marshal(paired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = bytes.Replace(encoded, []byte(`"PLACEHOLDER"`), []byte(`"/\ud83d\ude00"`), 1)
+	var decoded WorkerLaunchConfig
+	if err := json.Unmarshal(encoded, &decoded); err != nil || !slices.Equal(decoded.WritableDirectories, []string{"/😀"}) {
+		t.Fatalf("%q (%v)", decoded.WritableDirectories, err)
 	}
 }
 
@@ -543,6 +591,32 @@ func TestLaunchPolicyAcceptsLegacySelectorsAndBooleans(t *testing.T) {
 		launch := workerLaunchMustDecode(t, value)
 		if !reflect.DeepEqual(launch.Subagents, c.expected) {
 			t.Fatalf("case %d: %s, want %s", index, fmt.Sprint(launch.Subagents), fmt.Sprint(c.expected))
+		}
+	}
+}
+
+// A parked Move launch reads as serde reads it: what serde refuses is
+// refused here too.
+func TestParkedMoveLaunchRefusesWhatSerdeRefuses(t *testing.T) {
+	var accepted ParkedMoveLaunch
+	if err := json.Unmarshal([]byte(`{"operation_id":"move","quota_continuation":null,"discard_queued_prompts":true}`), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if accepted.OperationID != "move" || !accepted.DiscardQueuedPrompts || accepted.QuotaContinuation != nil {
+		t.Fatalf("%+v", accepted)
+	}
+	for _, refused := range []string{
+		`{}`,
+		`null`,
+		`{"operation_id":null}`,
+		`{"operation_id":"move","discard_queued_prompts":null}`,
+		`{"operation_id":"move","operation_id":"other"}`,
+		`{"Operation_ID":"move"}`,
+		`{"operation_id":"move","extra":1}`,
+	} {
+		var parked ParkedMoveLaunch
+		if err := json.Unmarshal([]byte(refused), &parked); err == nil {
+			t.Fatalf("%s was accepted as %+v", refused, parked)
 		}
 	}
 }

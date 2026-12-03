@@ -12,6 +12,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -25,6 +26,29 @@ func IsAbsolute(path string) bool {
 	}
 	// Rust's first component is RootDir only without a drive or UNC prefix.
 	return filepath.VolumeName(path) == "" && (strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`))
+}
+
+// ValidateHostBare validates the recorded root of an SSH host's data layout
+// and a session id.
+func ValidateHostBare(dataRoot, sessionID string) error {
+	components := pathComponents(dataRoot)
+	hasParent, hasNormal := false, false
+	for _, component := range components {
+		switch component.kind {
+		case pathComponentParentDir:
+			hasParent = true
+		case pathComponentNormal:
+			hasNormal = true
+		}
+	}
+	if !IsAbsolute(dataRoot) || hasParent || !hasNormal {
+		return errors.New("invalid host-bare data root")
+	}
+	parts := pathComponents(sessionID)
+	if len(parts) != 1 || parts[0].kind != pathComponentNormal {
+		return errors.New("invalid host-bare session id")
+	}
+	return nil
 }
 
 // IsAbsoluteOnHostOrTarget is whether `path` is absolute on this controller
@@ -280,4 +304,23 @@ func pathStartsWith(path, base string) bool {
 		}
 	}
 	return true
+}
+
+// HostPathParent is Rust's `Path::parent` on this host's path rules.
+func HostPathParent(path string) (string, bool) { return pathParent(path) }
+
+// HostPathFileName is Rust's `Path::file_name` on this host's path rules.
+func HostPathFileName(path string) (string, bool) { return pathFileName(path) }
+
+// HostPathEqual is Rust's `Path ==`: equal component by component.
+func HostPathEqual(a, b string) bool { return comparePaths(a, b) == 0 }
+
+// HostPathSingleNormal is the name when Rust's `Path::components` of path
+// is exactly one normal component (a bare file name).
+func HostPathSingleNormal(path string) (string, bool) {
+	components := pathComponents(path)
+	if len(components) != 1 || components[0].kind != pathComponentNormal {
+		return "", false
+	}
+	return components[0].text, true
 }

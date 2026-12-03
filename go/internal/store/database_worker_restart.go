@@ -29,15 +29,15 @@ func BeginWorkerRestart(ctx context.Context, sessionID string, intent *WorkerRes
 
 // BeginSubagentUnpark makes the wake and its boot owner visible together.
 // Recovery must never see a still-parked child whose worker has already
-// accepted launch. profileChange is the (previous, next) profile, when the
-// wake changes it.
+// accepted launch. destination is the session as the wake moves it, when
+// the wake changes its profile or harness.
 // A refresh supplies a non-nil stagedAwsProfile, including one pointing at
 // nil to clear the pin. An unchanged staged profile supplies nil.
-func BeginSubagentUnpark(ctx context.Context, sessionID string, intent *WorkerRestartIntent, profileChange *[2]string, stagedAwsProfile **string) error {
-	return beginWorkerRestartFor(ctx, sessionID, intent, true, profileChange, stagedAwsProfile)
+func BeginSubagentUnpark(ctx context.Context, sessionID string, intent *WorkerRestartIntent, destination *core.SessionRecord, stagedAwsProfile **string) error {
+	return beginWorkerRestartFor(ctx, sessionID, intent, true, destination, stagedAwsProfile)
 }
 
-func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *WorkerRestartIntent, unpark bool, profileChange *[2]string, stagedAwsProfile **string) error {
+func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *WorkerRestartIntent, unpark bool, destination *core.SessionRecord, stagedAwsProfile **string) error {
 	if _, err := Require(ctx, sessionID); err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		record, err := loadSessionWith(tx, sessionID)
+		record, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -89,16 +89,15 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			return struct{}{}, fmt.Errorf("another worker replacement already owns session %s", sessionID)
 		}
 		if unpark {
-			var previous, next *string
-			if profileChange != nil {
-				previous, next = &profileChange[0], &profileChange[1]
+			var profile *string
+			if destination != nil {
+				profile = &destination.LastProfile
 			}
 			result, err := tx.Exec(`UPDATE sessions SET state='running', last_error=NULL, updated_at=?2,
                          last_profile=COALESCE(?3, last_profile)
                      WHERE session_id=?1 AND state='parked'
-                       AND (?4 IS NULL OR last_profile=?4)
                        AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)`,
-				sessionID, core.FormatChronoRFC3339(time.Now()), next, previous)
+				sessionID, core.FormatChronoRFC3339(time.Now()), profile)
 			if err != nil {
 				return struct{}{}, err
 			}
@@ -108,8 +107,29 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 				return struct{}{}, errors.New("only a parked sub-agent can accept a wake")
 			}
 		}
+		if destination != nil {
+			if err := updateUnparkDestination(tx, destination); err != nil {
+				return struct{}{}, err
+			}
+		}
 		return struct{}{}, tx.Commit()
 	})
+	return err
+}
+
+func updateUnparkDestination(tx Queryer, record *core.SessionRecord) error {
+	subagents, err := optionalJSONColumn(record.Subagents)
+	if err != nil {
+		return err
+	}
+	oracleChoice, err := optionalJSONColumn(record.OracleChoice)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE sessions SET last_profile=?2, harness_kind=?3, target_template_id=?4,
+         native_session_id=?5, subagents=?6, oracle=?7, oracle_choice=?8 WHERE session_id=?1`,
+		record.ID, record.LastProfile, record.HarnessKind.ID(), record.TargetTemplateID,
+		record.NativeSessionID, subagents, record.Oracle, oracleChoice)
 	return err
 }
 
@@ -326,6 +346,12 @@ func (SubagentUnparkFailureWorkingDirectoryUnavailable) isSubagentUnparkFailure(
 // FailSubagentUnpark settles a failed wake and its boot intent in one
 // transaction.
 func FailSubagentUnpark(ctx context.Context, sessionID, operationID string, failure SubagentUnparkFailure) error {
+	return FailSubagentUnparkWithRollback(ctx, sessionID, operationID, failure, nil)
+}
+
+// FailSubagentUnparkWithRollback also restores the session's settings from
+// rollback when the failed wake leaves the child parked.
+func FailSubagentUnparkWithRollback(ctx context.Context, sessionID, operationID string, failure SubagentUnparkFailure, rollback *core.SessionRecord) error {
 	owner, err := Require(ctx, sessionID)
 	if err != nil {
 		return err
@@ -367,6 +393,11 @@ func FailSubagentUnpark(ctx context.Context, sessionID, operationID string, fail
 			return struct{}{}, err
 		} else if settled != 1 {
 			return struct{}{}, errors.New("failed wake no longer owns the running child")
+		}
+		if state == core.SessionStateParked && rollback != nil {
+			if err := updateUnparkDestination(tx, rollback); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if err := finishWorkerRestartWith(tx, sessionID, operationID); err != nil {
 			return struct{}{}, err

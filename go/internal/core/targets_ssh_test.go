@@ -391,7 +391,7 @@ func TestControlSocketsLiveInADirectoryPerInstance(t *testing.T) {
 // A daemon isolated only by `MJ_DATA_DIR` (every luna lab) is another
 // instance, so it must not share the default instance's masters or sweep its
 // lock files (launch finding R5-1). Its directory is named by the same
-// fingerprint `instance_identity` stamps on its workers.
+// fingerprint `legacy_instance_identity_for` computes.
 //
 // Hard-won: 5cd9c555: MJ_DATA_DIR-only daemons reused default-instance sockets and swept each other’s locks.
 func TestADataDirectoryOverrideGetsItsOwnSocketDirectory(t *testing.T) {
@@ -403,14 +403,14 @@ func TestADataDirectoryOverrideGetsItsOwnSocketDirectory(t *testing.T) {
 	if labDir == "/run/user/1000/mjolnir/default" {
 		t.Fatal(labDir)
 	}
-	if want := filepath.Join("/run/user/1000/mjolnir", InstanceIdentityFor("", lab)); labDir != want {
+	if want := filepath.Join("/run/user/1000/mjolnir", LegacyInstanceIdentityFor("", lab)); labDir != want {
 		t.Fatalf("%q != %q", labDir, want)
 	}
 	if labDir == defaultControlDir(runtimeDir, controlDirIdentity(nil, &otherLab)) {
 		t.Fatal("two labs share a directory")
 	}
 	// A named instance keeps its name whatever its data directory, as
-	// `instance_identity` does.
+	// `legacy_instance_identity_for` does.
 	if got := defaultControlDir(runtimeDir, controlDirIdentity(stringPointer("hel2"), &lab)); got != "/run/user/1000/mjolnir/hel2" {
 		t.Fatal(got)
 	}

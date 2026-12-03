@@ -317,8 +317,8 @@ func containerSecurityOpts(engine string) []string {
 	}
 }
 
-func containerRun(engine string, template *core.TargetsContainerTemplate, name string, sessionID string, additionalMounts []core.AdditionalMount, workspaceRoot string) (core.CommandSpec, error) {
-	args, err := containerRunArgs(engine, template, name, sessionID, additionalMounts, nil, workspaceRoot, true)
+func containerRun(engine string, template *core.TargetsContainerTemplate, name string, sessionID string, instance string, additionalMounts []core.AdditionalMount, workspaceRoot string) (core.CommandSpec, error) {
+	args, err := containerRunArgs(engine, template, name, sessionID, instance, additionalMounts, nil, workspaceRoot, true)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
@@ -415,11 +415,12 @@ func podmanContainerRun(
 	template *core.TargetsContainerTemplate,
 	name string,
 	sessionID string,
+	instance string,
 	additionalMounts []core.AdditionalMount,
 	ssh *core.SshTarget,
 	workspaceRoot string,
 ) (core.CommandSpec, error) {
-	return podmanContainerRunGated(template, name, sessionID, additionalMounts, ssh, workspaceRoot, LaunchImageGateExclusive)
+	return podmanContainerRunGated(template, name, sessionID, instance, additionalMounts, ssh, workspaceRoot, LaunchImageGateExclusive)
 }
 
 // imagePresenceCheck is the shell text that makes a creation report an
@@ -450,6 +451,7 @@ func podmanContainerRunGated(
 	template *core.TargetsContainerTemplate,
 	name string,
 	sessionID string,
+	instance string,
 	additionalMounts []core.AdditionalMount,
 	ssh *core.SshTarget,
 	workspaceRoot string,
@@ -459,7 +461,7 @@ func podmanContainerRunGated(
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
-	runArgs, err := containerRunArgs("podman", template, name, sessionID, additionalMounts, &workspace, workspaceRoot, true)
+	runArgs, err := containerRunArgs("podman", template, name, sessionID, instance, additionalMounts, &workspace, workspaceRoot, true)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
@@ -664,10 +666,11 @@ func dockerContainerRun(
 	template *core.TargetsContainerTemplate,
 	name string,
 	sessionID string,
+	instance string,
 	additionalMounts []core.AdditionalMount,
 	workspaceRoot string,
 ) (core.CommandSpec, error) {
-	runArgs, err := containerRunArgs("docker", template, name, sessionID, additionalMounts, nil, workspaceRoot, true)
+	runArgs, err := containerRunArgs("docker", template, name, sessionID, instance, additionalMounts, nil, workspaceRoot, true)
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
@@ -770,6 +773,7 @@ func containerRunArgs(
 	template *core.TargetsContainerTemplate,
 	name string,
 	sessionID string,
+	instance string,
 	additionalMounts []core.AdditionalMount,
 	podmanWorkspace *core.TargetsPodmanWorkspaceLocator,
 	workspaceRoot string,
@@ -795,7 +799,7 @@ func containerRunArgs(
 	}
 	args = append(args, containerPidsLimitArgs(engine, template)...)
 	args = append(args, "--detach", "--name", name)
-	args = append(args, managedResourceIdentityArgs(managedResourceKindContainer, sessionID)...)
+	args = append(args, managedResourceIdentityArgs(managedResourceKindContainer, sessionID, instance)...)
 	args = append(args, template.ExtraRunArgs...)
 	for _, capability := range containerCapabilities(engine) {
 		args = append(args, "--cap-add="+capability)

@@ -273,7 +273,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	// 1. Uncommitted reservation is released immediately on Drop.
 	{
 		candidates := []*ScheduledCandidate{makeCandidate("p1", 80)}
-		reservation, err := DrawAndReserve(telemetryStore, &candidates, core.ExecutionPolicyUnconstrained, PlacementChild, subtle, nil, nil, ranking, now)
+		reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, nil, ranking, now)
 		if err != nil || reservation == nil {
 			t.Fatalf("reservation: %v %v", reservation, err)
 		}
@@ -301,7 +301,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 			candidates := []*ScheduledCandidate{makeCandidate("p1", 3), makeCandidate("p2", 80)}
 			barrier.Done()
 			barrier.Wait()
-			reservation, err := DrawAndReserve(telemetryStore, &candidates, core.ExecutionPolicyUnconstrained, PlacementChild, subtle, nil, nil, PowerRankingSnapshotBaseline(), now)
+			reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, nil, PowerRankingSnapshotBaseline(), now)
 			if err != nil || reservation == nil {
 				t.Errorf("reservation: %v %v", reservation, err)
 				return
@@ -338,7 +338,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	// source, and rows with an older session creation timestamp.
 	moved := NewQuotaTelemetryStore()
 	candidates := []*ScheduledCandidate{makeCandidate("profile-b", 80)}
-	reservation, err := DrawAndReserve(moved, &candidates, core.ExecutionPolicyUnconstrained, PlacementChild, schedulerText("primary"), nil, nil, ranking, now)
+	reservation, err := DrawAndReserve(moved, &candidates, PlacementChild, schedulerText("primary"), nil, nil, ranking, now)
 	if err != nil || reservation == nil {
 		t.Fatalf("reservation: %v %v", reservation, err)
 	}
@@ -407,6 +407,33 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	// A selected hour inside an idle interval measured no growth, not an
 	// unknown.
 	expect(history, 3600, 7200, some(0, false))
+	gaps := []client.ProfileQuota{
+		week(0, 10, steady),
+		week(3600, 20, steady),
+		week(7200, 30, steady),
+		week(10_800, 40, steady),
+	}
+	expectSpans := func(history []client.ProfileQuota, spans [][2]int64, want measured) {
+		t.Helper()
+		got, ok := weeklyConsumptionInSpans(history, spans)
+		if !ok || got.BasisPoints != want.basisPoints || got.Partial != want.partial {
+			t.Fatalf("%v = (%+v, %v), want %+v", spans, got, ok, want)
+		}
+	}
+	expectSpans(gaps, [][2]int64{{T, T + 3600}, {T + 7200, T + 10_800}}, measured{2000, false})
+	expect(gaps, 0, 10_800, some(3000, false))
+	// A probe interval crossing the artificial boundary between adjacent
+	// selected hours covers both; it must not create a partial marker.
+	crossingBoundary := []client.ProfileQuota{week(0, 10, steady), week(7200, 30, steady)}
+	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 3600, T + 7200}}, measured{2000, false})
+	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 7200, T + 10_800}}, measured{1000, true})
+	empty := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1", CacheIdentity: nil, MonthlyPriceUsd: nil}}, nil)
+	if empty[0].ConsumedBasisPoints == nil || *empty[0].ConsumedBasisPoints != 0 {
+		t.Fatalf("an empty selection consumed %v", empty[0].ConsumedBasisPoints)
+	}
+	if empty[0].Partial {
+		t.Fatal("an empty selection is not partial")
+	}
 	// Spans no probe pair covers are unknown, whichever side they fall on.
 	expect(history, -10_000, -5_000, nil)
 	expect(history, 20_000, 30_000, nil)

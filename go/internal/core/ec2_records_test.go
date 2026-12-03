@@ -73,6 +73,7 @@ func TestContainerAndBareTargetsResolveThroughTheManagedIdentityKey(t *testing.T
 		ec2RecordsPodman("-i" + key),
 		{Kind: TargetsTargetLocatorSshNitro, SSH: ec2RecordsSSH("-o", "IdentitiesOnly=yes", "-i", key), ContainerID: "vm"},
 		{Kind: TargetsTargetLocatorSshBare, SSH: ec2RecordsSSH("-i", key), Workspace: "/w"},
+		{Kind: TargetsTargetLocatorSshHostBare, SSH: ec2RecordsSSH("-i", key), DataRoot: "/old"},
 	} {
 		found, ok := LookupEc2HostForLocatorIn(locator, root)
 		if !ok || !reflect.DeepEqual(found, expected) {

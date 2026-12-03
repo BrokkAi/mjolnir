@@ -459,6 +459,13 @@ type ConfirmationSuspendSession struct {
 	ChildWarningTitles  []string
 	Preflight           *core.SuspendPreflight
 	ViewingAllUntracked bool
+	// CanPrompt says whether the session can take a prompt asking it to fix
+	// its blockers (it is neither stopped nor lost).
+	CanPrompt bool
+	// ResolvingBlockers is set while Mjolnir fixes the safe blockers.
+	ResolvingBlockers bool
+	// ConfirmingHistoryOnly is the second step of a history-only suspend.
+	ConfirmingHistoryOnly bool
 }
 
 // ConfirmationInterruptWork is stop or restart asked for while the agent is
@@ -1862,6 +1869,50 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			}}
 		}
 	case ConfirmationSuspendSession:
+		if c.ConfirmingHistoryOnly {
+			switch index {
+			case 1:
+				d.CancelModal()
+				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true}}
+			case 0:
+				c.ConfirmingHistoryOnly = false
+				dialog := newConfirmDialog(c)
+				d.mode = ModeConfirm{&dialog}
+				return DashboardActionNone{}
+			}
+		}
+		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() && index != 0 {
+			fixable := preflight.HasAutoFixableBlockers()
+			promptIndex := 1
+			if fixable {
+				promptIndex = 2
+			}
+			switch {
+			case fixable && index == 1:
+				dialog := newConfirmDialog(ConfirmationSuspendSession{
+					SessionID:          c.SessionID,
+					RequestID:          c.RequestID,
+					ChildWarningTitles: c.ChildWarningTitles,
+					CanPrompt:          c.CanPrompt,
+					ResolvingBlockers:  true,
+				})
+				d.mode = ModeConfirm{&dialog}
+				return DashboardActionResolveSuspendBlockers{SessionID: c.SessionID, RequestID: c.RequestID}
+			case c.CanPrompt && index == promptIndex:
+				d.CancelModal()
+				return DashboardActionPromptSession{SessionID: c.SessionID, Text: core.FormatBlockerCleanupPrompt(preflight.Blockers)}
+			}
+			dialog := newConfirmDialog(ConfirmationSuspendSession{
+				SessionID:             c.SessionID,
+				RequestID:             c.RequestID,
+				Preflight:             preflight,
+				CanPrompt:             c.CanPrompt,
+				ChildWarningTitles:    c.ChildWarningTitles,
+				ConfirmingHistoryOnly: true,
+			})
+			d.mode = ModeConfirm{&dialog}
+			return DashboardActionNone{}
+		}
 		if index == 1 && c.Preflight != nil && !c.Preflight.HasBlockers() {
 			d.CancelModal()
 			consent := c.Preflight.ShownConsent()

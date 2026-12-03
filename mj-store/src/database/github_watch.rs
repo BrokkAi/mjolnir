@@ -578,6 +578,15 @@ pub fn first_github_watch_subscribed_session(owner: &str, repo: &str) -> Result<
     let c = open_reader(&database_path())?;
     Ok(c.query_row("SELECT session_id FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY session_id LIMIT 1",params![owner,repo],|r|r.get(0)).optional()?)
 }
+pub fn load_github_watch_repo_sessions(owner: &str, repo: &str) -> Result<Vec<String>> {
+    let c = open_reader(&database_path())?;
+    let mut st = c.prepare(
+        "SELECT DISTINCT session_id FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY session_id",
+    )?;
+    st.query_map(params![owner, repo], |r| r.get(0))?
+        .map(|r| r.map_err(Into::into))
+        .collect()
+}
 pub fn has_github_creator_subscription(owner: &str, repo: &str, number: i64) -> Result<bool> {
     let c = open_reader(&database_path())?;
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 AND role='creator')",params![owner,repo,number],|r|r.get(0))?)

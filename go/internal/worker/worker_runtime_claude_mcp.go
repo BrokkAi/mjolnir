@@ -22,7 +22,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -94,9 +93,11 @@ func claudeMCPRequired(value any, key string) (string, error) {
 }
 
 // claudeMCPTask is a spawned task that can be aborted (Rust's JoinHandle).
+// generation tells a wakeup it is still the current one.
 type claudeMCPTask struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	generation uint64
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func (t *claudeMCPTask) finished() bool {
@@ -109,9 +110,12 @@ func (t *claudeMCPTask) finished() bool {
 }
 
 type claudeMCPService struct {
-	root        string
-	cwd         string
+	cwd string
+	// runtimeMu guards environment and harness, which a committed reload
+	// updates.
+	runtimeMu   sync.Mutex
 	environment map[string]string
+	harness     core.HarnessKind
 	relay       *RelayCell
 	dispatch    *dispatchWakeChannel
 	ctx         context.Context
@@ -119,23 +123,44 @@ type claudeMCPService struct {
 
 	monitorsMu sync.Mutex
 	monitors   map[string]*claudeMCPMonitor
-	jobsMu     sync.Mutex
-	jobs       map[string]*claudeMCPJob
-	wakeupMu   sync.Mutex
-	wakeup     *claudeMCPTask
-	cronMu     sync.Mutex
-	cronTasks  []context.CancelFunc
+	// supervisors counts the monitor supervisors still running. A
+	// supervisor is added under monitorsMu while ctx is live, so Shutdown,
+	// which cancels ctx and then takes monitorsMu, waits for every one
+	// started (Rust kills the group when the runtime drops the task).
+	supervisors sync.WaitGroup
+	jobsMu      sync.Mutex
+	jobs        map[string]*claudeMCPJob
+	wakeupMu    sync.Mutex
+	wakeup      *claudeMCPTask
 }
 
-func (s *claudeMCPService) deliverWake(key, text string) {
-	key = key + "-" + claudeMCPID()
+func (s *claudeMCPService) environmentSnapshot() map[string]string {
+	s.runtimeMu.Lock()
+	defer s.runtimeMu.Unlock()
+	return maps.Clone(s.environment)
+}
+
+func (s *claudeMCPService) currentHarness() core.HarnessKind {
+	s.runtimeMu.Lock()
+	defer s.runtimeMu.Unlock()
+	return s.harness
+}
+
+func (s *claudeMCPService) deliverWake(key, text string) bool {
+	return s.deliverWakeWithKey(key+"-"+claudeMCPID(), text)
+}
+
+// deliverWakeWithKey reports whether the wake was delivered.
+func (s *claudeMCPService) deliverWakeWithKey(key, text string) bool {
 	guard := s.relay.Lock()
 	err := guard.DeliverAgentWake(core.ClaudeMCPServer, key, text)
 	guard.Unlock()
 	if err != nil {
 		slog.Error("utility wake delivery failed", "error", err)
+		return false
 	}
 	_ = s.dispatch.trySend()
+	return true
 }
 
 func (s *claudeMCPService) call(ctx context.Context, request core.ClaudeMcpRpcRequest) (any, error) {
@@ -214,7 +239,8 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		duration = minimum
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	task := &claudeMCPTask{cancel: cancel, done: make(chan struct{})}
+	generation := claudeMCPIDs.Add(1) - 1
+	task := &claudeMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(task.done)
 		timer := time.NewTimer(duration)
@@ -222,7 +248,33 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
-			s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt))
+			// Cancellation and replacement are decided under the same lock
+			// as this delivery, so a replaced wakeup never fires. A full
+			// mailbox keeps the wakeup pending and retries.
+			for {
+				delivered := func() bool {
+					s.wakeupMu.Lock()
+					defer s.wakeupMu.Unlock()
+					if s.wakeup == nil || s.wakeup.generation != generation {
+						return true
+					}
+					if s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt)) {
+						s.wakeup = nil
+						return true
+					}
+					return false
+				}()
+				if delivered {
+					return
+				}
+				backoff := time.NewTimer(time.Second)
+				select {
+				case <-s.ctx.Done():
+					backoff.Stop()
+					return
+				case <-backoff.C:
+				}
+			}
 		}
 	}()
 	s.wakeup = task
@@ -235,6 +287,61 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 	}, nil
 }
 
+// ClaudeMCPController owns whether the utility service runs: a committed
+// reload reconciles it with the new harness and session environment.
+type ClaudeMCPController struct {
+	root     string
+	cwd      string
+	relay    *RelayCell
+	dispatch *dispatchWakeChannel
+	mu       sync.Mutex
+	service  *ClaudeMCPShutdownGuard
+}
+
+func newClaudeMCPController(root, cwd string, relay *RelayCell, dispatch *dispatchWakeChannel) *ClaudeMCPController {
+	return &ClaudeMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch}
+}
+
+// reconcile starts, updates or stops the service for harness; it reports
+// whether the service runs.
+func (c *ClaudeMCPController) reconcile(harness core.HarnessKind, environment map[string]string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if core.ClaudeMcpCapabilitiesForHarness(harness).IsEmpty() {
+		c.service.Shutdown()
+		c.service = nil
+		return false, nil
+	}
+	if c.service != nil {
+		c.service.updateRuntime(harness, environment)
+		return true, nil
+	}
+	service, err := claudeMCPStartService(c.root, c.cwd, environment, harness, c.relay, c.dispatch)
+	if err != nil {
+		return false, err
+	}
+	c.service = service
+	return true, nil
+}
+
+// claudeMCPControllerGuard stops the controller's service when shut down
+// (Rust: Drop of ClaudeMcpControllerGuard).
+type claudeMCPControllerGuard struct {
+	controller *ClaudeMCPController
+}
+
+// Shutdown stops the service the controller runs. A nil guard does nothing.
+func (g *claudeMCPControllerGuard) Shutdown() {
+	if g == nil {
+		return
+	}
+	g.controller.mu.Lock()
+	service := g.controller.service
+	g.controller.service = nil
+	g.controller.mu.Unlock()
+	service.Shutdown()
+}
+
 // ClaudeMCPShutdownGuard owns the utility service; Shutdown (Rust: Drop)
 // stops it and removes its socket.
 type ClaudeMCPShutdownGuard struct {
@@ -243,6 +350,13 @@ type ClaudeMCPShutdownGuard struct {
 	stopped  chan struct{}
 	path     string
 	once     sync.Once
+}
+
+func (g *ClaudeMCPShutdownGuard) updateRuntime(harness core.HarnessKind, environment map[string]string) {
+	g.service.runtimeMu.Lock()
+	defer g.service.runtimeMu.Unlock()
+	g.service.environment = maps.Clone(environment)
+	g.service.harness = harness
 }
 
 // Shutdown stops the service, its monitors' process groups, its timers and
@@ -254,25 +368,22 @@ func (g *ClaudeMCPShutdownGuard) Shutdown() {
 	g.once.Do(func() {
 		s := g.service
 		s.cancel()
-		s.monitorsMu.Lock()
-		for _, monitor := range s.monitors {
-			monitor.cancel()
-			claudeMCPKill(monitor.pgid, syscall.SIGTERM)
-			claudeMCPKill(monitor.pgid, syscall.SIGKILL)
-		}
-		s.monitorsMu.Unlock()
 		s.wakeupMu.Lock()
 		if task := s.wakeup; task != nil {
 			s.wakeup = nil
 			task.cancel()
 		}
 		s.wakeupMu.Unlock()
-		s.cronMu.Lock()
-		for _, cancel := range s.cronTasks {
-			cancel()
+		s.jobsMu.Lock()
+		for _, job := range s.jobs {
+			job.task()
 		}
-		s.cronTasks = nil
-		s.cronMu.Unlock()
+		s.jobsMu.Unlock()
+		// Every monitor started before the cancellation kills and reaps its
+		// process group before Shutdown returns; none starts after it.
+		s.monitorsMu.Lock()
+		s.monitorsMu.Unlock()
+		s.supervisors.Wait()
 		g.listener.Close()
 		if err := os.Remove(g.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("unlink utility socket", "error", err)
@@ -280,8 +391,8 @@ func (g *ClaudeMCPShutdownGuard) Shutdown() {
 	})
 }
 
-// startClaudeMCPService binds the worker's utility socket and serves it.
-func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
+// claudeMCPStartService binds the worker's utility socket and serves it.
+func claudeMCPStartService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
 	path := filepath.Join(workerRoot, ClaudeMCPSocket)
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -296,9 +407,9 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &claudeMCPService{
-		root:        workerRoot,
 		cwd:         cwd,
 		environment: maps.Clone(environment),
+		harness:     harness,
 		relay:       relay,
 		dispatch:    dispatchWake,
 		ctx:         ctx,
@@ -309,9 +420,6 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 	guard := &ClaudeMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
 	go func() {
 		defer close(guard.stopped)
-		if err := claudeMCPCronReload(service); err != nil {
-			slog.Error("reload durable cron jobs failed", "error", err)
-		}
 		var clients sync.WaitGroup
 		defer clients.Wait()
 		for {
@@ -325,7 +433,7 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 			clients.Add(1)
 			go func() {
 				defer clients.Done()
-				if err := serveClaudeMCPClient(ctx, service, harness, stream); err != nil {
+				if err := serveClaudeMCPClient(ctx, service, stream); err != nil {
 					slog.Warn("utility RPC failed", "error", err)
 				}
 			}()
@@ -336,7 +444,7 @@ func startClaudeMCPService(workerRoot, cwd string, environment map[string]string
 
 // serveClaudeMCPClient answers one JSON-line request. The service's
 // cancellation drops the connection, as aborting Rust's client task does.
-func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, harness core.HarnessKind, stream *net.UnixConn) error {
+func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, stream *net.UnixConn) error {
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()
@@ -349,7 +457,7 @@ func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, harnes
 		return err
 	}
 	var result any
-	if core.ClaudeMcpCapabilitiesForHarness(harness).SupportsTool(request.Tool) {
+	if core.ClaudeMcpCapabilitiesForHarness(service.currentHarness()).SupportsTool(request.Tool) {
 		result, err = service.call(ctx, request)
 	} else {
 		err = errors.New("tool is not enabled for this harness")

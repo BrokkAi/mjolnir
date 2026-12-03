@@ -3092,12 +3092,18 @@ pub(crate) async fn interrupt_turn(args: SessionArgs) -> Result<()> {
 }
 
 pub(crate) async fn restart_session(args: SessionArgs) -> Result<()> {
-    let client = ApiClient::connect().await?;
-    let payload = client.restart_session(&args.session).await?;
+    let mut client = crate::daemon::connect_or_start().await?;
+    let receipt = client
+        .start_session_lifecycle(mj_client::daemon::SessionLifecycleRequest::Restart {
+            session_id: args.session.clone(),
+            acknowledge_container_recreation: false,
+        })
+        .await?;
+    client.wait_session_lifecycle(receipt).await?;
     match args.json {
-        true => print_json(&payload),
+        true => print_json(&serde_json::json!({ "session_id": args.session, "restarted": true })),
         false => {
-            println!("restarting agent for {}", args.session);
+            println!("restarted agent for {}", args.session);
             Ok(())
         }
     }

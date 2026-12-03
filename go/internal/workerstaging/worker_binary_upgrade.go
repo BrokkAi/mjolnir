@@ -102,7 +102,7 @@ func LiveStagingRegisterAndSweep(executor core.CommandExecutor, locator *core.Ta
 // liveStagingRegister registers name and returns every name live for the
 // session, this one included, in order, from the same locked view.
 func liveStagingRegister(sessionID, name string) (*LiveStaging, []string) {
-	key := liveStagingKey{dataDir: core.DataDir(), sessionID: sessionID}
+	key := liveStagingKey{dataDir: core.CurrentDataLayout().Root(), sessionID: sessionID}
 	liveStagings.mu.Lock()
 	defer liveStagings.mu.Unlock()
 	if liveStagings.names == nil {
@@ -348,7 +348,8 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 		return err
 	}
 
-	if locator.Kind != core.TargetsTargetLocatorAwsEc2 && locator.Kind != core.TargetsTargetLocatorSshBare {
+	if locator.Kind != core.TargetsTargetLocatorAwsEc2 && locator.Kind != core.TargetsTargetLocatorSshBare &&
+		locator.Kind != core.TargetsTargetLocatorSshHostBare {
 		return errors.New("managed harness policy requires a local bare, SSH-bare, or EC2 target")
 	}
 	ssh := locator.SSH
@@ -371,9 +372,15 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 			core.Text(core.Join(stagingName, "hel"))); err != nil {
 			return err
 		}
-		if _, err := targets.ExecuteChecked(executor,
-			core.SCPUpload(ssh, localConfig, stagingConfig, false).
-				WithPurpose("stage managed harness launch configuration")); err != nil {
+		var upload core.CommandSpec
+		if locator.Kind == core.TargetsTargetLocatorSshHostBare {
+			upload = core.SCPUpload(ssh, localConfig, core.PosixQuote(stagingConfig), false)
+			upload.Args = slices.Insert(upload.Args, 0, "-O")
+		} else {
+			upload = core.SCPUpload(ssh, localConfig, stagingConfig, false)
+		}
+		upload = upload.WithPurpose("stage managed harness launch configuration")
+		if _, err := targets.ExecuteChecked(executor, upload); err != nil {
 			return err
 		}
 		_, err := targets.ExecuteChecked(executor,

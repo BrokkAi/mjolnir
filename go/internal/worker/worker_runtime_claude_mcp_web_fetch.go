@@ -10,92 +10,41 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/jaytaylor/html2text"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// claudeMCPParseRadix is Rust's `u32::from_str_radix`: an optional `+` and
-// digits of the radix that fit.
-func claudeMCPParseRadix(text string, radix int) (rune, bool) {
-	digits := strings.TrimPrefix(text, "+")
-	if digits == "" || strings.HasPrefix(digits, "+") || strings.HasPrefix(digits, "-") {
-		return 0, false
-	}
-	value, err := strconv.ParseUint(digits, radix, 32)
-	if err != nil {
-		return 0, false
-	}
-	return rune(value), true
-}
+// claudeMCPHTMLEntityRestore undoes the base plugin's text transformer,
+// which writes `<`, `>` and `&` in text as `&lt;`, `&gt;` and `&amp;`; htmd
+// leaves them as they are. The base plugin replaces every `&` in text, so in
+// its output each `&` starts one of these three entities, and one
+// left-to-right pass over them restores the text exactly, whatever else it
+// holds. None of their characters is one the converter marks for Markdown
+// escaping, so the marks it adds between the two transformers leave them
+// whole.
+var claudeMCPHTMLEntityRestore = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
-// claudeMCPChar is Rust's `char::from_u32`.
-func claudeMCPChar(value rune) (rune, bool) {
-	if value > unicode.MaxRune || (value >= 0xD800 && value <= 0xDFFF) {
-		return 0, false
+// claudeMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
+// noscript and template skipped.
+func claudeMCPHTMLToMarkdown(html string) (string, error) {
+	conv := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin()))
+	for _, tag := range []string{"script", "style", "noscript", "template"} {
+		conv.Register.TagType(tag, converter.TagTypeRemove, converter.PriorityStandard)
 	}
-	return value, true
-}
-
-func claudeMCPEntities(text string) string {
-	var out strings.Builder
-	rest := text
-	for {
-		i := strings.IndexByte(rest, '&')
-		if i < 0 {
-			break
-		}
-		out.WriteString(rest[:i])
-		rest = rest[i:]
-		if end := strings.IndexByte(rest, ';'); end >= 0 && end < 16 {
-			entity := rest[1:end]
-			decoded, ok := rune(0), false
-			switch entity {
-			case "amp":
-				decoded, ok = '&', true
-			case "lt":
-				decoded, ok = '<', true
-			case "gt":
-				decoded, ok = '>', true
-			case "quot":
-				decoded, ok = '"', true
-			case "apos", "#39":
-				decoded, ok = '\'', true
-			case "nbsp":
-				decoded, ok = ' ', true
-			default:
-				var value rune
-				var parsed bool
-				if hex, found := strings.CutPrefix(entity, "#x"); found {
-					value, parsed = claudeMCPParseRadix(hex, 16)
-				} else if hex, found := strings.CutPrefix(entity, "#X"); found {
-					value, parsed = claudeMCPParseRadix(hex, 16)
-				}
-				if !parsed {
-					if decimal, found := strings.CutPrefix(entity, "#"); found {
-						value, parsed = claudeMCPParseRadix(decimal, 10)
-					}
-				}
-				if parsed {
-					decoded, ok = claudeMCPChar(value)
-				}
-			}
-			if ok {
-				out.WriteRune(decoded)
-				rest = rest[end+1:]
-				continue
-			}
-		}
-		out.WriteByte('&')
-		rest = rest[1:]
-	}
-	out.WriteString(rest)
-	return out.String()
+	// After the base plugin's transformer, which runs at PriorityStandard.
+	conv.Register.TextTransformer(func(_ converter.Context, content string) string {
+		return claudeMCPHTMLEntityRestore.Replace(content)
+	}, converter.PriorityStandard+10)
+	return conv.ConvertString(html)
 }
 
 func claudeMCPASCIILower(text string) string {
@@ -108,180 +57,9 @@ func claudeMCPASCIILower(text string) string {
 	return string(bytes)
 }
 
-func claudeMCPEndsWithSpace(text string) bool {
-	last, size := utf8.DecodeLastRuneInString(text)
-	return size > 0 && unicode.IsSpace(last)
-}
-
-// claudeMCPLines is Rust's `str::lines`.
-func claudeMCPLines(text string) []string {
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	for i, line := range lines {
-		lines[i] = strings.TrimSuffix(line, "\r")
-	}
-	return lines
-}
-
-func claudeMCPConvert(html string, markdown bool) string {
-	var out strings.Builder
-	rest := html
-	var skip *string
-	var links []string
-	pre := false
-	for rest != "" {
-		if strings.HasPrefix(rest, "<!--") {
-			if n := strings.Index(rest, "-->"); n >= 0 {
-				rest = rest[n+3:]
-			} else {
-				rest = ""
-			}
-			continue
-		}
-		if strings.HasPrefix(rest, "<") {
-			end := strings.IndexByte(rest, '>')
-			if end < 0 {
-				break
-			}
-			tag := rest[1:end]
-			lower := claudeMCPASCIILower(tag)
-			closing := strings.HasPrefix(lower, "/")
-			name := ""
-			if fields := strings.Fields(strings.TrimLeft(lower, "/")); len(fields) > 0 {
-				name = strings.TrimRight(fields[0], "/")
-			}
-			rest = rest[end+1:]
-			if skip != nil {
-				if closing && name == *skip {
-					skip = nil
-				}
-				continue
-			}
-			if slices.Contains([]string{"script", "style", "noscript", "template"}, name) &&
-				!closing && !strings.HasSuffix(strings.TrimRightFunc(tag, unicode.IsSpace), "/") {
-				hidden := name
-				skip = &hidden
-				continue
-			}
-			if markdown {
-				switch name {
-				case "h1", "h2", "h3", "h4", "h5", "h6":
-					out.WriteString("\n\n")
-					if !closing {
-						out.WriteString(strings.Repeat("#", int(name[1]-'0')))
-						out.WriteByte(' ')
-					}
-				case "a":
-					if closing {
-						if len(links) > 0 {
-							href := links[len(links)-1]
-							links = links[:len(links)-1]
-							out.WriteString("](" + href + ")")
-						}
-					} else if href, ok := claudeMCPAttribute(tag, "href"); ok {
-						links = append(links, claudeMCPEntities(href))
-						out.WriteByte('[')
-					}
-				case "li":
-					out.WriteByte('\n')
-					if !closing {
-						out.WriteString("- ")
-					}
-				case "pre":
-					out.WriteString("\n```\n")
-					pre = !closing
-				case "code":
-					if !pre {
-						out.WriteByte('`')
-					}
-				}
-			}
-			if slices.Contains([]string{"p", "div", "br", "tr", "ul", "ol"}, name) {
-				out.WriteByte('\n')
-			}
-			continue
-		}
-		end := strings.IndexByte(rest, '<')
-		if end < 0 {
-			end = len(rest)
-		}
-		if skip != nil {
-			rest = rest[end:]
-			continue
-		}
-		text := claudeMCPEntities(rest[:end])
-		if pre {
-			out.WriteString(text)
-		} else {
-			whitespace := claudeMCPEndsWithSpace(out.String())
-			for _, c := range text {
-				if unicode.IsSpace(c) {
-					if !whitespace {
-						out.WriteByte(' ')
-					}
-					whitespace = true
-				} else {
-					out.WriteRune(c)
-					whitespace = false
-				}
-			}
-		}
-		rest = rest[end:]
-	}
-	var clean strings.Builder
-	blank := false
-	for _, line := range claudeMCPLines(out.String()) {
-		line = strings.TrimRightFunc(line, unicode.IsSpace)
-		if line == "" {
-			if blank {
-				continue
-			}
-			blank = true
-		} else {
-			blank = false
-		}
-		clean.WriteString(line)
-		clean.WriteByte('\n')
-	}
-	return strings.TrimFunc(clean.String(), unicode.IsSpace)
-}
-
-func claudeMCPIsASCIISpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
-}
-
-func claudeMCPAttribute(tag, key string) (string, bool) {
-	lower := claudeMCPASCIILower(tag)
-	needle := key + "="
-	index := -1
-	for from := 0; ; {
-		found := strings.Index(lower[from:], needle)
-		if found < 0 {
-			break
-		}
-		at := from + found
-		if at > 0 && claudeMCPIsASCIISpace(tag[at-1]) {
-			index = at
-			break
-		}
-		from = at + len(needle)
-	}
-	if index < 0 {
-		return "", false
-	}
-	value := tag[index+len(key)+1:]
-	if strings.HasPrefix(value, "'") || strings.HasPrefix(value, `"`) {
-		quote := value[:1]
-		inner, _, _ := strings.Cut(value[1:], quote)
-		return inner, true
-	}
-	fields := strings.Fields(value)
-	if len(fields) == 0 {
-		return "", false
-	}
-	return fields[0], true
+// claudeMCPHTMLToText is html2text's plain rendering with no line width.
+func claudeMCPHTMLToText(html string) (string, error) {
+	return html2text.FromString(html, html2text.Options{})
 }
 
 // claudeMCPWebFetchRedirects is reqwest's `Policy::limited(10)`.
@@ -336,33 +114,24 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 	defer response.Body.Close()
 	finalURL := response.Request.URL.String()
 	contentType := response.Header.Get("Content-Type")
-	const limit = 5 * 1024 * 1024
-	var body []byte
-	truncated := false
-	buffer := make([]byte, 32*1024)
-	for {
-		n, readErr := response.Body.Read(buffer)
-		if n > 0 {
-			available := limit - len(body)
-			body = append(body, buffer[:min(available, n)]...)
-			if n > available {
-				truncated = true
-				break
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return nil, readErr
-		}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
 	}
-	raw := strings.ToValidUTF8(string(body), "�")
+	raw := core.LossyUTF8(body)
 	leading := claudeMCPASCIILower(strings.TrimLeftFunc(raw, unicode.IsSpace))
 	html := strings.Contains(contentType, "html") || strings.HasPrefix(leading, "<!doctype") || strings.HasPrefix(leading, "<html")
 	content := raw
 	if html && format != "raw" {
-		content = claudeMCPConvert(raw, format == "markdown")
+		var err error
+		if format == "markdown" {
+			content, err = claudeMCPHTMLToMarkdown(raw)
+		} else {
+			content, err = claudeMCPHTMLToText(raw)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	runes := []rune(content)
 	total := uint64(len(runes))
@@ -381,7 +150,7 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 		{Key: "url", Value: address},
 		{Key: "final_url", Value: finalURL},
 		{Key: "status", Value: int64(response.StatusCode)},
-		{Key: "status_text", Value: http.StatusText(response.StatusCode)},
+		{Key: "status_text", Value: claudeMCPCanonicalReasons[response.StatusCode]},
 		{Key: "content_type", Value: contentType},
 		{Key: "bytes", Value: int64(len(body))},
 		{Key: "duration_ms", Value: time.Since(started).Milliseconds()},
@@ -390,6 +159,74 @@ func claudeMCPWebFetch(ctx context.Context, arguments any) (any, error) {
 		{Key: "offset", Value: offset},
 		{Key: "next_offset", Value: nextOffset},
 		{Key: "total_chars", Value: total},
-		{Key: "truncated", Value: truncated || next < total},
+		{Key: "truncated", Value: next < total},
 	}, nil
+}
+
+// claudeMCPCanonicalReasons is the http crate's StatusCode::canonical_reason
+// table (http 1.4.1), which differs from Go's http.StatusText for 203, 413,
+// 414 and 416. An unlisted status has no reason ("").
+var claudeMCPCanonicalReasons = map[int]string{
+	100: "Continue",
+	101: "Switching Protocols",
+	102: "Processing",
+	103: "Early Hints",
+	200: "OK",
+	201: "Created",
+	202: "Accepted",
+	203: "Non Authoritative Information",
+	204: "No Content",
+	205: "Reset Content",
+	206: "Partial Content",
+	207: "Multi-Status",
+	208: "Already Reported",
+	226: "IM Used",
+	300: "Multiple Choices",
+	301: "Moved Permanently",
+	302: "Found",
+	303: "See Other",
+	304: "Not Modified",
+	305: "Use Proxy",
+	307: "Temporary Redirect",
+	308: "Permanent Redirect",
+	400: "Bad Request",
+	401: "Unauthorized",
+	402: "Payment Required",
+	403: "Forbidden",
+	404: "Not Found",
+	405: "Method Not Allowed",
+	406: "Not Acceptable",
+	407: "Proxy Authentication Required",
+	408: "Request Timeout",
+	409: "Conflict",
+	410: "Gone",
+	411: "Length Required",
+	412: "Precondition Failed",
+	413: "Payload Too Large",
+	414: "URI Too Long",
+	415: "Unsupported Media Type",
+	416: "Range Not Satisfiable",
+	417: "Expectation Failed",
+	418: "I'm a teapot",
+	421: "Misdirected Request",
+	422: "Unprocessable Entity",
+	423: "Locked",
+	424: "Failed Dependency",
+	425: "Too Early",
+	426: "Upgrade Required",
+	428: "Precondition Required",
+	429: "Too Many Requests",
+	431: "Request Header Fields Too Large",
+	451: "Unavailable For Legal Reasons",
+	500: "Internal Server Error",
+	501: "Not Implemented",
+	502: "Bad Gateway",
+	503: "Service Unavailable",
+	504: "Gateway Timeout",
+	505: "HTTP Version Not Supported",
+	506: "Variant Also Negotiates",
+	507: "Insufficient Storage",
+	508: "Loop Detected",
+	510: "Not Extended",
+	511: "Network Authentication Required",
 }

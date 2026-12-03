@@ -509,6 +509,85 @@ func TestSizedBandsEncodeEachStatesMinimumAndCap(t *testing.T) {
 	}
 }
 
+// The Standard Notifications band is content-independent: no card, a
+// one-line card, a long card and a form card all leave the band, and
+// therefore the transcript and every other band, at the same height.
+func TestStandardNotificationsHeightDoesNotDependOnCards(t *testing.T) {
+	plainChat := func() *chat.ActiveChat {
+		fixture := client.NewReplacementSessionTestFixture("session-1", 1)
+		return chat.ActiveChatOpen(
+			fixture.Stopped,
+			"hel",
+			nil,
+			fixture.Control,
+			chat.SessionHeaderIdentity{},
+			"",
+			chat.NewNotices(),
+		)
+	}
+	type heights struct{ notifications, transcript int }
+	geometry := func(dashboard *DashboardState, active *chat.ActiveChat) heights {
+		t.Helper()
+		chats := map[string]*chat.ActiveChat{"session-1": active}
+		combinedDraw(120, 44, func(frame *chat.Frame) {
+			renderCombinedForTest(frame, dashboard, chats, map[PaneId]string{}, false)
+		})
+		if dashboard.notificationsArea == nil {
+			t.Fatal("rendered notifications pane")
+		}
+		transcript, ok := dashboard.focusedTranscriptArea()
+		if !ok {
+			t.Fatal("rendered transcript")
+		}
+		return heights{dashboard.notificationsArea.Dy(), transcript.Dy()}
+	}
+	message := func(dashboard *DashboardState, text string) {
+		details := dashboard.sessionDetails.Mut()
+		if *details == nil {
+			*details = map[string]*SessionDetail{}
+		}
+		if (*details)["session-1"] == nil {
+			(*details)["session-1"] = &SessionDetail{}
+		}
+		(*details)["session-1"].lastAgentMessage = &text
+	}
+	noCards := dashboardWithSession(runningSession())
+	empty := geometry(noCards, plainChat())
+
+	oneLine := dashboardWithSession(runningSession())
+	serveAttention(oneLine, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	message(oneLine, "Ship it?")
+	if got := geometry(oneLine, plainChat()); got != empty {
+		t.Fatalf("one-line card %+v, no cards %+v", got, empty)
+	}
+
+	long := dashboardWithSession(runningSession())
+	serveAttention(long, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	lines := make([]string, 0, 30)
+	for index := 1; index <= 30; index++ {
+		lines = append(lines, fmt.Sprintf("Question line %d", index))
+	}
+	message(long, strings.Join(lines, "\n"))
+	if got := geometry(long, plainChat()); got != empty {
+		t.Fatalf("long card %+v, no cards %+v", got, empty)
+	}
+
+	form := dashboardWithSession(runningSession())
+	serveAttention(form, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	request := question("session-1")
+	(*form.sessionDetails.Mut())["session-1"].pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(form, "session-1", nil, &request)
+	formActive, _ := formChat("session-1", request)
+	if got := geometry(form, formActive); got != empty {
+		t.Fatalf("form card %+v, no cards %+v", got, empty)
+	}
+
+	// The fixed band is the clamped proportional cap.
+	if empty.notifications != 44/4 {
+		t.Fatalf("notifications height %d", empty.notifications)
+	}
+}
+
 func TestAllocationReportsTheDynamicStateMinimum(t *testing.T) {
 	fixed := func(height int) PaneBand {
 		return PaneBand{minimum: height, full: height, cap: height}
@@ -519,7 +598,7 @@ func TestAllocationReportsTheDynamicStateMinimum(t *testing.T) {
 		fixed(1),
 		fixed(1),
 		fixed(1),
-		3,
+		UpperNeeds{desiredPrompt: 3, sidebarFloor: 0},
 		[4]supportPaneSize{
 			{SupportPaneSessions, core.PaneSizeMinimized},
 			{SupportPaneTargets, core.PaneSizeMinimized},
@@ -781,7 +860,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		{SupportPaneQuota, core.PaneSizeStandard},
 		{SupportPaneNotifications, core.PaneSizeStandard},
 	}
-	fits, ok := allocateCombinedHeights(40, band(12, 10), band(15, 15), band(8, 8), band(3, 3), 6, sizes).(CombinedAllocationFits)
+	fits, ok := allocateCombinedHeights(40, band(12, 10), band(15, 15), band(8, 8), band(3, 3), UpperNeeds{desiredPrompt: 6, sidebarFloor: 0}, sizes).(CombinedAllocationFits)
 	if !ok {
 		t.Fatal("40 rows should fit")
 	}

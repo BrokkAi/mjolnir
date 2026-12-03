@@ -183,7 +183,6 @@ impl DashboardState {
     }
 
     pub fn go_launch_action(&mut self, workspace_id: String, recipe: GoRecipe) -> DashboardAction {
-        let oracle = self.state.last_oracle_choice_for(&recipe.profile_id);
         // Normalize explicit choices from old recipes and let admission resolve omission.
         let profile = self.config.profiles.get(&recipe.profile_id);
         let subagents = recipe.subagents.map(|policy| match profile {
@@ -208,7 +207,7 @@ impl DashboardState {
             project_directory: recipe.project_directory,
             create_managed_worktree: recipe.create_managed_worktree,
             subagents,
-            oracle: Some(oracle),
+            oracle: None,
             oracle_choice: None,
             review: self
                 .simple_mode

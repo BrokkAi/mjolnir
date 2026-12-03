@@ -2029,15 +2029,29 @@ func TestLegacyIdleSnapshotDoesNotInventAnIdleStart(t *testing.T) {
 	}
 }
 
-func TestHiddenContextWaitsForAPromptAndSurvivesAnInterruption(t *testing.T) {
+// Hard-won: 6c4e6adcf: checkpoint restore lost a pending parked Move handoff before its first prompt.
+func TestRestoredPromptContextWaitsForAPromptAndSurvivesAnInterruption(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	installed := relay.Handle(relayRequest("install-context", core.RelayRequestInstallPromptContext{
-		Text: "<hel-background>memory</hel-background>",
-	}))
-	if _, ok := rtOkPayload(t, installed).(core.RelayResponsePayloadPromptContextInstalled); !ok {
-		t.Fatalf("unexpected install response %#v", installed.Body)
+	text := "<hel-background>memory</hel-background>"
+	seed := core.RestoredRelaySeed{
+		PendingPromptContext: rtString(text),
+		CommandLedger:        nil,
+		NotificationStack:    nil,
+		EventFrontier:        0,
+		EventFrontierDigest:  core.RelayEventGenesisDigest,
+		QueuedPrompts:        []core.CanonicalQueuedPrompt{},
+		NativeSessionUnused:  false,
+		Mailbox:              nil,
+		NativeUseEvidence:    nil,
 	}
+	encoded, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(core.RestoredRelaySeedPath(temp), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 
 	submitRelay(relay, "configure-first", core.RelayCommandSetConfig{Key: "model", Value: "default"})
 	config := rtMust(relay.ClaimPendingCommands(true))
@@ -2051,12 +2065,37 @@ func TestHiddenContextWaitsForAPromptAndSurvivesAnInterruption(t *testing.T) {
 	first := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, first[0].HiddenPromptContext, rtString("<hel-background>memory</hel-background>"))
 	rtEqual(t, first[0].Command, prompt("do it"))
+	submitRelay(relay, "during-prompt-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("claimed during the prompt %#v", claimed)
+	}
 	rtMust(relay.RecordCommandInterrupted("first-prompt", core.OutcomeReasonRuntimeFailure, "restart"))
+	barrier := rtMust(relay.ClaimPendingCommands(true))
+	if len(barrier) == 0 {
+		t.Fatal("the barrier is not claimed after the interruption")
+	}
+	rtEqual(t, barrier[0].CommandID, "during-prompt-barrier")
+	rtMust(relay.RecordCheckpointReady("during-prompt-barrier"))
+	cut := relay.OperationalState().CheckpointReady
+	if cut == nil {
+		t.Fatal("the checkpoint is not ready")
+	}
+	_, pendingContext, refusal := relay.checkpointNativeUse("during-prompt-barrier", cut)
+	if refusal != "" {
+		t.Fatal(refusal)
+	}
+	rtEqual(t, pendingContext, rtString(text))
+
+	// Reopening recovers the ownerless barrier and uses the live snapshot,
+	// even with the old seed still on disk.
+	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 
 	submitRelay(relay, "second-prompt", prompt("continue"))
 	second := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, second[0].HiddenPromptContext, rtString("<hel-background>memory</hel-background>"))
 	rtMust(relay.RecordCommandCompleted("second-prompt", rtPromptOutcome("end_turn")))
+
+	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 
 	submitRelay(relay, "third-prompt", prompt("again"))
 	third := rtMust(relay.ClaimPendingCommands(true))
@@ -8469,6 +8508,13 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "native-use-cut"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-cut-1"}))
+	context := strings.Repeat("escaped \"hidden\" notes\n", 4096)
+	if len(context) <= 64*1024 {
+		t.Fatalf("context is %d bytes", len(context))
+	}
+	if err := relay.InstallPromptContext(context); err != nil {
+		t.Fatal(err)
+	}
 	barrierID := "barrier-native-use"
 	cut := readyCheckpoint(relay, barrierID)
 	response := relay.Handle(relayRequest("read-native-use", core.RelayRequestReadCheckpointNativeUse{
@@ -8487,6 +8533,12 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	rtEqual(t, evidence.Version, uint32(1))
 	rtEqual(t, evidence.NativeSessionID, "native-cut-1")
 	rtEqual(t, evidence.Usage, core.NativeSessionUseUnused)
+	if answer.PendingPromptContext == nil || *answer.PendingPromptContext != context {
+		t.Fatal("the pending prompt context did not come back at the cut")
+	}
+	if answer.NextContextOffset != nil {
+		t.Fatalf("next context offset %d", *answer.NextContextOffset)
+	}
 
 	// Wrong barrier ID is refused.
 	refused := relay.Handle(relayRequest("read-native-use-refused", core.RelayRequestReadCheckpointNativeUse{
@@ -8495,6 +8547,81 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	}))
 	if _, isError := refused.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("off-cut read was not refused: %#v", refused.Body)
+	}
+
+	beyond := uint64(len(context)) + 1
+	refused = relay.Handle(relayRequest("invalid-offset", core.RelayRequestReadCheckpointNativeUse{
+		BarrierCommandID:     barrierID,
+		Cut:                  cut,
+		PendingContextOffset: &beyond,
+	}))
+	if failure, isError := refused.Body.(core.RelayResponseBodyError); !isError || failure.Error.Code != core.RelayErrorCodeInvalidRequest {
+		t.Fatalf("an offset past the context was not refused as invalid: %#v", refused.Body)
+	}
+
+	// Native-use evidence also changes without a journal event.
+	rtNoErr(relay.MarkNativeSessionUsed())
+	refused = relay.Handle(relayRequest("evidence-changed", core.RelayRequestReadCheckpointNativeUse{
+		BarrierCommandID: barrierID,
+		Cut:              cut,
+	}))
+	if _, isError := refused.Body.(core.RelayResponseBodyError); !isError {
+		t.Fatalf("a read after the evidence changed was not refused: %#v", refused.Body)
+	}
+
+	// A checkpoint-only worker first recovers an interrupted in-flight
+	// prompt, detaching its context before it can make a fresh cut.
+	recoveredRoot := t.TempDir()
+	source := rtMust(DurableRelayOpen(recoveredRoot, session, "source"))
+	if err := source.InstallPromptContext("interrupted handoff"); err != nil {
+		t.Fatal(err)
+	}
+	submitRelay(source, "interrupted-prompt", prompt("start"))
+	rtEqual(t, rtMust(source.ClaimPendingCommands(true))[0].HiddenPromptContext, rtString("interrupted handoff"))
+	recovered := rtMust(DurableRelayOpenForCheckpoint(recoveredRoot, session, "checkpoint-only"))
+	if pending := recovered.snapshot.PendingPromptContext; pending != nil {
+		t.Fatalf("recovered context %#v", pending)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(recovered.snapshot.FrozenPromptContexts)), "interrupted handoff") {
+		t.Fatalf("frozen contexts %#v", recovered.snapshot.FrozenPromptContexts)
+	}
+	submitRelay(recovered, "recovered-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
+	if err := recovered.DispatchCheckpointOnly(); err != nil {
+		t.Fatal(err)
+	}
+	recoveredCut := recovered.OperationalState().CheckpointReady
+	if recoveredCut == nil {
+		t.Fatal("the checkpoint-only barrier is not ready")
+	}
+	response = recovered.Handle(relayRequest("read-recovered-context", core.RelayRequestReadCheckpointNativeUse{
+		BarrierCommandID: "recovered-barrier",
+		Cut:              *recoveredCut,
+	}))
+	ok, isOk = response.Body.(core.RelayResponseBodyOk)
+	answer, isNativeUse = ok.Payload.(core.RelayResponsePayloadCheckpointNativeUse)
+	if !isOk || !isNativeUse || answer.PendingPromptContext != nil {
+		t.Fatalf("unexpected recovered response: %#v", response.Body)
+	}
+	recoveredCut = recovered.OperationalState().CheckpointReady
+	if recoveredCut == nil {
+		t.Fatal("the checkpoint-only barrier is not ready")
+	}
+	response = recovered.Handle(relayRequest("read-recovered-frozen-context", core.RelayRequestReadCheckpointQuotaInput{
+		BarrierCommandID: "recovered-barrier",
+		Cut:              *recoveredCut,
+		Offset:           0,
+	}))
+	ok, isOk = response.Body.(core.RelayResponseBodyOk)
+	page, isQuotaInput := ok.Payload.(core.RelayResponsePayloadCheckpointQuotaInput)
+	if !isOk || !isQuotaInput || page.NextOffset != nil {
+		t.Fatalf("missing frozen context page: %#v", response.Body)
+	}
+	var input core.CanonicalQuotaInput
+	if err := json.Unmarshal([]byte(page.Page), &input); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(input.FrozenPromptContexts)), "interrupted handoff") {
+		t.Fatalf("frozen contexts %#v", input.FrozenPromptContexts)
 	}
 }
 

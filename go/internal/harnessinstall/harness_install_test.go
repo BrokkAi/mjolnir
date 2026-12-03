@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,12 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 )
+
+// This package's tests choose the baked harness root themselves (Rust's
+// cfg(test) in baked_harness_store_root).
+func init() {
+	bakedHarnessRootForTests = true
+}
 
 // harnessTestExecutable installs body as an executable stand-in at path.
 func harnessTestExecutable(t *testing.T, path, body string) {
@@ -392,7 +399,7 @@ func TestAntigravityArchiveIsVerifiedBeforeExtractingTheNativeEntrypoint(t *test
 	if err := os.Mkdir(failed, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	platform["sha256"] = "wrong"
+	platform["sha256"] = strings.Repeat("0", 64)
 	err = installAntigravityFromMetadata(context.Background(), failed, map[string]string{}, metadata)
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatal(err)
@@ -1026,7 +1033,7 @@ func TestMissingNodeIsDownloadedVerifiedAndPrependedOnce(t *testing.T) {
 	runtime.Release()
 
 	firstPath := environment["PATH"]
-	runtime, err = installManagedNode(context.Background(), root, environment, metadata)
+	runtime, err = installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1081,7 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 	ctx := core.WithPreparationCancellation(context.Background(), token)
 	result := make(chan error, 1)
 	go func() {
-		runtime, err := installManagedNode(ctx, root, cancelledEnvironment, metadata)
+		runtime, err := installManagedNode(ctx, root, cancelledEnvironment, metadata, core.NodeMinimumVersion)
 		if runtime != nil {
 			runtime.Release()
 		}
@@ -1101,7 +1108,7 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 		t.Fatal("cancelled install published")
 	}
 
-	runtime, err := installManagedNode(context.Background(), root, environment, metadata)
+	runtime, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1142,7 @@ func TestCancellingTheCachedNodeProbeKeepsTheCache(t *testing.T) {
 	ctx := core.WithPreparationCancellation(context.Background(), token)
 	result := make(chan error, 1)
 	go func() {
-		runtime, err := installManagedNode(ctx, root, environment, metadata)
+		runtime, err := installManagedNode(ctx, root, environment, metadata, core.NodeMinimumVersion)
 		if runtime != nil {
 			runtime.Release()
 		}
@@ -1209,7 +1216,7 @@ func TestCorruptCachedNodeIsRepairedFromTheVerifiedArchive(t *testing.T) {
 	}
 	lease.Close()
 
-	runtime, err := installManagedNode(context.Background(), root, environment, metadata)
+	runtime, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1235,7 +1242,7 @@ func TestManagedNodeChecksumFailureNeverPublishesAnInstall(t *testing.T) {
 	harnessTestPlatform(t, metadata)["sha256"] = strings.Repeat("0", 64)
 	root := filepath.Join(temp, "node")
 
-	_, err := installManagedNode(context.Background(), root, environment, metadata)
+	_, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatal(err)
@@ -1267,7 +1274,7 @@ func TestConcurrentFirstUsePublishesOneManagedNodeInstall(t *testing.T) {
 			defer done.Done()
 			environment := maps2Clone(environment)
 			start.Wait()
-			runtimes[index], errs[index] = installManagedNode(context.Background(), root, environment, metadata)
+			runtimes[index], errs[index] = installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
 		}()
 	}
 	start.Done()
@@ -1701,7 +1708,7 @@ func TestReleasedManagedInstallIsCollectedWhileAnUnrelatedChildWaitsToExec(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	install := filepath.Dir(managed.LeasePath)
+	install := filepath.Dir(*managed.LeasePath)
 	unrelated := exec.Command("/bin/sh", "-c", "read line")
 	unrelated.ExtraFiles = []*os.File{managed.lease.File()}
 	stdin, err := unrelated.StdinPipe()
@@ -1743,11 +1750,11 @@ func TestSupervisorLeaseClosesTheWorkerShutdownGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	supervisor, err := AcquireSupervisorLease(managed.LeasePath)
+	supervisor, err := AcquireSupervisorLease(*managed.LeasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leasePath := managed.LeasePath
+	leasePath := *managed.LeasePath
 	managed.Release()
 
 	exclusive, err := openLock(leasePath)
@@ -1931,7 +1938,7 @@ func TestAntigravityRealInstallIsConcurrentReusableAndKeepsItsLease(t *testing.T
 	if !output.Status.Success() || strings.TrimSpace(string(output.Stdout)) != core.AntigravityVersion {
 		t.Fatalf("%v %q", output.Status, output.Stdout)
 	}
-	root := filepath.Join(first.Managed.CacheRoot, "antigravity")
+	root := filepath.Join(*first.Managed.CacheRoot, "antigravity")
 	if err := gcHarnessRoot(root, "a-newer-pin"); err != nil {
 		t.Fatal(err)
 	}
@@ -1988,5 +1995,440 @@ func TestMuseRealInstallIsVerifiedConcurrentAndReusable(t *testing.T) {
 	harnessTestRunChecked(t, exec.Command(first.Environment["MUSE_CLI"], "--version"), "verify installed Muse executable")
 	if !EntrypointIsExecutable(first.Environment["MUSE_CLI"]) {
 		t.Fatal("Muse not executable")
+	}
+}
+
+func TestLegacyDshLaunchUpgradesUnderAmbientAndManagedPolicies(t *testing.T) {
+	policy := core.ExecutionPolicyConfiguredApprovals
+	legacy := []string{"-c", core.LegacyDshACPLaunchScript()}
+	currentCommand, currentArgs := core.FallbackLaunch(core.HarnessKindDsh, policy)
+	for _, runtimePolicy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyAmbient, core.HarnessRuntimePolicyManaged} {
+		for _, args := range [][]string{legacy, currentArgs} {
+			located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", args, map[string]string{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if located.Command != currentCommand || !slices.Equal(located.Args, currentArgs) || located.Managed != nil {
+				t.Fatalf("%v: %s %q", runtimePolicy, located.Command, located.Args)
+			}
+		}
+		custom := []string{"-c", "exec custom-dsh"}
+		located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", custom, map[string]string{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(located.Args, custom) {
+			t.Fatalf("%q", located.Args)
+		}
+	}
+}
+
+func TestCollectedWritableHarnessUsesBakedAfterWaitingForInstallerLock(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	baked := filepath.Join(root, "baked")
+	kind := core.HarnessKindOpenCode
+	selected := core.Pin(kind)
+	for _, parent := range []string{cache, filepath.Join(baked, "harnesses")} {
+		harnessTestCompleteFake(t, filepath.Join(parent, kind.ID()), kind, selected.InstallID, selected.Entrypoint)
+	}
+	install := core.ManagedHarnessInstallDir(cache, kind)
+	lockHandle, err := openLock(filepath.Join(cache, kind.ID(), installLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockFile(context.Background(), lockHandle, false, "test installer lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{"MJ_TEST_BAKED_HARNESS_ROOT": baked}
+	type result struct {
+		managed *ManagedHarness
+		err     error
+	}
+	resolving := make(chan result, 1)
+	go func() {
+		managed, err := resolveAtAsync(context.Background(), cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+		resolving <- result{managed, err}
+	}()
+	// The resolver checked the complete writable cache and waits on the
+	// held installer lock.
+	select {
+	case got := <-resolving:
+		t.Fatalf("the resolver did not wait for the installer lock: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.RemoveAll(install); err != nil {
+		t.Fatal(err)
+	}
+	lock.Drop()
+	got := <-resolving
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer got.managed.Release()
+	if got.managed.Entrypoint != filepath.Join(core.BakedHarnessInstallDir(baked, kind), selected.Entrypoint) ||
+		got.managed.LeasePath != nil || got.managed.CacheRoot != nil {
+		t.Fatalf("%+v", got.managed)
+	}
+	if _, err := os.Stat(install); !os.IsNotExist(err) {
+		t.Fatal("the collected cache was reinstalled")
+	}
+}
+
+func TestBakedHarnessesPreserveWritableCacheAndLaunchOverrides(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	baked := filepath.Join(root, "baked")
+	environment := harnessTestFakeNodeTools(t, root, filepath.Join(root, "installs"))
+	environment["HOME"] = filepath.Join(root, "home")
+	environment["MJ_TEST_BAKED_HARNESS_ROOT"] = baked
+	environment["XDG_CACHE_HOME"] = filepath.Join(root, "xdg")
+	environment[core.HarnessKindAntigravity.HomeEnv()] = filepath.Join(root, "agy-home")
+	ctx := context.Background()
+	exists := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	for _, check := range []struct {
+		kind     core.HarnessKind
+		variable string
+	}{
+		{core.HarnessKindCodex, "CODEX_PATH"},
+		{core.HarnessKindClaude, "CLAUDE_CODE_EXECUTABLE"},
+		{core.HarnessKindMuse, "MUSE_CLI"},
+		{core.HarnessKindOpenCode, "OPENCODE_DISABLE_AUTOUPDATE"},
+		{core.HarnessKindAntigravity, "AGY_CLI_DISABLE_AUTO_UPDATE"},
+	} {
+		kind := check.kind
+		selected := core.Pin(kind)
+		harnessTestCompleteFake(t, filepath.Join(baked, "harnesses", kind.ID()), kind, selected.InstallID, selected.Entrypoint)
+		dir := core.BakedHarnessInstallDir(baked, kind)
+		if err := os.Remove(filepath.Join(dir, core.LeaseFile)); err != nil {
+			t.Fatal(err)
+		}
+		if kind == core.HarnessKindMuse {
+			harnessTestExecutable(t, filepath.Join(dir, "node_modules/.bin/muse-acp"), "#!/bin/sh\nexit 0\n")
+		}
+		command, args := core.FallbackLaunch(kind, core.ExecutionPolicyConfiguredApprovals)
+		for _, policy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyManaged, core.HarnessRuntimePolicyAmbient} {
+			located, err := Locate(ctx, policy, kind, core.ExecutionPolicyConfiguredApprovals, command, args, environment)
+			if err != nil {
+				t.Fatalf("%s %v: %v", kind, policy, err)
+			}
+			if located.Entrypoint == nil || *located.Entrypoint != filepath.Join(dir, selected.Entrypoint) {
+				t.Fatalf("%s %v: entrypoint %v", kind, policy, located.Entrypoint)
+			}
+			if located.Managed == nil || located.Managed.LeasePath != nil {
+				t.Fatalf("%s %v: a baked install took a lease", kind, policy)
+			}
+			located.Managed.Release()
+		}
+		managed, err := resolveAtAsync(ctx, cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if managed.Entrypoint != filepath.Join(dir, selected.Entrypoint) {
+			t.Fatalf("%s: entrypoint %s", kind, managed.Entrypoint)
+		}
+		if _, ok := managed.Environment[check.variable]; !ok {
+			t.Fatalf("%s: environment %v lacks %s", kind, managed.Environment, check.variable)
+		}
+		if managed.LeasePath != nil || managed.CacheRoot != nil {
+			t.Fatalf("%s: a baked install named a lease or cache", kind)
+		}
+		if exists(cache) || exists(filepath.Join(root, "xdg")) || exists(filepath.Join(dir, core.LeaseFile)) {
+			t.Fatalf("%s: a baked install wrote a cache or lease", kind)
+		}
+		if kind == core.HarnessKindMuse && managed.Command != filepath.Join(dir, "node_modules/.bin/muse-acp") {
+			t.Fatalf("Muse command %s", managed.Command)
+		}
+		managed.Release()
+		for _, relative := range []bool{false, true} {
+			noCache := maps.Clone(environment)
+			delete(noCache, "HOME")
+			delete(noCache, "XDG_CACHE_HOME")
+			if relative {
+				noCache["XDG_CACHE_HOME"] = "relative-cache"
+			}
+			resolved, err := resolveWithEnvironment(ctx, kind, core.ExecutionPolicyConfiguredApprovals, noCache)
+			if err != nil {
+				t.Fatalf("%s without a cache: %v", kind, err)
+			}
+			if resolved.Entrypoint != filepath.Join(dir, selected.Entrypoint) || resolved.LeasePath != nil || resolved.CacheRoot != nil {
+				t.Fatalf("%s without a cache: %+v", kind, resolved)
+			}
+			resolved.Release()
+			delete(noCache, "MJ_TEST_BAKED_HARNESS_ROOT")
+			want := "HOME or XDG_CACHE_HOME"
+			if relative {
+				want = "must be absolute"
+			}
+			if _, err := resolveWithEnvironment(ctx, kind, core.ExecutionPolicyConfiguredApprovals, noCache); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s without a cache or baked install: %v", kind, err)
+			}
+		}
+		harnessTestCompleteFake(t, filepath.Join(cache, kind.ID()), kind, selected.InstallID, selected.Entrypoint)
+		writable, err := resolveAtAsync(ctx, cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if writable.Entrypoint != filepath.Join(core.ManagedHarnessInstallDir(cache, kind), selected.Entrypoint) || writable.LeasePath == nil {
+			t.Fatalf("%s: the writable cache did not win: %s", kind, writable.Entrypoint)
+		}
+		writable.Release()
+		cached := core.ManagedHarnessInstallDir(cache, kind)
+		if err := os.Remove(filepath.Join(cached, core.ManifestFile)); err != nil {
+			t.Fatal(err)
+		}
+		incomplete, err := resolveAtAsync(ctx, cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if incomplete.Entrypoint != filepath.Join(dir, selected.Entrypoint) || incomplete.LeasePath != nil || incomplete.CacheRoot != nil {
+			t.Fatalf("%s: an incomplete cache won over the baked install: %s", kind, incomplete.Entrypoint)
+		}
+		if exists(filepath.Join(cached, core.ManifestFile)) {
+			t.Fatalf("%s: the incomplete cache was repaired", kind)
+		}
+		incomplete.Release()
+		if err := os.RemoveAll(cache); err != nil {
+			t.Fatal(err)
+		}
+		if kind == core.HarnessKindCodex {
+			stale, err := json.Marshal(core.ManagedHarnessManifestForInstall(kind, "stale"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, core.ManifestFile), stale, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			fallback, err := resolveAtAsync(ctx, cache, kind, core.ExecutionPolicyConfiguredApprovals, environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fallback.LeasePath == nil || fallback.Entrypoint != filepath.Join(core.ManagedHarnessInstallDir(cache, kind), selected.Entrypoint) {
+				t.Fatalf("a stale baked install was used: %s", fallback.Entrypoint)
+			}
+			fallback.Release()
+			if err := os.RemoveAll(cache); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestNpmCacheIsTemporaryOnSuccessAndFailure(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	staging := filepath.Join(root, "staging")
+	if err := os.Mkdir(staging, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	harnessTestExecutable(t, filepath.Join(bin, "npm"), `#!/bin/sh
+case "$npm_config_cache" in */.install-npm-cache-*) ;; *) exit 72 ;; esac
+mkdir -p "$npm_config_cache/_cacache"
+if [ "$1" = install-scripts ]; then
+    echo "$npm_config_cache" >> "$MJ_CACHE_RECEIPT"
+    echo '{"allowScripts":[]}'
+    exit 0
+fi
+[ "$1" = ci ] && [ "$5" = --cache ] && [ "$6" = "$npm_config_cache" ] || exit 71
+echo "$npm_config_cache" > "$MJ_CACHE_RECEIPT"
+exit "$MJ_NPM_STATUS"
+`)
+	for _, status := range []string{"0", "1"} {
+		environment := map[string]string{
+			"PATH":             bin + ":/usr/bin:/bin",
+			"MJ_CACHE_RECEIPT": filepath.Join(root, "receipt"),
+			"MJ_NPM_STATUS":    status,
+			"npm_config_cache": filepath.Join(root, "wrong-cache"),
+		}
+		err := installNpm(context.Background(), staging, []byte("{}"), []byte("{}"), core.HarnessKindCodex, environment)
+		if (err == nil) != (status == "0") {
+			t.Fatalf("status %s: %v", status, err)
+		}
+		used, readErr := os.ReadFile(filepath.Join(root, "receipt"))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if !strings.Contains(string(used), ".install-npm-cache-") {
+			t.Fatalf("%q", used)
+		}
+		paths := strings.Split(strings.TrimSpace(string(used)), "\n")
+		want := 1
+		if status == "0" {
+			want = 2
+		}
+		if len(paths) != want {
+			t.Fatalf("%q", paths)
+		}
+		for _, path := range paths {
+			if path != paths[0] {
+				t.Fatalf("%q", paths)
+			}
+		}
+		if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
+			t.Fatalf("the npm cache %s outlived the install: %v", paths[0], err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "wrong-cache")); !os.IsNotExist(err) {
+			t.Fatal("the inherited npm cache was used")
+		}
+	}
+}
+
+func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	metadata, err := runtimeManifest("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := map[string]string{
+		"MJ_TEST_BAKED_HARNESS_ROOT": root,
+		"HOME":                       filepath.Join(root, "unused-home"),
+	}
+	baked, ok := bakedNodeDir(environment, metadata)
+	if !ok {
+		return
+	}
+	for _, name := range []string{"node", "npm", "npx"} {
+		path := filepath.Join(baked, "bin", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 99\n"), 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt, err := json.Marshal(core.BakedNodeManifestCurrent())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baked, core.BakedNodeManifestFile), receipt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	environment["PATH"] = filepath.Join(root, "missing")
+	ctx := context.Background()
+	selected, err := ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
+	if err != nil || selected == nil {
+		t.Fatalf("%v %v", selected, err)
+	}
+	if selected.Path() != baked || selected.LeasePath() != nil {
+		t.Fatalf("%s %v", selected.Path(), selected.LeasePath())
+	}
+	oldBin := filepath.Join(root, "old-node")
+	harnessTestExecutable(t, filepath.Join(oldBin, "node"), "#!/bin/sh\necho v18.0.0\n")
+	environment["PATH"] = oldBin
+	replacement, err := ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
+	if err != nil || replacement == nil || replacement.Path() != baked {
+		t.Fatalf("%v %v", replacement, err)
+	}
+	if again, err := ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion); err != nil || again != nil {
+		t.Fatalf("%v %v", again, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "unused-home")); !os.IsNotExist(err) {
+		t.Fatal("the baked runtime wrote a cache")
+	}
+	if _, err := os.Stat(filepath.Join(baked, core.LeaseFile)); !os.IsNotExist(err) {
+		t.Fatal("the baked runtime took a lease")
+	}
+	for _, relative := range []bool{false, true} {
+		noCache := maps.Clone(environment)
+		delete(noCache, "HOME")
+		delete(noCache, "XDG_CACHE_HOME")
+		noCache["PATH"] = filepath.Join(root, "missing")
+		if relative {
+			noCache["XDG_CACHE_HOME"] = "relative-cache"
+		}
+		selected, err := ensureNodeRuntimeWithMinimum(ctx, noCache, core.NodeMinimumVersion)
+		if err != nil || selected == nil || selected.Path() != baked || selected.LeasePath() != nil {
+			t.Fatalf("without a cache: %v %v", selected, err)
+		}
+		delete(noCache, "MJ_TEST_BAKED_HARNESS_ROOT")
+		noCache["PATH"] = filepath.Join(root, "missing")
+		want := "HOME or XDG_CACHE_HOME"
+		if relative {
+			want = "must be absolute"
+		}
+		if _, err := ensureNodeRuntimeWithMinimum(ctx, noCache, core.NodeMinimumVersion); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("without a cache or baked runtime: %v", err)
+		}
+	}
+	environment["XDG_CACHE_HOME"] = filepath.Join(root, "writable")
+	cachedRoot, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := filepath.Join(cachedRoot, filepath.Base(baked))
+	if err := os.MkdirAll(cached, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	environment["PATH"] = filepath.Join(root, "missing")
+	fallback, err := ensureNodeRuntimeWithMinimum(ctx, environment, core.NodeMinimumVersion)
+	if err != nil || fallback == nil || fallback.Path() != baked || fallback.LeasePath() != nil {
+		t.Fatalf("an unusable cache won over the baked runtime: %v %v", fallback, err)
+	}
+	for _, leftover := range []string{"bin", core.LeaseFile} {
+		if _, err := os.Stat(filepath.Join(cached, leftover)); !os.IsNotExist(err) {
+			t.Fatalf("the unusable cache was written: %s", leftover)
+		}
+	}
+	lockHandle, err := openLock(filepath.Join(cachedRoot, installLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockFile(ctx, lockHandle, false, "test installer lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type installed struct {
+		node *ManagedNodeRuntime
+		err  error
+	}
+	installing := make(chan installed, 1)
+	go func() {
+		node, err := installManagedNode(ctx, cachedRoot, environment, metadata, core.NodeMinimumVersion)
+		installing <- installed{node, err}
+	}()
+	select {
+	case got := <-installing:
+		t.Fatalf("the installer did not wait for its lock: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := os.RemoveAll(cached); err != nil {
+		t.Fatal(err)
+	}
+	lock.Drop()
+	node := <-installing
+	if node.err != nil || node.node.Path() != baked || node.node.LeasePath() != nil {
+		t.Fatalf("%+v", node)
+	}
+	if _, err := os.Stat(cached); !os.IsNotExist(err) {
+		t.Fatal("the cache was reinstalled")
+	}
+	if usable, err := bakedNodeIsUsable(baked, "99.0.0", metadata); err != nil || usable {
+		t.Fatalf("%v %v", usable, err)
+	}
+	var missingInterpreter map[string]any
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &missingInterpreter); err != nil {
+		t.Fatal(err)
+	}
+	missingInterpreter["platforms"].(map[string]any)[harnessTestCurrentNodePlatform(t)].(map[string]any)["interpreter"] = filepath.Join(root, "missing-interpreter")
+	if usable, err := bakedNodeIsUsable(baked, core.NodeMinimumVersion, missingInterpreter); err != nil || usable {
+		t.Fatalf("%v %v", usable, err)
+	}
+	if err := os.WriteFile(filepath.Join(baked, core.BakedNodeManifestFile), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if usable, err := bakedNodeIsUsable(baked, core.NodeMinimumVersion, metadata); err != nil || usable {
+		t.Fatalf("%v %v", usable, err)
 	}
 }

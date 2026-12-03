@@ -11,6 +11,58 @@ use super::{
     Environment, ExecutionPolicy, PermissionMode, validate_id, validate_relative_destination,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContainerGpus {
+    All,
+    Devices(Vec<String>),
+}
+
+impl ContainerGpus {
+    pub fn as_config_value(&self) -> String {
+        match self {
+            Self::All => "all".into(),
+            Self::Devices(devices) => devices.join(","),
+        }
+    }
+}
+
+pub fn parse_container_gpus(text: &str) -> Result<ContainerGpus> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("all") {
+        return Ok(ContainerGpus::All);
+    }
+    let mut seen = BTreeSet::new();
+    let mut devices = Vec::new();
+    for device in text.split(',').map(str::trim) {
+        anyhow::ensure!(
+            device
+                .bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+                && !device.eq_ignore_ascii_case("all")
+                && device
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+                && seen.insert(device),
+            "invalid container GPU device {device:?}"
+        );
+        devices.push(device.to_owned());
+    }
+    Ok(ContainerGpus::Devices(devices))
+}
+
+pub fn container_shm_size(text: &str) -> Result<i64> {
+    let bytes = parse_container_memory(text).map_err(|e| {
+        anyhow::anyhow!(
+            "{}",
+            e.to_string()
+                .replace("container memory limit", "container shm_size")
+        )
+    })?;
+    anyhow::ensure!(bytes > 0, "container shm_size must be positive");
+    i64::try_from(bytes).context("container shm_size is too large")
+}
+
 pub fn container_memory_limit(text: &str) -> Result<i64> {
     Ok(i64::try_from(parse_container_memory(text)?)?)
 }
@@ -460,13 +512,15 @@ fn is_default_image(image: &String) -> bool {
 /// `machine`. A target table flattens [`ContainerTemplate`] into a tagged
 /// enum, where serde cannot refuse unknown keys, so the loader compares the
 /// table against this list to name the keys it ignores (R4-6).
-pub(super) const CONTAINER_TEMPLATE_KEYS: [&str; 9] = [
+pub(super) const CONTAINER_TEMPLATE_KEYS: [&str; 11] = [
     "image",
     "pull_policy",
     "platform",
     "cpus",
     "memory",
     "memory_hard_limit",
+    "gpus",
+    "shm_size",
     "environment",
     "workspace_storage",
     "build_cache",
@@ -489,6 +543,10 @@ pub struct ContainerTemplate {
     pub memory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_hard_limit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size: Option<String>,
     /// Environment inside the container. An entry may name a secret instead
     /// of holding it; see [`super::Environment`].
     #[serde(default, skip_serializing_if = "Environment::is_empty")]
@@ -567,6 +625,12 @@ impl ContainerTemplate {
     pub(super) fn validate(&self, template_id: &str) -> Result<()> {
         if self.image.trim().is_empty() {
             bail!("target template {template_id:?} has an empty container image");
+        }
+        if let Some(gpus) = &self.gpus {
+            parse_container_gpus(gpus)?;
+        }
+        if let Some(size) = &self.shm_size {
+            container_shm_size(size)?;
         }
         validate_environment(template_id, &self.environment)?;
         if let Some(build_cache) = &self.build_cache {
@@ -845,6 +909,20 @@ impl TargetTemplate {
 
     pub(super) fn validate(&self, id: &str) -> Result<()> {
         validate_id("target template", id)?;
+        if matches!(
+            self,
+            Self::AppleContainer { .. } | Self::SshAppleContainer { .. } | Self::SshNitro { .. }
+        ) {
+            let container = self.container().unwrap();
+            anyhow::ensure!(
+                container.gpus.is_none(),
+                "target template {id:?} gpus is only supported by Podman and Docker"
+            );
+            anyhow::ensure!(
+                container.shm_size.is_none(),
+                "target template {id:?} shm_size is only supported by Podman and Docker"
+            );
+        }
         match self {
             Self::LocalBare => Ok(()),
             Self::LocalPodman { container } => {
