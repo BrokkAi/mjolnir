@@ -569,6 +569,7 @@ pub(super) fn collect_claude_memory_tree(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // Carries the selector context through recursive traversal.
 pub(super) fn collect_native_tree(
     harness: HarnessKind,
     home: &Path,

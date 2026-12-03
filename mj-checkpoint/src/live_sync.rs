@@ -8,13 +8,18 @@ use mj_core::hex::lower_hex;
 use mj_core::relay::{KnownFile, KnownFileState, SyncFile, SyncFileDelta, SyncType};
 use sha2::{Digest, Sha256};
 
+// Rewrite-detection window, not a limit. Replacement changes inode and
+// truncation reduces size. An in-place rewrite earlier than this window at
+// the same inode and size is missed; no observed harness does that (Prototype B).
+pub const APPEND_REWRITE_WINDOW: u64 = 64 * 1024;
+
 pub struct PreparedFile {
     pub file: SyncFile,
     /// The source of bytes for range reads; SQLite pages retain logical offsets.
     pub read_path: PathBuf,
 }
 
-fn hash_range(file: &mut File, offset: u64, len: u64) -> Result<String> {
+fn hash_range(file: &mut (impl Read + Seek), offset: u64, len: u64) -> Result<String> {
     file.seek(SeekFrom::Start(offset))?;
     let mut input = file.take(len);
     let mut hash = Sha256::new();
@@ -27,6 +32,30 @@ fn hash_range(file: &mut File, offset: u64, len: u64) -> Result<String> {
         remaining -= n as u64;
     }
     Ok(lower_hex(hash.finalize()))
+}
+
+fn append_delta(
+    input: &mut (impl Read + Seek),
+    from: u64,
+    size: u64,
+    tail_sha256: &str,
+) -> Result<Option<SyncFileDelta>> {
+    if from > size {
+        return Ok(None);
+    }
+    let window = from.min(APPEND_REWRITE_WINDOW);
+    if hash_range(input, from - window, window)? != tail_sha256 {
+        return Ok(None);
+    }
+    if from == size {
+        Ok(Some(SyncFileDelta::Unchanged))
+    } else {
+        Ok(Some(SyncFileDelta::Append {
+            from,
+            to: size,
+            range_sha256: hash_range(input, from, size - from)?,
+        }))
+    }
 }
 
 #[cfg(unix)]
@@ -58,34 +87,19 @@ pub fn prepare_file(
     let delta = match sync_type {
         SyncType::AppendLog | SyncType::CompressedAppendLog => {
             let size = metadata.len();
-            let matched = match known {
+            let delta = match known {
                 Some(KnownFile {
-                    identity: old_id,
-                    state: KnownFileState::Append { len, prefix_sha256 },
+                    inode: old_id,
+                    state: KnownFileState::Append { len, tail_sha256 },
                     ..
-                }) if id.is_some() && *old_id == id && *len <= size => {
-                    hash_range(&mut input, 0, *len)? == *prefix_sha256
+                }) if id.is_some() && *old_id == id => {
+                    append_delta(&mut input, *len, size, tail_sha256)?
                 }
-                _ => false,
+                _ => None,
             };
-            if matched {
-                let Some(KnownFile {
-                    state: KnownFileState::Append { len, .. },
-                    ..
-                }) = known
-                else {
-                    unreachable!()
-                };
+            if let Some(delta) = delta {
                 read_path = source.to_path_buf();
-                if *len == size {
-                    SyncFileDelta::Unchanged
-                } else {
-                    SyncFileDelta::Append {
-                        from: *len,
-                        to: size,
-                        range_sha256: hash_range(&mut input, *len, size - *len)?,
-                    }
-                }
+                delta
             } else {
                 stage_whole(&mut input, staged)?
             }
@@ -163,7 +177,7 @@ pub fn prepare_file(
         file: SyncFile {
             path,
             sync_type,
-            identity: id,
+            inode: id,
             delta,
         },
         read_path,
@@ -189,6 +203,39 @@ fn stage_whole(input: &mut File, staged: &Path) -> Result<SyncFileDelta> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn live_sync_large_append_reads_only_tail_and_new_bytes() {
+        struct Counted {
+            inner: std::io::Cursor<Vec<u8>>,
+            bytes: usize,
+        }
+        impl Read for Counted {
+            fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+                let count = self.inner.read(data)?;
+                self.bytes += count;
+                Ok(count)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+        let from = 8 * 1024 * 1024;
+        let mut data = vec![b'a'; from];
+        data.extend_from_slice(b"new bytes");
+        let tail = lower_hex(Sha256::digest(
+            &data[from - APPEND_REWRITE_WINDOW as usize..from],
+        ));
+        let mut input = Counted {
+            inner: std::io::Cursor::new(data),
+            bytes: 0,
+        };
+        let delta = append_delta(&mut input, from as u64, (from + 9) as u64, &tail).unwrap();
+        assert!(matches!(delta, Some(SyncFileDelta::Append { .. })));
+        assert_eq!(input.bytes, APPEND_REWRITE_WINDOW as usize + 9);
+    }
+
     #[cfg(unix)]
     #[test]
     fn live_sync_append_and_replacement() {
@@ -206,10 +253,10 @@ mod tests {
         let known = KnownFile {
             path: first.file.path,
             sync_type: SyncType::AppendLog,
-            identity: first.file.identity,
+            inode: first.file.inode,
             state: KnownFileState::Append {
                 len: 6,
-                prefix_sha256: lower_hex(Sha256::digest(b"first\n")),
+                tail_sha256: lower_hex(Sha256::digest(b"first\n")),
             },
         };
         OpenOptions::new()
@@ -319,7 +366,7 @@ pub fn apply_pages(
     changed: &[u32],
 ) -> Result<()> {
     ensure!(
-        page_size >= 512 && page_size <= 65536 && page_size.is_power_of_two(),
+        (512..=65536).contains(&page_size) && page_size.is_power_of_two(),
         "invalid SQLite page size"
     );
     let mut input = File::open(delta)?;
@@ -422,7 +469,7 @@ mod sqlite_tests {
         let known = KnownFile {
             path: "native/db".into(),
             sync_type: SyncType::SqlitePages,
-            identity: None,
+            inode: None,
             state: KnownFileState::Pages {
                 page_size,
                 page_hashes: hashes,
