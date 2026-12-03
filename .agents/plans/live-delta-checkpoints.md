@@ -253,6 +253,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: a publish between selection and a late guard acquisition could remove the generation being restored (raised by the integration slice).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: the worker records repository metadata at sync time. PrepareSync staging calls the same `RepositoryMetadata` constructor suspend's capture uses (it needs live Git) and stages the result as `git/repository.json`, synced as WholeFile. Restore synthesis reads it from the generation, because nothing at restore time can rebuild it once the target is gone. Queued wake prompts in the projection whose mailbox payload isn't in the seed's worker fields (wakes accepted in (S, F]) are dropped from the canonical session; their messages return through the outbox re-offer as fresh wakes.
+  Rationale: capture-time metadata needs a live checkout. Wakes without payloads fail the seed builder, and the re-offer already redelivers them (raised by the integration and canonical slices).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
