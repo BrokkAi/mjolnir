@@ -273,13 +273,16 @@ func StartControllerLog(command string, kind ProcessKind) (*ControllerLog, error
 		return nil, errors.New("install Mjolnir log subscriber: a global default trace dispatcher has already been set")
 	}
 	slog.SetDefault(slog.New(handler))
+	// Preserve existing RUST_LOG filters after moving this module to
+	// mj-client.
 	slog.Info("Mjolnir started",
+		"target", "mj::logging",
 		"version", core.PackageVersion,
 		"process_id", os.Getpid(),
 		"command", command,
 		"log", path)
 	if filterError != nil {
-		slog.Warn("ignored invalid RUST_LOG filter", "error", *filterError)
+		slog.Warn("ignored invalid RUST_LOG filter", "target", "mj::logging", "error", *filterError)
 	}
 	return &ControllerLog{writerGuard: writerGuard}, nil
 }
