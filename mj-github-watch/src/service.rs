@@ -133,6 +133,13 @@ async fn poll_cycle(
         }
     }
     let active_workers_by_owner = Arc::new(active_workers_by_owner);
+    let live_subscribers: BTreeSet<String> = state
+        .sessions
+        .values()
+        .filter(|session| is_live_github_session(&state, session))
+        .map(|session| session.id.clone())
+        .chain(active_workers_by_owner.keys().cloned())
+        .collect();
     let control_host = host.clone();
     let control = PollControl::new(move || control_host.github_events_enabled());
     // Each stage completes before the next so a tool can see the feed acquired above.
@@ -194,28 +201,64 @@ async fn poll_cycle(
         }
     }
     let watched = blocking_db(database::load_github_watched_repositories).await?;
-    let results=stream::iter(watched).map(|(owner,repo)| {
-        let host=host.clone(); let control=control.clone(); let config=config.clone(); let repos=repos.clone(); let stop=stop.clone(); let active_workers_by_owner=active_workers_by_owner.clone();
-        async move {
-            let key=(owner.clone(),repo.clone());
-            let session=if let Some(sessions)=repos.get(&key) { Some(sessions[0].id.clone()) } else {
-                let o=owner.clone(); let r=repo.clone(); blocking_db(move || database::first_github_watch_subscribed_session(&o,&r)).await?
-            };
-            let Some(session)=session else { return Ok(()); };
-            let token=host.github_token_for_repository(&owner, &repo, &session).await?;
-            let api=GithubApi::new_with_control(&config.api_base,token,control)?;
-            if !repos.contains_key(&key) {
-                let o=owner.clone(); let r=repo.clone();
-                for watch in blocking_db(move || database::load_github_watches(&o,&r)).await? {
-                    if let Err(e)=hydrate_item(&api,&owner,&repo,watch.number).await {
-                        if is_github_events_disabled(&e) { return Err(e); }
-                        if !is_gone(&e) { tracing::warn!(error=%format!("{e:#}"), number=watch.number, "GitHub watch refresh failed"); }
+    let results = stream::iter(watched)
+        .map(|(owner, repo)| {
+            let host = host.clone();
+            let control = control.clone();
+            let config = config.clone();
+            let repos = repos.clone();
+            let stop = stop.clone();
+            let active_workers_by_owner = active_workers_by_owner.clone();
+            let live_subscribers = live_subscribers.clone();
+            async move {
+                let key = (owner.clone(), repo.clone());
+                let session = if let Some(sessions) = repos.get(&key) {
+                    sessions[0].id.clone()
+                } else {
+                    let o = owner.clone();
+                    let r = repo.clone();
+                    let subscribers =
+                        blocking_db(move || database::load_github_watch_repo_sessions(&o, &r))
+                            .await?;
+                    // Stopped sessions keep their watches, but polling a
+                    // repository with no live subscriber feeds events to
+                    // nobody and burns the shared API quota. They catch up
+                    // from their cursors when they are live again.
+                    let Some(session) = subscribers
+                        .into_iter()
+                        .find(|session| live_subscribers.contains(session))
+                    else {
+                        return Ok(());
+                    };
+                    session
+                };
+                let token = host
+                    .github_token_for_repository(&owner, &repo, &session)
+                    .await?;
+                let api = GithubApi::new_with_control(&config.api_base, token, control)?;
+                if !repos.contains_key(&key) {
+                    // A live session can watch an item in a repository that is
+                    // not its project: hydrate those items so their timeline
+                    // polls are re-armed after a read.
+                    let o = owner.clone();
+                    let r = repo.clone();
+                    for watch in blocking_db(move || database::load_github_watches(&o, &r)).await? {
+                        if let Err(e) = hydrate_item(&api, &owner, &repo, watch.number).await {
+                            if is_github_events_disabled(&e) {
+                                return Err(e);
+                            }
+                            if !is_gone(&e) {
+                                tracing::warn!(error=%format!("{e:#}"), number=watch.number, "GitHub watch refresh failed");
+                            }
+                        }
                     }
                 }
+                poll_repository_timelines(&owner, &repo, &api, &stop, active_workers_by_owner).await
             }
-            poll_repository_timelines(&owner,&repo,&api,&stop,active_workers_by_owner).await
-        }
-    }).buffer_unordered(REPOSITORY_CONCURRENCY).collect::<Vec<Result<()>>>().await;
+        })
+        .buffer_unordered(REPOSITORY_CONCURRENCY)
+        .collect::<Vec<Result<()>>>()
+        .await;
     for result in results {
         if let Err(e) = result {
             if is_github_events_disabled(&e) {
@@ -527,15 +570,18 @@ fn registration(
     }
 }
 
+fn is_live_github_session(state: &State, session: &SessionRecord) -> bool {
+    // A session started with `--no-github-events` is never a delivery target.
+    session.state.has_live_worker()
+        && !(state.is_subagent_session(&session.id)
+            && !is_orchestrator_subagent(state, &session.id))
+        && !session.no_github_events
+}
+
 fn sessions_by_github_repo(state: &State) -> BTreeMap<(String, String), Vec<SessionRecord>> {
     let mut sessions_by_repo = BTreeMap::<(String, String), Vec<SessionRecord>>::new();
     for session in state.sessions.values() {
-        // A session started with `--no-github-events` is never a delivery target.
-        if !session.state.has_live_worker()
-            || (state.is_subagent_session(&session.id)
-                && !is_orchestrator_subagent(state, &session.id))
-            || session.no_github_events
-        {
+        if !is_live_github_session(state, session) {
             continue;
         }
         for repository in session_github_repositories(session) {
@@ -2506,13 +2552,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopped_session_watches_are_not_polled() {
+        if !run_isolated_child("stopped_session_watches_are_not_polled") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let mut session = database::test_session("stopped", "project");
+        with_project_repo(&mut session, "acme", "stopped");
+        database::save_session(&session).unwrap();
+        let item = parse_github_item(&github_item(
+            42,
+            42,
+            "stopped issue",
+            "2026-01-01T00:00:00Z".into(),
+            false,
+        ))
+        .unwrap();
+        database::upsert_github_seen_item("acme".into(), "stopped".into(), item.clone()).unwrap();
+        database::commit_github_watch_registration(registration(
+            "acme",
+            "stopped",
+            &session,
+            0,
+            item.clone(),
+            database::GithubSubscriptionRole::Creator,
+            item.created_at.clone(),
+            None,
+        ))
+        .unwrap();
+        let fake = FakeGithub::default();
+        let (api, server) = start_fake_github(fake.clone()).await;
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..GithubWatchConfig::default()
+        };
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(session.id.clone(), session);
+        poll_cycle(
+            Arc::new(TestHost),
+            GithubWatchSnapshot {
+                enabled: true,
+                config,
+                state,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let data = fake.data.lock().await;
+        assert!(
+            data.item_requests.is_empty(),
+            "polled stopped-session items: {:?}",
+            data.item_requests
+        );
+        assert!(
+            data.timeline_requests.is_empty(),
+            "polled stopped-session timelines: {:?}",
+            data.timeline_requests
+        );
+        assert!(
+            data.feed_queries.is_empty(),
+            "polled stopped-session feed: {:?}",
+            data.feed_queries
+        );
+        drop(data);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn cross_repo_comment_hydrates_only_the_item_and_delivers_replies() {
         if !run_isolated_child("cross_repo_comment_hydrates_only_the_item_and_delivers_replies") {
             return;
         }
         let _writer = database::install_isolated_test_writer();
         let mut session = database::test_session("cross-repo", "project");
-        with_project_repo(&mut session, "acme", "frontend");
+        session.state = SessionState::Running;
         database::save_session(&session).unwrap();
         save_tool(
             &session.id,
