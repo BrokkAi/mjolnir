@@ -1100,12 +1100,12 @@ impl RuntimeState {
                         result_tx.send_replace(Some(result));
                     }
                     drop(_startup_enqueue);
+                    // The result is already published, so a waiting client is
+                    // not delayed. The notice stays under this operation's
+                    // admission: a handoff that began while the operation ran
+                    // waits for this one relay submit instead of losing it.
                     if let Some(text) = failure_notice {
-                        drop(_upgrade_work);
                         let recorded = async {
-                            let _notice_work = mj_controller::upgrade::activity_unless_draining(
-                                "lifecycle failure notice",
-                            )?;
                             state
                                 .session_manager
                                 .session(&operation_session_id)
