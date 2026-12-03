@@ -131,16 +131,7 @@ func TestReloadCommitRetainsLateSourceGrantsAcrossEveryReplayCut(t *testing.T) {
 			reloadCommitWrite(t, filepath.Join(candidate, "manifest.json"), string(encoded))
 			// The source spends/rotates its grant after candidate preparation.
 			reloadCommitWrite(t, live, string(grant(true)))
-			if cut == 0 {
-				// Shipped pre-93 WALs have no retirement receipt yet.
-				encoded, err := core.SerdeJSON(pending)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), encoded); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := commitPendingReload(root, &pending); err != nil {
+			if err := commitPendingReload(root, &pending); err != nil {
 				t.Fatal(err)
 			}
 			if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
@@ -280,12 +271,12 @@ func TestReloadCommitPrecommitFailureCannotPinAnOldGrantForRetry(t *testing.T) {
 	if err := commitPendingReload(root, &pending); err != nil {
 		t.Fatal(err)
 	}
-	record, err := preserveRetiredLogin(root, &pending)
+	record, err := readRetiredLoginRecord(root, &pending)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Login == nil || string(record.Login.Bytes) != refreshed {
-		t.Fatalf("receipt %v", record.Login)
+	if record == nil || record.Login == nil || string(record.Login.Bytes) != refreshed {
+		t.Fatalf("receipt %v", record)
 	}
 }
 
@@ -360,6 +351,112 @@ func TestReloadCommitRetiredGrantsNeverCrossProfilesOrReplaceSharedLinks(t *test
 			}
 		} else if got := reloadCommitRead(t, filepath.Join(home, "auth.json")); got != stale {
 			t.Fatalf("a retired grant crossed profiles: %s", got)
+		}
+	}
+}
+
+func TestReloadCommitRetiredRotationsWinTiesButAStrictlyNewerCandidateWins(t *testing.T) {
+	equalRetired := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"retired"}}`
+	equalCandidate := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"refresh_token":"candidate"}}`
+	older := `{"last_refresh":"2026-11-24T00:00:00Z","tokens":{"refresh_token":"retired"}}`
+	unknownRetired := `{"tokens":{"refresh_token":"retired"}}`
+	unknownCandidate := `{"tokens":{"refresh_token":"candidate"}}`
+	for _, c := range []struct{ retired, candidate, expected string }{
+		{equalRetired, equalCandidate, equalRetired},
+		{unknownRetired, unknownCandidate, unknownRetired},
+		{older, equalCandidate, equalCandidate},
+	} {
+		root := t.TempDir()
+		pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex, []byte(c.retired), []byte(c.candidate))
+		if err := commitPendingReload(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := applyCommittedReload(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if got := reloadCommitRead(t, filepath.Join(root, "home/auth.json")); got != c.expected {
+			t.Fatalf("retired %s, candidate %s: live %s", c.retired, c.candidate, got)
+		}
+	}
+}
+
+func TestReloadCommitLegacyWalNeverCapturesAPartiallyPromotedDestinationAsSource(t *testing.T) {
+	root := t.TempDir()
+	sourceA := `{"last_refresh":"2026-11-24T00:00:00Z","tokens":{"account_id":"A"}}`
+	destinationB := `{"last_refresh":"2026-11-25T00:00:00Z","tokens":{"account_id":"B"}}`
+	pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex, []byte(sourceA), []byte(destinationB))
+	ownershipPath := filepath.Join(root, "reload-candidates/candidate/ownership.json")
+	var destination map[string]any
+	if err := json.Unmarshal([]byte(reloadCommitRead(t, ownershipPath)), &destination); err != nil {
+		t.Fatal(err)
+	}
+	destination["profile_id"] = "destination-B"
+	encoded, err := json.Marshal(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, ownershipPath, string(encoded))
+	// Old workers could clear/overlay the home before publishing ownership.
+	reloadCommitWrite(t, filepath.Join(root, "home/auth.json"), destinationB)
+	encoded, err = core.SerdeJSON(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicPrivateWrite(filepath.Join(root, core.PendingReloadFile), encoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, retiredLoginsDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("receipts before the replay: %v", err)
+	}
+	if _, err := RollForwardPendingReloadIfAny(root); err != nil {
+		t.Fatal(err)
+	}
+	if logins, err := readRetiredLogins(root); err != nil || len(logins) != 0 {
+		t.Fatalf("(%v, %v)", logins, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, retiredLoginsDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the replay captured a receipt: %v", err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(root, "home/auth.json")); got != destinationB {
+		t.Fatalf("live login %s", got)
+	}
+}
+
+func TestReloadCommitPreWalRecaptureReplacesOrRemovesStaleReceipts(t *testing.T) {
+	for _, removeLogin := range []bool{false, true} {
+		root := t.TempDir()
+		old := `{"last_refresh":"2026-11-24T00:00:00Z"}`
+		fresh := `{"last_refresh":"2026-11-25T00:00:00Z"}`
+		pending := reloadCommitCopiedFixture(t, root, core.HarnessKindCodex, []byte(old), []byte(fresh))
+		if err := captureRetiredLogin(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		if record, err := readRetiredLoginRecord(root, &pending); err != nil || record == nil {
+			t.Fatalf("(%v, %v)", record, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("capture wrote the WAL: %v", err)
+		}
+		if removeLogin {
+			if err := os.Remove(filepath.Join(root, "home/auth.json")); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			reloadCommitWrite(t, filepath.Join(root, "home/auth.json"), fresh)
+		}
+		if err := commitPendingReload(root, &pending); err != nil {
+			t.Fatal(err)
+		}
+		record, err := readRetiredLoginRecord(root, &pending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if removeLogin {
+			if record != nil {
+				t.Fatalf("a stale receipt survived: %v", record.Login)
+			}
+		} else if record == nil || record.Login == nil || string(record.Login.Bytes) != fresh {
+			t.Fatalf("receipt %v", record)
 		}
 	}
 }
@@ -499,11 +596,11 @@ func TestReloadCommitCorruptSourceLoginNeverBlocksLiveOrWalPromotion(t *testing.
 				if err := commitPendingReload(root, &pending); err != nil {
 					t.Fatal(err)
 				}
-				record, err := preserveRetiredLogin(root, &pending)
+				record, err := readRetiredLoginRecord(root, &pending)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if record.Login != nil {
+				if record != nil {
 					t.Fatalf("a corrupt source login was retired: %v", record.Login)
 				}
 				if _, err := applyCommittedReload(root, &pending); err != nil {

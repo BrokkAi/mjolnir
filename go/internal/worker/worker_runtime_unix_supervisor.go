@@ -442,6 +442,9 @@ func runACPSupervisorWithStreams(ctx context.Context, spec AcpSupervisorSpec, pa
 	}
 	// The leader can exit on TERM while a descendant ignores it.
 	core.TerminateProcessGroup(pid, syscall.SIGKILL)
+	if err := waitForBridgeGroupExit(pid); err != nil {
+		return err
+	}
 	if forwardingErr != nil {
 		return forwardingErr
 	}
@@ -449,6 +452,44 @@ func runACPSupervisorWithStreams(ctx context.Context, spec AcpSupervisorSpec, pa
 		return fmt.Errorf("supervised ACP bridge exited with %s", workFactsExitStatus(exitStatus))
 	}
 	return nil
+}
+
+// waitForBridgeGroupExit: SIGKILL delivery is asynchronous. Only a vanished
+// group acknowledges that the retired bridge can no longer write into its
+// staged home.
+func waitForBridgeGroupExit(pid int) error {
+	// Leave room inside ACP's existing five-second supervisor wait. The
+	// leader already had its two-second TERM grace; this wait covers
+	// remaining KILLs.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		for {
+			// The negative pid selects only the bridge group we own. Its
+			// leader was already awaited; only adopted descendants remain.
+			// Never reap unrelated children or steal another wait owner.
+			reaped, err := syscall.Wait4(-pid, nil, syscall.WNOHANG, nil)
+			if err == nil && reaped > 0 {
+				continue
+			}
+			if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.EINTR) {
+				return fmt.Errorf("reap retired ACP bridge descendants: %w", err)
+			}
+			break
+		}
+		// Signal zero probes existence without changing the owned group.
+		if err := syscall.Kill(-pid, 0); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.EINTR) {
+				return fmt.Errorf("probe retired ACP bridge process group: %w", err)
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("ACP bridge process group %d did not terminate", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // supervisorWaitOutcome is a reaped child's state, or why waiting for it failed.

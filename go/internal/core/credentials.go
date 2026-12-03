@@ -37,6 +37,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -2217,29 +2218,34 @@ func ReadCopiedLogin(kind HarnessKind, home string) ([]byte, error) {
 	}
 	path := home
 	components := append([]string{""}, strings.Split(relative, "/")...)
+	absent := func(err error) bool {
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	}
 	for index, component := range components {
 		if index > 0 {
 			path = filepath.Join(path, component)
 		}
+		last := index == len(components)-1
 		metadata, err := os.Lstat(path)
 		switch {
 		case err == nil && metadata.Mode()&fs.ModeSymlink != 0:
 			return nil, nil
+		case err == nil && !last && !metadata.IsDir():
+			return nil, nil
+		case err == nil && last && !metadata.Mode().IsRegular():
+			return nil, nil
 		case err == nil:
-		case errors.Is(err, fs.ErrNotExist):
+		case absent(err):
 			return nil, nil
 		default:
 			return nil, err
 		}
 	}
-	metadata, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !metadata.Mode().IsRegular() {
+	bytes, err := os.ReadFile(path)
+	if absent(err) {
 		return nil, nil
 	}
-	return os.ReadFile(path)
+	return bytes, err
 }
 
 // ReadHarvestableCopiedLogin: a retired source must still hold a refresh

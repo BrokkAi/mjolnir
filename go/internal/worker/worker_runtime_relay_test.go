@@ -31,6 +31,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -7629,7 +7630,10 @@ func runtimeRelayClosedWriter() io.Writer {
 
 // Hard-won: 630dee318: File polling imposed a five-second startup budget on a correct process tree.
 func TestAcpSupervisorTerminatesDescendantsWhenParentInputEnds(t *testing.T) {
-	for _, brokenOutput := range []bool{false, true} {
+	// Own fixture orphans instead of relying on the test host's PID 1 reaper.
+	relayTestsOwnOrphans(t)
+	for _, c := range []struct{ brokenOutput, leaderExits bool }{{false, false}, {true, false}, {false, true}} {
+		brokenOutput, leaderExits := c.brokenOutput, c.leaderExits
 		func() {
 			root := t.TempDir()
 			marker := filepath.Join(root, "descendant-writes")
@@ -7656,6 +7660,7 @@ read_ready, write_ready = os.pipe()
 if os.fork() == 0:
     os.close(read_ready)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(sys.argv[1] + '.child-pid', 'w') as f: f.write(str(os.getpid()))
     with open(sys.argv[1], 'a') as f: f.write('x')
     with socket.socket(socket.AF_UNIX) as ready:
         ready.connect(sys.argv[2])
@@ -7669,11 +7674,13 @@ if os.fork() == 0:
 os.close(write_ready)
 assert os.read(read_ready, 1) == b'x'
 os.close(read_ready)
+if sys.argv[3] == 'exit': sys.exit(0)
 print('x' * 100000, flush=True)
 while True: time.sleep(1)
 `,
 					marker,
 					readyPath,
+					map[bool]string{true: "exit", false: "stay"}[leaderExits],
 				},
 				Environment:         map[string]string{},
 				ExcludedEnvironment: []string{},
@@ -7713,7 +7720,7 @@ while True: time.sleep(1)
 			case <-time.After(ioTimeout):
 				t.Fatal("timed out waiting for descendant readiness")
 			}
-			if !brokenOutput {
+			if !brokenOutput && !leaderExits {
 				held.Close()
 			}
 			waitCtx, cancel := context.WithTimeout(context.Background(), ioTimeout)
@@ -7729,7 +7736,16 @@ while True: time.sleep(1)
 			} else if result != nil {
 				t.Fatal(result)
 			}
-			time.Sleep(50 * time.Millisecond)
+			text, err := os.ReadFile(filepath.Join(root, "descendant-writes.child-pid"))
+			runtimeRelayMust(t, err)
+			descendant, err := strconv.Atoi(string(text))
+			runtimeRelayMust(t, err)
+			// Success acknowledges group exit, not merely that KILL was
+			// sent. A planned reload's wait for this supervisor cannot
+			// finish earlier.
+			if err := syscall.Kill(descendant, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("leader exits %v: the descendant %d is still there: %v", leaderExits, descendant, err)
+			}
 			info, err := os.Stat(marker)
 			runtimeRelayMust(t, err)
 			size := info.Size()
