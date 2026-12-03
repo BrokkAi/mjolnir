@@ -71,6 +71,11 @@ pub trait GithubWatchHost: Send + Sync + 'static {
     /// Check the live setting so disabling delivery stops an in-flight poll.
     fn github_events_enabled(&self) -> bool;
 
+    fn github_token_for_session(
+        &self,
+        session_id: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
+
     fn github_token_for_repository(
         &self,
         owner: &str,
@@ -162,11 +167,22 @@ pub async fn subscribe_session(
         .context("session not found")?;
     let control_host = host.clone();
     let control = PollControl::new(move || control_host.github_events_enabled());
-    let api = make_repo_api(host, &snapshot.config, control, &owner, &repo, session).await?;
-    let item = match hydrate_item(&api, &owner, &repo, number).await {
+    let token = if session.no_github_credentials {
+        None
+    } else {
+        host.github_token_for_session(&session.id).await?
+    };
+    let api =
+        GithubApi::new_with_control(&snapshot.config.api_base, token.clone(), control.clone())?;
+    let mut item = hydrate_item(&api, &owner, &repo, number).await;
+    if token.is_some() && item.as_ref().is_err_and(is_access_denied) {
+        let public_api = GithubApi::new_with_control(&snapshot.config.api_base, None, control)?;
+        item = hydrate_item(&public_api, &owner, &repo, number).await;
+    }
+    let item = match item {
         Ok(item) => item,
-        Err(error) if is_gone(&error) => bail!(
-            "GitHub issue or pull request {owner}/{repo}#{number} was not found or is not accessible with Mjolnir's GitHub credentials"
+        Err(error) if is_access_denied(&error) => bail!(
+            "GitHub issue or pull request {owner}/{repo}#{number} was not found or is not accessible with this session's GitHub credentials"
         ),
         Err(error) => return Err(error),
     };
@@ -423,6 +439,12 @@ fn resolve_subscription_owner(state: &State, actor: &str) -> Option<SessionRecor
             .filter(|s| is_subscription_owner(state, s))
             .cloned();
     }
+}
+
+fn is_access_denied(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<GithubHttpStatus>()
+        .is_some_and(|s| matches!(s.status.as_u16(), 403 | 404 | 410))
 }
 
 fn is_gone(error: &anyhow::Error) -> bool {
@@ -2245,6 +2267,9 @@ mod tests {
         fn github_events_enabled(&self) -> bool {
             self.enabled
         }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
+        }
         async fn github_token_for_repository(
             &self,
             _: &str,
@@ -2478,6 +2503,137 @@ mod tests {
         server.abort();
     }
 
+    struct SessionCredentialHost {
+        state: mj_core::state::State,
+        config: GithubWatchConfig,
+        session_token: Option<String>,
+        session_calls: Arc<AtomicUsize>,
+    }
+    impl GithubWatchHost for SessionCredentialHost {
+        fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
+            GithubWatchSnapshot {
+                enabled: true,
+                config: self.config.clone(),
+                state: self.state.clone(),
+            }
+        }
+        fn github_events_enabled(&self) -> bool {
+            true
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            self.session_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.session_token.clone())
+        }
+        async fn github_token_for_repository(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
+            Ok(Some("repo-secret".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn subscribe_uses_session_credentials_and_falls_back_only_for_public_items() {
+        if !run_isolated_child(
+            "subscribe_uses_session_credentials_and_falls_back_only_for_public_items",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let requests = Arc::new(tokio::sync::Mutex::new(
+            Vec::<(String, Option<String>)>::new(),
+        ));
+        let seen = requests.clone();
+        let app = Router::new().route(
+            "/repos/{owner}/{repo}/issues/{number}",
+            get(
+                move |Path((_, repo, number)): Path<(String, String, u64)>, headers: HeaderMap| {
+                    let seen = seen.clone();
+                    async move {
+                        let auth = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        seen.lock().await.push((repo.clone(), auth.clone()));
+                        match (repo.as_str(), auth.as_deref()) {
+                            ("private", Some("Bearer repo-secret")) | ("public", None) => {
+                                Json(github_item(
+                                    number,
+                                    number,
+                                    "visible",
+                                    "2020-01-01T00:00:00Z".into(),
+                                    false,
+                                ))
+                                .into_response()
+                            }
+                            ("public", Some(_)) => StatusCode::FORBIDDEN.into_response(),
+                            _ => StatusCode::NOT_FOUND.into_response(),
+                        }
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server =
+            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (id, disabled) in [("no-credentials", true), ("scoped-token", false)] {
+            let mut session = database::test_session(id, "project");
+            session.no_github_credentials = disabled;
+            database::save_session(&session).unwrap();
+            let mut state = mj_core::state::State::default();
+            state.sessions.insert(id.into(), session);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let host = Arc::new(SessionCredentialHost {
+                state,
+                config: GithubWatchConfig {
+                    api_base: base.clone(),
+                    ..Default::default()
+                },
+                session_token: Some("wrong-scope".into()),
+                session_calls: calls.clone(),
+            });
+            let error = subscribe_session(&host, id, "acme/private#11")
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(
+                    "not found or is not accessible with this session's GitHub credentials"
+                )
+            );
+            assert!(
+                database::load_github_watch_subscriptions("acme", "private", 11)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                subscribe_session(&host, id, "acme/public#12")
+                    .await
+                    .unwrap()
+                    .number,
+                12
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), if disabled { 0 } else { 2 });
+        }
+        let requests = requests.lock().await;
+        assert!(
+            !requests
+                .iter()
+                .any(|(_, token)| token.as_deref() == Some("Bearer repo-secret"))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|(repo, token)| repo == "public" && token.is_none())
+        );
+        assert!(requests.iter().any(
+            |(repo, token)| repo == "public" && token.as_deref() == Some("Bearer wrong-scope")
+        ));
+        server.abort();
+    }
+
     struct TestHost;
     impl GithubWatchHost for TestHost {
         fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
@@ -2489,6 +2645,9 @@ mod tests {
         }
         fn github_events_enabled(&self) -> bool {
             true
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
         }
         async fn github_token_for_repository(
             &self,
@@ -2508,6 +2667,9 @@ mod tests {
         }
         fn github_events_enabled(&self) -> bool {
             true
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
         }
         async fn github_token_for_repository(
             &self,

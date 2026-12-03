@@ -1140,7 +1140,7 @@ pub(super) async fn apply_harness_reload_transition(
     let runtime = if let Some(action) = transition.commit.take() {
         let CommittedReloadAction {
             root,
-            subagents,
+            shared_subagents,
             capabilities,
             mut pending,
             git_setup,
@@ -1203,6 +1203,22 @@ pub(super) async fn apply_harness_reload_transition(
             }
             disk_launch.write(&root.join("launch.json"))?;
         }
+        // The listener follows the committed launch; a refused reload leaves
+        // the previous harness's socket unchanged.
+        let subagents = if capabilities.subagent_role.is_some() || launch_config.github_subscribe {
+            Some(shared_subagents.ensure_endpoint(
+                &tokio::runtime::Handle::current(),
+                &root,
+                relay.clone(),
+                launch_config.subagent_kind,
+                launch_config.handback_tool,
+                capabilities.subagent_role.is_some(),
+                None,
+            )?)
+        } else {
+            shared_subagents.close_socket(&root)?;
+            None
+        };
         // Both paths have committed the launch. A crash before this line is
         // settled when the next worker start adopts the same launch.
         relay

@@ -7489,22 +7489,26 @@ struct SocketReply {
     daemon: Option<DaemonContact>,
 }
 
-pub(super) fn serve(
-    runtime: &tokio::runtime::Handle,
+pub(super) fn open_endpoint(
     root: &Path,
     relay: Arc<crate::relay::RelayCell>,
-    _harness: mj_core::config::HarnessKind,
     subagent_kind: Option<mj_core::subagent::SubagentKind>,
     handback_tool: bool,
     presence: Option<Arc<super::daemon_presence::DaemonPresence>>,
-) -> Result<(SubagentEndpoint, SubagentSocketGuard)> {
+) -> Result<SubagentEndpoint> {
     let mut endpoint = SubagentEndpoint::open(root)?;
     endpoint.presence = presence;
-    // Preserve a closed gate if this worker restarts during Move recovery. A
-    // replacement worker explicitly reopens admission after it reconnects.
     endpoint.relay = Some(relay);
     endpoint.subagent_kind = subagent_kind;
     endpoint.handback_tool = handback_tool;
+    Ok(endpoint)
+}
+
+pub(super) fn serve(
+    runtime: &tokio::runtime::Handle,
+    root: &Path,
+    endpoint: &SubagentEndpoint,
+) -> Result<SubagentSocketGuard> {
     let path = root.join(SUBAGENT_SOCKET);
     let _ = std::fs::remove_file(&path);
     let listener = mj_core::local_sockets::bind_unix_listener(&path)
@@ -7547,13 +7551,10 @@ pub(super) fn serve(
             }
         }
     });
-    Ok((
-        endpoint,
-        SubagentSocketGuard {
-            task,
-            socket: Some(super::unix::SocketGuard(path)),
-        },
-    ))
+    Ok(SubagentSocketGuard {
+        task,
+        socket: Some(super::unix::SocketGuard(path)),
+    })
 }
 
 pub(super) struct SubagentSocketGuard {

@@ -102,35 +102,45 @@ impl SharedSubagents {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ensure_serving(
+    fn ensure_endpoint(
         &self,
         runtime: &tokio::runtime::Handle,
         root: &std::path::Path,
         relay: Arc<RelayCell>,
-        harness: HarnessKind,
         subagent_kind: Option<mj_core::subagent::SubagentKind>,
         handback_tool: bool,
+        serve_socket: bool,
         preparation: Option<&watch::Sender<PreparationSnapshot>>,
     ) -> Result<super::subagents::SubagentEndpoint> {
         let endpoint = {
             let mut state = self.state.lock().expect("sub-agent owner lock poisoned");
-            if let Some(endpoint) = &state.endpoint {
-                return Ok(endpoint.clone());
-            }
             if state.closed {
-                bail!("worker is closing; cannot start sub-agent socket");
+                bail!("worker is closing; cannot start sub-agent endpoint");
             }
-            let (endpoint, guard) = super::subagents::serve(
-                runtime,
-                root,
-                relay,
-                harness,
-                subagent_kind,
-                handback_tool,
-                self.presence.clone(),
-            )?;
-            state.endpoint = Some(endpoint.clone());
-            state.guard = Some(guard);
+            let endpoint = match &state.endpoint {
+                Some(endpoint) => endpoint.clone(),
+                None => {
+                    let endpoint = super::subagents::open_endpoint(
+                        root,
+                        relay,
+                        subagent_kind,
+                        handback_tool,
+                        self.presence.clone(),
+                    )?;
+                    state.endpoint = Some(endpoint.clone());
+                    endpoint
+                }
+            };
+            if serve_socket && state.guard.is_none() {
+                state.guard = Some(super::subagents::serve(runtime, root, &endpoint)?);
+            } else if !serve_socket {
+                drop(state.guard.take());
+                match std::fs::remove_file(root.join(super::subagents::SUBAGENT_SOCKET)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
             endpoint
         };
         if let Some(preparation) = preparation {
@@ -143,6 +153,39 @@ impl SharedSubagents {
             });
         }
         Ok(endpoint)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_serving(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        root: &std::path::Path,
+        relay: Arc<RelayCell>,
+        _harness: HarnessKind,
+        subagent_kind: Option<mj_core::subagent::SubagentKind>,
+        handback_tool: bool,
+        preparation: Option<&watch::Sender<PreparationSnapshot>>,
+    ) -> Result<super::subagents::SubagentEndpoint> {
+        self.ensure_endpoint(
+            runtime,
+            root,
+            relay,
+            subagent_kind,
+            handback_tool,
+            true,
+            preparation,
+        )
+    }
+
+    fn close_socket(&self, root: &std::path::Path) -> Result<()> {
+        let mut state = self.state.lock().expect("sub-agent owner lock poisoned");
+        drop(state.guard.take());
+        match std::fs::remove_file(root.join(super::subagents::SUBAGENT_SOCKET)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn stop(&self) {
@@ -398,16 +441,17 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
     let util_mcp_guard = Some(super::util_mcp::UtilMcpControllerGuard(controller.clone()));
     let subagent_socket_guard = Some(SharedSubagentsShutdownGuard(shared_subagents.clone()));
     let subagents = if subagent_role.is_some() || config.github_subscribe {
-        Some(shared_subagents.ensure_serving(
+        Some(shared_subagents.ensure_endpoint(
             &runtime,
             &root,
             relay.clone(),
-            config.harness,
             config.subagent_kind,
             config.handback_tool,
+            subagent_role.is_some(),
             None,
         )?)
     } else {
+        shared_subagents.close_socket(&root)?;
         None
     };
 
@@ -897,7 +941,7 @@ struct ProfileCapabilities {
 }
 
 pub(crate) struct CommittedReloadAction {
-    subagents: Option<super::subagents::SubagentEndpoint>,
+    shared_subagents: SharedSubagents,
     root: PathBuf,
     capabilities: ProfileCapabilities,
     pending: mj_core::worker_launch::PendingInPlaceReload,
@@ -1241,13 +1285,14 @@ async fn restart_harness_in_place_response(
         }
     };
     if (subagent_role.is_some() || launch_config.github_subscribe)
-        && let Err(error) = shared_subagents.ensure_serving(
+        && shared_subagents.endpoint().is_none()
+        && let Err(error) = shared_subagents.ensure_endpoint(
             &tokio::runtime::Handle::current(),
             relay_root,
             relay.clone(),
-            launch_config.harness,
             launch_config.subagent_kind,
             launch_config.handback_tool,
+            false,
             preparation_tx,
         )
     {
@@ -1268,7 +1313,7 @@ async fn restart_harness_in_place_response(
 
     let transition = HarnessReloadTransition {
         commit: Some(CommittedReloadAction {
-            subagents: shared_subagents.endpoint(),
+            shared_subagents: shared_subagents.clone(),
             root: relay_root.to_owned(),
             capabilities: ProfileCapabilities {
                 managed_subagent,
@@ -5253,6 +5298,68 @@ mod preparation_tests {
         ))
     }
 
+    #[tokio::test]
+    async fn subscription_only_endpoint_does_not_expose_subagent_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        let shared = SharedSubagents::default();
+        let endpoint = shared
+            .ensure_endpoint(
+                &tokio::runtime::Handle::current(),
+                root.path(),
+                relay.clone(),
+                None,
+                false,
+                false,
+                None,
+            )
+            .unwrap();
+        let path = root.path().join(super::super::subagents::SUBAGENT_SOCKET);
+        assert!(!path.exists());
+        let mut changes = endpoint.generations();
+        let caller = endpoint.clone();
+        let pending = mj_core::runtime::spawn(async move {
+            caller
+                .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
+                    target: "#42".into(),
+                })
+                .await
+        });
+        changes.changed().await.unwrap();
+        let requests = endpoint.snapshot().0;
+        assert_eq!(requests.len(), 1);
+        let request_id = requests[0].request_id.clone();
+        endpoint
+            .claim_requests(std::slice::from_ref(&request_id))
+            .unwrap();
+        endpoint
+            .complete(mj_core::subagent::SubagentToolResult {
+                request_id,
+                completed_at_ms: mj_core::clock::epoch_millis(),
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        assert!(!pending.await.unwrap().unwrap().is_error);
+        assert!(!path.exists());
+        let same = shared
+            .ensure_serving(
+                &tokio::runtime::Handle::current(),
+                root.path(),
+                relay,
+                HarnessKind::Claude,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        assert!(path.exists());
+        assert_eq!(same.snapshot(), endpoint.snapshot());
+        shared.close_socket(root.path()).unwrap();
+        assert!(!path.exists());
+        shared.stop();
+    }
+
     async fn start_control_server(
         root: &std::path::Path,
         relay: Arc<RelayCell>,
@@ -7251,7 +7358,7 @@ mod preparation_tests {
             "{response:?}"
         );
         acceptor.await.unwrap();
-        assert!(socket_path.exists());
+        assert!(!socket_path.exists()); // The test receiver does not apply the committed transition.
         assert!(shared_subagents.endpoint().is_some());
         assert!(
             preparation_rx

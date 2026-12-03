@@ -160,7 +160,7 @@ fn definition(name: &str) -> Value {
     let mut definition = json!({"name":name,"description":description,"inputSchema":schema});
     if name == "gh_subscribe" {
         definition["annotations"] =
-            json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true});
+            json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true});
     }
     definition
 }
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(enabled["result"]["tools"][0]["name"], "gh_subscribe");
         assert_eq!(
             enabled["result"]["tools"][0]["annotations"],
-            json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true})
+            json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true})
         );
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
