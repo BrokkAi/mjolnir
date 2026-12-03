@@ -16027,6 +16027,7 @@ async fn startup_retry_exhaustion_preserves_uncertain_command_identity() {
     state.cancel_and_join_startup_prompts().await.unwrap();
 }
 
+// Hard-won: 8c1ac6387: a failed Move notice held the lifecycle result indefinitely.
 #[tokio::test]
 async fn startup_without_move_origin_ignores_historical_failed_move_after_resume() {
     const NAME: &str = "startup_without_move_origin_ignores_historical_failed_move_after_resume";
@@ -16155,7 +16156,22 @@ async fn startup_without_move_origin_ignores_historical_failed_move_after_resume
     assert_eq!(session_draft_input(&state), "");
     assert!(control.request_cancel("test cancellation"));
     release.notify_one();
-    assert!(RuntimeState::wait_lifecycle_result(watch).await.is_err());
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            RuntimeState::wait_lifecycle_result(watch)
+        )
+        .await
+        .expect("lifecycle result must not wait for notice acceptance")
+        .is_err()
+    );
+    let RemoteSessionRequest::Submit { command, reply, .. } =
+        manager.requests.recv().await.unwrap()
+    else {
+        panic!("expected failure notice");
+    };
+    assert!(matches!(command, RelayCommand::RecordNotice { .. }));
+    reply.send(Ok(92)).unwrap();
     assert_eq!(session_draft_input(&state), "matching active retry");
     state.cancel_and_join_startup_prompts().await.unwrap();
 }
