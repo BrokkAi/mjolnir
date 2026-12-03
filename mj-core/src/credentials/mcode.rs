@@ -212,19 +212,19 @@ pub(super) fn read_locked(path: &Path) -> Result<Option<Vec<u8>>> {
         payload.get("schemaVersion").and_then(Value::as_u64) == Some(1),
         "invalid mcode credential store"
     );
-    let key = record_key(path)?;
-    let token = payload
-        .get("records")
-        .and_then(|r| r.get(&key))
-        .context("mcode credential record is not ready")?;
-    // Every reader and writer holds mcode's lock, so a record without a state
-    // is a write interrupted between its two renames (mcode itself writes the
+    // Every reader and writer holds mcode's lock, so a store without a state
+    // is a write or staged copy interrupted between its two renames (mcode itself writes the
     // state first). Report it absent so the next install replaces it.
     let state: Value = match std::fs::read(path.with_file_name("auth-state.json")) {
         Ok(state) => serde_json::from_slice(&state).context("parse mcode auth state")?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    let key = record_key(path)?;
+    let token = payload
+        .get("records")
+        .and_then(|r| r.get(&key))
+        .context("mcode credential record is not ready")?;
     if state.get("status").and_then(Value::as_str) != Some("authenticated")
         || state.get("generation") != token.get("generation")
         || token.get("generation").is_none()
@@ -244,14 +244,10 @@ pub(super) fn fingerprint(bytes: &[u8]) -> String {
     super::credential_fingerprint(normalized.as_deref().unwrap_or(bytes))
 }
 
-/// Writes `bytes` as this data directory's record. `sole_record` drops every
-/// other record in the same write, for a staged copy re-keyed to a new path.
-pub(super) fn write_locked(
-    lock: &Lock,
-    path: &Path,
-    bytes: &[u8],
-    sole_record: bool,
-) -> Result<()> {
+/// Writes `bytes` as this data directory's record. A namespace file belongs to
+/// one data directory, whose path keys its record, so any other record is a
+/// copy's stale key from another path and is dropped in the same write.
+pub(super) fn write_locked(lock: &Lock, path: &Path, bytes: &[u8]) -> Result<()> {
     let mut token: Value = serde_json::from_slice(bytes).context("parse mcode credentials")?;
     ensure!(
         token.get("schemaVersion").and_then(Value::as_u64) == Some(1)
@@ -322,9 +318,7 @@ pub(super) fn write_locked(
         }
         token["generation"] = generation.into();
     }
-    if sole_record {
-        records.clear();
-    }
+    records.clear();
     let state = json!({"schemaVersion":2,"status":"authenticated","storeKind":"file", "clientId":token["clientId"], "scopes":token["scopes"], "audience":token["audience"], "buildEnv":build_env,"region":region,"generation":token["generation"],"expiresAtMs":token["expiresAtMs"]});
     records.insert(key, token);
     // mcode-tools may keep its old access-token lease until expiry or rejection.
@@ -370,7 +364,7 @@ pub(super) fn relocate_staged(path: &Path) -> Result<()> {
             && token.get("generation") == state.get("generation"),
         "staged mcode credential is not ready"
     );
-    write_locked(&lock, path, &serde_json::to_vec(token)?, true)?;
+    write_locked(&lock, path, &serde_json::to_vec(token)?)?;
     lock.check()
 }
 
@@ -483,7 +477,17 @@ mod tests {
         )
         .unwrap();
         assert!(read_credential_file(HarnessKind::Mcode, &destination).is_err());
+        // A copy that lost its state on the way reads as absent under the
+        // source's key too, so the canonical login can repair it.
+        std::fs::remove_file(destination.with_file_name("auth-state.json")).unwrap();
         relocate_staged(&destination).unwrap();
+        assert!(
+            !read_credential_file(HarnessKind::Mcode, &destination)
+                .unwrap()
+                .0
+                .present
+        );
+        write_credential_file(HarnessKind::Mcode, &destination, &bytes).unwrap();
         assert_eq!(
             read_credential_file(HarnessKind::Mcode, &destination)
                 .unwrap()

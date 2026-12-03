@@ -204,7 +204,7 @@ async fn install_credentials(
             );
             if installed {
                 lock.check()?;
-                super::mcode::write_locked(&lock, &path, &bytes, false)?;
+                super::mcode::write_locked(&lock, &path, &bytes)?;
                 lock.check()?;
             }
             Ok(CredentialInstall {

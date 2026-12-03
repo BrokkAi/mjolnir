@@ -624,7 +624,7 @@ pub fn write_credential_file(kind: HarnessKind, path: &Path, bytes: &[u8]) -> Re
     if kind == HarnessKind::Mcode {
         let lock = mcode::Lock::acquire(path)?;
         lock.check()?;
-        mcode::write_locked(&lock, path, bytes, false)?;
+        mcode::write_locked(&lock, path, bytes)?;
         return lock.check();
     }
     refuse_symlinked_token("credential", path)?;
