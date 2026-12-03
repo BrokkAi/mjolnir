@@ -189,8 +189,10 @@ pub(crate) fn emit_terminal_notice(message: String) {
             }
         },
         Some(NoticeSink::Dashboard(notices)) => {
-            let notices = notices.clone();
-            drop(state);
+            // Keep TERMINAL_NOTICES held across `notices.set` so live delivery
+            // stays serialized with `route_notices_to_dashboard`'s backlog drain.
+            // `mj_chat::Notices` only locks its leaf slot mutex and cannot call
+            // back into `mj-cli`.
             notices.set(message);
             return;
         }
@@ -247,12 +249,10 @@ pub(crate) fn route_notices_to_dashboard(notices: mj_chat::chat::Notices) {
     let mut state = TERMINAL_NOTICES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let buffered = std::mem::take(&mut state.buffered);
-    state.sink = Some(NoticeSink::Dashboard(notices.clone()));
-    drop(state);
-    for message in buffered {
+    for message in state.buffered.drain(..) {
         notices.set(message);
     }
+    state.sink = Some(NoticeSink::Dashboard(notices));
 }
 
 /// Sends startup notices to the returned receiver until the route drops.
