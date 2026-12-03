@@ -2300,6 +2300,42 @@ func TestSafeSuspendRemediationPreservesSparseAndMissingPaths(t *testing.T) {
 	}
 }
 
+func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	for _, symlinkDotMj := range []bool{false, true} {
+		repo := newSnapRepo(t)
+		outside := filepath.Join(repo.temp, "outside-target")
+		snapMustDo(os.Mkdir(outside, 0o777))
+		external := filepath.Join(repo.temp, "external/lane")
+		snapMustDo(os.MkdirAll(filepath.Dir(external), 0o777))
+		snapGit(repo.checkout, "worktree", "add", "--detach", external, "HEAD")
+		if symlinkDotMj {
+			snapMustDo(os.Symlink(outside, filepath.Join(repo.checkout, ".mj")))
+		} else {
+			snapMustDo(os.Mkdir(filepath.Join(repo.checkout, ".mj"), 0o777))
+			snapMustDo(os.Symlink(outside, filepath.Join(repo.checkout, ".mj/worktrees")))
+		}
+
+		input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
+		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+
+		if len(fixed.MovedWorktrees) != 0 {
+			t.Fatalf("%+v", fixed)
+		}
+		if want := []string{external + " (.mj/worktrees escapes clone)"}; !reflect.DeepEqual(fixed.SkippedWorktrees, want) {
+			t.Fatalf("%q, want %q", fixed.SkippedWorktrees, want)
+		}
+		if info, err := os.Stat(external); err != nil || !info.IsDir() {
+			t.Fatal("external worktree must stay in place")
+		}
+		if entries := snapMust(os.ReadDir(outside)); len(entries) != 0 {
+			t.Fatal("symlink target must remain empty")
+		}
+	}
+}
+
 func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("raw path bytes are a Unix property")

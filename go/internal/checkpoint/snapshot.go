@@ -778,15 +778,19 @@ func (r SnapshotRefusedUnrepresentedGitState) Error() string {
 	for _, key := range keys {
 		trees := groups[key]
 		git := worktreeGitInvocation(key.gitDir)
-		alternative := ""
-		if key.movable {
-			alternative = " or move each inside the clone"
-		}
 		if len(trees) == 1 {
+			alternative := ""
+			if key.movable {
+				alternative = " or move it inside the clone"
+			}
 			path := core.PosixQuote(trees[0].Path)
 			items = append(items, fmt.Sprintf("unrepresented worktree %s; push or copy out anything wanted, then run `%s worktree remove --force %s`%s before suspending",
 				trees[0].Path, git, path, alternative))
 		} else {
+			alternative := ""
+			if key.movable {
+				alternative = " or move each inside the clone"
+			}
 			items = append(items, fmt.Sprintf("%d unrepresented worktrees outside the clone; push or copy out anything wanted, then remove each with `%s worktree remove --force <path>`%s before suspending",
 				len(trees), git, alternative))
 		}
@@ -5300,6 +5304,27 @@ func sparseCheckoutEnabled(runner GitCommandRunner, index string) (bool, error) 
 	return false, gitFailure("read sparse checkout configuration", &output)
 }
 
+// confinedWorktreeParent creates `<root>/.mj/worktrees` without following
+// links and returns it, or false when it would leave root.
+func confinedWorktreeParent(root string) (string, bool) {
+	rootDir, err := core.ConfinedDirOpenRoot(root)
+	if err != nil || rootDir == nil {
+		return "", false
+	}
+	defer rootDir.Close()
+	created, err := rootDir.CreateDirAll(".mj/worktrees")
+	if err != nil {
+		return "", false
+	}
+	parent := created.Path()
+	created.Close()
+	canonical, err := core.Canonicalize(parent)
+	if err != nil || !checkpointPathStartsWith(canonical, root) {
+		return "", false
+	}
+	return parent, true
+}
+
 // ResolveSafeSuspendBlockers repairs only what loses nothing: it clears
 // skip-worktree and assume-unchanged bits in the main, linked-worktree and
 // initialized-submodule indexes, and moves unlocked external worktrees that
@@ -5400,9 +5425,12 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
 				continue
 			}
-			parent := core.Join(root, ".mj/worktrees")
-			if err := os.MkdirAll(parent, 0o777); err != nil {
-				return SafeBlockerResolution{}, err
+			// A confined create refuses a linked `.mj` or `.mj/worktrees`,
+			// so relocation can never leave the clone.
+			parent, confined := confinedWorktreeParent(root)
+			if !confined {
+				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (.mj/worktrees escapes clone)", tree.Path))
+				continue
 			}
 			name := filepath.Base(strings.TrimRight(tree.Path, "/"))
 			if name == "." || name == "/" || name == ".." || name == "" {
