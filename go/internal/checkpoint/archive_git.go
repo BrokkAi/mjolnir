@@ -3950,9 +3950,19 @@ func resolveCommit(runner GitCommandRunner, topLevel string, base string) (strin
 // own refs are not bundled, so the bundle is committed history and nothing
 // else. A session with no commits beyond its base is refused, because Git
 // cannot write an empty bundle and its edits are in the patch export.
-func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool) ([]byte, SessionExportError) {
+//
+// selectedRefs names exactly the refs to bundle besides `HEAD`, for a
+// checkout whose branches and tags are not all the session's: one rebuilt
+// from a seed repository also holds what the seed gained since. Nil bundles
+// every local branch and tag.
+func SessionBundleBytes(runner GitCommandRunner, repository string, base *string, branch *string, fallbackOrigin bool, selectedRefs []string) ([]byte, SessionExportError) {
 	failed := func(err error) ([]byte, SessionExportError) {
 		return nil, SessionExportErrorFailed{Err: err}
+	}
+	for _, name := range selectedRefs {
+		if !strings.HasPrefix(name, "refs/") {
+			return failed(fmt.Errorf("%s is not a full ref name", gitRustDebugString(name)))
+		}
 	}
 	topLevel, recorded, exportErr := locateSessionBase(runner, repository, base, branch)
 	if exportErr != nil {
@@ -3983,7 +3993,12 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		return nil, SessionExportErrorRefused("no session base recorded")
 	}
 	selection := func(verb ...string) []string {
-		return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
+		if selectedRefs == nil {
+			return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
+		}
+		// A BTreeSet in Rust: each ref once, in byte order.
+		refs := slices.Compact(slices.Sorted(slices.Values(selectedRefs)))
+		return slices.Concat(verb, []string{"HEAD"}, refs, exclusion)
 	}
 	counted, err := gitBytesOwned(runner, topLevel, selection("rev-list", "--count"), "count commits beyond the session base")
 	if err != nil {

@@ -3168,14 +3168,14 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	}
 
 	// A launch base bundles everything beyond it, including what was pushed.
-	bundle, exportErr := SessionBundleBytes(SystemGit{}, work, &base, nil, false)
+	bundle, exportErr := SessionBundleBytes(SystemGit{}, work, &base, nil, false, nil)
 	if exportErr != nil {
 		t.Fatal(exportErr)
 	}
 	assertBundleFetches(bundle, base, []string{pushed, head})
 
 	// With no base, origin's own commits are left out.
-	bundle, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, true)
+	bundle, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, true, nil)
 	if exportErr != nil {
 		t.Fatal(exportErr)
 	}
@@ -3184,8 +3184,23 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 		t.Fatalf("commits beyond origin = %s", got)
 	}
 
+	// Selected refs bundle exactly those, and not the tag the seed gained.
+	bundle, exportErr = SessionBundleBytes(SystemGit{}, work, &base, nil, false, []string{"refs/heads/feature"})
+	if exportErr != nil {
+		t.Fatal(exportErr)
+	}
+	listing := core.LossyUTF8(bundle[:min(len(bundle), 2048)])
+	if !strings.Contains(listing, "refs/heads/feature") ||
+		strings.Contains(listing, "refs/tags/session-tag") ||
+		strings.Contains(listing, "refs/heads/main") {
+		t.Fatalf("%s", listing)
+	}
+	if _, exportErr := SessionBundleBytes(SystemGit{}, work, &base, nil, false, []string{"--all"}); exportErr == nil {
+		t.Fatal("a selected ref that is not a full ref name was bundled")
+	}
+
 	// No base and no fallback is not a guess.
-	_, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, false)
+	_, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, false, nil)
 	if _, ok := exportErr.(SessionExportErrorRefused); !ok {
 		t.Fatalf("%#v", exportErr)
 	}
@@ -3196,7 +3211,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 	git(work, "branch", "-q", "-D", "feature")
 	git(work, "tag", "-d", "session-tag")
 	git(work, "update-ref", "-d", "refs/remotes/origin/main")
-	_, exportErr = SessionBundleBytes(SystemGit{}, work, &base, nil, false)
+	_, exportErr = SessionBundleBytes(SystemGit{}, work, &base, nil, false, nil)
 	reason, ok := exportErr.(SessionExportErrorRefused)
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
@@ -3205,7 +3220,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 		t.Fatalf("%s", reason)
 	}
 	git(work, "fetch", "-q", "origin")
-	_, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, true)
+	_, exportErr = SessionBundleBytes(SystemGit{}, work, nil, nil, true, nil)
 	reason, ok = exportErr.(SessionExportErrorRefused)
 	if !ok {
 		t.Fatalf("expected a refusal: %#v", exportErr)
