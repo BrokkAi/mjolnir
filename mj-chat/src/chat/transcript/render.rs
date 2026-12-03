@@ -1,5 +1,6 @@
 use super::*;
-use mj_transcript::transcript::tool_display_title;
+use mj_transcript::transcript::{tool_display_title, tool_input_text};
+use serde_json::Value;
 
 /// `title_controls` is the number of columns the host reserves at the right
 /// of the title row for its own chips; the title stops short of them.
@@ -921,17 +922,41 @@ pub(super) fn entry_logical_lines(
         && (entry.tool_input.is_some() || entry.tool_error.is_some())
     {
         let title = tool_display_title(&entry.text);
+        let repeated_command = entry
+            .tool_input
+            .as_ref()
+            .and_then(Value::as_object)
+            .and_then(|fields| {
+                let key = ["command", "CommandLine"]
+                    .into_iter()
+                    .find(|key| fields.get(*key).and_then(Value::as_str) == Some(title.as_ref()))?;
+                Some((fields, key))
+            });
         let title = if entry.leading_omitted {
             format!("[… earlier content omitted …]\n{title}")
         } else {
             title.into_owned()
         };
-        let mut lines = markdown_lines(&title, visual.body_style, visual.header_style, width);
-        if let Some(input) = &entry.tool_input {
-            let input = format!(
-                "Input arguments\n{}",
-                mj_transcript::transcript::tool_input_text(input)
-            );
+        // With one copy of the command, preserve its literal shell syntax.
+        let mut lines = if repeated_command.is_some() {
+            raw_lines(&title, visual.body_style)
+        } else {
+            markdown_lines(&title, visual.body_style, visual.header_style, width)
+        };
+        let input = match repeated_command {
+            Some((fields, _)) if fields.len() == 1 => None,
+            Some((fields, key)) => {
+                let remaining = fields
+                    .iter()
+                    .filter(|(name, _)| *name != key)
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                Some(tool_input_text(&Value::Object(remaining)))
+            }
+            None => entry.tool_input.as_ref().map(tool_input_text),
+        };
+        if let Some(input) = input {
+            let input = format!("Input arguments\n{input}");
             lines.extend(raw_lines(&input, visual.body_style));
         }
         let details = tool_details(entry).join("\n");
