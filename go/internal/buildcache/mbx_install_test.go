@@ -490,7 +490,7 @@ func TestVerifiedDownloadCacheSurvivesStagingCleanupAndSupportsOfflineRetry(t *t
 			Run()
 		return
 	}
-	destination := pathJoin(pathJoin(pathJoin(pathJoin(core.DataDir(), "mbx"), MbxVersion), "x86_64"), "mbx")
+	destination := pathJoin(pathJoin(pathJoin(core.CurrentDataLayout().MbxDir(), MbxVersion), "x86_64"), "mbx")
 	contents := []byte("recorded verified mbx executable")
 	if _, err := retainVerifiedDownload(destination, contents); err != nil {
 		t.Fatal(err)

@@ -247,13 +247,13 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 		}
 		dtOK(t, RegisterSubagentWithStartup(&record, &relation, []StartupDelivery{}, nil, nil, own))
 		body := string(dtMust(json.Marshal(core.TranscriptBody(core.TranscriptBodySystem{Text: id}))))
-		dtMust(AppendToolDetail(core.DataDir(), id, "detail", body))
+		dtMust(AppendToolDetail(core.CurrentDataLayout().Root(), id, "detail", body))
 	}
 	exists := func(id string) bool {
 		t.Helper()
 		row := dtMust(LoadSessionRecord(id)) != nil
 		// Rust's `is_file`: follows symlinks and accepts only a regular file.
-		info, err := os.Stat(filepath.Join(core.DataDir(), "tool-details", id+".mjtd"))
+		info, err := os.Stat(filepath.Join(core.CurrentDataLayout().ToolDetailsDir(), id+".mjtd"))
 		if file := err == nil && info.Mode().IsRegular(); row != file {
 			t.Fatalf("%s: row %v, tool details %v", id, row, file)
 		}

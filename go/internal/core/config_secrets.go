@@ -48,7 +48,7 @@ import (
 const SecretsFile = "secrets.toml"
 
 // SecretsPath is this instance's secrets file.
-func SecretsPath() string { return filepath.Join(ConfigDir(), SecretsFile) }
+func SecretsPath() string { return CurrentConfigLayout().SecretsTOML() }
 
 // SecretsPathBeside is the secrets file beside a configuration file.
 func SecretsPathBeside(configPath string) string {

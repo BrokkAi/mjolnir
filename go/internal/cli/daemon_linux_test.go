@@ -179,7 +179,7 @@ func TestTheAttachmentKeepAliveReportsAMissingDaemonWithoutStartingOne(t *testin
 	// Starting a daemon begins by taking the startup lock, which creates
 	// this file. Its absence is the proof that no start was attempted; the
 	// missing metadata alone would only prove none succeeded.
-	if pathExists(filepath.Join(core.DataDir(), "daemon-start.lock")) {
+	if pathExists(core.CurrentDataLayout().DaemonStartLock()) {
 		t.Fatal("the keep-alive must never attempt to start a daemon")
 	}
 	if pathExists(client.MetadataPath()) {

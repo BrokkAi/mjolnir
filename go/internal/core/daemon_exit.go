@@ -66,7 +66,7 @@ func (r *DaemonExitRecord) UnmarshalJSON(data []byte) error {
 }
 
 func DaemonExitsDir(dataDir string) string {
-	return filepath.Join(dataDir, "daemon-exits")
+	return DataLayoutAt(dataDir).DaemonExitsDir()
 }
 
 func WriteDaemonExitRecord(exitDir string, record *DaemonExitRecord) (string, error) {

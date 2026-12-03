@@ -320,7 +320,7 @@ func DownloadWorker(url, expectedSHA256, triple string) (string, error) {
 		return "", err
 	}
 	digest := strings.ToLower(expectedSHA256)
-	directory := pathJoin(core.DataDir(), "workers", "pinned")
+	directory := core.CurrentDataLayout().PinnedWorkersDir()
 	destination := pathJoin(directory, digest, "hel")
 	parent, ok := pathParent(destination)
 	if !ok {

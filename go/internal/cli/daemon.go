@@ -365,7 +365,7 @@ func ConnectOrStart(ctx context.Context) (*client.DaemonClient, error) {
 }
 
 func connectOrStartLocal(ctx context.Context) (*client.DaemonClient, error) {
-	lockPath := filepath.Join(core.DataDir(), "daemon-start.lock")
+	lockPath := core.CurrentDataLayout().DaemonStartLock()
 	// Most clients find a daemon they can use. Deciding that needs only a
 	// shared hold, so a burst of clients reconnecting after a handoff checks
 	// the daemon side by side instead of one at a time, which multiplied
@@ -472,7 +472,7 @@ func connectOrStartPrepared(ctx context.Context, startup *daemonStartGuard, laun
 		}
 	}
 
-	logPath := filepath.Join(core.DataDir(), "daemon.log")
+	logPath := core.CurrentDataLayout().DaemonLog()
 	launched, err := launchDaemon(ctx, logPath, priorUnpublished, launch)
 	if err != nil {
 		return nil, err
@@ -848,11 +848,11 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	// Resolve against the client's cwd before the child changes directory.
 	// ConfigDir/DataDir own override and named-instance precedence.
-	config, err := core.AbsolutePath(core.ConfigDir())
+	config, err := core.AbsolutePath(core.CurrentConfigLayout().Root())
 	if err != nil {
 		return err
 	}
-	data, err := core.AbsolutePath(core.DataDir())
+	data, err := core.AbsolutePath(core.CurrentDataLayout().Root())
 	if err != nil {
 		return err
 	}
@@ -960,7 +960,7 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 	if err != nil {
 		return nil, err
 	}
-	exitDir, err := core.AbsolutePath(core.DaemonExitsDir(core.DataDir()))
+	exitDir, err := core.AbsolutePath(core.CurrentDataLayout().DaemonExitsDir())
 	if err != nil {
 		return nil, err
 	}
@@ -1071,7 +1071,7 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (system
 // after the old daemon is gone and before its replacement starts, retires
 // it. Delete this once no supported upgrade starts from those releases.
 func retireLegacyNode() {
-	data := core.DataDir()
+	data := core.CurrentDataLayout().Root()
 	for _, name := range []string{"node-endpoint.json", "node-id", "node.lock"} {
 		if err := client.RemoveFile(filepath.Join(data, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			slog.Warn("could not remove a file of the retired node", "error", err, "file", name)
@@ -1697,10 +1697,10 @@ const restartAttempts = 2
 // daemon absent while another client is still launching it. It returns
 // whether a running daemon was stopped.
 func stopInstance(ctx context.Context, force bool) (bool, error) {
-	if err := core.EnsureMayControlStore(core.DataDir(), "stop the Mjolnir daemon"); err != nil {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "stop the Mjolnir daemon"); err != nil {
 		return false, err
 	}
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	if err != nil {
 		return false, err
 	}
@@ -1794,7 +1794,7 @@ func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record
 // that, an attached client running an older build wins the gap and the
 // restart reports someone else's daemon as the one it was asked for.
 func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
-	if err := core.EnsureMayControlStore(core.DataDir(), "restart the Mjolnir daemon"); err != nil {
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "restart the Mjolnir daemon"); err != nil {
 		return RestartedDaemon{}, err
 	}
 	// A daemon that cannot read its configuration exits at once. Find that
@@ -1802,7 +1802,7 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 	if err := ensureConfigLoads(core.ConfigPath(), "restarted"); err != nil {
 		return RestartedDaemon{}, err
 	}
-	startup, err := acquireStartGuard(ctx, filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(ctx, core.CurrentDataLayout().DaemonStartLock())
 	if err != nil {
 		return RestartedDaemon{}, err
 	}
@@ -2352,7 +2352,7 @@ func replaceDaemon(ctx context.Context, startup *daemonStartGuard, metadata *cli
 }
 
 func replaceDaemonWithResolver(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch, discover hostLoginDiscovery) error {
-	if err := core.EnsureMayControlStore(core.DataDir(),
+	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(),
 		fmt.Sprintf("replace Mjolnir daemon %d (build %s)", metadata.Pid, metadata.BuildVersion)); err != nil {
 		return err
 	}

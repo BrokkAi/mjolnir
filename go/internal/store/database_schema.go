@@ -391,7 +391,7 @@ func readSchemaState(connection *Connection) (schemaState, error) {
 }
 
 func DatabasePath() string {
-	return filepath.Join(core.DataDir(), "mj.sqlite3")
+	return core.CurrentDataLayout().Database()
 }
 
 // CheckReadCompatibility verifies that this client can read the daemon's

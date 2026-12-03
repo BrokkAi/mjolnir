@@ -2783,7 +2783,7 @@ func TestMoveCloseIntentMigrationPreservesOlderColumnWrites(t *testing.T) {
 			Run()
 		return
 	}
-	path := filepath.Join(core.DataDir(), "move-close-compat.sqlite3")
+	path := filepath.Join(core.CurrentDataLayout().Root(), "move-close-compat.sqlite3")
 	for _, id := range []string{"source", "later"} {
 		schemaTestSaveSession(t, path, session(id, "project"))
 	}
@@ -2864,7 +2864,7 @@ func TestCreateIntentMigrationKeepsOlderWritersWorkingAndSettlesWithTheSession(t
 			Run()
 		return
 	}
-	path := filepath.Join(core.DataDir(), "create-intent-compat.sqlite3")
+	path := filepath.Join(core.CurrentDataLayout().Root(), "create-intent-compat.sqlite3")
 	existing := session("existing", "project")
 	existing.State = core.SessionStateProvisioning
 	schemaTestSaveSession(t, path, existing)

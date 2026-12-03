@@ -15,7 +15,6 @@ package controller
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -44,7 +43,7 @@ func (e *StoreAlreadyOwnedError) Error() string {
 // ControllerStoreGuardAcquire takes the guard for this instance's data
 // directory, or fails with StoreAlreadyOwnedError.
 func ControllerStoreGuardAcquire() (*ControllerStoreGuard, error) {
-	return controllerStoreGuardAcquireAt(core.DataDir())
+	return controllerStoreGuardAcquireAt(core.CurrentDataLayout().Root())
 }
 
 func controllerStoreGuardAcquireAt(directory string) (*ControllerStoreGuard, error) {
@@ -62,7 +61,7 @@ func controllerStoreGuardAcquireAt(directory string) (*ControllerStoreGuard, err
 // owner that is still exiting as an error: nil, nil when another process
 // holds the store.
 func ControllerStoreGuardTryAcquire() (*ControllerStoreGuard, error) {
-	return controllerStoreGuardTryAcquireAt(core.DataDir())
+	return controllerStoreGuardTryAcquireAt(core.CurrentDataLayout().Root())
 }
 
 func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, error) {
@@ -73,7 +72,7 @@ func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, 
 	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
 		return nil, fmt.Errorf("create controller data directory %s: %w", directory, err)
 	}
-	path := filepath.Join(directory, "controller.lock")
+	path := core.DataLayoutAt(directory).ControllerLock()
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open controller lock %s: %w", path, err)

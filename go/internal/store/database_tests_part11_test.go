@@ -1181,7 +1181,7 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 	childRecord.State = core.SessionStateStopped
 	relation := testSubagent("parent", "child")
 	dtOK(t, SaveSubagentSession(&childRecord, &relation))
-	dataDir := core.DataDir()
+	dataDir := core.CurrentDataLayout().Root()
 	detail := filepath.Join(dataDir, "tool-details/child.mjtd")
 	dtMust(AppendToolDetail(dataDir, "child", "detail", "{}"))
 	exists := func(path string) bool {

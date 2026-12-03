@@ -151,7 +151,7 @@ func TestStoppingAnAbsentDaemonWaitsForALaunchInProgress(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_STOP_WAITS_FOR_DAEMON_LAUNCH") {
 		return
 	}
-	startup, err := acquireStartGuard(context.Background(), filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(context.Background(), core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	if pathExists(client.MetadataPath()) {
 		t.Fatal("this isolated store starts without a daemon")
@@ -226,7 +226,7 @@ func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 		return
 	}
 	ctx := context.Background()
-	path := filepath.Join(core.DataDir(), "daemon-start.lock")
+	path := core.CurrentDataLayout().DaemonStartLock()
 	held, err := acquireStartGuard(ctx, path)
 	check(t, err)
 	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
@@ -713,7 +713,7 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 	}()
 	route, notices := openStartupNoticeRoute()
 	defer route.Close()
-	path := filepath.Join(core.DataDir(), "daemon-start.lock")
+	path := core.CurrentDataLayout().DaemonStartLock()
 	held, err := acquireStartGuard(context.Background(), path)
 	check(t, err)
 	for _, queued := range []bool{false, true} {
@@ -855,7 +855,7 @@ func TestFailedHostLoginPreparationNeverRequestsHandoff(t *testing.T) {
 	}
 	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
 	defer listener.Close()
-	startup, err := acquireStartGuard(context.Background(), filepath.Join(core.DataDir(), "daemon-start.lock"))
+	startup, err := acquireStartGuard(context.Background(), core.CurrentDataLayout().DaemonStartLock())
 	check(t, err)
 	defer startup.release()
 	prepared := &preparedDaemonLaunch{}

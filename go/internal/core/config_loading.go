@@ -425,7 +425,7 @@ func sessionIndexDirFor(existing, dataDirOverride *string, defaultDataDir string
 	if samePath(*dataDirOverride, defaultDataDir) {
 		return "", false
 	}
-	return filepath.Join(*dataDirOverride, "sessionwiki"), true
+	return DataLayoutAt(*dataDirOverride).SessionwikiDir(), true
 }
 
 // samePath compares paths by component, as Rust's PathBuf equality does: a
@@ -450,8 +450,9 @@ func withInstanceDir(base, instance string) string {
 	return base
 }
 
-// ConfigDir is the directory holding config.toml.
-func ConfigDir() string {
+// configDir is the directory holding config.toml. Only CurrentConfigLayout
+// calls it; every path under it is built by ConfigLayout.
+func configDir() string {
 	if path, ok := EnvOverride("CONFIG_DIR"); ok {
 		return path
 	}
@@ -464,10 +465,11 @@ func ConfigDir() string {
 }
 
 // ConfigPath is the path of config.toml.
-func ConfigPath() string { return filepath.Join(ConfigDir(), "config.toml") }
+func ConfigPath() string { return CurrentConfigLayout().ConfigTOML() }
 
-// DataDir is the directory holding the database, sessions and logs.
-func DataDir() string {
+// dataDir is the directory holding the database, sessions and logs. Only
+// CurrentDataLayout calls it; every path under it is built by DataLayout.
+func dataDir() string {
 	if path, ok := EnvOverride("DATA_DIR"); ok {
 		return path
 	}
@@ -586,7 +588,7 @@ func developmentBuildDir(executable string) (string, bool) {
 // fingerprinted so an explicit MJ_DATA_DIR override also gets its own identity.
 func InstanceIdentity() string {
 	instance, _ := InstanceName()
-	return InstanceIdentityFor(instance, DataDir())
+	return InstanceIdentityFor(instance, CurrentDataLayout().Root())
 }
 
 // InstanceIdentityFor is the pure form of InstanceIdentity. An empty instance
@@ -598,9 +600,6 @@ func InstanceIdentityFor(instance, dataDir string) string {
 	digest := sha256.Sum256([]byte(dataDir))
 	return LowerHex(digest[:])[:16]
 }
-
-// SessionsDir is where per-session files live.
-func SessionsDir() string { return filepath.Join(DataDir(), "sessions") }
 
 // UniqueConfigID is the first available configuration identifier, retaining
 // a readable base.

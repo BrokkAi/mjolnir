@@ -221,7 +221,7 @@ exit "$status"`
 // which lies under the data directory rather than the worker root, so
 // closing the session names it separately.
 func LocalNestedProfileRoot(sessionID string) string {
-	return filepath.Join(core.DataDir(), "profiles", sessionID)
+	return filepath.Join(core.CurrentDataLayout().ProfilesDir(), sessionID)
 }
 
 // BorrowedWorkerCleanupPlan stops and removes only a child session's private

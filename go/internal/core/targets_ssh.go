@@ -346,7 +346,7 @@ func defaultControlDir(runtimeDir *string, identity string) string {
 		return filepath.Join(*runtimeDir, "mjolnir", identity)
 	}
 	// The data directory is already specific to the instance.
-	return filepath.Join(DataDir(), "ssh")
+	return CurrentDataLayout().SSHDir()
 }
 
 // controlDirIdentity is the name of this instance's directory under
@@ -360,7 +360,7 @@ func controlDirIdentity(instance *string, dataDirOverride *string) string {
 	if instance == nil && dataDirOverride == nil {
 		return "default"
 	}
-	dataDir := DataDir()
+	dataDir := CurrentDataLayout().Root()
 	if dataDirOverride != nil {
 		dataDir = *dataDirOverride
 	}

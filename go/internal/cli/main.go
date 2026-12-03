@@ -2429,7 +2429,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		}
 	case daemonCommandStop:
 		stop := command.args
-		if err := core.EnsureMayControlStore(core.DataDir(), "stop the Mjolnir daemon"); err != nil {
+		if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(), "stop the Mjolnir daemon"); err != nil {
 			return err
 		}
 		if stop.suspendSessions {

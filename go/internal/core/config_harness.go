@@ -751,13 +751,13 @@ func (k HarnessKind) IsDefaultHome(home string) bool {
 // Mjolnir, rather than the harness's own installation, as the owner of the
 // login and native data.
 func (k HarnessKind) ManagedProfileHome(profileID string) string {
-	return k.ManagedProfileHomeIn(ConfigDir(), profileID)
+	return k.ManagedProfileHomeIn(CurrentConfigLayout().Root(), profileID)
 }
 
 // ManagedProfileHomeIn is ManagedProfileHome with an explicit configuration
 // root for tests and callers that are already operating on another instance.
 func (k HarnessKind) ManagedProfileHomeIn(configRoot, profileID string) string {
-	return filepath.Join(configRoot, "profiles", profileID, k.ID())
+	return filepath.Join(ConfigLayoutAt(configRoot).ProfilesDir(), profileID, k.ID())
 }
 
 // IsOwnNestedHome reports whether home is the person's own home for a harness
