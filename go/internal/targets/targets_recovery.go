@@ -194,9 +194,9 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	switch existence.Status {
 	case 0:
 	case 1:
-		// Existence plans prove engine health before reporting absence.
-		// Podman can also return 1 when its rootless runtime is broken
-		// (#1708). SSH preserves the guarded remote status.
+		// Podman existence plans report 1 only from a successful engine
+		// listing; `podman exists` itself also returns 1 when its rootless
+		// runtime is broken (#1708). SSH preserves the remote status.
 		return core.TargetRecoveryOutcomeMissing, nil
 	default:
 		if _, err := core.CheckedCommandOutput(&plan.Exists, existence); err != nil {
