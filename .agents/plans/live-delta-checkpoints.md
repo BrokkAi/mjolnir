@@ -30,10 +30,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-03) User direction recorded: one common checkpoint mechanism, captured without quiescing, transferring deltas of our session log and the native log. The earlier commit-snapshot design is shelved on local branch `commit-snapshots` (22 commits).
 - [x] (2026-12-03) Reconnaissance: quiescence dependencies, checkpoint bytes and transfer options, crash recovery as the restore model, and whether relay state is a fold of streamed journal events. Reports are in `.mj/agents/` (untracked).
 - [x] (2026-12-03) User decisions: rsync for native files, unless every harness's latest version is append-only, in which case our own append-offset sync is acceptable (possibly after upgrading the Grok pin); sync at turn end, at mid-turn commits and at suspend.
-- [x] (2026-12-03) Per-harness native write patterns checked; not all append-only, so rsync, as a pinned managed binary (Decision Log).
+- [x] (2026-12-03) Per-harness native write patterns checked; not all append-only, so rsync. The host provides it, and mj image build and host bootstrap supply it (Decision Log).
 - [ ] Milestone 0, prototypes: a journal rebuilt from streamed events recovers a worker; per-harness tolerance of a live-copied native session.
 - [ ] Milestone 1: live Git capture.
-- [ ] Milestone 2: the session mirror, the worker's sync staging, managed rsync transport and triggers.
+- [ ] Milestone 2: the session mirror, the worker's sync staging, host rsync transport and triggers.
 - [ ] Milestone 3: restore from the mirror as crash recovery (Resume and Move).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the old live-incompatible capture path is removed; removed hosts count as gone.
 - [ ] Milestone 5: keep directory to S3 on EC2 targets (managed default bucket and instance role, overrides), and the spot interruption trigger.
@@ -98,8 +98,13 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: user ruling ("turn end + commit + suspend; commits will usually be mid-turn"). Agents commit through tool calls, so a post-tool-call ref check catches commits without filesystem watching.
   Date/Author: 2026-12-03, user and plan author.
 
-- Decision: native files, the worker's relay snapshot and generated artifacts (SQLite backups, the Git delta) are transferred with rsync. Mjolnir ships its own pinned, statically linked rsync as a managed binary: Linux x86_64 and aarch64 (musl) staged to targets alongside the worker binary, and the matching host build for the daemon (Linux, macOS). It is never the target's system rsync. The daemon runs the rsync client; the target side runs `rsync --server` through the session's existing exec transport (local process, `podman exec -i`, or SSH over mj's multiplexed connection) via an `--rsh` helper. Each new mirror generation is built with `--link-dest` against the previous one, so unchanged files are hard links and changed files are delta-transferred against their previous version.
-  Rationale: the user chose rsync unless every harness was append-only, and Grok, SQLite stores and DSH truncation rule that out. rsync's block delta handles atomic replacement and rewrites, where an append offset would resend whole files. A managed pinned binary avoids depending on what each target ships (rsync is not present everywhere, and macOS ships openrsync, whose interoperability is unverified), consistent with how harnesses are installed.
+- Decision (supersedes the managed rsync binary): native files, the worker's relay snapshot and generated artifacts (SQLite backups, the Git delta) are transferred with rsync, and the host provides rsync. Each target uses its system rsync, and so does the daemon's host. mj supplies it where mj builds the environment:
+  - **Images:** the session images that `mj image build` produces bake rsync in.
+  - **SSH and EC2 hosts:** bootstrap installs it with the existing `install_rsync_plan` (`mj-targets/src/targets/bootstrap.rs` around lines 409–419) as part of host setup.
+  - **The daemon image:** `containers/Containerfile.daemon` already includes it.
+  The daemon runs the rsync client, and the target side runs `rsync --server` through the session's existing exec transport via an `--rsh` wrapper. Reuse the wrapper style legacy Move used: `open_ssh_session_without_marker` in `mj-core/src/targets.rs` around lines 469–480 exists for exactly this. Each new mirror generation is built with `--link-dest` against the previous one.
+  When a target has no usable rsync (for example a third-party image mj didn't build), live checkpoints fail visibly for that session: a notice at session start names the missing binary and the fix (rebuild the image with `mj image build`, or install rsync), and the session keeps running. Suspend then offers `--without-checkpoint`, as it does for any checkpoint failure.
+  Rationale: the user ruled that rsync should be host-provided and part of what mj image build bakes in, rather than a binary mj ships. The harness check ruled out append-offset (Grok atomic replace, SQLite stores, DSH truncation). Supported options are limited to those both GNU rsync 3.x and macOS's openrsync accept, since a daemon on a Mac runs openrsync as the client; Milestone 2 verifies interoperability against a Linux GNU rsync server.
   Date/Author: 2026-12-03, user and plan author.
 
 
@@ -179,7 +184,7 @@ Journal mirroring (if Prototype A is promoted): in `apply_event_page`, append th
 
 Worker sync staging: a new relay request, `PrepareSync`, is handled off the relay lock, like deferred Attach. The worker writes into `<worker root>/sync-staging/` a fresh relay snapshot (taken under its own relay lock, without pausing dispatch), SQLite online backups of the selected native databases, the Codex goal database backup, launch-state copies, and the live Git capture (the latter only when the session owns its checkout; borrowed children skip Git). It returns a file list: staging-relative paths plus harness-home-relative paths of the selected append-only and replaced native files, which rsync reads live. After publishing, the daemon sends `ReleaseSync`, and the worker clears the staging directory.
 
-Transport: the managed rsync (Decision Log). Add the binary to the worker staging assets and to the daemon's install. Add an `mj internal-rsh` helper that the rsync client runs as `--rsh`. Given the session, it opens the same exec transport that worker commands use and runs the target's managed rsync in `--server` mode. Find the existing transport (local process, `podman exec -i`, SSH with mj's multiplexed connection options) in `mj-targets` and reuse it.
+Transport: the host's rsync (Decision Log). Add rsync to the packages `mj image build` bakes into session images (see `mj-cli/src/image_commands.rs` and the image definitions it builds), and run `install_rsync_plan` during SSH and EC2 host bootstrap. Add an `mj internal-rsh` helper that the rsync client runs as `--rsh`. Given the session, it opens the same exec transport that worker commands use, running `rsync --server` on the target: a local process, `podman exec -i`, or SSH through `open_ssh_session_without_marker` with mj's multiplexed connection. At session start, the worker checks for rsync and reports its absence as a visible notice. Verify a macOS openrsync client against a Linux GNU rsync server with the exact option set used.
 
 Triggers: one daemon-owned task per session serializes syncs, holds no upgrade admission (it's restartable), and coalesces triggers that arrive during a sync into one rerun. It fires on:
 - **Turn end:** the shared turn-settled predicate.
@@ -271,7 +276,7 @@ To be filled with the Prototype B table, rsync `--stats` excerpts and the end-to
 ## Interfaces and Dependencies
 
 New dependencies:
-- **Managed rsync binary:** a pinned static build. Record its version and checksum in the harness-install style asset manifest under `mj-harness-install/assets/`.
+- **System rsync** on targets and on the daemon host: baked into mj-built images, installed by SSH and EC2 bootstrap, already present in the daemon image.
 - **AWS CLI v2 on EC2 instances.**
 No new Rust crates are expected for S3, because the worker shells out to `aws`. Use the shared subprocess helpers.
 
@@ -296,3 +301,5 @@ Revision note (2026-12-03, transfer): the harness check ruled out append-only ev
 Revision note (2026-12-03, keep lifetime): the keep prefix is also deleted on suspend, at the user's direction, matching the existing rule that the keep directory disappears at suspend.
 
 Revision note (2026-12-03, mcode): recorded mcode's native storage and added the JSONL trim at restore.
+
+Revision note (2026-12-03, host rsync): rsync is host-provided, baked into mj-built images and installed by host bootstrap, at the user's direction; the managed-binary decision is superseded.
