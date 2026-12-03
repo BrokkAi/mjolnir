@@ -1405,7 +1405,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		<-clientTask.Done()
 		// The receipt tells the controller the checkout is quiet, so the
 		// preparation writers (already stopped on every path here) are
-		// joined before it is written.
+		// joined before it is written. This order is a deliberate
+		// difference from Rust, which writes the receipt first and joins
+		// its blocking threads only when the runtime drops afterwards, so
+		// there a cancelled writer may still be writing the checkout when
+		// the receipt claims it is quiet. Joining first makes that claim
+		// true.
 		<-relay.preparationWriter.close()
 		return finishSuspend(context.Background(), root, suspendSessionID, request)
 	}
