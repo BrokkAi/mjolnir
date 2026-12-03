@@ -863,6 +863,14 @@ func TestSSHGzipRoundtripAndRefusalPreserveLargeInput(t *testing.T) {
 	defer SetSSHConnectionSharingForTest(nil)
 	fake := newFakeSSH(t, []string{"refuse-session", "refuse-auth"})
 	command := fake.command([]string{"cat"}).GzipSSHStdin().GzipSSHStdout()
+	session, err := command.OpenSSHSession(ProcessExecutor{}, &SshWalk{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := session.Command().Args[len(session.Command().Args)-1]
+	if !strings.HasPrefix(remote, withStartMarker("sh -c ")) {
+		t.Fatal(remote)
+	}
 	input := bytes.Repeat([]byte{'x'}, 300*1024)
 	output, err := ProcessExecutor{}.ExecuteWithStdin(&command, bytes.NewReader(input))
 	if err != nil {

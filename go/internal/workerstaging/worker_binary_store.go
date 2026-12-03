@@ -223,15 +223,17 @@ func shellWords(args []string) string {
 // inlineCollection defines `collect_worker_store STORE [KEEP]`, which runs
 // collectScript on the target at most once an hour per store, recorded by
 // the store's `.collected` file, and only when the store holds more than the
-// kept build (or any build, without one).
+// kept build (or any build, without one) or abandoned staging.
 func inlineCollection() string {
 	return `collect_worker_store() (
 store=$1; keep=${2-}
 set -- "$store"/*/hel
-if [ -n "$keep" ]; then
-    [ "$#" -gt 1 ] || exit 0
-else
-    [ -e "$1" ] || exit 0
+if { [ -n "$keep" ] && [ "$#" -le 1 ]; } || { [ -z "$keep" ] && [ ! -e "$1" ]; }; then
+    found=0
+    for p in "$store"/.upload-* "$store"/.transport-* "$store"/.gc-*; do
+        [ -e "$p" ] && found=1 && break
+    done
+    [ "$found" = 1 ] || exit 0
 fi
 if [ -e "$store/.collected" ] && [ -z "$(find "$store/.collected" -mmin +60 -print)" ]; then exit 0; fi
 set -- "$store" "$keep"
@@ -322,6 +324,9 @@ const (
 	linkMissing        = 75
 	linkNoHardLinks    = 76
 	linkDigestMismatch = 77
+	// linkNoRoom: the container worker needs an upload the target has no
+	// room for.
+	linkNoRoom = 78
 )
 
 // InstallWorkerBinaryAt installs worker at destination. sessionRoot is the
@@ -381,10 +386,17 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 	}
 	if source == nil {
 		// Switching to an image link can release the last session reference
-		// to a host-copied build. Image installs must collect that store too.
+		// to a host-copied build. Image installs must collect that store too,
+		// unless another holder of the store owns it now.
+		collectGuard := StoreGateFor(locator, store).TryLock(sessionID, "collect unused worker binaries")
+		allowCollect := "0"
+		if collectGuard != nil {
+			defer collectGuard.Release()
+			allowCollect = "1"
+		}
 		_, err := targets.ExecuteChecked(executor, script(core.SshTrafficClassControl, locator,
-			`set -eu; mkdir -p -- "${2%/*}"; ln -sfn -- "$1" "$2.next"; mv -f -- "$2.next" "$2"; case "$2" in */hel) rm -f -- "${2%/*}"/hel-control*;; esac; collect_worker_store "$3" || echo 'worker binary store collection failed' >&2`,
-			[]string{ImageWorker, destination, store}, "link image worker and collect store"))
+			`set -eu; mkdir -p -- "${2%/*}"; ln -sfn -- "$1" "$2.next"; mv -f -- "$2.next" "$2"; case "$2" in */hel) rm -f -- "${2%/*}"/hel-control*;; esac; if [ "$4" = 1 ]; then collect_worker_store "$3" || echo 'worker binary store collection failed' >&2; fi`,
+			[]string{ImageWorker, destination, store, allowCollect}, "link image worker and collect store"))
 		return err
 	}
 	digest, err := core.WorkerExecutableDigest(*source)
@@ -402,16 +414,6 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 	// takes the upload lock below. A collector in another daemon can retire
 	// an entry before the link, so that explicitly unaccepted installation
 	// retries with fresh bytes.
-	command := func(mode string) core.CommandSpec {
-		// A link moves only metadata; the copy fallback moves the whole
-		// build, so it stays on the Bulk lane.
-		class := core.SshTrafficClassBulk
-		if mode == "link" {
-			class = core.SshTrafficClassControl
-		}
-		return script(class, locator, linkSharedWorkerScript,
-			[]string{cached, temporary, destination, digest, mode}, "link shared Mjolnir worker into session")
-	}
 	publish := false
 	for range 3 {
 		if publish {
@@ -419,21 +421,44 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 				return err
 			}
 		}
-		link := command("link")
-		linked, err := executor.Execute(&link)
+		linked, err := func() (core.CommandOutput, error) {
+			// Collection runs in the link script, unless another holder of
+			// the store owns it now; the claim lasts this attempt.
+			collectGuard := StoreGateFor(locator, store).TryLock(sessionID, "collect unused worker binaries")
+			allowCollect := "0"
+			if collectGuard != nil {
+				defer collectGuard.Release()
+				allowCollect = "1"
+			}
+			command := func(mode string) core.CommandSpec {
+				// A link moves only metadata; the copy fallback moves the
+				// whole build, so it stays on the Bulk lane.
+				class := core.SshTrafficClassBulk
+				if mode == "link" {
+					class = core.SshTrafficClassControl
+				}
+				return script(class, locator, linkSharedWorkerScript,
+					[]string{allowCollect, cached, temporary, destination, digest, mode},
+					"link shared Mjolnir worker into session")
+			}
+			link := command("link")
+			linked, err := executor.Execute(&link)
+			if err != nil {
+				return core.CommandOutput{}, err
+			}
+			if linked.Status == linkNoHardLinks {
+				if err := targets.EnsureRoomFor(locator, []string{temporary},
+					func() (uint64, error) { return FileSize(*source) },
+					"copy the replacement Mjolnir worker"); err != nil {
+					return core.CommandOutput{}, err
+				}
+				copied := command("copy")
+				return executor.Execute(&copied)
+			}
+			return linked, nil
+		}()
 		if err != nil {
 			return err
-		}
-		if linked.Status == linkNoHardLinks {
-			if err := targets.EnsureRoomFor(locator, []string{temporary},
-				func() (uint64, error) { return FileSize(*source) },
-				"copy the replacement Mjolnir worker"); err != nil {
-				return err
-			}
-			copied := command("copy")
-			if linked, err = executor.Execute(&copied); err != nil {
-				return err
-			}
 		}
 		switch linked.Status {
 		case 0:
@@ -452,6 +477,7 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 // linkSharedWorkerScript links (or, in `copy` mode, copies) the published
 // build into a private pin, verifies its digest and promotes it.
 const linkSharedWorkerScript = `set -eu
+allow_collect=$1; shift
 source=$1; temporary=$2; destination=$3
 trap 'rm -f -- "$temporary"' EXIT
 if [ "$5" = link ]; then
@@ -480,7 +506,7 @@ promote_worker_binary "$temporary" "$destination"
 # This build serves every control subcommand, so a staged control worker has
 # nothing left to do; its link would only pin a store entry.
 case "$destination" in */hel) rm -f -- "${destination%/*}"/hel-control* ;; esac
-collect_worker_store "${source%/*/*}" "$4" || echo 'worker binary store collection failed' >&2
+if [ "$allow_collect" = 1 ]; then collect_worker_store "${source%/*/*}" "$4" || echo 'worker binary store collection failed' >&2; fi
 `
 
 // verifyUploadedWorkerScript checks an upload's digest before publication.
@@ -588,9 +614,13 @@ func installSSHContainer(executor core.CommandExecutor, locator *core.TargetsTar
 		return err
 	}
 	defer guard.Release()
-	if err := targets.EnsureRoomFor(locator, []string{upload},
-		func() (uint64, error) { return FileSize(source) }, "stage container worker"); err != nil {
-		return err
+	// A target without room can still pin a build its store already holds;
+	// only an upload is refused for space.
+	room := targets.EnsureRoomFor(locator, []string{upload},
+		func() (uint64, error) { return FileSize(source) }, "stage container worker")
+	canUpload := "0"
+	if room == nil {
+		canUpload = "1"
 	}
 	inner := PromoteWorkerBinary + "\n" + inlineCollection() + "\n" + containerStoreScript
 	exec := shellWords(core.WithEngineArgv([]string{
@@ -615,6 +645,7 @@ rc=0
 ` + exec + ` hit || rc=$?
 [ "$rc" -ne 0 ] || exit 0
 case $rc in 75|77) ;; *) exit "$rc";; esac
+[ "$4" = 1 ] || exit 78
 [ -f "$1/$2/hel" ] || exit 75
 transport=$3
 need_upload_cleanup=0
@@ -641,14 +672,29 @@ need_upload_cleanup=1
 ` + ownership + `
 ` + exec + ` publish
 need_upload_cleanup=0
-collect_worker_store "$1" "$2" || echo 'worker binary store collection failed' >&2
+if [ "$5" = 1 ]; then collect_worker_store "$1" "$2" || echo 'worker binary store collection failed' >&2; fi
 `
-	command := script(core.SshTrafficClassControl, &host, body, []string{hostStore, digest, transport},
-		"install shared container worker")
 	for range 3 {
-		output, err := executor.Execute(&command)
+		output, command, err := func() (core.CommandOutput, core.CommandSpec, error) {
+			collectGuard := StoreGateFor(&host, hostStore).TryLock(sessionID, "collect unused worker binaries")
+			allowCollect := "0"
+			if collectGuard != nil {
+				defer collectGuard.Release()
+				allowCollect = "1"
+			}
+			command := script(core.SshTrafficClassControl, &host, body,
+				[]string{hostStore, digest, transport, canUpload, allowCollect}, "install shared container worker")
+			output, err := executor.Execute(&command)
+			return output, command, err
+		}()
 		if err != nil {
 			return err
+		}
+		if output.Status == linkNoRoom {
+			if room != nil {
+				return room
+			}
+			return errors.New("container worker upload refused despite available space")
 		}
 		if output.Status == linkMissing || output.Status == linkDigestMismatch {
 			if err := ensurePublished(executor, &host, sessionID, source, hostStore, digest); err != nil {

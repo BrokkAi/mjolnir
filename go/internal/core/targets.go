@@ -1457,9 +1457,9 @@ func withSSHRefusalRetry(
 }
 
 // gzipSSHLine wraps a remote command line so stdin arrives gzip-compressed
-// and is decompressed for it, or its stdout leaves compressed, or both. The
-// line's exit status wins; a failed gzip turns a success into a failure, so
-// a truncated stream never passes for a complete one.
+// and is decompressed for it, or its stdout leaves compressed, or both, run
+// by `sh -c`. The line's exit status wins; a failed gzip turns a success
+// into a failure, so a truncated stream never passes for a complete one.
 func gzipSSHLine(line string, stdin bool, stdout bool) string {
 	if stdin {
 		line = `_mj_rc=0; exec 3>&1; _mj_gz=$({ { gzip -d 3>&- 4>&-; printf '%s' "$?" >&4; } | ( ` + line + `
@@ -1468,6 +1468,10 @@ func gzipSSHLine(line string, stdin bool, stdout bool) string {
 	if stdout {
 		line = `_mj_gz=0; exec 3>&1; _mj_rc=$({ { ( ` + line + `
 ) 3>&- 4>&-; printf '%s' "$?" >&4; } | gzip -c >&3 4>&-; } 4>&1) || _mj_gz=$?; exec 3>&-; [ "${_mj_rc:-1}" -eq 0 ] || exit "${_mj_rc:-1}"; [ "$_mj_gz" -eq 0 ] || exit "$_mj_gz"`
+	}
+	if stdin || stdout {
+		// The wrappers are POSIX sh; the remote login shell may not be.
+		return "sh -c " + PosixQuote(line)
 	}
 	return line
 }

@@ -1025,6 +1025,13 @@ func storeShellHost(t *testing.T, root string, calls *atomic.Int64) *storeTestEx
 }
 
 func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies(t *testing.T) {
+	if _, child := os.LookupEnv("MJ_SSH_CONTAINER_STORE_CHILD"); !child {
+		temp := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests",
+			"TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies")).
+			IsolatedStore(temp).Env("MJ_SSH_CONTAINER_STORE_CHILD", "1").Run()
+		return
+	}
 	temp := t.TempDir()
 	root := temp
 	storeMust(t, os.Mkdir(filepath.Join(root, "bin"), 0o777))
@@ -1072,9 +1079,23 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 			t.Fatalf("hashes = %d, want %d", got, expected)
 		}
 	}
+	// The cold copy's active upload can trigger collection. A clean warm
+	// one-build store must skip it once that staging directory is gone.
+	_ = os.Remove(filepath.Join(store, ".collected"))
+	storeMust(t, install())
 	if storeExists(filepath.Join(store, ".collected")) {
 		t.Fatal("a one-build store was collected")
 	}
+	abandoned := filepath.Join(store, ".upload-abandoned")
+	storeMust(t, os.Mkdir(abandoned, 0o777))
+	storeMust(t, os.WriteFile(filepath.Join(abandoned, "hel"), make([]byte, 256*1024), 0o666))
+	_, err = targets.ExecuteChecked(core.ProcessExecutor{}, core.NewCommandSpec("touch", []string{"-t", "200001010000", abandoned}))
+	storeMust(t, err)
+	storeMust(t, install())
+	if storeExists(abandoned) {
+		t.Fatal("the abandoned upload survived collection")
+	}
+	storeMust(t, os.Remove(filepath.Join(store, ".collected")))
 	stale := filepath.Join(store, strings.Repeat("d", 64), "hel")
 	storeMust(t, os.MkdirAll(filepath.Dir(stale), 0o777))
 	storeMust(t, os.WriteFile(stale, []byte("unused"), 0o666))
@@ -1111,6 +1132,18 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 		if strings.HasPrefix(entry.Name(), ".upload-") {
 			t.Fatalf("the failed copy left %s", entry.Name())
 		}
+	}
+	storeMust(t, os.Remove(filepath.Join(root, "fail-cp")))
+	storeMust(t, os.Link(destination, filepath.Join(store, digest, "hel")))
+	sample := targets.TestStorageSample(targets.StorageHost(&locator), 0, 0)
+	sample.Filesystems = sample.Filesystems[:1]
+	sample.Filesystems[0].Paths = []string{core.NormalizeTargetPath(core.ContainerStoragePodman.Path(), sample.Home)}
+	targets.RecordSamples([]core.HostStorageSample{sample}, 1)
+	storeMust(t, install())
+	storeMust(t, os.Remove(filepath.Join(store, digest, "hel")))
+	err = install()
+	if !targets.IsStorageFull(err) {
+		t.Fatalf("%v", err)
 	}
 }
 
