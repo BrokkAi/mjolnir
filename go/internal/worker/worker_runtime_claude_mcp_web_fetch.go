@@ -23,13 +23,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// claudeMCPHTMLAngleProtect keeps `<`, `>` and `&` in text out of
-// html-to-markdown's entity escaping, which htmd does not do; the placeholders
-// are private-use code points restored after rendering.
-var (
-	claudeMCPHTMLAngleProtect = strings.NewReplacer("<", "\uE000", ">", "\uE001", "&", "\uE002")
-	claudeMCPHTMLAngleRestore = strings.NewReplacer("\uE000", "<", "\uE001", ">", "\uE002", "&")
-)
+// claudeMCPHTMLEntityRestore undoes the base plugin's text transformer,
+// which writes `<`, `>` and `&` in text as `&lt;`, `&gt;` and `&amp;`; htmd
+// leaves them as they are. The base plugin replaces every `&` in text, so in
+// its output each `&` starts one of these three entities, and one
+// left-to-right pass over them restores the text exactly, whatever else it
+// holds. None of their characters is one the converter marks for Markdown
+// escaping, so the marks it adds between the two transformers leave them
+// whole.
+var claudeMCPHTMLEntityRestore = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
 // claudeMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
 // noscript and template skipped.
@@ -38,12 +40,10 @@ func claudeMCPHTMLToMarkdown(html string) (string, error) {
 	for _, tag := range []string{"script", "style", "noscript", "template"} {
 		conv.Register.TagType(tag, converter.TagTypeRemove, converter.PriorityStandard)
 	}
+	// After the base plugin's transformer, which runs at PriorityStandard.
 	conv.Register.TextTransformer(func(_ converter.Context, content string) string {
-		return claudeMCPHTMLAngleProtect.Replace(content)
-	}, converter.PriorityEarly)
-	conv.Register.PostRenderer(func(_ converter.Context, result []byte) []byte {
-		return []byte(claudeMCPHTMLAngleRestore.Replace(string(result)))
-	}, converter.PriorityLate)
+		return claudeMCPHTMLEntityRestore.Replace(content)
+	}, converter.PriorityStandard+10)
 	return conv.ConvertString(html)
 }
 
