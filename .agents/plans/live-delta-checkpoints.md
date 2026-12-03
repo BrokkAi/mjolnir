@@ -174,6 +174,13 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: Prototype B found no large file rewritten every turn (Codex and Claude append; DSH replaces only a ~100 KB file; SQLite page deltas are 32 KB–3 MB per turn even on a 506 MB database). Each type reads and writes only what changed, needs nothing on targets, and works on native Windows daemons. The user accepted the engine on the condition that the abstraction is the sync type, not per-harness branches.
   Date/Author: 2026-12-03, user and plan author.
 
+- Decision: AppendLog identity and integrity checks are proportional to new bytes, never to file size.
+  - **Worker:** an append is accepted when the inode is unchanged, the size is at least `from`, and the SHA-256 of the 64 KiB window ending at `from` matches the daemon's recorded `tail_sha256`; otherwise the whole file is sent.
+  - **Daemon:** the manifest keeps a SHA-256 per 1 MiB chunk, and an append re-hashes only the last partial chunk and the new chunks.
+  The window is a rewrite-detection window, not a limit. Replacement shows as a new inode and truncation as a smaller size. Only an in-place rewrite further back than the window, at the same inode and size, would be missed, and no tested harness does that.
+  Rationale: hashing the whole prefix (worker) and the whole file (daemon) at each sync read 500 MB per turn for a long Claude log, defeating the purpose (raised by the daemon slice).
+  Date/Author: 2026-12-03, plan author.
+
 - Decision: SQLite native stores are synced by page delta, not whole backups. Inside one read transaction (a consistent snapshot, no copy), the worker reads the database's pages (page size from the header, typically 4 KiB), hashes each one, compares the hashes with those recorded at the last sync, and sends only changed and appended pages. The daemon applies them to its copy copy-on-write per generation, so the published copy stays valid while the next is built. Tailing the WAL (Litestream's approach) is rejected, because it requires stopping the harness's own checkpoints. Prototype B measures pages changed per turn for Antigravity and OpenCode.
   Rationale: Antigravity conversation databases reach 500 MB. A page delta sends roughly the changed bytes and costs one sequential read per sync on the target, mostly from page cache. rsync would read the whole file on both ends and rewrite it on the daemon.
   Date/Author: 2026-12-03, plan author (after the user asked how large SQLite backups get).
@@ -352,7 +359,7 @@ Prototype A: commit fcc467d9d (`live_ckpt_seed`), report `.mj/agents/567dd39ffb4
 ## Interfaces and Dependencies
 
 Relay (`mj-core/src/relay/protocol.rs`), gated on a new protocol constant (Milestone 2b commits 6d99b60f1 and f61d163a7):
-- `PrepareSync { known: Vec<KnownFile> }`. Each `KnownFile` carries its path, its `SyncType`, and what the daemon holds: the synced length and prefix hash for append types, the sha256 for WholeFile, and the page size, count and page hashes for SqlitePages.
+- `PrepareSync { known: Vec<KnownFile> }`. Each `KnownFile` carries its path, its `SyncType`, and what the daemon holds: the synced length, inode and `tail_sha256` (the 64 KiB window) for append types; the sha256 for WholeFile; the page size, count and page hashes for SqlitePages.
 - The answer lists a `SyncFile` per selected item, with its `SyncType` and one of `Unchanged | Append { from, to, range_sha256 } | Whole { len, sha256 } | Pages { page_size, page_count, changed }`, plus the staged extras: the five worker fields with ordinal S, the Git capture, and launch state.
 - `ReadSyncRange { file, offset, len }`, on the bulk connection.
 - `ReleaseSync`.
@@ -383,3 +390,5 @@ Revision note (2026-12-03, Prototype B final): recorded the final per-harness re
 Revision note (2026-12-03, selector): the native selection is per-harness code with security passes, not a pattern table; sync types attach to its output items (raised by the worker slice).
 
 Revision note (2026-12-03, interfaces): updated Interfaces to the implemented protocol, store and materializer shapes.
+
+Revision note (2026-12-03, hashing): append checks use inode plus a 64 KiB tail window on the worker and chunk hashes on the daemon, so no sync reads a whole log.
