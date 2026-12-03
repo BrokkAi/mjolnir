@@ -165,12 +165,12 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the rsync evidence was not validated. Append-offset reads and writes only new bytes, needs nothing on targets, and works for native Windows daemons, where rsync would need a hard-to-reach system binary and rewrite whole changed files per generation.
   Date/Author: 2026-12-03, user and plan author.
 
-- Decision (settles the transfer choice; supersedes the provisional append-offset decision and makes the conditional rsync decision inapplicable): mj uses its own sync engine, not rsync. The abstraction is a sync type per file, not per-harness code. The native-file selection table (`mj-core/src/config/harness.rs` around lines 1435–1445 and `mj-checkpoint/src/checkpoint/native_scan.rs`) already lists each harness's files; each pattern gains a sync type, and the engine has exactly one implementation per type:
+- Decision (settles the transfer choice; supersedes the provisional append-offset decision and makes the conditional rsync decision inapplicable): mj uses its own sync engine, not rsync. The abstraction is a sync type per file, not per-harness code. The native-state selector (`mj-core/src/config/harness.rs` supplies roots; `mj-checkpoint/src/checkpoint/native_scan.rs` does per-harness selection plus security and sanitization passes, such as derived or sanitized SQLite and the Kimi registry) stays the single owner of which native state a harness has and how it is made safe. Its output gains a sync type per item, and says whether the item is a live file or a derived artifact produced into staging at Prepare time. The sync engine has exactly one implementation per type, with no per-harness branches:
   - **AppendLog:** send the bytes past the last synced offset after checking the hash of the previously synced prefix. Fall back to the whole file when the file was replaced (new inode), truncated or rewritten. On restore, trim to the last newline. Used for Claude's and Codex's JSONL and Antigravity's transcripts.
   - **CompressedAppendLog:** like AppendLog, but restore trims to the last complete zstd frame. Used for DSH's `.jsonl.zstd`.
   - **WholeFile:** send the file whenever its hash changed. Used for small atomically replaced state files such as DSH's `sessions/<id>.json`, the launch record and attachments.
   - **SqlitePages:** the page delta in the next decision. Used for Antigravity, OpenCode, mcode's metadata and Codex's goal store.
-  Adding a harness means adding selection rows with sync types, never new transfer code. The Git part and the five worker fields are produced by the worker into staging and synced as WholeFile.
+  A derived SQLite artifact uses SqlitePages computed on the derived copy. Adding a harness means extending the selector, never adding transfer code. The Git part and the five worker fields are produced by the worker into staging and synced as WholeFile.
   Rationale: Prototype B found no large file rewritten every turn (Codex and Claude append; DSH replaces only a ~100 KB file; SQLite page deltas are 32 KB–3 MB per turn even on a 506 MB database). Each type reads and writes only what changed, needs nothing on targets, and works on native Windows daemons. The user accepted the engine on the condition that the abstraction is the sync type, not per-harness branches.
   Date/Author: 2026-12-03, user and plan author.
 
@@ -376,3 +376,5 @@ Revision note (2026-12-03, SQLite): Antigravity databases reach 500 MB, so SQLit
 Revision note (2026-12-03, sync types): settled the transfer as mj's own engine keyed by sync type, after Prototype B's measurements; the rsync decisions no longer apply.
 
 Revision note (2026-12-03, Prototype B final): recorded the final per-harness results and measurements; kept the prototypes on master.
+
+Revision note (2026-12-03, selector): the native selection is per-harness code with security passes, not a pattern table; sync types attach to its output items (raised by the worker slice).
