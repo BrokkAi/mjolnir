@@ -395,10 +395,10 @@ func wzDebugAllocation(allocation core.SessionResourceAllocation) string {
 }
 
 func wzDebugConsent(consent core.SuspendConsent) string {
-	return fmt.Sprintf("SuspendConsent { discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t }",
+	return fmt.Sprintf("SuspendConsent { discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
 		wzDebugConsentKind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
 		wzDebugConsentKind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
-		consent.WithoutCheckpoint, consent.ConfirmNoCheckpoint)
+		consent.WithoutCheckpoint, consent.ConfirmNoCheckpoint, consent.HistoryOnly)
 }
 
 func wzDebugConsentKind[T any](kind core.ConsentKind, shown []T) string {
