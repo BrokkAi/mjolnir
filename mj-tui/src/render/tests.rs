@@ -4442,9 +4442,18 @@ fn golden_dashboard_resource_panels() {
         .targets
         .insert("localhost".into(), TargetTemplate::LocalBare);
     let mut sandbox = Config::default().with_local_targets().targets["docker"].clone();
-    if let TargetTemplate::LocalDocker { container } = &mut sandbox {
-        container.image = "example.test/own:latest".into();
-    }
+    let container = match &mut sandbox {
+        TargetTemplate::LocalDocker { container } => {
+            container.image = "example.test/own:latest".into();
+            container.clone()
+        }
+        _ => unreachable!("docker is a local Docker target"),
+    };
+    // macOS omits podman from the default targets, but the capacity target
+    // below still lists it; pin it so its permission badge renders everywhere.
+    target_config
+        .targets
+        .insert("podman".into(), TargetTemplate::LocalPodman { container });
     target_config.targets.insert("sandbox".into(), sandbox);
     let mut dashboard = DashboardState::new(
         target_config.with_local_targets(),
