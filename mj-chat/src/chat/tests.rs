@@ -474,6 +474,27 @@ fn submitting_a_prompt_clears_a_stale_queue_notice() {
 }
 
 #[test]
+fn notices_canonicalize_all_writes_and_expectations() {
+    let notices = Notices::default();
+    notices.set(" first\n\t\x1b[31mred\x1b[0m\rline ");
+    assert_eq!(notices.current().as_deref(), Some("first red line"));
+    assert!(notices.replace_if(" first\nred\rline ", "next\tvalue"));
+    notices.set_failure("failure\n\x1b[31mbad\x1b[0m");
+    assert_eq!(notices.current().as_deref(), Some("failure bad"));
+    notices.set_persistent_failure(Some("persistent\r\nerror\tend".into()));
+    assert_eq!(notices.current().as_deref(), Some("persistent error end"));
+    for record in notices.history() {
+        assert!(!record.text.chars().any(char::is_control));
+    }
+    let mut chat = ChatState::new(&snapshot(), &[]);
+    chat.set_connection_notice("connection\n\t\x1b[31mfailed\x1b[0m\rnow");
+    assert_eq!(
+        chat.connection_feedback.as_deref(),
+        Some("connection failed now")
+    );
+}
+
+#[test]
 fn notices_set_replace_if_and_clear() {
     let notices = Notices::default();
     assert_eq!(notices.current(), None);

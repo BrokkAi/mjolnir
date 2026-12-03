@@ -5169,3 +5169,32 @@ fn golden_operator_away_dialog() {
     }
     mj_core::golden::assert_golden(env!("CARGO_MANIFEST_DIR"), "operator-away-dialog", &output);
 }
+
+#[test]
+fn failed_transition_summary_does_not_render_controls() {
+    let session = running_session();
+    let line = session_transition_line(
+        "",
+        &session,
+        "session",
+        mj_core::state::SessionTransitionKind::Resuming,
+        None,
+        0,
+        "target",
+        120,
+        Some("failed\n\x1b[31mbad\x1b[0m\tend"),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
+    terminal
+        .draw(|frame| frame.render_widget(ratatui::widgets::Paragraph::new(line), frame.area()))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("failed bad end"), "{text}");
+    assert!(!text.chars().any(char::is_control));
+}

@@ -1941,6 +1941,7 @@ impl DashboardContext {
         dashboard.set_active_workspace(Some(workspace_id.clone()));
         let notices = mj_chat::chat::Notices::default();
         dashboard.share_notices(notices.clone());
+        crate::daemon::route_notices_to_dashboard(notices.clone());
         for (session_id, queued) in queued_prompts {
             dashboard.apply_queued_prompts(&session_id, queued);
         }

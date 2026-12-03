@@ -1,6 +1,5 @@
 use super::*;
 use crate::chat::PromptControl;
-use crate::chat::rendering::sanitize_terminal_text;
 #[cfg(test)]
 use ratatui::layout::{Constraint, Direction, Layout};
 
@@ -370,7 +369,7 @@ pub(crate) fn render_composer_band(
         let feedback_area = Rect::new(prompt_area.x, prompt_area.y, prompt_area.width, 1);
         frame.render_widget(
             Paragraph::new(truncate_line_to_width(
-                Line::from(sanitize_terminal_text(&feedback)),
+                Line::from(mj_core::transcript::sanitize_terminal_line(&feedback)),
                 usize::from(prompt_area.width),
             ))
             .style(theme::muted()),
