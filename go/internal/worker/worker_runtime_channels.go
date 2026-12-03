@@ -220,13 +220,18 @@ func (p *boundedPermit[T]) useLocked() {
 func (p *boundedPermit[T]) send(value T) {
 	c := p.channel
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	p.useLocked()
 	if c.isClosedLocked() {
-		// Rust's Permit::send to a dropped receiver drops the value.
+		// Rust's Permit::send to a dropped receiver drops the value, which
+		// runs its Drop, here dropValue, outside the lock.
 		c.notifyLocked()
+		c.mu.Unlock()
+		if c.dropValue != nil {
+			c.dropValue(value)
+		}
 		return
 	}
+	defer c.mu.Unlock()
 	// The reservation kept this slot free, so the send cannot wait.
 	c.out <- value
 }
