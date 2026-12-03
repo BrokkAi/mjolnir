@@ -98,58 +98,86 @@ func SessionHasAStagedHomeOfItsOwn(session *core.SessionRecord) bool {
 	return err == nil && info.IsDir()
 }
 
+// StagedProfileOwnership is whether a staged home and its login file are
+// owned by the session.
+type StagedProfileOwnership int
+
+const (
+	StagedProfileOwned StagedProfileOwnership = iota
+	StagedProfileOwnedSharedLogin
+	StagedProfileSharedHome
+)
+
+// OwnsHome reports whether the session owns the staged home itself.
+func (o StagedProfileOwnership) OwnsHome() bool {
+	return o == StagedProfileOwned || o == StagedProfileOwnedSharedLogin
+}
+
 // SessionHasAStagedHomeOnTarget checks ownership on the machine holding the
 // profile, failing closed when it cannot be reached. Call from supervised
 // background work.
 func SessionHasAStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) bool {
-	owned, known := ProbeStagedHomeOnTarget(session, config, executor)
-	return known && owned
+	ownership, known := ProbeStagedHomeOnTarget(session, config, executor)
+	return known && ownership.OwnsHome()
 }
 
 // ProbeStagedHomeOnTarget returns an ownership verdict only when the target
 // can prove one; known is false otherwise.
-func ProbeStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (owned bool, known bool) {
+func ProbeStagedHomeOnTarget(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (ownership StagedProfileOwnership, known bool) {
 	locator, ok := session.Target.(core.TargetLocatorSshHostBare)
-	if !ok {
-		return SessionHasAStagedHomeOfItsOwn(session), true
-	}
-	if session.HarnessKind.NestedHome() {
-		return SessionHasAStagedHomeOfItsOwn(session), true
+	if !ok || session.HarnessKind.NestedHome() {
+		switch {
+		case !SessionHasAStagedHomeOfItsOwn(session):
+			return StagedProfileSharedHome, true
+		case SessionSharesProfileLogin(session, session.HarnessKind):
+			return StagedProfileOwnedSharedLogin, true
+		default:
+			return StagedProfileOwned, true
+		}
 	}
 	backend, err := targets.BackendLocator(locator, session, config)
 	if err != nil {
 		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
-		return false, false
+		return 0, false
 	}
 	home := filepath.Join(core.DataLayoutAt(locator.DataRoot).WorkerRoot(session.ID), "profile")
+	marker := ""
+	if session.HarnessKind.SharesLocalLogin() {
+		marker = core.Text(core.HarnessAuthenticationMarker(session.HarnessKind, home))
+	}
 	command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID, []string{
 		"sh",
 		"-c",
-		`if [ ! -L "$1" ] && [ -d "$1" ]; then printf 'owned\n'; else printf 'shared\n'; fi`,
+		`if [ -L "$1" ] || [ ! -d "$1" ]; then printf 'shared_home\n'; elif [ -n "$2" ] && [ -L "$2" ]; then printf 'shared_login\n'; else printf 'owned\n'; fi`,
 		"mj-profile-ownership",
 		core.Text(home),
+		marker,
 	}, "check remote profile ownership")
 	if err != nil {
 		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
-		return false, false
+		return 0, false
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {
 		slog.Warn("could not check remote profile ownership", "session_id", session.ID, "error", err)
-		return false, false
+		return 0, false
 	}
 	answer := ""
 	if utf8.Valid(output.Stdout) {
 		answer = strings.TrimSpace(string(output.Stdout))
 	}
-	switch {
-	case output.Status == 0 && answer == "owned":
-		return true, true
-	case output.Status == 0 && answer == "shared":
-		return false, true
+	if output.Status == 0 {
+		switch answer {
+		case "owned":
+			return StagedProfileOwned, true
+		case "shared_login":
+			return StagedProfileOwnedSharedLogin, true
+		case "shared_home":
+			return StagedProfileSharedHome, true
+		}
 	}
 	slog.Warn("could not check remote profile ownership", "session_id", session.ID, "status", output.Status)
-	return false, false
+	return 0, false
 }
 
 // SessionSharesProfileLogin is whether a local session's login file is a link
