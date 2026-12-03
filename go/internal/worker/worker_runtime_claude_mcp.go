@@ -93,9 +93,11 @@ func claudeMCPRequired(value any, key string) (string, error) {
 }
 
 // claudeMCPTask is a spawned task that can be aborted (Rust's JoinHandle).
+// generation tells a wakeup it is still the current one.
 type claudeMCPTask struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	generation uint64
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func (t *claudeMCPTask) finished() bool {
@@ -145,8 +147,8 @@ func (s *claudeMCPService) currentHarness() core.HarnessKind {
 	return s.harness
 }
 
-func (s *claudeMCPService) deliverWake(key, text string) {
-	s.deliverWakeWithKey(key+"-"+claudeMCPID(), text)
+func (s *claudeMCPService) deliverWake(key, text string) bool {
+	return s.deliverWakeWithKey(key+"-"+claudeMCPID(), text)
 }
 
 // deliverWakeWithKey reports whether the wake was delivered.
@@ -238,7 +240,8 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		duration = minimum
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	task := &claudeMCPTask{cancel: cancel, done: make(chan struct{})}
+	generation := claudeMCPIDs.Add(1) - 1
+	task := &claudeMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(task.done)
 		timer := time.NewTimer(duration)
@@ -246,7 +249,14 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
-			s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt))
+			// Cancellation and replacement are decided under the same lock
+			// as this delivery, so a replaced wakeup never fires.
+			s.wakeupMu.Lock()
+			defer s.wakeupMu.Unlock()
+			if s.wakeup != nil && s.wakeup.generation == generation {
+				s.wakeup = nil
+				s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt))
+			}
 		}
 	}()
 	s.wakeup = task

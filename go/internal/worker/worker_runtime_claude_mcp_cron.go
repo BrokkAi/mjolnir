@@ -104,25 +104,32 @@ func claudeMCPParseSchedule(text string) (*claudeMCPSchedule, error) {
 	return &claudeMCPSchedule{fields: fields, domAny: strings.HasPrefix(parts[2], "*"), dowAny: strings.HasPrefix(parts[4], "*")}, nil
 }
 
-// claudeMCPLocalEarliest is chrono's `Local.from_local_datetime(..).earliest()`:
-// the earliest instant showing this wall-clock minute in the local zone, none
-// in a DST gap.
-func claudeMCPLocalEarliest(year int, month time.Month, day, hour, minute int) (time.Time, bool) {
+// claudeMCPLocalInstants is chrono's `Local.from_local_datetime`: the
+// instants showing this wall-clock minute in the local zone, earliest first:
+// none in a DST gap, two when the clock falls back.
+func claudeMCPLocalInstants(year int, month time.Month, day, hour, minute int) []time.Time {
 	t := time.Date(year, month, day, hour, minute, 0, 0, time.Local)
 	same := func(c time.Time) bool {
 		return c.Year() == year && c.Month() == month && c.Day() == day && c.Hour() == hour && c.Minute() == minute
 	}
 	if !same(t) {
-		return time.Time{}, false
+		return nil
 	}
 	_, before := t.Add(-3 * time.Hour).Zone()
 	_, after := t.Add(3 * time.Hour).Zone()
-	if before > after {
-		if earlier := t.Add(-time.Duration(before-after) * time.Second); same(earlier) {
-			return earlier, true
+	if before != after {
+		shift := time.Duration(before-after) * time.Second
+		if shift < 0 {
+			shift = -shift
+		}
+		if earlier := t.Add(-shift); same(earlier) {
+			return []time.Time{earlier, t}
+		}
+		if later := t.Add(shift); same(later) {
+			return []time.Time{t, later}
 		}
 	}
-	return t, true
+	return []time.Time{t}
 }
 
 func (s *claudeMCPSchedule) nextFireAfter(after time.Time) (time.Time, bool) {
@@ -147,8 +154,11 @@ func (s *claudeMCPSchedule) nextFireAfter(after time.Time) (time.Time, bool) {
 					if !slices.Contains(s.fields[0], minute) {
 						continue
 					}
-					if t, ok := claudeMCPLocalEarliest(date.Year(), date.Month(), date.Day(), hour, minute); ok && t.After(after) {
-						return t, true
+					// An ambiguous fall-back time checks both instants.
+					for _, t := range claudeMCPLocalInstants(date.Year(), date.Month(), date.Day(), hour, minute) {
+						if t.After(after) {
+							return t, true
+						}
 					}
 				}
 			}

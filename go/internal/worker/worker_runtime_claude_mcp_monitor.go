@@ -34,14 +34,6 @@ type claudeMCPMonitor struct {
 	done   chan struct{}
 }
 
-// claudeMCPKill signals a monitor's process group; a group that is already
-// gone is not an error.
-func claudeMCPKill(pgid int, signal syscall.Signal) {
-	if err := syscall.Kill(-pgid, signal); err != nil && !errors.Is(err, syscall.ESRCH) {
-		slog.Warn("signal monitor group failed", "error", err, "pgid", pgid)
-	}
-}
-
 // claudeMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
 // UTF-8 tail unless flushAll; invalid spans are taken (and replaced) too.
 // ok is false when there is nothing to take.
@@ -147,7 +139,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		return nil, err
 	}
 	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
-	err = child.Start()
+	err = core.SpawnChild(child)
 	stdoutWriter.Close()
 	stderrWriter.Close()
 	if err != nil {
@@ -156,7 +148,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		s.monitorsMu.Unlock()
 		return nil, err
 	}
-	pgid := child.Process.Pid
+	group := core.NewProcessGroupGuard(child.Process.Pid)
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
 	done := make(chan struct{})
@@ -172,16 +164,26 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 	s.monitorsMu.Unlock()
 	go func() {
 		defer close(done)
-		// abort ends both readers at once, as aborting Rust's tasks drops
-		// the pipes they read.
-		var abortOnce sync.Once
-		abort := func() {
-			abortOnce.Do(func() {
+		// closeReads ends both pipe readers, as dropping Rust's read
+		// futures does.
+		var closeOnce sync.Once
+		closeReads := func() {
+			closeOnce.Do(func() {
 				stdout.Close()
 				stderr.Close()
 			})
 		}
-		defer abort()
+		defer closeReads()
+		// pipeDrain stops pipe reads but lets unsent output keep applying
+		// mailbox backpressure.
+		pipeDrain := make(chan struct{})
+		var pipeDrainOnce sync.Once
+		stopPipeReads := func() {
+			pipeDrainOnce.Do(func() {
+				close(pipeDrain)
+				closeReads()
+			})
+		}
 		output := make(chan struct{})
 		go func() {
 			defer close(output)
@@ -196,10 +198,12 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 						case chunks <- slices.Clone(buffer[:n]):
 						case <-ctx.Done():
 							return
+						case <-pipeDrain:
+							return
 						}
 					}
 					if err != nil {
-						if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+						if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) && ctx.Err() == nil {
 							slog.Warn("monitor stdout failed", "error", err)
 						}
 						return
@@ -214,6 +218,8 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 				select {
 				case <-ctx.Done():
 					return
+				case <-pipeDrain:
+					end = true
 				case chunk, ok := <-chunks:
 					if ok {
 						batch = append(batch, chunk...)
@@ -228,7 +234,16 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 				}
 				if end || len(batch) >= 16384 || flush {
 					if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, end); ok {
-						s.deliverWake(taskID, fmt.Sprintf("[mj-claude monitor %s: %s]\n%s", taskID, description, chunk))
+						text := fmt.Sprintf("[mj-claude monitor %s: %s]\n%s", taskID, description, chunk)
+						for !s.deliverWake(taskID, text) {
+							backoff := time.NewTimer(time.Second)
+							select {
+							case <-ctx.Done():
+								backoff.Stop()
+								return
+							case <-backoff.C:
+							}
+						}
 						events.Add(1)
 					}
 				}
@@ -242,6 +257,12 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			var tail []byte
 			buffer := make([]byte, 4096)
 			for ctx.Err() == nil {
+				select {
+				case <-pipeDrain:
+					tails <- tail
+					return
+				default:
+				}
 				n, err := stderr.Read(buffer)
 				if n > 0 {
 					tail = append(tail, buffer[:n]...)
@@ -250,7 +271,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 					}
 				}
 				if err != nil {
-					if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+					if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) && ctx.Err() == nil {
 						slog.Warn("monitor stderr failed", "error", err)
 					}
 					break
@@ -258,60 +279,45 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			}
 			tails <- tail
 		}()
-		// The leader is observed without being reaped, so its group id
-		// stays reserved while this supervisor signals it.
-		exited := make(chan error, 1)
-		go func() { exited <- core.WaitForExitWithoutReaping(pgid) }()
-		forget := func() {
-			s.monitorsMu.Lock()
-			delete(s.monitors, taskID)
-			s.monitorsMu.Unlock()
-		}
-		reap := func(observed error) error {
-			if observed != nil {
-				slog.Warn("observe monitor exit failed", "error", observed)
-			}
-			return child.Wait()
-		}
+		waited := make(chan error, 1)
+		go func() { waited <- child.Wait() }()
 		var deadline <-chan time.Time
 		if timeout != 0 {
 			timer := time.NewTimer(time.Duration(timeout) * time.Millisecond)
 			defer timer.Stop()
 			deadline = timer.C
 		}
-		// Only this supervisor signals the group, and only before reaping.
+		// Shared group ownership also cleans up descendants when the shell
+		// exits.
 		var waitErr error
 		stopped, timedOut := false, false
 		select {
 		case <-ctx.Done():
-			forget()
-			claudeMCPKill(pgid, syscall.SIGTERM)
-			claudeMCPKill(pgid, syscall.SIGKILL)
-			waitErr = reap(<-exited)
+			group.Kill()
+			waitErr = <-waited
 			stopped = true
 		case <-deadline:
-			forget()
-			claudeMCPKill(pgid, syscall.SIGTERM)
-			claudeMCPKill(pgid, syscall.SIGKILL)
-			waitErr = reap(<-exited)
+			group.Kill()
+			waitErr = <-waited
 			timedOut = true
-		case observed := <-exited:
-			forget()
-			waitErr = reap(observed)
+		case waitErr = <-waited:
 		}
+		group.Close()
 		// Escaped descendants can retain pipes after the owned group
-		// exits. Bound only this final drain; cancellation always remains
+		// exits. Bound only the pipe reads; cancellation always remains
 		// responsive.
 		var tail []byte
 		drained := func() bool {
 			drain := time.NewTimer(time.Second)
 			defer drain.Stop()
+			drainC := drain.C
 			for output != nil || tails != nil {
 				select {
 				case <-ctx.Done():
 					return false
-				case <-drain.C:
-					return false
+				case <-drainC:
+					stopPipeReads()
+					drainC = nil
 				case <-output:
 					output = nil
 				case tail = <-tails:
@@ -321,9 +327,12 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			return true
 		}()
 		if !drained {
-			abort()
+			closeReads()
 			tail = nil
 		}
+		s.monitorsMu.Lock()
+		delete(s.monitors, taskID)
+		s.monitorsMu.Unlock()
 		if !stopped && ctx.Err() == nil {
 			var exitErr *exec.ExitError
 			if !errors.As(waitErr, &exitErr) {

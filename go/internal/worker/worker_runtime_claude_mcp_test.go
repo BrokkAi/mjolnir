@@ -327,12 +327,16 @@ func TestClaudeMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 }
 
 func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
-	for _, explicit := range []bool{true, false} {
+	for mode := range 3 {
 		root := t.TempDir()
 		guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+		command := "sleep 30 & echo $! > descendant.pid; wait"
+		if mode == 2 {
+			command = "sleep 30 & echo $! > descendant.pid"
+		}
 		result, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
 			{Key: "description", Value: "descendant"},
-			{Key: "command", Value: "sleep 30 & echo $! > descendant.pid; wait"},
+			{Key: "command", Value: command},
 			{Key: "persistent", Value: true},
 		})
 		if err != nil {
@@ -352,11 +356,15 @@ func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		if explicit {
-			id, _ := result.(jsonvalue.Object).Get("task_id")
+		id, _ := result.(jsonvalue.Object).Get("task_id")
+		if mode == 0 {
 			if _, err := claudeMCPMonitorStop(context.Background(), guard.service, id.(string)); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if mode == 2 {
+			// The shell exits on its own; its group goes with it.
+			claudeMCPTestWaitGone(t, guard, id.(string), 3*time.Second)
 		}
 		guard.Shutdown()
 		for deadline := time.Now().Add(3 * time.Second); ; {
