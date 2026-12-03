@@ -967,22 +967,23 @@ mod tests {
 
     #[test]
     fn canonical_home_sources_cover_all_harnesses() {
-        let home = std::path::Path::new("/users/alice");
-        let xdg = std::path::Path::new("/other/config");
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("users/alice");
+        let xdg = temp.path().join("other/config");
         for kind in crate::config::HarnessKind::ALL {
-            let sources = super::SkillSources::canonical_in(kind, Some(home), Some(xdg));
+            let sources = super::SkillSources::canonical_in(kind, Some(&home), Some(&xdg));
             assert_eq!(
                 sources.shared_dir.as_deref(),
                 Some(home.join(".agents/skills").as_path())
             );
             let expected = if kind.nested_home() {
-                kind.home_from_environment(xdg)
+                kind.home_from_environment(&xdg)
             } else {
                 home.join(kind.default_home_leaf())
             };
             assert_eq!(sources.harness_home, Some(expected));
             assert_eq!(
-                kind.canonical_home_in(Some(home), Some(std::path::Path::new("relative"))),
+                kind.canonical_home_in(Some(&home), Some(std::path::Path::new("relative"))),
                 Some(home.join(kind.default_home_leaf()))
             );
         }
