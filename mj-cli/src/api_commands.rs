@@ -2840,10 +2840,15 @@ pub(crate) fn format_suspend_dry_run(
             let _ = writeln!(out, "  - {} ({})", op.kind, op.checkout.repository_id);
         }
     }
-    let lost = preflight.untracked_display_paths();
-    if !lost.is_empty() {
-        let _ = writeln!(out, "would be lost (ignored files are never kept):");
-        for path in &lost {
+    let untracked = preflight.untracked_display_paths();
+    if !untracked.is_empty() {
+        let heading = if preflight.raw {
+            "untracked items staying in the raw checkout:"
+        } else {
+            "would be lost (ignored files are never kept):"
+        };
+        let _ = writeln!(out, "{heading}");
+        for path in &untracked {
             let _ = writeln!(out, "  - {path}");
         }
     }

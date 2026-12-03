@@ -5,7 +5,7 @@ const RAW_NOTICE: &str = "raw checkout is kept; teardown audits are skipped; unt
 
 use crate::archive::git::{
     GitCommand, GitCommandRunner, discover_linked_worktrees, git_bytes, git_failure, git_text,
-    run_git, synthetic_git_commit_identity, synthetic_git_identity,
+    run_git, synthetic_git_commit_identity, synthetic_git_identity, untracked_paths,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -3269,10 +3269,35 @@ pub fn session_inventory(
             "duplicate snapshot repository ID {}",
             repository.id
         );
-        result.insert(
-            repository.id.clone(),
-            repository_inventory(runner, repository)?,
-        );
+        let mut inventory = repository_inventory(runner, repository)?;
+        if inventory.in_place_only {
+            inventory.untracked =
+                crate::checkpoint::untracked_paths_with_submodules(runner, &repository.checkout)?
+                    .into_iter()
+                    .map(|path| UntrackedPath {
+                        checkout: inventory.checkout.clone(),
+                        path,
+                        // Retained paths only need a display name. Never make
+                        // them depend on a successful stat or use them for consent.
+                        bytes: 0,
+                        identity: FileIdentity::new(String::new()),
+                    })
+                    .collect();
+        }
+        if inventory.raw {
+            // These paths are display-only. Escape non-UTF-8 names before
+            // sending the inventory over the JSON preflight interface.
+            for entry in inventory
+                .untracked
+                .iter_mut()
+                .chain(&mut inventory.nested_repositories)
+            {
+                if entry.path.to_str().is_none() {
+                    entry.path = format!("{:?}", entry.path).into();
+                }
+            }
+        }
+        result.insert(repository.id.clone(), inventory);
     }
     let deletion_roots = session_teardown_roots(runner, repositories)?;
     for repository in repositories {
@@ -3736,13 +3761,7 @@ fn workspace_inventory_scoped(
         origin_override: Option<&str>,
         history_cutoff: bool,
     ) -> Result<WorkspaceInventory> {
-        let bytes = git_bytes(
-            runner,
-            checkout,
-            ["ls-files", "--others", "--exclude-standard", "-z"],
-            &[],
-            "list untracked files",
-        )?;
+        let mut paths = untracked_paths(runner, checkout)?;
         let submodules = crate::checkpoint::inspect_snapshot_submodules(
             runner,
             checkout,
@@ -3763,11 +3782,6 @@ fn workspace_inventory_scoped(
             })?;
         }
 
-        let mut paths = bytes
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(mj_core::path_input::from_git_bytes)
-            .collect::<Result<Vec<_>>>()?;
         paths.extend(submodules.untracked);
         paths.sort();
         paths.dedup();
