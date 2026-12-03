@@ -237,7 +237,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - "detecting a terminated instance through the AWS API is a follow-up" (now in scope as classification)
 
 
-- Decision: mirror generations use the existing checkpoint collection's artifact paths and semantics for native files, the Codex goal store, attachments, reports and project memory (`mj-checkpoint/src/checkpoint/capture.rs` around lines 1445–1515), and restore relocates them with the existing code. There is no separate `launch/` namespace. The session's launch record is the Git ref `mj/sessions/<session-id>/launch`, carried in the Git capture's refs. The worker's own `launch.json` is not checkpoint state; provisioning recreates it.
+- Decision: mirror generations use the existing checkpoint collection's artifact paths and semantics for native files, the Codex goal store, attachments, reports and project memory (`mj-checkpoint/src/checkpoint/capture.rs` around lines 1445–1515), and restore relocates them with the existing code. In the mirror, every native artifact is stored as `native/<artifact relative path>`, a shared constant prefix that keeps them apart from `fields.json` and `git/`. Restore strips the prefix in one helper before handing paths to the existing relocation. There is no separate `launch/` namespace. The session's launch record is a file in the Git common directory (`mj/sessions/<session-id>/launch`). The live capture honors it as raw suspend capture does, limiting a raw checkout's capture to refs changed since launch. Restore doesn't need it, so it isn't synced. The worker's own `launch.json` is not checkpoint state; provisioning recreates it.
   Rationale: one naming scheme shared with archive restore (raised by the handlers slice).
   Date/Author: 2026-12-03, plan author.
 
@@ -400,3 +400,5 @@ Revision note (2026-12-03, hashing): append checks use inode plus a 64 KiB tail 
 Revision note (2026-12-03, Codex goal): Codex goal state syncs as the existing per-thread JSON (WholeFile), not as a SQLite page delta (raised by the handlers slice).
 
 Revision note (2026-12-03, SQLite layers): SQLite mirrors are an immutable base plus page-patch layers with compaction, replacing copy-on-write copies (raised by the daemon slice).
+
+Revision note (2026-12-03, mirror paths): recorded the `native/` mirror prefix and corrected the launch record (a capture-time file honored by live capture, not synced).
