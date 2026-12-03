@@ -64,6 +64,19 @@ func ReadToolOutputMode(conn store.Queryer) (ToolOutputMode, error) {
 	panic("unported: brokk-sessionwiki src/index.rs tool_output_mode")
 }
 
+// TokenizerSpec is the FTS5 tokenizer the index's `msgs` table uses, the
+// default when the index records none.
+func TokenizerSpec(conn store.Queryer) (string, error) {
+	panic("unported: brokk-sessionwiki src/index.rs tokenizer_spec")
+}
+
+// SetTokenizerSpec stores a tokenizer choice and rebuilds only the FTS
+// index. Session files are not parsed; the external-content table rebuilds
+// from `messages` in SQLite. It returns whether the setting changed.
+func SetTokenizerSpec(conn store.Queryer, spec string) (bool, error) {
+	panic("unported: brokk-sessionwiki src/index.rs set_tokenizer_spec")
+}
+
 // SetToolOutputMode changes tool-output retention for this index; false when
 // it already had that mode.
 func SetToolOutputMode(conn *store.Connection, mode ToolOutputMode) (bool, error) {

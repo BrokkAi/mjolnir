@@ -14,6 +14,7 @@ import "github.com/BrokkAi/mjolnir/go/internal/store"
 // 0-based position in the session's messages ordered by row id, and text is
 // already redacted.
 type indexedMessage struct {
+	id   int64
 	i    int
 	role string
 	text string
