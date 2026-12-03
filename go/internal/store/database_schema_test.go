@@ -1630,6 +1630,35 @@ func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *te
 	}
 }
 
+func TestRevision160GithubResetFrontiersAreCompatibleAndSessionOwned(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	record := session("cleared", "project")
+	schemaTestSaveSession(t, path, record)
+	dropped := schemaTestWriter(t, path)
+	schemaTestExec(t, dropped, "DROP TABLE github_session_reset_frontiers;")
+	schemaTestMust(t, dropped.Close())
+	stampSchemaVersion(t, path, 159)
+	connection := schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, 160, 159)
+	schemaTestMust(t, state.ensureSupportedBy(159))
+	schemaTestExec(t, connection, "INSERT INTO github_session_reset_frontiers VALUES ('cleared', 'acme', 'repo', 42)")
+	record.Title = "new title"
+	schemaTestSaveSession(t, path, record)
+	var through int64
+	schemaTestRow(t, connection, "SELECT through_number FROM github_session_reset_frontiers WHERE session_id='cleared'", nil, &through)
+	if through != 42 {
+		t.Fatalf("through_number = %d", through)
+	}
+	schemaTestExec(t, connection, "DELETE FROM sessions WHERE session_id='cleared'")
+	var count int64
+	schemaTestRow(t, connection, "SELECT count(*) FROM github_session_reset_frontiers", nil, &count)
+	if count != 0 {
+		t.Fatalf("frontier rows after delete = %d", count)
+	}
+}
+
 func TestRevision159HistoryOnlyConsentRoundTripsAndRefusesRevision158(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1637,7 +1666,7 @@ func TestRevision159HistoryOnlyConsentRoundTripsAndRefusesRevision158(t *testing
 	stampSchemaVersion(t, path, 158)
 	connection := schemaTestWriter(t, path)
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, 159, 159)
+	schemaTestExpectState(t, state, schemaVersion, 159)
 	if state.ensureSupportedBy(158) == nil {
 		t.Fatal("revision 158 can still open the store")
 	}

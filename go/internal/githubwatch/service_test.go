@@ -1619,6 +1619,7 @@ func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(
 	}
 	// Include more pending pairs than one poll can classify, with GitHub's
 	// clock ahead of the worker, plus a failed pair that is due to retry.
+	must(store.GithubRepoCursorFor("acme", "repo"))
 	recordItems(1, uint64(maxClassificationsPerPoll)+2, at(60))
 	mustNil(t, store.RecordGithubClassificationFailure("acme", "repo", 2, "cleared"))
 	mustNil(t, store.SeedGithubRetryDue("acme", "repo", 2, "cleared"))
