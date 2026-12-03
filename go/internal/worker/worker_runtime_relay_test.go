@@ -6273,6 +6273,14 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	if resume := selectResumeSession(&config, relay); !runtimeRelayIs(resume, "native-relay") {
 		t.Fatalf("resume = %v", resume)
 	}
+	config.DiscardNativeSessionID = runtimeRelayString("native-relay")
+	if resume := selectResumeSession(&config, relay); resume != nil {
+		t.Fatalf("resume = %v", *resume)
+	}
+	runtimeRelaySessionOpened(t, relay, "new-harness", false)
+	if resume := selectResumeSession(&config, relay); !runtimeRelayIs(resume, "new-harness") {
+		t.Fatalf("resume = %v", resume)
+	}
 }
 
 func TestAQueuedPromptKeepsTheUnusedCodexThreadEligibleForReplacement(t *testing.T) {

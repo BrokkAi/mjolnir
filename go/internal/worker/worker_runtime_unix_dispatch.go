@@ -2132,7 +2132,11 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 // replaced. ACP decides how to open that identity using
 // DurableRelay.nativeSessionHistory as evidence.
 func selectResumeSession(config *core.WorkerLaunchConfig, relay *DurableRelay) *string {
-	if recorded := relay.OperationalState().NativeSessionID; recorded != nil {
+	recorded := relay.OperationalState().NativeSessionID
+	if recorded != nil && config.DiscardNativeSessionID != nil && *recorded == *config.DiscardNativeSessionID {
+		return nil
+	}
+	if recorded != nil {
 		return recorded
 	}
 	if config.NativeSessionID != nil {

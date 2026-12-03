@@ -248,6 +248,7 @@ func (m *WorkerRunMode) UnmarshalJSON(data []byte) error {
 // WorkerLaunchConfig is serialized with deny_unknown_fields; see its
 // MarshalJSON and UnmarshalJSON for the defaults, aliases and omissions.
 type WorkerLaunchConfig struct {
+	DiscardNativeSessionID    *string
 	AcceptedReloadOperationID *string
 	// CPUAccounting is chosen from the target locator, never from ambient
 	// container detection.
@@ -383,6 +384,7 @@ type WorkerLaunchConfig struct {
 }
 
 type workerLaunchConfigWireOut struct {
+	DiscardNativeSessionID    *string                    `json:"discard_native_session_id,omitempty"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id,omitempty"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials,omitempty"`
@@ -424,6 +426,7 @@ type workerLaunchConfigWireOut struct {
 
 func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 	out := workerLaunchConfigWireOut{
+		DiscardNativeSessionID:    c.DiscardNativeSessionID,
 		AcceptedReloadOperationID: c.AcceptedReloadOperationID,
 		NoGithubCredentials:       c.NoGithubCredentials,
 		InitialCommands:           c.InitialCommands,
@@ -478,6 +481,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 }
 
 type workerLaunchConfigWireIn struct {
+	DiscardNativeSessionID    *string                    `json:"discard_native_session_id"`
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials"`
@@ -602,6 +606,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	out := WorkerLaunchConfig{
+		DiscardNativeSessionID:    in.DiscardNativeSessionID,
 		AcceptedReloadOperationID: in.AcceptedReloadOperationID,
 		CPUAccounting:             CpuAccountingModeProcessTree,
 		NoGithubCredentials:       in.NoGithubCredentials,

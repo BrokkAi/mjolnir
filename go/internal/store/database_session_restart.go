@@ -622,6 +622,13 @@ func TryCommitContainerUpgrade(sessionID, operationID string) (ContainerUpgradeC
 		blockers := []string{}
 		pendingDelegation := false
 		for _, peer := range peers {
+			moving, err := loadMoveOperationWith(tx, peer.id)
+			if err != nil {
+				return nil, err
+			}
+			if moving != nil && moving.IsActive() {
+				blockers = append(blockers, fmt.Sprintf("moving session %s", peer.id))
+			}
 			if peer.id != sessionID && (peer.restartingWorker ||
 				(peer.state != core.SessionStateParked && (peer.state.HasLiveWorker() || peer.hasTarget))) {
 				kind := "child"

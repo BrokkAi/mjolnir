@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -173,6 +174,45 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	withoutSnapshot := moveTestLoad(t, connection, source.ID)
 	if withoutSnapshot == nil || !reflect.DeepEqual(withoutSnapshot.Selection, restored.Selection) {
 		t.Fatalf("selection without a snapshot = %+v", withoutSnapshot)
+	}
+}
+
+func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T) {
+	const name = "TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive"
+	const marker = "MJ_TEST_MOVE_UPGRADE_FENCE"
+	if _, ok := os.LookupEnv(marker); !ok {
+		directory := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
+			Env(marker, "1").
+			IsolatedStore(directory).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent-session", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("borrower-session", "project")
+	child.State = core.SessionStateParked
+	relation := testSubagent(parent.ID, child.ID)
+	dtOK(t, SaveSubagentSession(&child, &relation))
+	moving := moveTestOperation(&child)
+	moving.InPlace = true
+	dtOK(t, AcceptMoveOperation(&moving))
+	dtMust(BeginContainerUpgrade(parent.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil))
+	if dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
+		t.Fatal("the upgrade committed across an active borrowed Move")
+	}
+	moving.Phase = core.MovePhaseCompleted
+	dtOK(t, SaveMoveOperation(&moving))
+	if !dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
+		t.Fatal("the upgrade did not commit once the Move completed")
+	}
+	moving.Phase = core.MovePhaseCapturing
+	err := AcceptMoveOperation(&moving)
+	if err == nil || !strings.Contains(err.Error(), "being upgraded") {
+		t.Fatalf("accepting a Move during the upgrade: %v", err)
 	}
 }
 
