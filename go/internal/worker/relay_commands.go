@@ -139,6 +139,52 @@ func relayVerifyPromptAttachments(root string, prompt []acpschema.ContentBlock) 
 	return nil
 }
 
+// ApplyParkedMoveLaunch applies the durable Move prefix before runtime
+// dispatch or control attachment. Each journal command tolerates a crash
+// before the final snapshot marker.
+func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) error {
+	marker := "parked-move:" + parked.OperationID
+	if _, handled := r.snapshot.HandledCommands[marker]; handled {
+		return nil
+	}
+	if parked.DiscardQueuedPrompts {
+		_, refusal, err := r.submitCommandInner("parked-move-discard-"+parked.OperationID, core.RelayCommandClearQueuedPrompts{}, false)
+		if err != nil {
+			return err
+		}
+		if refusal != nil {
+			return fmt.Errorf("apply parked Move queue discard: %s", refusal.Message)
+		}
+	}
+	if parked.PromptContext != nil {
+		if err := r.InstallPromptContext(*parked.PromptContext); err != nil {
+			return err
+		}
+	}
+	if continuation := parked.QuotaContinuation; continuation != nil {
+		_, refusal, err := r.submitCommandInner(continuation.CommandID, continuation.Command, true)
+		if err != nil {
+			return err
+		}
+		if refusal != nil {
+			return fmt.Errorf("apply parked Move continuation: %s", refusal.Message)
+		}
+	}
+	next := r.snapshot.Clone()
+	if next.HandledCommands == nil {
+		next.HandledCommands = map[string]core.HandledRelayCommand{}
+	}
+	// This receipt is a durable boot marker, not a dispatchable command.
+	next.HandledCommands[marker] = core.HandledRelayCommand{
+		AcceptedOrdinal:  next.LatestOrdinal,
+		TerminalIdentity: nil,
+		TerminalOrdinal:  nil,
+		Outcome:          nil,
+		Failure:          nil,
+	}
+	return r.commitSnapshot(next)
+}
+
 func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) error {
 	if r.steeringDeliveryMode.usesAcp() {
 		return nil
@@ -1700,7 +1746,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 // without being asked. It goes through admission like an Escape steer, so
 // the journal and every client see the same steering operation.
 func (r *DurableRelay) submitAutomaticSteer() error {
-	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.parkedMoveBootPending || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return nil
 	}
 	activePromptID, queuedPromptID, ok := r.automaticSteerTarget()
@@ -2563,7 +2609,7 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 // previously queued input. It returns the ordinal of the promotion it
 // journaled, if any.
 func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
-	if r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+	if r.parkedMoveBootPending || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
 		return 0, false, nil
 	}
 	var recovery *core.QueuedRelayPrompt

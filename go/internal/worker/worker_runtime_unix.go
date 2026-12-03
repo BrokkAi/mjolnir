@@ -1228,7 +1228,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	if checkpointOnly {
 		durableRelay, err = DurableRelayOpenForCheckpointWithInitialCommands(root, config.SessionID, core.PackageVersion, config.InitialCommands)
 	} else {
-		durableRelay, err = DurableRelayOpenForHarness(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands)
+		durableRelay, err = DurableRelayOpenForHarnessWithParkedMove(root, config.SessionID, core.PackageVersion, config.Harness, config.InitialCommands, config.ParkedMove)
 	}
 	if err != nil {
 		return err

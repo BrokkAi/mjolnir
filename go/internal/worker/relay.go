@@ -362,8 +362,9 @@ type DurableRelay struct {
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
 	// from the journal: every bridge start records its own AgentInitialized.
-	sessionSetup   bool
-	checkpointOnly bool
+	sessionSetup          bool
+	checkpointOnly        bool
+	parkedMoveBootPending bool
 	// inPlaceHarnessRestartInFlight is the active in-place harness restart
 	// operation ID, serialized with the hold.
 	inPlaceHarnessRestartInFlight *string
@@ -777,13 +778,19 @@ func relaySortedSetInsert(values []string, value string) []string {
 // DurableRelayOpen is DurableRelay::open. The Unix worker is the only
 // production caller.
 func DurableRelayOpen(root, sessionID, relayVersion string) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, nil, nil)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, nil, nil, nil)
 }
 
 // DurableRelayOpenForHarness opens a live relay with its harness delivery
 // mode established before restart recovery can settle interrupted turns.
 func DurableRelayOpenForHarness(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, nil)
+}
+
+// DurableRelayOpenForHarnessWithParkedMove: a parked Move prefix must
+// precede even journal-side queue promotion.
+func DurableRelayOpenForHarnessWithParkedMove(root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, false, &harness, initialCommands, parkedMove)
 }
 
 // DurableRelayOpenForCheckpoint opens existing durable state without
@@ -798,11 +805,11 @@ func DurableRelayOpenForCheckpointWithInitialCommands(root, sessionID, relayVers
 	if info, err := os.Stat(filepath.Join(root, core.RelayStateFile)); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("checkpoint recovery requires existing relay state")
 	}
-	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands)
+	return durableRelayOpenWithHarness(root, sessionID, relayVersion, true, nil, initialCommands, nil)
 }
 
 func durableRelayDiscardQueuedPromptsBeforeStart(root, sessionID, commandID string) error {
-	relay, err := durableRelayOpenWithHarness(root, sessionID, core.PackageVersion, true, nil, nil)
+	relay, err := durableRelayOpenWithHarness(root, sessionID, core.PackageVersion, true, nil, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -993,7 +1000,7 @@ func relayPromptText(command core.RelayCommand) (string, bool) {
 	return strings.Join(texts, "\n"), true
 }
 
-func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpointOnly bool, harness *core.HarnessKind, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
+func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpointOnly bool, harness *core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
 	if err := validateIdentifier(sessionID, "session ID"); err != nil {
 		return nil, err
 	}
@@ -1127,6 +1134,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		workerBuild:            &workerBuild,
 		harnessReadyMs:         new(atomic.Int64),
 		checkpointOnly:         checkpointOnly,
+		parkedMoveBootPending:  parkedMove != nil,
 		reviewerAdmissions:     map[uint64]string{},
 		initialCommands:        startupCommands,
 		steeringDeliveryMode:   steeringDeliveryMode,
@@ -1214,6 +1222,12 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if err := relay.ensureInitialCommandsSucceeded(); err != nil {
 		return nil, err
 	}
+	if parkedMove != nil {
+		if err := relay.ApplyParkedMoveLaunch(parkedMove); err != nil {
+			return nil, err
+		}
+	}
+	relay.parkedMoveBootPending = false
 	if _, _, err := relay.promoteNextQueuedCommand(); err != nil {
 		return nil, err
 	}

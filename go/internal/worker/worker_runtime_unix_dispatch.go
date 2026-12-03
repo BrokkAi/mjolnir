@@ -2126,11 +2126,20 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	return nil
 }
 
+// parkedMoveDiscardNativeSessionID is the native identity a parked Move
+// launch discards, if any.
+func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
+	if config.ParkedMove == nil {
+		return nil
+	}
+	return config.ParkedMove.DiscardNativeSessionID
+}
+
 // acceptedConfigForBoot is the model settings the harness opens with: none
 // when the launch discards the recorded native identity and nothing else is
 // resumed, so a harness change does not carry the previous harness's model.
 func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
-	if config.DiscardNativeSessionID != nil && resumeSession == nil {
+	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
 		return core.AcceptedSessionConfig{}
 	}
 	state := relay.OperationalState()
@@ -2144,7 +2153,7 @@ func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay,
 // DurableRelay.nativeSessionHistory as evidence.
 func selectResumeSession(config *core.WorkerLaunchConfig, relay *DurableRelay) *string {
 	recorded := relay.OperationalState().NativeSessionID
-	if recorded != nil && config.DiscardNativeSessionID != nil && *recorded == *config.DiscardNativeSessionID {
+	if discarded := parkedMoveDiscardNativeSessionID(config); recorded != nil && discarded != nil && *recorded == *discarded {
 		return nil
 	}
 	if recorded != nil {

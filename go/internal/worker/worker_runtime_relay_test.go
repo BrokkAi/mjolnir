@@ -6283,7 +6283,13 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	if model := acceptedConfigForBoot(&config, relay, runtimeRelayString("native-relay")).Model; !runtimeRelayIs(model, "old-harness-model") {
 		t.Fatalf("model = %v", model)
 	}
-	config.DiscardNativeSessionID = runtimeRelayString("native-relay")
+	config.ParkedMove = &core.ParkedMoveLaunch{
+		OperationID:            "identity-move",
+		DiscardNativeSessionID: runtimeRelayString("native-relay"),
+		PromptContext:          nil,
+		DiscardQueuedPrompts:   false,
+		QuotaContinuation:      nil,
+	}
 	if resume := selectResumeSession(&config, relay); resume != nil {
 		t.Fatalf("resume = %v", *resume)
 	}
@@ -9243,4 +9249,109 @@ func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *t
 	runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 	events.close()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
+}
+
+// runtimeRelayOpenParkedMove is DurableRelay::open_for_harness_with_parked_move
+// for the fixture session on Codex.
+func runtimeRelayOpenParkedMove(t *testing.T, root string, parked *core.ParkedMoveLaunch) *DurableRelay {
+	t.Helper()
+	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
+	runtimeRelayMust(t, err)
+	return relay
+}
+
+func runtimeRelayQueue(t *testing.T, relay *DurableRelay, commandID, text string) {
+	t.Helper()
+	_, err := relay.RecordObservation(core.RelayObservationCommandQueued{
+		CommandID:     commandID,
+		Command:       runtimeRelayTestsPrompt(text),
+		CreatedAtMs:   1,
+		InsertAtFront: false,
+	})
+	runtimeRelayMust(t, err)
+}
+
+func TestParkedMoveLaunchDiscardsOldQueueAndReplaysWithoutDiscardingNewWork(t *testing.T) {
+	root := t.TempDir()
+	relay := runtimeRelayOpen(t, root, "1.0.0")
+	runtimeRelayQueue(t, relay, "old-queued-prompt", "old queued work")
+	parked := &core.ParkedMoveLaunch{
+		OperationID:            "discard-move",
+		DiscardNativeSessionID: nil,
+		PromptContext:          runtimeRelayString("source handoff"),
+		DiscardQueuedPrompts:   true,
+		QuotaContinuation:      nil,
+	}
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
+	claimed, err := relay.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 0 {
+		t.Fatalf("claimed %#v", claimed)
+	}
+	runtimeRelayQueue(t, relay, "new-queued-prompt", "new queued work")
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
+	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
+	claimed, err = relay.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %#v", claimed)
+	}
+	if claimed[0].CommandID != "new-queued-prompt" {
+		t.Fatalf("claimed %q", claimed[0].CommandID)
+	}
+	if !runtimeRelayIs(claimed[0].HiddenPromptContext, "source handoff") {
+		t.Fatalf("hidden prompt context %v", claimed[0].HiddenPromptContext)
+	}
+}
+
+func TestParkedMoveLaunchQueuesQuotaFirstWithHandoffAndReplaysOnce(t *testing.T) {
+	root := t.TempDir()
+	relay := runtimeRelayOpen(t, root, "1.0.0")
+	runtimeRelayQueue(t, relay, "retained-prompt", "retained queued work")
+	parked := &core.ParkedMoveLaunch{
+		OperationID:            "quota-move",
+		DiscardNativeSessionID: nil,
+		PromptContext:          runtimeRelayString("source native prior handoff"),
+		DiscardQueuedPrompts:   false,
+		QuotaContinuation: &core.InitialWorkerCommand{
+			CommandID: "quota-continuation",
+			Command:   runtimeRelayTestsPrompt("continue"),
+			Optional:  false,
+		},
+	}
+	runtimeRelayOpenParkedMove(t, root, parked)
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
+	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
+	claimed, err := relay.ClaimPendingCommandsUpTo(true, 1)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %#v", claimed)
+	}
+	if claimed[0].CommandID != "quota-continuation" {
+		t.Fatalf("claimed %q", claimed[0].CommandID)
+	}
+	if !runtimeRelayIs(claimed[0].HiddenPromptContext, "source native prior handoff") {
+		t.Fatalf("hidden prompt context %v", claimed[0].HiddenPromptContext)
+	}
+	_, err = relay.RecordCommandCompleted("quota-continuation", core.RelayCommandOutcomePrompt{
+		WorkFacts:  nil,
+		Diagnostic: nil,
+		StopReason: "end_turn",
+		Usage:      nil,
+	})
+	runtimeRelayMust(t, err)
+	runtimeRelayQueue(t, relay, "later-queued-prompt", "later work")
+	relay = runtimeRelayOpenParkedMove(t, root, parked)
+	runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(parked))
+	claimed, err = relay.ClaimPendingCommandsUpTo(true, 1)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %#v", claimed)
+	}
+	if claimed[0].CommandID != "retained-prompt" {
+		t.Fatalf("claimed %q", claimed[0].CommandID)
+	}
+	if claimed[0].HiddenPromptContext != nil {
+		t.Fatalf("hidden prompt context %q", *claimed[0].HiddenPromptContext)
+	}
 }
