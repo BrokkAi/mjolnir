@@ -130,6 +130,11 @@ for (const [args, profile] of [[[], 'release'], [['--release'], 'release'], [['-
       }
       assert.equal(readFileSync(installed('mj-worker'), 'utf8'), 'worker native\n');
       assert.equal(readFileSync(installed(`mj-worker-${triple}`), 'utf8'), `worker ${triple}\n`);
+      const installedOrder = result.stderr
+        .split('\n')
+        .filter(line => line.startsWith('Installed '))
+        .map(line => path.basename(line.slice('Installed '.length)));
+      assert.deepEqual(installedOrder, ['mj-worker', `mj-worker-${triple}`, 'mj-voice-worker', 'mj']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 }

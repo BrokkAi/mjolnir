@@ -55,7 +55,7 @@ mj_parse_cargo_args() {
     esac
     shift
   done
-  portable_target_dir="${custom_target_dir:-${CARGO_TARGET_DIR:-target}}/worker"
+  portable_target_dir="${custom_target_dir:-${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-target}}}/worker"
   # Cargo rejects two profile flags, so only supply the one the caller omitted.
   if [ "$chosen" = 0 ]; then
     cargo_args+=("${profile_args[@]}")
@@ -160,44 +160,19 @@ mj_build_portable_worker() {
 # Resolve prerequisites before starting either build, then wait for both.
 # Sets built_voice_worker, built_mj, built_native_worker, and portable globals.
 mj_build_all() {
-  local platform build_output host_pid will_build_portable=0
+  local platform build_output
   local build_pids=()
   platform=$(uname -s)
   case "$platform" in
-    Linux)
-      mj_host_musl_triple
-      will_build_portable=1
-      ;;
-    Darwin)
-      mj_container_engine
-      if [ -n "$engine" ]; then
-        will_build_portable=1
-      fi
-      ;;
+    Linux) mj_host_musl_triple ;;
+    Darwin) mj_container_engine ;;
     *) echo "Builds support Linux and macOS hosts" >&2; exit 1 ;;
   esac
   build_output=$(mktemp -d)
   mj_build_executables brokk-mj-voice-worker mj-voice-worker \
     brokk-mjolnir mj brokk-mj-worker mj-worker -- \
     ${cargo_args[@]+"${cargo_args[@]}"} >"$build_output/host" &
-  host_pid=$!
-  build_pids=("$host_pid")
-  # Let mbx establish its managed target symlink before creating target/worker.
-  if [ "$will_build_portable" = 1 ] && [ -z "$custom_target_dir" ] && [ -z "${CARGO_TARGET_DIR:-}" ] && [ ! -e target ] && [ ! -L target ]; then
-    while [ ! -e target ] && [ ! -L target ] && kill -0 "$host_pid" 2>/dev/null; do
-      sleep 0.05
-    done
-    # If the host build exited without creating ./target, wait on it first so a
-    # host failure does not create a stray local target/worker, while a build
-    # redirected by Cargo config still proceeds to the portable worker.
-    if [ ! -e target ] && [ ! -L target ]; then
-      if ! mj_wait_builds "$host_pid"; then
-        rm -rf "$build_output"
-        exit 1
-      fi
-      build_pids=()
-    fi
-  fi
+  build_pids+=("$!")
   case "$platform" in
     Linux)
       mj_build_portable_worker "$triple" >"$build_output/portable" &
@@ -212,7 +187,7 @@ mj_build_all() {
       fi
       ;;
   esac
-  if [ "${#build_pids[@]}" -gt 0 ] && ! mj_wait_builds "${build_pids[@]}"; then
+  if ! mj_wait_builds "${build_pids[@]}"; then
     rm -rf "$build_output"
     exit 1
   fi

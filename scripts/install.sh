@@ -42,12 +42,16 @@ bin_dir="$install_root/bin"
 mj_parse_cargo_args "$@"
 
 mj_build_all
-sources=("$built_native_worker" "$built_voice_worker" "$built_mj")
-names=(mj-worker mj-voice-worker mj)
+# Install companion binaries before replacing `mj` so a concurrent invocation
+# never starts the new controller beside an older worker.
+sources=("$built_native_worker")
+names=(mj-worker)
 if [ -n "$built_portable_worker" ]; then
   sources+=("$built_portable_worker")
   names+=("mj-worker-$built_portable_triple")
 fi
+sources+=("$built_voice_worker" "$built_mj")
+names+=(mj-voice-worker mj)
 
 # Replace each binary by rename, so the copy never writes into an executable
 # that a running session still uses.
