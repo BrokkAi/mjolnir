@@ -549,7 +549,7 @@ func (c *ChatState) encodedDraft() string {
 		composer: composer,
 		pending:  append([]PendingSubmission(nil), c.pendingSubmissions...),
 	}
-	encoded, err := json.Marshal(saved)
+	encoded, err := core.SerdeJSON(saved)
 	if err != nil {
 		panic(fmt.Sprintf("chat draft serialization cannot fail: %v", err))
 	}

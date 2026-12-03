@@ -413,7 +413,9 @@ func (p *PromptPayload) EncodeDraft() string {
 	if len(p.Images) == 0 && len(p.Files) == 0 && !strings.HasPrefix(p.Text, ChatDraftPrefix) {
 		return p.Text
 	}
-	body, err := json.Marshal(p)
+	// The record holds serde_json's bytes, which escape no <, >, & or
+	// U+2028/U+2029; core.SerdeJSON writes them.
+	body, err := core.SerdeJSON(p)
 	if err != nil {
 		panic(fmt.Sprintf("prompt draft serialization cannot fail: %v", err))
 	}

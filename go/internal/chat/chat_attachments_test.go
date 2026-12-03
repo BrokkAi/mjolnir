@@ -309,3 +309,29 @@ func TestDraftsRejectMoreThanTenImages(t *testing.T) {
 		t.Fatal("a draft with eleven images decoded")
 	}
 }
+
+// Stored drafts are serde_json's bytes: <, >, & and U+2028/U+2029 are written
+// as they are, where encoding/json would escape them.
+func TestDraftsEncodeTextAsSerdeJSONDoes(t *testing.T) {
+	text := ChatDraftPrefix + "<a> & b\u2028c\u2029"
+	payload := PromptPayloadText(text)
+	want := ChatDraftPrefix + `{"text":"` + text + `","images":[]}`
+	if got := payload.EncodeDraft(); got != want {
+		t.Fatalf("draft = %q, want %q", got, want)
+	}
+
+	chat := newTestChat()
+	chat.setInput("<a> & b\u2028c")
+	chat.beginSubmission("pending-1", SubmissionKindPrompt, PromptPayloadText("x<y>&\u2029"), "Sending")
+	saved := chat.Draft()
+	for _, raw := range []string{`{"text":"<a> & b` + "\u2028" + `c","images":[],"pending":[`, `"payload":{"text":"x<y>&` + "\u2029" + `","images":[]}`} {
+		if !strings.Contains(saved, raw) {
+			t.Fatalf("draft %q lacks %q", saved, raw)
+		}
+	}
+	for _, escaped := range []string{"\\u003c", "\\u003e", "\\u0026", "\\u2028", "\\u2029"} {
+		if strings.Contains(saved, escaped) {
+			t.Fatalf("draft %q escapes %s", saved, escaped)
+		}
+	}
+}

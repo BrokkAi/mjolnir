@@ -729,16 +729,13 @@ func isDeliveryUnconfirmed(err error) bool {
 	return errors.As(err, &unconfirmed)
 }
 
-// relayCommandBytes is the size serde_json gives a relay command: the JSON
-// without HTML escaping, which encoding/json would otherwise add.
+// relayCommandBytes is the size serde_json gives a relay command.
 func relayCommandBytes(command core.RelayCommand) (int, error) {
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(command); err != nil {
+	encoded, err := core.SerdeJSON(command)
+	if err != nil {
 		return 0, err
 	}
-	return encoded.Len() - 1, nil
+	return len(encoded), nil
 }
 
 func textPrompt(text string) core.RelayCommandPrompt {
