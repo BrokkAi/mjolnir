@@ -24,7 +24,9 @@ ROOT = Path(__file__).resolve().parents[2]
 INSTANCE = 'live-ckpt-proto'
 PROFILES = {'claude': 'claude', 'codex': 'codex', 'kimi': 'kimi',
             'grok': 'grok', 'muse': 'muse', 'dsh': 'dsh',
-            'ds8bit': 'opencode', 'gemini': 'antigravity'}
+            'ds8bit': 'opencode', 'gemini': 'antigravity',
+            **{f'claude{i}': 'claude' for i in range(2, 8)}}
+DEFAULT_PROFILES = ('claude', 'codex', 'kimi', 'grok', 'muse', 'dsh', 'ds8bit', 'gemini')
 ENV = os.environ.copy()
 for key in ('MJ_CONFIG_DIR', 'MJ_DATA_DIR', 'MJ_SESSION_ID', 'MJ_INSTANCE',
             'MJ_DAEMON_OWNER_PID', 'MJ_DAEMON_EXIT_WHEN_IDLE'):
@@ -97,6 +99,35 @@ def metadata(home, paths, previous, backup):
     for rel in previous.keys() - result.keys():
         result[rel] = {'classification': 'removed', 'size': 0, 'append_bytes': 0}
     return result, sent
+
+
+def sqlite_pages(path):
+    with path.open('rb') as stream:
+        header = stream.read(100)
+        if header[:16] != b'SQLite format 3\0':
+            raise ValueError(f'not a SQLite database: {path}')
+        size = int.from_bytes(header[16:18], 'big') or 65536
+        if size == 1:
+            size = 65536
+        stream.seek(0)
+        hashes = []
+        while page := stream.read(size):
+            if len(page) != size:
+                raise ValueError(f'partial SQLite page: {path}')
+            hashes.append(hashlib.sha256(page).digest())
+    return size, hashes
+
+
+def sqlite_delta(before, after):
+    old_size, old = sqlite_pages(before)
+    size, new = sqlite_pages(after)
+    if old_size != size:
+        raise ValueError('SQLite page size changed between backups')
+    changed = sum(a != b for a, b in zip(old, new))
+    appended = max(0, len(new) - len(old))
+    return {'page_size': size, 'page_count': len(new), 'pages_changed': changed,
+            'pages_appended': appended, 'pages_removed': max(0, len(old) - len(new)),
+            'delta_bytes': (changed + appended) * size}
 
 
 class Lab:
@@ -183,7 +214,7 @@ class Lab:
             '--profile', profile, '--target', 'localhost', '--project-directory', str(project),
             '--review', 'off', '--subagents', 'none', '--no-project-memory',
             '--no-github-events', '--no-github-credentials', '--title', 'native-copy-' + profile,
-            *(('--model', 'gpt-6-luna') if kind == 'codex' else ('--model', 'haiku') if kind == 'claude' else ()), '--json'))
+            '--json'))
         session = created['session_id']
         self.sessions.append(session)
         root = self.data / 'workers' / session
@@ -208,6 +239,29 @@ class Lab:
             time.sleep(.5)
         else:
             raise RuntimeError('session did not become ready')
+        if kind in ('codex', 'claude'):
+            options = next((item for item in row.get('config_options', []) if item.get('key') == 'model'), {})
+            markers = ('luna',) if kind == 'codex' else ('haiku', 'fable')
+            choices = []
+            for marker in markers:
+                choices = [item for item in options.get('choices', [])
+                           if marker in (item.get('value', '') + ' ' + item.get('name', '')).lower()]
+                if choices:
+                    break
+            if not choices:
+                raise RuntimeError(f'no {markers} model advertised by the profile')
+            self.cli('set-config', '--session', session, '--key', 'model', '--value', choices[0]['value'], '--json')
+        if kind == 'muse':
+            options = next((item for item in row.get('config_options', []) if item.get('key') == 'model'), {})
+            choice = next((item['value'] for item in options.get('choices', [])
+                           if item.get('value') == 'muse-spark-1.3'), None)
+            if choice:
+                self.cli('set-config', '--session', session, '--key', 'model', '--value', choice, '--json')
+        effort = next((item for item in row.get('config_options', []) if item.get('key') == 'effort'), {})
+        available = {item.get('value') for item in effort.get('choices', [])}
+        lowest = next((value for value in ('none', 'minimal', 'low') if value in available), None)
+        if lowest:
+            self.cli('set-config', '--session', session, '--key', 'effort', '--value', lowest, '--json', check=False)
         word = 'ZEPHYR' + uuid.uuid4().hex[:8].upper()
         self.message(session, f'Remember this exact word for a later question: {word}. Reply OK.')
         answer = self.wait(session)
@@ -218,6 +272,7 @@ class Lab:
         initial = self.scratch / f'{profile}-baseline'
         paths = self.select(kind, home, native, initial)
         previous, _ = metadata(home, paths, {}, initial)
+        previous_snapshot = initial
         for turn in range(3):
             prompt = ('Run a shell command that prints 4096 characters, then reply OK.' if turn == 1
                       else 'Reply with exactly OK.')
@@ -230,7 +285,12 @@ class Lab:
                 'files': current, 'append_bytes': sent,
                 'total_bytes': sum(v['size'] for v in current.values()),
                 'backup_sizes': {p: (snap / p).stat().st_size for p in paths if p.endswith('.db')}})
+            for rel in paths:
+                if rel.endswith('.db') and (previous_snapshot / rel).is_file():
+                    self.record('sqlite-page-delta', {'profile': profile, 'turn': turn, 'path': rel,
+                                **sqlite_delta(previous_snapshot / rel, snap / rel)})
             previous = current
+            previous_snapshot = snap
         self.message(session, 'Run `sleep 120` using your shell tool, then say OK. Do it now.')
         # Require the shell sleep itself, not merely a running chat phase.
         pid = int((root / 'worker.pid').read_text())
@@ -280,7 +340,9 @@ class Lab:
         if row.get('has_error'):
             raise RuntimeError('restart failed: ' + str(row.get('error')))
         if not row.get('is_idle'):
-            self.cli('interrupt-turn', '--session', session, '--json')
+            if row.get('chat_phase') == 'running':
+                self.cli('interrupt-turn', '--session', session, '--json', check=False)
+            self.cli('stop-task', '--session', session, '--all', '--json', check=False)
             self.wait(session, check=False)
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
@@ -311,7 +373,19 @@ class Lab:
             # Prefer the conversation-named file. A supporting JSONL is still
             # reported by name, so its result is not mistaken for the primary log.
             selected = next((rel for rel in jsonl if native in rel), jsonl[0])
-            original = (snap / selected).read_bytes().rstrip(b'\n')
+            raw = (snap / selected).read_bytes()
+            complete_lines = raw.splitlines()
+            valid = True
+            for line in complete_lines:
+                try:
+                    json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    valid = False
+                    break
+            self.record('jsonl-boundary', {'profile': profile, 'path': selected,
+                        'ends_in_newline': raw.endswith(b'\n'), 'all_records_valid_json': valid,
+                        'record_count': len(complete_lines)})
+            original = raw.rstrip(b'\n')
             boundary = original.rfind(b'\n') + 1
             if boundary == 0 or len(original) - boundary < 2:
                 self.record('truncated-jsonl', {'profile': profile, 'path': selected,
@@ -354,7 +428,9 @@ class Lab:
                             if row.get('has_error'):
                                 raise RuntimeError(str(row.get('error')))
                             if not row.get('is_idle'):
-                                self.cli('interrupt-turn', '--session', session, '--json')
+                                if row.get('chat_phase') == 'running':
+                                    self.cli('interrupt-turn', '--session', session, '--json', check=False)
+                                self.cli('stop-task', '--session', session, '--all', '--json', check=False)
                                 self.wait(session, check=False)
                             current = json.loads((root / 'relay-state.json').read_text())
                             if current.get('native_session_id') != native:
@@ -448,12 +524,19 @@ def main():
     lab = Lab(args.artifacts, args.reuse_instance)
     failures = []
     try:
-        for name in args.profile or PROFILES:
+        for name in args.profile or DEFAULT_PROFILES:
             try:
                 lab.run(name, PROFILES[name])
             except Exception as error:
                 failures.append(name)
                 lab.record('failure', {'profile': name, 'error': repr(error)})
+                for session in lab.sessions[-1:]:
+                    worker_root = lab.data / 'workers' / session
+                    for filename in ('worker.log', 'worker-startup.json', 'worker-exit.json', 'acp-supervisor.log'):
+                        source = worker_root / filename
+                        if source.is_file():
+                            target = lab.artifacts / f'{name}-{session}-{filename}'
+                            target.write_text(source.read_text(errors='replace')[-100000:])
     finally:
         for session in lab.sessions:
             lab.cli('destroy', '--session', session, '--json', check=False)
