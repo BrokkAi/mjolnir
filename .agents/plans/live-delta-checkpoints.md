@@ -103,6 +103,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the user asked whether rsync's necessity was validated, and it was not.
   Date/Author: 2026-12-03, user and plan author.
 
+- Decision (conditional; applies only if the measurement selects rsync): rsync reaches session containers through mise, the same mechanism that already installs project tools. mj layers in a small mise config of its own through mise's global-config path, which mj does not use yet, containing `[bootstrap.packages] "apt:rsync"`. `mj image build` then bakes rsync into every image it builds, and the post-clone "Install project tools" step (`mj-worker/src/worker_runtime/project_tools.rs`, which runs `mise bootstrap packages apply --yes` and `mise install`) installs it inside containers whose image lacks it, the default `buildpack-deps:noble` image included. EC2 sessions run in containers from these images, so EC2 hosts need nothing. On bare SSH hosts and the daemon's host, mj installs nothing: `mj doctor` and a session notice report a missing rsync. The unused `install_rsync_plan` in `mj-targets/src/targets/bootstrap.rs` is not revived; Milestone 4 deletes it.
+  Rationale: user ruling ("that's the right design if we do need rsync"). rsync is mj's requirement, not the repository's, so it doesn't belong in each project's recipe. Using mise keeps one mechanism for both image builds and live installs, and nothing is installed on hosts the user owns.
+  Date/Author: 2026-12-03, user and plan author.
+
 - Decision (supersedes the managed rsync binary): native files, the worker's relay snapshot and generated artifacts (SQLite backups, the Git delta) are transferred with rsync, and the host provides rsync. Each target uses its system rsync, and so does the daemon's host. mj supplies it where mj builds the environment:
   - **Images:** the session images that `mj image build` produces bake rsync in.
   - **SSH and EC2 hosts:** bootstrap installs it with the existing `install_rsync_plan` (`mj-targets/src/targets/bootstrap.rs` around lines 409–419) as part of host setup.
@@ -310,3 +314,5 @@ Revision note (2026-12-03, mcode): recorded mcode's native storage and added the
 Revision note (2026-12-03, host rsync): rsync is host-provided, baked into mj-built images and installed by host bootstrap, at the user's direction; the managed-binary decision is superseded.
 
 Revision note (2026-12-03, transfer reopened): the user asked whether rsync was validated; it wasn't. The transfer choice is provisional, with append-offset plus whole-file fallback as the default candidate, pending Prototype B's measurement.
+
+Revision note (2026-12-03, rsync delivery): if rsync is needed, it comes through an mj-owned mise layer (baked by mj image build, installed by the post-clone tools step), never by host installs; this supersedes the bootstrap-install wording in the host-rsync decision.
