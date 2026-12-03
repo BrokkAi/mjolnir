@@ -275,7 +275,7 @@ pub fn stage_profile(
         }
         Ok(())
     })?;
-    mj_core::skills::stage_user_skills(harness, skill_sources, destination)?;
+    stage_layered_skills(harness, skill_sources, destination)?;
     strip_staged_refresh_token(harness, destination)?;
     // `codex app-server` refuses `--profile`, so a Codex profile overlay
     // reaches the session already layered into the staged `config.toml`.
@@ -306,6 +306,63 @@ pub fn stage_profile(
             .join("model-catalog");
         if catalog.exists() {
             copy_profile_entry(&catalog, &destination.join(MUSE_MODEL_CATALOG))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy both user skill layers while retaining file permissions and large assets.
+fn stage_layered_skills(
+    harness: mj_core::config::HarnessKind,
+    sources: &mj_core::skills::SkillSources,
+    destination: &Path,
+) -> Result<()> {
+    for dir in harness.synced_skill_dirs() {
+        let harness_dir = sources.harness_home.as_ref().map(|home| home.join(dir));
+        let overridden = match &harness_dir {
+            Some(root) => mj_core::skills::harness_overridden_skill_names(harness, dir, root)?,
+            None => Default::default(),
+        };
+        let prefix = format!("{dir}/");
+        let owned: Vec<_> = harness
+            .harness_owned_skill_paths()
+            .iter()
+            .filter_map(|path| path.strip_prefix(&prefix))
+            .collect();
+        let mut layers = Vec::new();
+        if *dir == "skills"
+            && let Some(shared) = sources.shared_dir.as_ref()
+        {
+            layers.push((shared.as_path(), true));
+        }
+        if let Some(root) = harness_dir.as_deref() {
+            layers.push((root, false));
+        }
+        for (root, shared) in layers {
+            if !std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
+                continue;
+            }
+            let excluded: Vec<_> = owned.iter().map(|name| root.join(name)).collect();
+            for child in std::fs::read_dir(root)
+                .with_context(|| format!("list skills directory {}", root.display()))?
+            {
+                let child = child?;
+                let name = child.file_name();
+                let name_text = name.to_str().with_context(|| {
+                    format!(
+                        "skills file name {} is not valid UTF-8",
+                        child.path().display()
+                    )
+                })?;
+                if owned.contains(&name_text) || (shared && overridden.contains(name_text)) {
+                    continue;
+                }
+                copy_profile_entry_except(
+                    &child.path(),
+                    &destination.join(dir).join(name),
+                    &excluded,
+                )?;
+            }
         }
     }
     Ok(())

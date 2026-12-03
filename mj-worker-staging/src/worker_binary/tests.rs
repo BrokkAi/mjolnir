@@ -4314,7 +4314,7 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
 /// large file, and the sync's own copy of the home did not read through the
 /// link at all. Stage and sync now agree, so the first sync neither fails nor
 /// removes the linked skill. A large file that compresses under the per-file
-/// limit is part of both trees; one that does not is left out of both.
+/// limit is part of both archives; an incompressible file stays staged but is not synced.
 #[cfg(unix)]
 // Hard-won: 17a0618: a linked oversized skill made worker sync fail repeatedly
 #[test]
@@ -4364,6 +4364,7 @@ fn staging_and_sync_agree_on_linked_and_oversized_skills() {
         mj_core::skills::SkillsScope::Localhost,
     )
     .unwrap();
+    assert!(staged.path().join("skills/viz/demos/large.bin").is_file());
     let installed = mj_core::skills::collect_skills(profile.kind, staged.path()).unwrap();
     assert_eq!(installed, expected);
     assert!(
@@ -7953,4 +7954,55 @@ fn stage_secondary_profile_uses_layered_canonical_skills() {
     assert_eq!(expected, actual);
     assert!(!staged.join("skills/wrong").exists());
     assert!(!staged.join("skills/same/old").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn layered_staging_preserves_executable_scripts_and_large_override() {
+    use mj_core::skills::{SkillSources, SkillsArchiveFormat, SkillsScope};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let shared = root.path().join("shared");
+    let home = root.path().join("canonical");
+    let secondary = root.path().join("claude2");
+    let staged = root.path().join("staged");
+    for path in [
+        shared.join("common/run"),
+        home.join("skills/private/run"),
+        shared.join("viz/shared"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"script").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let asset = home.join("skills/viz/demos/large.bin");
+    std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    let mut bytes = vec![0; mj_core::skills::MAX_SKILLS_FILE_BYTES as usize + 200_000];
+    getrandom::fill(&mut bytes).unwrap();
+    std::fs::write(asset, bytes).unwrap();
+    let profile =
+        mj_core::config::HarnessProfile::new(mj_core::config::HarnessKind::Claude, secondary);
+    let sources = SkillSources::layered(shared, home);
+    stage_profile(&profile, &sources, &staged).unwrap();
+    for path in ["skills/common/run", "skills/private/run"] {
+        assert_ne!(
+            std::fs::metadata(staged.join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111,
+            0
+        );
+    }
+    assert!(staged.join("skills/viz/demos/large.bin").is_file());
+    assert!(!staged.join("skills/viz/shared").exists());
+    let expected = mj_core::skills::session_skills_from_sources(
+        profile.kind,
+        &sources,
+        SkillsArchiveFormat::Gzip,
+        SkillsScope::Isolated,
+    )
+    .unwrap();
+    let installed = mj_core::skills::collect_skills(profile.kind, &staged).unwrap();
+    assert_eq!(installed, expected);
 }
