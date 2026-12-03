@@ -6166,3 +6166,35 @@ fn native_use_evidence_overrides_empty_transcript_and_content_matches_detects_ch
         "content_matches must not mask Unused -> Unknown evidence flip"
     );
 }
+
+#[test]
+fn live_sync_sqlite_staging_keeps_wal_and_removes_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let data = home.join(".data/opencode");
+    let staging = temp.path().join("staging");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let live = rusqlite::Connection::open(data.join("opencode.db")).unwrap();
+    live.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE credential (secret TEXT); INSERT INTO credential VALUES ('secret'); CREATE TABLE session (value TEXT); INSERT INTO session VALUES ('live');").unwrap();
+    let selected =
+        collect_native_sync_artifacts(HarnessKind::OpenCode, &home, "session", false, &staging)
+            .unwrap();
+    assert_eq!(selected.len(), 1);
+    let item = &selected[0];
+    assert!(item.derived);
+    assert_eq!(item.sync_type, mj_core::relay::SyncType::SqlitePages);
+    let mj_core::archive::NativeArtifactData::File(path) = &item.artifact.data else {
+        panic!("database must be staged to disk")
+    };
+    assert!(path.starts_with(&staging));
+    let copy = rusqlite::Connection::open(path).unwrap();
+    let session: String = copy
+        .query_row("SELECT value FROM session", [], |row| row.get(0))
+        .unwrap();
+    let credentials: i64 = copy
+        .query_row("SELECT count(*) FROM credential", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(session, "live");
+    assert_eq!(credentials, 0);
+}
