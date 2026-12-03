@@ -311,6 +311,19 @@ func TestCronCalendarRules(t *testing.T) {
 	}
 }
 
+// Icon fonts put their glyphs at U+E000 and up. Page text holding those code
+// points comes through the Markdown conversion unchanged, beside real `<`,
+// `>` and `&` and the entity text `&amp;`.
+func TestClaudeMcpWebFetchMarkdownKeepsPrivateUseText(t *testing.T) {
+	got, err := claudeMCPHTMLToMarkdown("<p>&#xE001; icon glyph</p><p>\uE000a\uE002b\uE001\uE003 &lt;tag&gt; &amp;amp; x &gt; y</p>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\uE001 icon glyph\n\n\uE000a\uE002b\uE001\uE003 <tag> &amp; x > y"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestClaudeMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	root := t.TempDir()
 	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
