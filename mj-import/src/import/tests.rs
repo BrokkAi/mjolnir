@@ -6,6 +6,8 @@ use super::test_fixtures::{grok_session, native_cwd, native_fixture};
 
 fn container_template() -> mj_core::config::ContainerTemplate {
     mj_core::config::ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: "session-base:latest".into(),
         pull_policy: Default::default(),

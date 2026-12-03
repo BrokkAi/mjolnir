@@ -1782,9 +1782,9 @@ func turnStallTranscriptMessage(harness core.HarnessKind, reason string) string 
 // prompt the harness failed with a JSON-RPC error.
 //
 // An exhausted usage limit ends the turn as `QuotaLimit`, the stop reason
-// that puts the session in the quota-blocked state with its notice, for Kimi
-// and for Codex, whose bridge reports it as an internal error naming
-// `usageLimitExceeded` (launch finding J-25).
+// that puts the session in the quota-blocked state with its notice, for
+// Claude, Kimi and Codex. Codex's bridge reports it as an internal error
+// naming `usageLimitExceeded` (launch finding J-25).
 //
 // There is no warning when it would only repeat the turn's last agent
 // message: codex-acp streams Codex's own account of a failed turn as agent
@@ -1802,10 +1802,11 @@ func promptErrorOutcome(harness core.HarnessKind, err *acp.RPCError, diagnostic 
 }
 
 // failedTurnStopReason is the stop reason of a turn the bridge failed: a
-// usage limit puts Kimi and Codex sessions in the quota-blocked state,
-// anything else is an error.
+// usage limit puts Claude, Kimi and Codex sessions in the quota-blocked
+// state, anything else is an error.
 func failedTurnStopReason(harness core.HarnessKind, diagnostic *core.TurnDiagnostic) string {
-	if (harness == core.HarnessKindKimi || harness == core.HarnessKindCodex) && diagnostic.IsUsageLimit() {
+	if (harness == core.HarnessKindKimi || harness == core.HarnessKindCodex || harness == core.HarnessKindClaude) &&
+		diagnostic.IsUsageLimit() {
 		return core.QuotaStopReason
 	}
 	return promptErrorStopReason

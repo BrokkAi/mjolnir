@@ -480,8 +480,8 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 			return Located{}, fmt.Errorf("check the image's dsh-acp version: %w", err)
 		}
 		reported := strings.ToValidUTF8(string(output.Stdout), "�")
-		if !(output.Status != nil && output.Status.Success() && core.DshACPVersionSupportsNativeInstructions(reported)) {
-			return Located{}, fmt.Errorf("the daemon's image carries %s, which cannot load AGENTS.md; it needs dsh-acp %s or newer",
+		if !(output.Status != nil && output.Status.Success() && core.DshACPVersionSupported(reported)) {
+			return Located{}, fmt.Errorf("the daemon's image carries %s; it needs dsh-acp %s or newer",
 				strings.TrimSpace(reported), core.DshACPVersion)
 		}
 		command = "sh"

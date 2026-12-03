@@ -1047,6 +1047,8 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 	var schemaVersion uint32
 	switch {
+	case input.canonicalSession.Mailbox != nil && !input.canonicalSession.Mailbox.QuotaInput.IsEmpty():
+		schemaVersion = core.ArchiveSchemaVersionQuotaInput
 	case input.canonicalSession.PendingPromptContext != nil:
 		schemaVersion = core.ArchiveSchemaVersionPromptContext
 	case input.canonicalSession.NativeUseEvidence != nil:
@@ -2168,6 +2170,15 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires pending prompt context",
 					core.ArchiveSchemaVersionPromptContext)
 			}
+			carriesQuotaInput := snapshot.Mailbox != nil && !snapshot.Mailbox.QuotaInput.IsEmpty()
+			if manifest.SchemaVersion < core.ArchiveSchemaVersionQuotaInput && carriesQuotaInput {
+				return verifiedZipContents{}, fmt.Errorf("quota input requires archive schema %d",
+					core.ArchiveSchemaVersionQuotaInput)
+			}
+			if manifest.SchemaVersion == core.ArchiveSchemaVersionQuotaInput && !carriesQuotaInput {
+				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires quota input",
+					core.ArchiveSchemaVersionQuotaInput)
+			}
 			if canonicalSession != nil {
 				return verifiedZipContents{}, errors.New("archive contains duplicate canonical session payloads")
 			}
@@ -2343,7 +2354,8 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 		core.ArchiveSchemaVersionMailbox,
 		core.ArchiveSchemaVersionOriginDelta,
 		core.ArchiveSchemaVersionNativeUse,
-		core.ArchiveSchemaVersionPromptContext:
+		core.ArchiveSchemaVersionPromptContext,
+		core.ArchiveSchemaVersionQuotaInput:
 	default:
 		return core.ArchiveManifest{}, fmt.Errorf("incompatible Mjolnir archive schema %d; this build requires schema %d",
 			header.SchemaVersion, core.ArchiveSchemaVersion)
@@ -2453,6 +2465,7 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 	}
 	schema := manifest.SchemaVersion
 	if !(schema == expectedSchema ||
+		schema == core.ArchiveSchemaVersionQuotaInput ||
 		schema == core.ArchiveSchemaVersionPromptContext ||
 		schema == core.ArchiveSchemaVersionNativeUse ||
 		schema == core.ArchiveSchemaVersionMailbox ||

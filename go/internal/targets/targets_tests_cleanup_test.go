@@ -458,7 +458,12 @@ mkdir -p "$state"
 printf '%s\n' "$*" >>"$state/invocations"
 case "${1-}" in
 container)
-    case ${2-} in inspect|exists) ;; *) exit 2 ;; esac
+    case ${2-} in inspect|exists) ;; ls)
+        # The engine's listing: ID and name of each container.
+        if [ -f "$state/container-labels" ]; then
+            printf 'fakeid %s\n' "$(cat "$state/container-name" 2>/dev/null || true)"
+        fi
+        exit 0 ;; *) exit 2 ;; esac
     for argument do name=$argument; done
     case $name in *-mount-init) labels=helper-labels ;; *) labels=container-labels ;; esac
     [ -f "$state/$labels" ] || exit 1
@@ -495,6 +500,7 @@ run)
         ;;
 
     *)
+        printf '%s' "$name" >"$state/container-name"
         printf 'true|%s\n' "${FAKE_DOCKER_SESSION:-}" >"$state/container-labels"
         [ "${FAKE_DOCKER_FAIL_RUN:-0}" = 1 ] && exit 125
         ;;

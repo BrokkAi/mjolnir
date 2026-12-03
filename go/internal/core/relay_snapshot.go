@@ -109,6 +109,19 @@ func RelayCommandPromptBlocks(command RelayCommand) ([]acpschema.ContentBlock, b
 	return nil, false
 }
 
+// RelayCommandAcceptsPromptContext reports whether a prompt may receive
+// hidden mailbox and quota context.
+func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
+	prompt, ok := RelayCommandPromptBlocks(command)
+	if !ok {
+		return false
+	}
+	if _, _, isContext := ContextCommandOf(prompt); isContext {
+		return false
+	}
+	return !PromptRequestsCompaction(prompt) && !PromptIsSlashCommand(prompt)
+}
+
 func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	switch command := command.(type) {
 	case RelayCommandDismissQuestion:
@@ -1271,11 +1284,12 @@ type ClaimedSteeringPrompt struct {
 }
 
 type ClaimedRelayCommand struct {
-	CommandID           string                 `json:"command_id"`
-	AcceptedOrdinal     uint64                 `json:"accepted_ordinal"`
-	Command             RelayCommand           `json:"command"`
-	HiddenPromptContext *string                `json:"hidden_prompt_context,omitempty"`
-	SteeringPrompt      *ClaimedSteeringPrompt `json:"steering_prompt,omitempty"`
+	CommandID             string                   `json:"command_id"`
+	AcceptedOrdinal       uint64                   `json:"accepted_ordinal"`
+	Command               RelayCommand             `json:"command"`
+	HiddenPromptContext   *string                  `json:"hidden_prompt_context,omitempty"`
+	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
+	SteeringPrompt        *ClaimedSteeringPrompt   `json:"steering_prompt,omitempty"`
 }
 
 // UnmarshalJSON decodes Command through its variant table.
@@ -1299,6 +1313,18 @@ func (c *ClaimedRelayCommand) UnmarshalJSON(data []byte) error {
 type PendingPromptContext struct {
 	Text              string  `json:"text"`
 	AttachedCommandID *string `json:"attached_command_id,omitempty"`
+}
+
+// PrependPendingPromptContext returns interrupted prompt context ahead of
+// context that arrived later.
+func PrependPendingPromptContext(pending **PendingPromptContext, context string) {
+	if *pending != nil {
+		updated := **pending
+		updated.Text = context + "\n\n" + updated.Text
+		*pending = &updated
+		return
+	}
+	*pending = &PendingPromptContext{Text: context}
 }
 
 // UnmarshalJSON requires text, as serde does.
@@ -1684,11 +1710,14 @@ type RelaySnapshot struct {
 	DelegatedParentInstructionsOmitted bool                         `json:"delegated_parent_instructions_omitted,omitempty"`
 	PriorGuardianReviews               []PriorGuardianReview        `json:"prior_guardian_reviews,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
-	TurnCompletion     *TurnCompletion        `json:"turn_completion,omitempty"`
-	Continuation       ContinuationState      `json:"continuation"`
-	Steering           *SteeringOperation     `json:"steering,omitempty"`
-	CancellingPromptID *string                `json:"cancelling_prompt_id,omitempty"`
-	NativeAgents       map[string]NativeAgent `json:"native_agents,omitempty"`
+	TurnCompletion *TurnCompletion    `json:"turn_completion,omitempty"`
+	Continuation   ContinuationState  `json:"continuation"`
+	Steering       *SteeringOperation `json:"steering,omitempty"`
+	// Receiver of each accepted legacy Cancel, retained until that command
+	// settles.
+	CancelSteerReceivers map[string]string      `json:"cancel_steer_receivers,omitempty"`
+	CancellingPromptID   *string                `json:"cancelling_prompt_id,omitempty"`
+	NativeAgents         map[string]NativeAgent `json:"native_agents,omitempty"`
 	// Nil means None (serialized as null).
 	NativeAgentReplay       *map[string]NativeAgent `json:"native_agent_replay"`
 	Goal                    GoalState               `json:"goal"`
@@ -1779,8 +1808,17 @@ type RelaySnapshot struct {
 	DeliveredMailboxEventKeys map[string]uint64 `json:"delivered_mailbox_event_keys,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached
 	// a terminal dispatch state. This closes the journal/snapshot crash gap.
-	MailboxPromptContexts map[string]string          `json:"mailbox_prompt_contexts,omitempty"`
-	ActiveUserShells      map[string]ActiveUserShell `json:"active_user_shells,omitempty"`
+	MailboxPromptContexts map[string]string `json:"mailbox_prompt_contexts,omitempty"`
+	// Input owned by quota-stopped turns, awaiting the next eligible prompt.
+	QuotaInterruptedInput []acpschema.ContentBlock `json:"quota_interrupted_input,omitempty"`
+	// Retained input claimed by a started prompt, until it completes.
+	QuotaPromptContexts map[string][]acpschema.ContentBlock `json:"quota_prompt_contexts,omitempty"`
+	// Inputs confirmed injected into each still-owned turn, in injection
+	// order.
+	SteeredPromptContexts map[string][]acpschema.ContentBlock `json:"steered_prompt_contexts,omitempty"`
+	// Prompt and shell context frozen at turn start.
+	FrozenPromptContexts map[string]string          `json:"frozen_prompt_contexts,omitempty"`
+	ActiveUserShells     map[string]ActiveUserShell `json:"active_user_shells,omitempty"`
 	// Ignored. Protocol 26 workers persisted a Move seal here; the field
 	// stays so their stores still open after an upgrade.
 	CommandLedgerSeal             *string            `json:"command_ledger_seal,omitempty"`

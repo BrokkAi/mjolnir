@@ -1772,6 +1772,8 @@ fn podman_image_check(
     let title = format!("Podman image for target {id}");
     if smoke {
         let target = RuntimeTargetTemplate::LocalPodman(RuntimeContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: image.to_owned(),
             pull_policy: Default::default(),
@@ -1965,6 +1967,8 @@ fn docker_image_check(
     let title = format!("Docker image for target {id}");
     if smoke {
         let target = RuntimeTargetTemplate::LocalDocker(RuntimeContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: image.to_owned(),
             pull_policy: Default::default(),
@@ -2416,6 +2420,8 @@ fn ssh_podman_runtime_check(
     let target = RuntimeTargetTemplate::SshPodman {
         ssh: ssh.clone(),
         container: RuntimeContainerTemplate {
+            gpus: None,
+            shm_size: None,
             build_cache: None,
             image: image.to_owned(),
             pull_policy: Default::default(),
@@ -2943,6 +2949,8 @@ fn ssh_docker_check(
         let target = RuntimeTargetTemplate::SshDocker {
             ssh: ssh.clone(),
             container: RuntimeContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: image.to_owned(),
                 pull_policy: Default::default(),
@@ -3082,6 +3090,8 @@ fn ssh_apple_container_check(
     }
 
     let container = RuntimeContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: image.to_owned(),
         pull_policy: Default::default(),
@@ -3236,6 +3246,8 @@ fn ssh_nitro_check(
         let target = RuntimeTargetTemplate::SshNitro {
             ssh: ssh.clone(),
             container: RuntimeContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 build_cache: None,
                 image: image.to_owned(),
                 pull_policy: Default::default(),
@@ -3874,6 +3886,8 @@ pub fn apple_container_check(
     }
 
     let target = RuntimeTargetTemplate::AppleContainer(RuntimeContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image,
         pull_policy: Default::default(),

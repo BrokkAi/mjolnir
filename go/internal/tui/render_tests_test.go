@@ -1378,7 +1378,16 @@ func TestARefusedQuotaCheckReadsTheNextCheckTimeNotUnavailable(t *testing.T) {
 		dashboard.toggleQuotaPool()
 	}
 	lines = drawn(dashboard, 200, 44)
-	claude := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "claude-1") })
+	// Profiles waiting for their next check are named in the title instead
+	// of holding the refresh age back.
+	if !slices.ContainsFunc(lines, func(line string) bool {
+		return strings.Contains(line, "(refreshed 2h ago, pending: claude-1, codex-1)")
+	}) {
+		t.Fatalf("%#v", lines)
+	}
+	claude := slices.IndexFunc(lines, func(line string) bool {
+		return strings.Contains(line, "claude-1") && !strings.Contains(line, "Profiles")
+	})
 	if claude < 0 || claude+1 >= len(lines) {
 		t.Fatalf("the Claude quota reading: %#v", lines)
 	}

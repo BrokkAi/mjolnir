@@ -465,7 +465,7 @@ func (p *preparedMbx) publish(executor core.CommandExecutor) (MbxInstallResult, 
 		p.sshShimDir = nil
 		return p.publishOverSSH(executor, staged, shimDir)
 	}
-	command := host.ShellCommand(`chmod 755 -- "$1" && mv -f -- "$1" "$2"`, "hel-mbx-install-publish",
+	command := host.ShellCommand(`chmod -- 755 "$1" && mv -f -- "$1" "$2"`, "hel-mbx-install-publish",
 		[]string{core.Text(staged), core.Text(program)}, "publish the mbx binary atomically on the SSH host")
 	if host.IsLocal() {
 		if err := setExecutable(staged); err != nil {
@@ -530,7 +530,7 @@ func (p *preparedMbx) publishOverSSH(executor core.CommandExecutor, staged, shim
 	if !ok {
 		return MbxInstallResult{}, errors.New("the selected mbx path has no parent directory")
 	}
-	script := targets.ProbeHelperSh + "\nprobe publish sh -c 'chmod 755 -- \"$1\" && mv -f -- \"$1\" \"$2\"' hel-mbx-publish " +
+	script := targets.ProbeHelperSh + "\nprobe publish sh -c 'chmod -- 755 \"$1\" && mv -f -- \"$1\" \"$2\"' hel-mbx-publish " +
 		shellQuote(core.Text(staged)) + " " + shellQuote(core.Text(program)) + " || exit 0\n" +
 		"probe setup " + shellQuote(core.Text(program)) + " setup --yes || exit 0\n" +
 		"probe profile sh -c " + shellQuote(profileScript) + " hel-mbx-profile update " + shellQuote(core.Text(binaryDir)) + " " +

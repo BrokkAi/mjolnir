@@ -1059,29 +1059,6 @@ impl RuntimeState {
                     } else {
                         None
                     };
-                    // Record the notice inside this operation's completion
-                    // boundary: before its result is published, no later
-                    // lifecycle operation can replace the worker under it,
-                    // and a handoff waits for this one relay submit through
-                    // the operation's admission instead of losing it.
-                    if let Some(text) = failure_notice {
-                        let recorded = async {
-                            state
-                                .session_manager
-                                .session(&operation_session_id)
-                                .await?
-                                .submit(
-                                    new_command_id("action-notice")?,
-                                    RelayCommand::RecordNotice { text },
-                                )
-                                .await?;
-                            anyhow::Ok(())
-                        }
-                        .await;
-                        if let Err(error) = recorded {
-                            tracing::warn!(session_id = %operation_session_id, %error, "could not record failed session action in conversation");
-                        }
-                    }
                     // Serialize final Move refusal disposition against any late
                     // startup enqueue, including cancellation before source work.
                     let _startup_enqueue = if kind == LifecycleKind::Move {
@@ -1136,6 +1113,26 @@ impl RuntimeState {
                         result_tx.send_replace(Some(result));
                     }
                     drop(_startup_enqueue);
+                    // Keep the notice under upgrade admission, but publish the result
+                    // first: the relay actor can queue submissions behind a lease.
+                    if let Some(text) = failure_notice {
+                        let recorded = async {
+                            state
+                                .session_manager
+                                .session(&operation_session_id)
+                                .await?
+                                .submit(
+                                    new_command_id("action-notice")?,
+                                    RelayCommand::RecordNotice { text },
+                                )
+                                .await?;
+                            anyhow::Ok(())
+                        }
+                        .await;
+                        if let Err(error) = recorded {
+                            tracing::warn!(session_id = %operation_session_id, %error, "could not record failed session action in conversation");
+                        }
+                    }
                     // Hand off under daemon ownership even if the requesting
                     // client disconnects. The completed close remains visible
                     // until the cleanup replaces it in the lifecycle map.

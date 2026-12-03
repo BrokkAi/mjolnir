@@ -23,6 +23,10 @@ pub struct RetainedContainer {
     user: String,
     environment: Vec<String>,
     working_directory: String,
+    #[serde(default)]
+    gpus: Option<mj_core::config::ContainerGpus>,
+    #[serde(default)]
+    shm_size: i64,
     memory: i64,
     nano_cpus: i64,
     pids_limit: i64,
@@ -71,6 +75,8 @@ struct InspectConfig {
     env: Vec<String>,
     #[serde(default)]
     working_dir: String,
+    #[serde(default)]
+    create_command: Vec<String>,
     cmd: Option<Vec<String>>,
     entrypoint: Option<Vec<String>>,
 }
@@ -86,6 +92,8 @@ struct InspectHost {
     privileged: bool,
     readonly_rootfs: bool,
     devices: Option<serde_json::Value>,
+    device_requests: Option<serde_json::Value>,
+    shm_size: i64,
     port_bindings: Option<serde_json::Value>,
     userns_mode: String,
     security_opt: Option<Vec<String>>,
@@ -114,6 +122,17 @@ struct InspectMount {
 #[serde(rename_all = "PascalCase")]
 struct InspectState {
     running: bool,
+}
+
+fn is_nvidia_gpu_device_path(path: &str) -> bool {
+    path.starts_with("nvidia.com/gpu=")
+        || path == "/dev/dxg"
+        || (!path.contains("..")
+            && (path.starts_with("/dev/nvidia")
+                || ["/dev/dri/card", "/dev/dri/renderD"].iter().any(|prefix| {
+                    path.strip_prefix(prefix)
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })))
 }
 
 // The engine env-file parser has a 64 KiB line buffer. A total environment
@@ -253,10 +272,134 @@ pub fn inspect_retained_container(
             _ => true,
         })
     };
+    let devices = &record.host_config.devices;
+    let requests = &record.host_config.device_requests;
+    let invalid_gpu = || {
+        storage_unavailable(
+            "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged",
+        )
+    };
+    let label = || -> Result<mj_core::config::ContainerGpus> {
+        let value = record
+            .config
+            .labels
+            .get(container::CONTAINER_GPUS_LABEL)
+            .ok_or_else(invalid_gpu)?;
+        mj_core::config::parse_container_gpus(value).map_err(|_| invalid_gpu().into())
+    };
+    let gpus = match host.engine() {
+        "docker" => {
+            ensure!(!nonempty(devices), invalid_gpu());
+            if !nonempty(requests) {
+                None
+            } else {
+                let gpus = label()?;
+                let valid = requests
+                    .as_ref()
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|entries| {
+                        if entries.len() != 1 {
+                            return false;
+                        }
+                        let entry = &entries[0];
+                        let driver = entry.is_object()
+                            && entry.get("Driver").is_none_or(|v| {
+                                v.is_null()
+                                    || v.as_str().is_some_and(|s| s.is_empty() || s == "nvidia")
+                            });
+                        let capabilities = entry
+                            .get("Capabilities")
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|groups| {
+                                !groups.is_empty()
+                                    && groups.iter().all(|group| {
+                                        group.as_array().is_some_and(|items| {
+                                            items.iter().any(|v| v.as_str() == Some("gpu"))
+                                        })
+                                    })
+                            });
+                        let ids = entry.get("DeviceIDs");
+                        let count = entry.get("Count");
+                        let matches = match &gpus {
+                            mj_core::config::ContainerGpus::All => {
+                                count.and_then(|v| v.as_i64()) == Some(-1)
+                                    && ids.is_none_or(|v| {
+                                        v.is_null() || v.as_array().is_some_and(Vec::is_empty)
+                                    })
+                            }
+                            mj_core::config::ContainerGpus::Devices(expected) => {
+                                count.is_none_or(|v| v.is_null() || v.as_i64() == Some(0))
+                                    && ids.and_then(|v| v.as_array()).is_some_and(|values| {
+                                        values.len() == expected.len()
+                                            && values
+                                                .iter()
+                                                .zip(expected)
+                                                .all(|(v, expected)| v.as_str() == Some(expected))
+                                    })
+                            }
+                        };
+                        driver && capabilities && matches
+                    });
+                ensure!(valid, invalid_gpu());
+                Some(gpus)
+            }
+        }
+        "podman" => {
+            ensure!(!nonempty(requests), invalid_gpu());
+            let mut create_devices = Vec::new();
+            let mut args = record.config.create_command.iter();
+            while let Some(arg) = args.next() {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--device" {
+                    create_devices.push(args.next().ok_or_else(invalid_gpu)?.clone());
+                } else if let Some(value) = arg.strip_prefix("--device=") {
+                    create_devices.push(value.to_owned());
+                }
+            }
+            if !nonempty(devices) && create_devices.is_empty() {
+                None
+            } else {
+                let gpus = label()?;
+                if nonempty(devices) {
+                    let valid =
+                        devices
+                            .as_ref()
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|entries| {
+                                entries.iter().all(|entry| {
+                                    entry
+                                        .as_str()
+                                        .or_else(|| {
+                                            entry.get("PathOnHost").and_then(|v| v.as_str())
+                                        })
+                                        .is_some_and(is_nvidia_gpu_device_path)
+                                })
+                            });
+                    ensure!(valid, invalid_gpu());
+                }
+                if !record.config.create_command.is_empty() {
+                    let expected: Vec<String> = match &gpus {
+                        mj_core::config::ContainerGpus::All => vec!["nvidia.com/gpu=all".into()],
+                        mj_core::config::ContainerGpus::Devices(devices) => devices
+                            .iter()
+                            .map(|device| format!("nvidia.com/gpu={device}"))
+                            .collect(),
+                    };
+                    ensure!(create_devices == expected, invalid_gpu());
+                }
+                Some(gpus)
+            }
+        }
+        _ => {
+            ensure!(!nonempty(devices) && !nonempty(requests), invalid_gpu());
+            None
+        }
+    };
     ensure!(
         !record.host_config.privileged
             && !record.host_config.readonly_rootfs
-            && !nonempty(&record.host_config.devices)
             && !nonempty(&record.host_config.port_bindings)
             && record.host_config.userns_mode.is_empty()
             && record
@@ -465,6 +608,8 @@ pub fn inspect_retained_container(
         user: record.config.user,
         environment,
         working_directory: record.config.working_dir,
+        gpus,
+        shm_size: record.host_config.shm_size,
         memory: record.host_config.memory,
         nano_cpus: record.host_config.nano_cpus,
         pids_limit: record.host_config.pids_limit.unwrap_or(0),
@@ -984,6 +1129,15 @@ impl RetainedContainer {
             },
             executor,
         );
+        if let Some(gpus) = &self.gpus {
+            args.extend(container::container_gpu_args(host.engine(), gpus)?);
+        }
+        if self.shm_size > 0 {
+            args.extend(container::container_shm_size_args(
+                host.engine(),
+                self.shm_size,
+            )?);
+        }
         if self.memory > 0 && !dropped.contains(&CgroupLimit::Memory) {
             args.extend(["--memory".into(), self.memory.to_string()]);
         }
@@ -1020,8 +1174,9 @@ impl RetainedContainer {
         if result.status != 0 {
             let detail = String::from_utf8_lossy(&result.stderr);
             let failure = anyhow::anyhow!(
-                "replacement start failed; source and all storage retained: {}",
-                detail.trim_end()
+                "replacement start failed; source and all storage retained: {}{}",
+                detail.trim_end(),
+                mj_core::targets::cdi_gpu_remediation_hint(&detail)
             );
             if let Some(mount) = self.mounts.iter().find(|mount| {
                 mount.kind == "bind"
@@ -1302,6 +1457,8 @@ pub fn container_upgrade_test_plan(session_id: &str) -> RetainedContainer {
         user: "0:0".into(),
         environment: Vec::new(),
         working_directory: "/workspace".into(),
+        gpus: None,
+        shm_size: 0,
         memory: 0,
         nano_cpus: 0,
         pids_limit: 16384,
@@ -1725,6 +1882,130 @@ mod tests {
     }
 
     #[test]
+    fn retained_gpu_overrides_require_a_label_and_only_allow_gpu_devices() {
+        for docker in [false, true] {
+            let locator = if docker {
+                TargetLocator::LocalDocker {
+                    container_id: "container-name".into(),
+                    borrowed_from: None,
+                }
+            } else {
+                TargetLocator::LocalPodman {
+                    container_id: "container-name".into(),
+                    workspace_storage: Default::default(),
+                    borrowed_from: None,
+                }
+            };
+            let mut inspection: serde_json::Value =
+                serde_json::from_str(&retained_inspection(&[])).unwrap();
+            inspection[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "0,2".into();
+            inspection[0]["HostConfig"]["ShmSize"] = 1073741824.into();
+            if docker {
+                inspection[0]["HostConfig"]["CapAdd"] = serde_json::json!([]);
+                inspection[0]["HostConfig"]["DeviceRequests"] = serde_json::json!([{"Driver":"nvidia", "Capabilities":[["gpu"]], "Count":0, "DeviceIDs":["0", "2"]}]);
+            } else {
+                inspection[0]["HostConfig"]["Devices"] = serde_json::json!([{"PathOnHost":"/dev/nvidia0"}, "/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-modeset", "/dev/dri/card1", "/dev/dri/renderD128"]);
+                inspection[0]["Config"]["CreateCommand"] = serde_json::json!([
+                    "podman",
+                    "run",
+                    "--device",
+                    "nvidia.com/gpu=0",
+                    "--device=nvidia.com/gpu=2",
+                    "--",
+                    "image"
+                ]);
+            }
+            let inspect = |value: &serde_json::Value| {
+                inspect_retained_container(
+                    &locator,
+                    "session-fixture",
+                    "example/image:new",
+                    "operation-fixture",
+                    Path::new("/workspace/session-fixture"),
+                    Path::new("/var/lib/hel/workers/session-fixture"),
+                    &Default::default(),
+                    &RetainedInspectionExecutor {
+                        inspection: value.to_string(),
+                    },
+                )
+            };
+            if !docker {
+                let mut wsl = inspection.clone();
+                wsl[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
+                wsl[0]["Config"]["CreateCommand"] = serde_json::json!([
+                    "podman",
+                    "run",
+                    "--device",
+                    "nvidia.com/gpu=all",
+                    "--",
+                    "image"
+                ]);
+                wsl[0]["HostConfig"]["Devices"] = serde_json::json!([{"PathOnHost": "/dev/dxg"}]);
+                assert_eq!(
+                    inspect(&wsl).unwrap().gpus,
+                    Some(mj_core::config::ContainerGpus::All)
+                );
+            }
+            let retained = inspect(&inspection).unwrap();
+            assert_eq!(retained.gpus.unwrap().as_config_value(), "0,2");
+            assert_eq!(retained.shm_size, 1073741824);
+            let mut inherited = inspection.clone();
+            inherited[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
+            inherited[0]["HostConfig"][if docker { "DeviceRequests" } else { "Devices" }] =
+                serde_json::json!([]);
+            if !docker {
+                inherited[0]["Config"]["CreateCommand"] =
+                    serde_json::json!(["podman", "run", "--detach", "image"]);
+            }
+            assert!(inspect(&inherited).unwrap().gpus.is_none());
+            if !docker {
+                let mut omitted_nodes = inspection.clone();
+                omitted_nodes[0]["HostConfig"]["Devices"] = serde_json::json!([]);
+                assert_eq!(
+                    inspect(&omitted_nodes)
+                        .unwrap()
+                        .gpus
+                        .unwrap()
+                        .as_config_value(),
+                    "0,2"
+                );
+            }
+            let mut mismatch = inspection.clone();
+            mismatch[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
+            assert!(inspect(&mismatch).is_err());
+            if docker {
+                let mut all = mismatch.clone();
+                all[0]["HostConfig"]["DeviceRequests"] =
+                    serde_json::json!([{"Capabilities":[["gpu"]], "Count":-1, "DeviceIDs":null}]);
+                assert_eq!(
+                    inspect(&all).unwrap().gpus,
+                    Some(mj_core::config::ContainerGpus::All)
+                );
+            } else {
+                for bad in ["/dev/sda", "/dev/dri/card1/../sda", "/dev/dri/controlD64"] {
+                    let mut invalid = inspection.clone();
+                    invalid[0]["HostConfig"]["Devices"] = serde_json::json!([bad]);
+                    assert!(inspect(&invalid).is_err(), "{bad}");
+                }
+            }
+            let mut unlabeled = inspection.clone();
+            unlabeled[0]["Config"]["Labels"]
+                .as_object_mut()
+                .unwrap()
+                .remove(container::CONTAINER_GPUS_LABEL);
+            assert!(inspect(&unlabeled).is_err());
+            if docker {
+                inspection[0]["HostConfig"]["DeviceRequests"] =
+                    serde_json::json!([{"Capabilities":[["tpu"]]}]);
+            } else {
+                inspection[0]["HostConfig"]["Devices"] =
+                    serde_json::json!([{"PathOnHost":"/dev/sda"}]);
+            }
+            assert!(inspect(&inspection).is_err());
+        }
+    }
+
+    #[test]
     fn retained_podman_container_may_carry_the_managed_security_option() {
         let locator = TargetLocator::LocalPodman {
             container_id: "container-name".into(),
@@ -1866,6 +2147,8 @@ mod tests {
             .map(|index| format!("MJ_UPGRADE_ENV_{index}={}", "e".repeat(4096)))
             .collect::<Vec<_>>();
         let mut template = ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             image: "ghcr.io/brokkai/mjolnir/session-base:2.51.0".into(),
             pull_policy: ImagePullPolicy::Never,
             extra_run_args: vec![
