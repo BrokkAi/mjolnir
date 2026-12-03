@@ -30,8 +30,10 @@ compute, storage, and network charges continue until you stop or destroy it.
 
 Add `--spot` to request a one-time Spot host. Optionally pass
 `--spot-max-price <USD/h>`; without it the On-Demand price is the cap.
-Capacity and price refusals advance through the requested type and zone
-preferences. Spot hosts cannot be stopped or started. AWS may reclaim them
+Capacity refusals advance through the requested type and zone preferences.
+A maximum price below the Spot price stops the search instead, because AWS
+keeps that request open and may still fill it; run `mj ec2 destroy` on the
+operation to cancel it. Spot hosts cannot be stopped or started. AWS may reclaim them
 with approximately two minutes of best-effort notice; sessions lose work since
 their last checkpoint. `mj ec2 destroy` also cancels an outstanding Spot
 request. Tagging the request requires EC2 RunInstances and CreateTags

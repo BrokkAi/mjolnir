@@ -301,8 +301,9 @@ fn refusal(error: &anyhow::Error, spot: bool) -> Option<Refusal> {
         "MaxSpotInstanceCountExceeded" if spot && failure.operation == "run-instances" => {
             Some(Refusal::InstanceType)
         }
+        // SpotMaxPriceTooLow is absent on purpose: AWS leaves that request
+        // open, so it may still launch and the launch stays uncertain.
         "InsufficientInstanceCapacity"
-        | "SpotMaxPriceTooLow"
         | "InsufficientInstanceCapacityException"
         | "UnfulfillableCapacity"
         | "UnfulfillableCapacityException"
@@ -1893,6 +1894,12 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
         "provisioning operation {:?} no longer exists",
         args.host
     );
+    if let Some(record) = &saved {
+        ensure!(
+            record.target == location.target,
+            "EC2 selector changed targets while waiting for its lock"
+        );
+    }
     if args.forget_uncertain {
         let record = saved
             .as_ref()
@@ -1908,16 +1915,12 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
         );
         return Ok(());
     }
-    if let Some(record) = &saved {
-        ensure!(
-            record.target == location.target,
-            "EC2 selector changed targets while waiting for its lock"
-        );
-        if record.state != RecordState::Active {
-            fs::remove_dir_all(record.directory(root)?)?;
-            println!("Destroyed {}.", record.target);
-            return Ok(());
-        }
+    if let Some(record) = &saved
+        && record.state != RecordState::Active
+    {
+        fs::remove_dir_all(record.directory(root)?)?;
+        println!("Destroyed {}.", record.target);
+        return Ok(());
     }
     let mut cloud = Cloud::new(args.aws.clone());
     if let Some(record) = &saved {
@@ -3037,7 +3040,6 @@ else:
         let root = mj_core::ec2_records::ec2_records_dir();
         for code in [
             "InsufficientInstanceCapacity",
-            "SpotMaxPriceTooLow",
             "CapacityNotAvailable",
             "capacity-not-available",
             "UnfulfillableCapacity",
@@ -3062,6 +3064,17 @@ else:
             .unwrap();
             fs::remove_file(bin.join("instance.json")).unwrap();
         }
+        // AWS leaves a SpotMaxPriceTooLow request open, so it may still launch:
+        // the search stops and keeps the uncertain record instead of advancing.
+        fs::write(bin.join("errors.json"), serde_json::to_vec(&json!([{"operation":"run-instances", "zone":"us-east-1a", "code":"SpotMaxPriceTooLow", "message":"max price below the Spot price"}])).unwrap()).unwrap();
+        let mut args = create_args();
+        args.spot = true;
+        args.zone.push("us-east-1b".into());
+        let error = create(args, &root).unwrap_err();
+        assert!(format!("{error:#}").contains("retained for inspection"));
+        let record = records(&root).unwrap().pop().unwrap();
+        assert_eq!(record.attempts.len(), 1);
+        assert!(record.launch_uncertain);
     }
 
     #[test]

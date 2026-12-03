@@ -80,7 +80,7 @@ mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```
 
-EC2 create provisions a managed host; `--spot` requests a one-time Spot host, and `--spot-max-price <USD/h>` optionally sets a maximum price. Without a maximum the On-Demand price is the cap. Spot capacity and price refusals fall through to the next type and zone in preference order. Spot hosts cannot be stopped or started; AWS can reclaim them with approximately two minutes of best-effort notice, and sessions lose work since their last checkpoint. List shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance store to an SSH destination; `--dry-run` inspects without changing hosts.
+EC2 create provisions a managed host; `--spot` requests a one-time Spot host, and `--spot-max-price <USD/h>` optionally sets a maximum price. Without a maximum the On-Demand price is the cap. Spot capacity refusals fall through to the next type and zone in preference order; a maximum price below the Spot price stops the search, because AWS keeps that request open. Spot hosts cannot be stopped or started; AWS can reclaim them with approximately two minutes of best-effort notice, and sessions lose work since their last checkpoint. List shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance store to an SSH destination; `--dry-run` inspects without changing hosts.
 
 ## Diagnose the installation
 
