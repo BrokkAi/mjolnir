@@ -819,7 +819,7 @@ func (r *RetainedContainer) CaptureControlState(executor core.CommandExecutor) e
 	args := []string{
 		"sh",
 		"-c",
-		`set -eu; mkdir -p -- "$1"; chmod 700 -- "$1"; shift; exec "$@"`,
+		`set -eu; mkdir -p -- "$1"; chmod -- 700 "$1"; shift; exec "$@"`,
 		"mj-container-control-state",
 		state.StagingDirectory,
 		"tar",
