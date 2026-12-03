@@ -245,7 +245,11 @@ pub fn shared_profile_paths(harness: HarnessKind) -> Vec<&'static Path> {
 
 /// The profile's own files only. Outside this module, stage through
 /// [`stage_profile_with_catalog`].
-pub fn stage_profile(profile: &mj_core::config::HarnessProfile, destination: &Path) -> Result<()> {
+pub fn stage_profile(
+    profile: &mj_core::config::HarnessProfile,
+    skill_sources: &mj_core::skills::SkillSources,
+    destination: &Path,
+) -> Result<()> {
     let harness = profile.kind;
     let source = profile.home.as_path();
     std::fs::create_dir_all(destination)?;
@@ -262,12 +266,16 @@ pub fn stage_profile(profile: &mj_core::config::HarnessProfile, destination: &Pa
         .map(|owned| source.join(owned))
         .collect::<Vec<_>>();
     allowlist.par_iter().try_for_each(|name| -> Result<()> {
+        if harness.synced_skill_dirs().contains(name) {
+            return Ok(());
+        }
         let from = source.join(name);
         if from.exists() {
             copy_profile_entry_except(&from, &destination.join(name), &harness_owned)?;
         }
         Ok(())
     })?;
+    mj_core::skills::stage_user_skills(harness, skill_sources, destination)?;
     strip_staged_refresh_token(harness, destination)?;
     // `codex app-server` refuses `--profile`, so a Codex profile overlay
     // reaches the session already layered into the staged `config.toml`.
@@ -341,10 +349,11 @@ pub fn strip_staged_refresh_token(
 pub fn stage_profile_with_catalog(
     profile_id: &str,
     profile: &mj_core::config::HarnessProfile,
+    skill_sources: &mj_core::skills::SkillSources,
     destination: &Path,
     fetch: CatalogFetch<'_>,
     cache: &dyn CatalogCache,
 ) -> Result<()> {
-    stage_profile(profile, destination)?;
+    stage_profile(profile, skill_sources, destination)?;
     stage_codex_catalog(profile_id, profile, destination, fetch, cache)
 }

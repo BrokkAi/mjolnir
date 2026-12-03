@@ -10,7 +10,7 @@
 
 use crate::hex::lower_hex;
 use std::io::{Read as _, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use flate2::Compression;
@@ -21,6 +21,51 @@ use crate::config::HarnessKind;
 mod managed;
 
 pub use managed::{managed_skills, mj_skill_directory};
+
+/// Host paths supplying user skills, in increasing precedence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SkillSources {
+    pub shared_dir: Option<PathBuf>,
+    pub harness_home: Option<PathBuf>,
+}
+
+impl SkillSources {
+    pub fn canonical(kind: HarnessKind) -> Self {
+        let home = crate::path_input::user_home();
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        Self::canonical_in(kind, home.as_deref(), xdg.as_deref())
+    }
+    pub fn canonical_in(
+        kind: HarnessKind,
+        user_home: Option<&Path>,
+        xdg_config_home: Option<&Path>,
+    ) -> Self {
+        Self {
+            shared_dir: user_home.map(|h| h.join(".agents/skills")),
+            harness_home: kind.canonical_home_in(user_home, xdg_config_home),
+        }
+    }
+    pub fn for_home(home: impl Into<PathBuf>) -> Self {
+        Self {
+            shared_dir: None,
+            harness_home: Some(home.into()),
+        }
+    }
+    pub fn layered(shared_dir: impl Into<PathBuf>, harness_home: impl Into<PathBuf>) -> Self {
+        Self {
+            shared_dir: Some(shared_dir.into()),
+            harness_home: Some(harness_home.into()),
+        }
+    }
+    pub fn describe(&self, kind: HarnessKind) -> String {
+        format!(
+            "shared {:?}, {} home {:?}",
+            self.shared_dir,
+            kind.id(),
+            self.harness_home
+        )
+    }
+}
 
 /// Whether an agent can use the user's host CLI and configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,35 +438,92 @@ fn collect(
     links: Links,
     format: SkillsArchiveFormat,
 ) -> Result<SkillsArchive> {
-    let archive = collect_files(kind, home, links, format)?;
+    let archive = collect_files_from_sources(kind, &SkillSources::for_home(home), links, format)?;
+    if archive.entries.len() > MAX_SKILLS_FILES {
+        bail!("skills tree has more than {MAX_SKILLS_FILES} files");
+    }
     archive.ensure_fits(format, &format!("skills tree under {}", home.display()))?;
     Ok(archive)
 }
 
 /// Every file of the synced trees that can travel in `format` on its own,
 /// without the limits on the whole archive.
-fn collect_files(
+fn collect_files_from_sources(
     kind: HarnessKind,
-    home: &Path,
+    sources: &SkillSources,
     links: Links,
     format: SkillsArchiveFormat,
 ) -> Result<SkillsArchive> {
     let mut entries = Vec::new();
     for dir in kind.synced_skill_dirs() {
-        let root = home.join(dir);
-        if !root.exists() {
-            continue;
-        }
         let walk = Walk {
             links,
             format,
             harness_owned: kind.harness_owned_skill_paths(),
         };
-        collect_tree(&root, dir, &mut entries, walk, &[])
-            .with_context(|| format!("collect skills from {}", root.display()))?;
+        let mut harness_entries = Vec::new();
+        if let Some(root) = sources
+            .harness_home
+            .as_ref()
+            .map(|h| h.join(dir))
+            .filter(|p| p.exists())
+        {
+            collect_tree(&root, dir, &mut harness_entries, walk, &[])
+                .with_context(|| format!("collect skills from {}", root.display()))?;
+        }
+        let prefix = format!("{dir}/");
+        let name = |path: &str| {
+            path.strip_prefix(&prefix)
+                .and_then(|p| p.split('/').next())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let overridden: std::collections::HashSet<_> =
+            harness_entries.iter().map(|e| name(&e.path)).collect();
+        if *dir == "skills"
+            && let Some(root) = sources.shared_dir.as_ref().filter(|p| p.exists())
+        {
+            let mut shared = Vec::new();
+            collect_tree(root, dir, &mut shared, walk, &[])
+                .with_context(|| format!("collect skills from {}", root.display()))?;
+            entries.extend(
+                shared
+                    .into_iter()
+                    .filter(|e| !overridden.contains(&name(&e.path))),
+            );
+        }
+        entries.extend(harness_entries);
     }
-    entries.sort_by(|left, right| left.path.cmp(&right.path));
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(SkillsArchive { entries })
+}
+
+/// Stage the same files used by reconciliation.
+pub fn stage_user_skills(
+    kind: HarnessKind,
+    sources: &SkillSources,
+    destination: &Path,
+) -> Result<()> {
+    let archive =
+        collect_files_from_sources(kind, sources, Links::Follow, SkillsArchiveFormat::Gzip)?;
+    for entry in archive.entries {
+        let path = destination.join(entry.path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, entry.bytes)?;
+    }
+    Ok(())
+}
+
+pub fn session_skills_from_sources(
+    kind: HarnessKind,
+    sources: &SkillSources,
+    format: SkillsArchiveFormat,
+    scope: SkillsScope,
+) -> Result<SkillsArchive> {
+    collect_files_from_sources(kind, sources, Links::Follow, format)?
+        .for_session(kind, scope, format)
 }
 
 /// The skills tree a session gets: the user's own skills from `home`, plus the
@@ -440,8 +542,7 @@ pub fn session_skills(
     format: SkillsArchiveFormat,
     scope: SkillsScope,
 ) -> Result<SkillsArchive> {
-    let collected = collect_files(kind, home, Links::Follow, format)?;
-    collected.for_session(kind, scope, format)
+    session_skills_from_sources(kind, &SkillSources::for_home(home), format, scope)
 }
 
 /// How one collection walks a skills tree.
@@ -477,9 +578,6 @@ fn collect_tree(
     let mut children = std::fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
     children.sort_by_key(|child| child.file_name());
     for child in children {
-        if entries.len() >= MAX_SKILLS_FILES {
-            bail!("skills tree has more than {MAX_SKILLS_FILES} files");
-        }
         let path = child.path();
         let name = child.file_name();
         let Some(name) = name.to_str() else {
@@ -790,6 +888,146 @@ impl<'a> Cursor<'a> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn layered_symlinks_and_harness_owned_entries() {
+        use super::*;
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let shared = temp.path().join("shared");
+        let home = temp.path().join("home");
+        let skills = home.join("skills");
+        for path in [
+            shared.join("working/file"),
+            shared.join("synced/file"),
+            shared.join(".trash/file"),
+            shared.join(".system/file"),
+            shared.join("mj/file"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "shared").unwrap();
+        }
+        std::fs::create_dir_all(&skills).unwrap();
+        symlink(shared.join("working"), skills.join("working")).unwrap();
+        symlink(temp.path().join("missing"), skills.join("synced")).unwrap();
+        let sources = SkillSources::layered(&shared, &home);
+        for kind in [HarnessKind::Claude, HarnessKind::Codex] {
+            let isolated = session_skills_from_sources(
+                kind,
+                &sources,
+                SkillsArchiveFormat::Gzip,
+                SkillsScope::Isolated,
+            )
+            .unwrap();
+            let paths: Vec<_> = isolated.entries().iter().map(|e| e.path.as_str()).collect();
+            assert_eq!(
+                paths
+                    .iter()
+                    .filter(|p| **p == "skills/working/file")
+                    .count(),
+                1
+            );
+            assert!(!paths.contains(&"skills/mj/file"));
+            for owned in kind.harness_owned_skill_paths() {
+                assert!(!paths.iter().any(|p| p.starts_with(&format!("{owned}/"))));
+            }
+            let local = session_skills_from_sources(
+                kind,
+                &sources,
+                SkillsArchiveFormat::Gzip,
+                SkillsScope::Localhost,
+            )
+            .unwrap();
+            assert!(!local.entries().iter().any(|e| e.path == "skills/mj/file"));
+            assert!(
+                local
+                    .entries()
+                    .iter()
+                    .any(|e| e.path.starts_with("skills/mj/"))
+            );
+        }
+        // A dangling higher-priority entry leaves the shared entry intact.
+        symlink(temp.path().join("missing"), skills.join(".system")).unwrap();
+        let archive = session_skills_from_sources(
+            HarnessKind::Claude,
+            &sources,
+            SkillsArchiveFormat::Gzip,
+            SkillsScope::Isolated,
+        )
+        .unwrap();
+        assert!(
+            archive
+                .entries()
+                .iter()
+                .any(|e| e.path == "skills/.system/file")
+        );
+    }
+
+    #[test]
+    fn canonical_home_sources_cover_all_harnesses() {
+        let home = std::path::Path::new("/users/alice");
+        let xdg = std::path::Path::new("/other/config");
+        for kind in crate::config::HarnessKind::ALL {
+            let sources = super::SkillSources::canonical_in(kind, Some(home), Some(xdg));
+            assert_eq!(
+                sources.shared_dir.as_deref(),
+                Some(home.join(".agents/skills").as_path())
+            );
+            let expected = if kind.nested_home() {
+                kind.home_from_environment(xdg)
+            } else {
+                home.join(kind.default_home_leaf())
+            };
+            assert_eq!(sources.harness_home, Some(expected));
+            assert_eq!(
+                kind.canonical_home_in(Some(home), Some(std::path::Path::new("relative"))),
+                Some(home.join(kind.default_home_leaf()))
+            );
+        }
+    }
+
+    #[test]
+    fn layered_skills_override_whole_entries_and_match_staging() {
+        use super::*;
+        let temp = tempfile::tempdir().unwrap();
+        let shared = temp.path().join("shared");
+        let home = temp.path().join("canonical");
+        let staged = temp.path().join("staged");
+        for (path, bytes) in [
+            (shared.join("same/old"), b"old".as_slice()),
+            (shared.join("only/file"), b"shared"),
+            (shared.join("synced/hidden"), b"hidden"),
+            (shared.join("mj/user"), b"user"),
+            (home.join("skills/same/new"), b"new"),
+            (home.join("skills/private/file"), b"private"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let sources = SkillSources::layered(&shared, &home);
+        stage_user_skills(HarnessKind::Claude, &sources, &staged).unwrap();
+        let expected = session_skills_from_sources(
+            HarnessKind::Claude,
+            &sources,
+            SkillsArchiveFormat::Gzip,
+            SkillsScope::Isolated,
+        )
+        .unwrap();
+        let actual = session_skills(
+            HarnessKind::Claude,
+            &staged,
+            SkillsArchiveFormat::Gzip,
+            SkillsScope::Isolated,
+        )
+        .unwrap();
+        assert_eq!(expected, actual);
+        let paths: Vec<_> = expected.entries().iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["skills/only/file", "skills/private/file", "skills/same/new"]
+        );
+    }
     use super::*;
 
     fn write(home: &Path, relative: &str, bytes: &[u8]) {

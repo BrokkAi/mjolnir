@@ -3558,6 +3558,7 @@ impl ChildLoginReportFixture {
             profile_id: "helper".into(),
             harness: self.profile.kind,
             profile_home: self.profile.home.clone(),
+            skill_sources: mj_core::skills::SkillSources::for_home(&self.profile.home),
             aws_credentials: None,
             skips_login_file_sync: false,
             sync_github_token: false,
