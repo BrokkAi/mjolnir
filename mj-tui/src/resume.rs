@@ -258,6 +258,8 @@ pub(crate) struct ResumeDialog {
     pub(crate) search: TextInput,
     pub(crate) form: RefCell<Dialog<ResumeFocus>>,
     pub(crate) opened_at: Instant,
+    rows_query: Option<ResumeRowsInputs>,
+    focus_list_on_arrival: bool,
     /// The newest search results, or the most recent sessions before anything
     /// has been typed. Shared rather than copied: a confirmation clones the
     /// whole dialog.
@@ -1084,8 +1086,28 @@ fn build_resume_rows(
     (rows, hits)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResumeRowsInputs {
+    opened_at: Instant,
+    search: String,
+    tab: ResumeTab,
+    live_state: Option<SessionStateFilter>,
+}
+
+impl From<&ResumeDialog> for ResumeRowsInputs {
+    fn from(dialog: &ResumeDialog) -> Self {
+        Self {
+            opened_at: dialog.opened_at,
+            search: dialog.search.to_string(),
+            tab: dialog.tab,
+            live_state: dialog.live_state,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ResumeRowsQuery {
+    inputs: ResumeRowsInputs,
     search: String,
     tab: ResumeTab,
     live_state: Option<crate::SessionStateFilter>,
@@ -1098,6 +1120,7 @@ struct ResumeRowsQuery {
 impl From<&ResumeDialog> for ResumeRowsQuery {
     fn from(dialog: &ResumeDialog) -> Self {
         Self {
+            inputs: dialog.into(),
             search: dialog.search.to_string(),
             tab: dialog.tab,
             live_state: dialog.live_state,
@@ -1130,7 +1153,7 @@ pub struct ResumeRowsBuild {
 
 #[cfg_attr(test, derive(Clone))]
 pub struct ResumeRowsAnswer {
-    generation: u64,
+    inputs: ResumeRowsInputs,
     rows: Vec<ResumeRow>,
     hits: [usize; ResumeTab::COUNT],
 }
@@ -1281,7 +1304,7 @@ impl ResumeRowsBuild {
             .cloned();
         }
         ResumeRowsAnswer {
-            generation: self.generation,
+            inputs: self.dialog.inputs.clone(),
             rows,
             hits,
         }
@@ -1332,7 +1355,7 @@ impl DashboardState {
         Some(build)
     }
 
-    /// Accept only the latest answer and keep the selected row by key.
+    /// Accept an answer for the current query, even if feed data changed meanwhile.
     pub fn apply_resume_rows_build(
         &mut self,
         generation: u64,
@@ -1350,12 +1373,30 @@ impl DashboardState {
                 self.set_failure_notice(format!("Could not build session search: {error}"))
             }
             Ok(answer)
-                if answer.generation == self.resume_build_generation
-                    && resume_dialog(&self.mode).is_some() =>
+                if resume_dialog(&self.mode)
+                    .is_some_and(|dialog| answer.inputs == ResumeRowsInputs::from(dialog)) =>
             {
+                let was_empty = self.resume_rows.is_empty();
                 crate::retire::retire(std::mem::replace(&mut self.resume_rows, answer.rows));
                 self.resume_hit_counts = answer.hits;
+                if let Some(dialog) = resume_dialog_mut(&mut self.mode) {
+                    dialog.rows_query = Some(answer.inputs);
+                }
                 self.resync_resume_selection();
+                if let Some(dialog) = resume_dialog_mut(&mut self.mode) {
+                    if was_empty && !self.resume_rows.is_empty() && dialog.focus_list_on_arrival {
+                        let mut form = dialog.form.borrow_mut();
+                        if form
+                            .focused()
+                            .is_none_or(|focus| focus == ResumeFocus::Tabs)
+                        {
+                            form.focus(ResumeFocus::Sessions);
+                        }
+                    }
+                    if !self.resume_rows.is_empty() {
+                        dialog.focus_list_on_arrival = false;
+                    }
+                }
             }
             Ok(answer) => crate::retire::retire(answer),
         }
@@ -1426,6 +1467,9 @@ impl DashboardState {
 
     pub(crate) fn resume_command_session_id(&self) -> Option<&str> {
         let dialog = resume_dialog(&self.mode)?;
+        if dialog.rows_query.as_ref() != Some(&ResumeRowsInputs::from(dialog)) {
+            return None;
+        }
         self.resume_rows()
             .get(selected_index(dialog, self.resume_rows().len())?)?
             .session_id()
@@ -1449,6 +1493,8 @@ impl DashboardState {
             search: TextInput::new(),
             form: RefCell::new(Dialog::default()),
             opened_at: Instant::now(),
+            rows_query: None,
+            focus_list_on_arrival: true,
             wiki: Arc::new(Vec::new()),
             wiki_request_id: self.wiki_search_generation,
             wiki_search: WikiSearchState::Pending,
@@ -1941,6 +1987,8 @@ impl DashboardState {
             return DashboardAction::None;
         };
         if dialog.tab != tab {
+            dialog.focus_list_on_arrival =
+                self.resume_rows.is_empty() && dialog.focused() != ResumeFocus::Search;
             dialog.tab = tab;
             dialog.selected = None;
             dialog.row_index = 0;
@@ -2016,6 +2064,9 @@ impl DashboardState {
     /// The row the open dialog points at.
     pub(crate) fn selected_resume_row(&self) -> Option<ResumeRow> {
         let dialog = resume_dialog(&self.mode)?;
+        if dialog.rows_query.as_ref() != Some(&ResumeRowsInputs::from(dialog)) {
+            return None;
+        }
         let rows = self.resume_rows();
         let index = selected_index(dialog, rows.len())?;
         rows.get(index)
@@ -2130,6 +2181,9 @@ impl DashboardState {
             return DashboardAction::None;
         };
         let focused = dialog.focused();
+        if let Mode::ResumeDialog(dialog) = &mut self.mode {
+            dialog.focus_list_on_arrival = false;
+        }
         if matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Press && key.code == KeyCode::Char('d') && key.modifiers.is_empty())
             && focused != ResumeFocus::Search
         {
@@ -2266,6 +2320,9 @@ impl DashboardState {
             // Enter on a query acts on its selected match, the same as Enter on
             // the list. With nothing matched it only hands the list the focus.
             Some(Interaction::Activate(Search)) => {
+                if dialog.rows_query.as_ref() != Some(&ResumeRowsInputs::from(&*dialog)) {
+                    return DashboardAction::None;
+                }
                 if let Some(row) = self.selected_resume_row() {
                     return self.activate_selected_resume_row(Some(row));
                 }

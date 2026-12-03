@@ -884,10 +884,16 @@ fn enter_in_the_search_box_opens_the_live_match() {
     open_resume_dialog(&mut dashboard, 1, Vec::new());
     drawn(&mut dashboard, 120, 40);
 
+    dashboard.resume_build_auto = false;
     dashboard.handle_key(key(KeyCode::Char('/')));
-    for character in "mast".chars() {
+    dashboard.handle_key(key(KeyCode::Char('m')));
+    assert!(dashboard.selected_resume_row().is_none());
+    dashboard.handle_key(key(KeyCode::Enter));
+    assert!(matches!(dashboard.mode, Mode::ResumeDialog(_)));
+    for character in "ast".chars() {
         dashboard.handle_key(key(KeyCode::Char(character)));
     }
+    dashboard.finish_resume_rows_for_test();
     assert_eq!(titles(&rows(&dashboard)), ["Raise the mast"]);
     drawn(&mut dashboard, 120, 40);
     dashboard.handle_key(key(KeyCode::Enter));
@@ -904,7 +910,11 @@ fn enter_in_the_search_box_opens_the_live_match() {
 #[test]
 fn an_index_answer_leaves_the_focused_control_unchanged() {
     let mut dashboard = dashboard_with_session(running_session());
+    dashboard.resume_build_auto = false;
     open_resume_dialog(&mut dashboard, 1, Vec::new());
+    drawn(&mut dashboard, 120, 40);
+    dashboard.finish_resume_rows_for_test();
+    assert_eq!(dialog_focus(&dashboard), ResumeFocus::Sessions);
     let Mode::ResumeDialog(dialog) = &dashboard.mode else {
         panic!("expected the resume dialog");
     };
@@ -2148,8 +2158,14 @@ fn stale_resume_build_cannot_replace_newer_rows_or_selection() {
         1,
         codex_profile(vec![native("old", "Older", 1), native("new", "Newer", 2)]),
     );
+    // Multiple feed changes while the builder runs must not starve its answer.
+    dashboard.resume_rows.clear();
+    dashboard.rebuild_resume_rows();
+    dashboard.rebuild_resume_rows();
     let old_answer = older.build();
     dashboard.apply_resume_rows_build(older_generation, Ok(old_answer.clone()));
+    assert_eq!(titles(&rows(&dashboard)), ["Older"]);
+    assert!(dashboard.resume_build_dirty);
     let newer = dashboard.take_resume_rows_build().unwrap();
     let newer_generation = newer.generation;
     // A duplicate older completion cannot clear the newer in-flight request.

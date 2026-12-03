@@ -945,9 +945,6 @@ pub(crate) async fn run_dashboard_for_workspace(
             // of the visible clocks or countdowns changed.
             _ = clock_tick.tick() => {
                 context.loop_stalls.woke("clock");
-                // Resume search covers the moving "Last active" text, so the
-                // same clock that redraws the dialog rebuilds its rows.
-                context.dashboard.rebuild_resume_rows();
                 let mut redraw = context.clock_tick_redraws();
                 let presence = context.daemon_presence.borrow().clone();
                 redraw |= reconcile_daemon_failure(
