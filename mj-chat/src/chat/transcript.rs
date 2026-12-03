@@ -673,7 +673,10 @@ fn cached_entry_lines<'cache>(
                                 blank..blank,
                                 wrap_styled_line(
                                     Line::styled(
-                                        format!("  {}", sanitize_terminal_text(&notice)),
+                                        format!(
+                                            "  {}",
+                                            mj_core::transcript::sanitize_terminal_line(&notice)
+                                        ),
                                         theme::muted(),
                                     ),
                                     width,
@@ -1405,7 +1408,7 @@ impl ChatState {
         if let Some(status) = self.submission_status(entry) {
             rows.extend(wrap_styled_line(
                 Line::from(Span::styled(
-                    format!("  {}", sanitize_terminal_text(status)),
+                    format!("  {}", mj_core::transcript::sanitize_terminal_line(status)),
                     theme::muted(),
                 )),
                 width,

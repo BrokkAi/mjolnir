@@ -1663,7 +1663,7 @@ impl Notices {
     /// escape sequences or stray carriage returns from background work
     /// cannot corrupt the footer row.
     pub fn set(&self, notice: impl Into<String>) {
-        let text = sanitize_terminal_text(&notice.into());
+        let text = mj_core::transcript::sanitize_terminal_line(&notice.into());
         let mut slot = self.lock();
         if slot.notice.as_ref().is_some_and(|current| {
             current.protected && current.set_at.elapsed() < NOTICE_MINIMUM_DISPLAY
@@ -1681,7 +1681,7 @@ impl Notices {
     /// before it has been readable for [`NOTICE_MINIMUM_DISPLAY`]. A newer
     /// failure still replaces it immediately.
     pub fn set_failure(&self, notice: impl Into<String>) {
-        let text = sanitize_terminal_text(&notice.into());
+        let text = mj_core::transcript::sanitize_terminal_line(&notice.into());
         let mut slot = self.lock();
         // A failure landing on a failure the person has not had time to
         // read: keep the newest visible and say how many there were.
@@ -1722,10 +1722,12 @@ impl Notices {
     /// it starts its own display period.
     pub fn replace_if(&self, expected: &str, replacement: impl Into<String>) -> bool {
         let mut slot = self.lock();
-        if slot.notice.as_ref().map(|notice| notice.text.as_str()) != Some(expected) {
+        if slot.notice.as_ref().map(|notice| notice.text.as_str())
+            != Some(mj_core::transcript::sanitize_terminal_line(expected).as_str())
+        {
             return false;
         }
-        let text = sanitize_terminal_text(&replacement.into());
+        let text = mj_core::transcript::sanitize_terminal_line(&replacement.into());
         slot.write(Some(Notice {
             text,
             set_at: std::time::Instant::now(),
@@ -1775,7 +1777,7 @@ impl Notices {
     /// A continuing feed failure stays visible until its owner reports recovery.
     /// Transient notices remain available after recovery and in the notice log.
     pub fn set_persistent_failure(&self, error: Option<String>) {
-        let error = error.map(|text| sanitize_terminal_text(&text));
+        let error = error.map(|text| mj_core::transcript::sanitize_terminal_line(&text));
         let mut slot = self.lock();
         if slot.persistent_failure == error {
             return;

@@ -1812,7 +1812,10 @@ pub(crate) fn session_transition_line(
     let line = format!(
         "{prefix}{name}  {} · {stages} · {elapsed}  {target} · {profile}{}",
         transition.label(),
-        failure.map_or_else(String::new, |error| format!(" · failed: {error}"))
+        failure.map_or_else(String::new, |error| format!(
+            " · failed: {}",
+            mj_core::transcript::sanitize_terminal_line(error)
+        ))
     );
     Line::styled(
         truncate_to_cells(
