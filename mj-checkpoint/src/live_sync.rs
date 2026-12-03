@@ -258,3 +258,224 @@ mod tests {
         assert!(matches!(fourth.file.delta, SyncFileDelta::Whole { .. }));
     }
 }
+
+/// Discard a partial trailing record when recovering a JSONL log.
+pub fn trim_append_log(path: &Path) -> Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    let mut end = len;
+    let mut buf = [0u8; 65536];
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let size = (end - start) as usize;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buf[..size])?;
+        if let Some(index) = buf[..size].iter().rposition(|b| *b == b'\n') {
+            file.set_len(start + index as u64 + 1)?;
+            return Ok(());
+        }
+        end = start;
+    }
+    file.set_len(0)?;
+    Ok(())
+}
+
+/// Discard a partial final zstd frame; consume frames independently so a
+/// decoder never reads ahead across a frame boundary.
+pub fn trim_compressed_append_log(path: &Path) -> Result<()> {
+    use std::io::BufReader;
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let size = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let mut complete = 0;
+    while complete < size {
+        let mut decoder = match zstd::stream::read::Decoder::with_buffer(reader) {
+            Ok(decoder) => decoder.single_frame(),
+            Err(_) => break,
+        };
+        let result = std::io::copy(&mut decoder, &mut std::io::sink());
+        reader = decoder.finish();
+        if result.is_err() {
+            break;
+        }
+        let next = reader.stream_position()?;
+        ensure!(next > complete, "compressed frame made no progress");
+        complete = next;
+    }
+    // Reopen because decoder initialization consumes its reader on failure.
+    OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_len(complete)?;
+    Ok(())
+}
+
+/// Apply sparse changed pages to an existing base and adjust its page count.
+pub fn apply_pages(
+    base: &Path,
+    delta: &Path,
+    page_size: u32,
+    page_count: u32,
+    changed: &[u32],
+) -> Result<()> {
+    ensure!(
+        page_size >= 512 && page_size <= 65536 && page_size.is_power_of_two(),
+        "invalid SQLite page size"
+    );
+    let mut input = File::open(delta)?;
+    let mut output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base)?;
+    let size = u64::from(page_size) * u64::from(page_count);
+    ensure!(
+        input.metadata()?.len() == size,
+        "invalid SQLite delta length"
+    );
+    let mut page = vec![0; page_size as usize];
+    let mut previous = None;
+    for &index in changed {
+        ensure!(
+            index < page_count && previous.is_none_or(|p| index > p),
+            "invalid SQLite page index"
+        );
+        let offset = u64::from(index) * u64::from(page_size);
+        input.seek(SeekFrom::Start(offset))?;
+        input.read_exact(&mut page)?;
+        output.seek(SeekFrom::Start(offset))?;
+        output.write_all(&page)?;
+        previous = Some(index);
+    }
+    output.set_len(size)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn live_sync_trims_partial_zstd_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.zstd");
+        let first = zstd::stream::encode_all(&b"first\n"[..], 0).unwrap();
+        let second = zstd::stream::encode_all(&b"second\n"[..], 0).unwrap();
+        let mut bytes = first.clone();
+        bytes.extend_from_slice(&second[..second.len() - 2]);
+        fs::write(&path, bytes).unwrap();
+        trim_compressed_append_log(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), first);
+    }
+}
+
+/// Install a whole-file snapshot without exposing a partially written file.
+pub fn replace_whole(source: &Path, destination: &Path) -> Result<()> {
+    let parent = destination
+        .parent()
+        .context("whole-file destination has no parent")?;
+    fs::create_dir_all(parent)?;
+    let mut copy = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut File::open(source)?, &mut copy)?;
+    copy.persist(destination).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod sqlite_tests {
+    use super::*;
+    use mj_core::config::HarnessKind;
+
+    #[test]
+    fn live_sync_sqlite_page_delta_reconstructs_a_live_wal_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data = home.join(".data/opencode");
+        fs::create_dir_all(&data).unwrap();
+        let db = data.join("opencode.db");
+        let live = rusqlite::Connection::open(&db).unwrap();
+        live.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE session (value TEXT); INSERT INTO session VALUES ('first');").unwrap();
+        let first_dir = dir.path().join("first");
+        fs::create_dir_all(&first_dir).unwrap();
+        let first = crate::checkpoint::collect_native_sync_artifacts(
+            HarnessKind::OpenCode,
+            &home,
+            "s",
+            false,
+            &first_dir,
+        )
+        .unwrap()
+        .remove(0);
+        let mj_core::archive::NativeArtifactData::File(base_source) = first.artifact.data else {
+            panic!("expected staged DB")
+        };
+        let base = dir.path().join("base.db");
+        fs::copy(&base_source, &base).unwrap();
+        let bytes = fs::read(&base).unwrap();
+        let raw = u16::from_be_bytes([bytes[16], bytes[17]]);
+        let page_size = if raw == 1 { 65536 } else { u32::from(raw) };
+        let hashes = bytes
+            .chunks_exact(page_size as usize)
+            .map(|page| lower_hex(Sha256::digest(page)))
+            .collect();
+        let known = KnownFile {
+            path: "native/db".into(),
+            sync_type: SyncType::SqlitePages,
+            identity: None,
+            state: KnownFileState::Pages {
+                page_size,
+                page_hashes: hashes,
+            },
+        };
+        live.execute("INSERT INTO session VALUES ('second')", [])
+            .unwrap();
+        let second_dir = dir.path().join("second");
+        fs::create_dir_all(&second_dir).unwrap();
+        let second = crate::checkpoint::collect_native_sync_artifacts(
+            HarnessKind::OpenCode,
+            &home,
+            "s",
+            false,
+            &second_dir,
+        )
+        .unwrap()
+        .remove(0);
+        let mj_core::archive::NativeArtifactData::File(source) = second.artifact.data else {
+            panic!("expected staged DB")
+        };
+        let delta = dir.path().join("delta");
+        let prepared = prepare_file(
+            "native/db".into(),
+            &source,
+            &delta,
+            SyncType::SqlitePages,
+            Some(&known),
+        )
+        .unwrap();
+        let SyncFileDelta::Pages {
+            page_size,
+            page_count,
+            changed,
+        } = prepared.file.delta
+        else {
+            panic!("expected pages")
+        };
+        let expected = fs::read(&source).unwrap();
+        let expected_count = expected
+            .chunks_exact(page_size as usize)
+            .enumerate()
+            .filter(|(index, page)| {
+                bytes.chunks_exact(page_size as usize).nth(*index) != Some(*page)
+            })
+            .count();
+        assert_eq!(changed.len(), expected_count);
+        apply_pages(&base, &delta, page_size, page_count, &changed).unwrap();
+        assert_eq!(fs::read(&base).unwrap(), expected);
+        let restored = rusqlite::Connection::open(&base).unwrap();
+        let count: i64 = restored
+            .query_row("SELECT count(*) FROM session", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+}

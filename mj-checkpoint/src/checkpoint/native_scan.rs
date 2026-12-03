@@ -132,9 +132,7 @@ pub fn collect_native_sync_artifacts(
                 SyncType::SqlitePages
             } else if derived {
                 SyncType::WholeFile
-            } else if (harness == HarnessKind::Dsh && name.ends_with(".jsonl.zstd"))
-                || (harness == HarnessKind::Codex && name.ends_with(".jsonl.zst"))
-            {
+            } else if harness == HarnessKind::Dsh && name.ends_with(".jsonl.zstd") {
                 SyncType::CompressedAppendLog
             } else if matches!(
                 harness,
