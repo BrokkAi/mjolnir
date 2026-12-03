@@ -344,9 +344,13 @@ var targetSecretsCopies = [4]runtimeCopies{
 		jsonColumn: "placement_json",
 		locations: []runtimeLocation{
 			{"/runtime", targetSecretsPointerText("/target_template_id")},
+			// A prepared destination names its Move, which names the target.
 			{"/prepared_destination/destination/runtime", nil},
 		},
-		rowTemplate: "NULL",
+		rowTemplate: `(SELECT COALESCE(json_extract(m.operation_json,'$.selection.target_template_id'),
+                                        json_extract(m.operation_json,'$.source_target_template_id'))
+                           FROM session_moves m
+                          WHERE m.operation_id=json_extract(placement_json,'$.prepared_destination.operation_id'))`,
 	},
 	{
 		table:      "environment_workers",
