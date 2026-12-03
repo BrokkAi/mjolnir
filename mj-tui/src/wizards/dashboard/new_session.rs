@@ -209,14 +209,12 @@ impl DashboardState {
                         .map(|(_, provider)| provider.clone())
                 });
                 wizard.set_profile_choice(ProfileChoice::Profile(id.clone()));
-                wizard.resolved_profile = provider.map(|provider| (id, provider));
-                let profile = wizard.selected_profile_id(self).expect("selected above");
-                let remembered = self.state.remembered_subagent_policy_for(&profile);
-                wizard.subagents.refresh_create(
-                    &profile,
+                wizard.resolved_profile = provider.clone().map(|provider| (id.clone(), provider));
+                wizard.subagents.refresh_create_from_state(
+                    &id,
+                    provider,
                     &self.config,
-                    remembered.as_ref(),
-                    self.state.last_oracle_choice_for(&profile),
+                    &self.state,
                 );
                 self.notices.clear();
                 self.advance_new_wizard_step(wizard)
@@ -452,10 +450,7 @@ impl DashboardState {
         DashboardAction::CreateSession {
             remember_container_size: wizard.remember_container_size,
             subagents: wizard.subagents.create_selection(),
-            oracle: wizard
-                .subagents
-                .oracle_available()
-                .then_some(wizard.subagents.oracle),
+            oracle: wizard.subagents.create_oracle(),
             oracle_choice: wizard.subagents.oracle_choice.clone(),
             review: None,
             create_managed_worktree: Some(
@@ -622,7 +617,13 @@ impl DashboardState {
         let policy = chooser.subagents.clone().unwrap_or_default();
         let mut delegation = subagents::SubagentDraft::new(policy.clone())
             .with_oracle(chooser.oracle, chooser.oracle_choice.as_deref().cloned());
-        delegation.refresh_create(&profile_id, &self.config, Some(&policy), chooser.oracle);
+        delegation.refresh_create(
+            &profile_id,
+            None,
+            &self.config,
+            Some(&policy),
+            chooser.oracle,
+        );
         // The launch starts at once, so a choice the refresh could not keep is
         // reported, like the profile and workspace above. Native shown as None
         // for a harness without sub-agents of its own is not a change.

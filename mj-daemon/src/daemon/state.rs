@@ -1,7 +1,7 @@
 /// Consecutive failed delivery rounds before a startup step is given up.
 pub(super) const STARTUP_STEP_ATTEMPTS: u32 = 5;
 
-use super::create::CreateDelegationDefault;
+use super::create::CreateDefaults;
 use super::*;
 
 #[derive(Debug)]
@@ -522,7 +522,7 @@ impl RuntimeState {
             session_title_override: Some(archived.title.clone()),
         };
         let registered = self
-            .start_create_session_with_delegation_default(create, CreateDelegationDefault::Harness)
+            .start_create_session_with_defaults(create, CreateDefaults::Harness)
             .await?;
         let session_id = registered.session.id.clone();
         // The hand-off rides the session's startup queue so that a prompt

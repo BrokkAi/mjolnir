@@ -1497,6 +1497,18 @@ pub enum QuotaProvider {
 }
 
 impl QuotaProvider {
+    /// A launch preference key in the existing store and feed. Profile IDs
+    /// cannot contain a colon, and the serialized provider distinguishes named
+    /// companies from custom endpoints with the same display name.
+    pub fn launch_preference_key(&self) -> Option<String> {
+        if matches!(self, Self::Other(name) if name.ends_with(" (resolving)") || name.ends_with(" (provider unavailable)"))
+        {
+            return None;
+        }
+        let provider = serde_json::to_string(self).expect("provider serializes");
+        Some(format!("provider:{provider}"))
+    }
+
     pub fn display_name(&self) -> &str {
         match self {
             Self::Anthropic => "Anthropic",

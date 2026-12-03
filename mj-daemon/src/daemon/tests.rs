@@ -7556,7 +7556,7 @@ async fn a_create_stopped_for_shutdown_before_publication_leaves_nothing_to_resu
         &workspace.id,
         SessionState::Provisioning,
     );
-    mj_controller::database::save_new_session(&session, None, false, false).unwrap();
+    mj_controller::database::save_new_session(&session, None, None, false).unwrap();
     assert_eq!(
         mj_controller::database::load_session_create_intents()
             .unwrap()
@@ -7888,7 +7888,7 @@ async fn a_create_wait_is_answered_from_the_intent_row_and_the_record() {
     let workspace = mj_controller::database::create_workspace("Wait create").unwrap();
     for id in ["wait-finishes", "wait-fails"] {
         let creating = runtime_test_session(id, &workspace.id, SessionState::Provisioning);
-        mj_controller::database::save_new_session(&creating, None, false, false).unwrap();
+        mj_controller::database::save_new_session(&creating, None, None, false).unwrap();
     }
     // A finished session whose worker dropped holds no create intent.
     let dropped = runtime_test_session("wait-dropped", &workspace.id, SessionState::Disconnected);
@@ -19994,7 +19994,7 @@ async fn first_worker_target_publication_excludes_an_owned_interrupted_create() 
         record.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
             worker_root: format!("/mj-test/workers/{id}").into(),
         }));
-        mj_controller::database::save_new_session(&record, None, false, false).unwrap();
+        mj_controller::database::save_new_session(&record, None, None, false).unwrap();
     }
     let controller = Controller::load().unwrap();
     let mut state = test_runtime_state_with(controller);
