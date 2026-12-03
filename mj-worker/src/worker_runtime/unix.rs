@@ -2128,6 +2128,14 @@ pub async fn run_daemon_owned(
             bail!("a worker is already running at {}", socket.display());
         }
     }
+    // A crashed worker cannot have a live sync reader. Discard its private
+    // staging only after excluding another worker that owns this root.
+    let sync_staging = root.join("sync-staging");
+    match std::fs::remove_dir_all(&sync_staging) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("clear stale live-sync staging"),
+    }
     // A dead daemon can leave its socket inode behind. Remove it before
     // journal recovery so controller liveness can distinguish a worker
     // that is still starting from one that has published its endpoint.
