@@ -1606,27 +1606,38 @@ func ClearRecordedLifecycleFailure(previous *core.SessionRecord, updatedAt strin
 // write is left alone. An illegal digest is an error from the table's check
 // constraint.
 func ReplaceCheckpointArchiveIfCurrent(sessionID string, expectedArchivePath string, expectedSha256 string, replacement *core.CheckpointMetadata) (bool, error) {
-	expectedArchive := pathToBlob(expectedArchivePath)
-	archivePath := pathToBlob(replacement.ArchivePath)
-	sha256 := replacement.Sha256
+	replacementCopy := *replacement
 	return submitDatabaseWrite("replace_checkpoint_archive_if_current", func(connection *Connection) (bool, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
-		if err != nil {
-			return false, err
-		}
-		defer tx.Rollback()
-		changed, err := changedRows(tx.Exec(`UPDATE session_checkpoints
-                 SET archive_path = ?3, sha256 = ?4
-                 WHERE session_id = ?1 AND archive_path = ?2 AND sha256 = ?5`,
-			sessionID, expectedArchive, archivePath, sha256, expectedSha256))
-		if err != nil {
-			return false, err
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
-		return changed == 1, nil
+		return replaceCheckpointArchiveIfCurrentOn(connection, sessionID, expectedArchivePath, expectedSha256, &replacementCopy)
 	})
+}
+
+func replaceCheckpointArchiveIfCurrentOn(connection *Connection, sessionID string, expectedArchivePath string, expectedSha256 string, replacement *core.CheckpointMetadata) (bool, error) {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// Every managed row is stored relative, and callers hold decoded paths.
+	expectedArchive, err := checkpointArchiveBlob(tx, expectedArchivePath)
+	if err != nil {
+		return false, err
+	}
+	archivePath, err := checkpointArchiveBlob(tx, replacement.ArchivePath)
+	if err != nil {
+		return false, err
+	}
+	changed, err := changedRows(tx.Exec(`UPDATE session_checkpoints
+             SET archive_path = ?3, sha256 = ?4
+             WHERE session_id = ?1 AND archive_path = ?2 AND sha256 = ?5`,
+		sessionID, expectedArchive, archivePath, replacement.Sha256, expectedSha256))
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return changed == 1, nil
 }
 
 func SaveCheckpointedSession(session *core.SessionRecord) error {

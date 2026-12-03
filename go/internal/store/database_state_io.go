@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -1325,14 +1326,130 @@ func replaceTargetsWithParent(tx *sql.Tx, session *core.SessionRecord, parent *s
 	return nil
 }
 
+// sessionsRoot is the managed archive directory for the store behind
+// connection: the `sessions/` directory beside the database file, as
+// dataDirFrom derives the tool details root. In-memory databases have no
+// data directory. The file is SQLite's name for the main database (Rust's
+// Connection::path).
+func sessionsRoot(connection Queryer) (string, bool, error) {
+	var file string
+	if err := connection.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file); err != nil {
+		return "", false, err
+	}
+	if file == "" {
+		return "", false, nil
+	}
+	return filepath.Join(dataDirFrom(file), "sessions"), true, nil
+}
+
+// encodeCheckpointArchivePath stores a direct child of sessionsRoot as its
+// bare file name so the store resolves it under whatever directory it now
+// lives in. Other paths stay absolute. Writers store the raw sessions_dir()
+// join, so stripping the prefix lexically is exact.
+func encodeCheckpointArchivePath(path, sessionsRoot string) string {
+	parent, hasParent := core.HostPathParent(path)
+	name, hasName := core.HostPathFileName(path)
+	if hasParent && hasName && core.HostPathEqual(parent, sessionsRoot) {
+		return name
+	}
+	return path
+}
+
+// decodeCheckpointArchivePath is the inverse of encodeCheckpointArchivePath.
+// A bare file name joins onto sessionsRoot; an absolute path is returned
+// unchanged; any other relative value is corrupt and rejected.
+func decodeCheckpointArchivePath(stored, sessionsRoot string) (string, error) {
+	if filepath.IsAbs(stored) {
+		return stored, nil
+	}
+	if name, ok := core.HostPathSingleNormal(stored); ok {
+		return filepath.Join(sessionsRoot, name), nil
+	}
+	return "", fmt.Errorf("checkpoint archive path %s is neither absolute nor a bare file name", stored)
+}
+
+// checkpointArchiveBlob encodes a path for a session_checkpoints row
+// written through connection.
+func checkpointArchiveBlob(connection Queryer, path string) ([]byte, error) {
+	root, ok, err := sessionsRoot(connection)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return pathToBlob(encodeCheckpointArchivePath(path, root)), nil
+	}
+	return pathToBlob(path), nil
+}
+
+// checkpointArchiveFromBlob decodes a stored archive path against the
+// sessions root (ok is false for a database with no data directory).
+func checkpointArchiveFromBlob(root string, ok bool, blob []byte) (string, error) {
+	stored := blobToPath(blob)
+	switch {
+	case ok:
+		return decodeCheckpointArchivePath(stored, root)
+	case filepath.IsAbs(stored):
+		return stored, nil
+	}
+	return "", fmt.Errorf("checkpoint archive path %s is relative in a database with no data directory", stored)
+}
+
+// relativizeCheckpointArchivePaths is migration 160: rewrite managed
+// absolute archive paths to bare file names. The table holds one small row
+// per suspended session. Rows outside `sessions/` and in-memory databases
+// are left alone.
+func relativizeCheckpointArchivePaths(connection Queryer) error {
+	root, ok, err := sessionsRoot(connection)
+	if err != nil || !ok {
+		return err
+	}
+	type storedRow struct {
+		sessionID string
+		stored    string
+	}
+	rows, err := connection.Query("SELECT session_id, archive_path FROM session_checkpoints")
+	if err != nil {
+		return err
+	}
+	var stored []storedRow
+	for rows.Next() {
+		var row storedRow
+		var blob []byte
+		if err := rows.Scan(&row.sessionID, &blob); err != nil {
+			rows.Close()
+			return err
+		}
+		row.stored = blobToPath(blob)
+		stored = append(stored, row)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, row := range stored {
+		if encoded := encodeCheckpointArchivePath(row.stored, root); encoded != row.stored {
+			if _, err := connection.Exec("UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
+				row.sessionID, pathToBlob(encoded)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func replaceCheckpoint(tx *sql.Tx, session *core.SessionRecord) error {
 	if _, err := tx.Exec("DELETE FROM session_checkpoints WHERE session_id = ?1", session.ID); err != nil {
 		return err
 	}
 	if checkpoint := session.Checkpoint; checkpoint != nil {
+		archive, err := checkpointArchiveBlob(tx, checkpoint.ArchivePath)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier)
              VALUES (?1, ?2, ?3, ?4, ?5)`,
-			session.ID, pathToBlob(checkpoint.ArchivePath), checkpoint.Sha256, checkpoint.CreatedAt, checkpoint.EventFrontier); err != nil {
+			session.ID, archive, checkpoint.Sha256, checkpoint.CreatedAt, checkpoint.EventFrontier); err != nil {
 			return err
 		}
 	}
@@ -1750,6 +1867,10 @@ func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, er
 		predicate = " WHERE session_id=?1"
 		arguments = append(arguments, *id)
 	}
+	root, hasRoot, err := sessionsRoot(connection)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := connection.Query("SELECT session_id, archive_path, sha256, created_at, event_frontier FROM session_checkpoints"+predicate, arguments...)
 	if err != nil {
 		return nil, err
@@ -1770,7 +1891,9 @@ func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, er
 			return nil, err
 		}
 		var checkpoint core.CheckpointMetadata
-		checkpoint.ArchivePath = blobToPath(archivePath)
+		if checkpoint.ArchivePath, err = checkpointArchiveFromBlob(root, hasRoot, archivePath); err != nil {
+			return nil, err
+		}
 		if checkpoint.Sha256, err = sqlRowText(row, 2); err != nil {
 			return nil, err
 		}

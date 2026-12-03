@@ -4620,6 +4620,33 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 160 is breaking: session_checkpoints.archive_path holds a bare
+	// file name for archives under sessions/ so the store resolves them in
+	// whatever directory it now lives in. Older binaries read the column
+	// verbatim and reject a relative archive path on resume.
+	// O(1) on large tables: session_checkpoints has one small row per
+	// suspended session.
+	if version < 160 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if err := relativizeCheckpointArchivePaths(transaction); err != nil {
+				return err
+			}
+			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 160 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (160, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=160;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

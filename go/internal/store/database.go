@@ -22,7 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const schemaVersion int64 = 159
+const schemaVersion int64 = 160
 
 // TestSession is a fully populated stopped session record for tests.
 func TestSession(id, bundle string) core.SessionRecord {
@@ -56,7 +56,7 @@ func TestSession(id, bundle string) core.SessionRecord {
 		ViewedThroughEventOrdinal: 7,
 		LastCheckpointError:       &lastCheckpointError,
 		Checkpoint: &core.CheckpointMetadata{
-			ArchivePath:   "sessions/test.hel.zip",
+			ArchivePath:   "/srv/fixture/sessions/test.hel.zip",
 			Sha256:        strings.Repeat("a", 64),
 			CreatedAt:     "2026-08-12T01:00:00Z",
 			EventFrontier: 6,
