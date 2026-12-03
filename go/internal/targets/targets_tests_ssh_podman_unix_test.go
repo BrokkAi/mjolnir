@@ -1,0 +1,402 @@
+// Port of mj-targets/src/targets/tests.rs: the SSH Podman creation script
+// and launch preflight, run against a stand-in engine (Unix only, as in
+// Rust).
+
+//go:build unix
+
+package targets
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// fakeSSHPodmanEnvironment is a `podman` that records what it is asked and
+// answers the way the creation script needs: volumes it created, the
+// image's presence, and the mounts of the container.
+func fakeSSHPodmanEnvironment(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	mkdirAll(t, bin)
+	mkdirAll(t, filepath.Join(root, "home/fake-podman"))
+	core.InstallFakeCommand(bin, "podman", `#!/bin/sh
+set -eu
+state="$HOME/fake-podman"
+printf '%s\n' "$*" >>"$state/invocations"
+last=
+for argument do last=$argument; done
+case "${1-}" in
+image)
+    case "${FAKE_IMAGE:-present}" in
+    present) exit 0 ;;
+    absent) exit 1 ;;
+    *) echo "engine unavailable" >&2; exit 125 ;;
+    esac
+    ;;
+info)
+    exit 0
+    ;;
+volume)
+    case "${2-}" in
+    inspect)
+        grep -Fx "$last" "$state/volumes" >/dev/null 2>&1 || exit 1
+        if [ "$last" = "${FAKE_FOREIGN_VOLUME:-}" ]; then
+            echo 'true|someone-else'
+        else
+            printf 'true|%s\n' "$FAKE_SESSION"
+        fi
+        ;;
+    create)
+        printf '%s\n' "$last" >>"$state/volumes"
+        echo "$last"
+        ;;
+    rm)
+        { grep -Fxv "$last" "$state/volumes" || true; } >"$state/remaining"
+        mv "$state/remaining" "$state/volumes"
+        ;;
+    esac
+    ;;
+container)
+    case "$*" in
+    *Mounts*)
+        printf '[{"Type":"volume","Name":"%s","Destination":"/tmp","RW":true}]\n' "$FAKE_TMP_VOLUME"
+        ;;
+    *)
+        [ -f "$state/container" ] || exit 1
+        printf 'true|%s\n' "$FAKE_SESSION"
+        ;;
+    esac
+    ;;
+run)
+    : >"$state/container"
+    echo fake-container-id
+    ;;
+rm)
+    rm -f "$state/container"
+    ;;
+exec)
+    case "$*" in
+    *'id -u'*) printf '1000:1000' ;;
+    *mkdir*) if [ "${FAKE_FAIL_HOME:-0}" = 1 ]; then exit 46; fi ;;
+    *HOME*) printf '/home/dev/' ;;
+    esac
+    ;;
+esac
+`)
+	return root
+}
+
+// runSSHPodmanCreation runs the creation command of an SSH Podman session
+// as the host's shell runs it, without the SSH hop.
+func runSSHPodmanCreation(t *testing.T, environment, name string, gate LaunchImageGate, extraEnv ...environmentVariable) core.CommandOutput {
+	t.Helper()
+	template := containerTemplate("fake:image", core.ImagePullPolicyMissing, nil,
+		core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume})
+	ssh := testSSH()
+	command, err := podmanContainerRunGated(&template, name, testSession, nil, &ssh, "/workspace", gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Program != "ssh" {
+		t.Fatalf("program %q", command.Program)
+	}
+	remote := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+	env := append([]environmentVariable{{"FAKE_SESSION", testSession}, {"FAKE_TMP_VOLUME", name + "-tmp"}}, extraEnv...)
+	return executeWithFakeDocker(t, environment, &remote, env...)
+}
+
+func fakePodmanInvocations(environment string) []string {
+	data, _ := os.ReadFile(filepath.Join(environment, "home/fake-podman/invocations"))
+	return libLines(string(data))
+}
+
+// One SSH command creates the container, makes its HOME exist, and reports
+// its mounts, without the engine round trips that only re-check what the
+// script just did (`podman info`, and `volume inspect` after `volume
+// create`).
+func TestAnSshPodmanCreationInitializesHomeAndReportsMountsInOneCommand(t *testing.T) {
+	environment := fakeSSHPodmanEnvironment(t)
+	name := mustResourceName(t, testSession)
+	output := runSSHPodmanCreation(t, environment, name, LaunchImageGateExclusive)
+	if output.Status != 0 {
+		t.Fatalf("%s %q", lossyText(output.Stderr), fakePodmanInvocations(environment))
+	}
+	invocations := fakePodmanInvocations(environment)
+	position := func(prefix string) int {
+		index := slices.IndexFunc(invocations, func(line string) bool { return strings.HasPrefix(line, prefix) })
+		if index < 0 {
+			t.Fatalf("no `%s` in %q", prefix, invocations)
+		}
+		return index
+	}
+	if slices.Contains(invocations, "info") {
+		t.Fatalf("%q", invocations)
+	}
+	counted := func(prefix string) int {
+		count := 0
+		for _, line := range invocations {
+			if strings.HasPrefix(line, prefix) {
+				count++
+			}
+		}
+		return count
+	}
+	if got := counted("volume inspect"); got != 2 {
+		t.Fatalf("one identity check per volume: %d", got)
+	}
+	if got := counted("volume create"); got != 2 {
+		t.Fatalf("volume create %d", got)
+	}
+	if position("run ") >= position("exec --user 0") {
+		t.Fatalf("%q", invocations)
+	}
+	if position("exec --user 0") >= position("container inspect --format {{json .Mounts}}") {
+		t.Fatalf("%q", invocations)
+	}
+	if last := invocations[len(invocations)-1]; last != "container inspect --format {{json .Mounts}} "+name {
+		t.Fatalf("last %q", last)
+	}
+
+	// The first line is still the container id, and the mounts answer the
+	// storage questions a launch asks later without another engine call.
+	if lines := libLines(lossyText(output.Stdout)); len(lines) == 0 || lines[0] != "fake-container-id" {
+		t.Fatalf("%q", lines)
+	}
+	observed := CreationObservationOf(&output)
+	if observed == nil {
+		t.Fatal("the script reports the mounts")
+	}
+	ssh := testSSH()
+	locator := &core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshPodman,
+		SSH:         &ssh,
+		ContainerID: name,
+		WorkspaceStorage: core.TargetsPodmanWorkspaceLocator{
+			Kind: core.TargetsPodmanWorkspaceLocatorVolume,
+			Name: name + "-workspace",
+		},
+	}
+	executor := newPodmanPreflightExecutor()
+	storage, err := InspectContainerStorageObserved(locator, nil, observed, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !storage.ManagedTemporaryVolume {
+		t.Fatal("the managed temporary volume is not reported")
+	}
+	if len(executor.seen) != 0 {
+		t.Fatalf("%v", executor.seen)
+	}
+}
+
+// A volume that already exists but is not this session's is never adopted,
+// even though the script no longer re-reads the identity of volumes it just
+// created.
+func TestAnSshPodmanCreationRefusesAForeignWorkspaceVolume(t *testing.T) {
+	environment := fakeSSHPodmanEnvironment(t)
+	name := mustResourceName(t, testSession)
+	foreign := name + "-workspace"
+	state := filepath.Join(environment, "home/fake-podman")
+	if err := os.WriteFile(filepath.Join(state, "volumes"), []byte(foreign+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output := runSSHPodmanCreation(t, environment, name, LaunchImageGateExclusive,
+		environmentVariable{"FAKE_FOREIGN_VOLUME", foreign})
+	if output.Status == 0 {
+		t.Fatal("a foreign volume was adopted")
+	}
+	if !strings.Contains(lossyText(output.Stderr), "refusing foreign Podman volume") {
+		t.Fatal(lossyText(output.Stderr))
+	}
+	if slices.ContainsFunc(fakePodmanInvocations(environment), func(line string) bool { return strings.HasPrefix(line, "run ") }) {
+		t.Fatal("no container may start on a foreign volume")
+	}
+	volumes, err := os.ReadFile(filepath.Join(state, "volumes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(volumes) != foreign+"\n" {
+		t.Fatalf("the foreign volume survives; only the volume this script made is removed: %q", volumes)
+	}
+}
+
+// HOME initialization is part of creation: when it fails, the container and
+// the volumes the script made are removed, as for a failed start.
+func TestAFailedHomeInitializationRollsBackTheSshPodmanCreation(t *testing.T) {
+	environment := fakeSSHPodmanEnvironment(t)
+	name := mustResourceName(t, testSession)
+	output := runSSHPodmanCreation(t, environment, name, LaunchImageGateExclusive,
+		environmentVariable{"FAKE_FAIL_HOME", "1"})
+	if output.Status != 46 {
+		t.Fatalf("status %d: %s", output.Status, lossyText(output.Stderr))
+	}
+	if CreationObservationOf(&output) != nil {
+		t.Fatal("a failed creation reported its mounts")
+	}
+	state := filepath.Join(environment, "home/fake-podman")
+	if _, err := os.Stat(filepath.Join(state, "container")); !os.IsNotExist(err) {
+		t.Fatalf("the container is removed: %v", err)
+	}
+	volumes, err := os.ReadFile(filepath.Join(state, "volumes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(volumes) != "" {
+		t.Fatalf("%q", volumes)
+	}
+}
+
+// A creation that may not download its image reports an absent image
+// before it creates anything, and tells that apart from the engine failing.
+func TestACreationThatMayNotPullReportsAnAbsentImageBeforeCreatingAnything(t *testing.T) {
+	name := mustResourceName(t, testSession)
+
+	environment := fakeSSHPodmanEnvironment(t)
+	absent := runSSHPodmanCreation(t, environment, name, LaunchImageGateSharedPullOnMiss,
+		environmentVariable{"FAKE_IMAGE", "absent"})
+	if !ImageIsMissing(&absent) {
+		t.Fatalf("%+v", absent)
+	}
+	if got := fakePodmanInvocations(environment); !slices.Equal(got, []string{"image exists fake:image"}) {
+		t.Fatalf("nothing may be created for an absent image: %q", got)
+	}
+
+	environment = fakeSSHPodmanEnvironment(t)
+	broken := runSSHPodmanCreation(t, environment, name, LaunchImageGateSharedPullOnMiss,
+		environmentVariable{"FAKE_IMAGE", "broken"})
+	if broken.Status != 125 {
+		t.Fatalf("status %d", broken.Status)
+	}
+	if ImageIsMissing(&broken) {
+		t.Fatal("an engine failure reads as a missing image")
+	}
+	if !strings.Contains(lossyText(broken.Stderr), "engine unavailable") {
+		t.Fatal(lossyText(broken.Stderr))
+	}
+
+	environment = fakeSSHPodmanEnvironment(t)
+	present := runSSHPodmanCreation(t, environment, name, LaunchImageGateSharedPullOnMiss)
+	if present.Status != 0 {
+		t.Fatalf("status %d: %s", present.Status, lossyText(present.Stderr))
+	}
+	invocations := fakePodmanInvocations(environment)
+	index := slices.IndexFunc(invocations, func(line string) bool { return strings.HasPrefix(line, "run ") })
+	if index < 0 {
+		t.Fatalf("%q", invocations)
+	}
+	if run := invocations[index]; !strings.Contains(run, "--pull=never") {
+		t.Fatal(run)
+	}
+}
+
+// localShellExecutor runs an SSH command's remote line in a local shell
+// whose PATH holds the test's fake `podman`, and records the commands and
+// notices.
+type localShellExecutor struct {
+	testExecutor
+	mu      sync.Mutex
+	seen    []core.CommandSpec
+	notices []string
+}
+
+func newLocalShellExecutor(t *testing.T, environment string, env ...environmentVariable) *localShellExecutor {
+	executor := &localShellExecutor{}
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		executor.mu.Lock()
+		executor.seen = append(executor.seen, *command)
+		executor.mu.Unlock()
+		remote := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+		return executeWithFakeDocker(t, environment, &remote, env...), nil
+	}
+	executor.notice = func(notice string) {
+		executor.mu.Lock()
+		defer executor.mu.Unlock()
+		executor.notices = append(executor.notices, notice)
+	}
+	return executor
+}
+
+// A launch on an SSH Podman host asks one SSH command whether the host is
+// reachable and which cgroup limits its engine can enforce. The answers
+// come through the real probe script, so a failing `podman info` stays
+// distinct from a failing connection, and the engine is asked on every
+// launch.
+func TestTheSshPodmanLaunchPreflightAsksOneCommandAndKeepsTheEnginesFailuresApart(t *testing.T) {
+	environment := t.TempDir()
+	bin := filepath.Join(environment, "bin")
+	mkdirAll(t, bin)
+	mkdirAll(t, filepath.Join(environment, "home"))
+	core.InstallFakeCommand(bin, "podman", `#!/bin/sh
+[ "$*" = "info --format json" ] || exit 2
+if [ -n "${FAKE_INFO_FAILS:-}" ]; then
+    echo "$FAKE_INFO_FAILS" >&2
+    exit 125
+fi
+printf '%s\n' "$FAKE_INFO"
+`)
+	ssh := testSSH()
+	host := core.ImageHost{Kind: core.ImageHostSshPodman, SSH: &ssh}
+	requested := func(CgroupLimit) bool { return true }
+
+	// Delegation without cpu and memory: the limits are dropped and
+	// reported.
+	delegated := newLocalShellExecutor(t, environment,
+		environmentVariable{"FAKE_INFO", `{"host":{"cgroupVersion":"v2","cgroupControllers":["pids"]}}`})
+	cgroups, err := VerifySSHPodmanLaunch(&ssh, delegated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delegated.seen) != 1 {
+		t.Fatalf("%d commands", len(delegated.seen))
+	}
+	if got := delegated.seen[0].Args[:4]; !slices.Equal(got, []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"}) {
+		t.Fatalf("%q", got)
+	}
+	dropped := UnenforceableContainerLimits(&host, &cgroups, requested, delegated)
+	if !slices.Equal(dropped, []CgroupLimit{CgroupLimitCPU, CgroupLimitMemory}) {
+		t.Fatalf("%v", dropped)
+	}
+	if len(delegated.seen) != 1 {
+		t.Fatal("the report is reused")
+	}
+	if !strings.Contains(delegated.notices[0], "cannot enforce session cpu and memory") {
+		t.Fatal(delegated.notices[0])
+	}
+
+	// The engine fails: the launch keeps its limits and says why, after one
+	// command, not two.
+	failing := newLocalShellExecutor(t, environment, environmentVariable{"FAKE_INFO_FAILS", "cannot connect to podman"})
+	cgroups, err = VerifySSHPodmanLaunch(&ssh, failing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped = UnenforceableContainerLimits(&host, &cgroups, requested, failing)
+	if len(dropped) != 0 {
+		t.Fatalf("%v", dropped)
+	}
+	if len(failing.seen) != 1 {
+		t.Fatalf("%d commands", len(failing.seen))
+	}
+	if len(failing.notices) == 0 || !strings.Contains(failing.notices[0], "Could not read cgroup capabilities") ||
+		!strings.Contains(failing.notices[0], "`podman info` failed with status 125: cannot connect to podman") {
+		t.Fatalf("%q", failing.notices)
+	}
+
+	// ssh itself fails: the reachability message, not an engine one.
+	unreachable := newPodmanPreflightExecutor(core.CommandOutput{
+		Status: 255,
+		Stdout: []byte{},
+		Stderr: []byte("Host key verification failed."),
+	})
+	_, err = VerifySSHPodmanLaunch(&ssh, unreachable)
+	if err == nil || err.Error() != "SSH connectivity test failed for dev@example.test with status 255: Host key verification failed." {
+		t.Fatalf("%v", err)
+	}
+}

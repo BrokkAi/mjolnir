@@ -143,7 +143,7 @@ func PrepareWorkerFiles(ctx context.Context, config *core.Config, state *core.St
 // identity staged for the worker.
 func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (StagedWorkerProfile, error) {
 	candidate := preparation.Kind == workerstaging.WorkerFilePreparationStageCandidate
-	launch, stagedProfile, err := StageWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, preparation, history)
+	launch, stagedProfile, err := StageWorkerFilesFor(ctx, config, state, sessionID, backend, workerRoot, executor, preparation, history, nil)
 	if err != nil {
 		return StagedWorkerProfile{}, err
 	}
@@ -159,7 +159,7 @@ func PrepareWorkerFilesFor(ctx context.Context, config *core.Config, state *core
 // configuration, nil when there is none) so a new checkout can finish first,
 // and the AWS profile and login identity staged for the worker. ctx must
 // carry the session's worker permit (Rust: worker_lifecycle::require).
-func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory) (*core.WorkerLaunchConfig, StagedWorkerProfile, error) {
+func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor, preparation workerstaging.WorkerFilePreparation, history workerstaging.LaunchHistory, createdContainer *targets.CreationObservation) (*core.WorkerLaunchConfig, StagedWorkerProfile, error) {
 	panic("unported: mj-worker-launch/src/worker_launch.rs stage_worker_files_for")
 }
 

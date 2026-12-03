@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -123,11 +124,51 @@ func (h CacheHost) managedSessions(engine string, executor core.CommandExecutor)
 type PreparedCloneCache struct {
 	host        CacheHost
 	sessionRoot string
+	// PendingGC is the orphan cleanup this preparation owes the cache.
+	// Preparation does not run it: the launch does not need it, so the
+	// caller takes it and runs it off the launch path.
+	PendingGC *PendingCloneCacheGc
 }
 
 // Cleanup removes the session's snapshots.
 func (c *PreparedCloneCache) Cleanup(executor core.CommandExecutor) error {
 	return cleanupSessionRoot(c.host, c.sessionRoot, executor)
+}
+
+// PendingCloneCacheGc is the cleanup of old clone-cache snapshots and
+// mirrors on one container host.
+//
+// It does not affect the session that prepared the cache: the cleanup
+// removes only snapshots of sessions that have no container and whose
+// preparation is more than a day old, and it stops when another cleanup
+// holds the cache's cleanup lock. So it can run any time after preparation,
+// and a launch that is shutting down can leave it to the next launch.
+type PendingCloneCacheGc struct {
+	host      CacheHost
+	cacheRoot string
+	engine    string
+	sessionID string
+}
+
+// Run finds the sessions that still have containers, then cleans the cache.
+//
+// Not being able to list the containers is reported and survived: the
+// cleanup then keeps only the session that prepared the cache, which is
+// what it did when it ran inside the launch.
+func (g PendingCloneCacheGc) Run(executor core.CommandExecutor) error {
+	liveSessions, err := g.host.managedSessions(g.engine, executor)
+	if err != nil {
+		slog.Warn("clone-cache orphan cleanup could not list live containers; keeping only the launching session",
+			"session_id", g.sessionID, "error", alternate(err))
+		liveSessions = []string{g.sessionID}
+	}
+	if !slices.Contains(liveSessions, g.sessionID) {
+		liveSessions = append(liveSessions, g.sessionID)
+	}
+	if err := collectGarbage(g.host, g.cacheRoot, liveSessions, executor); err != nil {
+		return fmt.Errorf("clean the container host Git cache: %w", err)
+	}
+	return nil
 }
 
 // ExactCheckout is the repository destination a session checks out at an
@@ -286,18 +327,13 @@ func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.
 		Access:      core.MountAccessRo,
 	})
 
-	liveSessions, err := host.managedSessions(engine, executor)
-	if err != nil {
-		executor.NotifyNotice(fmt.Sprintf("Clone-cache orphan cleanup was skipped: %s", alternate(err)))
-		liveSessions = []string{sessionID}
+	pendingGC := &PendingCloneCacheGc{
+		host:      host,
+		cacheRoot: cacheRoot,
+		engine:    engine,
+		sessionID: sessionID,
 	}
-	if !slices.Contains(liveSessions, sessionID) {
-		liveSessions = append(liveSessions, sessionID)
-	}
-	if err := collectGarbage(host, cacheRoot, liveSessions, executor); err != nil {
-		executor.NotifyNotice(fmt.Sprintf("Clone-cache cleanup was skipped: %s", alternate(err)))
-	}
-	return &PreparedCloneCache{host: host, sessionRoot: sessionRoot}, nil
+	return &PreparedCloneCache{host: host, sessionRoot: sessionRoot, PendingGC: pendingGC}, nil
 }
 
 // snapshotName names a snapshot. Snapshots share the mirror, but each source

@@ -84,7 +84,8 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := podmanContainerRun(template.Container, name, sessionID, additionalMounts, nil, workspace)
+		run, err := podmanContainerRunGated(template.Container, name, sessionID, additionalMounts, nil, workspace,
+			LaunchImageGateFor(template))
 		if err != nil {
 			return core.CommandPlan{}, err
 		}
@@ -171,7 +172,8 @@ func ProvisionPlanNamed(
 		if err := core.ValidateContainerTemplate(template.Container); err != nil {
 			return core.CommandPlan{}, err
 		}
-		run, err := podmanContainerRun(template.Container, name, sessionID, additionalMounts, ssh, workspace)
+		run, err := podmanContainerRunGated(template.Container, name, sessionID, additionalMounts, ssh, workspace,
+			LaunchImageGateFor(template))
 		if err != nil {
 			return core.CommandPlan{}, err
 		}

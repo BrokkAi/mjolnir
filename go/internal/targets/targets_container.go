@@ -22,10 +22,38 @@ type ContainerStorage struct {
 	Attachments            []core.AdditionalMount
 }
 
+// CreationObservation is what the creation command of an SSH Podman
+// container reported about the container it made: the mounts the engine
+// gave it.
+type CreationObservation struct {
+	mounts []byte
+}
+
+// CreationObservationOf is the observation in the output of a creation
+// command, or nil when the command did not report one (Rust:
+// creation_observation). A creation script reports it only after the
+// container is running and its HOME exists (see sshPodmanStartedHook), so
+// its presence also says the HOME step is done.
+func CreationObservationOf(output *core.CommandOutput) *CreationObservation {
+	for _, line := range libLines(lossyText(output.Stdout)) {
+		if mounts, ok := strings.CutPrefix(line, ContainerMountsPrefix); ok {
+			return &CreationObservation{mounts: []byte(mounts)}
+		}
+	}
+	return nil
+}
+
 // InspectContainerStorage reads the mounts the engine reports for a session
 // container: whether it carries the managed /tmp volume, and the effective
 // access of each recorded attachment.
 func InspectContainerStorage(locator *core.TargetsTargetLocator, attachments []core.AdditionalMount, executor core.CommandExecutor) (ContainerStorage, error) {
+	return InspectContainerStorageObserved(locator, attachments, nil, executor)
+}
+
+// InspectContainerStorageObserved is InspectContainerStorage that reads the
+// mounts from observed, which the creation of this same container reported,
+// instead of asking the engine.
+func InspectContainerStorageObserved(locator *core.TargetsTargetLocator, attachments []core.AdditionalMount, observed *CreationObservation, executor core.CommandExecutor) (ContainerStorage, error) {
 	// The engine's full `container inspect` JSON carries the mounts too, so a
 	// sandbox is read from that instead of a `--format` template.
 	if locator.Kind == core.TargetsTargetLocatorSshNitro {
@@ -80,14 +108,20 @@ func InspectContainerStorage(locator *core.TargetsTargetLocator, attachments []c
 		return storage, nil
 	}
 	container := locator.ContainerID
-	command := core.NewCommandSpec(engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", container}).
-		WithPurpose("inspect session container storage")
-	if ssh != nil {
-		command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
-	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return ContainerStorage{}, err
+	var output core.CommandOutput
+	if observed != nil {
+		output = core.CommandOutput{Status: 0, Stdout: slices.Clone(observed.mounts), Stderr: []byte{}}
+	} else {
+		command := core.NewCommandSpec(engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", container}).
+			WithPurpose("inspect session container storage")
+		if ssh != nil {
+			command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
+		}
+		var err error
+		output, err = executor.Execute(&command)
+		if err != nil {
+			return ContainerStorage{}, err
+		}
 	}
 	if output.Status != 0 {
 		return ContainerStorage{}, fmt.Errorf("inspect session container storage failed: %s", lossyText(output.Stderr))
@@ -159,15 +193,14 @@ func hasManagedTemporaryVolume(mounts []containerInspectedMount, container strin
 const temporaryVolumeFunctions = `
 prepare_temporary_volume() {
     [ -n "$temporary_volume" ] || return 0
-    if ! "$engine" volume inspect "$temporary_volume" >/dev/null 2>&1; then
-        "$engine" info >/dev/null
+    if identity=$("$engine" volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$temporary_volume" 2>/dev/null); then
+        [ "$identity" = "true|$session" ] || {
+            echo "refusing foreign $engine temporary volume $temporary_volume" >&2
+            return 1
+        }
+    else
         "$engine" volume create --driver local --label "dev.mj.managed=true" --label "dev.mj.session=$session" "$temporary_volume" >/dev/null
     fi
-    identity=$("$engine" volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$temporary_volume")
-    [ "$identity" = "true|$session" ] || {
-        echo "refusing foreign $engine temporary volume $temporary_volume" >&2
-        return 1
-    }
 }
 remove_temporary_volume() {
     [ -n "$temporary_volume" ] || return 0
@@ -192,6 +225,7 @@ remove_failed_container() {
         "$engine" info >/dev/null
     fi
 }
+after_container_started() { :; }
 start_container() {
     "$@"
     if [ -n "$temporary_volume" ]; then
@@ -201,15 +235,44 @@ start_container() {
             "$engine" exec "$container" sh -c 'set -eu; chown 0:0 /tmp; chmod 1777 /tmp'
         fi
     fi
+    after_container_started
 }
 `
 
+// ContainerMountsPrefix is what the creation script of an SSH Podman
+// container prints on stdout after the container id: the container's
+// mounts, as the one line `MJ_CONTAINER_MOUNTS=<json>`. The script reads
+// them in the same SSH command that creates the container, because the
+// launch needs them before it starts the worker.
+const ContainerMountsPrefix = "MJ_CONTAINER_MOUNTS="
+
+// sshPodmanStartedHook is the steps an SSH Podman creation runs once the
+// container is up, in the same script and under the same rollback: the
+// user's HOME is made to exist (containerHomeInitSteps), then the
+// container's mounts are reported. A failure of either removes the
+// container and its new volumes, as a failure of the start itself does.
+func sshPodmanStartedHook() string {
+	return `mj_home_engine() { "$engine" "$@"; }
+after_container_started() {
+` + containerHomeInitSteps + `mounts=$("$engine" container inspect --format '{{json .Mounts}}' "$container")
+printf '` + ContainerMountsPrefix + `%s\n' "$mounts"
+}
+`
+}
+
 func containerLaunchScript(engine string, script string) string {
+	return launchScript(engine, script, "")
+}
+
+// launchScript is containerLaunchScript with beforeScript between the shared
+// functions and script: shell text that redefines those functions or checks
+// the launch's preconditions before anything is created.
+func launchScript(engine, script, beforeScript string) string {
 	execUser := ""
 	if engine == "docker" {
 		execUser = "0"
 	}
-	return fmt.Sprintf("set -eu\nengine=%s\nexec_user=%s\n%s\n%s", engine, execUser, temporaryVolumeFunctions, script)
+	return fmt.Sprintf("set -eu\nengine=%s\nexec_user=%s\n%s\n%s\n%s", engine, execUser, temporaryVolumeFunctions, beforeScript, script)
 }
 
 // temporaryVolumeArgument is the managed /tmp volume for a container, or
@@ -296,13 +359,7 @@ elif identity=$(podman volume inspect --format '{{index .Labels "dev.mj.managed"
         exit 1
     }
 else
-    podman info >/dev/null
     podman volume create --label "dev.mj.managed=true" --label "dev.mj.session=$session" "$volume" >/dev/null
-    identity=$(podman volume inspect --format '{{index .Labels "dev.mj.managed"}}|{{index .Labels "dev.mj.session"}}' "$volume")
-    [ "$identity" = "true|$session" ] || {
-        echo "Podman volume $volume does not carry the expected Mjolnir identity" >&2
-        exit 1
-    }
 fi
 start_container "$@"
 `
@@ -353,6 +410,42 @@ func podmanContainerRun(
 	ssh *core.SshTarget,
 	workspaceRoot string,
 ) (core.CommandSpec, error) {
+	return podmanContainerRunGated(template, name, sessionID, additionalMounts, ssh, workspaceRoot, LaunchImageGateExclusive)
+}
+
+// imagePresenceCheck is the shell text that makes a creation report an
+// absent image instead of downloading it: status ImageMissingStatus and
+// ImageMissingMarker on stderr, before anything is created. Only an exit
+// status of 1 from `image exists` means absent; any other failure is the
+// engine's own and is reported as such.
+func imagePresenceCheck(image string) string {
+	return fmt.Sprintf(`mj_image=%s
+if "$engine" image exists "$mj_image"; then :; else
+    status=$?
+    if [ "$status" -eq 1 ]; then
+        echo '%s' >&2
+        exit %d
+    fi
+    exit "$status"
+fi
+`, core.PosixQuote(image), ImageMissingMarker, ImageMissingStatus)
+}
+
+// podmanContainerRunGated is podmanContainerRun for a creation that holds
+// the image lock as gate says. LaunchImageGateSharedPullOnMiss never lets
+// `podman run` download the image: the script reports an absent image, and
+// the launch downloads it under the exclusive lock and runs the script
+// again. On an SSH host the script also finishes what a launch needs from
+// the new container (see sshPodmanStartedHook).
+func podmanContainerRunGated(
+	template *core.TargetsContainerTemplate,
+	name string,
+	sessionID string,
+	additionalMounts []core.AdditionalMount,
+	ssh *core.SshTarget,
+	workspaceRoot string,
+	gate LaunchImageGate,
+) (core.CommandSpec, error) {
 	workspace, err := core.PodmanWorkspaceLocatorNamed(template, name)
 	if err != nil {
 		return core.CommandSpec{}, err
@@ -361,13 +454,30 @@ func podmanContainerRun(
 	if err != nil {
 		return core.CommandSpec{}, err
 	}
+	beforeScript := ""
+	if gate == LaunchImageGateSharedPullOnMiss {
+		// The default policy is the one that downloads a missing image,
+		// and it adds no flag of its own.
+		if slices.ContainsFunc(runArgs, func(arg string) bool { return strings.HasPrefix(arg, "--pull") }) {
+			return core.CommandSpec{}, errors.New("a creation that may not download its image must not choose a pull policy")
+		}
+		detach := slices.Index(runArgs, "--detach")
+		if detach < 0 {
+			return core.CommandSpec{}, errors.New("the Podman run arguments have no --detach")
+		}
+		runArgs = slices.Insert(runArgs, detach, "--pull=never")
+		beforeScript += imagePresenceCheck(template.Image)
+	}
+	if ssh != nil {
+		beforeScript += sshPodmanStartedHook()
+	}
 	var wrapped []string
 	switch workspace.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorHostPath:
 		wrapped = []string{
 			"sh",
 			"-c",
-			containerLaunchScript("podman", podmanHostHelperRunScript(workspace.Helper)),
+			launchScript("podman", podmanHostHelperRunScript(workspace.Helper), beforeScript),
 			"mj-podman-run",
 			sessionID,
 			name,
@@ -383,7 +493,7 @@ func podmanContainerRun(
 		wrapped = []string{
 			"sh",
 			"-c",
-			containerLaunchScript("podman", podmanVolumeRunScript),
+			launchScript("podman", podmanVolumeRunScript, beforeScript),
 			"mj-podman-run",
 			sessionID,
 			name,

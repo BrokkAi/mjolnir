@@ -132,6 +132,80 @@ func TestUnavailableHostGitLeavesAGithubBundleToCloneDirectly(t *testing.T) {
 	}
 }
 
+// The orphan cleanup lists live containers and sweeps the whole host cache,
+// which a launch does not wait for: preparation hands the cleanup to its
+// caller instead of running it.
+func TestPreparingTheCacheLeavesTheOrphanCleanupToTheCaller(t *testing.T) {
+	recording := &recordingExecutor{stdout: []byte("/home/test")}
+	target, bundle := podmanFixtureBundle("https://github.com/example/app.git")
+	var mounts []core.AdditionalMount
+	prepared, err := Prepare(target, "session-12345678", bundle, &mounts, nil, nil, recording.executor())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared == nil {
+		t.Fatal("the host has Git, so the cache is prepared")
+	}
+	purposes := func(recording *recordingExecutor) []string {
+		recording.mu.Lock()
+		defer recording.mu.Unlock()
+		var purposes []string
+		for _, command := range recording.commands {
+			purposes = append(purposes, command.Purpose)
+		}
+		return purposes
+	}
+	launch := purposes(recording)
+	if len(launch) == 0 {
+		t.Fatal("the launch ran no command")
+	}
+	if slices.ContainsFunc(launch, func(purpose string) bool {
+		return purpose == "find live container Git cache snapshots" || purpose == "prune the container host Git cache"
+	}) {
+		t.Fatalf("%q", launch)
+	}
+
+	cleanup := &recordingExecutor{}
+	pending := prepared.PendingGC
+	prepared.PendingGC = nil
+	if pending == nil {
+		t.Fatal("no pending cleanup")
+	}
+	if err := pending.Run(cleanup.executor()); err != nil {
+		t.Fatal(err)
+	}
+	if got := purposes(cleanup); !slices.Equal(got, []string{
+		"find live container Git cache snapshots",
+		"prune the container host Git cache",
+	}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+// A host that cannot list containers still gets its cleanup, restricted to
+// the launching session, and the failure is not silent.
+func TestTheOrphanCleanupKeepsTheLaunchingSessionWhenContainersCannotBeListed(t *testing.T) {
+	gc := PendingCloneCacheGc{
+		host:      CacheHost{},
+		cacheRoot: "/home/test/.cache/mjolnir/git",
+		engine:    "podman",
+		sessionID: "session-12345678",
+	}
+	recording := &recordingExecutor{status: 1}
+	err := gc.Run(recording.executor())
+	if err == nil || !strings.Contains(alternate(err), "prune the container host Git cache") {
+		t.Fatalf("%v", err)
+	}
+	recording.mu.Lock()
+	defer recording.mu.Unlock()
+	if len(recording.commands) != 2 {
+		t.Fatalf("%d commands", len(recording.commands))
+	}
+	if !slices.Contains(recording.commands[1].Args, "session-12345678") {
+		t.Fatalf("%q", recording.commands[1].Args)
+	}
+}
+
 // Rust also checks that the Debug form says `<redacted>`; Go's fmt renders
 // the unexported input as an address, so the check here is that the token
 // travels as sensitive stdin instead.

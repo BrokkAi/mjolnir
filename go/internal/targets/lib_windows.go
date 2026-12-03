@@ -30,3 +30,17 @@ func libTryLockFile(file *os.File) (bool, error) {
 	}
 	return false, err
 }
+
+// libTryLockFileShared takes a shared lock on file without waiting (Rust's
+// File::try_lock_shared). False when another handle holds an exclusive lock.
+func libTryLockFileShared(file *os.File) (bool, error) {
+	err := windows.LockFileEx(windows.Handle(file.Fd()),
+		windows.LOCKFILE_FAIL_IMMEDIATELY, 0, ^uint32(0), ^uint32(0), new(windows.Overlapped))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, windows.ERROR_LOCK_VIOLATION):
+		return false, nil
+	}
+	return false, err
+}

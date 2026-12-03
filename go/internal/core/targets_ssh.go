@@ -92,12 +92,31 @@ func (r *SshSessionRequest) UnmarshalJSON(data []byte) error {
 // would leave an `ssh` process behind for the whole `ControlPersist` window
 // even though the user asked only for a diagnosis.
 func SSHConnectivityProbe(ssh *SshTarget) CommandSpec {
+	return SSHProbeCommand(ssh, []string{"true"}, "verify SSH connectivity")
+}
+
+// SSHProbeCommand is a read-only remoteArgs command that runs as a probe
+// session on the shared connection, with the overrides of
+// SSHConnectivityProbe: it never prompts and never accepts an unknown host
+// key. A caller that has other read-only questions for the host can ask them
+// in the same round trip as the reachability check.
+func SSHProbeCommand(ssh *SshTarget, remoteArgs []string, purpose string) CommandSpec {
 	args := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"}
 	args = append(args, ssh.SSHArgs...)
-	args = append(args, ssh.Destination, JoinRemoteCommand([]string{"true"}))
+	args = append(args, ssh.Destination, JoinRemoteCommand(remoteArgs))
 	// The socket is named after the target as configured, not after these
 	// probe-only overrides, so the probe finds the daemon's master.
-	return NewCommandSpec("ssh", args).SSHProbeSession(ssh).WithPurpose("verify SSH connectivity")
+	return NewCommandSpec("ssh", args).SSHProbeSession(ssh).WithPurpose(purpose)
+}
+
+// EnsureSSHConnectivity fails with the one message every SSH reachability
+// check reports when the probe command did not exit successfully.
+func EnsureSSHConnectivity(ssh *SshTarget, output *CommandOutput) error {
+	if output.Status != 0 {
+		return fmt.Errorf("SSH connectivity test failed for %s with status %d: %s",
+			ssh.Destination, output.Status, strings.TrimSpace(lossyUTF8(output.Stderr)))
+	}
+	return nil
 }
 
 // SSHCommand builds an `ssh` command running args on the host.

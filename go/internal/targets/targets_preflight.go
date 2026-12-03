@@ -1192,6 +1192,23 @@ func (l CgroupLimit) RunFlagPrefix() string {
 	}
 }
 
+// IsRequestedBy is whether runArgs ask for this limit.
+func (l CgroupLimit) IsRequestedBy(runArgs []string) bool {
+	return slices.ContainsFunc(runArgs, func(arg string) bool { return strings.HasPrefix(arg, l.RunFlagPrefix()) })
+}
+
+// CgroupLimitAnyRequestedBy is whether target is a container target whose
+// run arguments ask for any limit.
+func CgroupLimitAnyRequestedBy(target *core.TargetsTargetTemplate) bool {
+	_, container, ok := target.ImageHost()
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(CgroupLimitAll[:], func(limit CgroupLimit) bool {
+		return limit.IsRequestedBy(container.ExtraRunArgs)
+	})
+}
+
 // cgroupDelegationRemediation: openSUSE and SLE ship `Delegate=` for
 // `user@.service`, so their rootless Podman runs with only the pids
 // controller. runc then fails every container that sets `--cpus` or
@@ -1203,6 +1220,9 @@ const cgroupDelegationRemediation = "Have systemd delegate the controllers to us
 type CgroupCapabilities struct {
 	UnenforceableLimits []CgroupLimit
 	needsCgroupV2       bool
+	// unreadable is why the engine's report could not be read. The limits
+	// are then unknown, not enforceable.
+	unreadable *string
 }
 
 // warning is the preflight warning for the limits engine cannot enforce, or
@@ -1255,20 +1275,28 @@ func UnenforceableContainerLimits(host *core.ImageHost, preflight *CgroupCapabil
 	if !slices.ContainsFunc(CgroupLimitAll[:], requested) {
 		return nil
 	}
+	report := func(err string) {
+		slog.Warn("could not read cgroup capabilities; keeping container limits", "host", host.Label(), "error", err)
+		executor.NotifyNotice(fmt.Sprintf("Could not read cgroup capabilities for %s, so the session keeps its CPU and memory limits: %s", host.Label(), err))
+	}
 	var cgroups CgroupCapabilities
 	if preflight != nil {
 		cgroups = CgroupCapabilities{
 			UnenforceableLimits: slices.Clone(preflight.UnenforceableLimits),
 			needsCgroupV2:       preflight.needsCgroupV2,
+			unreadable:          preflight.unreadable,
 		}
 	} else {
 		probed, err := probeContainerUnenforceableLimits(host, executor)
 		if err != nil {
-			slog.Warn("could not read cgroup capabilities; keeping container limits", "host", host.Label(), "error", err.Error())
-			executor.NotifyNotice(fmt.Sprintf("Could not read cgroup capabilities for %s, so the session keeps its CPU and memory limits: %s", host.Label(), err))
+			report(err.Error())
 			return nil
 		}
 		cgroups = probed
+	}
+	if cgroups.unreadable != nil {
+		report(*cgroups.unreadable)
+		return nil
 	}
 	cgroups.UnenforceableLimits = slices.DeleteFunc(cgroups.UnenforceableLimits, func(limit CgroupLimit) bool {
 		return !requested(limit)
@@ -1635,6 +1663,65 @@ probe info podman info --format json
 probe linger sh -c 'loginctl show-user "$(id -u)" --property=Linger --value'
 exit 0
 `
+
+// sshPodmanLaunchProbeScript is what a launch on an SSH Podman host asks the
+// host before it creates anything, besides whether it is reachable: the
+// engine's cgroup report. Each answer is framed, so a failing `podman info`
+// cannot be mistaken for a failing connection. The engine's report is
+// fetched on every launch; the host's delegation can change between
+// launches.
+const sshPodmanLaunchProbeScript = "\n" + ProbeHelperSh + `probe cgroups podman info --format json
+exit 0
+`
+
+// VerifySSHPodmanLaunch checks that an SSH Podman host is reachable and
+// reads which limits its engine can enforce, in one SSH command.
+//
+// The command runs as a probe session (see core.SSHProbeCommand), so a host
+// that is down, has an unknown host key, or asks for a password fails with
+// core.EnsureSSHConnectivity's message, as the connectivity check alone
+// does. An engine that cannot report its cgroups is not a launch failure:
+// the result says so, and the launch keeps the limits it was asked for.
+func VerifySSHPodmanLaunch(ssh *core.SshTarget, executor core.CommandExecutor) (CgroupCapabilities, error) {
+	command := core.SSHProbeCommand(ssh, []string{"sh", "-c", sshPodmanLaunchProbeScript},
+		"verify SSH connectivity and read Podman cgroup controllers")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return CgroupCapabilities{}, err
+	}
+	if err := core.EnsureSSHConnectivity(ssh, &output); err != nil {
+		return CgroupCapabilities{}, err
+	}
+	probes := parsePodmanProbeOutput(output.Stdout)
+	info, ok := probes["cgroups"]
+	if !ok {
+		reason := fmt.Sprintf("the launch probe returned unparsable output (status %d): %s",
+			output.Status, strings.TrimSpace(preflightLossy(output.Stderr)))
+		return CgroupCapabilities{unreadable: &reason}, nil
+	}
+	return cgroupsFromPodmanInfo(&info), nil
+}
+
+// cgroupsFromPodmanInfo is the limits Podman can enforce, from the result of
+// `podman info --format json`.
+func cgroupsFromPodmanInfo(info *core.CommandOutput) CgroupCapabilities {
+	unreadable := func(reason string) CgroupCapabilities {
+		return CgroupCapabilities{unreadable: &reason}
+	}
+	if info.Status != 0 {
+		return unreadable(fmt.Sprintf("`podman info` failed with status %d: %s",
+			info.Status, strings.TrimSpace(preflightLossy(info.Stderr))))
+	}
+	value, err := preflightDecodeJSON(info.Stdout)
+	if err != nil {
+		return unreadable(fmt.Sprintf("`podman info --format json` returned unparsable output: %s", err))
+	}
+	var host any
+	if object, ok := value.(map[string]any); ok {
+		host = object["host"]
+	}
+	return CgroupCapabilities{UnenforceableLimits: unenforceableLimits(host)}
+}
 
 func runSSHPodmanProbes(host podmanHost, executor core.CommandExecutor) (map[string]core.CommandOutput, error) {
 	command := host.command([]string{"sh", "-c", SSHPodmanPreflightScript}, "check remote Podman prerequisites")
