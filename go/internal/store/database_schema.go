@@ -4598,6 +4598,28 @@ func migrateSchema(connection *Connection) error {
 			return err
 		}
 	}
+	// Revision 159 is breaking: sessions.closing_consent JSON may include
+	// history_only, which older daemons reject via deny_unknown_fields
+	// during crash recovery. O(1): only compatibility metadata changes; no
+	// session rows are scanned.
+	if version < 159 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 159 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (159, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=159;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

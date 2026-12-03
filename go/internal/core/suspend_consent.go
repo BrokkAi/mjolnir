@@ -350,6 +350,17 @@ type SuspendConsent struct {
 	AbortOperations     OperationConsent `json:"abort_operations"`
 	WithoutCheckpoint   bool             `json:"without_checkpoint"`
 	ConfirmNoCheckpoint bool             `json:"confirm_no_checkpoint,omitempty"`
+	// HistoryOnly saves a verified checkpoint of the conversation history
+	// and native harness artifacts without the workspace's Git state.
+	HistoryOnly bool `json:"history_only,omitempty"`
+}
+
+// Validate refuses a history-only suspend that also skips the checkpoint.
+func (c *SuspendConsent) Validate() error {
+	if c.WithoutCheckpoint && c.HistoryOnly {
+		return RefusalPrecondition("history-only and without-checkpoint suspend are mutually exclusive")
+	}
+	return nil
 }
 
 func (c *SuspendConsent) UnmarshalJSON(data []byte) error {

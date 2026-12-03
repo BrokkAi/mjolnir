@@ -80,6 +80,7 @@ func (v *AbandonedPromptRequest) UnmarshalJSON(data []byte) error {
 type SuspendPreflightRequest struct {
 	DryRun            bool `json:"dry_run"`
 	WithoutCheckpoint bool `json:"without_checkpoint"`
+	HistoryOnly       bool `json:"history_only" serde:"default"`
 }
 
 func (v *SuspendPreflightRequest) UnmarshalJSON(data []byte) error {

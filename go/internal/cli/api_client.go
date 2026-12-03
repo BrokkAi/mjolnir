@@ -996,8 +996,15 @@ func (c *apiClient) resolveSuspendBlockers(ctx context.Context, sessionID string
 	return result, nil
 }
 
-func (c *apiClient) suspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint bool) (core.SuspendPreflight, error) {
+func (c *apiClient) suspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
 	query := apiClientSuspendPreflightQuery(dryRun, withoutCheckpoint)
+	if historyOnly {
+		if query == "" {
+			query = "?history_only=true"
+		} else {
+			query += "&history_only=true"
+		}
+	}
 	request := newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID+"/suspend-preflight"+query)).
 		withTimeout(requestTimeout)
 	response, err := c.send(ctx, request)
@@ -1024,6 +1031,7 @@ func (c *apiClient) suspend(ctx context.Context, sessionID string, consent *core
 		{Key: "discard_untracked", Value: consent.DiscardUntracked},
 		{Key: "abort_operations", Value: consent.AbortOperations},
 		{Key: "without_checkpoint", Value: consent.WithoutCheckpoint},
+		{Key: "history_only", Value: consent.HistoryOnly},
 	}
 	if consent.ConfirmNoCheckpoint {
 		payload.Set("confirm_no_checkpoint", true)

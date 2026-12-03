@@ -2020,3 +2020,60 @@ func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testi
 		t.Fatalf("%+v", suspend)
 	}
 }
+
+func TestSuspendHistoryOnlyRequiresSecondConfirmationAndBackReturnsToBlockers(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	confirmation := ConfirmationSuspendSession{
+		SessionID:          "session-1",
+		RequestID:          77,
+		ChildWarningTitles: []string{"child"},
+		Preflight: &core.SuspendPreflight{
+			Blockers: []core.SuspendBlocker{{
+				Kind:   "hidden_tracked_edits",
+				Paths:  []string{"file"},
+				Remedy: "Clear flags",
+			}},
+			Interrupting: true,
+		},
+		CanPrompt: true,
+	}
+	dashboard.activateConfirmationButton(confirmation, 0)
+	if _, ok := dashboard.mode.(ModeDashboard); !ok {
+		t.Fatalf("mode %#v", dashboard.mode)
+	}
+	index := slices.Index(confirmationButtons(confirmation), "Suspend (history only)…")
+	if index < 0 {
+		t.Fatalf("%q", confirmationButtons(confirmation))
+	}
+	if action := dashboard.activateConfirmationButton(confirmation, index); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	rendered := strings.Join(drawn(dashboard, 100, 28), " ")
+	if !strings.Contains(rendered, "Discard workspace Git changes") || strings.Contains(rendered, "Save a recovery copy") {
+		t.Fatal(rendered)
+	}
+	current := func(what string) Confirmation {
+		t.Helper()
+		confirm, ok := dashboard.mode.(ModeConfirm)
+		if !ok {
+			t.Fatalf("%s: mode %#v", what, dashboard.mode)
+		}
+		return confirm.confirmation
+	}
+	if buttons := confirmationButtons(current("confirmation")); !reflect.DeepEqual(buttons, []string{"Back", "Suspend with history only"}) {
+		t.Fatalf("%q", buttons)
+	}
+	dashboard.activateConfirmationButton(current("confirmation"), 0)
+	if !slices.Contains(confirmationButtons(current("blockers")), "Suspend (history only)…") {
+		t.Fatalf("%q", confirmationButtons(current("blockers")))
+	}
+	dashboard.activateConfirmationButton(current("blockers"), index)
+	action := dashboard.activateConfirmationButton(current("confirmation"), 1)
+	want := DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   core.SuspendConsent{HistoryOnly: true},
+	})
+	if !reflect.DeepEqual(action, want) {
+		t.Fatalf("%#v", action)
+	}
+}

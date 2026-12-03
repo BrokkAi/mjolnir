@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 157
+const minimumCompatibleVersion int64 = 159
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1630,6 +1630,38 @@ func TestRevision156AddsEc2MoveGrantsRegionAndProfileAndRefusesRevision155(t *te
 	}
 }
 
+func TestRevision159HistoryOnlyConsentRoundTripsAndRefusesRevision158(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	schemaTestSaveSession(t, path, session("history", "project"))
+	stampSchemaVersion(t, path, 158)
+	connection := schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, 159, 159)
+	if state.ensureSupportedBy(158) == nil {
+		t.Fatal("revision 158 can still open the store")
+	}
+	consent := core.SuspendConsent{HistoryOnly: true}
+	encoded, err := json.Marshal(consent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("UPDATE sessions SET closing_consent = ?1 WHERE session_id = 'history'", string(encoded)); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := connection.QueryRow("SELECT closing_consent FROM sessions WHERE session_id = 'history'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var decoded core.SuspendConsent
+	if err := json.Unmarshal([]byte(stored), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, consent) {
+		t.Fatalf("%+v", decoded)
+	}
+}
+
 func TestRevision158RetiredLoginAuthorityIsCompatibleAndCascades(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
@@ -1637,8 +1669,10 @@ func TestRevision158RetiredLoginAuthorityIsCompatibleAndCascades(t *testing.T) {
 	stampSchemaVersion(t, path, 157)
 	upgraded := schemaTestWriter(t, path)
 	state := schemaTestState(t, upgraded)
-	schemaTestExpectState(t, state, 158, 157)
-	schemaTestMust(t, state.ensureSupportedBy(157))
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	if state.ensureSupportedBy(158) == nil {
+		t.Fatal("revision 158 can still open the store")
+	}
 	schemaTestExec(t, upgraded, "INSERT INTO pending_retired_logins VALUES ('source','move','profile','codex','store')")
 	// New harness identifiers never require rebuilding this table.
 	schemaTestExec(t, upgraded, "INSERT INTO pending_retired_logins VALUES ('source','future','profile','future-harness','store')")

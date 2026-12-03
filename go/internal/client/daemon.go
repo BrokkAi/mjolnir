@@ -1164,6 +1164,7 @@ type SessionLifecycleRequestSuspend struct {
 	AbortOperations     core.OperationConsent `json:"abort_operations" serde:"default"`
 	WithoutCheckpoint   bool                  `json:"without_checkpoint" serde:"default"`
 	ConfirmNoCheckpoint bool                  `json:"confirm_no_checkpoint,omitempty"`
+	HistoryOnly         bool                  `json:"history_only,omitempty"`
 }
 
 type SessionLifecycleRequestRestart struct {
@@ -2978,8 +2979,8 @@ func (c *DaemonClient) WaitSessionLifecycle(ctx context.Context, receipt Lifecyc
 	return reply, nil
 }
 
-func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint bool) (core.SuspendPreflight, error) {
-	request := SuspendPreflightRequest{DryRun: dryRun, WithoutCheckpoint: withoutCheckpoint}
+func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
+	request := SuspendPreflightRequest{DryRun: dryRun, WithoutCheckpoint: withoutCheckpoint, HistoryOnly: historyOnly}
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return core.SuspendPreflight{}, err

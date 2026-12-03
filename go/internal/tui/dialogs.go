@@ -464,6 +464,8 @@ type ConfirmationSuspendSession struct {
 	CanPrompt bool
 	// ResolvingBlockers is set while Mjolnir fixes the safe blockers.
 	ResolvingBlockers bool
+	// ConfirmingHistoryOnly is the second step of a history-only suspend.
+	ConfirmingHistoryOnly bool
 }
 
 // ConfirmationInterruptWork is stop or restart asked for while the agent is
@@ -1867,7 +1869,19 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			}}
 		}
 	case ConfirmationSuspendSession:
-		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() {
+		if c.ConfirmingHistoryOnly {
+			switch index {
+			case 1:
+				d.CancelModal()
+				return DashboardActionSuspend{SessionID: c.SessionID, Consent: core.SuspendConsent{HistoryOnly: true}}
+			case 0:
+				c.ConfirmingHistoryOnly = false
+				dialog := newConfirmDialog(c)
+				d.mode = ModeConfirm{&dialog}
+				return DashboardActionNone{}
+			}
+		}
+		if preflight := c.Preflight; preflight != nil && preflight.HasBlockers() && index != 0 {
 			fixable := preflight.HasAutoFixableBlockers()
 			promptIndex := 1
 			if fixable {
@@ -1878,7 +1892,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				dialog := newConfirmDialog(ConfirmationSuspendSession{
 					SessionID:          c.SessionID,
 					RequestID:          c.RequestID,
-					ChildWarningTitles: []string{},
+					ChildWarningTitles: c.ChildWarningTitles,
 					CanPrompt:          c.CanPrompt,
 					ResolvingBlockers:  true,
 				})
@@ -1888,6 +1902,15 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				d.CancelModal()
 				return DashboardActionPromptSession{SessionID: c.SessionID, Text: core.FormatBlockerCleanupPrompt(preflight.Blockers)}
 			}
+			dialog := newConfirmDialog(ConfirmationSuspendSession{
+				SessionID:             c.SessionID,
+				RequestID:             c.RequestID,
+				Preflight:             preflight,
+				CanPrompt:             c.CanPrompt,
+				ChildWarningTitles:    c.ChildWarningTitles,
+				ConfirmingHistoryOnly: true,
+			})
+			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}
 		}
 		if index == 1 && c.Preflight != nil && !c.Preflight.HasBlockers() {

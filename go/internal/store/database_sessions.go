@@ -1305,6 +1305,11 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 // Closing publication.
 func SaveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent) error {
 	sessionCopy := *session
+	if consent != nil {
+		if err := consent.Validate(); err != nil {
+			return err
+		}
+	}
 	consentJSON, err := optionalJSONColumn(consent)
 	if err != nil {
 		return err

@@ -63,6 +63,9 @@ func confirmationButtons(confirmation Confirmation) []string {
 	case ConfirmationCloseFailed:
 		return []string{"Cancel", "Retry suspension", "Suspend without checkpoint…"}
 	case ConfirmationSuspendSession:
+		if c.ConfirmingHistoryOnly {
+			return []string{"Back", "Suspend with history only"}
+		}
 		preflight := c.Preflight
 		if preflight == nil {
 			return []string{"Cancel"}
@@ -75,6 +78,7 @@ func confirmationButtons(confirmation Confirmation) []string {
 			if c.CanPrompt {
 				buttons = append(buttons, "Ask session to fix")
 			}
+			buttons = append(buttons, "Suspend (history only)…")
 			return buttons
 		}
 		if untracked := preflight.UntrackedCount(); untracked > 0 {
@@ -1723,7 +1727,14 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	warning := dialogsWarningStyle()
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight
+	if c.ConfirmingHistoryOnly {
+		lines = append(lines,
+			chat.RawLine("Discard workspace Git changes and save session history only?"),
+			chat.RawLine("Resuming will start from a fresh checkout with your conversation history intact."),
+		)
+	}
 	switch {
+	case preflight != nil && c.ConfirmingHistoryOnly:
 	case preflight == nil:
 		if c.ResolvingBlockers {
 			lines = append(lines, chat.RawLine("Fixing safe blockers…"))

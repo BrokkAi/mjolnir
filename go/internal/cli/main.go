@@ -1400,6 +1400,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		Consent: core.SuspendConsent{
 			WithoutCheckpoint:   false,
 			ConfirmNoCheckpoint: false,
+			HistoryOnly:         false,
 		},
 		SkipKeepPaths:           slices.Clone(args.skipKeepPaths),
 		SessionID:               args.session,
