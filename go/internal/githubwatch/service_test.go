@@ -1637,7 +1637,19 @@ func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(
 	// More old pairs than the per-poll batch must not crowd out new work.
 	fresh := uint64(maxClassificationsPerPoll) + 4
 	recordItems(3, fresh-1, at(-60))
-	recordItems(fresh, fresh, at(60))
+	cleared := must(store.LoadMaterializedSession("cleared"))
+	if cleared == nil {
+		t.Fatal("the cleared session has a projection")
+	}
+	clearIndex := slices.IndexFunc(cleared.Transcript, func(item *core.TranscriptItem) bool {
+		return strings.HasPrefix(item.StableID, core.ContextBoundaryPrefix)
+	})
+	if clearIndex < 0 {
+		t.Fatal("the clear left a context boundary")
+	}
+	clearSecond := secondsTimestamp(time.UnixMilli(cleared.Transcript[clearIndex].CreatedAtMs))
+	// A PR opened after the clear can carry the same whole-second timestamp.
+	recordItems(fresh, fresh, clearSecond)
 	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
 	assertEqual(t, classifier.calls.Load(), int64(3))
 	watches := githubWatches(t)
@@ -1649,6 +1661,18 @@ func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(
 	mail := pendingMailboxEvents(t, 100)
 	assertEqual(t, len(mail), 1)
 	assertTrue(t, strings.Contains(mail[0].EventKey, fmt.Sprintf("#%d:interest:", fresh)), "event key ", mail[0].EventKey)
+
+	// Rebuilding one session must not prevent another from receiving mail.
+	empty := core.MaterializedSessionEmpty("cleared")
+	mustNil(t, store.SaveMaterializedSession(&empty))
+	healthy := store.TestSession("healthy", "project")
+	healthy.CreatedAt = clearSecond
+	mustNil(t, store.SaveSession(&healthy))
+	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session, healthy}, classifier, at(-120), api))
+	assertEqual(t, classifier.calls.Load(), int64(4))
+	assertTrue(t, slices.ContainsFunc(pendingMailboxEvents(t, 100), func(entry store.MailboxOutboxEntry) bool {
+		return entry.TargetSessionID == "healthy"
+	}), "healthy has mail")
 }
 
 // Hard-won: review 7fb8c222b: queued creator watches bypassed the enablement recheck.

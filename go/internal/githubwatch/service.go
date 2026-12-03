@@ -644,13 +644,18 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 			continue
 		}
 		id := session.ID
-		boundary, err := blockingDB(func() (store.GithubClassificationBoundary, error) {
+		boundary, err := blockingDB(func() (*store.GithubClassificationBoundary, error) {
 			return store.LoadGithubClassificationBoundary(id)
 		})
 		if err != nil {
 			return err
 		}
-		boundaries[session.ID] = boundary
+		if boundary != nil {
+			boundaries[session.ID] = *boundary
+		} else {
+			slog.Debug("deferring GitHub classification until the session projection catches up after /clear",
+				"session_id", session.ID)
+		}
 	}
 	var pending []pendingClassification
 	for _, item := range items {
@@ -675,7 +680,11 @@ func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []c
 				timestampPrecedes(item.CreatedAt, session.CreatedAt) || done {
 				continue
 			}
-			accepts, err := boundaries[session.ID].AcceptsCreatedAt(item.CreatedAt)
+			boundary, ok := boundaries[session.ID]
+			if !ok {
+				continue
+			}
+			accepts, err := boundary.AcceptsCreatedAt(item.CreatedAt)
 			if err != nil {
 				return err
 			}
