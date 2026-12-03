@@ -978,6 +978,24 @@ func apiClientSuspendPreflightQuery(dryRun, withoutCheckpoint bool) string {
 	return ""
 }
 
+func (c *apiClient) resolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	request := newAPIRequest(http.MethodPost, c.url("/sessions/"+sessionID+"/suspend-resolve-blockers"))
+	response, err := c.send(ctx, request)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	var result core.ResolveSuspendBlockersResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("decode blocker remediation result: %w", err)
+	}
+	return result, nil
+}
+
 func (c *apiClient) suspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint bool) (core.SuspendPreflight, error) {
 	query := apiClientSuspendPreflightQuery(dryRun, withoutCheckpoint)
 	request := newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID+"/suspend-preflight"+query)).

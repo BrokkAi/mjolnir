@@ -2987,6 +2987,14 @@ func (c *DaemonClient) SuspendPreflight(ctx context.Context, sessionID string, d
 	return api.SuspendPreflight(ctx, sessionID, request)
 }
 
+func (c *DaemonClient) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	return api.ResolveSuspendBlockers(ctx, sessionID)
+}
+
 func (c *DaemonClient) SuspendSession(ctx context.Context, sessionID string) error {
 	return c.SuspendSessionWithConsent(ctx, sessionID, core.SuspendConsent{})
 }

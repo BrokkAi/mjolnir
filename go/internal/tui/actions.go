@@ -2195,6 +2195,8 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			ChildWarningTitles:  []string{},
 			Preflight:           nil,
 			ViewingAllUntracked: false,
+			ResolvingBlockers:   false,
+			CanPrompt:           session.State != core.SessionStateStopped && session.State != core.SessionStateLost,
 		}).namingSession(sessionName(session))
 		d.mode = ModeConfirm{&dialog}
 		d.nextSuspendPreflightRequestID = requestID

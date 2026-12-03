@@ -1231,6 +1231,9 @@ type suspendArgs struct {
 	abortOperation bool
 	// withoutCheckpoint stops the session without taking a fresh checkpoint.
 	withoutCheckpoint bool
+	// fixBlockers clears hidden index flags and moves eligible worktrees
+	// inside the clone first.
+	fixBlockers bool
 	// yes confirms `--without-checkpoint` when no verified checkpoint exists
 	// to resume from.
 	yes bool
@@ -1244,6 +1247,7 @@ type suspendArgs struct {
 // bind declares the suspend options on cmd.
 func (args *suspendArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
+	meta.flag(&args.fixBlockers, "fix_blockers", "Clear hidden index flags and move eligible worktrees inside the clone", conflictsWith("without_checkpoint"))
 	meta.option("session", sessionIDHelp, storeOptional(&args.session))
 	meta.positional("misplaced_session", "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted", storeOptional(&args.misplacedSession), withValueName("SESSION"), hidden())
 	meta.flag(&args.discardUntracked, "discard_untracked", "Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents")
@@ -2954,6 +2958,16 @@ func suspend(ctx context.Context, args suspendArgs) error {
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
+	}
+	if args.fixBlockers {
+		result, err := api.resolveSuspendBlockers(ctx, session)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, result.Summary())
+		if result.Preflight.HasBlockers() && !args.dryRun {
+			return fmt.Errorf("Blockers remain after safe remediation:\n%s", formatSuspendDryRun(&result.Preflight))
+		}
 	}
 	if args.dryRun {
 		preflight, err := api.suspendPreflight(ctx, session, true, args.withoutCheckpoint)

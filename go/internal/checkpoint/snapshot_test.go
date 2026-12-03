@@ -2270,3 +2270,71 @@ func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *testing.T) {
+	root := newSnapRepo(t)
+	module := newSnapRepo(t)
+	sub := addSubmodule(root, module)
+	inside := filepath.Join(root.checkout, ".mj/worktrees/inside")
+	snapMustDo(os.MkdirAll(filepath.Dir(inside), 0o777))
+	snapGit(root.checkout, "worktree", "add", "--detach", inside, "HEAD")
+	// Each index owns two flagged entries; both flags on one entry also
+	// survive detection.
+	for _, checkout := range []string{root.checkout, inside, sub} {
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "another"), []byte("content"), 0o644))
+		snapGit(checkout, "add", "another")
+		snapGit(checkout, "update-index", "--skip-worktree", "--", "file")
+		snapGit(checkout, "update-index", "--assume-unchanged", "--", "another")
+	}
+	external := []string{
+		filepath.Join(root.temp, "a/lane"),
+		filepath.Join(root.temp, "b/lane"),
+		filepath.Join(root.temp, "locked"),
+	}
+	for _, path := range external {
+		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o777))
+		snapGit(root.checkout, "worktree", "add", "--detach", path, "HEAD^")
+	}
+	snapGit(root.checkout, "worktree", "lock", external[2])
+	input := snapMust(ManagedCloneSnapshotInput("project", root.checkout, nil, "", nil))
+	fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(fixed.ClearedHiddenPaths) != 6 || len(fixed.MovedWorktrees) != 2 || len(fixed.SkippedWorktrees) != 1 {
+		t.Fatalf("%+v", fixed)
+	}
+	if fixed.MovedWorktrees[0].To == fixed.MovedWorktrees[1].To {
+		t.Fatal("two worktrees moved to one place")
+	}
+	for _, tree := range fixed.MovedWorktrees {
+		if _, inside := snapshotStripPrefix(tree.To, filepath.Join(root.checkout, ".mj/worktrees")); !inside {
+			t.Fatalf("%s moved outside the clone", tree.To)
+		}
+		if _, err := os.Stat(filepath.Join(tree.To, "file")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(external[2]); err != nil {
+		t.Fatal("the locked worktree moved")
+	}
+	for _, checkout := range []string{root.checkout, inside, sub} {
+		flags := snapGit(checkout, "ls-files", "-v")
+		for _, line := range strings.Split(flags, "\n") {
+			if strings.HasPrefix(line, "S") || strings.HasPrefix(line, "s") || strings.HasPrefix(line, "h") {
+				t.Fatalf("%s: %s", checkout, flags)
+			}
+		}
+	}
+	inventory := snapMust(SessionInventory(fileGit{}, []RepositoryInput{input}))
+	if len(inventory["project"].HiddenTrackedEdits) != 0 || len(inventory["project"].UnrepresentedWorktrees) != 1 || len(inventory["project"].Worktrees) != 3 {
+		t.Fatalf("%+v", inventory["project"])
+	}
+	again := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(again.ClearedHiddenPaths) != 0 || len(again.MovedWorktrees) != 0 {
+		t.Fatalf("%+v", again)
+	}
+}
+
+// snapshotStripPrefix is Rust's Path::starts_with for the test.
+func snapshotStripPrefix(path, base string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, strings.TrimRight(base, "/")+"/")
+	return rest, ok || path == base
+}

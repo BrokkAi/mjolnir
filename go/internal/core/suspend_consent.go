@@ -778,3 +778,87 @@ func FormatMoveUntrackedRefusal(count int, firstPaths []string) string {
 	return fmt.Sprintf("%d untracked files will not be kept: %s%s `git add` (or commit) anything you want to keep, or pass `--discard-untracked`.",
 		count, strings.Join(preview, ", "), suffix)
 }
+
+// WorkerResolveBlockersSpec is the repositories `hel worker
+// resolve-suspend-blockers` repairs.
+type WorkerResolveBlockersSpec struct {
+	Repositories []WorkerPreflightRepo `json:"repositories"`
+}
+
+func (s *WorkerResolveBlockersSpec) UnmarshalJSON(data []byte) error {
+	type plain WorkerResolveBlockersSpec
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "repositories"); err != nil {
+		return err
+	}
+	*s = WorkerResolveBlockersSpec(decoded)
+	return nil
+}
+
+// MovedWorktreeSummary is one external worktree moved inside its clone.
+type MovedWorktreeSummary struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+func (s *MovedWorktreeSummary) UnmarshalJSON(data []byte) error {
+	type plain MovedWorktreeSummary
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "from", "to"); err != nil {
+		return err
+	}
+	*s = MovedWorktreeSummary(decoded)
+	return nil
+}
+
+// WorkerResolveBlockersResult is what the worker's safe remediation did.
+type WorkerResolveBlockersResult struct {
+	ClearedHiddenPaths []string               `json:"cleared_hidden_paths"`
+	MovedWorktrees     []MovedWorktreeSummary `json:"moved_worktrees"`
+	SkippedWorktrees   []string               `json:"skipped_worktrees"`
+}
+
+func (r WorkerResolveBlockersResult) MarshalJSON() ([]byte, error) {
+	type plain WorkerResolveBlockersResult
+	return json.Marshal(SerdeCollections(plain(r)))
+}
+
+func (r *WorkerResolveBlockersResult) UnmarshalJSON(data []byte) error {
+	type plain WorkerResolveBlockersResult
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "cleared_hidden_paths", "moved_worktrees", "skipped_worktrees"); err != nil {
+		return err
+	}
+	*r = WorkerResolveBlockersResult(decoded)
+	return nil
+}
+
+// ResolveSuspendBlockersResponse is the daemon's answer to a safe blocker
+// remediation: what changed, and the preflight after it.
+type ResolveSuspendBlockersResponse struct {
+	ClearedHiddenPaths []string               `json:"cleared_hidden_paths"`
+	MovedWorktrees     []MovedWorktreeSummary `json:"moved_worktrees"`
+	SkippedWorktrees   []string               `json:"skipped_worktrees"`
+	Preflight          SuspendPreflight       `json:"preflight"`
+}
+
+func (r ResolveSuspendBlockersResponse) MarshalJSON() ([]byte, error) {
+	type plain ResolveSuspendBlockersResponse
+	return json.Marshal(SerdeCollections(plain(r)))
+}
+
+func (r *ResolveSuspendBlockersResponse) UnmarshalJSON(data []byte) error {
+	type plain ResolveSuspendBlockersResponse
+	var decoded plain
+	if err := workerLaunchDecodeStrict(data, &decoded, "cleared_hidden_paths", "moved_worktrees", "skipped_worktrees", "preflight"); err != nil {
+		return err
+	}
+	*r = ResolveSuspendBlockersResponse(decoded)
+	return nil
+}
+
+// Summary is the one-line report of a remediation.
+func (r *ResolveSuspendBlockersResponse) Summary() string {
+	return fmt.Sprintf("Cleared flags on %d paths; moved %d worktrees; skipped %d worktrees.",
+		len(r.ClearedHiddenPaths), len(r.MovedWorktrees), len(r.SkippedWorktrees))
+}

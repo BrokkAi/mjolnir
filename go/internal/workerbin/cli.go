@@ -602,6 +602,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
 	var exportCheckpoint workerCommandExportCheckpoint
+	var resolveSuspendBlockers workerCommandResolveSuspendBlockers
 	var suspendPreflight workerCommandSuspendPreflight
 	var restoreCheckpoint workerCommandRestoreCheckpoint
 	var discardQueued workerCommandDiscardQueuedPrompts
@@ -687,6 +688,10 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			func(flags *pflag.FlagSet) {
 				path(flags, &exportCheckpoint.spec, "spec", "Export specification path, or `-` to read it from standard input")
 			}, func() workerCommand { return exportCheckpoint }),
+		leaf("resolve-suspend-blockers", "Clear hidden index flags and move eligible external worktrees inside the clone", false,
+			func(flags *pflag.FlagSet) {
+				path(flags, &resolveSuspendBlockers.spec, "spec", "")
+			}, func() workerCommand { return resolveSuspendBlockers }),
 		leaf("suspend-preflight", "Run read-only workspace inventory and optional dry-run size estimate on the target", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &suspendPreflight.spec, "spec", "Preflight specification path, or `-` to read it from standard input")

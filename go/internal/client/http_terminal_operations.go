@@ -344,6 +344,14 @@ func (c *HttpDaemonClient) SuspendPreflight(ctx context.Context, sessionID strin
 	return HttpPostJSON[core.SuspendPreflight](ctx, c, path, request)
 }
 
+func (c *HttpDaemonClient) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	path, err := sessionPath(sessionID, "/suspend-resolve-blockers")
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	return HttpPostJSON[core.ResolveSuspendBlockersResponse](ctx, c, path, map[string]any{})
+}
+
 func (c *HttpDaemonClient) SuspendSessionWithConsent(ctx context.Context, sessionID string, request core.SuspendConsent) error {
 	path, err := sessionPath(sessionID, "/lifecycle/suspend")
 	if err != nil {

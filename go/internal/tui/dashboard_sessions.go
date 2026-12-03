@@ -1788,10 +1788,11 @@ func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.
 	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
 		return DashboardActionNone{}
 	}
-	if !preflight.HasBlockers() && !preflight.HasWarnings() {
+	if !suspend.ResolvingBlockers && !preflight.HasBlockers() && !preflight.HasWarnings() {
 		d.CancelModal()
 		return DashboardActionSuspend{SessionID: preflight.SessionID, Consent: core.SuspendConsent{}}
 	}
+	suspend.ResolvingBlockers = false
 
 	titles := make([]string, 0, len(preflight.ChildrenNotHandedBack))
 	for _, id := range preflight.ChildrenNotHandedBack {

@@ -91,6 +91,28 @@ func ExportFromSpecReader(reader io.Reader) (checkpoint.TargetCheckpoint, error)
 	return exportCheckpoint(&spec)
 }
 
+// ResolveSuspendBlockersFromSpecFile is the hidden target CLI entry point
+// `mj worker resolve-suspend-blockers --spec PATH|-`.
+func ResolveSuspendBlockersFromSpecFile(path string) (core.WorkerResolveBlockersResult, error) {
+	var spec core.WorkerResolveBlockersSpec
+	if path == checkpoint.ExportSpecStdin {
+		read, err := checkpoint.ReadJSONFrom[core.WorkerResolveBlockersSpec](os.Stdin, "resolve suspend blockers spec")
+		if err != nil {
+			return core.WorkerResolveBlockersResult{}, err
+		}
+		spec = read
+	} else {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			return core.WorkerResolveBlockersResult{}, err
+		}
+		if err := json.Unmarshal(body, &spec); err != nil {
+			return core.WorkerResolveBlockersResult{}, err
+		}
+	}
+	return checkpoint.ResolveWorkerSuspendBlockers(checkpoint.SystemGit{}, &spec)
+}
+
 // SuspendPreflightFromSpecFile is the hidden target CLI entry point:
 // `mj worker suspend-preflight --spec PATH|-`.
 func SuspendPreflightFromSpecFile(path string) (core.WorkerSuspendPreflightResult, error) {

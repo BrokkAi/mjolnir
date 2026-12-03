@@ -583,6 +583,16 @@ type DashboardActionRemoveBundle struct {
 	BundleID string
 }
 
+type DashboardActionResolveSuspendBlockers struct {
+	SessionID string
+	RequestID uint64
+}
+
+type DashboardActionPromptSession struct {
+	SessionID string
+	Text      string
+}
+
 type DashboardActionSuspendPreflight struct {
 	SessionID string
 	RequestID uint64
@@ -968,6 +978,8 @@ func (DashboardActionReplaceResumeRepositoryOrigin) isDashboardAction()  {}
 func (DashboardActionCancelOperation) isDashboardAction()                {}
 func (DashboardActionCreateBundle) isDashboardAction()                   {}
 func (DashboardActionRemoveBundle) isDashboardAction()                   {}
+func (DashboardActionResolveSuspendBlockers) isDashboardAction()         {}
+func (DashboardActionPromptSession) isDashboardAction()                  {}
 func (DashboardActionSuspendPreflight) isDashboardAction()               {}
 func (DashboardActionSuspend) isDashboardAction()                        {}
 func (DashboardActionDestroyStopped) isDashboardAction()                 {}

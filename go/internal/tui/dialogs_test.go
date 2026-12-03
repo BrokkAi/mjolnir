@@ -1036,6 +1036,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			ChildWarningTitles:  []string{},
 			Preflight:           nil,
 			ViewingAllUntracked: false,
+			ResolvingBlockers:   false,
+			CanPrompt:           true,
 		})
 		dashboard.mode = ModeConfirm{&dialog}
 		if action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
@@ -1047,6 +1049,10 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			dashboard.HandleKey(key('v'))
 			lines := drawn(dashboard, 100, 28)
 			appendDialogRender(&output, "suspend blockers expanded", 100, 28, lines)
+			prompt, ok := dashboard.HandleKey(key('a')).(DashboardActionPromptSession)
+			if !ok || !strings.Contains(prompt.Text, "linked/file-7.txt") || !strings.Contains(prompt.Text, "Clear index flags") {
+				t.Fatalf("%#v", prompt)
+			}
 		}
 	}
 
@@ -1965,5 +1971,52 @@ func TestLaunchFailureSurvivesNoticesAndRetriesOriginalSettingsOnce(t *testing.T
 	}
 	if _, ok := dashboard.mode.(ModeConfirm); ok {
 		t.Fatal("the retry closes the dialog")
+	}
+}
+
+func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	requestID := uint64(77)
+	dialog := newConfirmDialog(ConfirmationSuspendSession{
+		SessionID:          "session-1",
+		RequestID:          requestID,
+		ChildWarningTitles: []string{},
+		CanPrompt:          true,
+	})
+	dashboard.mode = ModeConfirm{&dialog}
+	dashboard.ApplySuspendPreflight(requestID, core.SuspendPreflight{
+		SessionID: "session-1",
+		Blockers: []core.SuspendBlocker{{
+			Kind:   "hidden_tracked_edits",
+			Paths:  []string{"file"},
+			Remedy: "Clear flags.",
+		}},
+	})
+	_ = drawn(dashboard, 100, 28)
+	action := dashboard.HandleKey(key('f'))
+	if !reflect.DeepEqual(action, DashboardAction(DashboardActionResolveSuspendBlockers{SessionID: "session-1", RequestID: requestID})) {
+		t.Fatalf("%#v", action)
+	}
+	pending := func() ConfirmationSuspendSession {
+		t.Helper()
+		confirm, ok := dashboard.mode.(ModeConfirm)
+		if !ok {
+			t.Fatalf("mode %#v", dashboard.mode)
+		}
+		suspend, ok := confirm.confirmation.(ConfirmationSuspendSession)
+		if !ok {
+			t.Fatalf("%#v", confirm.confirmation)
+		}
+		return suspend
+	}
+	if suspend := pending(); !suspend.ResolvingBlockers || suspend.Preflight != nil {
+		t.Fatalf("%+v", suspend)
+	}
+	action = dashboard.ApplySuspendPreflight(requestID, core.SuspendPreflight{SessionID: "session-1"})
+	if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if suspend := pending(); suspend.ResolvingBlockers || suspend.Preflight == nil {
+		t.Fatalf("%+v", suspend)
 	}
 }

@@ -68,7 +68,14 @@ func confirmationButtons(confirmation Confirmation) []string {
 			return []string{"Cancel"}
 		}
 		if preflight.HasBlockers() {
-			return []string{"Cancel"}
+			buttons := []string{"Cancel"}
+			if preflight.HasAutoFixableBlockers() {
+				buttons = append(buttons, "Fix safe blockers")
+			}
+			if c.CanPrompt {
+				buttons = append(buttons, "Ask session to fix")
+			}
+			return buttons
 		}
 		if untracked := preflight.UntrackedCount(); untracked > 0 {
 			noun := "files"
@@ -1718,7 +1725,11 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	preflight := c.Preflight
 	switch {
 	case preflight == nil:
-		lines = append(lines, chat.RawLine("Checking workspace…"))
+		if c.ResolvingBlockers {
+			lines = append(lines, chat.RawLine("Fixing safe blockers…"))
+		} else {
+			lines = append(lines, chat.RawLine("Checking workspace…"))
+		}
 		return lines
 	case preflight.HasBlockers():
 		lines = append(lines, chat.StyledLine(

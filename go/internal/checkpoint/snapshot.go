@@ -5271,3 +5271,163 @@ func snapshotCopyFile(source string, destination string) error {
 	}
 	return os.Chmod(destination, info.Mode().Perm())
 }
+
+// MovedWorktree is one external worktree moved inside its clone.
+type MovedWorktree struct {
+	From string
+	To   string
+}
+
+// SafeBlockerResolution is what ResolveSafeSuspendBlockers changed.
+type SafeBlockerResolution struct {
+	ClearedHiddenPaths []string
+	MovedWorktrees     []MovedWorktree
+	SkippedWorktrees   []string
+}
+
+// ResolveSafeSuspendBlockers repairs only what loses nothing: it clears
+// skip-worktree and assume-unchanged bits in the main, linked-worktree and
+// initialized-submodule indexes, and moves unlocked external worktrees that
+// may live inside the clone into `<clone>/.mj/worktrees/`.
+func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []RepositoryInput) (SafeBlockerResolution, error) {
+	inventories, err := SessionInventory(runner, repositories)
+	if err != nil {
+		return SafeBlockerResolution{}, err
+	}
+	var result SafeBlockerResolution
+	for _, input := range repositories {
+		inventory := inventories[input.ID]
+		root, err := core.Canonicalize(input.Checkout)
+		if err != nil {
+			return SafeBlockerResolution{}, err
+		}
+		type checkoutInventory struct {
+			path      string
+			inventory WorkspaceInventory
+		}
+		checkouts := []checkoutInventory{{root, inventory}}
+		for _, nested := range inventory.Worktrees {
+			checkouts = append(checkouts, checkoutInventory{core.Join(root, nested.Path), nested.Inventory})
+		}
+		for _, checkout := range checkouts {
+			if checkout.inventory.Raw && checkout.inventory.Operation != nil {
+				continue
+			}
+			modules, err := inspectSnapshotSubmodules(runner, checkout.path, nil, false)
+			if err != nil {
+				return SafeBlockerResolution{}, err
+			}
+			indexes := []string{checkout.path}
+			for _, module := range modules.initialized {
+				indexes = append(indexes, core.Join(checkout.path, module.Path))
+			}
+			for _, index := range indexes {
+				paths, err := HiddenTrackedPaths(runner, index)
+				if err != nil {
+					return SafeBlockerResolution{}, err
+				}
+				// NUL stdin avoids command-line size limits and preserves
+				// arbitrary Git paths.
+				var stdin []byte
+				for _, path := range paths {
+					slashed, err := slashPath(path)
+					if err != nil {
+						return SafeBlockerResolution{}, err
+					}
+					stdin = append(append(stdin, slashed...), 0)
+				}
+				if len(paths) == 0 {
+					continue
+				}
+				for _, flag := range []string{"--no-skip-worktree", "--no-assume-unchanged"} {
+					output, err := runner.Run(index, &GitCommand{Arguments: []string{"update-index", flag, "-z", "--stdin"}, Stdin: slices.Clone(stdin)})
+					if err != nil {
+						return SafeBlockerResolution{}, err
+					}
+					if output.Status != 0 {
+						return SafeBlockerResolution{}, gitFailure("clear hidden index flags", &output)
+					}
+				}
+				for _, path := range paths {
+					result.ClearedHiddenPaths = append(result.ClearedHiddenPaths, core.Join(index, path))
+				}
+			}
+		}
+		if inventory.Raw {
+			continue
+		}
+		for _, entry := range inventory.UnrepresentedWorktrees {
+			tree := entry.Value
+			if tree.Locked || !tree.CanMoveInside {
+				reason := "cannot move inside clone"
+				if tree.Locked {
+					reason = "locked"
+				}
+				result.SkippedWorktrees = append(result.SkippedWorktrees, fmt.Sprintf("%s (%s)", tree.Path, reason))
+				continue
+			}
+			parent := core.Join(root, ".mj/worktrees")
+			if err := os.MkdirAll(parent, 0o777); err != nil {
+				return SafeBlockerResolution{}, err
+			}
+			name := filepath.Base(strings.TrimRight(tree.Path, "/"))
+			if name == "." || name == "/" || name == ".." || name == "" {
+				name = "worktree"
+			}
+			destination := core.Join(parent, name)
+			for suffix := 2; ; suffix++ {
+				if _, err := os.Lstat(destination); errors.Is(err, fs.ErrNotExist) {
+					break
+				} else if err != nil {
+					return SafeBlockerResolution{}, err
+				}
+				destination = core.Join(parent, fmt.Sprintf("%s-%d", name, suffix))
+			}
+			output, err := runner.Run(input.Checkout, &GitCommand{Arguments: []string{"worktree", "move", "--", tree.Path, destination}})
+			if err != nil {
+				return SafeBlockerResolution{}, err
+			}
+			if output.Status != 0 {
+				return SafeBlockerResolution{}, gitFailure("move external worktree inside clone", &output)
+			}
+			result.MovedWorktrees = append(result.MovedWorktrees, MovedWorktree{From: tree.Path, To: destination})
+		}
+	}
+	return result, nil
+}
+
+// ResolveWorkerSuspendBlockers runs ResolveSafeSuspendBlockers for the
+// repositories a worker spec names.
+func ResolveWorkerSuspendBlockers(runner GitCommandRunner, spec *core.WorkerResolveBlockersSpec) (core.WorkerResolveBlockersResult, error) {
+	inputs := make([]RepositoryInput, 0, len(spec.Repositories))
+	for _, repo := range spec.Repositories {
+		var input RepositoryInput
+		var err error
+		switch {
+		case repo.Raw:
+			input = RawSnapshotInput(repo.ID, repo.Path, nil, nil, "")
+		case repo.ExcludeCommits != nil:
+			input, err = CutoffSnapshotInput(repo.ID, repo.Path, nil, slices.Clone(*repo.ExcludeCommits), "")
+		default:
+			input, err = ManagedCloneSnapshotInput(repo.ID, repo.Path, nil, "", repo.OriginOverride)
+		}
+		if err != nil {
+			return core.WorkerResolveBlockersResult{}, err
+		}
+		input.KeepDir = repo.KeepDir
+		inputs = append(inputs, input)
+	}
+	resolved, err := ResolveSafeSuspendBlockers(runner, inputs)
+	if err != nil {
+		return core.WorkerResolveBlockersResult{}, err
+	}
+	result := core.WorkerResolveBlockersResult{
+		ClearedHiddenPaths: resolved.ClearedHiddenPaths,
+		SkippedWorktrees:   resolved.SkippedWorktrees,
+		MovedWorktrees:     []core.MovedWorktreeSummary{},
+	}
+	for _, tree := range resolved.MovedWorktrees {
+		result.MovedWorktrees = append(result.MovedWorktrees, core.MovedWorktreeSummary{From: tree.From, To: tree.To})
+	}
+	return result, nil
+}
