@@ -74,7 +74,7 @@ func installStderrLogging() error {
 
 // NewTracingHandler is the handler installStderrLogging installs, for the
 // other Mjolnir processes that log through tracing-subscriber's fmt layer
-// (the mj CLI's ControllerLog in mj-cli/src/logging.rs): records spec lets
+// (the mj CLI's ControllerLog in mj-client/src/logging.rs): records spec lets
 // through, an EnvFilter directive string, written to writer as lines
 // without ANSI. An invalid spec is the error EnvFilter::try_new reports.
 func NewTracingHandler(spec string, writer io.Writer) (slog.Handler, error) {

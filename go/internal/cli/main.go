@@ -653,7 +653,7 @@ func runMain(parsed cli) error {
 			return fmt.Errorf("set background working directory to %s: %w", home, err)
 		}
 	}
-	log, err := startControllerLog(commandName(parsed.command), processKindOf(parsed.command))
+	log, err := client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
 	if err != nil {
 		return err
 	}
@@ -666,8 +666,8 @@ func runMain(parsed cli) error {
 	} else {
 		slog.Info("Mjolnir stopped")
 	}
-	if log != nil && log.writerGuard != nil {
-		log.writerGuard.Close()
+	if log != nil {
+		log.Close()
 	}
 	var owned *controller.StoreAlreadyOwnedError
 	if daemonRun && result != nil && errors.As(result, &owned) {
@@ -910,26 +910,26 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 // Go has no process-wide panic hook; runLoggingPanics calls this for the
 // command's own goroutine before the panic goes on.
 func logPanic(recovered any) {
-	panicLog("Mjolnir panicked: " + core.PanicMessage(recovered))
+	client.PanicLog("Mjolnir panicked: " + core.PanicMessage(recovered))
 }
 
 // processKindOf classifies a command for log retention: the persistent
 // daemon and any terminal-owning interactive surface each get their own
 // retained window so short CLI invocations never push a long-running
-// process's log out of it. (Rust's process_kind; logging.go's type takes the
-// name processKind.)
-func processKindOf(parsed command) processKind {
+// process's log out of it. (Rust's process_kind; the client package's type
+// takes the name ProcessKind.)
+func processKindOf(parsed command) client.ProcessKind {
 	switch parsed := parsed.(type) {
 	case commandDaemonRun:
-		return processKindDaemon
+		return client.ProcessKindDaemon
 	case nil, commandGo, commandSimple:
-		return processKindTui
+		return client.ProcessKindTui
 	case commandWorkspaces:
 		if parsed.args.command == nil {
-			return processKindTui
+			return client.ProcessKindTui
 		}
 	}
-	return processKindCli
+	return client.ProcessKindCli
 }
 
 // commandName is the command's name as logging records it.
