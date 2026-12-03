@@ -295,7 +295,7 @@ report the child hands back. Suspending the session suspends only the session
 itself:
 
 - Each active sub-agent is stopped and removed, without a recovery copy of its
-  own. Its conversation is put into SessionWiki first, so
+  own. Its conversation is added to the history index first, so
   `mj sessions --session <child-id>` still finds it.
 - While a sub-agent stops, its row and its conversation say "Stopping".
 - A sub-agent that already handed back its report, or that is parked, is
@@ -328,8 +328,8 @@ for a resume.
 interfaces. It removes the environment, managed checkout, and recovery archive,
 so work that was not pushed or exported is lost. The conversation is archived,
 not deleted: `mj sessions --session <id>` then lists the session as `archived`,
-and `mj resume --wiki <id>` starts a new session from its conversation (see
-[Search and restore archived sessions](#search-and-restore-archived-sessions)).
+and `mj resume --history <id>` starts a new session from its conversation (see
+[Session history](#session-history)).
 New managed clones have no branch
 in the source repository; their branches survive only in a published remote or
 the recovery archive. Older linked worktrees keep their managed branch by default
@@ -558,12 +558,12 @@ Close the source harness before importing. If it changes the session during impo
 
 Edited non-Git or scratch directories are omitted. An interactive CLI or dashboard import shows those directories before proceeding. For non-interactive CLI use, pass `--allow-dirty` when the checkout has uncommitted changes and, when applicable, `--allow-omitted-non-git`. See the [CLI reference](/cli-reference/#import-a-native-session) for every flag.
 
-## Search and restore archived sessions
+## Session history
 
-Mjolnir writes every session into
-[SessionWiki](https://github.com/jbellis/sessionwiki), a separate tool that
-keeps one full-text index of AI coding sessions across Claude Code, Codex, and
-other harnesses. This is always on. The one setting is how long a suspended
+Mjolnir’s Session History keeps a full-text history index of sessions across
+Claude Code, Codex, and other harnesses. It uses the interoperable index format
+from [SessionWiki](https://github.com/jbellis/sessionwiki), a separate tool.
+Indexing is always on. The one setting is how long a suspended
 session is kept before Mjolnir's own copy is removed:
 
 ```toml
@@ -571,7 +571,7 @@ session is kept before Mjolnir's own copy is removed:
 archive_after_days = 30
 ```
 
-The Settings screen's SessionWiki page shows how much disk your sessions use and,
+The Settings screen's Session History page shows how much disk your sessions use and,
 while you type a value for **Archive after (days)**, an estimate of what that
 value would reclaim. The estimate covers checkpoints and image attachments, and
 it counts every aged suspended session whether or not the index has caught up
@@ -582,7 +582,7 @@ with it yet, so it describes the policy rather than the next hourly pass.
 A running session is indexed from the transcript the daemon holds, and a suspended
 one from its checkpoint, so a session is searchable before it has ever been
 closed. The daemon indexes when it starts, when a session reaches the suspended
-state, once an hour, when the Resume search opens, and when text is first entered
+state, once an hour, when Session History opens, and when text is first entered
 in the Sessions filter. The first build walks every tool's store and can take
 many minutes on a large corpus. Searches stay usable during the build and show
 sync progress; the current query runs again when its requested pass finishes.
@@ -592,7 +592,7 @@ the agent's replies, the titles of the tool calls, the session title, and the
 project directory. Native sessions from every enabled profile home that
 Mjolnir can read are indexed too, including Kimi Code, Grok Build, Muse and
 DSH, under the tool names `kimi-code`, `grok-build`, `muse` and `dsh`.
-OpenCode's SQLite store is indexed through SessionWiki. DSH native histories
+OpenCode's SQLite store is indexed in Session History. DSH native histories
 and dsh-acp session records are searchable, but DSH sessions cannot yet be
 imported for resume. Each Mjolnir instance indexes only its
 own sessions, and all of them share the tool name `mjolnir`, so one search
@@ -644,16 +644,16 @@ the current query runs again when that sync finishes, so recent messages appear
 without retyping. The Sessions filter works the same way: its first text starts
 a sync, with progress below the create/open/filter row. Clearing the filter
 ends that search episode. A failed sync or interrupted connection shows its error
-in the same place. Reopen Resume, or clear and re-enter the filter, to try again.
+in the same place. Reopen Session History, or clear and re-enter the filter, to try again.
 
-Only an index written by a newer SessionWiki closes the history search box
+Only an index written by a newer SessionWiki closes the Session History search box
 (see [Match the `sessionwiki` version](#match-the-sessionwiki-version)). The
 tabs and row navigation keep working while the index builds.
 
 ### The Archived tab
 
 The dialog's last tab, **Archived**, lists sessions whose live Mjolnir copy is
-gone but whose conversation SessionWiki still has. The pane under
+gone but whose conversation the history index still has. The pane under
 the list previews the selected session's conversation. The web viewer has the
 same search, Archived section, preview, and Restore button.
 Scroll the preview with the wheel or by clicking and dragging its scrollbar.
@@ -675,7 +675,7 @@ restored.
 ### What archiving deletes and keeps
 
 With `archive_after_days = N`, the hourly job removes Mjolnir's own copy of a
-suspended session older than N days, but only after confirming SessionWiki holds
+suspended session older than N days, but only after confirming the history index holds
 its conversation. It deletes the session record, the checkpoint archive, and the
 session's image attachments. For independent clones it does so only when the
 verified checkpoint has no uncommitted files or stashes and every saved commit

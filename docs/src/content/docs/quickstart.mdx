@@ -242,7 +242,7 @@ Each way of stopping leaves a different amount running:
 | `prefix+q` (detach) | This dashboard only | The daemon, every session, and active turns |
 | **Suspend session…** (`prefix+shift+x`) or `mj suspend --session <id> --acknowledge-unpublished-work` | That session's agent and target; a recovery copy is saved for **Resume** | The daemon and other sessions |
 | `mj daemon stop` | The daemon | Session workers and their targets, including EC2 instances; the next `mj` reconnects to them |
-| **Destroy session…** or `mj destroy --session <id>` | That session's target, its clone, and its recovery copy. The conversation is archived: `mj sessions --session <id>` lists it as `archived`, and `mj resume --wiki <id>` starts a new session from it | The daemon and other sessions |
+| **Destroy session…** or `mj destroy --session <id>` | That session's target, its clone, and its recovery copy. The conversation is archived: `mj sessions --session <id>` lists it as `archived`, and `mj resume --history <id>` starts a new session from it | The daemon and other sessions |
 
 `mj suspend` needs `--acknowledge-unpublished-work` for a session that works
 in its own clone, because while the session runs Mjolnir cannot check whether

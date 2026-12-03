@@ -383,7 +383,7 @@ Matching is fuzzy: `cre` finds **Create session** and `mvs` finds **Move session
 
 Use `↑` / `↓` or `Ctrl+P` / `Ctrl+N` to select a command, `Enter` to run it, and `Esc` to close the palette. Selected-session actions include Rename session, Container settings for container-backed sessions, Move, Suspend session, Restart, and Destroy session. **Suspend session** saves a recovery copy and releases the environment for later Resume; managed clones ask for confirmation when publication is unverified, and a running turn or a sub-agent still at work also requires confirmation, since suspending stops the session's sub-agents. Its shortcut is `prefix+shift+x`. **Close pane** (`prefix+x`) only dismisses the viewer and leaves the session running.
 
-**Move** opens preparation and confirmation for a compatible profile or target while keeping the logical session. Restart runs at once when idle and asks first mid-turn. **Destroy session** permanently removes the session record, environment, and recovery archive after confirmation, while retaining its indexed conversation in SessionWiki. Restoring that conversation cannot recover deleted workspace files. Older linked-worktree sessions also offer a choice to delete their managed branch. Keeping that branch does not save work held only in the environment. After a failed suspension, **Discard changes since checkpoint…** requires a second confirmation identifying the recovery copy and warning that newer work will be lost. Every confirmation lists a letter for each button, for example `c Cancel · d Destroy session`; `Esc` takes the safe answer.
+**Move** opens preparation and confirmation for a compatible profile or target while keeping the logical session. Restart runs at once when idle and asks first mid-turn. **Destroy session** permanently removes the session record, environment, and recovery archive after confirmation, while retaining its indexed conversation in the history index. Restoring that conversation cannot recover deleted workspace files. Older linked-worktree sessions also offer a choice to delete their managed branch. Keeping that branch does not save work held only in the environment. After a failed suspension, **Discard changes since checkpoint…** requires a second confirmation identifying the recovery copy and warning that newer work will be lost. Every confirmation lists a letter for each button, for example `c Cancel · d Destroy session`; `Esc` takes the safe answer.
 
 ## New session and Settings
 
@@ -403,7 +403,7 @@ dialog remains.
 Press `prefix+s` to edit all configuration in Settings: accounts, targets and remote
 machines, projects, Interface settings (prefix key, sidebar position, activity
 animation, and theme), Advanced display options, review, web access,
-Sub-agents, SessionWiki, Daemon, and Jev. Enter opens a
+Sub-agents, Session History, Daemon, and Jev. Enter opens a
 section or edits a value. Fixed choices open in a compact menu over the page;
 free-text values open the full editor.
 The page's controls stack in a column at its right edge. **Add** and **Remove**

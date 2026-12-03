@@ -748,7 +748,7 @@ pub trait SubagentBackend: Send + Sync {
     fn bundle(&self, session_id: String) -> BoxFuture<'_, Result<BundleExport, ExportError>>;
 
     fn wiki_sync_request(&self) -> anyhow::Result<mj_client::daemon::WikiSyncStatus> {
-        anyhow::bail!("SessionWiki sync is unavailable")
+        anyhow::bail!("session history sync is unavailable")
     }
 
     fn wiki_sync_watch(
@@ -756,7 +756,7 @@ pub trait SubagentBackend: Send + Sync {
         _epoch: String,
         _after: u64,
     ) -> BoxFuture<'_, anyhow::Result<mj_client::daemon::WikiSyncStatus>> {
-        Box::pin(async { anyhow::bail!("SessionWiki sync is unavailable") })
+        Box::pin(async { anyhow::bail!("session history sync is unavailable") })
     }
 
     fn wiki_search(
@@ -764,7 +764,7 @@ pub trait SubagentBackend: Send + Sync {
         _query: String,
         _limit: usize,
     ) -> BoxFuture<'_, AnyResult<mj_client::daemon::WikiSearchPage>> {
-        Box::pin(async { anyhow::bail!("SessionWiki search is unavailable") })
+        Box::pin(async { anyhow::bail!("session history search is unavailable") })
     }
 
     /// Publish a dashboard request (`mj ui`) to the attached dashboards.
@@ -784,7 +784,7 @@ pub trait SubagentBackend: Send + Sync {
         _wiki_id: String,
         _max_chars: usize,
     ) -> BoxFuture<'_, AnyResult<Option<String>>> {
-        Box::pin(async { anyhow::bail!("SessionWiki briefings are unavailable") })
+        Box::pin(async { anyhow::bail!("session history briefings are unavailable") })
     }
 
     /// The passages of one indexed session that match a query. `None` when the
@@ -796,7 +796,7 @@ pub trait SubagentBackend: Send + Sync {
         _context_messages: usize,
         _per_message_chars: usize,
     ) -> BoxFuture<'_, AnyResult<Option<mj_client::daemon::WikiHitTranscript>>> {
-        Box::pin(async { anyhow::bail!("SessionWiki transcript hits are unavailable") })
+        Box::pin(async { anyhow::bail!("session history transcript hits are unavailable") })
     }
 
     /// What one indexed session is, and what continuing it would mean.
@@ -805,7 +805,7 @@ pub trait SubagentBackend: Send + Sync {
         &self,
         _wiki_id: String,
     ) -> BoxFuture<'_, AnyResult<Option<mj_client::daemon::WikiSessionInfo>>> {
-        Box::pin(async { anyhow::bail!("SessionWiki lookups are unavailable") })
+        Box::pin(async { anyhow::bail!("session history lookups are unavailable") })
     }
 
     fn session_working_context(
@@ -828,7 +828,7 @@ pub trait SubagentBackend: Send + Sync {
         &self,
         _request: mj_client::daemon::WikiRestoreRequest,
     ) -> BoxFuture<'_, AnyResult<Option<mj_client::daemon::RegisteredSession>>> {
-        Box::pin(async { anyhow::bail!("SessionWiki restore is unavailable") })
+        Box::pin(async { anyhow::bail!("session history restore is unavailable") })
     }
 }
 

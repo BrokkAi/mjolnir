@@ -257,6 +257,7 @@ pub(crate) struct SetupDialog {
     /// The saved, expanded value of each profile. Sign in targets the file on
     /// disk, so it is only offered while the draft still matches that shape.
     saved_profile_values: std::collections::BTreeMap<String, Value>,
+    saved_archive_after_days: Option<u32>,
     /// Saved-profile statuses, used to keep Sign in off API-key profiles.
     login_statuses: std::collections::BTreeMap<String, mj_core::credentials::LoginStatus>,
     pub(crate) notice: Option<String>,
@@ -272,7 +273,7 @@ pub(crate) struct SetupDialog {
     /// One owner for each machine's cache resolution, retained across navigation.
     /// Each result is guarded by the settings it was requested for.
     build_cache_previews: BTreeMap<String, BuildCachePreviewState>,
-    /// What the SessionWiki page's archive window would reclaim, keyed by the
+    /// What the Session History page's archive window would reclaim, keyed by the
     /// number of days it was measured for.
     archive_space_preview: Option<ArchiveSpacePreviewState>,
     /// The machine-wide mbx install in flight, if settings initiated one.
@@ -341,6 +342,7 @@ impl SetupDialog {
     fn new(config: &Config) -> Self {
         let (original, draft) = mj_client::settings::draft::open(config);
         let original = original.to_string();
+        let saved_archive_after_days = draft::archive_after_days_from_draft(&draft);
         let saved_profile_values = draft
             .get("profiles")
             .and_then(Value::as_object)
@@ -387,6 +389,7 @@ impl SetupDialog {
             discovering: false,
             saved_profiles: config.profiles.keys().cloned().collect(),
             saved_profile_values,
+            saved_archive_after_days,
             login_statuses,
             notice: None,
             notice_anchor: None,

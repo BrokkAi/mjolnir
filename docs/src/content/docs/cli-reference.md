@@ -9,7 +9,7 @@ Running `mj` without a subcommand starts the per-user daemon when necessary and 
 mj [--instance <name>] [--workspace <name>] [command]
 ```
 
-`mj --workspace <name>` with no command opens the dashboard in that workspace. Given before a command that works in a workspace, it applies to that command. It is not a global option: the commands that work in a workspace (`mj new`, `mj acp`, `mj sessions`, `mj events`, `mj resume`, and `mj import`) take `--workspace <name>` after the command name too, and the other commands refuse it there. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --wiki` when it imports another tool's session, put the session in it and need it when the instance has more than one workspace.
+`mj --workspace <name>` with no command opens the dashboard in that workspace. Given before a command that works in a workspace, it applies to that command. It is not a global option: the commands that work in a workspace (`mj new`, `mj acp`, `mj sessions`, `mj events`, `mj resume`, and `mj import`) take `--workspace <name>` after the command name too, and the other commands refuse it there. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --history` when it imports another tool's session, put the session in it and need it when the instance has more than one workspace.
 
 `--instance` (`-i`, or `MJ_INSTANCE`) is global and runs a fully isolated copy — configuration, database, daemon, and logs under `instances/<name>` (for example `mj -i dev daemon status`). Hidden worker, broker, and daemon-run commands are internal implementation interfaces and are intentionally omitted here.
 
@@ -360,7 +360,7 @@ mj suspend --session <id> [--discard-untracked] [--abort-operation]
 mj restart --session <id> [--json]
 mj purge-untracked (--session <id> | --all) [--dry-run] [--json]
 mj destroy --session <id> [--json]
-mj resume (--session <id> | --wiki <sessionwiki-id>)
+mj resume (--session <id> | --history <history-id>)
           [--profile <id>] [--target <id>] [--workspace-id <id>] [--workspace <name>]
           [--queue start|discard] [--json]
 mj interrupt-turn --session <id> [--json]
@@ -639,8 +639,8 @@ supplies the profile, the target, and the workspace, so `mj resume --session
 `--target` resume somewhere else, and `--queue` decides whether prompts queued
 when the session was suspended are started or discarded (`start` by default).
 
-`mj resume --wiki <sessionwiki-id>` continues a session found in the
-SessionWiki index, whoever ran it, so an agent that searched for earlier work
+`mj resume --history <history-id>` continues a session found in the
+history index, whoever ran it, so an agent that searched for earlier work
 does not have to decide what kind of row it found. Mjolnir takes one of three
 branches and says which one it took. A Mjolnir session it still has a record of
 is resumed exactly as `--session` resumes it. A Mjolnir session whose record the
@@ -650,10 +650,10 @@ given and the profile and target recorded in the index otherwise. Another tool's
 session (Claude Code, Codex, Kimi Code, Grok Build, Muse) is imported from that
 harness's own home and then resumed, which needs the session to still be there;
 the error names the indexed path so you can import it by hand if it is not.
-`--wiki` and `--session` are mutually exclusive, and `--json` answers with
+`--history` and `--session` are mutually exclusive, and `--json` answers with
 `action` (`resume`, `restore` or `import`), `session_id` and `wiki_id`.
 
-`mj sessions --session <id>` accepts a SessionWiki id too. An id that names no
+`mj sessions --session <id>` accepts a history ID too. An id that names no
 Mjolnir session is looked up in the index and reported as `mine`, `archived` or
 `native`, with the tool, the indexed path and the Mjolnir session id when there
 is one, so an agent can explain what it found before it continues it.
@@ -720,9 +720,9 @@ a verdict message names to read an earlier one. The conversation prompt stays
 available while the review runs. See [Code review](/turn-review/).
 
 `mj destroy` permanently removes the live session record, environment, and
-recovery archive. Its conversation is indexed in SessionWiki first:
+recovery archive. Its conversation is indexed in the history index first:
 `mj sessions --session <id>` can find the archived conversation, and
-`mj resume --wiki <id>` starts a new session from it. That restores conversation
+`mj resume --history <id>` starts a new session from it. That restores conversation
 context, not the deleted checkout or unexported files.
 New managed clones have no branch in the source repository. `mj close` was removed: use `mj suspend` to keep the session, or `mj destroy` to
 remove it (this replaces `mj close --force`). `mj cancel-turn` was removed too;

@@ -87,7 +87,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `review` | table | no | default `[review]` values | Reviewer settings for push review. |
 | `jev` | table | no | enabled | Hosted turn classification and the quota recovery that depends on it. |
 | `daemon` | table | no | runs on the host | Where the daemon runs: on this computer, in a container, or on an SSH host. |
-| `sessionwiki` | table | no | default `[sessionwiki]` values | Full-text session index and automatic archiving. |
+| `sessionwiki` | table | no | default `[sessionwiki]` values | Session History index and automatic archiving. |
 | `keys` | table | no | default `[keys]` values | The prefix key and every command's key bindings. |
 | `profiles` | table of named tables | no | empty | Named harness accounts and homes. |
 | `bundles` | table of named tables | no | empty | Named repository sets for managed targets. |
@@ -483,12 +483,12 @@ name.
 
 See [GitHub watch](/github-watch/) for event delivery.
 
-## Session index `[sessionwiki]`
+## Session history `[sessionwiki]`
 
 [SessionWiki](https://github.com/jbellis/sessionwiki) is a separate tool that
 indexes AI coding sessions from many tools into one full-text SQLite index. The
 daemon always writes Mjolnir's sessions into that index under the tool name
-`mjolnir`, and Resume searches it. This section only chooses whether old
+`mjolnir`, and Session History searches it. This section only chooses whether old
 sessions are archived, because archiving is the only part that deletes
 anything.
 
@@ -499,25 +499,25 @@ archive_after_days = 30
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
-| `archive_after_days` | integer | no | unset (keep every session) | Suspended sessions older than this many days are removed from Mjolnir once SessionWiki has indexed them. `0` is rejected. |
+| `archive_after_days` | integer | no | unset (keep every session) | Suspended sessions older than this many days are removed from Mjolnir once the history index has indexed them. `0` is rejected. |
 
 An `enabled` key written by an earlier build is still read and then ignored;
 indexing is no longer optional.
 
-Because indexing is always on and Resume searches the index and nothing else,
+Because indexing is always on and Session History searches the index and nothing else,
 the first upgrade to this build builds the index before Resume can be searched.
 The search box says **Indexing…** until that first build finishes, which on a
 large corpus of other tools' sessions can take several minutes. The list and the
 tabs work throughout, and the box opens by itself when the build ends.
 
-The index is the user's own SessionWiki index, in SessionWiki's default
-location. There is no index path setting; set `SESSIONWIKI_DATA` if you move it.
+The history index uses SessionWiki's default location and format. There is no
+index path setting; set `SESSIONWIKI_DATA` if you move it.
 A daemon running against an overridden `MJ_DATA_DIR` indexes into
 `$MJ_DATA_DIR/sessionwiki` instead, so a test or lab daemon never writes your
 own index. Each Mjolnir instance indexes only its own sessions, and every
 instance shares the one tool name, so a single search covers them all.
 
-See [Search and restore archived sessions](/sessions/#search-and-restore-archived-sessions)
+See [Session history](/sessions/#session-history)
 for what archiving deletes and keeps, and for the rule that the `sessionwiki`
 command-line tool must match the version Mjolnir links.
 
@@ -634,7 +634,7 @@ started it. Suspending that session stops its sub-agents and removes them,
 without a recovery copy of their own; only the parent session is saved.
 Mjolnir warns when a sub-agent has not handed back yet, because the work it
 has not reported is lost. Each stopped sub-agent's conversation stays
-searchable through SessionWiki (`mj sessions --session <id>`). When the parent
+searchable through Session History (`mj sessions --session <id>`). When the parent
 resumes, its agent is told which sub-agents were stopped and whether each had
 handed back, so it can start them again if it still needs their work. See
 [Sessions](/sessions/#sub-agents-and-suspend).
