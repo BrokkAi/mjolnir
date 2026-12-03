@@ -3543,11 +3543,25 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				// a scan in between only supplies the epoch it synchronized
 				// to, which the second hold checks against the current one.
 				guard := relay.Lock()
-				switch guard.reserveIdleAntigravityCheck(reserve.CommandID) {
-				case reserveIdleProceedDirectly:
+				// A malformed or incompatible request gets its protocol
+				// error, never an idle refusal.
+				rejection := guard.envelopeRejection(&envelope)
+				check := reserveIdleRefreshFirst
+				if rejection == nil {
+					check = guard.reserveIdleAntigravityCheck(reserve.CommandID)
+				}
+				switch {
+				case rejection != nil:
+					response = core.RelayResponseEnvelope{
+						RequestID:       envelope.RequestID,
+						ProtocolVersion: envelope.ProtocolVersion,
+						Body:            rejection,
+					}
+					guard.Unlock()
+				case check == reserveIdleProceedDirectly:
 					response = guard.Handle(envelope)
 					guard.Unlock()
-				case reserveIdleRejectNow:
+				case check == reserveIdleRejectNow:
 					response = guard.reserveIdleAfterAntigravityRefresh(envelope, nil)
 					guard.Unlock()
 				default:

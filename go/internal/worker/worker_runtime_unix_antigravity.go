@@ -250,23 +250,26 @@ func (m *AntigravityTaskMonitor) attach(ctx context.Context, nativeSessionID str
 }
 
 // refresh waits for the scan in flight, then scans at once when force, or
-// when due otherwise, and waits for that scan. An abort (ctx) leaves the
-// scan in flight for the owner to finish or close.
+// when due otherwise, and waits for that scan. A forced scan also answers
+// the idle reservations waiting for a scan after the one in flight. An
+// abort (ctx) leaves the scan in flight for the owner to finish or close.
 func (m *AntigravityTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force bool) error {
 	for m.inFlight != nil {
-		if err := m.awaitInFlightScan(ctx, relay); err != nil {
+		if err := m.awaitInFlightScanInner(ctx, relay, !force); err != nil {
 			return err
 		}
 	}
 	if force {
-		if err := m.startScan(relay, true, 1, nil); err != nil {
+		waiters := m.pendingIdleWaiters
+		m.pendingIdleWaiters = nil
+		if err := m.startScan(relay, true, 1, waiters); err != nil {
 			return err
 		}
 	} else if err := m.startPeriodicPoll(relay); err != nil {
 		return err
 	}
 	for m.inFlight != nil {
-		if err := m.awaitInFlightScan(ctx, relay); err != nil {
+		if err := m.awaitInFlightScanInner(ctx, relay, true); err != nil {
 			return err
 		}
 	}
@@ -295,23 +298,17 @@ func (m *AntigravityTaskMonitor) startPeriodicPoll(relay *RelayCell) error {
 	return m.startScan(relay, false, 0, nil)
 }
 
-// requestIdleReservationRefresh answers reply once a forced scan finishes:
-// the scan in flight when it was started for the current hook epoch,
-// otherwise a fresh one.
+// requestIdleReservationRefresh answers reply once a forced scan started
+// after this request finishes.
 func (m *AntigravityTaskMonitor) requestIdleReservationRefresh(relay *RelayCell, reply chan *uint64) error {
 	if m.nativeSessionID == nil {
 		reply <- nil
 		return nil
 	}
-	guard := relay.Lock()
-	epoch := guard.AntigravityHookEpoch()
-	guard.Unlock()
-	if scan := m.inFlight; scan != nil {
-		if scan.force && scan.hookEpoch == epoch {
-			scan.waiters = append(scan.waiters, reply)
-		} else {
-			m.pendingIdleWaiters = append(m.pendingIdleWaiters, reply)
-		}
+	// A scan that started before this request may already have read steps.
+	// All arrivals during it share a fresh scan after it finishes.
+	if m.inFlight != nil {
+		m.pendingIdleWaiters = append(m.pendingIdleWaiters, reply)
 		return nil
 	}
 	return m.startScan(relay, true, 1, []chan *uint64{reply})
@@ -377,22 +374,28 @@ func (m *AntigravityTaskMonitor) startScan(relay *RelayCell, force bool, attempt
 	return nil
 }
 
-// awaitInFlightScan waits for the scan in flight and finishes it. An abort
-// (ctx) leaves it in flight.
-func (m *AntigravityTaskMonitor) awaitInFlightScan(ctx context.Context, relay *RelayCell) error {
+// awaitInFlightScanInner waits for the scan in flight and finishes it. An
+// abort (ctx) leaves it in flight.
+func (m *AntigravityTaskMonitor) awaitInFlightScanInner(ctx context.Context, relay *RelayCell, startPendingWaiters bool) error {
 	select {
 	case <-m.inFlight.task.Done():
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return m.finishInFlightScan(relay)
+	return m.finishInFlightScanInner(relay, startPendingWaiters)
 }
 
 // finishInFlightScan applies the finished scan in flight, answers its
 // waiters, and retries a forced scan the relay rejected because a hook
 // arrived meanwhile; its cursor is never committed. Idle reservations that
-// waited for another scan share a new forced scan.
+// arrived during it share a new forced scan.
 func (m *AntigravityTaskMonitor) finishInFlightScan(relay *RelayCell) error {
+	return m.finishInFlightScanInner(relay, true)
+}
+
+// finishInFlightScanInner is finishInFlightScan; startPendingWaiters false
+// leaves the waiting reservations to the caller's own forced scan.
+func (m *AntigravityTaskMonitor) finishInFlightScanInner(relay *RelayCell, startPendingWaiters bool) error {
 	scan := m.inFlight
 	m.inFlight = nil
 	result, joinErr := scan.task.Join(context.Background())
@@ -437,7 +440,7 @@ func (m *AntigravityTaskMonitor) finishInFlightScan(relay *RelayCell) error {
 			return m.startScan(relay, true, scan.attemptsRemaining-1, waiters)
 		}
 	}
-	if len(m.pendingIdleWaiters) != 0 {
+	if startPendingWaiters && len(m.pendingIdleWaiters) != 0 {
 		waiters := m.pendingIdleWaiters
 		m.pendingIdleWaiters = nil
 		return m.startScan(relay, true, 1, waiters)

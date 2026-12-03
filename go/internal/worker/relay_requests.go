@@ -20,6 +20,13 @@ import (
 // answered is refused unless a scan synchronized to the current hook epoch
 // was accepted. syncedEpoch is that scan's epoch, or nil.
 func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayRequestEnvelope, syncedEpoch *uint64) core.RelayResponseEnvelope {
+	if body := r.envelopeRejection(&envelope); body != nil {
+		return core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            body,
+		}
+	}
 	reserve, ok := envelope.Request.(core.RelayRequestReserveIdle)
 	if !ok {
 		panic("unreachable: idle reservation only")
