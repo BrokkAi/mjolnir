@@ -1051,7 +1051,7 @@ func MjolnirSessionIDs() (map[string]struct{}, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs mjolnir_session_ids")
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs query_rows_from")
 }
 

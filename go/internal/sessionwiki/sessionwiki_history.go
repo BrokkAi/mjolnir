@@ -10,12 +10,22 @@ package sessionwiki
 
 import (
 	"context"
+	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+// historyBackstop is how long the blocking work may run past the query's
+// own deadline before the waiting caller gives up on it. SQLite stops itself
+// at the deadline; this only covers work outside SQLite (reading native
+// transcripts, say).
+const historyBackstop = 5 * time.Second
+
+const historyTimedOut = "history query timed out; retry or narrow the query"
 
 // historyPermits is Rust's PERMITS, the four-permit semaphore that bounds
 // concurrent history queries: a token in the channel is a permit taken.
@@ -29,9 +39,105 @@ func HistoryExecute(ctx context.Context, request core.HistoryRequest) core.Histo
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs execute")
 }
 
-// historyResolve is Rust's `resolve`: the one visible row an id or unique id
-// prefix names.
-func historyResolve(conn store.Queryer, id string, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (*brokksessionwiki.SessionRow, error) {
+// historyQueryBudget is what stops a query: its deadline, or the caller
+// going away. SQLite polls both between VM steps, so the blocking work frees
+// its permit when either fires instead of finishing work nobody will read.
+// Rust's CancelOnDrop, which sets cancel when the waiting future is dropped,
+// is the caller's context ending in historyRunBounded.
+type historyQueryBudget struct {
+	cancel   *atomic.Bool
+	deadline time.Time
+}
+
+// install makes conn abort its running statement once the budget is spent.
+func (b *historyQueryBudget) install(conn *store.Connection) error {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs QueryBudget::install")
+}
+
+// historyRunBounded is Rust's `run_bounded`: run work as blocking work under
+// one of permits. The deadline starts once the permit is held, so time spent
+// queueing never shortens the query. The work owns the permit and returns it
+// the moment work returns, which SQLite forces at the deadline or when ctx
+// ends.
+func historyRunBounded[T any](ctx context.Context, permits chan struct{}, timeout time.Duration, work func(historyQueryBudget) (T, error)) (T, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs run_bounded")
+}
+
+// historyWasInterrupted is whether err is SQLite's OperationInterrupted.
+func historyWasInterrupted(err error) bool {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs was_interrupted")
+}
+
+// sessionLookup is how a session id from a client resolves (Rust enum
+// SessionLookup). Only sessionLookupResolved has a transcript to read; every
+// other variant says what the client can do next.
+type sessionLookup interface{ isSessionLookup() }
+
+type sessionLookupResolved struct {
+	row brokksessionwiki.SessionRow
+}
+
+// sessionLookupChildNotIndexed is a sub-agent: its transcript is
+// deliberately not indexed.
+type sessionLookupChildNotIndexed struct {
+	input           string
+	childSessionID  string
+	parentSessionID string
+	reportDir       *string
+}
+
+// sessionLookupUnindexedLive is a known top-level session the index has not
+// caught up with.
+type sessionLookupUnindexedLive struct {
+	input     string
+	sessionID string
+}
+
+type sessionLookupAmbiguous struct {
+	input      string
+	candidates []ambiguousSession
+}
+
+type sessionLookupNotFound struct {
+	input string
+}
+
+func (sessionLookupResolved) isSessionLookup()        {}
+func (sessionLookupChildNotIndexed) isSessionLookup() {}
+func (sessionLookupUnindexedLive) isSessionLookup()   {}
+func (sessionLookupAmbiguous) isSessionLookup()       {}
+func (sessionLookupNotFound) isSessionLookup()        {}
+
+type ambiguousSession struct {
+	sessionID string
+	title     string
+	started   *string
+	ended     *string
+}
+
+func ambiguousSessionOf(row *brokksessionwiki.SessionRow) ambiguousSession {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs AmbiguousSession::of")
+}
+
+func historyChildReportDir(childSessionID string) *string {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs child_report_dir")
+}
+
+func historyChildNotIndexed(input string, pointer *childPointer) sessionLookup {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs child_not_indexed")
+}
+
+// historyResolveLookup is Rust's `resolve_lookup`: resolve id (a Mjolnir id
+// or prefix, or a native UUID) to one visible indexed session. A sub-agent
+// never resolves, and a child id never hides a top-level session: children
+// are consulted only when no visible row matched.
+func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibility) (sessionLookup, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs resolve_lookup")
+}
+
+// historyResolve is Rust's `resolve`: the one visible session id names, or
+// an error saying what to do instead.
+func historyResolve(conn store.Queryer, id string, visibility *queryVisibility) (*brokksessionwiki.SessionRow, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs resolve")
 }
 
@@ -43,7 +149,7 @@ func historyBudget(value int) int { return min(max(value, 1), 64_000) }
 
 // historyQuery is Rust's `query`: one request against the readable index,
 // wrapped with the index state and the coverage note.
-func historyQuery(request *core.HistoryRequest) (any, error) {
+func historyQuery(request *core.HistoryRequest, budget *historyQueryBudget) (any, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query")
 }
 
@@ -53,14 +159,20 @@ func historyQueryInWith(conn store.Queryer, request *core.HistoryRequest, owners
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs query_in_with")
 }
 
+// historyRunQuery is Rust's `run_query`: one request against an open index
+// under one query's visibility.
+func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibility *queryVisibility) (any, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs run_query")
+}
+
 // historyReadPage is Rust's `read_page`: one page of a session's messages
 // within count messages and chars characters. role nil reads every role.
-func historyReadPage(session *brokksessionwiki.Session, start int, offset int, role *string, count int, chars int) any {
+func historyReadPage(sessionID string, messages []indexedMessage, start int, offset int, role *string, count int, chars int) any {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs read_page")
 }
 
 // historyBlame is Rust's `blame`: the sessions Git blame evidence attributes
 // each run of lines to.
-func historyBlame(conn store.Queryer, evidence *core.BlameEvidence, ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) (any, error) {
+func historyBlame(conn store.Queryer, evidence *core.BlameEvidence, visibility *queryVisibility) (any, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki/history.rs blame")
 }
