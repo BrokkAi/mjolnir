@@ -185,6 +185,68 @@ func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesInt
 	}
 }
 
+func TestReloadCommitRetryReportsInProgressAfterCandidateWasConsumed(t *testing.T) {
+	root := t.TempDir()
+	relay, launch, store := stagedReloadSetup(t, root)
+	stagedReloadHold(t, relay, store)
+	stagedReloadStage(t, root, launch, store)
+	guard := relay.Lock()
+	_, refusal := guard.admitInPlaceHarnessRestart("move", store)
+	guard.Unlock()
+	if refusal != nil {
+		t.Fatalf("%#v", refusal)
+	}
+	pending := core.PendingInPlaceReload{OperationID: "move", ExpectedStoreID: store, CandidateID: "candidate"}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	guard = relay.Lock()
+	err := guard.markInPlaceHarnessCommitted("move", store)
+	guard.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "accepted reload")
+	if busy != nil {
+		t.Fatalf("%#v", busy)
+	}
+	defer writer.release()
+	before := stagedReloadLiveBytes(t, root)
+	commands := newCommandChannel(1)
+	endpoint, endpointErr := credentialEndpoint(&launch)
+	candidate := "candidate"
+	for _, activeCommands := range []*commandChannel{commands, nil} {
+		response := restartHarnessInPlaceResponse(context.Background(), stagedReloadRequest(core.RelayRequestRestartHarnessInPlace{
+			OperationID:     "move",
+			ExpectedStoreID: store,
+			CandidateID:     &candidate,
+			LaunchConfig:    launch,
+		}), activeCommands, relay, newSharedCredentials(credentialEndpointResult{endpoint: endpoint, err: endpointErr}),
+			root, &sharedSubagents{}, nil)
+		failure, ok := response.Body.(core.RelayResponseBodyError)
+		if !ok {
+			t.Fatalf("expected in-progress reload: %#v", response.Body)
+		}
+		if failure.Error.Code != core.RelayErrorCodeInvalidState {
+			t.Fatalf("code = %v", failure.Error.Code)
+		}
+		if detail, ok := failure.Error.Detail.(core.RelayErrorDetailReloadInProgress); !ok || detail.OperationID != "move" {
+			t.Fatalf("detail = %#v", failure.Error.Detail)
+		}
+	}
+	if after := stagedReloadLiveBytes(t, root); !reflect.DeepEqual(after, before) {
+		t.Fatal("live files changed")
+	}
+	select {
+	case command := <-commands.receiver():
+		t.Fatalf("the retry sent %#v", command)
+	default:
+	}
+}
+
 func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *testing.T) {
 	_ = harnessinstall.InitializeFromParent()
 	root := t.TempDir()

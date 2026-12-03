@@ -266,8 +266,21 @@ func TestInPlaceHarnessRestartInFlightBlocksReleaseAndMutationsUntilCompleted(t 
 	rtEqual(t, decision, InPlaceHarnessRestartProceed)
 
 	// Second concurrent restart admission is refused.
-	if _, refusal := relay.admitInPlaceHarnessRestart("move-op-1", storeID); refusal == nil || refusal.Code != core.RelayErrorCodeInvalidState {
+	_, refusal = relay.admitInPlaceHarnessRestart("move-op-1", storeID)
+	if refusal == nil || refusal.Code != core.RelayErrorCodeInvalidState {
 		t.Fatalf("refusal = %#v", refusal)
+	}
+
+	if detail, ok := refusal.Detail.(core.RelayErrorDetailReloadInProgress); !ok || detail.OperationID != "move-op-1" {
+		t.Fatalf("detail = %#v", refusal.Detail)
+	}
+	rtNoErr(relay.markInPlaceHarnessCommitted("move-op-1", storeID))
+	_, refusal = relay.admitInPlaceHarnessRestart("move-op-1", storeID)
+	if refusal == nil {
+		t.Fatal("a committed reload was admitted again")
+	}
+	if detail, ok := refusal.Detail.(core.RelayErrorDetailReloadInProgress); !ok || detail.OperationID != "move-op-1" {
+		t.Fatalf("detail = %#v", refusal.Detail)
 	}
 
 	// Release, Discard, and SubmitFront are all refused while restart is in

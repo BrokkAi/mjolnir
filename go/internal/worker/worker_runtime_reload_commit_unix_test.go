@@ -80,6 +80,43 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 	}
 }
 
+func TestReloadCommitResolvesRelativeSSHProfileHomeFromStartupDirectory(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(cwd, ".tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	pending := reloadCommitFixture(t, dir)
+	path := filepath.Join(dir, "reload-candidates/candidate/manifest.json")
+	var manifest core.ReloadCandidateManifest
+	if err := json.Unmarshal([]byte(reloadCommitRead(t, path)), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, filepath.Join(dir, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.TargetProfileHome = relative
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, path, string(encoded))
+	if err := commitPendingReload(dir, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RollForwardPendingReloadIfAny(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(dir, "home/config.toml")); got != "destination" {
+		t.Fatal(got)
+	}
+}
+
 func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchPromotion(t *testing.T) {
 	for cut := range 3 {
 		root := t.TempDir()

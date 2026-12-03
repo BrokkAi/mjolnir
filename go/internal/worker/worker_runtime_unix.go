@@ -4215,27 +4215,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	answer := func(body core.RelayResponseBody) core.RelayResponseEnvelope {
 		return core.RelayResponseEnvelope{RequestID: requestID, ProtocolVersion: protocolVersion, Body: body}
 	}
-	if commands == nil {
-		return answer(compactionError(core.RelayErrorCodeInvalidState,
-			"session is closed; no ACP runtime can restart the harness in place"))
-	}
 	staged := protocolVersion >= core.RelayStagedInPlaceReloadProtocol
-	if staged {
-		var validation error
-		if request.CandidateID == nil {
-			validation = errors.New("staged reload requires candidate_id")
-		} else {
-			_, validation = validateReloadCandidate(relayRoot, *request.CandidateID, request.OperationID, request.ExpectedStoreID)
-		}
-		if validation != nil {
-			return answer(compactionError(core.RelayErrorCodeInvalidState, validation.Error()))
-		}
-	}
-	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart "+request.OperationID)
-	if busy != nil {
-		return answer(core.RelayResponseBodyError{Error: *busy})
-	}
-	defer writer.release()
 	guard := relay.Lock()
 	decision, refusal := guard.admitInPlaceHarnessRestart(request.OperationID, request.ExpectedStoreID)
 	guard.Unlock()
@@ -4251,6 +4231,26 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		expectedStoreID: request.ExpectedStoreID,
 	}
 	defer restartGuard.Close()
+	if commands == nil {
+		return answer(compactionError(core.RelayErrorCodeInvalidState,
+			"session is closed; no ACP runtime can restart the harness in place"))
+	}
+	if staged {
+		var validation error
+		if request.CandidateID == nil {
+			validation = errors.New("staged reload requires candidate_id")
+		} else {
+			_, validation = validateReloadCandidate(relayRoot, *request.CandidateID, restartGuard.operationID, restartGuard.expectedStoreID)
+		}
+		if validation != nil {
+			return answer(compactionError(core.RelayErrorCodeInvalidState, validation.Error()))
+		}
+	}
+	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart "+restartGuard.operationID)
+	if busy != nil {
+		return answer(core.RelayResponseBodyError{Error: *busy})
+	}
+	defer writer.release()
 	launchConfig := request.LaunchConfig
 	if staged {
 		path := filepath.Join(relayRoot, core.ReloadCandidatesDir, *request.CandidateID, "launch.json")

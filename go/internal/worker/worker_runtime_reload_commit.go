@@ -94,8 +94,21 @@ func validateReloadCandidate(root, candidateID, operationID, expectedStoreID str
 			return manifest, err
 		}
 	}
-	if !filepath.IsAbs(manifest.TargetProfileHome) {
-		return manifest, errors.New("profile home is not absolute")
+	// Every component a name, the root or a prefix: an SSH bare or EC2
+	// target's home may be relative to the worker's startup directory, but
+	// never through `.` or `..`.
+	home := manifest.TargetProfileHome
+	unsafeHome := home == "" || strings.HasPrefix(filepath.ToSlash(home), "./") || home == "."
+	for _, component := range strings.Split(filepath.ToSlash(home), "/") {
+		unsafeHome = unsafeHome || component == ".."
+	}
+	if unsafeHome {
+		return manifest, errors.New("unsafe reload profile home")
+	}
+	if !filepath.IsAbs(home) {
+		if _, err := reloadRelative(home); err != nil {
+			return manifest, err
+		}
 	}
 	return manifest, nil
 }
@@ -246,6 +259,13 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 	}
 	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
 	home := manifest.TargetProfileHome
+	if !filepath.IsAbs(home) {
+		startup, err := os.Getwd()
+		if err != nil {
+			return manifest, err
+		}
+		home = filepath.Join(startup, home)
+	}
 	if err := reloadDirectory(home); err != nil {
 		return manifest, err
 	}

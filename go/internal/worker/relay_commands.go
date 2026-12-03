@@ -637,8 +637,10 @@ func (r *DurableRelay) admitInPlaceHarnessRestart(operationID, expectedStoreID s
 		case core.InPlaceReloadPhaseStarted:
 			return InPlaceHarnessRestartAlreadyRestarted, nil
 		case core.InPlaceReloadPhaseCommitted:
-			return 0, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
-				"in-place harness reload already committed and is starting", true)
+			refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState,
+				"in-place harness reload already committed and is starting", true,
+				core.RelayErrorDetailReloadInProgress{OperationID: operationID})
+			return 0, &refusal
 		case core.InPlaceReloadPhaseFailedAfterCommit:
 			refusal := core.NewRelayProtocolError(core.RelayErrorCodeInternal, phase.Message, false,
 				core.RelayErrorDetailReloadFailedAfterCommit{OperationID: operationID})
@@ -646,7 +648,9 @@ func (r *DurableRelay) admitInPlaceHarnessRestart(operationID, expectedStoreID s
 		}
 	}
 	if r.inPlaceHarnessRestartInFlight != nil {
-		return 0, relayProtocolRefusal(core.RelayErrorCodeInvalidState, "an in-place harness restart is already in progress", true)
+		refusal := core.NewRelayProtocolError(core.RelayErrorCodeInvalidState, "an in-place harness restart is already in progress", true,
+			core.RelayErrorDetailReloadInProgress{OperationID: operationID})
+		return 0, &refusal
 	}
 	if hold.HarnessRestarted {
 		return InPlaceHarnessRestartAlreadyRestarted, nil
