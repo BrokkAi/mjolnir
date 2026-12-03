@@ -3299,7 +3299,9 @@ func parseTOMLDocument(text string) (map[string]any, error) {
 }
 
 // decodeRawTOMLDocument is the document as BurntSushi/toml decodes it, with
-// toml's "TOML parse error" wording.
+// toml's "TOML parse error" wording. toml's Display also prints the source
+// line with a caret under the column; this text leaves that snippet out, and
+// messages from BurntSushi's own parser are its wording, not toml's.
 func decodeRawTOMLDocument(text string) (map[string]any, error) {
 	var document map[string]any
 	if _, err := DecodeTOML(text, &document); err != nil {

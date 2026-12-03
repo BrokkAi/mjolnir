@@ -6,6 +6,7 @@
 package core
 
 import (
+	"errors"
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
@@ -16,9 +17,18 @@ import (
 // position, before anything is decoded into v. Those additions are a
 // local time or date-time without seconds, the `\e` and `\xHH` escapes, and
 // an inline table with a newline, a comment or a trailing comma.
+//
+// toml parses in document order and reports the first error it meets, so a
+// syntax error ahead of the TOML 1.1 construct is reported instead of it.
 func DecodeTOML(text string, v any) (toml.MetaData, error) {
-	if err := tomlSpec10Violation(text); err != nil {
-		return toml.MetaData{}, err
+	if violation := tomlSpec10Violation(text); violation != nil {
+		var document map[string]any
+		_, err := toml.Decode(text, &document)
+		var earlier toml.ParseError
+		if errors.As(err, &earlier) && earlier.Position.Start < violation.Position.Start {
+			return toml.MetaData{}, err
+		}
+		return toml.MetaData{}, *violation
 	}
 	return toml.Decode(text, v)
 }
@@ -37,12 +47,12 @@ type tomlSpecScanner struct {
 	text string
 	at   int
 	// violation is the first TOML 1.1 construct found, if any.
-	violation error
+	violation *toml.ParseError
 }
 
 // tomlSpec10Violation is the first TOML 1.1-only construct in text, as a
 // toml.ParseError with toml_edit's message and position, or nil.
-func tomlSpec10Violation(text string) error {
+func tomlSpec10Violation(text string) *toml.ParseError {
 	scanner := &tomlSpecScanner{text: text}
 	scanner.document()
 	return scanner.violation
@@ -59,7 +69,7 @@ func (s *tomlSpecScanner) refuse(offset int, message string) bool {
 	}
 	// toml_edit counts the column in characters.
 	column := utf8.RuneCountInString(s.text[lineStart:min(offset, len(s.text))]) + 1
-	s.violation = toml.ParseError{
+	s.violation = &toml.ParseError{
 		Message:  message,
 		Position: toml.Position{Line: line, Col: column, Start: offset, Len: 1},
 		Line:     line,

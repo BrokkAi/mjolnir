@@ -61,6 +61,10 @@ func TestTOML11SyntaxIsRefusedWhereToml08RefusesIt(t *testing.T) {
 			t.Fatalf("%q decoded %v before the refusal", refusal.text, document)
 		}
 	}
+	// toml 0.8.2's Display adds the source line and a caret under the
+	// column after the position line ("  |\n1 | a = 07:32\n  |          ^");
+	// the Go text keeps only the position and the message, a known
+	// difference.
 	_, err := TOMLTableFromStr("a = 07:32\n")
 	if err == nil || err.Error() != "TOML parse error at line 1, column 10\ninvalid time" {
 		t.Fatalf("%v", err)
@@ -87,6 +91,36 @@ func TestTOML11SyntaxIsRefusedWhereToml08RefusesIt(t *testing.T) {
 		var document map[string]any
 		if _, err := DecodeTOML(text, &document); err != nil {
 			t.Fatalf("%q: %v", text, err)
+		}
+	}
+}
+
+// No Rust counterpart: toml 0.8.2 parses in document order, so an error
+// ahead of a TOML 1.1 construct is the one reported. The first two lines are
+// what toml 0.8.2 reported for those inputs ("invalid integer" on line 1, a
+// duplicate key on line 2); the messages are BurntSushi's own.
+func TestAnEarlierTOMLErrorIsReportedAheadOfTOML11Syntax(t *testing.T) {
+	cases := []struct {
+		text string
+		line int
+	}{
+		{"a = 1__2\nb = 07:32\n", 1},
+		{"a = 1\na = 2\nb = 07:32\n", 2},
+		// The TOML 1.1 construct is the first error.
+		{"a = 07:32\nb = 1__2\n", 1},
+	}
+	for _, c := range cases {
+		var document map[string]any
+		_, err := DecodeTOML(c.text, &document)
+		var parseError toml.ParseError
+		if !errors.As(err, &parseError) {
+			t.Fatalf("%q was accepted or failed otherwise: %v", c.text, err)
+		}
+		if parseError.Position.Line != c.line {
+			t.Fatalf("%q: %q at line %d, want line %d", c.text, parseError.Message, parseError.Position.Line, c.line)
+		}
+		if document != nil {
+			t.Fatalf("%q decoded %v", c.text, document)
 		}
 	}
 }
