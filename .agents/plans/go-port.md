@@ -164,6 +164,8 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 - Observation: DSH native-log relocation recompresses with klauspost/compress zstd at the default level; the bytes differ from Rust's libzstd output, and both decode to the same content (since c05057c56's batch). Known difference; nothing compares the compressed bytes.
 
+- Observation: the mj-claude server's web_fetch converts pages with Go libraries (`github.com/JohannesKaufmann/html-to-markdown/v2`, `github.com/jaytaylor/html2text`) where Rust uses htmd and html2text, and the output differs on realistic pages (page title dropped, bullets, link URLs appended, tables flattened or drawn differently, escaping). Decided 2026-12-03 (coordinator, the owner being away; the owner can override): keep the Go libraries and treat the formatting as a known difference, because the text only goes to the model and nothing else reads it; fix only what can corrupt text (the private-use placeholder clash). Cron schedules are different: they decide when jobs run, so the Go port matches croner 4.0.3 exactly instead of using gronx.
+
 - Observation: mj-core needed declarations before bodies; clap orders options by declaration index and shows current env values; cobra sorts commands and adds `help`/`completion` unless told not to. (Kept from the first slice.)
 
 
