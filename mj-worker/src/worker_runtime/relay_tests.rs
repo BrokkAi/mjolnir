@@ -11472,20 +11472,33 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     let (ordinal, digest) = current();
 
     let started = tokio::time::Instant::now();
-    let quiet = unix::wait_for_change(&relay, None, None, &feed, &mut 0, ordinal, Some(&digest))
-        .await
-        .unwrap();
+    let quiet = unix::wait_for_change(
+        &relay,
+        None,
+        None,
+        &feed,
+        &mut 0,
+        &mut 0,
+        false,
+        ordinal,
+        Some(&digest),
+    )
+    .await
+    .unwrap();
     assert_eq!(observed(quiet), (ordinal, digest.clone(), false));
     assert_eq!(started.elapsed(), mj_core::relay::RELAY_CHANGE_WAIT_BOUND);
 
     let started = tokio::time::Instant::now();
     let mut guardian_generation = 0;
+    let mut git_ref_generation = 0;
     let wait = unix::wait_for_change(
         &relay,
         None,
         None,
         &feed,
         &mut guardian_generation,
+        &mut git_ref_generation,
+        false,
         ordinal,
         Some(&digest),
     );
@@ -11505,9 +11518,19 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     assert_ne!(changed_digest, digest);
     assert_eq!(started.elapsed(), std::time::Duration::from_secs(1));
 
-    let stale = unix::wait_for_change(&relay, None, None, &feed, &mut 0, ordinal, Some(&digest))
-        .await
-        .unwrap();
+    let stale = unix::wait_for_change(
+        &relay,
+        None,
+        None,
+        &feed,
+        &mut 0,
+        &mut 0,
+        false,
+        ordinal,
+        Some(&digest),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         observed(stale).0,
         ordinal + 1,
@@ -11519,6 +11542,7 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     let (ordinal, digest) = current();
     let started = tokio::time::Instant::now();
     let mut second_guardian_generation = 0;
+    let mut second_git_ref_generation = 0;
     let (first, second) = tokio::join!(
         unix::wait_for_change(
             &relay,
@@ -11526,6 +11550,8 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
             None,
             &feed,
             &mut guardian_generation,
+            &mut git_ref_generation,
+            false,
             ordinal,
             Some(&digest)
         ),
@@ -11535,6 +11561,8 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
             None,
             &feed,
             &mut second_guardian_generation,
+            &mut second_git_ref_generation,
+            false,
             ordinal,
             Some(&digest)
         ),
