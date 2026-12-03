@@ -186,9 +186,14 @@ func (r *DurableRelay) checkpointMailboxReadText(barrierCommandID string, cut *c
 		// without payloads, so the worker supplies the prompt of each one
 		// its queue holds, from the same cut as the mailbox.
 		wakePrompts := map[string][]json.RawMessage{}
-		for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-			dispatch := r.snapshot.Dispatches[commandID]
-			if !core.RelayCommandIsQueueEntry(dispatch.Command) || !core.CarriesMailboxWake(commandID) {
+		// Only the current queue: Dispatches also keeps settled commands.
+		for _, queued := range r.snapshot.QueuedPrompts {
+			commandID := queued.CommandID
+			if !core.CarriesMailboxWake(commandID) {
+				continue
+			}
+			dispatch, ok := r.snapshot.Dispatches[commandID]
+			if !ok {
 				continue
 			}
 			prompt, ok := core.RelayCommandPromptBlocks(dispatch.Command)
