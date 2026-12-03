@@ -744,6 +744,84 @@ func publishedDashboard() *DashboardState {
 	return dashboard
 }
 
+// The daemon keeps publishing an Important entry until it has saved the
+// receipt this client already holds; a card for a conversation the user is
+// reading must not appear in that gap, and a republished stale card must not
+// bring it back.
+func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
+	entry := func(ordinal uint64, kind core.NotificationKind, at int64) core.NotificationStackEntry {
+		return core.NotificationStackEntry{
+			CompletedAtMs:    at,
+			CompletedOrdinal: ordinal,
+			Kind:             kind,
+			Message:          core.EntryMessageNone{},
+		}
+	}
+	cards := func() *core.SnapshotMap[string, client.NotificationCard] {
+		published := core.NewSnapshotMap[string, client.NotificationCard]()
+		published.Insert("i1", client.NotificationCard{
+			SinceMs:   10,
+			Badge:     core.NotificationKindImportant,
+			Entries:   []core.NotificationStackEntry{entry(7, core.NotificationKindImportant, 10)},
+			Dismissal: core.NotificationDismissalReadThrough{Value: 7},
+			Holder:    nil,
+			Form:      nil,
+		})
+		published.Insert("q1", client.NotificationCard{
+			SinceMs: 10,
+			Badge:   core.NotificationKindNeedsInput,
+			Entries: []core.NotificationStackEntry{
+				entry(4, core.NotificationKindImportant, 10),
+				entry(9, core.NotificationKindNeedsInput, 20),
+			},
+			Dismissal: core.NotificationDismissalStack{Revision: 9},
+			Holder:    nil,
+			Form:      nil,
+		})
+		return &published
+	}
+	type shownCard struct {
+		sessionID string
+		entries   int
+		sinceMs   int64
+	}
+	shown := func(dashboard *DashboardState) []shownCard {
+		var result []shownCard
+		for _, entry := range dashboard.notificationEntries() {
+			if entry.published == nil {
+				t.Fatalf("%s has no published card", entry.sessionID)
+			}
+			result = append(result, shownCard{entry.sessionID, len(entry.published.Entries), entry.published.SinceMs})
+		}
+		return result
+	}
+	dashboard := notificationsPaneDashboard()
+	dashboard.SetNotificationCards(cards())
+	if got, want := shown(dashboard), []shownCard{{"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+		t.Fatalf("shown %+v, want %+v", got, want)
+	}
+
+	// The user reads both conversations; the receipts reach this client
+	// first.
+	state := *dashboard.state.Get()
+	i1 := state.Sessions.GetMut("i1")
+	i1.ViewedThroughEventOrdinal = 7
+	q1 := state.Sessions.GetMut("q1")
+	q1.ViewedThroughEventOrdinal = 5
+	dashboard.SetState(state)
+	expected := []shownCard{{"q1", 1, 20}}
+	if got := shown(dashboard); !slices.Equal(got, expected) {
+		t.Fatalf("the read Important entry is gone, the NeedsInput entry stays, and since_ms follows the entry that stays: %+v", got)
+	}
+
+	// The daemon has not saved the receipt yet and republishes the old cards.
+	dashboard.SetNotificationCards(cards())
+	dashboard.SetState(state)
+	if got := shown(dashboard); !slices.Equal(got, expected) {
+		t.Fatalf("shown %+v, want %+v", got, expected)
+	}
+}
+
 func anyLineContains(lines []string, needle string) bool {
 	return slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, needle) })
 }
@@ -992,13 +1070,12 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		SessionID: "q1",
 		Target:    core.NotificationDismissalStack{Revision: 52},
 	})
-	dashboard.HandleKey(altKey('s'))
-	bounded := requireReadRequest(t, dashboard.WantedNotificationMessage())
-	if bounded.SessionID != "i1" {
-		t.Fatalf("bounded session %q", bounded.SessionID)
-	}
-	if !reflect.DeepEqual(bounded.Source, NotificationReadSource(NotificationReadSourceThrough{Value: 8})) {
-		t.Fatalf("bounded source %#v", bounded.Source)
+	// The read dismissal advanced the local receipt past the card's entry,
+	// so its card is gone before the daemon withdraws it.
+	for _, entry := range dashboard.notificationEntries() {
+		if entry.sessionID == "i1" {
+			t.Fatal("i1's card is still shown after the read dismissal")
+		}
 	}
 
 	empty := core.NewSnapshotMap[string, client.NotificationCard]()
