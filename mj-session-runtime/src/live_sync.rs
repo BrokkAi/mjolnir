@@ -45,11 +45,14 @@ pub(crate) struct Manifest {
 pub(crate) struct ManifestFile {
     pub path: String,
     pub sync_type: SyncType,
-    pub identity: Option<String>,
+    pub inode: Option<String>,
     /// Relative to the session mirror directory.
     pub storage: PathBuf,
     pub len: u64,
-    pub sha256: String,
+    /// Whole-file hash for immutable files; append logs use chunk_hashes.
+    pub sha256: Option<String>,
+    pub chunk_hashes: Vec<String>,
+    pub tail_sha256: Option<String>,
     pub page_size: Option<u32>,
     pub page_hashes: Vec<String>,
 }
@@ -66,14 +69,14 @@ pub(crate) fn known_files(published: Option<&Manifest>) -> Vec<KnownFile> {
         .map(|f| KnownFile {
             path: f.path.clone(),
             sync_type: f.sync_type,
-            identity: f.identity.clone(),
+            inode: f.inode.clone(),
             state: match f.sync_type {
                 SyncType::AppendLog | SyncType::CompressedAppendLog => KnownFileState::Append {
                     len: f.len,
-                    prefix_sha256: f.sha256.clone(),
+                    tail_sha256: f.tail_sha256.clone().expect("append log has a tail hash"),
                 },
                 SyncType::WholeFile => KnownFileState::Whole {
-                    sha256: f.sha256.clone(),
+                    sha256: f.sha256.clone().expect("whole file has a hash"),
                 },
                 SyncType::SqlitePages => KnownFileState::Pages {
                     page_size: f.page_size.expect("SQLite manifest has a page size"),
@@ -142,6 +145,8 @@ async fn hash_file(
         if used == 0 {
             break;
         }
+        #[cfg(test)]
+        let _ = LOG_HASH_READ_BYTES.try_with(|v| v.set(v.get() + used as u64));
         if page_size.is_some() {
             ensure!(used == size, "incomplete SQLite page");
             pages.push(mj_core::hex::lower_hex(Sha256::digest(&buf[..used])));
@@ -149,6 +154,48 @@ async fn hash_file(
         hash.update(&buf[..used]);
     }
     Ok((mj_core::hex::lower_hex(hash.finalize()), pages))
+}
+// Only the final partial chunk can change when a published log grows.
+#[cfg(test)]
+tokio::task_local! { static LOG_HASH_READ_BYTES: std::cell::Cell<u64>; }
+
+async fn log_integrity(
+    path: &Path,
+    len: u64,
+    previous_len: u64,
+    old_hashes: &[String],
+    cancel: &CancellationToken,
+) -> Result<(Vec<String>, String)> {
+    let full_chunks = (previous_len / CHUNK) as usize;
+    ensure!(
+        old_hashes.len() == previous_len.div_ceil(CHUNK) as usize,
+        "invalid published chunk hashes"
+    );
+    let mut hashes = old_hashes[..full_chunks].to_vec();
+    let mut file = tokio::fs::File::open(path).await?;
+    file.seek(std::io::SeekFrom::Start(full_chunks as u64 * CHUNK))
+        .await?;
+    let mut remaining = len - full_chunks as u64 * CHUNK;
+    let mut buf = vec![0; CHUNK as usize];
+    while remaining > 0 {
+        ensure!(!cancel.is_cancelled(), "sync cancelled");
+        let n = remaining.min(CHUNK) as usize;
+        file.read_exact(&mut buf[..n]).await?;
+        #[cfg(test)]
+        let _ = LOG_HASH_READ_BYTES.try_with(|v| v.set(v.get() + n as u64));
+        hashes.push(mj_core::hex::lower_hex(Sha256::digest(&buf[..n])));
+        remaining -= n as u64;
+    }
+    let tail_len = len.min(64 * 1024) as usize;
+    file.seek(std::io::SeekFrom::Start(len - tail_len as u64))
+        .await?;
+    file.read_exact(&mut buf[..tail_len]).await?;
+    #[cfg(test)]
+    let _ = LOG_HASH_READ_BYTES.try_with(|v| v.set(v.get() + tail_len as u64));
+    Ok((
+        hashes,
+        mj_core::hex::lower_hex(Sha256::digest(&buf[..tail_len])),
+    ))
 }
 // Linux filesystems can clone extents without rewriting a large database.
 #[cfg(target_os = "linux")]
@@ -255,7 +302,7 @@ pub(crate) async fn materialize_generation(
                     .map(|f| SyncFile {
                         path: f.path.clone(),
                         sync_type: f.sync_type,
-                        identity: f.identity.clone(),
+                        inode: f.inode.clone(),
                         delta: SyncFileDelta::Unchanged,
                     }),
             );
@@ -282,10 +329,12 @@ pub(crate) async fn materialize_generation(
         let mut f = ManifestFile {
             path: item.path.clone(),
             sync_type: item.sync_type,
-            identity: item.identity.clone(),
+            inode: item.inode.clone(),
             storage: PathBuf::new(),
             len: 0,
-            sha256: String::new(),
+            sha256: None,
+            chunk_hashes: Vec::new(),
+            tail_sha256: None,
             page_size: None,
             page_hashes: Vec::new(),
         };
@@ -297,7 +346,7 @@ pub(crate) async fn materialize_generation(
                     "sync type changed for unchanged file"
                 );
                 f = old.clone();
-                f.identity = item.identity.clone();
+                f.inode = item.inode.clone();
                 if !matches!(
                     item.sync_type,
                     SyncType::AppendLog | SyncType::CompressedAppendLog
@@ -348,7 +397,16 @@ pub(crate) async fn materialize_generation(
                 output.sync_all().await?;
                 f.storage = relative;
                 f.len = *len;
-                f.sha256 = sha256.clone();
+                if matches!(
+                    item.sync_type,
+                    SyncType::AppendLog | SyncType::CompressedAppendLog
+                ) {
+                    let (hashes, tail) = log_integrity(&path, *len, 0, &[], cancel).await?;
+                    f.chunk_hashes = hashes;
+                    f.tail_sha256 = Some(tail);
+                } else {
+                    f.sha256 = Some(sha256.clone());
+                }
             }
             SyncFileDelta::Append {
                 from,
@@ -392,7 +450,10 @@ pub(crate) async fn materialize_generation(
                 tokio::fs::remove_file(staging).await?;
                 f.storage = old.storage.clone();
                 f.len = *to;
-                f.sha256 = hash_file(&path, None, cancel).await?.0;
+                let (hashes, tail) =
+                    log_integrity(&path, *to, *from, &old.chunk_hashes, cancel).await?;
+                f.chunk_hashes = hashes;
+                f.tail_sha256 = Some(tail);
             }
             SyncFileDelta::Pages {
                 page_size,
@@ -455,7 +516,7 @@ pub(crate) async fn materialize_generation(
                 let (hash, hashes) = hash_file(&path, Some(*page_size), cancel).await?;
                 f.storage = relative;
                 f.len = u64::from(*page_size) * u64::from(*page_count);
-                f.sha256 = hash;
+                f.sha256 = Some(hash);
                 f.page_size = Some(*page_size);
                 f.page_hashes = hashes;
             }
@@ -534,7 +595,7 @@ mod tests {
             files: vec![SyncFile {
                 path: "native/test".into(),
                 sync_type,
-                identity: Some("inode".into()),
+                inode: Some("inode".into()),
                 delta,
             }],
             worker_fields_ordinal: 1,
@@ -603,8 +664,83 @@ mod tests {
             known_files(Some(&next.manifest))[0].state,
             KnownFileState::Append {
                 len: 12,
-                prefix_sha256: digest(b"before after")
+                tail_sha256: digest(b"before after")
             }
+        );
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_append_reads_only_changed_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = vec![42; CHUNK as usize * 8 + 12_345];
+        let old = whole(dir.path(), &data, None).await;
+        let offset = data.len();
+        data.extend(vec![17; CHUNK as usize + 91]);
+        let delta = answer(
+            SyncFileDelta::Append {
+                from: offset as u64,
+                to: data.len() as u64,
+                range_sha256: digest(&data[offset..]),
+            },
+            SyncType::AppendLog,
+        );
+        LOG_HASH_READ_BYTES
+            .scope(std::cell::Cell::new(0), async {
+                let next = materialize_generation(
+                    dir.path(),
+                    Some(&old.manifest),
+                    &delta,
+                    "test".into(),
+                    &mut Source(data.clone()),
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+                let read = LOG_HASH_READ_BYTES.with(std::cell::Cell::get);
+                assert!(
+                    read <= CHUNK + (data.len() - offset) as u64 + 64 * 1024,
+                    "read {read} bytes"
+                );
+                let file = &next.manifest.files[0];
+                let expected: Vec<_> = data.chunks(CHUNK as usize).map(digest).collect();
+                assert_eq!(file.chunk_hashes, expected);
+                assert_eq!(
+                    file.tail_sha256.as_deref(),
+                    Some(digest(&data[data.len() - 65536..]).as_str())
+                );
+            })
+            .await;
+    }
+    #[tokio::test]
+    async fn live_sync_materialize_tail_crosses_chunk_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = vec![5; CHUNK as usize * 2];
+        let old = whole(dir.path(), &data, None).await;
+        data.extend_from_slice(b"new");
+        let delta = answer(
+            SyncFileDelta::Append {
+                from: CHUNK * 2,
+                to: data.len() as u64,
+                range_sha256: digest(b"new"),
+            },
+            SyncType::AppendLog,
+        );
+        let next = materialize_generation(
+            dir.path(),
+            Some(&old.manifest),
+            &delta,
+            "test".into(),
+            &mut Source(data.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            next.manifest.files[0].chunk_hashes,
+            data.chunks(CHUNK as usize).map(digest).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            next.manifest.files[0].tail_sha256.as_deref(),
+            Some(digest(&data[data.len() - 65536..]).as_str())
         );
     }
     #[tokio::test]
