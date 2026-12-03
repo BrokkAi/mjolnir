@@ -24,8 +24,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// startClaudeMCPService starts a service with its own cron file lock (Rust's
-// test-only start_claude_mcp_service).
+// startClaudeMCPService starts a service for a test (Rust's test-only
+// start_claude_mcp_service).
 func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
 	return claudeMCPStartService(workerRoot, cwd, environment, harness, relay, dispatchWake)
 }
