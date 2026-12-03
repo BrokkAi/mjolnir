@@ -104,7 +104,7 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	beginOperation(w.path)
 	value, operationErr := operation(conn)
-	next, err := finishOperation(conn, previous)
+	next, err := finishOperation(conn, previous, sessionsRootFor(w.path))
 	if err != nil {
 		detail := fmt.Sprintf("database publication failed after %s; a commit may have occurred, do not replay this mutation: %v", label, err)
 		w.committed.SendReplace(CommittedPublication{Err: detail})
@@ -401,7 +401,7 @@ func startDatabaseWriterAt(path string, installGlobally bool) (*DatabaseWriterOw
 		return nil, err
 	}
 	observedRevision := state.revision
-	initial, err := committedStateBootstrap(connection)
+	initial, err := committedStateBootstrap(connection, sessionsRootFor(path))
 	if err != nil {
 		_ = connection.Close()
 		return nil, err

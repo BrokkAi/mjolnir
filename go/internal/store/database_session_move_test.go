@@ -112,7 +112,7 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := insertSession(tx, &source); err != nil {
+	if err := insertSession(tx, &source, configuredSessionsRoot()); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -849,7 +849,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 		}
 	}
 	applyRequests()
-	retained, err := loadSessionWith(writer, stale.ID)
+	retained, err := loadSessionWith(writer, stale.ID, configuredSessionsRoot())
 	if err != nil || retained == nil {
 		t.Fatalf("load retained: %v, %v", retained, err)
 	}
@@ -865,7 +865,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 	selection.ClearResourceAllocation = true
 	selection.AdditionalMounts = &[]core.AdditionalMount{}
 	applyRequests()
-	changed, err := loadSessionWith(writer, stale.ID)
+	changed, err := loadSessionWith(writer, stale.ID, configuredSessionsRoot())
 	if err != nil || changed == nil {
 		t.Fatalf("load changed: %v, %v", changed, err)
 	}

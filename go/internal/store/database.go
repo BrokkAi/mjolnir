@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -56,7 +58,7 @@ func TestSession(id, bundle string) core.SessionRecord {
 		ViewedThroughEventOrdinal: 7,
 		LastCheckpointError:       &lastCheckpointError,
 		Checkpoint: &core.CheckpointMetadata{
-			ArchivePath:   "/srv/fixture/sessions/test.hel.zip",
+			ArchivePath:   filepath.Join(os.TempDir(), "fixture", "sessions", "test.hel.zip"),
 			Sha256:        strings.Repeat("a", 64),
 			CreatedAt:     "2026-08-12T01:00:00Z",
 			EventFrontier: 6,

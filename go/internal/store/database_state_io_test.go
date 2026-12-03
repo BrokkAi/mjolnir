@@ -41,14 +41,14 @@ func TestSingleSessionReadIncludesRelatedRowsAndIgnoresUnrelatedInvalidRecords(t
 		t.Fatal(err)
 	}
 	defer snapshot.Rollback()
-	selected, err := loadSessionWith(snapshot, "selected")
+	selected, err := loadSessionWith(snapshot, "selected", configuredSessionsRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if selected == nil || !reflect.DeepEqual(*selected, expected) {
 		t.Fatalf("selected = %#v, want %#v", selected, expected)
 	}
-	missing, err := loadSessionWith(snapshot, "missing")
+	missing, err := loadSessionWith(snapshot, "missing", configuredSessionsRoot())
 	if err != nil {
 		t.Fatal(err)
 	}

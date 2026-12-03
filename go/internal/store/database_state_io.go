@@ -321,10 +321,10 @@ func LoadStateFrom(path string) (core.StateState, error) {
 		return core.StateState{}, err
 	}
 	defer connection.Rollback()
-	return loadStateWith(connection)
+	return loadStateWith(connection, sessionsRootFor(path))
 }
 
-func loadStateWith(connection Queryer) (core.StateState, error) {
+func loadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
 	state := core.NewStateState()
 	if err := connection.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").
 		Scan(&state.OperatorPresence.Away, &state.OperatorPresence.Revision); err != nil {
@@ -479,7 +479,7 @@ func loadStateWith(connection Queryer) (core.StateState, error) {
 	if err := loadMounts(connection, &state); err != nil {
 		return core.StateState{}, err
 	}
-	if err := loadCheckpoints(connection, &state); err != nil {
+	if err := loadCheckpoints(connection, &state, sessionsRoot); err != nil {
 		return core.StateState{}, err
 	}
 	history, err := readMountHistory(connection)
@@ -656,7 +656,7 @@ func SaveStateTo(path string, state *core.StateState) error {
 				return fmt.Errorf("session %s was already associated with workspace %s, not %s", session.ID, existing.workspaceID, session.WorkspaceID)
 			}
 		}
-		if err := insertSession(tx, session); err != nil {
+		if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
 			return err
 		}
 	}
@@ -1018,11 +1018,11 @@ func parseMaterializedExecution(execution string, runningStartedAtMs *int64) (co
 // insertSession writes every field of a session, including the ones other
 // writers own. Only a flow that authors the whole record — creation, import,
 // resume, or orphan adoption — may use this.
-func insertSession(tx *sql.Tx, session *core.SessionRecord) error {
-	return insertSessionWithParent(tx, session, nil)
+func insertSession(tx *sql.Tx, session *core.SessionRecord, sessionsRoot string) error {
+	return insertSessionWithParent(tx, session, nil, sessionsRoot)
 }
 
-func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *string) error {
+func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *string, sessionsRoot string) error {
 	previousError, err := previousSessionError(tx, session.ID)
 	if err != nil {
 		return err
@@ -1193,7 +1193,7 @@ func insertSessionWithParent(tx *sql.Tx, session *core.SessionRecord, parent *st
 	if err := replaceMounts(tx, session.ID, session.AdditionalMounts); err != nil {
 		return err
 	}
-	if err := replaceCheckpoint(tx, session); err != nil {
+	if err := replaceCheckpoint(tx, session, sessionsRoot); err != nil {
 		return err
 	}
 	if err := recordSessionFaultTransition(tx, session, previousError); err != nil {
@@ -1326,20 +1326,21 @@ func replaceTargetsWithParent(tx *sql.Tx, session *core.SessionRecord, parent *s
 	return nil
 }
 
-// sessionsRoot is the managed archive directory for the store behind
-// connection: the `sessions/` directory beside the database file, as
-// dataDirFrom derives the tool details root. In-memory databases have no
-// data directory. The file is SQLite's name for the main database (Rust's
-// Connection::path).
-func sessionsRoot(connection Queryer) (string, bool, error) {
-	var file string
-	if err := connection.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&file); err != nil {
-		return "", false, err
-	}
-	if file == "" {
-		return "", false, nil
-	}
-	return filepath.Join(dataDirFrom(file), "sessions"), true, nil
+// sessionsRootFor is the managed archive directory for the store at dbPath:
+// the `sessions/` directory beside the database file, derived from the path
+// the store was opened with, as dataDirFrom derives the tool details root.
+// SQLite's own name for the database file is absolute and normalized, so it
+// never matches the sessions directory writers store when the data
+// directory is relative or reached through a symlink.
+func sessionsRootFor(dbPath string) string {
+	return filepath.Join(dataDirFrom(dbPath), "sessions")
+}
+
+// configuredSessionsRoot is the root for the process's configured store,
+// for callers that run on the daemon's writer or reader, which are opened
+// at DatabasePath().
+func configuredSessionsRoot() string {
+	return sessionsRootFor(DatabasePath())
 }
 
 // encodeCheckpointArchivePath stores a direct child of sessionsRoot as its
@@ -1356,53 +1357,26 @@ func encodeCheckpointArchivePath(path, sessionsRoot string) string {
 }
 
 // decodeCheckpointArchivePath is the inverse of encodeCheckpointArchivePath.
-// A bare file name joins onto sessionsRoot; an absolute path is returned
-// unchanged; any other relative value is corrupt and rejected.
-func decodeCheckpointArchivePath(stored, sessionsRoot string) (string, error) {
-	if filepath.IsAbs(stored) {
-		return stored, nil
-	}
+// A bare file name joins onto sessionsRoot. Every other value, absolute or
+// not, is returned as stored (the pre-revision-160 behavior): a legacy value
+// must never fail the whole state load, and resume rejects a non-absolute
+// archive for that one session.
+func decodeCheckpointArchivePath(stored, sessionsRoot string) string {
 	if name, ok := core.HostPathSingleNormal(stored); ok {
-		return filepath.Join(sessionsRoot, name), nil
+		return filepath.Join(sessionsRoot, name)
 	}
-	return "", fmt.Errorf("checkpoint archive path %s is neither absolute nor a bare file name", stored)
+	return stored
 }
 
-// checkpointArchiveBlob encodes a path for a session_checkpoints row
-// written through connection.
-func checkpointArchiveBlob(connection Queryer, path string) ([]byte, error) {
-	root, ok, err := sessionsRoot(connection)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
-		return pathToBlob(encodeCheckpointArchivePath(path, root)), nil
-	}
-	return pathToBlob(path), nil
-}
-
-// checkpointArchiveFromBlob decodes a stored archive path against the
-// sessions root (ok is false for a database with no data directory).
-func checkpointArchiveFromBlob(root string, ok bool, blob []byte) (string, error) {
-	stored := blobToPath(blob)
-	switch {
-	case ok:
-		return decodeCheckpointArchivePath(stored, root)
-	case filepath.IsAbs(stored):
-		return stored, nil
-	}
-	return "", fmt.Errorf("checkpoint archive path %s is relative in a database with no data directory", stored)
+// checkpointArchiveBlob encodes a path for a session_checkpoints row.
+func checkpointArchiveBlob(path, sessionsRoot string) []byte {
+	return pathToBlob(encodeCheckpointArchivePath(path, sessionsRoot))
 }
 
 // relativizeCheckpointArchivePaths is migration 160: rewrite managed
 // absolute archive paths to bare file names. The table holds one small row
-// per suspended session. Rows outside `sessions/` and in-memory databases
-// are left alone.
-func relativizeCheckpointArchivePaths(connection Queryer) error {
-	root, ok, err := sessionsRoot(connection)
-	if err != nil || !ok {
-		return err
-	}
+// per suspended session. Rows outside `sessions/` are left alone.
+func relativizeCheckpointArchivePaths(connection Queryer, sessionsRoot string) error {
 	type storedRow struct {
 		sessionID string
 		stored    string
@@ -1428,7 +1402,7 @@ func relativizeCheckpointArchivePaths(connection Queryer) error {
 	}
 	rows.Close()
 	for _, row := range stored {
-		if encoded := encodeCheckpointArchivePath(row.stored, root); encoded != row.stored {
+		if encoded := encodeCheckpointArchivePath(row.stored, sessionsRoot); encoded != row.stored {
 			if _, err := connection.Exec("UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
 				row.sessionID, pathToBlob(encoded)); err != nil {
 				return err
@@ -1438,15 +1412,12 @@ func relativizeCheckpointArchivePaths(connection Queryer) error {
 	return nil
 }
 
-func replaceCheckpoint(tx *sql.Tx, session *core.SessionRecord) error {
+func replaceCheckpoint(tx *sql.Tx, session *core.SessionRecord, sessionsRoot string) error {
 	if _, err := tx.Exec("DELETE FROM session_checkpoints WHERE session_id = ?1", session.ID); err != nil {
 		return err
 	}
 	if checkpoint := session.Checkpoint; checkpoint != nil {
-		archive, err := checkpointArchiveBlob(tx, checkpoint.ArchivePath)
-		if err != nil {
-			return err
-		}
+		archive := checkpointArchiveBlob(checkpoint.ArchivePath, sessionsRoot)
 		if _, err := tx.Exec(`INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier)
              VALUES (?1, ?2, ?3, ?4, ?5)`,
 			session.ID, archive, checkpoint.Sha256, checkpoint.CreatedAt, checkpoint.EventFrontier); err != nil {
@@ -1803,12 +1774,12 @@ func loadMountsSelected(connection Queryer, state *core.StateState, id *string) 
 	return nil
 }
 
-func loadCheckpoints(connection Queryer, state *core.StateState) error {
-	return loadCheckpointsSelected(connection, state, nil)
+func loadCheckpoints(connection Queryer, state *core.StateState, sessionsRoot string) error {
+	return loadCheckpointsSelected(connection, state, nil, sessionsRoot)
 }
 
-func loadCheckpointsSelected(connection Queryer, state *core.StateState, id *string) error {
-	checkpoints, err := readCheckpoints(connection, id)
+func loadCheckpointsSelected(connection Queryer, state *core.StateState, id *string, sessionsRoot string) error {
+	checkpoints, err := readCheckpoints(connection, id, sessionsRoot)
 	if err != nil {
 		return err
 	}
@@ -1844,7 +1815,7 @@ func LoadSessionCheckpoints() ([]SessionCheckpointRow, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	return readCheckpoints(reader, nil)
+	return readCheckpoints(reader, nil, configuredSessionsRoot())
 }
 
 func LoadSessionCheckpoint(id string) (*core.CheckpointMetadata, error) {
@@ -1853,23 +1824,19 @@ func LoadSessionCheckpoint(id string) (*core.CheckpointMetadata, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	checkpoints, err := readCheckpoints(reader, &id)
+	checkpoints, err := readCheckpoints(reader, &id, configuredSessionsRoot())
 	if err != nil || len(checkpoints) == 0 {
 		return nil, err
 	}
 	return &checkpoints[len(checkpoints)-1].Checkpoint, nil
 }
 
-func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, error) {
+func readCheckpoints(connection Queryer, id *string, sessionsRoot string) ([]SessionCheckpointRow, error) {
 	predicate := ""
 	var arguments []any
 	if id != nil {
 		predicate = " WHERE session_id=?1"
 		arguments = append(arguments, *id)
-	}
-	root, hasRoot, err := sessionsRoot(connection)
-	if err != nil {
-		return nil, err
 	}
 	rows, err := connection.Query("SELECT session_id, archive_path, sha256, created_at, event_frontier FROM session_checkpoints"+predicate, arguments...)
 	if err != nil {
@@ -1891,9 +1858,7 @@ func readCheckpoints(connection Queryer, id *string) ([]SessionCheckpointRow, er
 			return nil, err
 		}
 		var checkpoint core.CheckpointMetadata
-		if checkpoint.ArchivePath, err = checkpointArchiveFromBlob(root, hasRoot, archivePath); err != nil {
-			return nil, err
-		}
+		checkpoint.ArchivePath = decodeCheckpointArchivePath(blobToPath(archivePath), sessionsRoot)
 		if checkpoint.Sha256, err = sqlRowText(row, 2); err != nil {
 			return nil, err
 		}
@@ -2203,14 +2168,14 @@ func ReadDurableSessionRecord(id string) (*core.SessionRecord, error) {
 		return nil, err
 	}
 	defer snapshot.Rollback()
-	return loadSessionWith(snapshot, id)
+	return loadSessionWith(snapshot, id, configuredSessionsRoot())
 }
 
-func loadSessionWith(connection Queryer, id string) (*core.SessionRecord, error) {
-	return loadSessionInternedWith(connection, id, newSessionInterns())
+func loadSessionWith(connection Queryer, id string, sessionsRoot string) (*core.SessionRecord, error) {
+	return loadSessionInternedWith(connection, id, newSessionInterns(), sessionsRoot)
 }
 
-func loadSessionInternedWith(connection Queryer, id string, interns *sessionInterns) (*core.SessionRecord, error) {
+func loadSessionInternedWith(connection Queryer, id string, interns *sessionInterns, sessionsRoot string) (*core.SessionRecord, error) {
 	record, err := func() (*core.SessionRecord, error) {
 		rows, err := connection.Query(sessionQuery+" WHERE s.session_id=?1", id)
 		if err != nil {
@@ -2237,7 +2202,7 @@ func loadSessionInternedWith(connection Queryer, id string, interns *sessionInte
 	if err := loadMountsSelected(connection, &state, &id); err != nil {
 		return nil, err
 	}
-	if err := loadCheckpointsSelected(connection, &state, &id); err != nil {
+	if err := loadCheckpointsSelected(connection, &state, &id, sessionsRoot); err != nil {
 		return nil, err
 	}
 	if err := state.Validate(); err != nil {

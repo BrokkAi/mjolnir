@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -585,7 +586,7 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
 			return err
 		}
 		defer tx.Rollback()
-		if err := insertSession(tx, &updated); err != nil {
+		if err := insertSession(tx, &updated, configuredSessionsRoot()); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -763,6 +764,12 @@ func liveSessions(t testing.TB, database string, sessions [][2]string) {
 }
 
 // session is the store tests' session record (database.rs test_session).
+// fixtureArchive is a platform-absolute archive path outside every test data
+// directory.
+func fixtureArchive(name string) string {
+	return filepath.Join(os.TempDir(), "fixture", "sessions", name+".hel.zip")
+}
+
 func session(id, bundle string) core.SessionRecord {
 	return TestSession(id, bundle)
 }

@@ -699,7 +699,8 @@ func verifySchemaOnce(path string, connection *Connection) error {
 	}
 	// Holding the lock across the ladder keeps two first opens of the same
 	// database from running the additive migration steps against each other.
-	if err := migrateSchema(connection); err != nil {
+	root := sessionsRootFor(path)
+	if err := migrateSchema(connection, &root); err != nil {
 		return err
 	}
 	state, err = readSchemaState(connection)
@@ -1656,7 +1657,10 @@ func migrateTranscriptMetadataV153(connection *Connection) error {
 	return nil
 }
 
-func migrateSchema(connection *Connection) error {
+// migrateSchema migrates the store. sessionsRoot is the managed archive
+// directory derived from the path the store was opened with; nil for
+// databases with no data directory.
+func migrateSchema(connection *Connection, sessionsRoot *string) error {
 	state, err := readSchemaState(connection)
 	if err != nil {
 		return err
@@ -4633,8 +4637,10 @@ func migrateSchema(connection *Connection) error {
 				return err
 			}
 			defer transaction.Rollback()
-			if err := relativizeCheckpointArchivePaths(transaction); err != nil {
-				return err
+			if sessionsRoot != nil {
+				if err := relativizeCheckpointArchivePaths(transaction, *sessionsRoot); err != nil {
+					return err
+				}
 			}
 			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 160 WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at)

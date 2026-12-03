@@ -71,7 +71,7 @@ func TestTargetAccessSurvivesLifecycleUpdatesAndChangesWithTheTarget(t *testing.
 	dtEqual(t, string(dtJSON(t, loadedRecord.Project)), projectJSON)
 	dtEqual(t, string(dtJSON(t, loadedRecord.TargetRuntime)), runtimeJSON)
 	interns := dtMust(sessionInternsFromState(&loaded))
-	refreshed := dtMust(loadSessionInternedWith(dtOpenReader(t, database), record.ID, interns))
+	refreshed := dtMust(loadSessionInternedWith(dtOpenReader(t, database), record.ID, interns, configuredSessionsRoot()))
 	dtTrue(t, refreshed != nil)
 	dtTrue(t, loadedRecord.Project == refreshed.Project, "the project snapshot is shared, not copied")
 	dtTrue(t, loadedRecord.TargetRuntime == refreshed.TargetRuntime, "the target runtime is shared, not copied")

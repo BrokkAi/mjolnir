@@ -477,7 +477,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 		{"absent", nil, true},
 	} {
 		record := session(c.id, "project")
-		schemaTestMust(t, insertSession(transaction, &record))
+		schemaTestMust(t, insertSession(transaction, &record, configuredSessionsRoot()))
 		schemaTestExec(t, transaction, `UPDATE sessions SET subagents = ?2, supervisors = ?3 WHERE session_id = ?1`, c.id, c.policy, c.enabled)
 		schemaTestExec(t, transaction, `INSERT INTO supervisor_preference(profile_id, enabled) VALUES (?1, ?2)`, c.id, c.enabled)
 		if c.policy != nil {
@@ -490,17 +490,17 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
              BEGIN SELECT RAISE(ABORT, 'fixture revision 152 boundary'); END;`)
 	schemaTestMust(t, transaction.Commit())
 
-	schemaTestMustFail(t, migrateSchema(connection), "the interrupted migration")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted migration")
 	before := schemaTestState(t, connection)
 	schemaTestExpectState(t, before, 151, 151)
-	previous, err := loadStateWith(connection)
+	previous, err := loadStateWith(connection, configuredSessionsRoot())
 	schemaTestMust(t, err)
 	if policy := schemaTestSession(t, previous, "mjolnir").Subagents; policy == nil ||
 		policy.Mode != core.SubagentPolicyMjolnir || policy.Orchestrators {
 		t.Fatalf("revision 151 policy %#v", policy)
 	}
 	schemaTestExec(t, connection, "DROP TRIGGER interrupt_152")
-	err = migrateSchema(connection)
+	err = migrateSchema(connection, nil)
 	if err == nil || !strings.Contains(err.Error(), "fixture revision 152 boundary") {
 		t.Fatalf("migration to the boundary: %v", err)
 	}
@@ -508,7 +508,7 @@ func TestSchema152FoldsOnlyMjolnirPoliciesAndFencesRevision151(t *testing.T) {
 	schema := schemaTestState(t, connection)
 	schemaTestExpectState(t, schema, 152, 152)
 	schemaTestMustFail(t, schema.ensureSupportedBy(151), "a revision-151 build")
-	state, err := loadStateWith(connection)
+	state, err := loadStateWith(connection, configuredSessionsRoot())
 	schemaTestMust(t, err)
 	migrated := schemaTestSession(t, state, "mjolnir").Subagents
 	if migrated == nil || migrated.Mode != core.SubagentPolicyMjolnir || !migrated.Orchestrators {
@@ -560,14 +560,14 @@ func TestUnknownHarnessSurvivesMigrationAndSnapshotSave(t *testing.T) {
 	connection := schemaTestOpen(t, path)
 	schemaTestMust(t, createBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_harness BEFORE INSERT ON schema_migrations WHEN NEW.version > 125 BEGIN SELECT RAISE(ABORT, 'boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestExec(t, connection, `DROP TRIGGER stop_harness;
         INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('kept','project','now');
         INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at) VALUES ('kept','kept','codex','codex','target','stopped','now');
         CREATE INDEX harness_fixture_index ON sessions(title);
         CREATE TRIGGER harness_external_trigger AFTER UPDATE ON session_contexts BEGIN SELECT count(*) FROM sessions; END;
         CREATE TRIGGER harness_fixture_trigger AFTER UPDATE OF title ON sessions BEGIN SELECT 1; END;`)
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	schemaTestExec(t, connection, `UPDATE sessions SET harness_kind='future-harness'; INSERT INTO hidden_native_sessions VALUES ('future-harness','native','now');`)
 	snapshot := func() []any {
 		return schemaTestRowValues(t, connection, "SELECT * FROM sessions WHERE session_id='kept'")
@@ -602,7 +602,7 @@ func TestTerminalDraftMigrationPreservesArchivesAndAdmitsTombstones(t *testing.T
 	schemaTestMust(t, createBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_terminal_drafts BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > 122 BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, connection)
 	if version := schemaTestInt(t, connection, "PRAGMA user_version"); version != 122 {
 		t.Fatalf("revision %d", version)
@@ -616,7 +616,7 @@ func TestTerminalDraftMigrationPreservesArchivesAndAdmitsTombstones(t *testing.T
                      draft_id,workspace_id,session_id,source,owner_pid,saved_at,text,recovered_at
                  ) VALUES ('archive','workspace','session','terminal',123,'then','old archive','recovered');`)
 
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 
 	var text, recoveredAt string
 	var ownerPID int64
@@ -641,7 +641,7 @@ func TestNitroTargetKindMigrationKeepsRowsAdmitsTheKindAndRaisesTheFloor(t *test
 	schemaTestMust(t, createBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_nitro BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > 123 BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, connection)
 	released := schemaTestState(t, connection)
 	schemaTestExpectState(t, released, 123, 123)
@@ -666,7 +666,7 @@ func TestNitroTargetKindMigrationKeepsRowsAdmitsTheKindAndRaisesTheFloor(t *test
                      VALUES ('lease', 'environment', 'apple', 'ssh-apple-container', 'mac.example.test', 'mj-apple', 'target');
                  UPDATE environments SET target_lease_id = 'lease' WHERE environment_id = 'environment';`)
 
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 
 	var kind, host, resource string
 	var borrowed sql.NullString
@@ -718,7 +718,7 @@ func TestRemovedPlanReviewTablesRaiseTheFloorAndPreserveTurnReviews(t *testing.T
 	schemaTestMust(t, createBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_removal BEFORE INSERT ON schema_migrations
              WHEN NEW.version > 94 BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, connection)
 	released := schemaTestState(t, connection)
 	schemaTestExpectState(t, released, 94, 92)
@@ -728,7 +728,7 @@ func TestRemovedPlanReviewTablesRaiseTheFloorAndPreserveTurnReviews(t *testing.T
                  VALUES ('kept','Keep my work','codex','codex','local','error','now');
              INSERT INTO turn_review_state(session_id,baselines,reviewed_through_ordinal)
                  VALUES ('kept','{"/repo":"tree"}',42);`)
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
 	schemaTestMustFail(t, state.ensureSupportedBy(minimumCompatibleVersion-1), "the previous floor")
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
@@ -746,7 +746,7 @@ func TestRemovedPlanReviewTablesRaiseTheFloorAndPreserveTurnReviews(t *testing.T
 		t.Fatalf("revisions %v", revisions)
 	}
 	fresh := schemaTestOpen(t, ":memory:")
-	schemaTestMust(t, migrateSchema(fresh))
+	schemaTestMust(t, migrateSchema(fresh, nil))
 	if upgraded, created := schemaTestTables(t, connection), schemaTestTables(t, fresh); !reflect.DeepEqual(upgraded, created) {
 		t.Fatalf("upgraded schema differs from a fresh one:\n%v\n%v", upgraded, created)
 	}
@@ -769,21 +769,21 @@ func TestRemovedPlanReviewTablesRaiseTheFloorAndPreserveTurnReviews(t *testing.T
 func TestRestartIntentSchemaMatchesForFreshAndUpgradedStores(t *testing.T) {
 	directory := t.TempDir()
 	fresh := schemaTestOpen(t, filepath.Join(directory, "fresh.sqlite3"))
-	schemaTestMust(t, migrateSchema(fresh))
+	schemaTestMust(t, migrateSchema(fresh, nil))
 
 	upgraded := schemaTestOpen(t, filepath.Join(directory, "upgraded.sqlite3"))
 	schemaTestMust(t, createBaselineSchema(upgraded))
 	schemaTestExec(t, upgraded, `CREATE TRIGGER stop_before_restart_migration BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > 82
                  BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(upgraded), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(upgraded, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, upgraded)
 	schemaTestExec(t, upgraded, `INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('kept','project','now');
              INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at)
                  VALUES ('kept','Keep my work','codex','codex','podman','closing','now');
              INSERT INTO session_restart_intents(session_id,operation_id,phase,updated_at,checkpoint_sha256,checkpoint_started)
                  VALUES ('kept','restart-kept','stopping','now','sealed-sha',1);`)
-	schemaTestMustFail(t, migrateSchema(upgraded), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(upgraded, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, upgraded)
 	var operation, sha string
 	schemaTestRow(t, upgraded, `SELECT operation_id,checkpoint_sha256 FROM session_restart_intents WHERE session_id='kept'`, nil, &operation, &sha)
@@ -794,7 +794,7 @@ func TestRestartIntentSchemaMatchesForFreshAndUpgradedStores(t *testing.T) {
 	if revision := schemaTestState(t, upgraded).revision; revision != 82 {
 		t.Fatalf("revision %d", revision)
 	}
-	schemaTestMust(t, migrateSchema(upgraded))
+	schemaTestMust(t, migrateSchema(upgraded, nil))
 
 	upgradedSchema := schemaTestState(t, upgraded)
 	if schemaTestFloor(upgradedSchema) != minimumCompatibleVersion {
@@ -827,7 +827,7 @@ func TestDefaultTitleOverrideRepairRunsOnceAndPreservesManualNames(t *testing.T)
 	connection := schemaTestOpen(t, ":memory:")
 	schemaTestMust(t, createBaselineSchema(connection))
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_repair BEFORE INSERT ON schema_migrations WHEN NEW.version=112 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, connection)
 	schemaTestExec(t, connection, "DROP TRIGGER stop_repair;")
 	projectDirectory := "/work/repo/.mj/clones/session-id/"
@@ -854,7 +854,7 @@ func TestDefaultTitleOverrideRepairRunsOnceAndPreservesManualNames(t *testing.T)
 		schemaTestExec(t, connection, `INSERT INTO sessions(session_id,title,session_title_override,harness_kind,last_profile,target_template_id,state,updated_at,project_directory) VALUES (?1,?2,?3,'codex','fake','local','error','now',?4)`, c.id, c.title, c.manual, directory)
 	}
 	schemaTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','project','task','{}');`)
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	type override struct {
 		id     string
 		manual *string
@@ -899,7 +899,7 @@ func TestDefaultTitleOverrideRepairRunsOnceAndPreservesManualNames(t *testing.T)
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestExec(t, connection, `UPDATE sessions SET session_title_override=title WHERE session_id='bundle'`)
 	before := overrides()
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	if after := overrides(); !reflect.DeepEqual(after, before) {
 		t.Fatalf("a second repair changed overrides: %v", after)
 	}
@@ -922,7 +922,7 @@ func assertDivergentHistoryUpgrades(t *testing.T, revisionNumber int64, projectH
              CREATE TRIGGER stop_at_revision BEFORE INSERT ON schema_migrations
                  WHEN NEW.version > `+revision+`
                  BEGIN SELECT RAISE(ABORT,'fixture migration boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestRollbackIfOpen(t, connection)
 	schemaTestExec(t, connection, "DROP TRIGGER stop_at_revision")
 	if found := schemaTestState(t, connection).revision; found != revisionNumber {
@@ -938,7 +938,7 @@ func assertDivergentHistoryUpgrades(t *testing.T, revisionNumber int64, projectH
 	if interrupt {
 		schemaTestExec(t, connection, `CREATE TRIGGER interrupt_reconciliation BEFORE INSERT ON schema_migrations
                  WHEN NEW.version=69 BEGIN SELECT RAISE(ABORT,'interrupted reconciliation'); END;`)
-		schemaTestMustFail(t, migrateSchema(connection), "the interrupted reconciliation")
+		schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted reconciliation")
 		schemaTestMust(t, connection.Close())
 		connection := schemaTestOpen(t, path)
 		if found := schemaTestState(t, connection).revision; found != 68 {
@@ -1045,7 +1045,7 @@ func TestEc2MoveOwnershipUpgradeIsAtomicAndPreservesExistingMoves(t *testing.T) 
                  VALUES('source','existing-move','{"operation_id":"existing-move"}');
              CREATE TRIGGER stop_ec2_move_migration BEFORE INSERT ON schema_migrations
              WHEN NEW.version=71 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(old), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(old, nil), "the migration to the boundary")
 	state := schemaTestState(t, old)
 	schemaTestExpectState(t, state, 70, 69)
 	schemaTestExec(t, old, "DROP TRIGGER stop_ec2_move_migration")
@@ -1097,7 +1097,7 @@ func TestTitleMigrationCapsOldTitlesPreservesShortTitlesAndIsCompatible(t *testi
 	for _, c := range titles {
 		schemaTestExec(t, old, `UPDATE sessions SET acp_session_title=?2 WHERE session_id=?1`, c.id, c.title)
 	}
-	schemaTestMustFail(t, migrateSchema(old), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(old, nil), "the migration to the boundary")
 	upgraded := old
 	state := schemaTestState(t, upgraded)
 	schemaTestExpectState(t, state, 70, 69)
@@ -1136,7 +1136,7 @@ func TestInterruptedTitleMigrationRollsBackTitlesAndRevision(t *testing.T) {
 	schemaTestExec(t, old, "UPDATE sessions SET acp_session_title=?1", original)
 	schemaTestExec(t, old, `CREATE TRIGGER stop_title_migration BEFORE INSERT ON schema_migrations
              WHEN NEW.version=70 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(old), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(old, nil), "the migration to the boundary")
 	if revision := schemaTestState(t, old).revision; revision != 69 {
 		t.Fatalf("revision %d", revision)
 	}
@@ -1410,7 +1410,7 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
                  WHEN NEW.version > `+revision+`
                  BEGIN SELECT RAISE(ABORT, 'fixture migration boundary'); END;`)
 		schemaTestMust(t, migrateToBaseline(connection))
-		schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+		schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 		schemaTestMust(t, connection.Close())
 		connection = schemaTestOpen(t, path)
 		if found := schemaTestInt(t, connection, "PRAGMA user_version"); found != revisionNumber {
@@ -1495,7 +1495,7 @@ func TestRevision77MakesPromptOrdinalsNullableAndPreservesHistory(t *testing.T) 
 	path := filepath.Join(directory, "mj.sqlite3")
 	connection := schemaTestOpen(t, path)
 	schemaTestMust(t, createBaselineSchema(connection))
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
                      VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
@@ -1566,7 +1566,7 @@ func TestAccountingMigrationPreservesUsageAndChangesItsDeletionOwner(t *testing.
             CREATE TRIGGER stop_before_accounting BEFORE INSERT ON schema_migrations WHEN NEW.version=67
             BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;`)
 	schemaTestMust(t, migrateToBaseline(connection))
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestExec(t, connection, `ROLLBACK; DROP TRIGGER stop_before_accounting;
             INSERT INTO session_turn_usage VALUES ('old-session','turn',7,1,'{"command_id":"turn","completed_ordinal":7,"completed_at_ms":100,"outcome":{"kind":"completed","stop_reason":"EndTurn"}}');
             INSERT INTO session_provider_cost VALUES ('old-session','{"amount":1}');`)
@@ -1650,14 +1650,24 @@ func checkpointSession(id, archive string) core.SessionRecord {
 
 func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision159(t *testing.T) {
 	directory := t.TempDir()
-	path := filepath.Join(directory, "mj.sqlite3")
-	sessions := filepath.Join(directory, "sessions")
-	external := "/srv/elsewhere/external.hel.zip"
+	// Writers store the configured `data_dir/sessions`, so the store must
+	// derive its root from the path it was opened with. Go's filepath.Join
+	// cleans the path where Rust's join is lexical, so the store is opened
+	// through the raw non-normalized path and the writer-side root is the
+	// cleaned join, as SessionsDir builds it.
+	schemaTestMust(t, os.Mkdir(filepath.Join(directory, "lexical"), 0o755))
+	separator := string(filepath.Separator)
+	dataDir := directory + separator + "lexical" + separator + ".."
+	path := dataDir + separator + "mj.sqlite3"
+	sessions := filepath.Join(dataDir, "sessions")
+	external := filepath.Join(os.TempDir(), "elsewhere", "external.hel.zip")
+	legacy := filepath.Join("sessions", "legacy.hel.zip")
 	nested := filepath.Join(sessions, "nested", "deep.hel.zip")
 	for _, row := range []struct{ id, archive string }{
 		{"managed", filepath.Join(sessions, "managed.hel.zip")},
 		{"external", external},
 		{"nested", nested},
+		{"legacy", legacy},
 	} {
 		schemaTestSaveSession(t, path, checkpointSession(row.id, row.archive))
 	}
@@ -1701,6 +1711,11 @@ func TestRevision160RelativizesOnlyManagedCheckpointArchivesAndRefusesRevision15
 	if got := archive("nested"); got != nested {
 		t.Fatalf("nested archive %q", got)
 	}
+	// A legacy relative multi-component value loads as stored; it never
+	// fails the whole state load. Resume rejects it for that session.
+	if got := archive("legacy"); got != legacy {
+		t.Fatalf("legacy archive %q", got)
+	}
 }
 
 func TestCopiedDataDirectoryResolvesAndSwapsManagedCheckpointArchives(t *testing.T) {
@@ -1722,7 +1737,12 @@ func TestCopiedDataDirectoryResolvesAndSwapsManagedCheckpointArchives(t *testing
 		schemaTestMust(t, err)
 		schemaTestMust(t, os.WriteFile(filepath.Join(second, entry.Name()), data, 0o600))
 	}
-	secondDB := filepath.Join(second, "mj.sqlite3")
+	// The copy is opened through a non-normalized path, as a relative or
+	// symlinked MJ_DATA_DIR would be.
+	schemaTestMust(t, os.Mkdir(filepath.Join(second, "lexical"), 0o755))
+	separator := string(filepath.Separator)
+	secondData := second + separator + "lexical" + separator + ".."
+	secondDB := secondData + separator + "mj.sqlite3"
 	loaded, err := LoadStateFrom(secondDB)
 	schemaTestMust(t, err)
 	record, ok := loaded.Sessions.Get("moved")
@@ -1730,15 +1750,15 @@ func TestCopiedDataDirectoryResolvesAndSwapsManagedCheckpointArchives(t *testing
 		t.Fatal("the copied store lost the checkpoint")
 	}
 	moved := *record.Checkpoint
-	if want := filepath.Join(second, "sessions", "moved.hel.zip"); moved.ArchivePath != want {
+	if want := filepath.Join(secondData, "sessions", "moved.hel.zip"); moved.ArchivePath != want {
 		t.Fatalf("archive %q, want %q", moved.ArchivePath, want)
 	}
 
 	replacement := moved
-	replacement.ArchivePath = filepath.Join(second, "sessions", "swapped.hel.zip")
+	replacement.ArchivePath = filepath.Join(secondData, "sessions", "swapped.hel.zip")
 	replacement.Sha256 = strings.Repeat("b", 64)
 	connection := schemaTestWriter(t, secondDB)
-	swapped, err := replaceCheckpointArchiveIfCurrentOn(connection, "moved", moved.ArchivePath, moved.Sha256, &replacement)
+	swapped, err := replaceCheckpointArchiveIfCurrentOn(connection, "moved", moved.ArchivePath, moved.Sha256, &replacement, sessionsRootFor(secondDB))
 	schemaTestMust(t, err)
 	if !swapped {
 		t.Fatal("the swap did not match the copied row")
@@ -1932,7 +1952,7 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	if queuedDirectory != nil {
 		t.Fatalf("queued directory %q, want None", queuedDirectory)
 	}
-	loaded, err := loadSessionWith(upgraded, "managed")
+	loaded, err := loadSessionWith(upgraded, "managed", configuredSessionsRoot())
 	schemaTestMust(t, err)
 	if loaded == nil {
 		t.Fatal("the managed session is missing")
@@ -1975,7 +1995,7 @@ func TestRevision155PersistsStagedAwsProfileAndRefusesRevision154(t *testing.T) 
 	schemaTestIncompatible(t, state.ensureSupportedBy(154), minimumCompatibleVersion)
 	load := func() *string {
 		t.Helper()
-		record, err := loadSessionWith(upgraded, pinned.ID)
+		record, err := loadSessionWith(upgraded, pinned.ID, configuredSessionsRoot())
 		schemaTestMust(t, err)
 		if record == nil {
 			t.Fatal("the pinned session is missing")
@@ -2443,7 +2463,7 @@ func TestQuotaHistoryMigrationIsAtomicAndPreservesCompatibilityWithPreviousWrite
 	schemaTestExec(t, connection, `INSERT INTO quota_reset_cache VALUES ('account', '{"windows":[]}');
              CREATE TRIGGER fail_quota_history BEFORE INSERT ON schema_migrations WHEN NEW.version=103
                  BEGIN SELECT RAISE(ABORT,'quota history migration'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the interrupted migration")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted migration")
 	schemaTestExec(t, connection, "ROLLBACK; DROP TRIGGER fail_quota_history;")
 	if revision := schemaTestState(t, connection).revision; revision != 102 {
 		t.Fatalf("revision %d", revision)
@@ -2451,7 +2471,7 @@ func TestQuotaHistoryMigrationIsAtomicAndPreservesCompatibilityWithPreviousWrite
 	if schemaTestBool(t, connection, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='quota_history')`) {
 		t.Fatal("the interrupted migration left quota_history")
 	}
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	schema := schemaTestState(t, connection)
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestMust(t, schema.ensureSupportedBy(minimumCompatibleVersion))
@@ -2487,14 +2507,14 @@ func TestRestartHandoffMigrationPreservesLegacyIntentsAndRefusesOldRecovery(t *t
                  VALUES ('kept','restart-kept','stopping','now','sealed-sha',1);
              CREATE TRIGGER fail_restart_handoff BEFORE INSERT ON schema_migrations WHEN NEW.version=102
                  BEGIN SELECT RAISE(ABORT,'restart handoff migration'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the interrupted migration")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted migration")
 	schemaTestExec(t, connection, "ROLLBACK; DROP TRIGGER fail_restart_handoff;")
 	schema := schemaTestState(t, connection)
 	schemaTestExpectState(t, schema, 101, 101)
 	if schemaTestHasColumn(t, connection, "session_restart_intents", "handoff_json") {
 		t.Fatal("the interrupted migration added handoff_json")
 	}
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	schema = schemaTestState(t, connection)
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestMustFail(t, schema.ensureSupportedBy(101), "a revision-101 build")
@@ -2531,7 +2551,7 @@ func TestProfileSubagentPreferenceMigrationPreservesFallbackAndRefusesOldWriters
 			schemaTestExec(t, legacy, `CREATE TRIGGER fail_profile_preference_migration
                      BEFORE INSERT ON schema_migrations WHEN NEW.version=101
                      BEGIN SELECT RAISE(ABORT,'profile preference migration'); END;`)
-			schemaTestMustFail(t, migrateSchema(legacy), "the interrupted migration")
+			schemaTestMustFail(t, migrateSchema(legacy, nil), "the interrupted migration")
 			schemaTestExec(t, legacy, `ROLLBACK; DROP TRIGGER fail_profile_preference_migration;`)
 			interrupted := schemaTestState(t, legacy)
 			schemaTestExpectState(t, interrupted, 100, 100)
@@ -2539,7 +2559,7 @@ func TestProfileSubagentPreferenceMigrationPreservesFallbackAndRefusesOldWriters
 				t.Fatal("the interrupted migration added profile_id")
 			}
 		}
-		schemaTestMust(t, migrateSchema(legacy))
+		schemaTestMust(t, migrateSchema(legacy, nil))
 		schema := schemaTestState(t, legacy)
 		schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 		schemaTestMustFail(t, schema.ensureSupportedBy(100), "a revision-100 build")
@@ -2626,7 +2646,7 @@ func TestNativeAgentsAndUnstructuredInputRaiseTheStoreCompatibilityFloor(t *test
              UPDATE schema_compatibility SET minimum_compatible_version = 32;
              DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_restart_intents DROP COLUMN container_upgrade_json; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 38;
              COMMIT;`)
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	turnID := uint64(1)
@@ -2784,7 +2804,7 @@ func TestMoveCloseIntentMigrationPreservesOlderColumnWrites(t *testing.T) {
 	old := schemaTestOpen(t, path)
 	olderWrite(old, "source", "old-move")
 	schemaTestExec(t, old, `CREATE TRIGGER reject_close_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=133 BEGIN SELECT RAISE(ABORT,'injected migration failure'); END;`)
-	schemaTestMustFail(t, migrateSchema(old), "the interrupted migration")
+	schemaTestMustFail(t, migrateSchema(old, nil), "the interrupted migration")
 	schemaTestExpectState(t, schemaTestState(t, old), 132, 132)
 	if schemaTestHasColumn(t, old, "session_moves", "close_requested_operation_id") {
 		t.Fatal("the interrupted migration added the close intent")
@@ -3349,7 +3369,7 @@ func TestTurnProfileMigrationBackfillsLiveSessionsAndStaysCompatible(t *testing.
 	schemaTestMust(t, old.Close())
 	boundary := schemaTestOpen(t, path)
 	schemaTestExec(t, boundary, `CREATE TRIGGER released_boundary BEFORE INSERT ON schema_migrations WHEN NEW.version=95 BEGIN SELECT RAISE(ABORT,'released boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(boundary), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(boundary, nil), "the migration to the boundary")
 	schemaTestExec(t, boundary, "ROLLBACK")
 	upgraded := boundary
 	state := schemaTestState(t, upgraded)
@@ -3434,7 +3454,7 @@ func TestAFailedBaselineLeavesAnEmptyStoreThatARetryCreates(t *testing.T) {
 	// A table the baseline also creates makes its batch fail part way.
 	schemaTestExec(t, connection, "CREATE TABLE workspaces(conflict TEXT)")
 
-	err := migrateSchema(connection)
+	err := migrateSchema(connection, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "create baseline database schema") {
 		t.Fatalf("migration error %v", err)
@@ -3475,7 +3495,7 @@ func TestOperatorAwayMigrationRefusesPreviousReadersAndWriters(t *testing.T) {
 	stampSchemaVersion(t, path, 98)
 	connection := schemaTestOpen(t, path)
 	schemaTestExec(t, connection, `CREATE TRIGGER fail_away_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=99 BEGIN SELECT RAISE(ABORT,'away migration'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the interrupted migration")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted migration")
 	schemaTestExec(t, connection, "ROLLBACK; DROP TRIGGER fail_away_migration;")
 	before := schemaTestState(t, connection)
 	schemaTestExpectState(t, before, 98, 98)
@@ -3483,7 +3503,7 @@ func TestOperatorAwayMigrationRefusesPreviousReadersAndWriters(t *testing.T) {
 		t.Fatal("the interrupted migration added the frontier")
 	}
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_profile_preference BEFORE INSERT ON schema_migrations WHEN NEW.version=101 BEGIN SELECT RAISE(ABORT,'profile preference migration'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestExec(t, connection, `ROLLBACK; DROP TRIGGER stop_before_profile_preference;`)
 	revision100 := schemaTestState(t, connection)
 	schemaTestExpectState(t, revision100, 100, 100)
@@ -3491,12 +3511,12 @@ func TestOperatorAwayMigrationRefusesPreviousReadersAndWriters(t *testing.T) {
 		t.Fatal("the startup step trigger is missing")
 	}
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_before_stored_answers BEFORE INSERT ON schema_migrations WHEN NEW.version=113 BEGIN SELECT RAISE(ABORT,'stored answers migration'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestExec(t, connection, "ROLLBACK; DROP TRIGGER stop_before_stored_answers;")
 	beforeAnswers := schemaTestState(t, connection)
 	schemaTestExpectState(t, beforeAnswers, 112, 111)
 	schemaTestMust(t, beforeAnswers.ensureSupportedBy(112))
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	schema := schemaTestState(t, connection)
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, schema.ensureSupportedBy(112), minimumCompatibleVersion)
@@ -3529,7 +3549,7 @@ func TestQuestionFrontierMigrationIsAtomicAndPreservedByPreviousWriters(t *testi
 	stampSchemaVersion(t, path, 92)
 	connection = schemaTestOpen(t, path)
 	schemaTestExec(t, connection, `CREATE TRIGGER stop_question_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=94 BEGIN SELECT RAISE(ABORT,'question frontier fixture'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the interrupted migration")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the interrupted migration")
 	schemaTestExec(t, connection, "ROLLBACK; DROP TRIGGER stop_question_migration;")
 	if schemaTestHasColumn(t, connection, "materialized_sessions", "input_required_event_frontier") {
 		t.Fatal("the interrupted migration added the frontier")
@@ -3538,7 +3558,7 @@ func TestQuestionFrontierMigrationIsAtomicAndPreservedByPreviousWriters(t *testi
 		t.Fatalf("revision %d", revision)
 	}
 	schemaTestExec(t, connection, `CREATE TRIGGER released_boundary BEFORE INSERT ON schema_migrations WHEN NEW.version=95 BEGIN SELECT RAISE(ABORT,'released boundary'); END;`)
-	schemaTestMustFail(t, migrateSchema(connection), "the migration to the boundary")
+	schemaTestMustFail(t, migrateSchema(connection, nil), "the migration to the boundary")
 	schemaTestExec(t, connection, "ROLLBACK")
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, 94, 92)
@@ -3821,7 +3841,7 @@ func TestMigrationTuningGuardRestoresPragmasOnSuccessAndAbortedMigration(t *test
              PRAGMA user_version = 154;
              CREATE TRIGGER abort_v155 BEFORE INSERT ON schema_migrations WHEN NEW.version = 155
                  BEGIN SELECT RAISE(ABORT, 'injected failure'); END;`)
-	if err := migrateSchema(connection); err == nil {
+	if err := migrateSchema(connection, nil); err == nil {
 		t.Fatal("the injected failure did not fail the migration")
 	}
 	if !connection.isAutocommit() {
@@ -3839,7 +3859,7 @@ func TestMigrationTuningGuardRestoresPragmasOnSuccessAndAbortedMigration(t *test
 	// Removing the trigger and rerunning restores every PRAGMA including
 	// synchronous=FULL and temp_store.
 	schemaTestExec(t, connection, "DROP TRIGGER abort_v155; PRAGMA synchronous = FULL;")
-	schemaTestMust(t, migrateSchema(connection))
+	schemaTestMust(t, migrateSchema(connection, nil))
 	for _, check := range []struct {
 		name string
 		want int64
