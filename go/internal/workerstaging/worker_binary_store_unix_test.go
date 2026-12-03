@@ -1052,6 +1052,8 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 	if runtime.GOOS == "darwin" {
 		storeMust(t, os.WriteFile(filepath.Join(root, "bin/stat"),
 			[]byte("#!/bin/sh\nif [ \"$1\" = -c ] && [ \"$2\" = '%u:%g' ] && [ \"$3\" = -- ]; then shift 3; exec /usr/bin/stat -f '%u:%g' \"$@\"; fi\nexec /usr/bin/stat \"$@\"\n"), 0o755))
+		core.InstallFakeCommand(filepath.Join(root, "bin"), "chown",
+			"#!/bin/sh\nif [ \"$1\" = -R ] && [ \"$3\" = -- ]; then owner=$2; shift 3; exec /usr/sbin/chown -R -- \"$owner\" \"$@\"; fi\nexec /usr/sbin/chown \"$@\"\n")
 	}
 	id := "cccccccccccccccccccccccccccccccc"
 	containerID, err := core.ResourceName(id)
