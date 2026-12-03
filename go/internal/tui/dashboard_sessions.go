@@ -1776,7 +1776,7 @@ func (d *DashboardState) invalidateSessionPreflight() {
 	d.sessionPreflightGeneration++
 }
 
-func (d *DashboardState) ApplySuspendPreflight(preflight core.SuspendPreflight) DashboardAction {
+func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.SuspendPreflight) DashboardAction {
 	confirm, ok := d.mode.(ModeConfirm)
 	if !ok {
 		return DashboardActionNone{}
@@ -1785,7 +1785,7 @@ func (d *DashboardState) ApplySuspendPreflight(preflight core.SuspendPreflight) 
 	if !ok || suspend.Preflight != nil {
 		return DashboardActionNone{}
 	}
-	if suspend.SessionID != preflight.SessionID {
+	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
 		return DashboardActionNone{}
 	}
 	if !preflight.HasBlockers() && !preflight.HasWarnings() {
@@ -1810,13 +1810,12 @@ func (d *DashboardState) ApplySuspendPreflight(preflight core.SuspendPreflight) 
 }
 
 // DismissSuspendPreflight closes the suspend confirmation dialog if it is
-// still waiting on sessionID's preflight, leaving any unrelated modal
-// untouched.
-func (d *DashboardState) DismissSuspendPreflight(sessionID string) bool {
+// still waiting on this request.
+func (d *DashboardState) DismissSuspendPreflight(sessionID string, requestID uint64) bool {
 	matches := false
 	if confirm, ok := d.mode.(ModeConfirm); ok {
 		if suspend, ok := confirm.confirmation.(ConfirmationSuspendSession); ok {
-			matches = suspend.Preflight == nil && suspend.SessionID == sessionID
+			matches = suspend.Preflight == nil && suspend.SessionID == sessionID && suspend.RequestID == requestID
 		}
 	}
 	if matches {

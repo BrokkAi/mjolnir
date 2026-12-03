@@ -1014,14 +1014,16 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		}},
 	} {
 		dashboard := dashboardWithSession(runningSession())
+		requestID := uint64(1)
 		dialog := newConfirmDialog(ConfirmationSuspendSession{
 			SessionID:           "session-1",
+			RequestID:           requestID,
 			ChildWarningTitles:  []string{},
 			Preflight:           nil,
 			ViewingAllUntracked: false,
 		})
 		dashboard.mode = ModeConfirm{&dialog}
-		if action := dashboard.ApplySuspendPreflight(preflight.preflight); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		if action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 			t.Fatalf("%s: action %#v, want None", preflight.label, action)
 		}
 		lines := drawn(dashboard, 100, 28)

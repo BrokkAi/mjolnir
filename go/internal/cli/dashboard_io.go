@@ -554,6 +554,7 @@ type dashboardIoUpdateContainerUpgradePreview struct {
 
 type dashboardIoUpdateSuspendPreflight struct {
 	sessionID string
+	requestID uint64
 	preflight core.SuspendPreflight
 	err       error
 }

@@ -453,6 +453,7 @@ type ConfirmationCloseFailed struct {
 
 type ConfirmationSuspendSession struct {
 	SessionID string
+	RequestID uint64
 	// ChildWarningTitles lists the titles (or IDs) for the unfinished
 	// children in the preflight.
 	ChildWarningTitles  []string

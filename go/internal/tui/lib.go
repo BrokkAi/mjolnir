@@ -585,6 +585,7 @@ type DashboardActionRemoveBundle struct {
 
 type DashboardActionSuspendPreflight struct {
 	SessionID string
+	RequestID uint64
 }
 
 type DashboardActionSuspend struct {
@@ -1636,12 +1637,13 @@ type DashboardState struct {
 	// unreachableNotices is the unreachable-worker notice last shown for
 	// each session, so the notice can be withdrawn once the worker answers
 	// again.
-	unreachableNotices         map[string]string
-	modalClickTransition       *modalClickTransition
-	suppressModalRelease       bool
-	spinnerSavePending         bool
-	sessionPreflightGeneration uint64
-	wikiSearchGeneration       uint64
+	unreachableNotices            map[string]string
+	modalClickTransition          *modalClickTransition
+	suppressModalRelease          bool
+	spinnerSavePending            bool
+	sessionPreflightGeneration    uint64
+	nextSuspendPreflightRequestID uint64
+	wikiSearchGeneration          uint64
 	// nextMovePreparationRequestID is the monotonic identity for move
 	// preparation requests. This lives outside the wizard so a late reply
 	// cannot match a newly opened wizard.
