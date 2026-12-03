@@ -1470,7 +1470,28 @@ pub(super) fn collect_checkpoint_native_artifacts_with_reports(
         artifacts
     };
     artifacts.extend(native_state.collect(session, harness_home)?);
-    artifacts.extend(mj_core::attachment::AttachmentStore::worker(relay_root).archive_artifacts()?);
+    let (supplemental, omitted_reports) = collect_checkpoint_supplemental_artifacts(
+        relay_root,
+        harness_home,
+        workspace_root,
+        report_directories,
+    )?;
+    artifacts.extend(supplemental);
+    artifacts.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    artifacts.dedup_by(|left, right| left.relative_path == right.relative_path);
+    Ok((artifacts, omitted_reports))
+}
+
+/// Collect launch-scoped attachments, reports and project memory with the same
+/// selection and safety checks used by checkpoint archives.
+pub fn collect_checkpoint_supplemental_artifacts(
+    relay_root: &Path,
+    harness_home: &Path,
+    workspace_root: &Path,
+    report_directories: Option<&[PathBuf]>,
+) -> Result<(Vec<NativeArtifact>, CheckpointReportOmissions)> {
+    let mut artifacts =
+        mj_core::attachment::AttachmentStore::worker(relay_root).archive_artifacts()?;
     let launch_path = relay_root.join("launch.json");
     let launch = read_project_memory_checkpoint_endpoint(&launch_path);
     // Children share the parent's workspace; only the parent's checkpoint
@@ -1510,8 +1531,6 @@ pub(super) fn collect_checkpoint_native_artifacts_with_reports(
         Err(_error) if !launch_path.exists() => {}
         Err(error) => return Err(error.context("read project memory checkpoint endpoint")),
     }
-    artifacts.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    artifacts.dedup_by(|left, right| left.relative_path == right.relative_path);
     Ok((artifacts, omitted_reports))
 }
 
