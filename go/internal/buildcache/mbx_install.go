@@ -613,7 +613,7 @@ func canonicalHome(host CacheHost, executor core.CommandExecutor) (string, error
 	if err != nil {
 		return "", err
 	}
-	command := host.ShellCommand(`cd -- "$1" && pwd -P`, "hel-mbx-home", []string{home},
+	command := host.ShellCommand(`cd -- "$1" && pwd -P`, "hel-mbx-home", []string{core.Text(home)},
 		"resolve the container host's physical home directory")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -628,7 +628,11 @@ func canonicalHome(host CacheHost, executor core.CommandExecutor) (string, error
 		return "", fmt.Errorf("host home directory is not UTF-8: %w", err)
 	}
 	home = strings.TrimSpace(text)
-	if !filepath.IsAbs(home) {
+	absolute := filepath.IsAbs(home)
+	if !host.IsLocal() {
+		absolute = core.IsAbsolute(home)
+	}
+	if !absolute {
 		return "", errors.New("container host home is not an absolute path")
 	}
 	return home, nil
@@ -658,12 +662,12 @@ func hostArchitecture(host CacheHost, executor core.CommandExecutor) (string, er
 
 func destination(home string, existing *NativeMbx) (installDestination, error) {
 	if existing == nil {
-		return installDestination{supported: true, program: pathJoin(home, ".local/bin/mbx"), kind: MbxInstallKindInstall}, nil
+		return installDestination{supported: true, program: core.Join(home, ".local/bin/mbx"), kind: MbxInstallKindInstall}, nil
 	}
-	if !filepath.IsAbs(existing.Program) {
+	if !core.IsAbsolute(existing.Program) {
 		return installDestination{}, errors.New("native mbx probe returned a non-absolute path")
 	}
-	for _, directory := range []string{pathJoin(home, ".local/bin"), pathJoin(home, ".cargo/bin")} {
+	for _, directory := range []string{core.Join(home, ".local/bin"), core.Join(home, ".cargo/bin")} {
 		if _, ok := pathStripPrefix(existing.Program, directory); ok {
 			return installDestination{supported: true, program: existing.Program, kind: MbxInstallKindUpgrade}, nil
 		}
@@ -827,7 +831,7 @@ func LoginProfileDetails(host CacheHost, executor core.CommandExecutor) (*MbxPro
 }
 
 func inspectProfileSelection(host CacheHost, binaryDir string, executor core.CommandExecutor) (profileSelection, error) {
-	command := host.ShellCommand(profileScript, "hel-mbx-profile", []string{"preview", binaryDir},
+	command := host.ShellCommand(profileScript, "hel-mbx-profile", []string{"preview", core.Text(binaryDir)},
 		"resolve the host login profile for the mbx PATH block")
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -963,7 +967,7 @@ func selectionFromLines(lines []string) (profileSelection, error) {
 		return profileSelection{}, errors.New("profile selection returned no mbx shim directory")
 	}
 	shimDir := lines[2]
-	if !filepath.IsAbs(shimDir) {
+	if !core.IsAbsolute(shimDir) {
 		return profileSelection{}, fmt.Errorf("host selected a non-absolute mbx shim directory: %s", core.RustDebugString(shimDir))
 	}
 	if len(lines) > 3 {
@@ -986,7 +990,7 @@ func rustLines(text string) []string {
 }
 
 func validateProfileFile(file string) error {
-	if strings.HasPrefix(file, "~/") || filepath.IsAbs(file) {
+	if strings.HasPrefix(file, "~/") || core.IsAbsolute(file) {
 		return nil
 	}
 	return fmt.Errorf("host selected a non-absolute login profile path: %s", core.RustDebugString(file))
@@ -995,7 +999,7 @@ func validateProfileFile(file string) error {
 func profileDetails(selection *profileSelection, binaryDir string) MbxProfileDetails {
 	var manualPathLine, warning *string
 	if selection.shellKind == "unknown" {
-		directories := selection.shimDir + ":" + binaryDir
+		directories := core.Text(selection.shimDir) + ":" + core.Text(binaryDir)
 		line := "export PATH=" + shellQuote(directories) + "${PATH:+:$PATH}"
 		manualPathLine = &line
 		text := "Your login shell may not read ~/.profile. Add this PATH line to a startup file it reads:"
