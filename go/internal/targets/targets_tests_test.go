@@ -1035,6 +1035,58 @@ func TestBatchedPreflightParserKeepsMultilineAndNoisyProbeOutput(t *testing.T) {
 	}
 }
 
+func TestTheSharedPreflightProbeHelperFramesLargeNoisyOutputFromARealShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix only")
+	}
+	// Both streams exceed a pipe buffer, so a helper that wrote all of one
+	// before reading the other would deadlock here.
+	script := ProbeHelperSh + "probe big sh -c 'i=0; while [ $i -lt 4000 ]; do echo \"line $i of stdout padding padding\"; echo \"line $i of stderr padding padding\" >&2; i=$((i+1)); done; exit 7'\nprobe after true\nexit 0\n"
+	command := core.NewCommandSpec("sh", []string{"-c", script})
+	output, err := core.ProcessExecutor{}.Execute(&command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatal(output.Status)
+	}
+	if len(output.Stdout) <= 64*1024 {
+		t.Fatal(len(output.Stdout))
+	}
+
+	probes := ParseFramedProbes(output.Stdout, DefaultProbeFrames)
+
+	big, ok := probes["big"]
+	if !ok {
+		t.Fatalf("%v", probes)
+	}
+	if big.Status != 7 {
+		t.Fatal(big.Status)
+	}
+	stdout := preflightLines(preflightLossy(big.Stdout))
+	stderr := preflightLines(preflightLossy(big.Stderr))
+	if len(stdout) != 4000 {
+		t.Fatal(len(stdout))
+	}
+	if len(stderr) != 4000 {
+		t.Fatal(len(stderr))
+	}
+	if got := stdout[len(stdout)-1]; got != "line 3999 of stdout padding padding" {
+		t.Fatal(got)
+	}
+	if got := stderr[len(stderr)-1]; got != "line 3999 of stderr padding padding" {
+		t.Fatal(got)
+	}
+	after, ok := probes["after"]
+	if !ok || after.Status != 0 {
+		t.Fatalf("%v", probes)
+	}
+	// The Podman preflight is this helper plus its own probes.
+	if !strings.HasPrefix(SSHPodmanPreflightScript, "\n"+ProbeHelperSh) {
+		t.Fatalf("%q", SSHPodmanPreflightScript)
+	}
+}
+
 func TestManagedResourceIdentityArgsBuildContainerLabels(t *testing.T) {
 	instance := core.InstanceIdentity()
 	got := managedResourceIdentityArgs(managedResourceKindContainer, testSession)

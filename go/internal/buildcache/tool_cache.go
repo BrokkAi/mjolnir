@@ -74,7 +74,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	// A container shares these directories through a bind mount, which needs
 	// the host's own kernel. A bare session on a Mac runs on the Mac itself.
 	// Other hosts keep native defaults.
-	platform, err := host.Platform(executor)
+	platform, home, homeErr, err := host.PlatformAndHome(executor)
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +84,8 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 	default:
 		return nil, nil
 	}
-	home, err := host.Home(executor)
-	if err != nil {
-		return nil, err
+	if homeErr != nil {
+		return nil, homeErr
 	}
 	var directory string
 	if settings != nil && settings.ToolsDirectory != nil {
@@ -105,38 +104,46 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		}
 		nxDestination = core.Join(containerHome, ".nx")
 	}
-	for _, pair := range [][2]string{{directory, directory}, {nxHome, nxDestination}} {
-		directory, destination := pair[0], pair[1]
-		if container {
+	caches := [][2]string{{directory, directory}, {nxHome, nxDestination}}
+	// Both are checked before the host is touched.
+	if container {
+		for _, pair := range caches {
+			directory, destination := pair[0], pair[1]
 			for _, mount := range *mounts {
 				if pathStartsWith(mount.Destination, destination) || pathStartsWith(destination, mount.Destination) {
 					return nil, fmt.Errorf("an attached directory overlaps native build cache %s", directory)
 				}
 			}
 		}
-		command := host.Command([]string{"mkdir", "-p", "-m", "700", "--", directory}, "create shared native build cache")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return nil, err
-		}
-		if output.Status != 0 {
-			return nil, fmt.Errorf("create native build cache: %s", lossy(output.Stderr))
-		}
-		filesystems, err := targets.ProbeFilesystemTypes(host.SSH, []string{directory}, executor)
-		if err != nil {
-			return nil, err
-		}
-		if len(filesystems) == 0 {
-			return nil, errors.New("native cache filesystem probe returned no result")
-		}
-		if reason, ok := core.OverlayUnsupportedFilesystem(filesystems[0]); ok &&
+	}
+	sources := make([]string, 0, len(caches))
+	for _, pair := range caches {
+		sources = append(sources, pair[0])
+	}
+	create := append([]string{"mkdir", "-p", "-m", "700", "--"}, sources...)
+	command := host.Command(create, "create shared native build cache")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("create native build cache: %s", lossy(output.Stderr))
+	}
+	filesystems, err := targets.ProbeFilesystemTypes(host.SSH, sources, executor)
+	if err != nil {
+		return nil, err
+	}
+	for index, filesystem := range filesystems[:min(len(filesystems), len(caches))] {
+		if reason, ok := core.OverlayUnsupportedFilesystem(filesystem); ok &&
 			(reason == "network filesystem" || reason == "FUSE filesystem") {
-			return nil, fmt.Errorf("native build cache %s needs a local filesystem; configure build_cache.tools_directory on this machine", directory)
+			return nil, fmt.Errorf("native build cache %s needs a local filesystem; configure build_cache.tools_directory on this machine", caches[index][0])
 		}
-		if container {
+	}
+	if container {
+		for _, pair := range caches {
 			*mounts = append(*mounts, core.AdditionalMount{
-				Source:      directory,
-				Destination: destination,
+				Source:      pair[0],
+				Destination: pair[1],
 				Access:      core.MountAccessRw,
 			})
 		}

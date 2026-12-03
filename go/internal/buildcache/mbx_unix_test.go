@@ -5,8 +5,12 @@
 package buildcache
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -71,6 +75,216 @@ func TestNativeProbePrefersPathThenUserBinsAndCanonicalizesSymlinks(t *testing.T
 		t.Fatal(err)
 	}
 	if got := probe().Program; got != canonical(t, filepath.Join(cargoBin, "mbx")) {
+		t.Fatal(got)
+	}
+}
+
+// -- one SSH round trip per host -------------------------------------
+
+// fakeSSHHost is an SSH host that is a directory on this machine: its `HOME`,
+// its `mbx` and its `uname` are fakes, and every `ssh` command runs its
+// remote line in a real shell, exactly as the remote side would.
+type fakeSSHHost struct {
+	home     string
+	path     string
+	mu       sync.Mutex
+	recorded []string
+}
+
+func newFakeSSHHost(t *testing.T, config *string) *fakeSSHHost {
+	t.Helper()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	bin := filepath.Join(home, ".local/bin")
+	mkdirAll(t, bin)
+	fake := func(directory, name, body string) {
+		writeExecutable(t, filepath.Join(directory, name), "#!/bin/sh\n"+body+"\n")
+	}
+	fake(bin, "mbx", fmt.Sprintf(
+		"case \"$1\" in --version) echo 'mbx %s' ;; cache) echo '{\"version\":1,\"store\":\"%s/actions\"}' ;; esac",
+		MbxVersion, filepath.Join(root, "cache")))
+	tools := filepath.Join(root, "tools")
+	mkdirAll(t, tools)
+	fake(tools, "uname", "echo 'Linux x86_64'")
+	if config != nil {
+		mkdirAll(t, filepath.Join(home, ".config/mbx"))
+		if err := os.WriteFile(filepath.Join(home, ".config/mbx/config.toml"), []byte(*config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &fakeSSHHost{
+		// Only system directories, so this machine's own mbx stays out.
+		path: tools + ":/usr/bin:/bin",
+		home: home,
+	}
+}
+
+func (f *fakeSSHHost) purposes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.recorded)
+}
+
+func (f *fakeSSHHost) executor(t *testing.T) *funcExecutor {
+	return &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		f.mu.Lock()
+		f.recorded = append(f.recorded, command.Purpose)
+		f.mu.Unlock()
+		if command.Program != "ssh" {
+			t.Errorf("%+v", command)
+		}
+		// The last argument is the whole remote command line.
+		if len(command.Args) == 0 {
+			t.Fatal("ssh remote command")
+		}
+		remote := command.Args[len(command.Args)-1]
+		shell := core.NewCommandSpec("/bin/sh", []string{"-c", remote})
+		shell.ClearEnv = true
+		shell.Env = map[string]string{"PATH": f.path, "HOME": f.home}
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+}
+
+func TestAnSSHHostAnswersEveryDiscoveryQuestionInOneCommand(t *testing.T) {
+	isolated(t)
+	// Final newlines are the file's own and the container must get them.
+	// Larger than a pipe buffer, so the framed output crosses one.
+	config := strings.Repeat("# padding\n", 20_000) + "[gc]\nmax_total_size = \"90GB\"\n\n"
+	host := newFakeSSHHost(t, &config)
+	executor := host.executor(t)
+	cacheHost := sshHost()
+
+	facts, err := gatherHostFacts(cacheHost, discoveryScopeInspection, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform, err := facts.platform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if platform != HostPlatformLinux {
+		t.Fatal(platform)
+	}
+	native, err := facts.native()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if native == nil {
+		t.Fatal("the host's mbx is found")
+	}
+	if want := (NativeMbx{Program: canonical(t, filepath.Join(host.home, ".local/bin/mbx")), Version: MbxVersion}); *native != want {
+		t.Fatalf("got %#v, want %#v", *native, want)
+	}
+	directory, err := facts.cacheDirectory(native)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(directory) != "cache" {
+		t.Fatal(directory)
+	}
+	text, err := facts.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text == nil || *text != config {
+		t.Fatalf("config = %v", text)
+	}
+	if got := host.purposes(); !slices.Equal(got, []string{"discover the container host's build cache"}) {
+		t.Fatalf("%q", got)
+	}
+
+	// A host with no configuration file reports none rather than failing.
+	bare := newFakeSSHHost(t, nil)
+	facts, err = gatherHostFacts(cacheHost, discoveryScopeInspection, bare.executor(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err = facts.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != nil {
+		t.Fatal(*text)
+	}
+	if got := len(bare.purposes()); got != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestALaunchingSessionReadsTheHostsMbxAndConfigurationInOneCommand(t *testing.T) {
+	config := "cache_dir = \"/elsewhere\"\n[gc]\nmax_size = \"1GB\"\n"
+	host := newFakeSSHHost(t, &config)
+	target := &core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshPodman,
+		SSH:         &core.SshTarget{Destination: "builder@discover.test", SSHArgs: []string{}},
+		ContainerID: "session-container",
+	}
+	targetRoot := "/mnt/fast/mbx-cache/targets"
+	cache := &core.SessionBuildCache{
+		Host:       "ssh:builder@discover.test",
+		Directory:  "/mnt/fast/mbx-cache",
+		TargetRoot: &targetRoot,
+	}
+	configuration, native, err := NativeMbxAndConfigForContainer(target, cache, host.executor(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The host's `cache_dir` is pinned to the mounted one; other settings
+	// pass through.
+	var document map[string]any
+	if _, err := core.DecodeTOML(configuration, &document); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := document["cache_dir"].(string); !ok || got != "/mnt/fast/mbx-cache" {
+		t.Fatalf("%v", document["cache_dir"])
+	}
+	gc, _ := document["gc"].(map[string]any)
+	if got, ok := gc["max_size"].(string); !ok || got != "1GB" {
+		t.Fatalf("%v", document["gc"])
+	}
+	ready, ok := native.(NativeMbxLookupReady)
+	if !ok {
+		t.Fatalf("%#v", native)
+	}
+	if ready.Value.Version != MbxVersion {
+		t.Fatal(ready.Value.Version)
+	}
+	if got := host.purposes(); !slices.Equal(got, []string{"read the container host's mbx and its configuration"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestAHostWithoutMbxStillHandsOverItsConfigurationForALegacyContainer(t *testing.T) {
+	isolated(t)
+	config := "[gc]\nmax_size = \"1GB\"\n"
+	host := newFakeSSHHost(t, &config)
+	if err := os.Remove(filepath.Join(host.home, ".local/bin/mbx")); err != nil {
+		t.Fatal(err)
+	}
+	target := &core.TargetsTargetLocator{
+		Kind:        core.TargetsTargetLocatorSshDocker,
+		SSH:         &core.SshTarget{Destination: "builder@discover.test", SSHArgs: []string{}},
+		ContainerID: "session-container",
+	}
+	cache := &core.SessionBuildCache{
+		Host:      "ssh:builder@discover.test",
+		Directory: "/mnt/fast/mbx-cache",
+	}
+	configuration, native, err := NativeMbxAndConfigForContainer(target, cache, host.executor(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(configuration, "1GB") {
+		t.Fatal(configuration)
+	}
+	unavailable, ok := native.(NativeMbxLookupUnavailable)
+	if !ok {
+		t.Fatalf("%#v", native)
+	}
+	if !strings.Contains(unavailable.Value, "mbx is not installed on the container host") {
+		t.Fatal(unavailable.Value)
+	}
+	if got := len(host.purposes()); got != 1 {
 		t.Fatal(got)
 	}
 }

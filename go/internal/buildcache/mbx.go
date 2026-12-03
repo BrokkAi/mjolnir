@@ -72,8 +72,8 @@ type platformLimit struct {
 // its mbx with containers, or nil on Linux, where it can (Rust fn
 // platform_limit). A Mac runs mbx natively, so its own mbx is still found and
 // reported: bare sessions there use it.
-func platformLimitOf(host CacheHost, executor core.CommandExecutor) (*platformLimit, error) {
-	platform, err := host.Platform(executor)
+func platformLimitOf(facts *hostFacts) (*platformLimit, error) {
+	platform, err := facts.platform()
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func platformLimitOf(host CacheHost, executor core.CommandExecutor) (*platformLi
 	case HostPlatformWindows:
 		return &platformLimit{reason: windowsHost}, nil
 	}
-	native, err := ProbeNativeVersion(host, executor)
+	native, err := facts.native()
 	if err != nil {
 		return nil, err
 	}
@@ -115,24 +115,108 @@ type ResolvedBuildCache struct {
 	TargetRoot string
 }
 
-// resolution is one remembered host inspection: when it ran, and the
-// inspection or its failure text (Rust `(Instant, Result<Inspection,
-// String>)`).
-type resolution struct {
-	recorded   time.Time
+// resolutionAnswer is what an inspection answered, shared by everyone it is
+// handed to: the inspection, or its failure text (Rust `Answer`,
+// `Result<Arc<Inspection>, String>`).
+type resolutionAnswer struct {
 	inspection inspection
 	failure    *string
 }
 
-// resolutions caches host inspections, keyed by host and per-target
-// settings. An inspection runs several commands on the host, and a burst of
-// new sessions must not repeat them for each one. A failure is remembered
-// too, so a host that cannot answer is not re-probed by every session in that
-// burst.
+// resolution is one entry of resolutions: either an inspection someone is
+// running now (flight is set; Rust Resolution::InFlight), whose waiters share
+// the answer it publishes, or a remembered answer and when it was recorded
+// (Rust Resolution::Ready).
+type resolution struct {
+	flight   *mbxFlight
+	recorded time.Time
+	answer   resolutionAnswer
+}
+
+// resolutions holds host inspections, keyed by host and per-target settings.
+// An inspection runs commands on the host, and a burst of new sessions must
+// not repeat them for each one. A failure is remembered too, so a host that
+// cannot answer is not re-probed by every session in that burst.
+//
+// One map holds both the answers and the inspections still running, so a
+// caller that finds an answer pending waits for it instead of asking the host
+// again: lookup and claim happen under one lock.
 var resolutions = struct {
 	sync.Mutex
 	byKey map[string]resolution
 }{byKey: map[string]resolution{}}
+
+// flightState is where one running inspection stands.
+type flightState int
+
+const (
+	flightRunning flightState = iota
+	flightDone
+	// flightAbandoned: the inspection ended without an answer, by panic.
+	// Waiters ask again.
+	flightAbandoned
+)
+
+// mbxFlight is one running inspection, and what its waiters wait on (Rust
+// Flight). changed is closed when it settles.
+type mbxFlight struct {
+	mu      sync.Mutex
+	state   flightState
+	answer  resolutionAnswer
+	changed chan struct{}
+}
+
+func newMbxFlight() *mbxFlight {
+	return &mbxFlight{changed: make(chan struct{})}
+}
+
+func (f *mbxFlight) settle(state flightState, answer resolutionAnswer) {
+	f.mu.Lock()
+	f.state = state
+	f.answer = answer
+	f.mu.Unlock()
+	close(f.changed)
+}
+
+// flightOwner is held by the caller that owns an in-flight slot (Rust
+// FlightOwner). Leaving without finish (a panic in the inspection; see
+// abandon, which the owner defers) frees the slot and wakes the waiters, so a
+// pending slot cannot outlive its owner.
+type flightOwner struct {
+	key      string
+	flight   *mbxFlight
+	finished bool
+}
+
+// finish publishes result to the waiters, and to later callers unless a
+// fresher answer already replaced this slot.
+func (o *flightOwner) finish(result resolutionAnswer) {
+	o.finished = true
+	resolutions.Lock()
+	if current, ok := resolutions.byKey[o.key]; ok && current.flight == o.flight {
+		resolutions.byKey[o.key] = resolution{recorded: time.Now(), answer: result}
+	}
+	resolutions.Unlock()
+	o.flight.settle(flightDone, result)
+}
+
+// abandon is Rust's `Drop for FlightOwner`: unless finish ran, it frees the
+// slot and tells the waiters to ask again.
+func (o *flightOwner) abandon() {
+	if o.finished {
+		return
+	}
+	resolutions.Lock()
+	if current, ok := resolutions.byKey[o.key]; ok && current.flight == o.flight {
+		delete(resolutions.byKey, o.key)
+	}
+	resolutions.Unlock()
+	o.flight.settle(flightAbandoned, resolutionAnswer{})
+}
+
+// flightPoll is how often a caller waiting on another's inspection checks for
+// cancellation.
+const flightPoll = 100 * time.Millisecond
 
 // freshness is whether a caller can be served a memoized answer or needs the
 // host asked again.
@@ -165,27 +249,88 @@ func resolutionKey(host CacheHost, settings *core.TargetBuildCache) string {
 // reporting different things about the same host.
 func inspect(host CacheHost, settings *core.TargetBuildCache, freshness freshness, executor core.CommandExecutor) (inspection, error) {
 	key := resolutionKey(host, settings)
-	if freshness == freshnessMemoized {
+	if freshness == freshnessFresh {
+		inspected, err := inspectHost(host, settings, executor)
 		resolutions.Lock()
-		recorded, ok := resolutions.byKey[key]
+		resolutions.byKey[key] = resolution{recorded: time.Now(), answer: recordedAnswer(inspected, err)}
 		resolutions.Unlock()
-		if ok && time.Since(recorded.recorded) < resolutionLifetime {
-			if recorded.failure != nil {
-				return inspection{}, errors.New(*recorded.failure)
-			}
-			return recorded.inspection, nil
-		}
+		return inspected, err
 	}
+	for {
+		resolutions.Lock()
+		current, ok := resolutions.byKey[key]
+		if ok && current.flight == nil && time.Since(current.recorded) < resolutionLifetime {
+			resolutions.Unlock()
+			return answered(current.answer)
+		}
+		var flight *mbxFlight
+		if ok && current.flight != nil {
+			flight = current.flight
+			resolutions.Unlock()
+		} else {
+			flight = newMbxFlight()
+			resolutions.byKey[key] = resolution{flight: flight}
+			resolutions.Unlock()
+			return ownFlight(&flightOwner{key: key, flight: flight}, host, settings, executor)
+		}
+		answer, ok, err := awaitFlight(flight, executor)
+		if err != nil {
+			return inspection{}, err
+		}
+		if ok {
+			return answered(answer)
+		}
+		// The owner panicked: ask again, as a new owner or a new waiter.
+	}
+}
+
+// ownFlight runs the inspection for the caller that claimed its slot.
+func ownFlight(owner *flightOwner, host CacheHost, settings *core.TargetBuildCache, executor core.CommandExecutor) (inspection, error) {
+	defer owner.abandon()
 	inspected, err := inspectHost(host, settings, executor)
-	recorded := resolution{recorded: time.Now(), inspection: inspected}
+	owner.finish(recordedAnswer(inspected, err))
+	return inspected, err
+}
+
+func recordedAnswer(inspected inspection, err error) resolutionAnswer {
 	if err != nil {
 		failure := alternate(err)
-		recorded = resolution{recorded: recorded.recorded, failure: &failure}
+		return resolutionAnswer{failure: &failure}
 	}
-	resolutions.Lock()
-	resolutions.byKey[key] = recorded
-	resolutions.Unlock()
-	return inspected, err
+	return resolutionAnswer{inspection: inspected}
+}
+
+func answered(answer resolutionAnswer) (inspection, error) {
+	if answer.failure != nil {
+		return inspection{}, errors.New(*answer.failure)
+	}
+	return answer.inspection, nil
+}
+
+// awaitFlight waits for the inspection another caller is running. ok is
+// false when it was abandoned. The wait ends with this caller's own
+// cancellation, so a waiter never outlives the operation that asked.
+func awaitFlight(flight *mbxFlight, executor core.CommandExecutor) (resolutionAnswer, bool, error) {
+	for {
+		flight.mu.Lock()
+		state, answer := flight.state, flight.answer
+		flight.mu.Unlock()
+		switch state {
+		case flightDone:
+			return answer, true, nil
+		case flightAbandoned:
+			return resolutionAnswer{}, false, nil
+		}
+		if executor.CancellationRequested() {
+			return resolutionAnswer{}, false, errors.New("cancelled while waiting for the container host inspection")
+		}
+		timer := time.NewTimer(flightPoll)
+		select {
+		case <-flight.changed:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 }
 
 // Resolve resolves a target's shared host cache. Nitro guest caches are
@@ -414,14 +559,15 @@ func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor) []D
 	for _, key := range slices.Sorted(maps.Keys(hosts)) {
 		entry := hosts[key]
 		status, err := func() (DoctorHostMbxStatus, error) {
-			limit, err := platformLimitOf(entry.host, executor)
+			facts := directHostFacts(entry.host, executor)
+			limit, err := platformLimitOf(facts)
 			if err != nil {
 				return nil, err
 			}
 			if limit != nil {
 				return DoctorHostMbxStatusUnsupported{Value: limit.reason}, nil
 			}
-			native, err := ProbeNativeVersion(entry.host, executor)
+			native, err := facts.native()
 			if err != nil {
 				return nil, err
 			}
@@ -451,7 +597,13 @@ type inspection struct {
 }
 
 func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.CommandExecutor) (inspection, error) {
-	limit, err := platformLimitOf(host, executor)
+	// One SSH round trip answers every read-only question a host has; a local
+	// host answers each from the machine itself.
+	facts, err := gatherHostFacts(host, discoveryScopeInspection, executor)
+	if err != nil {
+		return inspection{}, err
+	}
+	limit, err := platformLimitOf(facts)
 	if err != nil {
 		return inspection{}, err
 	}
@@ -470,7 +622,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	off := func(preview core.BuildCachePreview) inspection {
 		return inspection{preview: preview}
 	}
-	probed, err := ProbeNativeVersion(host, executor)
+	probed, err := facts.native()
 	if err != nil {
 		return inspection{}, err
 	}
@@ -489,7 +641,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 		}), nil
 	}
 	native := compatible.native
-	directory, err := nativeCacheDirectory(host, &native, executor)
+	directory, err := facts.cacheDirectory(&native)
 	if err != nil {
 		return inspection{}, err
 	}
@@ -498,7 +650,7 @@ func inspectHost(host CacheHost, settings *core.TargetBuildCache, executor core.
 	}
 
 	userManaged := true
-	text, err := hostConfigFile(host, executor)
+	text, err := facts.config()
 	if err != nil {
 		return inspection{}, err
 	}
@@ -690,6 +842,12 @@ func ProbeNativeVersion(host CacheHost, executor core.CommandExecutor) (*NativeM
 	if err != nil {
 		return nil, err
 	}
+	return nativeFromProbe(&output)
+}
+
+// nativeFromProbe reads the native-mbx probe's answer, however the probe was
+// run: on its own or framed in a batch with other probes.
+func nativeFromProbe(output *core.CommandOutput) (*NativeMbx, error) {
 	if output.Status == 1 {
 		return nil, nil
 	}
@@ -746,11 +904,15 @@ func NativeMbxForContainer(target *core.TargetsTargetLocator, executor core.Comm
 	if err != nil {
 		return nil, err
 	}
+	return nativeLookup(native), nil
+}
+
+func nativeLookup(native *NativeMbx) NativeMbxLookup {
 	switch status := classifyNativeMbx(native).(type) {
 	case nativeMbxCompatible:
-		return NativeMbxLookupReady{Value: status.native}, nil
+		return NativeMbxLookupReady{Value: status.native}
 	default:
-		return NativeMbxLookupUnavailable{Value: cacheUnavailableReason(status)}, nil
+		return NativeMbxLookupUnavailable{Value: cacheUnavailableReason(status)}
 	}
 }
 
@@ -772,6 +934,44 @@ func NativeConfigForContainer(target *core.TargetsTargetLocator, cache *core.Ses
 		configText = *text
 	}
 	return configurationReconcileContainerConfig(configText, cache)
+}
+
+// NativeMbxAndConfigForContainer is NativeConfigForContainer and
+// NativeMbxForContainer together. An SSH host answers both in one round trip,
+// where each used to take its own: the configuration's location and its
+// content, then the mbx version.
+//
+// A host whose mbx probe fails is NativeMbxLookupUnavailable with the failure
+// as its reason, not an error, so the caller can still stage the policy and
+// find a private legacy mbx before it gives up on the host's own.
+func NativeMbxAndConfigForContainer(target *core.TargetsTargetLocator, cache *core.SessionBuildCache, executor core.CommandExecutor) (string, NativeMbxLookup, error) {
+	host, ok := HostForLocator(target)
+	if !ok {
+		return "", nil, errors.New("build cache has no container host")
+	}
+	facts, err := gatherHostFacts(host, discoveryScopeStaging, executor)
+	if err != nil {
+		return "", nil, err
+	}
+	text, err := facts.config()
+	if err != nil {
+		return "", nil, err
+	}
+	configText := ""
+	if text != nil {
+		configText = *text
+	}
+	configuration, err := configurationReconcileContainerConfig(configText, cache)
+	if err != nil {
+		return "", nil, err
+	}
+	var native NativeMbxLookup
+	if probed, err := facts.native(); err != nil {
+		native = NativeMbxLookupUnavailable{Value: alternate(err)}
+	} else {
+		native = nativeLookup(probed)
+	}
+	return configuration, native, nil
 }
 
 // AvailableBytes is the available column of a `df -P` report (the third
@@ -805,17 +1005,26 @@ func parseRustUint64(text string) (uint64, bool) {
 	return value, err == nil
 }
 
+// cacheDirectoryPurpose is what the cache directory probe is called in a
+// failure.
+const cacheDirectoryPurpose = "read the container host mbx cache directory"
+
 // nativeCacheDirectory is the host's own cache directory. `mbx cache dir`
 // prints the store, which is the `actions` directory inside the cache
 // directory.
 func nativeCacheDirectory(host CacheHost, native *NativeMbx, executor core.CommandExecutor) (string, error) {
-	command := host.Command([]string{native.Program, "cache", "dir", "--json"},
-		"read the container host mbx cache directory")
+	command := host.Command([]string{native.Program, "cache", "dir", "--json"}, cacheDirectoryPurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
 	}
-	output, err = mbxChecked(output, &command)
+	return cacheDirectoryFromProbe(output)
+}
+
+// cacheDirectoryFromProbe reads `mbx cache dir --json`'s answer, however the
+// probe was run.
+func cacheDirectoryFromProbe(output core.CommandOutput) (string, error) {
+	output, err := mbxCheckedAs(output, cacheDirectoryPurpose)
 	if err != nil {
 		return "", err
 	}
@@ -1098,11 +1307,17 @@ func unusableFilesystem(host CacheHost, directory string, executor core.CommandE
 // mbxChecked is mbx.rs's `checked`: output when the command succeeded, its
 // failure otherwise.
 func mbxChecked(output core.CommandOutput, command *core.CommandSpec) (core.CommandOutput, error) {
+	return mbxCheckedAs(output, command.Purpose)
+}
+
+// mbxCheckedAs is mbx.rs's `checked_as`: mbxChecked for an answer whose
+// command is known only by its purpose.
+func mbxCheckedAs(output core.CommandOutput, purpose string) (core.CommandOutput, error) {
 	if output.Status == 0 {
 		return output, nil
 	}
 	return core.CommandOutput{}, fmt.Errorf("%s failed with status %d: %s",
-		command.Purpose, output.Status, trimmedLossy(output.Stderr))
+		purpose, output.Status, trimmedLossy(output.Stderr))
 }
 
 // -- per-session decision -------------------------------------------------

@@ -44,6 +44,33 @@ var homes = struct {
 // homeLabel is `$0` for the shell that prints a remote home.
 const homeLabel = "hel-home"
 
+const homeScript = `printf '%s' "$HOME"`
+
+const homePurpose = "resolve remote home directory"
+
+func parseHomeOutput(output *core.CommandOutput) (string, error) {
+	if output.Status != 0 {
+		return "", fmt.Errorf("Could not resolve remote home: %s", trimmedLossy(output.Stderr))
+	}
+	home, err := fromUTF8(output.Stdout)
+	if err != nil {
+		return "", fmt.Errorf("Remote home is not valid UTF-8: %w", err)
+	}
+	if home == "" {
+		return "", errors.New("Remote home is empty")
+	}
+	if !core.IsAbsolute(home) {
+		return "", errors.New("Remote home is not absolute")
+	}
+	return home, nil
+}
+
+func rememberHome(key, home string) {
+	homes.Lock()
+	homes.byHost[key] = resolvedHome{recorded: time.Now(), home: home}
+	homes.Unlock()
+}
+
 // CacheHost is the machine that hosts a container target's caches (Rust
 // enum CacheHost). SSH is nil for the machine running the controller (Rust
 // CacheHost::Local), and names the connection otherwise (CacheHost::Ssh).
@@ -96,19 +123,14 @@ const (
 	HostPlatformWindows
 )
 
-// Platform asks the host itself, not the controller or a container on that
-// host.
-func (h CacheHost) Platform(executor core.CommandExecutor) (HostPlatform, error) {
-	if h.SSH == nil && runtime.GOOS == "windows" {
-		return HostPlatformWindows, nil
-	}
-	command := h.Command([]string{"uname", "-sm"}, "detect build cache host platform")
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return 0, err
-	}
+// platformPurpose is what the platform probe is called in a failure.
+const platformPurpose = "detect build cache host platform"
+
+// parsePlatformOutput reads the answer to `uname -sm`, however the probe was
+// run: on its own or framed in a batch with other probes.
+func parsePlatformOutput(output *core.CommandOutput) (HostPlatform, error) {
 	if output.Status != 0 {
-		return 0, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, trimmedLossy(output.Stderr))
+		return 0, fmt.Errorf("%s failed with status %d: %s", platformPurpose, output.Status, trimmedLossy(output.Stderr))
 	}
 	text, err := fromUTF8(output.Stdout)
 	if err != nil {
@@ -122,6 +144,20 @@ func (h CacheHost) Platform(executor core.CommandExecutor) (HostPlatform, error)
 		return HostPlatformDarwin, nil
 	}
 	return HostPlatformLinux, nil
+}
+
+// Platform asks the host itself, not the controller or a container on that
+// host.
+func (h CacheHost) Platform(executor core.CommandExecutor) (HostPlatform, error) {
+	if h.SSH == nil && runtime.GOOS == "windows" {
+		return HostPlatformWindows, nil
+	}
+	command := h.Command([]string{"uname", "-sm"}, platformPurpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return 0, err
+	}
+	return parsePlatformOutput(&output)
 }
 
 // CacheHostForTarget is the host whose caches a runtime target's containers
@@ -218,28 +254,54 @@ func (h CacheHost) Home(executor core.CommandExecutor) (string, error) {
 	if ok && time.Since(resolved.recorded) < homeLifetime {
 		return resolved.home, nil
 	}
-	command := h.ShellCommand(`printf '%s' "$HOME"`, homeLabel, nil, "resolve remote home directory")
+	command := h.ShellCommand(homeScript, homeLabel, nil, homePurpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
 	}
-	if output.Status != 0 {
-		return "", fmt.Errorf("Could not resolve remote home: %s", trimmedLossy(output.Stderr))
-	}
-	home, err := fromUTF8(output.Stdout)
+	home, err := parseHomeOutput(&output)
 	if err != nil {
-		return "", fmt.Errorf("Remote home is not valid UTF-8: %w", err)
+		return "", err
 	}
-	if home == "" {
-		return "", errors.New("Remote home is empty")
-	}
-	if !core.IsAbsolute(home) {
-		return "", errors.New("Remote home is not absolute")
-	}
-	homes.Lock()
-	homes.byHost[key] = resolvedHome{recorded: time.Now(), home: home}
-	homes.Unlock()
+	rememberHome(key, home)
 	return home, nil
+}
+
+// PlatformAndHome is the platform and the login home, which an SSH host
+// answers in one round trip. The home is reported separately (homeErr) so a
+// caller that has no use for it on this platform is not failed by it; a local
+// host runs no command for either.
+func (h CacheHost) PlatformAndHome(executor core.CommandExecutor) (platform HostPlatform, home string, homeErr error, err error) {
+	if h.SSH == nil {
+		platform, err = h.Platform(executor)
+		if err != nil {
+			return 0, "", nil, err
+		}
+		home, homeErr = h.Home(executor)
+		return platform, home, homeErr, nil
+	}
+	script := targets.ProbeHelperSh + "probe platform uname -sm || exit 0\nprobe home sh -c \"$1\" " + homeLabel + "\nexit 0\n"
+	command := h.ShellCommand(script, "hel-platform-home", []string{homeScript},
+		"detect build cache host platform and home")
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	probes := targets.ParseFramedProbes(output.Stdout, targets.DefaultProbeFrames)
+	platformOutput, ok := probes["platform"]
+	if !ok {
+		return 0, "", nil, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, trimmedLossy(output.Stderr))
+	}
+	platform, err = parsePlatformOutput(&platformOutput)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	if homeOutput, ok := probes["home"]; !ok {
+		homeErr = errors.New("the host did not report its home")
+	} else if home, homeErr = parseHomeOutput(&homeOutput); homeErr == nil {
+		rememberHome(h.Key(), home)
+	}
+	return platform, home, homeErr, nil
 }
 
 // Key is an identity for this host, used to key cached host-side answers.
