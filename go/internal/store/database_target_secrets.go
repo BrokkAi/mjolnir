@@ -24,6 +24,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -378,30 +379,104 @@ func ScrubResolvedTargetSecrets(config *core.Config) (int, error) {
 	})
 }
 
+// secureDelete overwrites what an update or delete frees instead of
+// leaving it in the page, for as long as it lives. The setting belongs to
+// the connection, so restore puts the previous one back (Rust restores it
+// on drop).
+type secureDelete struct {
+	connection *Connection
+	previous   int64
+}
+
+func enableSecureDelete(connection *Connection) (*secureDelete, error) {
+	var previous int64
+	if err := connection.QueryRow("PRAGMA secure_delete").Scan(&previous); err != nil {
+		return nil, err
+	}
+	if _, err := connection.Exec("PRAGMA secure_delete = ON;"); err != nil {
+		return nil, err
+	}
+	return &secureDelete{connection: connection, previous: previous}, nil
+}
+
+func (s *secureDelete) restore() {
+	if _, err := s.connection.Exec(fmt.Sprintf("PRAGMA secure_delete = %d;", s.previous)); err != nil {
+		slog.Warn("could not restore the secure_delete setting", "error", err)
+	}
+}
+
+// truncateWAL folds the write-ahead log into the database file and
+// truncates it, so frames that held a page's earlier content are gone. It
+// returns whether every frame was written back; a reader that still holds
+// the log leaves it in place.
+func truncateWAL(connection Queryer, purpose string) (bool, error) {
+	var busy, log, checkpointed int64
+	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
+		return false, err
+	}
+	if busy != 0 {
+		slog.Warn(fmt.Sprintf("could not truncate the write-ahead log after %s: a reader holds it", purpose),
+			"log_frames", log, "checkpointed_frames", checkpointed)
+	}
+	return busy == 0, nil
+}
+
+// scrubResolvedTargetSecretsIn runs the repair in two steps so that no
+// secret outlives it on disk. The rewrite commits with secure_delete on,
+// which zeroes the bytes it frees, and the log is then truncated, which
+// drops the frames that still held the earlier page images. Only a
+// completed truncation clears the mark; a store whose log could not be
+// truncated is finished by the next start. Unlike a VACUUM, the cost is
+// proportional to the rows rewritten.
 func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvironmentReferences) (int, error) {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	pending := func() (bool, error) {
+		var pending bool
+		err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM target_secret_scrub_pending WHERE singleton=1)").Scan(&pending)
+		return pending, err
+	}
+	if marked, err := pending(); err != nil || !marked {
+		return 0, err
+	}
+	secure, err := enableSecureDelete(connection)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
-	var pending bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM target_secret_scrub_pending WHERE singleton=1)").Scan(&pending); err != nil {
+	defer secure.restore()
+	changed, err := func() (int, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback()
+		// The mark was read outside the transaction; it is only ever
+		// cleared by this function, which the writer runs one at a time.
+		changed := 0
+		if len(references.byTarget) != 0 {
+			// Otherwise nothing is configured as a reference, so no
+			// recorded value can be one.
+			changed, err = rewriteRuntimes(tx, references)
+			if err != nil {
+				return 0, err
+			}
+		}
+		return changed, tx.Commit()
+	}()
+	if err != nil {
 		return 0, err
 	}
-	if !pending {
-		return 0, nil
+	truncated, err := truncateWAL(connection, "removing resolved target secrets")
+	if err != nil {
+		return 0, err
 	}
-	if len(references.byTarget) == 0 {
-		// Nothing is configured as a reference, so no recorded value can be
-		// one; the repair is complete and must not run against later config.
-		if _, err := tx.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
+	if truncated {
+		if _, err := connection.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
 			return 0, err
 		}
-		if err := tx.Commit(); err != nil {
-			return 0, err
-		}
-		return 0, nil
 	}
+	return changed, nil
+}
+
+func rewriteRuntimes(tx *Transaction, references *TargetEnvironmentReferences) (int, error) {
 	withoutATarget := references.withoutATarget()
 	changed := 0
 	type sessionRow struct{ sessionID, template, json string }
@@ -479,12 +554,6 @@ func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvi
 				changed++
 			}
 		}
-	}
-	if _, err := tx.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
 	}
 	return changed, nil
 }

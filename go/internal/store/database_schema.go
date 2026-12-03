@@ -4495,17 +4495,37 @@ func migrateSchema(connection *Connection) error {
 	// parent is gone has no other record of its path.
 	if version < 157 {
 		if err := func() error {
-			transaction, err := connection.BeginWith(TransactionImmediate)
+			// The rewrite below frees pages that held resolved secrets: zero
+			// them, and drop the log frames that still hold the earlier page
+			// images. Both cost in proportion to the rows rewritten, unlike a
+			// `VACUUM` of a store that is gigabytes of transcripts. A reader
+			// holding the log leaves the truncation to the repair that
+			// follows this upgrade.
+			secure, err := enableSecureDelete(connection)
 			if err != nil {
 				return err
 			}
-			defer transaction.Rollback()
-			// Reviewer launches recorded the profile's resolved environment,
-			// which the launch now takes from the live profile.
-			if _, err := transaction.Exec(`UPDATE subagent_sessions
+			defer secure.restore()
+			scrubbed, err := func() (int64, error) {
+				transaction, err := connection.BeginWith(TransactionImmediate)
+				if err != nil {
+					return 0, err
+				}
+				defer transaction.Rollback()
+				// Reviewer launches recorded the profile's resolved
+				// environment, which the launch now takes from the live
+				// profile.
+				result, err := transaction.Exec(`UPDATE subagent_sessions
                 SET record_json = json_remove(record_json, '$.reviewer_launch.environment')
-              WHERE json_type(record_json, '$.reviewer_launch.environment') IS NOT NULL;
-             CREATE TABLE IF NOT EXISTS target_secret_scrub_pending (
+              WHERE json_type(record_json, '$.reviewer_launch.environment') IS NOT NULL`)
+				if err != nil {
+					return 0, err
+				}
+				scrubbed, err := result.RowsAffected()
+				if err != nil {
+					return 0, err
+				}
+				if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS target_secret_scrub_pending (
                  singleton INTEGER PRIMARY KEY CHECK(singleton = 1)
              ) STRICT;
              INSERT OR IGNORE INTO target_secret_scrub_pending(singleton)
@@ -4534,9 +4554,19 @@ func migrateSchema(connection *Connection) error {
              INSERT INTO schema_migrations(version, applied_at)
                  VALUES (157, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=157;`); err != nil {
+					return 0, err
+				}
+				return scrubbed, transaction.Commit()
+			}()
+			if err != nil {
 				return err
 			}
-			return transaction.Commit()
+			if scrubbed > 0 {
+				if _, err := truncateWAL(connection, "migration 157"); err != nil {
+					return err
+				}
+			}
+			return nil
 		}(); err != nil {
 			return err
 		}

@@ -4,8 +4,11 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -222,5 +225,168 @@ func TestScrubMovesResolvedSecretsOutOfEveryRecordedRuntimeAndIsIdempotent(t *te
 	templates.literalKeys["API_KEY"] = struct{}{}
 	if without := templates.withoutATarget(); len(without) != 0 {
 		t.Fatalf("%v", without)
+	}
+}
+
+const targetSecretsSentinel = "sk-super-secret-legacy-sentinel-987654321"
+
+// targetSecretsLegacyStore is a store upgraded from before revision 157: one
+// session whose recorded runtime holds the sentinel as a resolved secret,
+// and the mark the upgrade leaves.
+func targetSecretsLegacyStore(t *testing.T, path string) TargetEnvironmentReferences {
+	t.Helper()
+	// Several rows share a page, as a real store's do, so a rewritten row
+	// leaves its earlier bytes in the page's free space.
+	for index := range 6 {
+		session := TestSession(fmt.Sprintf("legacy-%d", index), "project")
+		session.TargetTemplateID = "sandbox"
+		runtime := targetSecretsRuntime([2]string{"API_KEY", targetSecretsSentinel})
+		session.TargetRuntime = &runtime
+		if err := SaveSessionTo(path, &session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("INSERT INTO target_secret_scrub_pending(singleton) VALUES (1)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return TargetEnvironmentReferences{
+		byTarget: map[string]map[string]core.EnvironmentValue{
+			"sandbox": {"API_KEY": core.EnvironmentValueFromSecret{Value: "stored"}},
+		},
+		literalKeys: map[string]struct{}{},
+	}
+}
+
+// targetSecretsSentinelOnDisk is where the sentinel survives: the database
+// file or its log.
+func targetSecretsSentinelOnDisk(path string) []string {
+	contains := func(suffix string) bool {
+		bytes, _ := os.ReadFile(path + suffix)
+		return strings.Contains(string(bytes), targetSecretsSentinel)
+	}
+	found := []string{}
+	for _, file := range [][2]string{{"", "database"}, {"-wal", "log"}} {
+		if contains(file[0]) {
+			found = append(found, file[1])
+		}
+	}
+	return found
+}
+
+// The scrub frees pages that held a secret. They must be zeroed and the log
+// frames that still carry their earlier images dropped, or the secret is
+// still readable from the files.
+func TestScrubbingLeavesNoSecretInTheDatabaseFileOrItsLog(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	templates := targetSecretsLegacyStore(t, path)
+	if found := targetSecretsSentinelOnDisk(path); !slices.Equal(found, []string{"database"}) {
+		t.Fatalf("the fixture holds it: %q", found)
+	}
+
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := scrubResolvedTargetSecretsIn(connection, &templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed != 18 {
+		t.Fatalf("changed %d rows", changed)
+	}
+	if found := targetSecretsSentinelOnDisk(path); len(found) != 0 {
+		t.Fatalf("the sentinel survives in %q", found)
+	}
+	var secureDelete int64
+	if err := connection.QueryRow("PRAGMA secure_delete").Scan(&secureDelete); err != nil {
+		t.Fatal(err)
+	}
+	if secureDelete != 0 {
+		t.Fatalf("the previous setting is restored: secure_delete = %d", secureDelete)
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if found := targetSecretsSentinelOnDisk(path); len(found) != 0 {
+		t.Fatalf("the sentinel survives in %q", found)
+	}
+}
+
+// A reader that holds the log keeps the earlier page images alive. The
+// repair then stays marked, and the next start finishes it.
+func TestAReaderHoldingTheLogLeavesTheRepairMarkedUntilItLetsGo(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	templates := targetSecretsLegacyStore(t, path)
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if _, err := connection.Exec("PRAGMA busy_timeout = 0;"); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := reader.Exec("BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := reader.QueryRow("SELECT count(*) FROM sessions").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	pending := func() int64 {
+		t.Helper()
+		var count int64
+		if err := connection.QueryRow("SELECT count(*) FROM target_secret_scrub_pending").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	changed, err := scrubResolvedTargetSecretsIn(connection, &templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed != 18 {
+		t.Fatalf("changed %d rows", changed)
+	}
+	if got := pending(); got != 1 {
+		t.Fatalf("the log could not be truncated, so the mark stays: %d", got)
+	}
+	if _, err := reader.Exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err = scrubResolvedTargetSecretsIn(connection, &templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed != 0 {
+		t.Fatalf("nothing is left to rewrite: changed %d rows", changed)
+	}
+	if got := pending(); got != 0 {
+		t.Fatalf("%d pending", got)
+	}
+	if found := targetSecretsSentinelOnDisk(path); len(found) != 0 {
+		t.Fatalf("the sentinel survives in %q", found)
+	}
+	changed, err = scrubResolvedTargetSecretsIn(connection, &templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed != 0 {
+		t.Fatalf("changed %d rows", changed)
 	}
 }

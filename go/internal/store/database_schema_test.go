@@ -1702,6 +1702,15 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	if environment.Valid || profile != "reviewer" {
 		t.Fatalf("(%v, %q), want (None, \"reviewer\")", environment, profile)
 	}
+	// The secret is gone from the files too, not only from the row: the page
+	// that held it is zeroed and the log frames with its earlier image are
+	// truncated.
+	for _, suffix := range []string{"", "-wal"} {
+		bytes, _ := os.ReadFile(path + suffix)
+		if strings.Contains(string(bytes), "sk-secret-value") {
+			t.Fatalf("the reviewer secret survives in the %q file", suffix)
+		}
+	}
 	// The store held sessions, so the daemon repairs its recorded runtimes
 	// once; a store created at this revision has nothing to repair.
 	pending := func(connection Queryer) int64 {
