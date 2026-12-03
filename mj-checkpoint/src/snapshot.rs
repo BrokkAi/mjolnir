@@ -1767,6 +1767,7 @@ fn origin_exclusions(
     remote: &str,
     refs: &BTreeMap<String, String>,
     skip_shared_source_refs: &(bool, BTreeSet<String>),
+    fetch_missing: bool,
 ) -> Result<OriginExclusions> {
     let fallback = origin_tracking_objects(runner, checkout, refs)?;
     let mut result = remote_objects(
@@ -1775,6 +1776,7 @@ fn origin_exclusions(
         remote,
         &fallback.objects,
         skip_shared_source_refs,
+        fetch_missing,
     )?;
     if result.stale && result.objects.is_empty() {
         result.notice = Some(if fallback.ambiguous {
@@ -1782,7 +1784,9 @@ fn origin_exclusions(
         } else {
             "snapshot carries full history because origin was unreachable and no offline refs were available"
         }.to_owned());
-        result.stale = false;
+        if fetch_missing {
+            result.stale = false;
+        }
     }
     Ok(result)
 }
@@ -1792,6 +1796,7 @@ pub(crate) fn remote_objects(
     remote: &str,
     fallback: &[String],
     skip_shared_source_refs: &(bool, BTreeSet<String>),
+    fetch_missing: bool,
 ) -> Result<OriginExclusions> {
     let (shares_common_dir, skip_refs) = skip_shared_source_refs;
     let advertised = run_git(runner, checkout, ["ls-remote", remote], &[]);
@@ -1816,7 +1821,7 @@ pub(crate) fn remote_objects(
             tips.sort();
             tips.dedup();
             let missing = missing_tips(runner, checkout, &tips)?;
-            if !missing.is_empty() {
+            if fetch_missing && !missing.is_empty() {
                 let output = runner.run(
                     checkout,
                     &GitCommand {
@@ -1887,7 +1892,7 @@ pub(crate) fn submodule_selection_has_delta(
             .map(|entry| entry.commit),
     );
     let no_skip = (false, BTreeSet::new());
-    let exclusions = origin_exclusions(runner, checkout, "origin", &refs, &no_skip)?;
+    let exclusions = origin_exclusions(runner, checkout, "origin", &refs, &no_skip, true)?;
     tips.sort();
     tips.dedup();
     if !missing_tips(runner, checkout, &tips)?.is_empty() {
@@ -1918,11 +1923,11 @@ fn snapshot_exclusions(
     match source {
         ExclusionSource::Origin => {
             let skip_shared = shared_source_skip_refs(runner, checkout, remote, selected_refs)?;
-            origin_exclusions(runner, checkout, remote, refs, &skip_shared)
+            origin_exclusions(runner, checkout, remote, refs, &skip_shared, true)
         }
         ExclusionSource::Remote(_) => {
             let skip_shared = shared_source_skip_refs(runner, checkout, remote, selected_refs)?;
-            let mut result = remote_objects(runner, checkout, remote, &[], &skip_shared)?;
+            let mut result = remote_objects(runner, checkout, remote, &[], &skip_shared, true)?;
             if result.stale && result.objects.is_empty() {
                 result.notice = Some(
                     "snapshot carries full history because the selected remote was unreachable"
@@ -2570,6 +2575,149 @@ pub fn capture_workspace_snapshot(
         .repositories
         .remove(&id)
         .context("single-repository snapshot was not captured")
+}
+
+/// Capture a live checkout without changing its refs, index, or working files.
+/// Untracked files and in-progress operation state are never included.
+pub fn capture_live_workspace_snapshot(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    pack_path: &Path,
+    origin_override: Option<String>,
+) -> Result<WorkspaceSnapshot> {
+    let capture = CaptureGit::new(runner);
+    let runner: &dyn GitCommandRunner = &capture;
+    let ownership = CheckoutOwnership::Raw { launch: None };
+    let configured = config_values(runner, checkout, "remote.origin.url")?
+        .into_iter()
+        .next();
+    let origin = configured
+        .clone()
+        .or(origin_override)
+        .context("live capture requires an origin")?;
+    let remote = if configured.is_some() {
+        "origin".to_owned()
+    } else {
+        absolute_config_url(checkout, &origin)?
+    };
+    let cut = pin_workspace_cut(runner, checkout, &ownership)?;
+    let refs = selected_refs(runner, checkout, &cut, &ownership)?;
+    let stash = selected_stash(runner, checkout, &ownership)?
+        .iter()
+        .map(|entry| tracked_stash(runner, checkout, entry))
+        .collect::<Result<Vec<_>>>()?;
+    let skip = shared_source_skip_refs(runner, checkout, &remote, &refs)?;
+    let exclusions = origin_exclusions(runner, checkout, &remote, &cut.refs, &skip, false)?;
+    let mut notices: Vec<String> = exclusions.notice.clone().into_iter().collect();
+    if exclusions.stale {
+        notices
+            .push("Origin was unreachable; exclusions use stale origin tracking refs.".to_owned());
+    }
+    let root = fs::canonicalize(checkout)?;
+    for path in crate::archive::git::registered_worktree_paths(runner, checkout)? {
+        if !path.starts_with(checkout) && !path.starts_with(&root) {
+            notices.push(format!(
+                "Commits reachable only from external linked worktree {} were omitted.",
+                path.display()
+            ));
+        }
+    }
+    for module in crate::checkpoint::snapshot_index_gitlinks(runner, checkout)? {
+        notices.push(format!(
+            "Submodule {} commits, including unpushed commits, were omitted.",
+            module.path.display()
+        ));
+    }
+    let mut skipped = operation(runner, checkout)?.is_some();
+    let mut working = working_state(runner, checkout, skipped)?;
+    let mut worktrees = Vec::new();
+    for tree in &cut.worktrees {
+        let directory = checkout.join(&tree.relative_path);
+        let tree_skipped = operation(runner, &directory)?.is_some();
+        let state = working_state(runner, &directory, tree_skipped)?;
+        worktrees.push(SnapshotWorktree {
+            relative_path: tree.relative_path.clone(),
+            head: tree.head.clone(),
+            has_uncommitted_state: state.is_some() || tree_skipped,
+            working_state: state,
+            working_state_skipped: tree_skipped,
+            initialized_submodules: Vec::new(),
+            index_gitlinks: Vec::new(),
+        });
+    }
+    let moved = read_all_refs(runner, checkout)? != cut.refs
+        || read_head(runner, checkout)? != cut.head
+        || cut
+            .worktrees
+            .iter()
+            .map(|tree| Ok(read_head(runner, &checkout.join(&tree.relative_path))? != tree.head))
+            .collect::<Result<Vec<bool>>>()?
+            .into_iter()
+            .any(|moved| moved);
+    // A stash can have been created against a different HEAD even if HEAD moved back.
+    let wrong_parent = head_for_working_state(runner, checkout, cut.head.clone(), &working)?
+        != cut.head
+        || worktrees
+            .iter()
+            .map(|tree| {
+                Ok(head_for_working_state(
+                    runner,
+                    &checkout.join(&tree.relative_path),
+                    tree.head.clone(),
+                    &tree.working_state,
+                )? != tree.head)
+            })
+            .collect::<Result<Vec<bool>>>()?
+            .into_iter()
+            .any(|wrong| wrong);
+    if moved || wrong_parent {
+        skipped = true;
+        working = None;
+        for tree in &mut worktrees {
+            tree.working_state = None;
+            tree.working_state_skipped = true;
+            tree.has_uncommitted_state = true;
+        }
+        notices.push(
+            "HEAD or refs changed during capture; tracked working state was omitted.".to_owned(),
+        );
+    }
+    if skipped || worktrees.iter().any(|tree| tree.working_state_skipped) {
+        notices.push("Tracked working state was omitted for a checkout with an operation in progress or a changing cut.".to_owned());
+    }
+    let mut tips = vec![cut.head.commit().to_owned()];
+    tips.extend(refs.values().cloned());
+    tips.extend(stash.iter().map(|entry| entry.commit.clone()));
+    tips.extend(working.clone());
+    for tree in &worktrees {
+        tips.push(tree.head.commit().to_owned());
+        tips.extend(tree.working_state.clone());
+    }
+    let prerequisites = pack_prerequisites(runner, checkout, &tips, &exclusions.objects)?;
+    let mut owned = write_snapshot_pack(runner, checkout, &tips, &prerequisites, pack_path)?;
+    let pack = owned.as_ref().map(|path| path.to_path_buf());
+    let metadata = WorkspaceSnapshotMetadata {
+        object_format: git_text(runner, checkout, ["rev-parse", "--show-object-format"])?,
+        origin_url: Some(redact_snapshot_url(&origin)?),
+        notices,
+        head: cut.head.clone(),
+        branch_tracking: branch_tracking(runner, checkout, &refs, &cut)?,
+        refs,
+        stash,
+        has_uncommitted_state: working.is_some() || skipped,
+        working_state: working,
+        working_state_skipped: skipped,
+        worktrees,
+        initialized_submodules: Vec::new(),
+        index_gitlinks: Vec::new(),
+        remote_refs_stale: exclusions.stale,
+        prerequisites,
+        history_cutoff: false,
+    };
+    if let Some(path) = &mut owned {
+        path.disable_cleanup(true);
+    }
+    Ok(WorkspaceSnapshot { metadata, pack })
 }
 
 fn owns_git_directory(
@@ -5106,6 +5254,150 @@ mod tests {
                 0
             );
         }
+    }
+    #[test]
+    fn live_capture_dirty_and_stash_restore() {
+        let r = Repo::new();
+        fs::write(r.checkout.join("file"), "stashed").unwrap();
+        fs::write(r.checkout.join("secret"), "secret").unwrap();
+        git(&r.checkout, &["stash", "push", "-u"]);
+        fs::write(r.checkout.join("file"), "working").unwrap();
+        fs::write(r.checkout.join("untracked"), "untracked").unwrap();
+        let index = fs::read(r.checkout.join(".git/index")).unwrap();
+        let refs = read_all_refs(&FileGit, &r.checkout).unwrap();
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("live"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(index, fs::read(r.checkout.join(".git/index")).unwrap());
+        assert_eq!(refs, read_all_refs(&FileGit, &r.checkout).unwrap());
+        assert_eq!(
+            fs::read_to_string(r.checkout.join("file")).unwrap(),
+            "working"
+        );
+        let restored = r.provision("live-restored");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+        assert_eq!(
+            fs::read_to_string(restored.join("file")).unwrap(),
+            "working"
+        );
+        assert!(!restored.join("untracked").exists());
+        git(&restored, &["reset", "--hard"]);
+        git(&restored, &["stash", "apply"]);
+        assert_eq!(
+            fs::read_to_string(restored.join("file")).unwrap(),
+            "stashed"
+        );
+        assert!(!restored.join("secret").exists());
+    }
+    #[test]
+    fn live_capture_rebase_preserves_operation() {
+        let r = Repo::new();
+        r.conflict();
+        r.start_conflict("rebase");
+        let index = fs::read(r.checkout.join(".git/index")).unwrap();
+        let file = fs::read(r.checkout.join("file")).unwrap();
+        let head = fs::read(r.checkout.join(".git/HEAD")).unwrap();
+        let refs = read_all_refs(&FileGit, &r.checkout).unwrap();
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("live"),
+            None,
+        )
+        .unwrap();
+        assert!(snap.working_state_skipped);
+        assert!(r.checkout.join(".git/rebase-merge").exists());
+        assert_eq!(index, fs::read(r.checkout.join(".git/index")).unwrap());
+        assert_eq!(file, fs::read(r.checkout.join("file")).unwrap());
+        assert_eq!(head, fs::read(r.checkout.join(".git/HEAD")).unwrap());
+        assert_eq!(refs, read_all_refs(&FileGit, &r.checkout).unwrap());
+        let restored = r.provision("rebase-restored");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+        assert_eq!(read_head(&FileGit, &restored).unwrap(), snap.head);
+    }
+    #[test]
+    fn live_capture_origin_exclusions_and_offline_notice() {
+        let r = Repo::new();
+        r.commit("upstream");
+        git(&r.checkout, &["push", "origin", "main"]);
+        let old = git(&r.checkout, &["rev-parse", "HEAD"]);
+        git(
+            &r.origin,
+            &[
+                "update-ref",
+                "refs/heads/main",
+                &git(&r.checkout, &["rev-parse", "HEAD^"]),
+            ],
+        );
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("live"),
+            None,
+        )
+        .unwrap();
+        assert!(!snap.prerequisites.contains(&old));
+        let restored = r.provision("rewritten");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+        git(
+            &r.checkout,
+            &["remote", "set-url", "origin", "/missing-origin"],
+        );
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("offline"),
+            None,
+        )
+        .unwrap();
+        assert!(snap.notices.iter().any(|n| n.contains("stale")));
+    }
+    #[test]
+    fn live_capture_writer_keeps_pinned_refs() {
+        struct Writer(std::sync::atomic::AtomicBool);
+        impl GitCommandRunner for Writer {
+            fn run(&self, repo: &Path, command: &GitCommand) -> Result<crate::archive::GitOutput> {
+                let output = FileGit.run(repo, command)?;
+                if command
+                    .arguments
+                    .windows(2)
+                    .any(|w| w == ["stash", "create"])
+                    && !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    fs::write(repo.join("file"), "writer").unwrap();
+                    git(repo, &["commit", "-am", "writer"]);
+                }
+                Ok(output)
+            }
+            fn run_to_file(
+                &self,
+                repo: &Path,
+                command: &GitCommand,
+                file: fs::File,
+            ) -> Result<crate::archive::GitOutput> {
+                FileGit.run_to_file(repo, command, file)
+            }
+        }
+        let r = Repo::new();
+        fs::write(r.checkout.join("file"), "dirty").unwrap();
+        let head = read_head(&FileGit, &r.checkout).unwrap();
+        let snap = capture_live_workspace_snapshot(
+            &Writer(std::sync::atomic::AtomicBool::new(false)),
+            &r.checkout,
+            &r.temp.path().join("live"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(snap.head, head);
+        assert!(snap.working_state_skipped);
+        assert!(snap.working_state.is_none());
+        let restored = r.provision("writer-restored");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+        assert_eq!(read_head(&FileGit, &restored).unwrap(), head);
     }
     fn add_submodule(root: &Repo, module: &Repo) -> PathBuf {
         git(
