@@ -55,6 +55,14 @@ pub(crate) struct ManifestFile {
     pub tail_sha256: Option<String>,
     pub page_size: Option<u32>,
     pub page_hashes: Vec<String>,
+    pub patches: Vec<SqlitePatch>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SqlitePatch {
+    pub storage: PathBuf,
+    pub pages: Vec<u32>,
+    pub page_count: u32,
+    pub data_offset: u64,
 }
 pub(crate) struct BuiltGeneration {
     pub build_dir: PathBuf,
@@ -91,10 +99,59 @@ pub(crate) fn known_files(published: Option<&Manifest>) -> Vec<KnownFile> {
 pub(crate) async fn open_published_file(
     session_dir: &Path,
     file: &ManifestFile,
-) -> Result<tokio::io::Take<tokio::fs::File>> {
-    Ok(tokio::fs::File::open(session_dir.join(&file.storage))
-        .await?
-        .take(file.len))
+) -> Result<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+    if file.sync_type != SyncType::SqlitePages {
+        return Ok(Box::new(
+            tokio::fs::File::open(session_dir.join(&file.storage))
+                .await?
+                .take(file.len),
+        ));
+    }
+    let page_size = file.page_size.context("SQLite page size missing")? as u64;
+    let mut sources = vec![session_dir.join(&file.storage)];
+    let base_pages = tokio::fs::metadata(&sources[0]).await?.len() / page_size;
+    let mut pages: Vec<Option<(usize, u64)>> =
+        (0..base_pages).map(|n| Some((0, n * page_size))).collect();
+    for patch in &file.patches {
+        sources.push(session_dir.join(&patch.storage));
+        pages.resize(patch.page_count as usize, None);
+        for (offset, page) in patch.pages.iter().enumerate() {
+            let slot = pages
+                .get_mut(*page as usize)
+                .context("SQLite patch page out of bounds")?;
+            *slot = Some((
+                sources.len() - 1,
+                patch.data_offset + offset as u64 * page_size,
+            ));
+        }
+    }
+    ensure!(
+        pages.len() as u64 * page_size == file.len && pages.iter().all(Option::is_some),
+        "incomplete SQLite page layers"
+    );
+    let stream = futures::stream::try_unfold(
+        (sources, pages, 0usize, None::<(usize, tokio::fs::File)>),
+        move |(sources, pages, index, mut current)| async move {
+            if index == pages.len() {
+                return Ok::<_, std::io::Error>(None);
+            }
+            let (source, offset) = pages[index].expect("validated SQLite page map");
+            if current.as_ref().is_none_or(|(open, _)| *open != source) {
+                current = Some((source, tokio::fs::File::open(&sources[source]).await?));
+            }
+            let input = &mut current.as_mut().expect("file was opened").1;
+            input.seek(std::io::SeekFrom::Start(offset)).await?;
+            let mut bytes = vec![0; page_size as usize];
+            input.read_exact(&mut bytes).await?;
+            Ok(Some((
+                axum::body::Bytes::from(bytes),
+                (sources, pages, index + 1, current),
+            )))
+        },
+    );
+    Ok(Box::new(tokio_util::io::StreamReader::new(Box::pin(
+        stream,
+    ))))
 }
 
 const CHUNK: u64 = 1024 * 1024;
@@ -121,39 +178,6 @@ async fn transfer(
         done += n;
     }
     Ok(mj_core::hex::lower_hex(hash.finalize()))
-}
-async fn hash_file(
-    path: &Path,
-    page_size: Option<u32>,
-    cancel: &CancellationToken,
-) -> Result<(String, Vec<String>)> {
-    let mut f = tokio::fs::File::open(path).await?;
-    let mut hash = Sha256::new();
-    let mut pages = Vec::new();
-    let size = page_size.map(|n| n as usize).unwrap_or(CHUNK as usize);
-    let mut buf = vec![0; size];
-    loop {
-        ensure!(!cancel.is_cancelled(), "sync cancelled");
-        let mut used = 0;
-        while used < size {
-            let n = f.read(&mut buf[used..]).await?;
-            if n == 0 {
-                break;
-            }
-            used += n;
-        }
-        if used == 0 {
-            break;
-        }
-        #[cfg(test)]
-        let _ = LOG_HASH_READ_BYTES.try_with(|v| v.set(v.get() + used as u64));
-        if page_size.is_some() {
-            ensure!(used == size, "incomplete SQLite page");
-            pages.push(mj_core::hex::lower_hex(Sha256::digest(&buf[..used])));
-        }
-        hash.update(&buf[..used]);
-    }
-    Ok((mj_core::hex::lower_hex(hash.finalize()), pages))
 }
 // Only the final partial chunk can change when a published log grows.
 #[cfg(test)]
@@ -197,26 +221,8 @@ async fn log_integrity(
         mj_core::hex::lower_hex(Sha256::digest(&buf[..tail_len])),
     ))
 }
-// Linux filesystems can clone extents without rewriting a large database.
-#[cfg(target_os = "linux")]
-async fn reflink(source: PathBuf, destination: PathBuf) -> Result<bool> {
-    use std::os::fd::AsRawFd;
-    mj_core::runtime::spawn_blocking(move || {
-        let src = std::fs::File::open(source)?;
-        let dst = std::fs::File::create(destination)?;
-        // FICLONE takes an open source descriptor and clones into dst.
-        let result = unsafe { libc::ioctl(dst.as_raw_fd(), 0x4004_9409, src.as_raw_fd()) };
-        Ok(result == 0)
-    })
-    .await?
-}
-#[cfg(not(target_os = "linux"))]
-async fn reflink(_source: PathBuf, _destination: PathBuf) -> Result<bool> {
-    Ok(false)
-}
-
 async fn copy_chunks(
-    input: &mut tokio::fs::File,
+    input: &mut (impl tokio::io::AsyncRead + Unpin + ?Sized),
     output: &mut tokio::fs::File,
     cancel: &CancellationToken,
 ) -> Result<()> {
@@ -230,6 +236,27 @@ async fn copy_chunks(
         output.write_all(&buffer[..len]).await?;
     }
     Ok(())
+}
+async fn retain_sqlite_files(
+    session_dir: &Path,
+    build_name: &std::ffi::OsStr,
+    index: usize,
+    old: &ManifestFile,
+) -> Result<(PathBuf, Vec<SqlitePatch>)> {
+    let base = PathBuf::from(build_name).join(format!("db-{index}-base"));
+    tokio::fs::hard_link(session_dir.join(&old.storage), session_dir.join(&base)).await?;
+    let mut patches = Vec::new();
+    for (number, patch) in old.patches.iter().enumerate() {
+        let storage = PathBuf::from(build_name).join(format!("db-{index}-patch-{number}"));
+        tokio::fs::hard_link(session_dir.join(&patch.storage), session_dir.join(&storage)).await?;
+        patches.push(SqlitePatch {
+            storage,
+            pages: patch.pages.clone(),
+            page_count: patch.page_count,
+            data_offset: patch.data_offset,
+        });
+    }
+    Ok((base, patches))
 }
 async fn sync_dir(path: PathBuf) -> Result<()> {
     mj_core::runtime::spawn_blocking(move || std::fs::File::open(path)?.sync_all()).await??;
@@ -337,6 +364,7 @@ pub(crate) async fn materialize_generation(
             tail_sha256: None,
             page_size: None,
             page_hashes: Vec::new(),
+            patches: Vec::new(),
         };
         match &item.delta {
             SyncFileDelta::Unchanged => {
@@ -347,7 +375,10 @@ pub(crate) async fn materialize_generation(
                 );
                 f = old.clone();
                 f.inode = item.inode.clone();
-                if !matches!(
+                if item.sync_type == SyncType::SqlitePages {
+                    (f.storage, f.patches) =
+                        retain_sqlite_files(session_dir, &build_name, index, old).await?;
+                } else if !matches!(
                     item.sync_type,
                     SyncType::AppendLog | SyncType::CompressedAppendLog
                 ) {
@@ -467,26 +498,30 @@ pub(crate) async fn materialize_generation(
                         && *page_size <= 65536,
                     "invalid SQLite page size"
                 );
-                let relative = PathBuf::from(&build_name).join(format!("db-{index}"));
-                let path = session_dir.join(&relative);
-                if let Some(old) = old {
+                let (base, mut patches) = if let Some(old) = old {
                     ensure!(
                         old.sync_type == SyncType::SqlitePages && old.page_size == Some(*page_size),
                         "SQLite page size changed"
                     );
-                    let source_path = session_dir.join(&old.storage);
-                    if !reflink(source_path.clone(), path.clone()).await? {
-                        let mut input = tokio::fs::File::open(source_path).await?;
-                        let mut output = tokio::fs::File::create(&path).await?;
-                        copy_chunks(&mut input, &mut output, cancel).await?;
-                    }
+                    retain_sqlite_files(session_dir, &build_name, index, old).await?
                 } else {
-                    tokio::fs::File::create(&path).await?;
-                }
-                let mut out = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&path)
-                    .await?;
+                    let base = PathBuf::from(&build_name).join(format!("db-{index}-base"));
+                    tokio::fs::File::create(session_dir.join(&base))
+                        .await?
+                        .sync_all()
+                        .await?;
+                    (base, Vec::new())
+                };
+                let mut hashes = old.map_or_else(Vec::new, |old| old.page_hashes.clone());
+                hashes.resize(*page_count as usize, String::new());
+                let storage =
+                    PathBuf::from(&build_name).join(format!("db-{index}-patch-{}", patches.len()));
+                let mut out = tokio::fs::File::create(session_dir.join(&storage)).await?;
+                let mut header = serde_json::to_vec(
+                    &serde_json::json!({ "page_count": page_count, "pages": changed }),
+                )?;
+                header.push(b'\n');
+                out.write_all(&header).await?;
                 let mut pages = HashSet::new();
                 for page in changed {
                     ensure!(
@@ -494,8 +529,7 @@ pub(crate) async fn materialize_generation(
                         "invalid changed page"
                     );
                     let offset = u64::from(*page) * u64::from(*page_size);
-                    out.seek(std::io::SeekFrom::Start(offset)).await?;
-                    transfer(
+                    hashes[*page as usize] = transfer(
                         source,
                         &item.path,
                         offset,
@@ -505,20 +539,46 @@ pub(crate) async fn materialize_generation(
                     )
                     .await?;
                 }
-                let old_count = old.map_or(0, |o| o.page_hashes.len() as u32);
                 ensure!(
-                    (old_count..*page_count).all(|p| pages.contains(&p)),
+                    hashes.iter().all(|hash| !hash.is_empty()),
                     "missing appended SQLite page"
                 );
-                out.set_len(u64::from(*page_size) * u64::from(*page_count))
-                    .await?;
                 out.sync_all().await?;
-                let (hash, hashes) = hash_file(&path, Some(*page_size), cancel).await?;
-                f.storage = relative;
+                patches.push(SqlitePatch {
+                    storage,
+                    pages: changed.clone(),
+                    page_count: *page_count,
+                    data_offset: header.len() as u64,
+                });
+                f.storage = base;
+                f.patches = patches;
                 f.len = u64::from(*page_size) * u64::from(*page_count);
-                f.sha256 = Some(hash);
                 f.page_size = Some(*page_size);
                 f.page_hashes = hashes;
+                // Once patches exceed the base, compaction bounds storage and
+                // restore-read amplification relative to the database itself.
+                let base_size = tokio::fs::metadata(session_dir.join(&f.storage))
+                    .await?
+                    .len();
+                let patch_size: u64 = f
+                    .patches
+                    .iter()
+                    .map(|p| p.data_offset + p.pages.len() as u64 * u64::from(*page_size))
+                    .sum();
+                if patch_size > base_size {
+                    let compact = PathBuf::from(&build_name).join(format!("db-{index}-compact"));
+                    let mut input = open_published_file(session_dir, &f).await?;
+                    let mut output = tokio::fs::File::create(session_dir.join(&compact)).await?;
+                    copy_chunks(&mut *input, &mut output, cancel).await?;
+                    output.sync_all().await?;
+                    drop(input);
+                    tokio::fs::remove_file(session_dir.join(&f.storage)).await?;
+                    for patch in &f.patches {
+                        tokio::fs::remove_file(session_dir.join(&patch.storage)).await?;
+                    }
+                    f.storage = compact;
+                    f.patches.clear();
+                }
             }
         }
         files.push(f);
@@ -552,12 +612,22 @@ pub(crate) async fn materialize_generation(
     sync_dir(live.clone()).await?;
     sync_dir(build.clone()).await?;
     sync_dir(session_dir.to_owned()).await?;
-    let refs: HashSet<_> = manifest.files.iter().map(|f| &f.storage).collect();
+    let references = |manifest: &Manifest| -> HashSet<PathBuf> {
+        manifest
+            .files
+            .iter()
+            .flat_map(|file| {
+                std::iter::once(file.storage.clone())
+                    .chain(file.patches.iter().map(|patch| patch.storage.clone()))
+            })
+            .collect()
+    };
+    let refs = references(&manifest);
     let mut unreferenced: HashSet<PathBuf> = published
         .into_iter()
-        .flat_map(|m| &m.files)
-        .filter(|f| !refs.contains(&f.storage))
-        .map(|f| session_dir.join(&f.storage))
+        .flat_map(references)
+        .filter(|path| !refs.contains(path))
+        .map(|path| session_dir.join(path))
         .collect();
     let mut entries = tokio::fs::read_dir(&live).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -880,7 +950,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("source.db");
         let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch("CREATE TABLE items(value TEXT); INSERT INTO items VALUES ('first');")
+        conn.execute_batch("CREATE TABLE items(value TEXT); INSERT INTO items VALUES ('first'); CREATE TABLE pad(value BLOB); INSERT INTO pad VALUES (zeroblob(100000));")
             .unwrap();
         let data = std::fs::read(&db).unwrap();
         let page_size = u16::from_be_bytes([data[16], data[17]]) as u32;
@@ -923,10 +993,74 @@ mod tests {
         )
         .await
         .unwrap();
-        for (generation, expected) in [(&first, "first"), (&second, "second")] {
-            let copy =
-                rusqlite::Connection::open(dir.path().join(&generation.manifest.files[0].storage))
-                    .unwrap();
+        assert!(!second.manifest.files[0].patches.is_empty());
+        let patch = &second.manifest.files[0].patches[0];
+        assert_eq!(
+            tokio::fs::metadata(dir.path().join(&patch.storage))
+                .await
+                .unwrap()
+                .len(),
+            patch.data_offset + patch.pages.len() as u64 * u64::from(page_size)
+        );
+        let second_bytes = std::fs::read(&db).unwrap();
+        conn.execute("UPDATE items SET value='third'", []).unwrap();
+        let third_bytes = std::fs::read(&db).unwrap();
+        let changed_again = (0..count)
+            .filter(|p| {
+                let i = *p as usize * page_size as usize;
+                second_bytes[i..i + page_size as usize] != third_bytes[i..i + page_size as usize]
+            })
+            .collect();
+        let third = materialize_generation(
+            dir.path(),
+            Some(&second.manifest),
+            &delta(changed_again),
+            "test".into(),
+            &mut Source(third_bytes.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(third.manifest.files[0].patches.len(), 2);
+        assert_eq!(
+            third.manifest.files[0].page_hashes,
+            third_bytes
+                .chunks(page_size as usize)
+                .map(digest)
+                .collect::<Vec<_>>()
+        );
+        let fourth = materialize_generation(
+            dir.path(),
+            Some(&third.manifest),
+            &delta((0..count).collect()),
+            "test".into(),
+            &mut Source(third_bytes.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            fourth.manifest.files[0].patches.is_empty(),
+            "patches should compact when larger than the base"
+        );
+        for (number, (generation, expected, bytes_expected)) in [
+            (&first, "first", &data),
+            (&second, "second", &second_bytes),
+            (&third, "third", &third_bytes),
+            (&fourth, "third", &third_bytes),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = open_published_file(dir.path(), &generation.manifest.files[0])
+                .await
+                .unwrap();
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, bytes_expected);
+            let copy_path = dir.path().join(format!("query-{number}.db"));
+            std::fs::write(&copy_path, bytes).unwrap();
+            let copy = rusqlite::Connection::open(copy_path).unwrap();
             let value: String = copy
                 .query_row("SELECT value FROM items", [], |row| row.get(0))
                 .unwrap();
