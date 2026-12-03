@@ -355,15 +355,6 @@ func historicalDiscoveryError(result error, path string) *string {
 	return &message
 }
 
-// catalogCanonicalize is Rust's fs::canonicalize.
-func catalogCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
-}
-
 func refresh(executor core.CommandExecutor, retry bool) ([]string, error) {
 	var errs []string
 	config, err := core.ConfigLoad()
@@ -385,7 +376,7 @@ func refresh(executor core.CommandExecutor, retry bool) ([]string, error) {
 		if !profile.Enabled {
 			continue
 		}
-		home, err := catalogCanonicalize(profile.Home)
+		home, err := core.Canonicalize(profile.Home)
 		if err != nil {
 			home = profile.Home
 		}

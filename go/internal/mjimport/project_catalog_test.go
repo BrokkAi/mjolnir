@@ -395,7 +395,7 @@ func TestDiscoverySeedsTenSessionsOnceAndRefreshesOnlyMjolnirChanges(t *testing.
 	if loaded.ProjectDirectory == nil || *loaded.ProjectDirectory != selected {
 		t.Fatalf("project directory = %v", loaded.ProjectDirectory)
 	}
-	canonical, err := catalogCanonicalize(path)
+	canonical, err := core.Canonicalize(path)
 	if err != nil {
 		t.Fatal(err)
 	}

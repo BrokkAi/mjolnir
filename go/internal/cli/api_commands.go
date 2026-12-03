@@ -1893,10 +1893,7 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 					}
 					path = current
 				}
-				canonical, err := filepath.EvalSymlinks(path)
-				if err == nil {
-					canonical, err = filepath.Abs(canonical)
-				}
+				canonical, err := core.Canonicalize(path)
 				if err != nil {
 					return "", fmt.Errorf("open folder %s: %w", path, err)
 				}

@@ -381,8 +381,8 @@ func privateStagedHome(root string, sessionID string, home string) bool {
 	parent, hasParent := workerRuntimePathParent(home)
 	localProfile := false
 	if hasName && name == "profile" && hasParent {
-		canonicalParent, parentErr := workerRuntimeCanonicalize(parent)
-		canonicalRoot, rootErr := workerRuntimeCanonicalize(root)
+		canonicalParent, parentErr := core.Canonicalize(parent)
+		canonicalRoot, rootErr := core.Canonicalize(root)
 		localProfile = parentErr == nil && rootErr == nil && canonicalParent == canonicalRoot
 	}
 	var stagedDirectories []string

@@ -1764,7 +1764,7 @@ func resolveRemotePath(checkout string, remote string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canonical, err := archiveCanonicalize(absolute)
+	canonical, err := core.Canonicalize(absolute)
 	switch {
 	case err == nil:
 		absolute = canonical
@@ -2251,10 +2251,10 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if err != nil {
 		return none, err
 	}
-	if canonical, err := archiveCanonicalize(checkoutCommon); err == nil {
+	if canonical, err := core.Canonicalize(checkoutCommon); err == nil {
 		checkoutCommon = canonical
 	}
-	if canonical, err := archiveCanonicalize(remoteCommon); err == nil {
+	if canonical, err := core.Canonicalize(remoteCommon); err == nil {
 		remoteCommon = canonical
 	}
 	if !checkpointPathEqual(checkoutCommon, remoteCommon) {
@@ -3153,11 +3153,11 @@ func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership Checko
 	if err != nil {
 		return false, err
 	}
-	commonCanonical, err := archiveCanonicalize(common)
+	commonCanonical, err := core.Canonicalize(common)
 	if err != nil {
 		return false, err
 	}
-	checkoutCanonical, err := archiveCanonicalize(checkout)
+	checkoutCanonical, err := core.Canonicalize(checkout)
 	if err != nil {
 		return false, err
 	}
@@ -3737,7 +3737,7 @@ func RequireManagedSnapshotWithoutConsent(runner GitCommandRunner, repository Re
 }
 
 func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
-	checkoutRoot, err := archiveCanonicalize(checkout)
+	checkoutRoot, err := core.Canonicalize(checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -3745,7 +3745,7 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	gitRoot, err := archiveCanonicalize(gitDir)
+	gitRoot, err := core.Canonicalize(gitDir)
 	if err != nil {
 		return nil, err
 	}
@@ -3819,7 +3819,7 @@ func originRouteIsRemoved(route string, roots []string, inspected map[string]boo
 	prefix := ""
 	for _, component := range checkpointComponents(route) {
 		prefix = snapshotPushComponent(prefix, component)
-		canonical, err := archiveCanonicalize(prefix)
+		canonical, err := core.Canonicalize(prefix)
 		switch {
 		case err == nil:
 			if slices.ContainsFunc(roots, func(root string) bool { return checkpointPathStartsWith(canonical, root) }) {
@@ -3888,7 +3888,7 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 	var missing []string
 	var canonical string
 	for {
-		resolved, err := archiveCanonicalize(cursor)
+		resolved, err := core.Canonicalize(cursor)
 		if err == nil {
 			canonical = resolved
 			break
@@ -4208,7 +4208,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			if !depends {
 				continue
 			}
-			canonicalOrigin, err := archiveCanonicalize(absolute)
+			canonicalOrigin, err := core.Canonicalize(absolute)
 			if err != nil {
 				return err
 			}

@@ -494,7 +494,7 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 	links := walk.links
 	entered = slices.Clone(entered)
 	if links == linksFollow {
-		resolved, err := memoryCanonicalize(root)
+		resolved, err := Canonicalize(root)
 		if err != nil {
 			return fmt.Errorf("resolve skills directory %s: %w", root, err)
 		}

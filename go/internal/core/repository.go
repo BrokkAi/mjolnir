@@ -458,7 +458,7 @@ type directoryRoots struct {
 func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) (directoryRoots, error) {
 	var directory string
 	if host == nil {
-		canonical, err := canonicalizePath(path)
+		canonical, err := Canonicalize(path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 				err = RepositoryUnavailableDirectory{Path: path}
@@ -541,7 +541,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	}
 	repositoryRoot := root
 	if host == nil {
-		repositoryRoot, err = canonicalizePath(root)
+		repositoryRoot, err = Canonicalize(root)
 		if err != nil {
 			return directoryRoots{}, err
 		}
@@ -621,7 +621,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 }
 
 func plainLocalDirectory(path string) (ResolvedDirectory, error) {
-	root, err := canonicalizePath(path)
+	root, err := Canonicalize(path)
 	if err != nil {
 		return ResolvedDirectory{}, fmt.Errorf("resolve project directory %s: %w", path, err)
 	}

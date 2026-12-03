@@ -444,7 +444,7 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	})
 	var resolvedRoots []string
 	for _, root := range allowed {
-		resolved, err := archiveCanonicalize(root)
+		resolved, err := core.Canonicalize(root)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -453,7 +453,7 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 		}
 		resolvedRoots = append(resolvedRoots, resolved)
 	}
-	resolved, err := archiveCanonicalize(path)
+	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s does not exist on the session's target", path))
 	}

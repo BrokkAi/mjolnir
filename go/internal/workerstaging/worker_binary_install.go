@@ -383,10 +383,7 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 	if !metadata.IsDir() {
 		return nil
 	}
-	canonical, err := filepath.EvalSymlinks(source)
-	if err == nil {
-		canonical, err = filepath.Abs(canonical)
-	}
+	canonical, err := core.Canonicalize(source)
 	if err != nil {
 		return fmt.Errorf("resolve staged profile directory %s: %w", source, rustIOError(err))
 	}

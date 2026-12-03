@@ -697,7 +697,7 @@ func configuredSecretPath(command string) (string, bool) {
 // already has a samePath.)
 func awsCredentialsSamePath(left, right string) bool {
 	resolved := func(path string) string {
-		if canonical, err := credentialsCanonicalize(path); err == nil {
+		if canonical, err := Canonicalize(path); err == nil {
 			return canonical
 		}
 		return awsPathComponents(path)

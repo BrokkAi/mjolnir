@@ -315,7 +315,7 @@ func canonicalHooksDirectory(directory string) (string, error) {
 	ancestor := filepath.Clean(directory)
 	var missing []string
 	for {
-		resolved, err := hookCanonicalize(ancestor)
+		resolved, err := core.Canonicalize(ancestor)
 		if err == nil {
 			for index := len(missing) - 1; index >= 0; index-- {
 				resolved = filepath.Join(resolved, missing[index])
@@ -334,14 +334,4 @@ func canonicalHooksDirectory(directory string) (string, error) {
 		missing = append(missing, name)
 		ancestor = parent
 	}
-}
-
-// hookCanonicalize is Rust's fs::canonicalize: the absolute path with every
-// symbolic link resolved, failing when the path does not exist.
-func hookCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }

@@ -1929,10 +1929,8 @@ func installationHome(path string) string {
 	if err != nil {
 		expanded = path
 	}
-	if canonical, err := filepath.EvalSymlinks(expanded); err == nil {
-		if absolute, err := filepath.Abs(canonical); err == nil {
-			return absolute
-		}
+	if canonical, err := Canonicalize(expanded); err == nil {
+		return canonical
 	}
 	// Homes that are not present yet still have a stable lexical identity.
 	separator := string(filepath.Separator)

@@ -891,25 +891,15 @@ func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, 
 }
 
 func sameDirectory(left string, right string) (bool, error) {
-	canonicalLeft, err := gitCanonicalize(left)
+	canonicalLeft, err := core.Canonicalize(left)
 	if err != nil {
 		return false, fmt.Errorf("resolve %s: %w", left, err)
 	}
-	canonicalRight, err := gitCanonicalize(right)
+	canonicalRight, err := core.Canonicalize(right)
 	if err != nil {
 		return false, fmt.Errorf("resolve %s: %w", right, err)
 	}
 	return canonicalLeft == canonicalRight, nil
-}
-
-// gitCanonicalize is Rust's `fs::canonicalize`: an absolute path with every
-// link resolved, which must exist.
-func gitCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }
 
 // scratchIndex is a scratch index of its own for one capture or merge,
@@ -1817,7 +1807,7 @@ func unquoteGitPath(path []byte) (string, error) {
 // registeredWorktreePaths reads registered checkout paths without pruning
 // them. Old-Git path checks apply only inside the requested checkout.
 func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]string, error) {
-	topLevel, err := gitCanonicalize(repository)
+	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
@@ -1909,7 +1899,7 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string) ([]stri
 // is gone, holds nothing this checkout's session owns and is left out; this
 // never prunes a registration.
 func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]linkedWorktreeDirectory, error) {
-	topLevel, err := gitCanonicalize(repository)
+	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
@@ -1929,7 +1919,7 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 		if !archivePathStartsWith(path, repository) && !archivePathStartsWith(path, topLevel) {
 			continue
 		}
-		directory, err := gitCanonicalize(path)
+		directory, err := core.Canonicalize(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			// Registered, but the directory is gone: nothing to capture.
 			continue
@@ -2673,7 +2663,7 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		return nil, fmt.Errorf("inspect %s: %w", directory, err)
 	}
 
-	canonicalRepository, err := gitCanonicalize(repository)
+	canonicalRepository, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
@@ -3322,7 +3312,7 @@ func writeUntrackedTar(
 			return fmt.Errorf("stat untracked path %s: %w", source, err)
 		}
 		if len(linkedWorktrees) > 0 && metadata.IsDir() {
-			directory, err := gitCanonicalize(source)
+			directory, err := core.Canonicalize(source)
 			if err != nil {
 				return fmt.Errorf("resolve %s: %w", source, err)
 			}

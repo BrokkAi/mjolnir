@@ -2966,11 +2966,11 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	// The directory that was searched, as the caller spelled it, so a refusal
 	// names somewhere the person can look (#1079).
 	searched := root
-	resolvedRoot, err := archiveCanonicalize(root)
+	resolvedRoot, err := core.Canonicalize(root)
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve session workspace %s: %w", root, err)}
 	}
-	path, err := archiveCanonicalize(filepath.Join(resolvedRoot, relative))
+	path, err := core.Canonicalize(filepath.Join(resolvedRoot, relative))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is not in the session workspace %s", relative, searched))
 	}
@@ -2995,21 +2995,6 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 		return nil, SessionExportErrorFailed{fmt.Errorf("read %s in the session workspace: %w", relative, err)}
 	}
 	return contents, nil
-}
-
-// archiveCanonicalize is fs::canonicalize (realpath): the absolute path with
-// every link resolved, where `..` steps out of the directory a link resolved
-// to rather than undoing the link's name, and an error when a part of it does
-// not exist. filepath.Abs would clean `link/..` away first.
-func archiveCanonicalize(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		directory, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = directory + string(filepath.Separator) + path
-	}
-	return filepath.EvalSymlinks(path)
 }
 
 // payloadRoleDebug writes role as Rust's {:?} does, as in

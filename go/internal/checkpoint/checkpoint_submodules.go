@@ -733,7 +733,7 @@ func (s *structuralInspection) modules(path string) error {
 		if !entry.IsDir() {
 			continue
 		}
-		entryPath, err := checkpointCanonicalize(gitJoin(path, entry.Name()))
+		entryPath, err := core.Canonicalize(gitJoin(path, entry.Name()))
 		if err != nil {
 			return err
 		}
@@ -781,7 +781,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 		if !entry.IsDir() {
 			continue
 		}
-		admin, err := checkpointCanonicalize(gitJoin(gitJoin(path, "worktrees"), entry.Name()))
+		admin, err := core.Canonicalize(gitJoin(gitJoin(path, "worktrees"), entry.Name()))
 		if err != nil {
 			return err
 		}
@@ -829,7 +829,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 }
 
 func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string) (snapshotGitStructure, error) {
-	checkout, err := checkpointCanonicalize(checkout)
+	checkout, err := core.Canonicalize(checkout)
 	if err != nil {
 		return snapshotGitStructure{}, err
 	}
@@ -837,10 +837,10 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 	if err != nil {
 		return snapshotGitStructure{}, err
 	}
-	if gitDir, err = checkpointCanonicalize(gitDir); err != nil {
+	if gitDir, err = core.Canonicalize(gitDir); err != nil {
 		return snapshotGitStructure{}, err
 	}
-	if common, err = checkpointCanonicalize(common); err != nil {
+	if common, err = core.Canonicalize(common); err != nil {
 		return snapshotGitStructure{}, err
 	}
 	inspection := structuralInspection{runner: runner, checkout: checkout}
@@ -849,7 +849,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 		if err != nil {
 			return snapshotGitStructure{}, err
 		}
-		admin, err := checkpointCanonicalize(privateDir)
+		admin, err := core.Canonicalize(privateDir)
 		if err != nil {
 			return snapshotGitStructure{}, err
 		}
@@ -861,7 +861,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 		if err != nil {
 			return snapshotGitStructure{}, err
 		}
-		admin, err := checkpointCanonicalize(privateDir)
+		admin, err := core.Canonicalize(privateDir)
 		if err != nil {
 			return snapshotGitStructure{}, err
 		}

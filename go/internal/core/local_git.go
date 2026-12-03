@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
@@ -317,23 +316,13 @@ func CanonicalRepository(path string) (string, error) {
 	return MainWorktreeRoot(canonical)
 }
 
-// canonicalizePath is Rust's `fs::canonicalize`: an absolute path with every
-// link resolved, which must exist.
-func canonicalizePath(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
-}
-
 // CanonicalGitOutputPath is a path on this machine that Git printed, in the
 // one spelling local repository paths are stored and compared in: what
 // canonicalization returns. Git for Windows prints `C:/Users/...`, which
 // names the same directory as canonicalize's `\\?\C:\Users\...` but never
 // compares equal.
 func CanonicalGitOutputPath(path string) (string, error) {
-	canonical, err := canonicalizePath(path)
+	canonical, err := Canonicalize(path)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize local repository path %s: %w", path, err)
 	}
@@ -346,7 +335,7 @@ func CanonicalGitOutputPath(path string) (string, error) {
 // A linked worktree created by `git worktree add` reports its own top level,
 // but Hel treats it as the same repository as the main working tree.
 func MainWorktreeRoot(root string) (string, error) {
-	directory, err := canonicalizePath(root)
+	directory, err := Canonicalize(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve Git working directory %s: %w", root, err)
 	}
@@ -378,7 +367,7 @@ func MainWorktreeRoot(root string) (string, error) {
 	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
 		return root, nil
 	}
-	canonicalParent, err := canonicalizePath(parent)
+	canonicalParent, err := Canonicalize(parent)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize main worktree %s: %w", parent, err)
 	}

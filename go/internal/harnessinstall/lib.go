@@ -10,11 +10,8 @@ package harnessinstall
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"unicode"
-
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // debugString formats a string as Rust's `{:?}` does.
@@ -45,16 +42,6 @@ func debugString(value string) string {
 	}
 	builder.WriteByte('"')
 	return builder.String()
-}
-
-// canonicalizePath is Rust's `fs::canonicalize`: an absolute path with every
-// link resolved, which must exist.
-func canonicalizePath(path string) (string, error) {
-	absolute, err := core.AbsolutePath(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }
 
 // isASCIIAlphanumeric is Rust's `u8::is_ascii_alphanumeric`.

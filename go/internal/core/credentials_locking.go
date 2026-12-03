@@ -43,7 +43,7 @@ func CredentialWriteGuardAcquireWithin(ctx context.Context, kind HarnessKind, ma
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return nil, err
 	}
-	home, err := credentialsCanonicalize(parent)
+	home, err := Canonicalize(parent)
 	if err != nil {
 		return nil, fmt.Errorf("resolve credential home: %w", err)
 	}
@@ -377,14 +377,4 @@ func (l *OAuthRefreshLock) heartbeat(ctx context.Context, interval time.Duration
 		}
 		l.mu.Unlock()
 	}
-}
-
-// credentialsCanonicalize is Rust's std::fs::canonicalize: the absolute path
-// with every symbolic link resolved.
-func credentialsCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }

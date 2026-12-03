@@ -52,18 +52,12 @@ func ProcessRunsThisExecutable(pid uint32) (*bool, error) {
 // own pathname still names its file unless a newer file was put there, which
 // the caller's time check catches.
 func sameExecutableFile(current, other string) (bool, error) {
-	left, err := filepath.EvalSymlinks(current)
+	left, err := core.Canonicalize(current)
 	if err != nil {
 		return false, err
 	}
-	if left, err = filepath.Abs(left); err != nil {
-		return false, err
-	}
-	right, err := filepath.EvalSymlinks(other)
+	right, err := core.Canonicalize(other)
 	if err != nil {
-		return false, err
-	}
-	if right, err = filepath.Abs(right); err != nil {
 		return false, err
 	}
 	return left == right, nil

@@ -116,7 +116,7 @@ func pickerPathText(t *testing.T, path string) string {
 
 func pickerCanonical(t *testing.T, path string) string {
 	t.Helper()
-	canonical, err := pickerCanonicalize(path)
+	canonical, err := core.Canonicalize(path)
 	if err != nil {
 		t.Fatal(err)
 	}

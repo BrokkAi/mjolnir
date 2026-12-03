@@ -540,8 +540,8 @@ func EnsureMayControlStore(store, action string) error {
 // when store is the default instance's data directory.
 func developmentBuildControllingDefaultStore(executable, store, defaultStore string) (string, bool) {
 	same := false
-	canonicalStore, errStore := filepath.EvalSymlinks(store)
-	canonicalDefault, errDefault := filepath.EvalSymlinks(defaultStore)
+	canonicalStore, errStore := Canonicalize(store)
+	canonicalDefault, errDefault := Canonicalize(defaultStore)
 	if errStore == nil && errDefault == nil {
 		same = canonicalStore == canonicalDefault
 	} else {

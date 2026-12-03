@@ -1272,7 +1272,7 @@ func TestLegacyGitRepairsNestedWorktreesAfterTheStagingRename(t *testing.T) {
 	finalPath := filepath.Join(r.temp, "final")
 	snapMustDo(os.Rename(staging, finalPath))
 	snapMustDo(RepairWorkspaceSnapshot(git231{}, snapshot, finalPath))
-	if snapMust(archiveCanonicalize(snapGit(filepath.Join(finalPath, relative), "rev-parse", "--show-toplevel"))) != snapMust(archiveCanonicalize(filepath.Join(finalPath, relative))) {
+	if snapMust(core.Canonicalize(snapGit(filepath.Join(finalPath, relative), "rev-parse", "--show-toplevel"))) != snapMust(core.Canonicalize(filepath.Join(finalPath, relative))) {
 		t.Fatal("nested worktree was not repaired")
 	}
 }
@@ -1665,7 +1665,7 @@ func TestReviewSeventhUninitializedModuleMirrorsMustSurviveTeardown(t *testing.T
 			t.Fatalf("origins %+v", inventory.OriginsRemovedByTeardown)
 		}
 		dependency := inventory.OriginsRemovedByTeardown[0]
-		if dependency.Value.CanonicalPath != snapMust(archiveCanonicalize(mirror)) {
+		if dependency.Value.CanonicalPath != snapMust(core.Canonicalize(mirror)) {
 			t.Fatalf("canonical %q", dependency.Value.CanonicalPath)
 		}
 		if dependency.Value.ModuleURLKey == nil || *dependency.Value.ModuleURLKey != "submodule.sub.url" {
@@ -1705,13 +1705,13 @@ func TestReviewTenthModuleOriginsCannotBorrowFromInitializedOrCachedAdmins(t *te
 			snapGit(root.checkout, "submodule", "deinit", "-f", "sub")
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-		expectedModules := snapMust(archiveCanonicalize(filepath.Join(root.checkout, ".git/modules")))
+		expectedModules := snapMust(core.Canonicalize(filepath.Join(root.checkout, ".git/modules")))
 		if !slices.ContainsFunc(inventory.OriginsRemovedByTeardown, func(origin Scoped[OriginDependency]) bool {
 			if origin.Value.ObjectProvider == nil {
 				return false
 			}
 			provider := *origin.Value.ObjectProvider
-			if canonical, err := archiveCanonicalize(provider); err == nil {
+			if canonical, err := core.Canonicalize(provider); err == nil {
 				provider = canonical
 			}
 			return checkpointPathStartsWith(provider, expectedModules)

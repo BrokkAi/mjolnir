@@ -21,7 +21,7 @@ import (
 // resolved paths, and macOS temporary directories sit behind a symlink.
 func reviewCaptureTestRoot(t *testing.T) string {
 	t.Helper()
-	root, err := workerRuntimeCanonicalize(t.TempDir())
+	root, err := core.Canonicalize(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

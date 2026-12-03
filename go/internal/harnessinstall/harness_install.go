@@ -608,7 +608,7 @@ func FindCommand(command string, environment map[string]string) (string, bool, e
 	if err != nil {
 		return "", false, fmt.Errorf("make runtime command %s absolute: %w", selected, err)
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
+	resolved, err := core.Canonicalize(absolute)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve selected runtime command %s: %w", absolute, err)
 	}

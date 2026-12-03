@@ -143,16 +143,6 @@ func isRepository(path string) (bool, error) {
 	return info.IsDir() || info.Mode().IsRegular(), nil
 }
 
-// pickerCanonicalize is Rust's fs::canonicalize: an absolute path with
-// every link resolved, which must exist.
-func pickerCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
-}
-
 // pickerParent is Rust's Path::parent: nil for a root.
 func pickerParent(path string) (string, bool) {
 	parent := filepath.Dir(path)
@@ -190,7 +180,7 @@ func discoverDirectory(path, filter string, executor core.CommandExecutor) (core
 	if err != nil {
 		return core.ProjectDiscovery{}, &discoveryError{"The home directory could not be resolved. Enter an explicit directory path instead of ~ or ~user."}
 	}
-	directory, err := pickerCanonicalize(expanded)
+	directory, err := core.Canonicalize(expanded)
 	if err != nil {
 		return core.ProjectDiscovery{}, directoryError(err)
 	}

@@ -464,7 +464,7 @@ func TestAntigravityRuntimePoliciesResolveOnePinnedCLIAndPreserveTheAccount(t *t
 	}
 	// Canonical, like the lookup: macOS keeps temporary directories under
 	// the /var -> /private/var link.
-	canonical, err := canonicalizePath(ambient)
+	canonical, err := core.Canonicalize(ambient)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -787,7 +787,7 @@ func TestAnOlderContainerClaudeBridgeSelectsTheManagedPinWithoutReplacingIt(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := canonicalizePath(imageBridge)
+	canonical, err := core.Canonicalize(imageBridge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -831,7 +831,7 @@ func TestAnUnspawnableAmbientBridgeSelectsTheManagedPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := canonicalizePath(launcher)
+	canonical, err := core.Canonicalize(launcher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -854,7 +854,7 @@ func TestAnUnspawnableAmbientBridgeSelectsTheManagedPin(t *testing.T) {
 		t.Fatalf("not a NotFound cause: %v", err)
 	}
 	message := err.Error()
-	canonical, err = canonicalizePath(launcher)
+	canonical, err = core.Canonicalize(launcher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,7 +919,7 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 			}
 		}
 	}
-	canonicalTools, err := canonicalizePath(tools)
+	canonicalTools, err := core.Canonicalize(tools)
 	if err != nil {
 		t.Fatal(err)
 	}

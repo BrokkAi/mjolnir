@@ -115,7 +115,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 			path, pathOK = os.LookupEnv("PATH")
 		}
 		if program, ok := FindExecutableOnPath("agy", path, pathOK); ok {
-			resolved, err := canonicalizePath(program)
+			resolved, err := core.Canonicalize(program)
 			if err != nil {
 				return found{err: fmt.Errorf("resolve Antigravity executable: %w", err)}
 			}
@@ -128,7 +128,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 		if homeOK {
 			bin := filepath.Join(home, ".local/bin")
 			if program, ok := FindExecutableOnPath("agy", bin, true); ok {
-				resolved, err := canonicalizePath(program)
+				resolved, err := core.Canonicalize(program)
 				if err != nil {
 					return found{err: fmt.Errorf("resolve Antigravity executable: %w", err)}
 				}

@@ -1178,7 +1178,7 @@ func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessi
 		}
 		checkout = request.Checkout
 	}
-	quiescedCheckout, err := checkpointCanonicalize(checkout)
+	quiescedCheckout, err := core.Canonicalize(checkout)
 	if err != nil {
 		return err
 	}
@@ -1191,7 +1191,7 @@ func verifyOriginDeltaCaptureScope(relayRoot string, workspaceRoot string, sessi
 		if err != nil {
 			return err
 		}
-		topLevel, err := checkpointCanonicalize(location.topLevel)
+		topLevel, err := core.Canonicalize(location.topLevel)
 		if err != nil {
 			return err
 		}
@@ -1573,11 +1573,11 @@ func CheckpointHarnessHome(relayRoot string, requested string) (string, error) {
 	if installed, err = resolveHomeRelativeTargetPath(installed); err != nil {
 		return "", err
 	}
-	requestedReal, err := checkpointCanonicalize(requested)
+	requestedReal, err := core.Canonicalize(requested)
 	if err != nil {
 		return "", fmt.Errorf("resolve checkpoint harness home: %w", err)
 	}
-	installedReal, err := checkpointCanonicalize(installed)
+	installedReal, err := core.Canonicalize(installed)
 	if err != nil {
 		return "", fmt.Errorf("resolve installed worker harness home: %w", err)
 	}

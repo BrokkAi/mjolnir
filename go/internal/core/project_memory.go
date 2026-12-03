@@ -723,7 +723,7 @@ func RepositoryMemoryIdentityFromConfigured(repository *ProjectRepository) (Repo
 	root := *repository.Local
 	canonicalRoot, err := MainWorktreeRoot(root)
 	if err != nil {
-		canonicalRoot, err = memoryCanonicalize(root)
+		canonicalRoot, err = Canonicalize(root)
 		if err != nil {
 			canonicalRoot = root
 		}
@@ -867,7 +867,7 @@ func ProjectMemoryIdentityForLegacySession(session *SessionRecord, bundle *Proje
 		worktree = managed.Worktree
 	}
 	if worktree != nil {
-		canonicalRoot, err := memoryCanonicalize(worktree.SourceRepository)
+		canonicalRoot, err := Canonicalize(worktree.SourceRepository)
 		if err != nil {
 			canonicalRoot = worktree.SourceRepository
 		}
@@ -901,7 +901,7 @@ func ProjectMemoryIdentityForLegacySession(session *SessionRecord, bundle *Proje
 	var repository RepositoryMemoryIdentity
 	switch session.Target.(type) {
 	case TargetLocatorLocalBare, *TargetLocatorLocalBare:
-		canonicalRoot, err := memoryCanonicalize(project)
+		canonicalRoot, err := Canonicalize(project)
 		if err != nil {
 			canonicalRoot = project
 		}
@@ -1592,16 +1592,6 @@ func memoryPathParent(path string) (string, bool) {
 		return volume + rest[:1], true
 	}
 	return volume + parent, true
-}
-
-// memoryCanonicalize is Rust's std::fs::canonicalize: absolute, with every
-// link resolved, failing when the path does not exist.
-func memoryCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }
 
 // memoryLock is the lock of one canonical root. The caller holds

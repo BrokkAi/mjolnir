@@ -105,7 +105,7 @@ func TestCanonicalRepositoryMapsALinkedWorktreeToItsMainRepository(t *testing.T)
 	worktree := filepath.Join(directory, "main2")
 	runTestGit(t, main, "worktree", "add", "-q", "-b", "side", worktree)
 
-	expected, err := canonicalizePath(main)
+	expected, err := Canonicalize(main)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestNoRemoteProjectIdentityIsItsCanonicalRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := canonicalizePath(directory)
+	canonical, err := Canonicalize(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

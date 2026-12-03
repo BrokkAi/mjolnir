@@ -282,22 +282,12 @@ func cachedCPULibrary(root string) (string, error) {
 	if err := verified(directory, files(&platform)); err != nil {
 		return "", err
 	}
-	return canonicalize(filepath.Join(directory, platform.Library))
-}
-
-// canonicalize is fs::canonicalize: the absolute path with every symbolic
-// link resolved.
-func canonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
+	return core.Canonicalize(filepath.Join(directory, platform.Library))
 }
 
 // resolveVerifiedRuntime is the verified library's canonical path.
 func resolveVerifiedRuntime(directory, library string) (string, error) {
-	path, err := canonicalize(filepath.Join(directory, library))
+	path, err := core.Canonicalize(filepath.Join(directory, library))
 	if err != nil {
 		return "", fmt.Errorf("resolve verified runtime path: %w", err)
 	}

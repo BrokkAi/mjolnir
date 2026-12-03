@@ -1104,16 +1104,6 @@ func checkpointLossy(data []byte) string {
 	return strings.ToValidUTF8(string(data), "\uFFFD")
 }
 
-// checkpointCanonicalize is fs::canonicalize: the absolute path with every
-// symlink resolved; an error when it does not exist.
-func checkpointCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
-}
-
 // errCheckpointPrefixNotFound is Rust's StripPrefixError, which a failed
 // Path::strip_prefix leaves on the error chain.
 var errCheckpointPrefixNotFound = errors.New("prefix not found")

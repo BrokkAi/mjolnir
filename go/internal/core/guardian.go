@@ -93,7 +93,7 @@ const GuardianProjectInstructionsBytes = 32 * 1024
 // CollectProjectInstructions collects repository instruction files from the
 // working directory's scope; ok is false when there are none.
 func CollectProjectInstructions(cwd string) (string, bool) {
-	canonical, err := guardianCanonicalize(cwd)
+	canonical, err := Canonicalize(cwd)
 	if err != nil {
 		return "", false
 	}
@@ -119,7 +119,7 @@ func CollectProjectInstructions(cwd string) (string, bool) {
 	} else {
 		home := ""
 		if path, ok := UserHome(); ok {
-			if resolved, err := guardianCanonicalize(path); err == nil {
+			if resolved, err := Canonicalize(path); err == nil {
 				home = resolved
 			}
 		}
@@ -138,7 +138,7 @@ func CollectProjectInstructions(cwd string) (string, bool) {
 		found := false
 		for _, name := range []string{"AGENTS.override.md", "AGENTS.md"} {
 			candidate := filepath.Join(dir, name)
-			resolved, err := guardianCanonicalize(candidate)
+			resolved, err := Canonicalize(candidate)
 			if err != nil {
 				continue
 			}
@@ -181,15 +181,6 @@ func CollectProjectInstructions(cwd string) (string, bool) {
 		return "", false
 	}
 	return instructions.String(), true
-}
-
-// guardianCanonicalize is std::fs::canonicalize.
-func guardianCanonicalize(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(absolute)
 }
 
 // guardianAncestors is Path::ancestors of a clean absolute path: the path,

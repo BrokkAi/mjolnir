@@ -665,10 +665,7 @@ func schemaCacheKey(path string) string {
 	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
 		return path
 	}
-	canonical, err := filepath.Abs(parent)
-	if err == nil {
-		canonical, err = filepath.EvalSymlinks(canonical)
-	}
+	canonical, err := core.Canonicalize(parent)
 	if err != nil {
 		return path
 	}
