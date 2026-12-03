@@ -879,6 +879,12 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 	for key, value := range restored.AcceptedConfig {
 		snapshot.Config[key] = value
 	}
+	// The cut has settled or recovered the old dispatch. Its command
+	// attachment is local to that dispatch, not the seed.
+	snapshot.PendingPromptContext = nil
+	if restored.PendingPromptContext != nil {
+		snapshot.PendingPromptContext = &core.PendingPromptContext{Text: *restored.PendingPromptContext, AttachedCommandID: nil}
+	}
 	snapshot.RestoredNativeSessionUnused = restored.NativeSessionUnused
 	if evidence := restored.NativeUseEvidence; evidence != nil {
 		snapshot.NativeSessionUsed = evidence.Usage == core.NativeSessionUseUsed

@@ -259,7 +259,10 @@ const (
 	// 94 adds read_session backward paging (tail/before),
 	// max_message_chars, "self", and role="dialogue".
 	RelayReadSessionV2Protocol uint32 = 94
-	RelayProtocolVersion       uint32 = RelayReadSessionV2Protocol
+	// The cut-checked checkpoint native-use reply also carries pending prompt
+	// context.
+	RelayCheckpointPromptContextProtocol uint32 = 95
+	RelayProtocolVersion                 uint32 = RelayCheckpointPromptContextProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -547,6 +550,8 @@ type RestoredRelaySeed struct {
 	// Preserves Unknown vs Used vs Unused across suspend/resume. Seeds from
 	// older releases omit it.
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence,omitempty"`
+	// Context awaiting the first prompt in the continued native session.
+	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
 }
 
 // UnmarshalJSON refuses unknown fields, as serde's deny_unknown_fields does.

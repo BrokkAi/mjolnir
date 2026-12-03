@@ -2995,6 +2995,9 @@ func (v RelayResponsePayloadCheckpointMailbox) MarshalJSON() ([]byte, error) {
 // at a ready checkpoint cut (protocol 80); nil when the worker has none.
 type RelayResponsePayloadCheckpointNativeUse struct {
 	NativeUseEvidence *NativeSessionUseEvidence `json:"native_use_evidence"`
+	// PendingPromptContext is present at protocol 95 when context is pending
+	// at the checkpoint cut.
+	PendingPromptContext *string `json:"pending_prompt_context,omitempty"`
 }
 
 func (RelayResponsePayloadCheckpointNativeUse) isRelayResponsePayload() {}

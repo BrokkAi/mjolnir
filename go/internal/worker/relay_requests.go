@@ -222,11 +222,29 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = core.RelayResponsePayloadCheckpointMailbox{Mailbox: mailbox}
 	case core.RelayRequestReadCheckpointNativeUse:
-		evidence, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut)
+		evidence, pendingContext, refusal := r.checkpointNativeUse(request.BarrierCommandID, &request.Cut)
 		if refusal != "" {
 			return core.RelayError(core.RelayErrorCodeInvalidState, refusal, false, nil), nil
 		}
-		payload = core.RelayResponsePayloadCheckpointNativeUse{NativeUseEvidence: evidence}
+		nativeUse := core.RelayResponsePayloadCheckpointNativeUse{NativeUseEvidence: evidence}
+		if envelope.ProtocolVersion >= core.RelayCheckpointPromptContextProtocol {
+			nativeUse.PendingPromptContext = pendingContext
+		}
+		// The response, including JSON escaping, the request ID and newline,
+		// must fit the transport's actual frame limit.
+		encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
+			RequestID:       envelope.RequestID,
+			ProtocolVersion: envelope.ProtocolVersion,
+			Body:            core.RelayResponseBodyOk{Payload: nativeUse},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(encoded)+1 > core.MaxFrameBytes {
+			return core.RelayError(core.RelayErrorCodeInvalidState,
+				"checkpoint pending prompt context exceeds the relay response frame limit", false, nil), nil
+		}
+		payload = nativeUse
 	case core.RelayRequestReadPendingElicitation:
 		pending := core.RelayResponsePayloadPendingElicitation{}
 		if body := r.snapshot.PendingElicitations[request.ElicitationID]; body != nil {

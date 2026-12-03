@@ -9123,6 +9123,46 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 	}
 }
 
+func TestCheckpointNativeUseProtocolTransfersLargePendingContextAtCut(t *testing.T) {
+	temp := t.TempDir()
+	durable := runtimeRelayOpen(t, temp, "checkpoint-context")
+	pending := strings.Repeat("escaped \"hidden\" context\n", 4096)
+	if len(pending) <= 64*1024 {
+		t.Fatalf("context is %d bytes", len(pending))
+	}
+	runtimeRelayMust(t, durable.InstallPromptContext(pending))
+	cut := readyCheckpoint(durable, "context-barrier")
+	relay := NewRelayCell(durable)
+	server, client := runtimeRelayPair(t)
+	wakes := newDispatchWakeChannel()
+	fatal, _ := fatalReports()
+	serving := core.Spawn(func() error {
+		return serveClient(context.Background(), server, relay, wakes, testCredentials(), nil, fatal)
+	})
+	lines := bufio.NewReader(client)
+	for _, barrier := range []string{"context-barrier", "wrong-barrier"} {
+		response := runtimeRelayExchange(t, lines, client, core.RelayRequestEnvelope{
+			RequestID:       barrier,
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestReadCheckpointNativeUse{
+				BarrierCommandID: barrier,
+				Cut:              cut,
+			},
+		})
+		if barrier == "context-barrier" {
+			ok, isOk := response.Body.(core.RelayResponseBodyOk)
+			answer, isNativeUse := ok.Payload.(core.RelayResponsePayloadCheckpointNativeUse)
+			if !isOk || !isNativeUse || answer.PendingPromptContext == nil || *answer.PendingPromptContext != pending {
+				t.Fatalf("unexpected response: %#v", response.Body)
+			}
+		} else if _, isError := response.Body.(core.RelayResponseBodyError); !isError {
+			t.Fatalf("off-cut read was not refused: %#v", response.Body)
+		}
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serving, "relay client")
+}
+
 func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *testing.T) {
 	temp := t.TempDir()
 	relayRoot := filepath.Join(temp, "relay")

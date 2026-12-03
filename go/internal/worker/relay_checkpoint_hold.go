@@ -151,15 +151,21 @@ func (r *DurableRelay) checkpointMailbox(barrierCommandID string, cut *core.Rela
 
 // checkpointNativeUse is the worker-owned native-session-use evidence at a
 // ready barrier's cut, or the reason it cannot be read there.
-func (r *DurableRelay) checkpointNativeUse(barrierCommandID string, cut *core.RelayCursor) (*core.NativeSessionUseEvidence, string) {
+func (r *DurableRelay) checkpointNativeUse(barrierCommandID string, cut *core.RelayCursor) (*core.NativeSessionUseEvidence, *string, string) {
 	if !r.atCheckpointCut(barrierCommandID, cut) {
-		return nil, "the relay is no longer at this checkpoint cut"
+		return nil, nil, "the relay is no longer at this checkpoint cut"
 	}
-	if r.snapshot.NativeUseEvidence == nil {
-		return nil, ""
+	var evidence *core.NativeSessionUseEvidence
+	if r.snapshot.NativeUseEvidence != nil {
+		copied := *r.snapshot.NativeUseEvidence
+		evidence = &copied
 	}
-	evidence := *r.snapshot.NativeUseEvidence
-	return &evidence, ""
+	var context *string
+	if r.snapshot.PendingPromptContext != nil {
+		text := r.snapshot.PendingPromptContext.Text
+		context = &text
+	}
+	return evidence, context, ""
 }
 
 // spoilCheckpointCut marks the ready barrier's cut spoiled by background
