@@ -1731,6 +1731,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		lines = append(lines,
 			chat.RawLine("Discard workspace Git changes and save session history only?"),
 			chat.RawLine("Resuming will start from a fresh checkout with your conversation history intact."),
+			chat.RawLine("Removing the clone removes its shared .git directory, invalidating linked worktrees outside the clone (including locked ones) and discarding their unpushed commits and staged changes."),
 		)
 	}
 	switch {

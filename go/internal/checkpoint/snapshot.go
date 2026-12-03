@@ -5285,6 +5285,21 @@ type SafeBlockerResolution struct {
 	SkippedWorktrees   []string
 }
 
+// sparseCheckoutEnabled reports whether index's checkout is sparse.
+func sparseCheckoutEnabled(runner GitCommandRunner, index string) (bool, error) {
+	output, err := runner.Run(index, &GitCommand{Arguments: []string{"config", "--bool", "--get", "core.sparseCheckout"}})
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "true", nil
+	case 1:
+		return false, nil
+	}
+	return false, gitFailure("read sparse checkout configuration", &output)
+}
+
 // ResolveSafeSuspendBlockers repairs only what loses nothing: it clears
 // skip-worktree and assume-unchanged bits in the main, linked-worktree and
 // initialized-submodule indexes, and moves unlocked external worktrees that
@@ -5322,19 +5337,38 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 				indexes = append(indexes, core.Join(checkout.path, module.Path))
 			}
 			for _, index := range indexes {
-				paths, err := HiddenTrackedPaths(runner, index)
+				sparse, err := sparseCheckoutEnabled(runner, index)
 				if err != nil {
 					return SafeBlockerResolution{}, err
+				}
+				if sparse {
+					continue
+				}
+				hidden, err := HiddenTrackedPaths(runner, index)
+				if err != nil {
+					return SafeBlockerResolution{}, err
+				}
+				var paths []string
+				for _, path := range hidden {
+					if _, err := os.Lstat(core.Join(index, path)); err == nil {
+						paths = append(paths, path)
+					}
 				}
 				// NUL stdin avoids command-line size limits and preserves
 				// arbitrary Git paths.
 				var stdin []byte
 				for _, path := range paths {
-					slashed, err := slashPath(path)
-					if err != nil {
-						return SafeBlockerResolution{}, err
+					if runtime.GOOS != "windows" {
+						// Unix paths go to Git as their raw bytes.
+						stdin = append(stdin, path...)
+					} else {
+						slashed, err := slashPath(path)
+						if err != nil {
+							return SafeBlockerResolution{}, err
+						}
+						stdin = append(stdin, slashed...)
 					}
-					stdin = append(append(stdin, slashed...), 0)
+					stdin = append(stdin, 0)
 				}
 				if len(paths) == 0 {
 					continue

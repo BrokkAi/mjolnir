@@ -1049,6 +1049,21 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			dashboard.HandleKey(key('v'))
 			lines := drawn(dashboard, 100, 28)
 			appendDialogRender(&output, "suspend blockers expanded", 100, 28, lines)
+			confirm, ok := dashboard.mode.(ModeConfirm)
+			if !ok {
+				t.Fatal("confirmation")
+			}
+			history := slices.Index(confirmationButtons(confirm.confirmation), "Suspend (history only)…")
+			if history < 0 {
+				t.Fatalf("%q", confirmationButtons(confirm.confirmation))
+			}
+			dashboard.activateConfirmationButton(confirm.confirmation, history)
+			appendDialogRender(&output, "history-only external worktree warning", 100, 28, drawn(dashboard, 100, 28))
+			confirm, ok = dashboard.mode.(ModeConfirm)
+			if !ok {
+				t.Fatal("confirmation")
+			}
+			dashboard.activateConfirmationButton(confirm.confirmation, 0)
 			prompt, ok := dashboard.HandleKey(key('a')).(DashboardActionPromptSession)
 			if !ok || !strings.Contains(prompt.Text, "linked/file-7.txt") || !strings.Contains(prompt.Text, "Clear index flags") {
 				t.Fatalf("%#v", prompt)

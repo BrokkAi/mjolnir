@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2268,6 +2269,58 @@ func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
 	}
 	if got := worktreeGitInvocation("/bare.git"); got != "git --git-dir '/bare.git'" {
 		t.Fatal(got)
+	}
+}
+
+func TestSafeSuspendRemediationPreservesSparseAndMissingPaths(t *testing.T) {
+	for _, sparse := range []bool{true, false} {
+		repo := newSnapRepo(t)
+		snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "present"), []byte("content"), 0o644))
+		snapGit(repo.checkout, "add", "present")
+		snapGit(repo.checkout, "commit", "-m", "present")
+		snapGit(repo.checkout, "config", "core.sparseCheckout", strconv.FormatBool(sparse))
+		snapGit(repo.checkout, "update-index", "--skip-worktree", "--", "file", "present")
+		snapMustDo(os.Remove(filepath.Join(repo.checkout, "file")))
+		input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
+		fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+		want := 1
+		if sparse {
+			want = 0
+		}
+		if len(fixed.ClearedHiddenPaths) != want {
+			t.Fatalf("sparse %v: %+v", sparse, fixed)
+		}
+		flags := snapGit(repo.checkout, "ls-files", "-v")
+		if !strings.Contains(flags, "S file") || (!sparse && !strings.Contains(flags, "H present")) {
+			t.Fatal(flags)
+		}
+		if status := snapGit(repo.checkout, "status", "--porcelain"); status != "" {
+			t.Fatal(status)
+		}
+	}
+}
+
+func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("raw path bytes are a Unix property")
+	}
+	repo := newSnapRepo(t)
+	name := "non-utf8-\xff"
+	snapMustDo(os.WriteFile(filepath.Join(repo.checkout, name), []byte("content"), 0o644))
+	snapGit(repo.checkout, "add", name)
+	snapGit(repo.checkout, "commit", "-m", "non utf8")
+	snapGit(repo.checkout, "update-index", "--skip-worktree", "--", name)
+	snapGit(repo.checkout, "update-index", "--assume-unchanged", "--", name)
+	input := snapMust(ManagedCloneSnapshotInput("project", repo.checkout, nil, "", nil))
+	fixed := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
+	if len(fixed.ClearedHiddenPaths) != 1 {
+		t.Fatalf("%+v", fixed)
+	}
+	if hidden := snapMust(HiddenTrackedPaths(fileGit{}, repo.checkout)); len(hidden) != 0 {
+		t.Fatalf("%q", hidden)
+	}
+	if status := snapGit(repo.checkout, "status", "--porcelain"); status != "" {
+		t.Fatal(status)
 	}
 }
 

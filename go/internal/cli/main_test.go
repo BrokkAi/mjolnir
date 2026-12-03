@@ -231,3 +231,10 @@ func TestHumanDoctorFailurePointsAtThePrintedFixes(t *testing.T) {
 func TestFailedArchiveRemovalRetainsSessionMetadataForRetry(t *testing.T) {
 	t.Skip("needs mj-controller (not yet ported): Controller::destroy_session_controlled with ProcessExecutor")
 }
+
+func TestSuspendFixBlockersConflictsWithDryRun(t *testing.T) {
+	_, err := parseCommandLine([]string{"suspend", "--fix-blockers", "--dry-run"})
+	if err == nil || !strings.Contains(err.Error(), "cannot be used with") {
+		t.Fatalf("%v", err)
+	}
+}
