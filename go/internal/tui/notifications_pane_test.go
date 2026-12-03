@@ -820,6 +820,20 @@ func TestPublishedCardHidesEntriesTheLocalReceiptHasPassed(t *testing.T) {
 	if got := shown(dashboard); !slices.Equal(got, expected) {
 		t.Fatalf("shown %+v, want %+v", got, expected)
 	}
+
+	// The conversations are on screen but their chats have not yet received
+	// the events, so the receipts are still behind: a drawn conversation
+	// counts as read through everything.
+	behind := notificationsPaneDashboard()
+	behind.SetNotificationCards(cards())
+	behind.SetConversationsOnScreen([]string{"i1", "q1"})
+	if got := shown(behind); !slices.Equal(got, expected) {
+		t.Fatalf("shown %+v, want %+v", got, expected)
+	}
+	behind.SetConversationsOnScreen(nil)
+	if got, want := shown(behind), []shownCard{{"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+		t.Fatalf("a conversation that is no longer drawn owes its entries again: %+v", got)
+	}
 }
 
 func anyLineContains(lines []string, needle string) bool {

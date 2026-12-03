@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -722,6 +723,18 @@ func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, cl
 	d.refreshNotificationCards()
 }
 
+// SetConversationsOnScreen records the conversations the last frame drew.
+func (d *DashboardState) SetConversationsOnScreen(sessions []string) {
+	onScreen := make(map[string]struct{}, len(sessions))
+	for _, session := range sessions {
+		onScreen[session] = struct{}{}
+	}
+	if !maps.Equal(d.conversationsOnScreen, onScreen) {
+		d.conversationsOnScreen = onScreen
+		d.refreshNotificationCards()
+	}
+}
+
 // refreshNotificationCards derives the cards every reader sees from the
 // published ones and this client's read frontier. The daemon drops an
 // Important entry once the session's receipt passes it; this client's
@@ -735,8 +748,12 @@ func (d *DashboardState) refreshNotificationCards() {
 		derived := *published
 		sessions := d.state.Get().Sessions
 		for id, card := range published.All() {
+			// A conversation being read is read through everything, even
+			// before the chat has received and acknowledged the event.
 			var viewedThrough uint64
-			if session := sessions.GetShared(id); session != nil {
+			if _, onScreen := d.conversationsOnScreen[id]; onScreen {
+				viewedThrough = math.MaxUint64
+			} else if session := sessions.GetShared(id); session != nil {
 				viewedThrough = session.ViewedThroughEventOrdinal
 			}
 			unread, changed, ok := card.UnreadThrough(viewedThrough)
