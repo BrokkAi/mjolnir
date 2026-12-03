@@ -213,6 +213,11 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Date/Author: 2026-12-02, agent with the owner.
 
 
+- Decision: from 2026-12-03 (after batch 26) the replay runs without the independent reviewer of gate (c): no review agent per batch. Each replayed commit still passes gate (a) and the tests it touches before it is pushed, and the slow packages still run whole on every pushed batch in a separate checkout, with failures fixed forward.
+  Rationale: the owner's choice, to speed the replay up and cut its cost; reviews took about 40% of the tokens and their findings about a third of the writer's commits.
+  Date/Author: 2026-12-03, agent with the owner.
+
+
 ## Outcomes & Retrospective
 
 As of 2026-11-24: about 590k of 925k Rust lines are translated and their ported tests pass, but no Go part has yet been shown to work in a real system, and the first attempt to do so failed. Spent so far: about 28M agent tokens in the workflows that completed and reported totals (mj-core 8.4M, layer 1 4.8M, layer 2 7.8M, audit 6.8M), plus the layers 1 to 5 run, the sync and several fix agents, which were stopped before reporting and are not measured; the true total is well above that. Lessons are encoded in "How to work": validate against the real system from the first slice, go top-down from what users run, gate every merge, keep one Rust baseline, report by working scenarios.
