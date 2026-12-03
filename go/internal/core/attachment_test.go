@@ -330,3 +330,23 @@ func TestFileAttachmentRefsRefuseNullMembersAsSerdeDoes(t *testing.T) {
 		t.Fatalf("the zero-size reference = %+v, %v", reference, err)
 	}
 }
+
+// Rust's URL_SAFE_NO_PAD refuses a line break inside a file reference URI,
+// which Go's decoders would skip.
+func TestFileAttachmentURIsWithALineBreakAreInvalid(t *testing.T) {
+	reference, err := NewFileAttachmentRef([]byte("abc"), "notes.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri := reference.URI()
+	split := len(fileURIPrefix) + 8
+	for _, linebreak := range []string{"\n", "\r\n"} {
+		broken := uri[:split] + linebreak + uri[split:]
+		if decoded, err := FileAttachmentRefFromURI(broken); err == nil {
+			t.Fatalf("a URI with %q decoded as %+v", linebreak, decoded)
+		}
+	}
+	if decoded, err := FileAttachmentRefFromURI(uri); err != nil || *decoded != reference {
+		t.Fatalf("the intact URI = %+v, %v", decoded, err)
+	}
+}

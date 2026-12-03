@@ -299,6 +299,11 @@ func FileAttachmentRefFromURI(uri string) (*FileAttachmentRef, error) {
 	if len(uri) > 2048 {
 		return nil, errors.New("file attachment reference is too large")
 	}
+	// Go's decoders skip CR and LF even in strict mode; Rust's
+	// URL_SAFE_NO_PAD refuses them.
+	if strings.ContainsAny(encoded, "\r\n") {
+		return nil, errors.New("decode file attachment reference: invalid byte: line break")
+	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("decode file attachment reference: %w", err)

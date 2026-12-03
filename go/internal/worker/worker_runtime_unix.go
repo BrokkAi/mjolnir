@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -3135,7 +3136,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						if len(request.Data) > (core.MaxFileBytes+2)/3*4 {
 							return answered{err: errors.New("file upload exceeds 5 MiB")}
 						}
-						data, err := base64.StdEncoding.DecodeString(request.Data)
+						// Rust's STANDARD engine refuses line breaks and
+						// non-zero trailing bits; Go's Strict refuses only
+						// the bits.
+						if strings.ContainsAny(request.Data, "\r\n") {
+							return answered{err: errors.New("invalid base64: line break")}
+						}
+						data, err := base64.StdEncoding.Strict().DecodeString(request.Data)
 						if err != nil {
 							return answered{err: err}
 						}
