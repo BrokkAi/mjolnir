@@ -139,3 +139,45 @@ func TestHistoryRequestAcceptsOlderWorkerBlameNullField(t *testing.T) {
 		t.Fatalf("%T", request.Query)
 	}
 }
+
+// No Rust counterpart: these are the inputs serde refuses for the unsigned
+// `usize` fields, `Option<Vec<String>>` elements and derived-struct members,
+// and what Rust's own decode of a worker's reply would refuse, so a Go
+// worker must not queue them either.
+func TestHistoryQueryDecodingRefusesWhatSerdeRefuses(t *testing.T) {
+	cases := []struct{ name, wire, want string }{
+		{"negative limit", `{"tool":"search_history","arguments":{"query":"x","limit":-1}}`, "limit"},
+		{"negative context", `{"tool":"search_history","arguments":{"query":"x","context_messages":-1}}`, "context_messages"},
+		{"fractional max_chars", `{"tool":"search_history","arguments":{"query":"x","max_chars":1.5}}`, "max_chars"},
+		{"null limit", `{"tool":"search_history","arguments":{"query":"x","limit":null}}`, "null for field `limit`"},
+		{"null max_chars", `{"tool":"search_history","arguments":{"query":"x","max_chars":null}}`, "null for field `max_chars`"},
+		{"null query", `{"tool":"search_history","arguments":{"query":null}}`, "null for field `query`"},
+		{"null session id", `{"tool":"search_history","arguments":{"query":"x","session_ids":["a",null]}}`, "null"},
+		{"duplicate query", `{"tool":"search_history","arguments":{"query":"x","query":"y"}}`, "duplicate field `query`"},
+		{"duplicate tool", `{"tool":"search_history","tool":"search_history","arguments":{"query":"x"}}`, "duplicate field `tool`"},
+		{"negative sessions limit", `{"tool":"search_sessions","arguments":{"query":"x","limit":-1}}`, "limit"},
+		{"negative brief max_chars", `{"tool":"get_session_brief","arguments":{"session_id":"s","max_chars":-5}}`, "max_chars"},
+		{"negative search_session start", `{"tool":"search_session","arguments":{"session_id":"s","query":"x","start":-1}}`, "start"},
+		{"negative read_session offset", `{"tool":"read_session","arguments":{"session_id":"s","offset":-1}}`, "offset"},
+		{"null read_session limit", `{"tool":"read_session","arguments":{"session_id":"s","limit":null}}`, "null for field `limit`"},
+	}
+	for _, c := range cases {
+		_, err := DecodeHistoryQuery([]byte(c.wire))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error = %v, want one naming %q", c.name, err, c.want)
+		}
+	}
+	var request HistoryRequest
+	err := json.Unmarshal([]byte(`{"request_id":"a","request_id":"b","query":{"tool":"get_session_brief","arguments":{"session_id":"s"}}}`), &request)
+	if err == nil || !strings.Contains(err.Error(), "duplicate field `request_id`") {
+		t.Errorf("duplicate request_id: error = %v", err)
+	}
+	// serde's usize holds what Go's int does not.
+	query, err := DecodeHistoryQuery([]byte(`{"tool":"search_history","arguments":{"query":"x","limit":18446744073709551615}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := query.(HistoryQuerySearchHistory).Limit; got != 18446744073709551615 {
+		t.Fatalf("limit = %d", got)
+	}
+}

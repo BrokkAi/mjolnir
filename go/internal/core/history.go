@@ -5,8 +5,12 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -16,8 +20,8 @@ const QueryTimeout = 60 * time.Second
 const MaxPending = 8
 const MaxResponseBytes = 1024 * 1024
 
-func PageDefault() int { return 20 }
-func TextDefault() int { return 16_000 }
+func PageDefault() uint64 { return 20 }
+func TextDefault() uint64 { return 16_000 }
 
 // HistoryQuery is one history tool call, adjacently tagged as
 // {"tool": ..., "arguments": {...}} with unknown fields denied. Decode with
@@ -38,9 +42,9 @@ type HistoryQuerySearchHistory struct {
 	SessionID       *string `json:"session_id" serde:"default"`
 	Role            *string `json:"role" serde:"default"`
 	Order           *string `json:"order" serde:"default"`
-	Limit           int     `json:"limit" serde:"default"`
-	ContextMessages int     `json:"context_messages" serde:"default"`
-	MaxChars        int     `json:"max_chars" serde:"default"`
+	Limit           uint64  `json:"limit" serde:"default"`
+	ContextMessages uint64  `json:"context_messages" serde:"default"`
+	MaxChars        uint64  `json:"max_chars" serde:"default"`
 	Cursor          *string `json:"cursor" serde:"default"`
 }
 
@@ -50,12 +54,12 @@ type HistoryQuerySearchHistory struct {
 // RelaySearchHistoryProtocol.
 type HistoryQuerySearchSessions struct {
 	Query string `json:"query"`
-	Limit int    `json:"limit" serde:"default"`
+	Limit uint64 `json:"limit" serde:"default"`
 }
 
 type HistoryQueryGetSessionBrief struct {
 	SessionID string `json:"session_id"`
-	MaxChars  int    `json:"max_chars" serde:"default"`
+	MaxChars  uint64 `json:"max_chars" serde:"default"`
 }
 
 // HistoryQuerySearchSession is retained for resumed transcripts and older
@@ -63,19 +67,19 @@ type HistoryQueryGetSessionBrief struct {
 type HistoryQuerySearchSession struct {
 	SessionID string `json:"session_id"`
 	Query     string `json:"query"`
-	Start     int    `json:"start" serde:"default"`
-	Context   int    `json:"context" serde:"default"`
-	Limit     int    `json:"limit" serde:"default"`
-	MaxChars  int    `json:"max_chars" serde:"default"`
+	Start     uint64 `json:"start" serde:"default"`
+	Context   uint64 `json:"context" serde:"default"`
+	Limit     uint64 `json:"limit" serde:"default"`
+	MaxChars  uint64 `json:"max_chars" serde:"default"`
 }
 
 type HistoryQueryReadSession struct {
 	SessionID string  `json:"session_id"`
-	Start     int     `json:"start" serde:"default"`
-	Offset    int     `json:"offset" serde:"default"`
+	Start     uint64  `json:"start" serde:"default"`
+	Offset    uint64  `json:"offset" serde:"default"`
 	Role      *string `json:"role"`
-	Limit     int     `json:"limit" serde:"default"`
-	MaxChars  int     `json:"max_chars" serde:"default"`
+	Limit     uint64  `json:"limit" serde:"default"`
+	MaxChars  uint64  `json:"max_chars" serde:"default"`
 }
 
 func (HistoryQuerySearchHistory) isHistoryQuery()   {}
@@ -116,7 +120,7 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 		Tool      string          `json:"tool"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	if err := transcriptStrictDecode(data, &outer, true); err != nil {
+	if err := historyStrictDecode(data, &outer, true); err != nil {
 		return nil, err
 	}
 	var err error
@@ -124,31 +128,104 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 	case "search_history":
 		type plain HistoryQuerySearchHistory
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
+		if err == nil {
+			err = historyRejectNullSessionIDs(outer.Arguments)
+		}
 		return HistoryQuerySearchHistory(v), err
 	case "search_sessions":
 		type plain HistoryQuerySearchSessions
 		v := plain{Limit: PageDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQuerySearchSessions(v), err
 	case "get_session_brief":
 		type plain HistoryQueryGetSessionBrief
 		v := plain{MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQueryGetSessionBrief(v), err
 	case "search_session":
 		type plain HistoryQuerySearchSession
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQuerySearchSession(v), err
 	case "read_session":
 		type plain HistoryQueryReadSession
 		v := plain{Limit: PageDefault(), MaxChars: TextDefault()}
-		err = transcriptStrictDecode(outer.Arguments, &v, true)
+		err = historyStrictDecode(outer.Arguments, &v, true)
 		return HistoryQueryReadSession(v), err
 	}
 	return nil, transcriptUnknownVariant(outer.Tool, "search_history", "search_sessions", "get_session_brief",
 		"search_session", "read_session")
+}
+
+// historyStrictDecode is transcriptStrictDecode with what serde also
+// refuses in a derived struct: a member given twice ("duplicate field") and
+// null for a field that is not an Option (a pointer here). A Go worker
+// queues what it decodes from agent arguments and a Rust daemon decodes
+// the whole reply, so a query serde would refuse must not get that far.
+func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) error {
+	members, err := historyObjectMembers(data)
+	if err != nil {
+		return err
+	}
+	if err := relayRejectNullFields(members, reflect.TypeOf(v).Elem(), nil); err != nil {
+		return err
+	}
+	return transcriptStrictDecode(data, v, deny, extraKnown...)
+}
+
+// historyObjectMembers reads the members of a JSON object, failing on a
+// repeated name as serde's derived Deserialize does. A value that is not an
+// object is left to the decode that follows.
+func historyObjectMembers(data []byte) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return map[string]json.RawMessage{}, nil
+	}
+	members := map[string]json.RawMessage{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		name := key.(string)
+		if _, repeated := members[name]; repeated {
+			return nil, fmt.Errorf("duplicate field `%s`", name)
+		}
+		members[name] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("trailing characters")
+	}
+	return members, nil
+}
+
+// historyRejectNullSessionIDs refuses a null element of session_ids, which
+// serde cannot read into a String.
+func historyRejectNullSessionIDs(arguments json.RawMessage) error {
+	var members struct {
+		SessionIDs []json.RawMessage `json:"session_ids"`
+	}
+	if err := json.Unmarshal(arguments, &members); err != nil {
+		return err
+	}
+	for _, element := range members.SessionIDs {
+		if string(bytes.TrimSpace(element)) == "null" {
+			return errors.New("invalid type: null, expected a string")
+		}
+	}
+	return nil
 }
 
 func historyValidateQuery(query string) error {
@@ -230,7 +307,7 @@ func (r *HistoryRequest) UnmarshalJSON(data []byte) error {
 		RequestID string          `json:"request_id"`
 		Query     json.RawMessage `json:"query"`
 	}
-	if err := transcriptStrictDecode(data, &v, false); err != nil {
+	if err := historyStrictDecode(data, &v, false); err != nil {
 		return err
 	}
 	query, err := DecodeHistoryQuery(v.Query)
