@@ -223,13 +223,6 @@ func browserTranscriptCollapsed(sourceEntries []core.ChatEntry, collapse []Entry
 	for i := range projected {
 		entries = append(entries, BrowserEntry(&projected[i]))
 	}
-	for i := range entries {
-		role := core.ChatRoleAgent
-		if entries[i].Role == "system" {
-			role = core.ChatRoleSystem
-		}
-		entries[i].Disclosures = TranscriptDisclosures(role, entries[i].Lines)
-	}
 	entries = slices.DeleteFunc(entries, func(entry BrowserTranscriptEntry) bool { return len(entry.Lines) == 0 })
 	// A collapse can remove an entry a viewer already received even when
 	// older, unrelated entries remain in the window. Move the reset boundary
@@ -818,6 +811,9 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 	default:
 		source = rustLines(entry.Text)
 	}
+	// Expanded notices retain the stored text, including long review
+	// paragraphs.
+	disclosures := TranscriptDisclosures(entry.Role, source)
 	var commandID *string
 	if item := entry.Source.Item; item != nil {
 		if id, ok := strings.CutPrefix(item.StableID, "user:"); ok {
@@ -857,6 +853,7 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 		}
 	}
 	return BrowserTranscriptEntry{
+		Disclosures:       disclosures,
 		CommandID:         commandID,
 		StableID:          stableID,
 		ToolDetailTrimmed: entry.ToolDetailTrimmed,
