@@ -54,6 +54,12 @@ pub async fn query(environment: &HashMap<String, String>) -> Result<Vec<QuotaWin
                 anyhow::anyhow!("MiniMax quota request failed")
             }
         })?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(crate::quota::RateLimited {
+            retry_after: mj_core::retry_after::retry_after_header(response.headers()),
+        }
+        .into());
+    }
     if response.status() != reqwest::StatusCode::OK {
         bail!("MiniMax quota request returned HTTP {}", response.status());
     }
