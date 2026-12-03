@@ -41,6 +41,58 @@ impl RelayVersionRange {
     }
 }
 
+/// A file already present in the daemon mirror. Identity detects replacement
+/// even when the old prefix happens to be identical.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownFile {
+    pub path: String,
+    pub identity: Option<String>,
+    pub state: KnownFileState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KnownFileState {
+    Append {
+        len: u64,
+        prefix_sha256: String,
+    },
+    Whole {
+        sha256: String,
+    },
+    Pages {
+        page_size: u32,
+        page_hashes: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncFile {
+    pub path: String,
+    pub identity: Option<String>,
+    pub delta: SyncFileDelta,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SyncFileDelta {
+    Unchanged,
+    Append {
+        from: u64,
+        to: u64,
+        range_sha256: String,
+    },
+    Whole {
+        len: u64,
+        sha256: String,
+    },
+    Pages {
+        page_size: u32,
+        page_count: u32,
+        changed: Vec<u32>,
+    },
+}
+
 /// Connection-only memory tree. Plain trees retain the pre-44 wire shape.
 /// Compression and expansion must run on a blocking thread; expansion has no
 /// size cap because both endpoints are trusted mj processes.
@@ -291,6 +343,18 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
     deny_unknown_fields
 )]
 pub enum RelayRequest {
+    PrepareSync {
+        known: Vec<KnownFile>,
+    },
+    ReadSyncRange {
+        prepare_id: String,
+        file: String,
+        offset: u64,
+        len: u64,
+    },
+    ReleaseSync {
+        prepare_id: String,
+    },
     SubmitPeerMailbox {
         command_id: String,
         event: crate::mailbox::MailboxEvent,
@@ -769,6 +833,9 @@ impl RelayRequest {
             Self::AckMailbox { .. } => "ack_mailbox",
             Self::ReserveIdle { .. } => "reserve_idle",
             Self::InstallPromptContext { .. } => "install_prompt_context",
+            Self::PrepareSync { .. } => "prepare_sync",
+            Self::ReadSyncRange { .. } => "read_sync_range",
+            Self::ReleaseSync { .. } => "release_sync",
             Self::ProjectMemorySnapshot => "project_memory_snapshot",
             Self::InstallProjectMemorySnapshot { .. } => "install_project_memory_snapshot",
             Self::ReplaceProjectMemoryTree { .. } => "replace_project_memory_tree",
@@ -859,6 +926,9 @@ impl RelayRequest {
             Self::SetOperatorAway { .. } => super::RELAY_OPERATOR_AWAY_PROTOCOL,
             Self::RespondElicitation { .. } => 2,
             Self::InstallPromptContext { .. } => 3,
+            Self::PrepareSync { .. } | Self::ReadSyncRange { .. } | Self::ReleaseSync { .. } => {
+                super::RELAY_LIVE_SYNC_PROTOCOL
+            }
             Self::ProjectMemorySnapshot | Self::InstallProjectMemorySnapshot { .. } => 4,
             Self::ReplaceProjectMemoryTree { .. } => super::RELAY_PROJECT_MEMORY_REPLACE_PROTOCOL,
             Self::ProjectMemoryTransfer {
@@ -1141,6 +1211,15 @@ pub struct CheckpointMailboxRead {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum RelayResponsePayload {
+    SyncPrepared {
+        prepare_id: String,
+        files: Vec<SyncFile>,
+        worker_fields_ordinal: u64,
+    },
+    SyncRange {
+        data: String,
+    },
+    SyncReleased,
     PeerMailboxAccepted {
         command_id: String,
         ordinal: u64,

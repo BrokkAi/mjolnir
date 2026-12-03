@@ -274,7 +274,9 @@ pub const RELAY_COLOCATED_P2P_PROTOCOL: u32 = 101;
 /// 102 admits ordinal child quota retries ahead of held Move input and
 /// atomically withdraws queued retries when their turn is handed back.
 pub const RELAY_HELD_QUOTA_RETRY_PROTOCOL: u32 = 102;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_HELD_QUOTA_RETRY_PROTOCOL;
+/// Live checkpoint sync requests and reports.
+pub const RELAY_LIVE_SYNC_PROTOCOL: u32 = 103;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_LIVE_SYNC_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 
