@@ -723,16 +723,18 @@ func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, cl
 	d.refreshNotificationCards()
 }
 
-// SetConversationsOnScreen records the conversations the last frame drew.
-func (d *DashboardState) SetConversationsOnScreen(sessions []string) {
+// SetConversationsOnScreen records the conversations the last frame drew;
+// it reports whether that changed the cards readers see.
+func (d *DashboardState) SetConversationsOnScreen(sessions []string) bool {
 	onScreen := make(map[string]struct{}, len(sessions))
 	for _, session := range sessions {
 		onScreen[session] = struct{}{}
 	}
-	if !maps.Equal(d.conversationsOnScreen, onScreen) {
-		d.conversationsOnScreen = onScreen
-		d.refreshNotificationCards()
+	if maps.Equal(d.conversationsOnScreen, onScreen) {
+		return false
 	}
+	d.conversationsOnScreen = onScreen
+	return d.refreshNotificationCards()
 }
 
 // refreshNotificationCards derives the cards every reader sees from the
@@ -741,8 +743,8 @@ func (d *DashboardState) SetConversationsOnScreen(sessions []string) {
 // receipt is usually ahead of the daemon's, so it applies the same rule
 // (NotificationStackEntry.IsUnread) to its own frontier instead of showing a
 // card for a conversation it has already read. Call after anything that
-// changes either input.
-func (d *DashboardState) refreshNotificationCards() {
+// changes either input. It reports whether the cards readers see changed.
+func (d *DashboardState) refreshNotificationCards() bool {
 	var cards *core.SnapshotMap[string, client.NotificationCard]
 	if published := d.publishedCards; published != nil {
 		derived := *published
@@ -766,8 +768,15 @@ func (d *DashboardState) refreshNotificationCards() {
 		}
 		cards = &derived
 	}
+	// A skip follows the daemon's card, not this client's filtered view: a
+	// card hidden only while its conversation is on screen keeps its place
+	// behind the others.
+	published := d.publishedCards
+	d.notifications.prunePublishedSkips(func(id string) bool {
+		return published != nil && published.ContainsKey(id)
+	})
 	if ingestNotificationCardsEqual(d.notificationCards, cards) {
-		return
+		return false
 	}
 	if cards != nil {
 		for id, detail := range *d.sessionDetails.Mut() {
@@ -799,10 +808,8 @@ func (d *DashboardState) refreshNotificationCards() {
 			}
 		}
 	}
-	d.notifications.prunePublishedSkips(func(id string) bool {
-		return cards != nil && cards.ContainsKey(id)
-	})
 	d.notificationCards = cards
+	return true
 }
 
 // ingestNotificationCardsEqual compares two optional card publications as
