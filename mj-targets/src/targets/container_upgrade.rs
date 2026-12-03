@@ -346,22 +346,39 @@ pub fn inspect_retained_container(
         }
         "podman" => {
             ensure!(!nonempty(requests), invalid_gpu());
-            if !nonempty(devices) {
+            let mut create_devices = Vec::new();
+            let mut args = record.config.create_command.iter();
+            while let Some(arg) = args.next() {
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--device" {
+                    create_devices.push(args.next().ok_or_else(invalid_gpu)?.clone());
+                } else if let Some(value) = arg.strip_prefix("--device=") {
+                    create_devices.push(value.to_owned());
+                }
+            }
+            if !nonempty(devices) && create_devices.is_empty() {
                 None
             } else {
                 let gpus = label()?;
-                let valid = devices
-                    .as_ref()
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|entries| {
-                        entries.iter().all(|entry| {
-                            entry
-                                .as_str()
-                                .or_else(|| entry.get("PathOnHost").and_then(|v| v.as_str()))
-                                .is_some_and(is_nvidia_gpu_device_path)
-                        })
-                    });
-                ensure!(valid, invalid_gpu());
+                if nonempty(devices) {
+                    let valid =
+                        devices
+                            .as_ref()
+                            .and_then(|v| v.as_array())
+                            .is_some_and(|entries| {
+                                entries.iter().all(|entry| {
+                                    entry
+                                        .as_str()
+                                        .or_else(|| {
+                                            entry.get("PathOnHost").and_then(|v| v.as_str())
+                                        })
+                                        .is_some_and(is_nvidia_gpu_device_path)
+                                })
+                            });
+                    ensure!(valid, invalid_gpu());
+                }
                 if !record.config.create_command.is_empty() {
                     let expected: Vec<String> = match &gpus {
                         mj_core::config::ContainerGpus::All => vec!["nvidia.com/gpu=all".into()],
@@ -370,19 +387,7 @@ pub fn inspect_retained_container(
                             .map(|device| format!("nvidia.com/gpu={device}"))
                             .collect(),
                     };
-                    let mut actual = Vec::new();
-                    let mut args = record.config.create_command.iter();
-                    while let Some(arg) = args.next() {
-                        if arg == "--" {
-                            break;
-                        }
-                        if arg == "--device" {
-                            actual.push(args.next().ok_or_else(invalid_gpu)?.clone());
-                        } else if let Some(value) = arg.strip_prefix("--device=") {
-                            actual.push(value.to_owned());
-                        }
-                    }
-                    ensure!(actual == expected, invalid_gpu());
+                    ensure!(create_devices == expected, invalid_gpu());
                 }
                 Some(gpus)
             }
@@ -1948,7 +1953,23 @@ mod tests {
             inherited[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
             inherited[0]["HostConfig"][if docker { "DeviceRequests" } else { "Devices" }] =
                 serde_json::json!([]);
+            if !docker {
+                inherited[0]["Config"]["CreateCommand"] =
+                    serde_json::json!(["podman", "run", "--detach", "image"]);
+            }
             assert!(inspect(&inherited).unwrap().gpus.is_none());
+            if !docker {
+                let mut omitted_nodes = inspection.clone();
+                omitted_nodes[0]["HostConfig"]["Devices"] = serde_json::json!([]);
+                assert_eq!(
+                    inspect(&omitted_nodes)
+                        .unwrap()
+                        .gpus
+                        .unwrap()
+                        .as_config_value(),
+                    "0,2"
+                );
+            }
             let mut mismatch = inspection.clone();
             mismatch[0]["Config"]["Labels"][container::CONTAINER_GPUS_LABEL] = "all".into();
             assert!(inspect(&mismatch).is_err());
