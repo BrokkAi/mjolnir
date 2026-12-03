@@ -28,12 +28,12 @@ func lanesTestJob() ReviewJob {
 	}
 }
 
-func TestReviewPromptContainsTreeIDsAndDiffCommandWithoutStandingRubric(t *testing.T) {
+func TestReviewPromptContainsTreeIDsWithoutAnExactDiffCommand(t *testing.T) {
 	job := lanesTestJob()
 	prompt := ReviewPrompt(&job)
 	for _, wanted := range []string{
-		"Inspect the code with git and read-only commands. Do not build, run tests, or modify files.",
-		"git -C /workspace/app diff --no-ext-diff --ignore-submodules=none baseline123 capture456",
+		"Do not build, run tests, or modify files.",
+		"Repository root: /workspace/app\nBaseline tree: baseline123\nCaptured tree: capture456",
 		"Repository: /workspace/app -- 1 file changed",
 		"Keep the public API stable",
 		"Fix the retry behavior",
@@ -47,6 +47,7 @@ func TestReviewPromptContainsTreeIDsAndDiffCommandWithoutStandingRubric(t *testi
 	}
 	for _, unwanted := range []string{
 		"You are acting as a reviewer for a proposed code change",
+		"Run this exact command",
 		"diff --git",
 		"<workspace_diff",
 		"merged, pulled or switched to",
@@ -59,7 +60,7 @@ func TestReviewPromptContainsTreeIDsAndDiffCommandWithoutStandingRubric(t *testi
 	merged := lanesTestJob()
 	merged.Repositories[0].MergedIn = []string{"upstream1", "upstream2"}
 	prompt = ReviewPrompt(&merged)
-	if !strings.Contains(prompt, "diff --no-ext-diff --ignore-submodules=none baseline123 capture456`\nThe base already includes the changes of other history merged, pulled or switched to (upstream1, upstream2)") {
+	if !strings.Contains(prompt, "Captured tree: capture456\nThe base already includes the changes of other history merged, pulled or switched to (upstream1, upstream2)") {
 		t.Fatal(prompt)
 	}
 
@@ -67,7 +68,7 @@ func TestReviewPromptContainsTreeIDsAndDiffCommandWithoutStandingRubric(t *testi
 	reason := "the reflog is gone"
 	unattributed.Repositories[0].Unattributed = &reason
 	prompt = ReviewPrompt(&unattributed)
-	if !strings.Contains(prompt, "capture456`\nThe review could not tell the reviewed commits from other history here (the reflog is gone)") {
+	if !strings.Contains(prompt, "Captured tree: capture456\nThe review could not tell the reviewed commits from other history here (the reflog is gone)") {
 		t.Fatal(prompt)
 	}
 	if !strings.Contains(prompt, "confirm with `git -C /workspace/app log`") {
@@ -75,11 +76,34 @@ func TestReviewPromptContainsTreeIDsAndDiffCommandWithoutStandingRubric(t *testi
 	}
 }
 
-func TestDiffCommandQuotesARootWithSpaces(t *testing.T) {
+func TestBriefWriterPromptNamesTreesAndDiffstatWithoutAnExactCommand(t *testing.T) {
+	job := lanesTestJob()
+	prompt := BriefWriterPrompt(&job)
+	for _, wanted := range []string{
+		"Baseline tree: baseline123",
+		"Captured tree: capture456",
+		"Per-file diffstat for the captured changes (2 changed lines):",
+		"Repository: /workspace/app -- 1 file changed",
+	} {
+		if !strings.Contains(prompt, wanted) {
+			t.Fatalf("missing %q in:\n%s", wanted, prompt)
+		}
+	}
+	if strings.Contains(prompt, "Run this exact command") {
+		t.Fatal(prompt)
+	}
+}
+
+func TestUnattributedRootWithSpacesAndAQuoteIsShellQuoted(t *testing.T) {
 	job := lanesTestJob()
 	job.Repositories[0].Root = "/work space/it's"
+	reason := "the reflog is gone"
+	job.Repositories[0].Unattributed = &reason
 	prompt := ReviewPrompt(&job)
-	if !strings.Contains(prompt, `git -C '/work space/it'\''s' diff --no-ext-diff`) {
+	if !strings.Contains(prompt, "confirm with `git -C '/work space/it'\\''s' log`") {
+		t.Fatal(prompt)
+	}
+	if strings.Contains(prompt, "Run this exact command") {
 		t.Fatal(prompt)
 	}
 }

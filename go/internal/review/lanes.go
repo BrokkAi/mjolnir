@@ -116,8 +116,8 @@ func UserMessagesPacket(messages []core.UserMessage, currentTask string) string 
 	return BoundReviewSection(strings.Join(rendered, "\n\n"), UserMessagesLimit, "middle user messages")
 }
 
-// repositoriesSection is each repository's root and the exact command that
-// prints its captured change.
+// repositoriesSection is each repository's root and the captured baseline
+// and head trees.
 func repositoriesSection(job *ReviewJob) string {
 	sections := make([]string, 0, len(job.Repositories))
 	for _, repository := range job.Repositories {
@@ -138,9 +138,8 @@ func repositoriesSection(job *ReviewJob) string {
 			)
 		}
 		sections = append(sections, fmt.Sprintf(
-			"Repository root: %s\nRun this exact command: `git -C %s diff --no-ext-diff --ignore-submodules=none %s %s`%s%s",
+			"Repository root: %s\nBaseline tree: %s\nCaptured tree: %s%s%s",
 			root,
-			shellQuote(root),
 			repository.BaselineTree,
 			repository.CaptureTree,
 			merged,
@@ -165,8 +164,7 @@ func ReviewPrompt(job *ReviewJob) string {
 	return fmt.Sprintf(
 		"## Task\n"+
 			"Review the code changes made since the last review and provide prioritized findings.\n\n"+
-			"For each repository, inspect the captured tree-to-tree diff using the command below.\n"+
-			"Inspect the code with git and read-only commands. Do not build, run tests, or modify files.\n"+
+			"For each repository, inspect the changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command). Do not build, run tests, or modify files.\n"+
 			"%s%s\n\n"+
 			"Per-file diffstat for the captured changes (%d changed lines):\n"+
 			"%s\n\n"+
@@ -183,13 +181,15 @@ func ReviewPrompt(job *ReviewJob) string {
 }
 
 // BriefWriterPrompt is the prompt of the session that writes the relation
-// brief. It sees the same diff commands and the same user request as the
-// reviewers, and no findings.
+// brief. It sees the same repository trees, the same diffstat, and the same
+// user request as the reviewers, and no findings.
 func BriefWriterPrompt(job *ReviewJob) string {
 	return fmt.Sprintf(
-		"%s\n\n## The change\n\nRead each repository's captured change with its exact command:\n\n%s\n\n<user_task>\n%s\n</user_task>",
+		"%s\n\n## The change\n\nInspect each repository's changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command).\n\n%s\n\nPer-file diffstat for the captured changes (%d changed lines):\n%s\n\n<user_task>\n%s\n</user_task>",
 		core.ReadOnlyTaskScope,
 		repositoriesSection(job),
+		job.ChangedLines,
+		changedFilesSection(job),
 		BoundReviewSection(job.Task, UserMessagesLimit, "task"),
 	)
 }

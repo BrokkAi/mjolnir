@@ -79,7 +79,8 @@ func running(t *testing.T) (*TurnReviewDriver, string) {
 	requests = driver.DeltaCaptured(driverTestChangedDelta())
 	commandID := prompted(t, requests, "reviewer-1")
 	prompt := promptText(t, requests, "reviewer-1")
-	if !strings.Contains(prompt, "git -C /w/app diff --no-ext-diff --ignore-submodules=none base-tree new-tree") {
+	if !strings.Contains(prompt, "Baseline tree: base-tree") || !strings.Contains(prompt, "Captured tree: new-tree") ||
+		strings.Contains(prompt, "Run this exact command") {
 		t.Fatal(prompt)
 	}
 	if strings.Contains(prompt, "+retry") {
@@ -378,7 +379,8 @@ func TestABriefWriterRunsAloneAndItsBriefReachesEveryReviewerPrompt(t *testing.T
 	if writer.CommandID != core.BriefWriterCommandID("brief-written") {
 		t.Fatal(writer.CommandID)
 	}
-	if !strings.Contains(writer.Prompt, "base-tree new-tree") {
+	if !strings.Contains(writer.Prompt, "Baseline tree: base-tree") || !strings.Contains(writer.Prompt, "Captured tree: new-tree") ||
+		!strings.Contains(writer.Prompt, "Per-file diffstat") || strings.Contains(writer.Prompt, "Run this exact command") {
 		t.Fatal(writer.Prompt)
 	}
 	if !strings.Contains(writer.Prompt, "add a retry") {
