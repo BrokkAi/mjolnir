@@ -790,6 +790,12 @@ func (c *ProjectMemoryLaunchConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ProjectMemorySeedRoot is the session's seed: a sibling of its baseline and
+// never part of a profile overlay.
+func ProjectMemorySeedRoot(baselineRoot string) string {
+	return filepath.Join(filepath.Dir(baselineRoot), ".hel-memory-seed")
+}
+
 type ProjectMemoryMcpDelivery int
 
 const (

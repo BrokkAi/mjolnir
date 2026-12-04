@@ -1247,6 +1247,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// records queued until then are written before the daemon returns, and
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
+	if config.ProjectMemory != nil {
+		if err := ensureProjectMemoryReplica(config.ProjectMemory); err != nil {
+			return err
+		}
+	}
 	if operationID := config.AcceptedReloadOperationID; operationID != nil {
 		if err := durableRelay.reconcileCommittedReload(*operationID); err != nil {
 			return err
