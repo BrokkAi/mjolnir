@@ -92,7 +92,7 @@ func ClaudeEnvironmentFlag(environment map[string]string, name string) bool {
 	if !ok {
 		return false
 	}
-	switch asciiLowercase(strings.TrimSpace(value)) {
+	switch ASCIILowercase(strings.TrimSpace(value)) {
 	case "1", "true", "yes", "on":
 		return true
 	}

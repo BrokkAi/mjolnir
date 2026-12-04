@@ -5,7 +5,6 @@ package core
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 type GithubItemKind string
@@ -49,13 +48,14 @@ func ParseGithubEventKind(value string) (GithubEventKind, bool) {
 	return "", false
 }
 
-// asciiLowercase is Rust's `str::to_ascii_lowercase`: only ASCII letters
-// change.
-func asciiLowercase(text string) string {
-	return strings.Map(func(c rune) rune {
-		if c >= 'A' && c <= 'Z' {
-			return c + ('a' - 'A')
+// ASCIILowercase is Rust's `str::to_ascii_lowercase`: only ASCII letters
+// change, so a non-ASCII letter such as the Kelvin sign stays as it is.
+func ASCIILowercase(text string) string {
+	lowered := []byte(text)
+	for i, c := range lowered {
+		if 'A' <= c && c <= 'Z' {
+			lowered[i] = c + 'a' - 'A'
 		}
-		return c
-	}, text)
+	}
+	return string(lowered)
 }

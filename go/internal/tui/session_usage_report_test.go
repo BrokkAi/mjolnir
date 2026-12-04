@@ -66,6 +66,12 @@ func TestUsageWeeklyProjectionRejectsDailyAndScopedLegacyWindows(t *testing.T) {
 	if !isWeeklyProjection(&projection) {
 		t.Fatal("a legacy weekly window did not count as weekly")
 	}
+	// Rust lowercases ASCII only, so a Kelvin sign is no K and this label
+	// is not "week".
+	projection.WindowLabel = "WEE\u212a"
+	if isWeeklyProjection(&projection) {
+		t.Fatal("a label lowercased beyond ASCII counted as weekly")
+	}
 }
 
 func TestUsageForecastCountsUnusedInitialBalances(t *testing.T) {

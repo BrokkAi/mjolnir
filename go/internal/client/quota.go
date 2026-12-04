@@ -86,7 +86,7 @@ func (w *QuotaWindow) HasWeeklyPeriodDuration() bool {
 			label = before
 		}
 	}
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "week", "weekly", "7d":
 		return true
 	}
@@ -603,7 +603,7 @@ func quotaErrorLabel(err string) string {
 // billed monthly rather than weekly belongs in the same column; the label
 // itself names the real period.
 func isWeeklyQuotaWindow(label string) bool {
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "week", "weekly", "7d", "month", "monthly":
 		return true
 	}
@@ -611,7 +611,7 @@ func isWeeklyQuotaWindow(label string) bool {
 }
 
 func isShortQuotaWindow(label string) bool {
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "5h", "5-hour", "5 hour":
 		return true
 	}
@@ -828,18 +828,6 @@ func isASCIIEqualFold(a, b string) bool {
 		}
 	}
 	return true
-}
-
-// asciiLowercase is Rust's str::to_ascii_lowercase: only ASCII letters
-// change.
-func asciiLowercase(text string) string {
-	lowered := []byte(text)
-	for i, c := range lowered {
-		if 'A' <= c && c <= 'Z' {
-			lowered[i] = c + 'a' - 'A'
-		}
-	}
-	return string(lowered)
 }
 
 func quotaOptionalEqual[T comparable](a, b *T) bool {

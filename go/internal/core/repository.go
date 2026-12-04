@@ -339,8 +339,8 @@ func repositoryIdentityAndLabel(source string, shorthand Shorthand) (RepositoryI
 	if remote := ParseGithubRemote(source, shorthand); remote != nil && remote.IsDefaultEndpoint() {
 		label := remote.Owner + "/" + remote.Repository
 		return RepositoryIdentityGithub{
-			Owner:      asciiLowercase(remote.Owner),
-			Repository: asciiLowercase(remote.Repository),
+			Owner:      ASCIILowercase(remote.Owner),
+			Repository: ASCIILowercase(remote.Repository),
 		}, label, true
 	}
 	if ValidateNetworkURL(source) != nil {

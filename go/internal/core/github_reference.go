@@ -95,7 +95,7 @@ var githubURLAnchorPattern = regexp.MustCompile(`(?i)^#(issuecomment-|pullreques
 func GithubURLAnchors(text string) []GithubURLAnchorReference {
 	var anchors []GithubURLAnchorReference
 	for _, reference := range GithubReferences(text) {
-		if !strings.HasPrefix(asciiLowercase(reference.Text), "https://") {
+		if !strings.HasPrefix(ASCIILowercase(reference.Text), "https://") {
 			continue
 		}
 		suffix := text[reference.Start+len(reference.Text):]
@@ -104,7 +104,7 @@ func GithubURLAnchors(text string) []GithubURLAnchorReference {
 			next, size := utf8.DecodeRuneInString(suffix[len(capture[0]):])
 			boundary := size == 0 || !rustIsWordCharacter(next)
 			if id, err := strconv.ParseInt(capture[2], 10, 64); boundary && err == nil {
-				switch asciiLowercase(capture[1]) {
+				switch ASCIILowercase(capture[1]) {
 				case "issuecomment-":
 					anchor = GithubURLAnchorIssueComment{ID: id}
 				case "pullrequestreview-":
