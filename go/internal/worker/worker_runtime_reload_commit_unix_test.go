@@ -808,7 +808,7 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 	}
 }
 
-// Hard-won: PENDING: in-place Move restaged canonical memory over unsynced replica edits
+// Hard-won: 075843136: in-place Move restaged canonical memory over unsynced replica edits
 func TestReloadCommitPreservesUnsyncedProjectMemoryEditAndDeletion(t *testing.T) {
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)

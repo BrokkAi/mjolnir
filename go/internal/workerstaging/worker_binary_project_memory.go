@@ -101,10 +101,7 @@ func StageMemorySeed(memory *core.ProjectMemoryLaunchConfig, seed string) error 
 	if err := os.MkdirAll(seed, 0o777); err != nil {
 		return rustIOError(err)
 	}
-	// TODO: Switch to render_memory_tree(seed, &snapshot, false) when Slice 2 lands.
-	store := core.NewProjectMemoryStore(seed)
-	_, err = store.ReplaceTree(&snapshot)
-	return err
+	return core.RenderMemoryTree(seed, &snapshot, false)
 }
 
 // StagedMemoryIndex reads the canonical-memory snapshot already copied into
