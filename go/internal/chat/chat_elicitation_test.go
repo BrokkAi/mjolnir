@@ -1419,3 +1419,87 @@ func TestSimultaneousSurfacesKeepHitboxesCaptureAndScrollIndependent(t *testing.
 	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0),
 		elAccept(map[string]core.ElicitationValue{"question_0": core.ElicitationValueBoolean(false)}))
 }
+
+func TestAntigravityElicitationPresentsChoicesAndOtherOnOnePageLikeCodex(t *testing.T) {
+	request, err := core.ElicitationRequestFromACPParams("agy-questions", []byte(`{
+		"sessionId": "session-1",
+		"mode": "form",
+		"message": "The agent has 2 questions.",
+		"requestedSchema": {
+			"type": "object",
+			"properties": {
+				"q1": {
+					"type": "string",
+					"title": "Which cache?",
+					"oneOf": [
+						{"const": "opt_redis", "title": "Redis"},
+						{"const": "opt_memcached", "title": "Memcached"}
+					]
+				},
+				"q1_other": {
+					"type": "string",
+					"title": "Other",
+					"description": "Optional free-form answer to: Which cache?"
+				},
+				"q2": {
+					"type": "array",
+					"title": "Which targets?",
+					"items": {
+						"anyOf": [
+							{"const": "t_linux", "title": "Linux"},
+							{"const": "t_macos", "title": "macOS"}
+						]
+					}
+				},
+				"q2_other": {
+					"type": "string",
+					"title": "Other",
+					"description": "Optional free-form answer to: Which targets?"
+				}
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dialog := newElicitationDialog(request)
+	if len(dialog.displayFields) != 2 {
+		t.Fatalf("qN and qN_other must share one page per question, got %d", len(dialog.displayFields))
+	}
+
+	firstPage := elRendered(dialog)
+	for _, want := range []string{"Redis", "Memcached", "Other"} {
+		if !strings.Contains(firstPage, want) {
+			t.Fatalf("the first page lacks %q:\n%s", want, firstPage)
+		}
+	}
+
+	// Move past the two prefilled options to Other, type a free-form answer,
+	// and advance directly to question 2 without selecting a prefilled option.
+	elKey(dialog, tea.KeyDown, 0)
+	elKey(dialog, tea.KeyDown, 0)
+	dialog.paste("Valkey")
+	elAssertResponse(t, elKey(dialog, tea.KeyEnter, 0), nil)
+	if dialog.currentQuestion != 1 {
+		t.Fatalf("question %d", dialog.currentQuestion)
+	}
+
+	// On multi-select question 2, move to Other and submit a free-form answer.
+	elKey(dialog, tea.KeyEnd, 0)
+	dialog.paste("FreeBSD")
+	answer := elKey(dialog, tea.KeyEnter, 0)
+	if answer == nil {
+		t.Fatal("submitting the last question answers the form")
+	}
+
+	expected := elAccept(map[string]core.ElicitationValue{
+		"q1_other": core.ElicitationValueString("Valkey"),
+		"q2_other": core.ElicitationValueString("FreeBSD"),
+	})
+	elAssertResponse(t, answer, expected)
+	harness, harnessErr := dialog.request().HarnessResponse(*answer)
+	if harnessErr != nil || !harness.Equal(*expected) {
+		t.Fatalf("harness response = %s", elResultResponseDebug(harness, harnessErr))
+	}
+}

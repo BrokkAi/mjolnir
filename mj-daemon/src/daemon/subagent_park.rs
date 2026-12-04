@@ -230,75 +230,85 @@ impl RuntimeState {
         child_session_id: String,
         failure: Option<String>,
     ) -> Result<mj_controller::controller::ParkOutcome> {
-        let result = self
-            .run_lifecycle(
-                child_session_id,
-                LifecycleKind::Park,
-                move |state, session_id, _cancelled, session_admission| async move {
-                    // A park is short and not cancellable: a close that asks for
-                    // the child waits for it instead, so it never finds a worker
-                    // stopped under a record that still says running.
-                    if state.close_is_requested(&session_id) {
-                        return Ok(DaemonLifecycleResult::Park(
-                            mj_controller::controller::ParkOutcome::NotRunning,
-                        ));
-                    }
-                    // The parent may have answered the child while its turn was
-                    // ending; the message is in the outbox before the worker has
-                    // it, so the park decision, serialized here, sees it. A
-                    // failed start has no task to lose.
-                    if failure.is_none() && {
-                        let child = session_id.clone();
-                        blocking(move || {
-                            mj_controller::database::child_has_undelivered_mail(&child)
-                        })
+        let housekeeping = failure.is_none();
+        let work = move |state: Arc<Self>, session_id: String, _cancelled, session_admission| async move {
+            // A park is short and not cancellable: a close that asks for
+            // the child waits for it instead, so it never finds a worker
+            // stopped under a record that still says running.
+            if state.close_is_requested(&session_id) {
+                return Ok(DaemonLifecycleResult::Park(
+                    mj_controller::controller::ParkOutcome::NotRunning,
+                ));
+            }
+            // The parent may have answered the child while its turn was
+            // ending; the message is in the outbox before the worker has
+            // it, so the park decision, serialized here, sees it. A
+            // failed start has no task to lose.
+            if failure.is_none() && {
+                let child = session_id.clone();
+                blocking(move || mj_controller::database::child_has_undelivered_mail(&child))
+                    .await?
+            } {
+                return Ok(DaemonLifecycleResult::Park(
+                    mj_controller::controller::ParkOutcome::Busy,
+                ));
+            }
+            // The park refuses while the harness tracks background
+            // commands. The gate is open (the parent was told and its
+            // grace turn is over, or nothing is alive) and no message of
+            // the parent is waiting, so the child's own worker is asked
+            // to stop them. Doing it here, in the serialized decision,
+            // means a later message waits for this park instead of
+            // finding its tasks gone.
+            if failure.is_none() {
+                state.stop_idle_background_tasks(&session_id).await;
+            }
+            let controller = blocking(Controller::load).await?;
+            let executor = CancellableProcessExecutor::with_timeout(PARK_TIMEOUT);
+            let outcome = match &failure {
+                None => {
+                    controller
+                        .park_subagent_worker(
+                            &session_admission,
+                            &session_id,
+                            &executor,
+                            &state.session_manager,
+                            None,
+                        )
                         .await?
-                    } {
-                        return Ok(DaemonLifecycleResult::Park(
-                            mj_controller::controller::ParkOutcome::Busy,
-                        ));
-                    }
-                    // The park refuses while the harness tracks background
-                    // commands. The gate is open (the parent was told and its
-                    // grace turn is over, or nothing is alive) and no message of
-                    // the parent is waiting, so the child's own worker is asked
-                    // to stop them. Doing it here, in the serialized decision,
-                    // means a later message waits for this park instead of
-                    // finding its tasks gone.
-                    if failure.is_none() {
-                        state.stop_idle_background_tasks(&session_id).await;
-                    }
-                    let controller = blocking(Controller::load).await?;
-                    let executor = CancellableProcessExecutor::with_timeout(PARK_TIMEOUT);
-                    let outcome = match &failure {
-                        None => {
-                            controller
-                                .park_subagent_worker(
-                                    &session_admission,
-                                    &session_id,
-                                    &executor,
-                                    &state.session_manager,
-                                    None,
-                                )
-                                .await?
-                        }
-                        Some(cause) => {
-                            controller
-                                .fail_subagent_start_worker(
-                                    &session_admission,
-                                    &session_id,
-                                    cause,
-                                    &executor,
-                                    &state.session_manager,
-                                )
-                                .await?
-                        }
-                    };
-                    tracing::info!(%session_id, ?outcome, "sub-agent park finished");
-                    Ok(DaemonLifecycleResult::Park(outcome))
-                },
-            )
-            .await?;
+                }
+                Some(cause) => {
+                    controller
+                        .fail_subagent_start_worker(
+                            &session_admission,
+                            &session_id,
+                            cause,
+                            &executor,
+                            &state.session_manager,
+                        )
+                        .await?
+                }
+            };
+            tracing::info!(%session_id, ?outcome, "sub-agent park finished");
+            Ok(DaemonLifecycleResult::Park(outcome))
+        };
+        let result = if housekeeping {
+            self.run_housekeeping_park(child_session_id.clone(), work)
+                .await
+        } else {
+            self.run_lifecycle(child_session_id.clone(), LifecycleKind::Park, work)
+                .await
+        };
+        let result = match result {
+            Err(error) if housekeeping && error.is::<super::lifecycle::ParkDeferred>() => {
+                tracing::debug!(
+                    session_id = child_session_id,
+                    "parking deferred while worker lifecycle is busy"
+                );
+                return Ok(mj_controller::controller::ParkOutcome::Busy);
+            }
+            result => result?,
+        };
         self.publish_revision();
         match result {
             DaemonLifecycleResult::Park(outcome) => Ok(outcome),

@@ -54,6 +54,12 @@ const TurnInterruptedItemPrefix = "system:turn-interrupted:"
 const HarnessTurnText = "Agent continued on its own"
 const HarnessTurnItemPrefix = "harness-turn:"
 
+// MailboxEventsItemPrefix keys the row listing one mailbox delivery's events
+// other than messages, with an event key. Sessions projected before delivery
+// rows existed keep one accumulated row under `system:mailbox:external-events`,
+// so the two can never share an identity.
+const MailboxEventsItemPrefix = "system:mailbox:delivered:"
+
 // ElicitationReplyItemPrefix marks user replies within an existing turn,
 // rather than prompts that start one.
 const ElicitationReplyItemPrefix = "elicitation-reply:"
@@ -1126,6 +1132,34 @@ func (t *TranscriptItem) IsTurnStart() bool {
 	return t.IsUserPrompt() || strings.HasPrefix(t.StableID, HarnessTurnItemPrefix)
 }
 
+// IsHarnessTurnMarker is the marker for a turn the harness started on its own.
+func (t *TranscriptItem) IsHarnessTurnMarker() bool {
+	return strings.HasPrefix(t.StableID, HarnessTurnItemPrefix)
+}
+
+// IsMailboxWakeMarker is the marker of a turn that a mailbox wake started.
+func (t *TranscriptItem) IsMailboxWakeMarker() bool {
+	rest, ok := strings.CutPrefix(t.StableID, HarnessTurnItemPrefix)
+	return ok && CarriesMailboxWake(rest)
+}
+
+// IsMailboxDelivery is a row showing mail the agent received: a message, or a
+// delivery's other events.
+func (t *TranscriptItem) IsMailboxDelivery() bool {
+	_, message := t.Body.(TranscriptBodyMessage)
+	return message || strings.HasPrefix(t.StableID, MailboxEventsItemPrefix)
+}
+
+// IsContextCompaction is a tool call that compacted the agent's context.
+func (t *TranscriptItem) IsContextCompaction() bool {
+	tool, ok := t.Body.(TranscriptBodyTool)
+	if !ok {
+		return false
+	}
+	call, err := tool.Call.Decode()
+	return err == nil && ToolCallIsContextCompaction(&call)
+}
+
 func (t *TranscriptItem) IsNonemptyAgentMessage() bool {
 	agent, ok := t.Body.(TranscriptBodyAgent)
 	if !ok {
@@ -1497,6 +1531,11 @@ func SanitizeTerminalText(text string) string {
 		}
 	}
 	return sanitized.String()
+}
+
+// SanitizeTerminalLine sanitizes terminal text for a single-line display.
+func SanitizeTerminalLine(text string) string {
+	return strings.Join(strings.Fields(SanitizeTerminalText(text)), " ")
 }
 
 // consumeEscapeBody consumes one escape sequence's body, after its

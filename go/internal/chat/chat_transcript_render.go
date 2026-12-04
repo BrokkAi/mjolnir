@@ -625,19 +625,30 @@ func renderDisclosureEntry(entry *core.ChatEntry, width int, expanded map[Transc
 			if lineIndex == 0 {
 				marker = arrow
 			}
-			header := []Span{StyledSpan(marker+" "+summary, style)}
+			header := Line{Spans: []Span{StyledSpan(marker+" "+summary, style)}}
+			var continuation *Line
 			if lineIndex == 0 {
 				if eventTime, ok := FormatEventTime(entry.RecordedAtMs); ok {
-					header = append(header, StyledSpan(ThemeGlyphs().FooterSeparator+eventTime, Muted()))
+					suffix := StyledSpan(ThemeGlyphs().FooterSeparator+eventTime, Muted())
+					if !open && header.Width()+suffix.Width() > width {
+						continuation = &Line{Spans: []Span{StyledSpan("  "+eventTime, Muted())}}
+					} else {
+						header.Spans = append(header.Spans, suffix)
+					}
 				}
 			}
 			if open {
-				headerRows, _, copies := wrapStyledLineForCopy(Line{Spans: header}, width, roleGutterWidth)
+				headerRows, _, copies := wrapStyledLineForCopy(header, width, roleGutterWidth)
 				rows = append(rows, headerRows...)
 				track.Copies = append(track.Copies, copies...)
 			} else {
-				rows = append(rows, TruncateLineToWidth(Line{Spans: header}, width))
+				rows = append(rows, TruncateLineToWidth(header, width))
 				track.Copies = append(track.Copies, rowCopy{})
+				if continuation != nil {
+					wrapped := WrapStyledLine(*continuation, width, roleGutterWidth)
+					track.Copies = append(track.Copies, make([]rowCopy, len(wrapped))...)
+					rows = append(rows, wrapped...)
+				}
 			}
 		}
 		if open {
@@ -750,29 +761,48 @@ var (
 	eventTimeEndMillis = time.Date(262143, time.January, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 )
 
-// FormatEventTime formats an optional transcript event timestamp as local
-// 24-hour time.
+// FormatEventTime formats a transcript timestamp in local time, including
+// the date on other days.
 func FormatEventTime(recordedAtMs *int64) (string, bool) {
-	if recordedAtMs == nil || *recordedAtMs < eventTimeMinMillis || *recordedAtMs >= eventTimeEndMillis {
-		return "", false
-	}
-	return time.UnixMilli(*recordedAtMs).Local().Format("15:04"), true
-}
-
-// FormatEventRange formats when a tool call ran as local 24-hour times. A
-// call that took less than a minute, or has not ended, shows only when it
-// started.
-func FormatEventRange(startedAtMs *int64, endedAtMs *int64) (string, bool) {
-	started, ok := FormatEventTime(startedAtMs)
+	t, ok := localEventTime(recordedAtMs)
 	if !ok {
 		return "", false
 	}
+	return formatLocalEventTime(t, chatLocalToday()), true
+}
+
+// localEventTime is the recorded time in the local zone; it has none outside
+// the range chrono accepts.
+func localEventTime(recordedAtMs *int64) (time.Time, bool) {
+	if recordedAtMs == nil || *recordedAtMs < eventTimeMinMillis || *recordedAtMs >= eventTimeEndMillis {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(*recordedAtMs).Local(), true
+}
+
+// formatLocalEventTime is the time of day alone on sameDay, and with the
+// date (`%Y-%m-%d %H:%M`) on any other day.
+func formatLocalEventTime(t time.Time, sameDay chatLocalDay) string {
+	if dayOf(t) == sameDay {
+		return t.Format("15:04")
+	}
+	return core.FormatChronoYear(t.Year()) + t.Format("-01-02 15:04")
+}
+
+// FormatEventRange formats when a tool call ran in local time. A call that
+// took less than a minute, or has not ended, shows only when it started.
+func FormatEventRange(startedAtMs *int64, endedAtMs *int64) (string, bool) {
+	start, ok := localEventTime(startedAtMs)
+	if !ok {
+		return "", false
+	}
+	started := formatLocalEventTime(start, chatLocalToday())
 	if endedAtMs != nil && *endedAtMs-*startedAtMs >= 60_000 {
-		ended, ok := FormatEventTime(endedAtMs)
+		end, ok := localEventTime(endedAtMs)
 		if !ok {
 			return "", false
 		}
-		return started + "–" + ended, true
+		return started + "–" + formatLocalEventTime(end, dayOf(start)), true
 	}
 	return started, true
 }

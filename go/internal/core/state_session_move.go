@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1143,6 +1144,15 @@ func (o *MoveOperation) UnmarshalJSON(data []byte) error {
 		"queue_admission_finished", "cancellation_requested", "created_at", "updated_at"); err != nil {
 		return err
 	}
+	// serde reads these #[serde(default)] members as bool and Vec, neither of
+	// which takes a present null.
+	if err := stateRefuseNullMembers(data, [][2]string{
+		{"in_place_destination_committed", "a boolean"},
+		{"in_place_harness_restarted", "a boolean"},
+		{"in_place_held_command_ids", "a sequence"},
+	}); err != nil {
+		return err
+	}
 	type plain MoveOperation
 	aux := struct {
 		*plain
@@ -1179,6 +1189,22 @@ func (o *MoveOperation) UnmarshalJSON(data []byte) error {
 		o.InPlaceState = InPlaceMoveState{Kind: InPlaceMoveStateUnfenced}
 	default:
 		return errors.New("invalid MoveOperation: in_place_destination_committed requires in_place_expected_store_id")
+	}
+	return nil
+}
+
+// stateRefuseNullMembers is serde's refusal of a present null for a member
+// whose type is not an Option; each pair is a member name and its type in
+// serde's words.
+func stateRefuseNullMembers(data []byte, members [][2]string) error {
+	fields, err := decodeObject(data)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		if raw, ok := fields[member[0]]; ok && string(bytes.TrimSpace(raw)) == "null" {
+			return fmt.Errorf("invalid type: null, expected %s", member[1])
+		}
 	}
 	return nil
 }

@@ -1086,11 +1086,81 @@ func TestAutomaticSteeringStopsForATurnThatReturnedASteer(t *testing.T) {
 	rtEqual(t, claimed[0].CommandID, "prompt-second")
 }
 
+func TestAntigravityAutomaticSteeringWaitsForElicitationResolution(t *testing.T) {
+	temp := t.TempDir()
+	relay := relaySteeringAutomatically(t, temp)
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	relay.steeringDeliveryMode = SteeringDeliveryModeAcpWithMailbox
+	question := rtMust(core.ElicitationRequestFromACPParams("question", json.RawMessage(fmt.Sprintf(`{
+		"mode":"form", "sessionId":%q, "message":"Which option?", "requestedSchema":{"type":"object","properties":{}}
+	}`, session))))
+	rtMust(relay.RecordObservation(core.RelayObservationElicitationRequested{Request: question}))
+	queuePrompt(t, relay, "prompt-second", "also this")
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
+	rtMust(relay.RecordObservation(core.RelayObservationElicitationResolved{ElicitationID: "question", Action: "accept"}))
+	claimedSteerOf(t, rtMust(relay.ClaimPendingCommands(true)), "prompt-second")
+}
+
+func TestAcpMailboxOwnsActivePromptButHookDrainsAutonomousTurn(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindDsh, nil))
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	event := mailboxFixtureEvent("mailbox", true)
+	submitRelay(relay, "mailbox-command", core.RelayCommandDeliverMailboxEvent{Event: event})
+	if _, count := drainMailboxForTest(t, relay, "active-hook"); count != 0 {
+		t.Fatalf("drained %d", count)
+	}
+	finishPrompt(relay, "prompt-first")
+	if _, count := drainMailboxForTest(t, relay, "autonomous-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+}
+
+func TestAntigravityAutonomousMailboxLeaseBlocksWakingSteerUntilAck(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindAntigravity, nil))
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	submitRelay(relay, "first-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("first", false)})
+	_, count, lease := requestMailboxDrainForTest(t, relay, "active")
+	rtEqual(t, count, 1)
+	if lease == nil {
+		t.Fatal("the drain leased no mail")
+	}
+	submitRelay(relay, "second-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("second", true)})
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
+	if _, count := drainMailboxForTest(t, relay, "waking-hook"); count != 0 {
+		t.Fatalf("drained %d", count)
+	}
+	rtMust(relay.ackMailbox(*lease))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	if len(claimed) != 1 || claimed[0].SteeringPrompt == nil {
+		t.Fatalf("%#v", claimed)
+	}
+}
+
 // Hard-won: #1473: DSH held ready oracle answers until the lead's hours-long turn ended.
 func TestDshMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *testing.T) {
+	exerciseMailboxSteering(t, core.HarnessKindDsh)
+}
+
+func TestAntigravityMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *testing.T) {
+	exerciseMailboxSteering(t, core.HarnessKindAntigravity)
+}
+
+func exerciseMailboxSteering(t *testing.T, harness core.HarnessKind) {
 	for _, returned := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindDsh, nil))
+		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", harness, nil))
 		relay.SetSteeringSupported(rtBool(true))
 		relay.SetAutomaticSteering(true)
 		queuePrompt(t, relay, "prompt-first", "work continues")
@@ -8695,15 +8765,47 @@ func TestRestoredSchema15SeedPreservesLoadBeforeReplaceAndUsedOrUnknownEvidence(
 	}
 }
 
-func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
+func TestAntigravityReturnedSteerAllowsWakingMailboxAtToolBoundary(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
 	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
 	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
 	relay.setAcpReady(true)
-	unsupported := false
-	relay.SetSteeringSupported(&unsupported)
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	submitRelay(relay, "agy-first-prompt", prompt("initial"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "agy-second-prompt", prompt("steer"))
+	steer := rtMust(relay.ClaimPendingCommands(true))[0].CommandID
+	rtMust(relay.RecordCommandCompleted(steer, core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: "agy-second-prompt"}))
+	submitRelay(relay, "agy-remove-prompt", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "agy-second-prompt"})
+	if len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatalf("%#v", relay.snapshot.QueuedPrompts)
+	}
+	event := core.MailboxEvent{
+		Key:         "wake",
+		Source:      "api",
+		Wake:        true,
+		CreatedAtMs: 2,
+		Body:        core.MailboxEventBodyPlainText{Text: "wake message"},
+	}
+	submitRelay(relay, "agy-mail-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+	drained, ok := rtMust(relay.DrainMailbox("PostToolBatch", nil)).(core.RelayResponsePayloadMailboxDrained)
+	if !ok || drained.Count != 1 {
+		t.Fatalf("%#v", drained)
+	}
+}
+
+func TestAntigravityAcpSteeringAndConversationIDFiltering(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	relay.setAcpReady(true)
+	supported := true
+	relay.SetSteeringSupported(&supported)
 	effective := relay.EffectiveSteeringSupported()
 	automatic := effective != nil && *effective
 	relay.SetAutomaticSteering(automatic)
@@ -8720,9 +8822,10 @@ func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 
 	submitRelay(relay, "agy-steer-prompt", prompt("change direction now"))
-	// Automatic steering should queue a hook steer without claiming an ACP
-	// steer dispatch.
-	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	steer := claimed[0].CommandID
+	rtEqual(t, claimed[0].SteeringPrompt.QueuedCommandID, "agy-steer-prompt")
 
 	drained := func(answer core.RelayResponsePayload) core.RelayResponsePayloadMailboxDrained {
 		t.Helper()
@@ -8732,29 +8835,12 @@ func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
 		}
 		return payload
 	}
-	// Mismatched conversation_id (internal sub-agent) must return empty and
-	// not consume the lease.
-	subagent := drained(rtMust(relay.DrainMailbox("PostToolBatch", rtString("agy-subagent-99"))))
-	if subagent.LeaseID != nil || subagent.Text != nil || subagent.Count != 0 {
-		t.Fatalf("a sub-agent drain leased mail: %#v", subagent)
+	for _, conversation := range []string{"agy-subagent-99", "agy-conv-1"} {
+		if payload := drained(rtMust(relay.DrainMailbox("PostToolBatch", rtString(conversation)))); payload.LeaseID != nil || payload.Count != 0 {
+			t.Fatalf("%s drained: %#v", conversation, payload)
+		}
 	}
-
-	// Matching conversation_id drains the steer and acks it to Applied.
-	root := drained(rtMust(relay.DrainMailbox("PostToolBatch", rtString("agy-conv-1"))))
-	if root.LeaseID == nil || root.Text == nil {
-		t.Fatalf("expected Antigravity steer lease, got %#v", root)
-	}
-	rtEqual(t, root.Count, 1)
-	if !strings.Contains(*root.Text, "change direction now") {
-		t.Fatal(*root.Text)
-	}
-	ack := rtMust(relay.ackMailbox(*root.LeaseID))
-	if acknowledged, ok := ack.(core.RelayResponsePayloadMailboxAcknowledged); !ok || !acknowledged.Acknowledged {
-		t.Fatalf("ack = %#v", ack)
-	}
-	if relay.snapshot.Steering == nil || relay.snapshot.Steering.Status != core.SteeringStatusApplied {
-		t.Fatalf("steering = %#v, want applied", relay.snapshot.Steering)
-	}
+	rtMust(relay.RecordCommandCompleted(steer, core.RelayCommandOutcomeSteered{QueuedCommandID: "agy-steer-prompt"}))
 
 	// Finish turn 1 and /clear to a new native_session_id.
 	finishPrompt(relay, "agy-initial-prompt")

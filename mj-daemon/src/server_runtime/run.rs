@@ -608,18 +608,50 @@ pub(crate) async fn start_api(
                             }
                             _ => None,
                         };
+                        // Commit the notice's identity before the action result
+                        // becomes visible, so a following action cannot leave
+                        // only an in-memory sentence behind.
+                        let pending_notice = if let Some((session_id, text)) = &notice {
+                            let session_id = session_id.clone();
+                            let text = text.clone();
+                            match mj_core::runtime::spawn_blocking(move || {
+                                mj_controller::database::enqueue_session_notice(&session_id, &text)
+                            })
+                            .await
+                            {
+                                Ok(Ok(notice)) => Some(notice),
+                                Ok(Err(error)) => {
+                                    tracing::warn!(%error, "could not persist failed session action notice");
+                                    None
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, "could not persist failed session action notice");
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         if let Err(error) = done.send((action_id, session_id, result)) {
                             tracing::debug!(action_id, %error, "phone action finished after the server stopped");
                         }
                         if let Some((session_id, text)) = notice {
-                            let recorded = async {
-                                notice_sessions.session(&session_id).await?
-                                    .submit(new_command_id("action-notice")?, RelayCommand::RecordNotice { text }).await?;
-                                Ok::<_, anyhow::Error>(())
-                            }.await;
-                            if let Err(error) = recorded {
-                                tracing::warn!(%session_id, %error, "could not record failed session action in conversation");
+                            if pending_notice.is_none() {
+                                // The store refused the row; keep the old best
+                                // effort rather than dropping the sentence.
+                                let recorded = async {
+                                    notice_sessions.session(&session_id).await?
+                                        .submit(new_command_id("action-notice")?, RelayCommand::RecordNotice { text }).await?;
+                                    Ok::<_, anyhow::Error>(())
+                                }.await;
+                                if let Err(error) = recorded {
+                                    tracing::warn!(%session_id, %error, "could not record failed session action in conversation");
+                                }
                             }
+                            crate::daemon::notices::spawn_pending_notice_delivery(
+                                failure_runtime.clone(),
+                                session_id,
+                            );
                         }
                     });
                 }

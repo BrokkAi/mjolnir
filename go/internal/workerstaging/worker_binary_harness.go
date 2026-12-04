@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -246,7 +249,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 
 // StageProfile stages the profile's own files only. Outside this file,
 // stage through StageProfileWithCatalog.
-func StageProfile(profile *core.HarnessProfile, destination string) error {
+func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
@@ -267,6 +270,9 @@ func StageProfile(profile *core.HarnessProfile, destination string) error {
 	var group sync.WaitGroup
 	for index, name := range allowlist {
 		group.Go(func() {
+			if slices.Contains(harness.SyncedSkillDirs(), name) {
+				return
+			}
 			from := pathJoin(source, name)
 			if _, err := os.Stat(from); err == nil {
 				failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
@@ -278,6 +284,9 @@ func StageProfile(profile *core.HarnessProfile, destination string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := stageLayeredSkills(harness, skillSources, destination); err != nil {
+		return err
 	}
 	if err := StripStagedRefreshToken(harness, destination); err != nil {
 		return err
@@ -325,6 +334,73 @@ func StageProfile(profile *core.HarnessProfile, destination string) error {
 	return nil
 }
 
+// stageLayeredSkills copies both user skill layers while retaining file
+// permissions and large assets.
+func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, destination string) error {
+	for _, dir := range harness.SyncedSkillDirs() {
+		var harnessDir *string
+		overridden := map[string]struct{}{}
+		if sources.HarnessHome != nil {
+			root := pathJoin(*sources.HarnessHome, dir)
+			harnessDir = &root
+			var err error
+			if overridden, err = core.HarnessOverriddenSkillNames(harness, dir, root); err != nil {
+				return err
+			}
+		}
+		prefix := dir + "/"
+		var owned []string
+		for _, path := range harness.HarnessOwnedSkillPaths() {
+			if name, ok := strings.CutPrefix(path, prefix); ok {
+				owned = append(owned, name)
+			}
+		}
+		type layer struct {
+			root   string
+			shared bool
+		}
+		var layers []layer
+		if dir == "skills" && sources.SharedDir != nil {
+			layers = append(layers, layer{*sources.SharedDir, true})
+		}
+		if harnessDir != nil {
+			layers = append(layers, layer{*harnessDir, false})
+		}
+		for _, layer := range layers {
+			if info, err := os.Stat(layer.root); err != nil || !info.IsDir() {
+				continue
+			}
+			excluded := make([]string, 0, len(owned))
+			for _, name := range owned {
+				excluded = append(excluded, pathJoin(layer.root, name))
+			}
+			entered := map[string]struct{}{}
+			resolved, err := core.Canonicalize(layer.root)
+			if err != nil {
+				return fmt.Errorf("resolve skills directory %s: %w", layer.root, rustIOError(err))
+			}
+			entered[resolved] = struct{}{}
+			children, err := os.ReadDir(layer.root)
+			if err != nil {
+				return fmt.Errorf("list skills directory %s: %w", layer.root, rustIOError(err))
+			}
+			for _, child := range children {
+				name := child.Name()
+				if utf8.ValidString(name) && slices.Contains(owned, name) {
+					continue
+				}
+				if _, replaced := overridden[name]; layer.shared && replaced {
+					continue
+				}
+				if err := CopyProfileEntryWithin(pathJoin(layer.root, name), pathJoin(destination, dir, name), entered, excluded); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // StripStagedRefreshToken: every staged copy of a login is made here
 // (sessions, reviewers, sub-agents and capability probes), so this is where
 // a harness copy loses the refresh token that only the daemon may spend
@@ -356,8 +432,8 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // capability probe all offer the same models: a reviewer staged without the
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
-func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, destination string, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, destination); err != nil {
+func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, fetch CatalogFetch, cache CatalogCache) error {
+	if err := StageProfile(profile, skillSources, destination); err != nil {
 		return err
 	}
 	return StageCodexCatalog(profileID, profile, destination, fetch, cache)

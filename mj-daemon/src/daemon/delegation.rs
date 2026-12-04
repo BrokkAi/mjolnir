@@ -792,7 +792,11 @@ async fn run(
                             let failure = format!("{error:#}");
                             let (next, report) = CompletionRetry::schedule(retry.remove(&id), ordinal, Instant::now(), Some(failure.clone()));
                             if report {
-                                tracing::warn!(child_session_id = %id, error = %failure, retry_in_seconds = next.at.map_or(0, |at| (at - Instant::now()).as_secs()), "delegation child completion failed; retrying with backoff");
+                                if error.is::<crate::server_runtime::api::DelegationQueueConnecting>() {
+                                    tracing::debug!(child_session_id = %id, "child completion deferred while delegation queue connects");
+                                } else {
+                                    tracing::warn!(child_session_id = %id, error = %failure, retry_in_seconds = next.at.map_or(0, |at| (at - Instant::now()).as_secs()), "delegation child completion failed; retrying with backoff");
+                                }
                             }
                             retry.insert(id, next);
                         }

@@ -783,7 +783,7 @@ func TestARefusedLoginIsKnownUntilTheLoginFileChanges(t *testing.T) {
 	// Nothing fresher to push: the profile's login is the one refused.
 	rejected.Observe(result(CredentialSyncReasonAuthenticationFailure, nothingPushed(), nil), &profile)
 	refusal := credentialsRefusal(&rejected, "codex4")
-	if refusal == nil || *refusal != "the login is no longer valid; run `mj login --profile codex4` and spawn again" {
+	if refusal == nil || *refusal != "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile codex4`, then spawn again" {
 		t.Fatalf("refusal %v", refusal)
 	}
 	if refusal := credentialsRefusal(&rejected, "codex3"); refusal != nil {
@@ -1177,12 +1177,13 @@ printf signed-in > "$selected/antigravity-cli/antigravity-oauth-token"
 // Hard-won: #1581: registration could restore Pending after the worker's matching report.
 func TestDeliveryRegistrationConsumesAMatchingHeldLoginInEitherOrder(t *testing.T) {
 	target := CredentialSyncTarget{
-		SessionID:   "child",
-		ProfileID:   "helper",
-		Harness:     HarnessKindClaude,
-		ProfileHome: "profile",
-		SkillsScope: SkillsScopeLocalhost,
-		Spec:        NewCommandSpec("unused", []string{}),
+		SessionID:    "child",
+		ProfileID:    "helper",
+		Harness:      HarnessKindClaude,
+		ProfileHome:  "profile",
+		SkillSources: SkillSourcesForHome("profile"),
+		SkillsScope:  SkillsScopeLocalhost,
+		Spec:         NewCommandSpec("unused", []string{}),
 	}
 	const current = "renewed"
 	for _, reportFirst := range []bool{false, true} {

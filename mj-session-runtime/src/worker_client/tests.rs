@@ -262,8 +262,13 @@ async fn a_relay_proxy_dropped_before_authentication_still_warns() {
 /// A proxy that fails for its own reasons is reported on the first
 /// attempt, keeping the existing hello error and its stderr tail.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_relay_proxy_that_fails_for_another_reason_is_not_retried() {
+#[test]
+fn a_relay_proxy_that_fails_for_another_reason_is_not_retried() {
+    let Some(log) =
+        global_log_in_isolated_child("a_relay_proxy_that_fails_for_another_reason_is_not_retried")
+    else {
+        return;
+    };
     mj_core::targets::set_ssh_retry_backoff_for_test(Some(Duration::from_millis(5)));
     let directory = tempfile::tempdir().expect("temp dir");
     let counter = directory.path().join("attempts");
@@ -283,11 +288,7 @@ exit 1
         .ssh_destination("build@10.0.0.1")
         .purpose("broken relay fixture");
 
-    let log = CapturedLog::default();
-    let connected = {
-        let _default = tracing::subscriber::set_default(log.clone());
-        RelayClient::connect_with_timeout(&spec, SESSION_ID, Duration::from_secs(10)).await
-    };
+    let connected = connect_and_let_reapers_report(&spec);
     let Err(error) = connected else {
         panic!("a proxy that exits 1 is a real failure");
     };

@@ -27,6 +27,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Scene times, in seconds. The splash opens with the hammer already
@@ -205,18 +206,18 @@ func drawStatus(area uv.Rectangle, buf *uv.Buffer, status *string, t float32) {
 	if status != nil {
 		notice = *status
 	}
-	text := []rune(fmt.Sprintf("%s%-3s", notice, strings.Repeat(".", dots)))
-	width := min(len(text), area.Dx())
+	text := fmt.Sprintf("%s%-3s", core.SanitizeTerminalLine(notice), strings.Repeat(".", dots))
+	width := min(chat.RawLine(text).Width(), area.Dx())
 	x := area.Min.X + (area.Dx()-width)/2
 	y := area.Max.Y - 1
-	for offset, character := range text[:width] {
+	for offset := range width {
 		current := buf.CellAt(x+offset, y)
 		background := current.Style.Bg
-		cell := uv.Cell{Content: string(character), Width: 1}
-		chat.Style{Fg: splashColor([3]uint8{140, 152, 184})}.ApplyTo(&cell.Style)
+		cell := uv.Cell{Content: " ", Width: 1}
 		cell.Style.Bg = background
 		buf.SetCell(x+offset, y, &cell)
 	}
+	chat.BufferSetString(buf, x, y, text, width, chat.Style{Fg: splashColor([3]uint8{140, 152, 184})})
 }
 
 // View maps canvas pixels to scene units: the origin is the screen centre,

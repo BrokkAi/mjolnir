@@ -4113,6 +4113,27 @@ PRAGMA user_version=171;"#)?;
         )?;
         transaction.commit()?;
     }
+    // Revision 175 is compatible: an additive queue of public failure
+    // notices that survives worker replacement. Older builds ignore it; the
+    // rows remain for a newer build to deliver.
+    if version < 175 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_notices (
+                 command_id TEXT PRIMARY KEY,
+                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                 text TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS session_notices_session
+                 ON session_notices(session_id, created_at_ms);
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (175, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=175;",
+        )?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)

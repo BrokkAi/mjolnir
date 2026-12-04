@@ -1815,7 +1815,7 @@ func NewNotices() Notices {
 // escape sequences or stray carriage returns from background work cannot
 // corrupt the footer row.
 func (n Notices) Set(notice string) {
-	text := core.SanitizeTerminalText(notice)
+	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
 	if slot.notice != nil && slot.notice.protected && time.Since(slot.notice.setAt) < NoticeMinimumDisplay {
@@ -1828,7 +1828,7 @@ func (n Notices) Set(notice string) {
 // replace before it has been readable for NoticeMinimumDisplay. A newer
 // failure still replaces it immediately.
 func (n Notices) SetFailure(notice string) {
-	text := core.SanitizeTerminalText(notice)
+	text := core.SanitizeTerminalLine(notice)
 	slot, unlock := n.lock()
 	defer unlock()
 	// A failure landing on a failure the person has not had time to read:
@@ -1868,10 +1868,10 @@ func (n Notices) History() []NoticeRecord {
 func (n Notices) ReplaceIf(expected string, replacement string) bool {
 	slot, unlock := n.lock()
 	defer unlock()
-	if slot.notice == nil || slot.notice.text != expected {
+	if slot.notice == nil || slot.notice.text != core.SanitizeTerminalLine(expected) {
 		return false
 	}
-	text := core.SanitizeTerminalText(replacement)
+	text := core.SanitizeTerminalLine(replacement)
 	slot.write(&Notice{text: text, setAt: time.Now(), protected: false})
 	return true
 }
@@ -1925,7 +1925,7 @@ func (n Notices) Current() (string, bool) {
 func (n Notices) SetPersistentFailure(err *string) {
 	var failure *string
 	if err != nil {
-		text := core.SanitizeTerminalText(*err)
+		text := core.SanitizeTerminalLine(*err)
 		failure = &text
 	}
 	slot, unlock := n.lock()

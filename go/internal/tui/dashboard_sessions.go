@@ -1793,7 +1793,7 @@ func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.
 	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
 		return DashboardActionNone{}
 	}
-	if !suspend.ResolvingBlockers && !preflight.HasBlockers() && !preflight.HasWarnings() {
+	if !suspend.ResolvingBlockers && !preflight.RequiresConfirmation() {
 		d.CancelModal()
 		return DashboardActionSuspend{SessionID: preflight.SessionID, Consent: core.SuspendConsent{}}
 	}

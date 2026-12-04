@@ -249,6 +249,8 @@ pub struct LaunchSpec {
     /// idle session reloads once they change. Set when the bridge starts.
     pub imported_logins: Option<super::ImportedLogins>,
     pub execution_policy: ExecutionPolicy,
+    /// A discovery probe enumerates choices without selecting a policy mode.
+    pub discovery: bool,
     /// The profile's approval choices from the launch config: the Claude
     /// permission mode, read only through `session_enforcement`, and whether
     /// the Mjolnir guardian reviews, read only through `Guardian::for_launch`.

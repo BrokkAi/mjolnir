@@ -1,15 +1,35 @@
 use super::*;
 use anyhow::ensure;
 
-/// How long a request may wait before it counts as slow. A change wait is a
-/// long poll: the worker holds it for up to `RELAY_CHANGE_WAIT_BOUND` (the
-/// same constant the worker uses) before answering, so that hold is expected.
+// Finished-warning samples in relay-slow-triage.md (2026-12-04): memory
+// p95 38s, hello 24s, acknowledge 18s. These samples exclude calls
+// faster than the old threshold.
 fn slow_operation_warning_after(request: &RelayRequest) -> Duration {
-    RELAY_SLOW_OPERATION_WARNING
-        + match request {
-            RelayRequest::WaitForChange { .. } => mj_core::relay::RELAY_CHANGE_WAIT_BOUND,
-            _ => Duration::ZERO,
+    match request {
+        RelayRequest::ProjectMemoryTransfer { .. } => Duration::from_secs(40),
+        RelayRequest::Hello { .. } => Duration::from_secs(25),
+        RelayRequest::Acknowledge { .. } => Duration::from_secs(20),
+        RelayRequest::WaitForChange { .. } => {
+            RELAY_SLOW_OPERATION_WARNING + mj_core::relay::RELAY_CHANGE_WAIT_BOUND
         }
+        _ => RELAY_SLOW_OPERATION_WARNING,
+    }
+}
+
+fn transfer_action(request: &RelayRequest) -> Option<&'static str> {
+    use mj_core::relay::ProjectMemoryTransferAction as Action;
+    let RelayRequest::ProjectMemoryTransfer { action } = request else {
+        return None;
+    };
+    Some(match action {
+        Action::BeginSnapshot => "begin_snapshot",
+        Action::BeginTurnSnapshot { .. } => "begin_turn_snapshot",
+        Action::ReadSnapshotPage { .. } => "read_snapshot_page",
+        Action::BeginUpload { .. } => "begin_upload",
+        Action::AppendUpload { .. } => "append_upload",
+        Action::CommitUpload { .. } => "commit_upload",
+        Action::Abort { .. } => "abort",
+    })
 }
 
 impl RelayClient {
@@ -285,6 +305,7 @@ impl RelayClient {
         frame.push(b'\n');
         let session_id = self.session_id.clone();
         let warning_after = slow_operation_warning_after(&envelope.request);
+        let action = transfer_action(&envelope.request);
         let started = Instant::now();
         let progress = self.adoption_wait_progress.clone();
         let exchange = async {
@@ -311,6 +332,8 @@ impl RelayClient {
                         tracing::warn!(
                             %session_id,
                             %operation,
+                            request_id = %envelope.request_id,
+                            action,
                             warning_after_seconds = warning_after.as_secs_f64(),
                             timeout_seconds = timeout.map(|duration| duration.as_secs_f64()),
                             "relay operation is still waiting for its response"
@@ -321,6 +344,8 @@ impl RelayClient {
                         tracing::warn!(
                             %session_id,
                             %operation,
+                            request_id = %envelope.request_id,
+                            action,
                             elapsed_seconds = started.elapsed().as_secs_f64(),
                             answered = response.is_ok(),
                             "slow relay operation finished"

@@ -42,7 +42,7 @@ func TestStageClaudeProfileFollowsSymlinkedEntries(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,8 +74,8 @@ func TestStageClaudeProfileFollowsSymlinkedEntries(t *testing.T) {
 // the large file, and the sync's own copy of the home did not read through
 // the link at all. Stage and sync now agree, so the first sync neither fails
 // nor removes the linked skill. A large file that compresses under the
-// per-file limit is part of both trees; one that does not is left out of
-// both.
+// per-file limit is part of both archives; an incompressible file stays
+// staged but is not synced.
 // Hard-won: 17a0618: a linked oversized skill made worker sync fail repeatedly
 func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 	outside := t.TempDir()
@@ -94,11 +94,14 @@ func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(staged, "skills/viz/demos/large.bin")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the oversized file is not staged: %v", err)
 	}
 
 	expected, err := core.SessionSkills(profile.Kind, home, core.SkillsArchiveFormatGzip, core.SkillsScopeLocalhost)
@@ -134,7 +137,7 @@ func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 

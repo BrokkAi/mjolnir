@@ -93,6 +93,32 @@ func TestWireRejectsCommittedWithoutAStore(t *testing.T) {
 	}
 }
 
+// serde reads in_place_held_command_ids, in_place_harness_restarted and
+// in_place_destination_committed as Vec and bool members with a default, so a
+// present null is refused while an absent member is not.
+func TestWireRefusesNullForTheDefaultedInPlaceMembers(t *testing.T) {
+	for _, entry := range []struct{ member, wire, expected string }{
+		{"in_place_held_command_ids", `"in_place_held_command_ids":[]`, "a sequence"},
+		{"in_place_harness_restarted", `"in_place_harness_restarted":false`, "a boolean"},
+		{"in_place_destination_committed", `"in_place_destination_committed":false`, "a boolean"},
+	} {
+		wire := inPlaceStateWire(nil, nil, false, false)
+		if !strings.Contains(wire, entry.wire) {
+			t.Fatalf("%s: fixture lacks %s", entry.member, entry.wire)
+		}
+		var operation MoveOperation
+		err := json.Unmarshal([]byte(strings.Replace(wire, entry.wire, fmt.Sprintf(`"%s":null`, entry.member), 1)), &operation)
+		if err == nil || !strings.Contains(err.Error(), "invalid type: null, expected "+entry.expected) {
+			t.Fatalf("%s: %v", entry.member, err)
+		}
+		absent := strings.Replace(wire, ","+entry.wire, "", 1)
+		absent = strings.Replace(absent, entry.wire+",", "", 1)
+		if err := json.Unmarshal([]byte(absent), &operation); err != nil {
+			t.Fatalf("%s absent: %v", entry.member, err)
+		}
+	}
+}
+
 func TestStoredMoveOperationStillFallsBackToLegacyHandoffRows(t *testing.T) {
 	legacy := `{"operation_id":"op","source_profile_id":"p","source_target_template_id":"t","source_target":null,"source_native_session_id":null,"destination_target":null,"destination_native_session_id":null,"destination_store_id":null,"queue":"start","phase":"failed","created_at":"now","updated_at":"now","handoff":null}`
 	stored, err := DecodeStoredMoveOperationJSON(legacy)
