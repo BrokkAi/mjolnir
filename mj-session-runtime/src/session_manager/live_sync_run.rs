@@ -247,7 +247,7 @@ async fn run_live_sync_inner(
             let mut file = tokio::fs::OpenOptions::new()
                 .write(true)
                 .truncate(true)
-                .open(built.build_dir.join("manifest.json"))
+                .open(built.build_dir.path().join("manifest.json"))
                 .await?;
             file.write_all(manifest_json.as_bytes()).await?;
             file.sync_all().await?;
