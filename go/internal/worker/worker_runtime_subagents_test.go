@@ -806,7 +806,7 @@ func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testin
 	} {
 		// The fake server connects to the socket by its full path, so the
 		// directory is short as Rust's tempdir is (sun_path holds 108 bytes).
-		temp, err := os.MkdirTemp("", "mj-delegation")
+		temp, err := os.MkdirTemp("/tmp", "mj-delegation")
 		subagentsMust(t, err)
 		t.Cleanup(func() { os.RemoveAll(temp) })
 		root := filepath.Join(temp, "worker with spaces")
@@ -1752,7 +1752,9 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 	subagentsReplyBudget = 300 * time.Millisecond
 	defer func() { subagentsReplyBudget = budget }()
 	for _, daemonReadsIt := range []bool{false, true} {
-		directory := t.TempDir()
+		directory, err := os.MkdirTemp("/tmp", "")
+		subagentsMust(t, err)
+		t.Cleanup(func() { os.RemoveAll(directory) })
 		endpoint, err := SubagentEndpointOpen(directory)
 		subagentsMust(t, err)
 		endpoint.recordCollection()

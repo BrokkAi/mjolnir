@@ -325,7 +325,12 @@ type workerPair struct {
 
 func newWorkerPair(t *testing.T, instanceID string) workerPair {
 	t.Helper()
-	temporary := t.TempDir()
+	// Under /tmp, so parallel macOS tests stay below sun_path's 104 bytes.
+	temporary, err := os.MkdirTemp("/tmp", "")
+	if err != nil {
+		t.Fatalf("short peer socket directory: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(temporary) })
 	pair := workerPair{
 		temporary:  temporary,
 		parentRoot: filepath.Join(temporary, peerTestParentID),

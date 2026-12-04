@@ -343,8 +343,26 @@ func submitPeerMailboxToParent(ctx context.Context, local *localPeer, event *cor
 	return submitPeerMailboxTo(ctx, &target, event, afterEventKeys)
 }
 
-// connectPeer connects to socket within socketIODeadline.
+// connectPeer connects to socket within socketIODeadline (Rust's timeout
+// around connect_peer_socket).
 func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, socketIODeadline)
+	defer cancel()
+	return connectPeerSocket(ctx, socket)
+}
+
+// connectPeerSocket connects to a peer's control socket. A path within
+// sun_path is dialled directly; a longer one goes through the shared
+// long-path connect on a blocking thread.
+func connectPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
+	if len(socket) <= core.UnixSocketPathLimit() {
+		var dialer net.Dialer
+		stream, err := dialer.DialContext(ctx, "unix", socket)
+		if err != nil {
+			return nil, err
+		}
+		return stream.(*net.UnixConn), nil
+	}
 	type connected struct {
 		stream *net.UnixConn
 		err    error
@@ -354,24 +372,19 @@ func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
 		stream, err := core.ConnectUnixStream(socket)
 		done <- connected{stream, err}
 	}()
-	timer := time.NewTimer(socketIODeadline)
-	defer timer.Stop()
-	abandon := func() {
+	select {
+	case result := <-done:
+		if result.err != nil {
+			return nil, fmt.Errorf("join long peer socket connect: %w", result.err)
+		}
+		return result.stream, nil
+	case <-ctx.Done():
 		// The connect goroutine finishes on its own; a late stream is closed.
 		go func() {
 			if late := <-done; late.stream != nil {
 				late.stream.Close()
 			}
 		}()
-	}
-	select {
-	case result := <-done:
-		return result.stream, result.err
-	case <-timer.C:
-		abandon()
-		return nil, errors.New("colocated peer connect timed out")
-	case <-ctx.Done():
-		abandon()
 		return nil, ctx.Err()
 	}
 }
