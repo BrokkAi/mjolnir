@@ -55,12 +55,35 @@ func (s *MigrationRewriteSpec) remoteTemplate(id string) bool {
 	return slices.Contains(s.RemoteTemplateIDs, id)
 }
 
-// UnmarshalJSON requires every field, as serde's derive does.
+// UnmarshalJSON requires every field, as serde's derive does, and refuses a
+// null map value where serde wants a string or a map.
 func (s *MigrationRewriteSpec) UnmarshalJSON(data []byte) error {
 	type plain MigrationRewriteSpec
 	var decoded plain
 	if err := core.SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
+	}
+	var values struct {
+		SourceTemplates  map[string]*map[string]*string `json:"source_templates"`
+		PinnedMemoryKeys map[string]*string             `json:"pinned_memory_keys"`
+	}
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	for _, kinds := range values.SourceTemplates {
+		if kinds == nil {
+			return errors.New("invalid type: null, expected a map")
+		}
+		for _, template := range *kinds {
+			if template == nil {
+				return errors.New("invalid type: null, expected a string")
+			}
+		}
+	}
+	for _, key := range values.PinnedMemoryKeys {
+		if key == nil {
+			return errors.New("invalid type: null, expected a string")
+		}
 	}
 	*s = MigrationRewriteSpec(decoded)
 	return nil
@@ -68,12 +91,12 @@ func (s *MigrationRewriteSpec) UnmarshalJSON(data []byte) error {
 
 // StoreRewriteSummary counts the rows a store rewrite changed.
 type StoreRewriteSummary struct {
-	SessionTargets     int `json:"session_targets"`
-	EnvironmentWorkers int `json:"environment_workers"`
-	Sessions           int `json:"sessions"`
-	Environments       int `json:"environments"`
-	Moves              int `json:"moves"`
-	PinnedMemoryKeys   int `json:"pinned_memory_keys"`
+	SessionTargets     uint64 `json:"session_targets"`
+	EnvironmentWorkers uint64 `json:"environment_workers"`
+	Sessions           uint64 `json:"sessions"`
+	Environments       uint64 `json:"environments"`
+	Moves              uint64 `json:"moves"`
+	PinnedMemoryKeys   uint64 `json:"pinned_memory_keys"`
 }
 
 // UnmarshalJSON requires every field, as serde's derive does.
