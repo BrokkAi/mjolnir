@@ -3500,7 +3500,6 @@ type ChildProgressSnapshot struct {
 	Subagent          *core.SubagentRecord
 	Report            core.SubagentReport
 	Session           *core.SessionRecord
-	FailedTurnMessage *string
 	ReportView        *ChildReportView
 	MailboxDeliveries []ProjectedMailboxDelivery
 }
@@ -3545,20 +3544,6 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		if err != nil {
 			return nil, err
 		}
-		var wakeError *string
-		if session != nil && session.State == core.SessionStateParked {
-			wakeError = session.LastError
-		}
-		var failedTurnMessage *string
-		if turnState != nil && turnState.LastTurnOutcome != nil && wakeError == nil {
-			turn := turnState.LastTurnOutcome
-			if _, _, failed := core.FailedTurn(turn, nil); failed && turn.TurnStartPosition != nil {
-				failedTurnMessage, err = lastMaterializedAgentMessageWithin(connection, id, *turn.TurnStartPosition, turn.CompletedOrdinal)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
 		turns, err := projectedTurns(connection, id)
 		if err != nil {
 			return nil, err
@@ -3580,7 +3565,6 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 			Subagent:          subagent,
 			Report:            *report,
 			Session:           session,
-			FailedTurnMessage: failedTurnMessage,
 			ReportView:        reportView,
 			MailboxDeliveries: mailboxDeliveries,
 		}

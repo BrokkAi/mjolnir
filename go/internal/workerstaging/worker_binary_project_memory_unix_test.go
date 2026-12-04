@@ -7,7 +7,9 @@ package workerstaging
 import (
 	"bytes"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +32,10 @@ type memorySeedTransfer struct {
 type memorySeedPause struct {
 	reached chan<- struct{}
 	release <-chan struct{}
+	// restrictedPath replaces PATH for the target command, to exercise a
+	// branch of the lock acquisition that the host's own PATH would not
+	// take.
+	restrictedPath *string
 }
 
 func (e memorySeedTransfer) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -55,7 +61,92 @@ func (e memorySeedTransfer) ExecuteWithStdin(command *core.CommandSpec, input io
 		}
 		return e.ProcessExecutor.ExecuteWithStdin(command, bytes.NewReader(sent))
 	}
-	return e.ProcessExecutor.ExecuteWithStdin(command, &memorySeedPausedRead{input: input, pause: e.paused})
+	paused := &memorySeedPausedRead{input: input, pause: e.paused}
+	if path := e.paused.restrictedPath; path != nil {
+		restricted := *command
+		restricted.Env = maps.Clone(command.Env)
+		if restricted.Env == nil {
+			restricted.Env = map[string]string{}
+		}
+		restricted.Env["PATH"] = *path
+		return e.ProcessExecutor.ExecuteWithStdin(&restricted, paused)
+	}
+	return e.ProcessExecutor.ExecuteWithStdin(command, paused)
+}
+
+func memorySeedStagingNames(t *testing.T, parent string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".memory-seed-stage") {
+			names = append(names, entry.Name())
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// memorySeedTargetLockIsHeld reports whether another process holds the
+// target's staging lock, probed from a process that is not the transfer's
+// shell.
+func memorySeedTargetLockIsHeld(t *testing.T, lock string) bool {
+	t.Helper()
+	if _, err := exec.LookPath("flock"); err == nil {
+		probe := core.NewCommandSpec("flock", []string{"-n", lock, "true"})
+		output, err := core.ProcessExecutor{}.Execute(&probe)
+		if err != nil {
+			t.Fatalf("probe the memory seed lock: %v", err)
+		}
+		return output.Status != 0
+	}
+	// macOS has no flock utility; the transfer's own lock branch uses perl
+	// there, so probe the same way.
+	probe := core.NewCommandSpec("perl", []string{
+		"-MFcntl=:flock",
+		"-e",
+		`open(my $f, "<", $ARGV[0]) or die $!; exit(flock($f, LOCK_EX|LOCK_NB) ? 3 : 0)`,
+		lock,
+	})
+	output, err := core.ProcessExecutor{}.Execute(&probe)
+	if err != nil {
+		t.Fatalf("the platform lock probe needs perl: %v", err)
+	}
+	return output.Status == 0
+}
+
+// memorySeedPathWithoutFlock is a PATH holding the tools the seed transfer
+// needs but not flock, as a macOS host has, so the perl lock branch runs on
+// every platform.
+func memorySeedPathWithoutFlock(t *testing.T, root string) string {
+	t.Helper()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sh", "tar", "mkdir", "rm", "mv", "perl"} {
+		tool := ""
+		for _, directory := range filepath.SplitList(os.Getenv("PATH")) {
+			candidate := filepath.Join(directory, name)
+			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+				tool = candidate
+				break
+			}
+		}
+		if tool == "" {
+			t.Fatalf("the seed transfer test needs %s on PATH", name)
+		}
+		if err := os.Symlink(tool, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(bin, "flock")); err == nil {
+		t.Fatal("the restricted PATH must not hold flock")
+	}
+	return bin
 }
 
 type memorySeedPausedRead struct {
@@ -225,7 +316,141 @@ func TestInstallMemorySeedSweepsAbandonedStagingDirectories(t *testing.T) {
 		names = append(names, entry.Name())
 	}
 	slices.Sort(names)
-	if want := []string{".hel-memory-baseline", ".hel-memory-seed", "memory"}; !slices.Equal(names, want) {
+	if want := []string{".hel-memory-baseline", ".hel-memory-seed", ".memory-seed.lock", "memory"}; !slices.Equal(names, want) {
 		t.Fatalf("%q", names)
+	}
+}
+
+func TestConcurrentMemorySeedTransfersSerializeThroughPublication(t *testing.T) {
+	temp := t.TempDir()
+	first := filepath.Join(temp, "first")
+	second := filepath.Join(temp, "second")
+	parent := filepath.Join(temp, "profile/projects/replica")
+	destination := filepath.Join(parent, ".hel-memory-seed")
+	for _, directory := range []string{first, second, destination} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, body := range map[string][]byte{
+		filepath.Join(first, "first.md"):     bytes.Repeat([]byte{'a'}, 512*1024),
+		filepath.Join(second, "second.md"):   []byte("newer"),
+		filepath.Join(destination, "old.md"): []byte("old"),
+	} {
+		if err := os.WriteFile(path, body, 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
+	reached := make(chan struct{}, 1)
+	releaseGate := make(chan struct{})
+	executor := memorySeedTransfer{paused: &memorySeedPause{reached: reached, release: releaseGate}}
+	lock := filepath.Join(parent, ".memory-seed.lock")
+	// A failing assertion still releases the transfer instead of leaving it
+	// blocked (Rust's ReleaseOnDrop).
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseGate) }) }
+	defer release()
+	firstWork := make(chan error, 1)
+	go func() { firstWork <- InstallMemorySeed(executor, &locator, "session-1", first, destination) }()
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		release()
+		t.Fatalf("the first seed transfer did not reach its gate: %v", <-firstWork)
+	}
+	staging := memorySeedStagingNames(t, parent)
+	if len(staging) != 1 {
+		t.Fatalf("the first transfer is extracting into its staging directory: %q", staging)
+	}
+	if !memorySeedTargetLockIsHeld(t, lock) {
+		t.Fatal("the first transfer holds the target lock while extracting")
+	}
+	secondWork := make(chan error, 1)
+	go func() {
+		secondWork <- InstallMemorySeed(core.ProcessExecutor{}, &locator, "session-1", second, destination)
+	}()
+	time.Sleep(time.Second)
+	if len(secondWork) != 0 {
+		t.Fatal("the second transfer waits for the first to publish")
+	}
+	if got := memorySeedStagingNames(t, parent); !slices.Equal(got, staging) {
+		t.Fatalf("the waiting transfer must not sweep the live staging directory: %q", got)
+	}
+	if old, err := os.ReadFile(filepath.Join(destination, "old.md")); err != nil || string(old) != "old" {
+		t.Fatalf("neither transfer has published while the first is paused: %q %v", old, err)
+	}
+	release()
+	if err := <-firstWork; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-secondWork; err != nil {
+		t.Fatal(err)
+	}
+	if newer, err := os.ReadFile(filepath.Join(destination, "second.md")); err != nil || string(newer) != "newer" {
+		t.Fatalf("%q %v", newer, err)
+	}
+	for _, name := range []string{"first.md", "old.md"} {
+		if _, err := os.Stat(filepath.Join(destination, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s survived: %v", name, err)
+		}
+	}
+	if got := memorySeedStagingNames(t, parent); len(got) != 0 {
+		t.Fatalf("neither transfer leaves a staging directory behind: %q", got)
+	}
+	if memorySeedTargetLockIsHeld(t, lock) {
+		t.Fatal("the kernel releases the lock when the last shell exits")
+	}
+}
+
+func TestInstallMemorySeedLocksThroughPerlWhenFlockIsUnavailable(t *testing.T) {
+	temp := t.TempDir()
+	bin := memorySeedPathWithoutFlock(t, temp)
+	seed := filepath.Join(temp, "source")
+	parent := filepath.Join(temp, "profile/projects/replica")
+	destination := filepath.Join(parent, ".hel-memory-seed")
+	for _, directory := range []string{seed, destination} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(seed, "note.md"), bytes.Repeat([]byte{'x'}, 512*1024), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, "old.md"), []byte("old"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
+	reached := make(chan struct{}, 1)
+	releaseGate := make(chan struct{})
+	executor := memorySeedTransfer{paused: &memorySeedPause{reached: reached, release: releaseGate, restrictedPath: &bin}}
+	lock := filepath.Join(parent, ".memory-seed.lock")
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseGate) }) }
+	defer release()
+	work := make(chan error, 1)
+	go func() { work <- InstallMemorySeed(executor, &locator, "session-1", seed, destination) }()
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		release()
+		t.Fatalf("the seed transfer did not reach its gate: %v", <-work)
+	}
+	if !memorySeedTargetLockIsHeld(t, lock) {
+		t.Fatal("a PATH without flock must acquire the target lock through perl")
+	}
+	release()
+	if err := <-work; err != nil {
+		t.Fatal(err)
+	}
+	note, err := os.ReadFile(filepath.Join(destination, "note.md"))
+	if err != nil || len(note) != 512*1024 {
+		t.Fatalf("%d bytes, %v", len(note), err)
+	}
+	if _, err := os.Stat(filepath.Join(destination, "old.md")); !os.IsNotExist(err) {
+		t.Fatalf("the old seed survived: %v", err)
+	}
+	if memorySeedTargetLockIsHeld(t, lock) {
+		t.Fatal("the perl-acquired lock is released when the shell exits")
 	}
 }
