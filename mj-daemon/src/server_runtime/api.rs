@@ -2013,7 +2013,7 @@ impl ApiBackend {
                     };
                 let relation = self
                     .start_subagent(mj_controller::controller::RegisterSubagentRequest {
-                        spawn_worktree: spawn_worktree.clone(),
+                        spawn_worktree: spawn_worktree.as_deref().cloned(),
                         no_github_credentials: *no_github_credentials,
                         kind: mj_core::subagent::SubagentKind::Worker,
                         orchestrator: *task_type

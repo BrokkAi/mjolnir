@@ -57,10 +57,9 @@ func (mcpCommandRemove) isMcpCommand() {}
 
 // bind declares the mcp subcommands on cmd; run runs the parsed command.
 //
-// Go difference: the executable and its arguments are read after `--`; a
-// command word that begins with a hyphen and follows no `--` is read as an
-// option, where clap's trailing_var_arg and allow_hyphen_values would take it
-// as the command's.
+// `mcp add` reads its own arguments (see mcpAddArguments): the command is
+// clap's trailing var arg, so from its first word on every word is the
+// command's, hyphens and all.
 func (args *mcpArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 
@@ -73,10 +72,23 @@ func (args *mcpArgs) bind(cmd *cobra.Command, run func() error) {
 	addClap.option("env_from_env", "Pass an inherited variable through, as KEY or KEY=SOURCE. Repeatable", appendString(&add.envFromEnv), multiple(), withValueName("KEY[=SOURCE]"))
 	addClap.option("env_from_secret", "Read a variable from secrets.toml, as KEY or KEY=SECRET. Repeatable", appendString(&add.envFromSecret), multiple(), withValueName("KEY[=SECRET]"))
 	addClap.positional("command", "Executable and arguments, after `--`", appendString(&add.command), multiple(), required())
-	leaf(addCmd, func() error {
+	addCmd.Args = cobra.ArbitraryArgs
+	addCmd.DisableFlagParsing = true
+	addCmd.RunE = func(c *cobra.Command, raw []string) error {
+		positionals, help, err := mcpAddArguments(c, raw)
+		if err != nil {
+			return err
+		}
+		if help != nil {
+			c.HelpFunc()(c, help)
+			return nil
+		}
+		if err := clapOf(c).finish(positionals); err != nil {
+			return err
+		}
 		args.command = add
 		return run()
-	})
+	}
 
 	var list mcpCommandList
 	listCmd := subcommand("list", "List the configured MCP servers")
@@ -96,6 +108,109 @@ func (args *mcpArgs) bind(cmd *cobra.Command, run func() error) {
 		return run()
 	})
 	group(cmd, true, nil)
+}
+
+// mcpAddArguments reads the command line of `mcp add` as clap does. The
+// command is `#[arg(trailing_var_arg = true, allow_hyphen_values = true)]`:
+// options (the command's own and the global ones) may come before and
+// between the name and the command, but the first word that is not an option
+// starts the command, and every word after it, `--env` and `-y` included,
+// belongs to the command. A hyphenated word after the name that is no option
+// starts the command, and `--` ends the options. What this reads is checked
+// against a clap 4.6.1 build of the same arguments.
+//
+// Options before the command are parsed by pflag as for any command; the
+// words from the command on are the positionals' to take whole. help is the
+// arguments up to a `-h` or `--help` that asks for the help instead.
+func mcpAddArguments(c *cobra.Command, raw []string) (positionals []string, help []string, err error) {
+	meta := clapOf(c)
+	// valueOptions are the options that take a value, by the token that
+	// names them; flags take none.
+	valueOptions := map[string]*clapArg{}
+	knownTokens := map[string]bool{"--help": true, "-h": true}
+	for _, arg := range meta.allArgs() {
+		if arg.positional() {
+			continue
+		}
+		for _, token := range append([]string{"--" + arg.long}, mcpShortToken(arg)...) {
+			knownTokens[token] = true
+			if arg.takesValue() {
+				valueOptions[token] = arg
+			}
+		}
+	}
+	named := false
+	// commandAt is where the command's first word is; len(raw) when there is
+	// none, and a `--` before it ends the search: everything after is a
+	// positional pflag collects.
+	commandAt, escaped := len(raw), false
+scan:
+	for index := 0; index < len(raw); index++ {
+		token := raw[index]
+		switch {
+		case token == "--":
+			escaped = true
+			break scan
+		case token == "-h" || token == "--help":
+			return nil, raw[:index+1], nil
+		case valueOptions[token] != nil:
+			arg := valueOptions[token]
+			if index+1 >= len(raw) || raw[index+1] == "--" || mcpIsOptionToken(raw[index+1], knownTokens) {
+				return nil, nil, &UsageError{
+					Message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display(true)),
+					Command: c, noUsage: true,
+				}
+			}
+			index++
+		case mcpIsOptionToken(token, knownTokens):
+		case !strings.HasPrefix(token, "-") || token == "-":
+			if !named {
+				named = true
+				continue
+			}
+			commandAt = index
+			break scan
+		default:
+			if named {
+				// The next positional takes hyphenated words.
+				commandAt = index
+				break scan
+			}
+			// Before the name pflag refuses it as clap does.
+		}
+	}
+	head := raw
+	var command []string
+	if !escaped {
+		head, command = raw[:commandAt], raw[commandAt:]
+	}
+	// pflag reads the options from the command line's head; the flag parse
+	// that cobra skips for this command is switched on for it.
+	c.DisableFlagParsing = false
+	err = c.ParseFlags(head)
+	c.DisableFlagParsing = true
+	if err != nil {
+		return nil, nil, clapFlagError(c, err)
+	}
+	return append(slices.Clone(c.Flags().Args()), command...), nil, nil
+}
+
+// mcpShortToken is the `-x` token of arg's short name, if it has one.
+func mcpShortToken(arg *clapArg) []string {
+	if arg.short == "" {
+		return nil
+	}
+	return []string{"-" + arg.short}
+}
+
+// mcpIsOptionToken is whether token is a known flag, or a known long option
+// with its value attached (`--env=K=V`).
+func mcpIsOptionToken(token string, known map[string]bool) bool {
+	if known[token] {
+		return true
+	}
+	name, _, attached := strings.Cut(token, "=")
+	return attached && strings.HasPrefix(name, "--") && known[name]
 }
 
 // mcpRun runs `mj mcp`.

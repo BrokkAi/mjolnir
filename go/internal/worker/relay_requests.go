@@ -381,7 +381,8 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			return nil, err
 		}
 		payload = core.RelayResponsePayloadPromptContextInstalled{}
-	case core.RelayRequestAttachmentPresent, core.RelayRequestInstallAttachment, core.RelayRequestReadAttachment,
+	case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync,
+		core.RelayRequestAttachmentPresent, core.RelayRequestInstallAttachment, core.RelayRequestReadAttachment,
 		core.RelayRequestFileAttachmentPresent, core.RelayRequestInstallFileAttachment, core.RelayRequestReadFileAttachment,
 		core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestAwsCredentialsState,
 		core.RelayRequestInstallAwsCredentials, core.RelayRequestRemoveAwsCredentials, core.RelayRequestAwsCredentialsScope,

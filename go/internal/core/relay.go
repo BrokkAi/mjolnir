@@ -313,7 +313,9 @@ const (
 	// ahead of held Move input and atomically withdraws queued retries when
 	// their turn is handed back.
 	RelayHeldQuotaRetryProtocol uint32 = 102
-	RelayProtocolVersion        uint32 = RelayHeldQuotaRetryProtocol
+	// RelayLiveSyncProtocol: live checkpoint sync requests and reports.
+	RelayLiveSyncProtocol uint32 = 103
+	RelayProtocolVersion  uint32 = RelayLiveSyncProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

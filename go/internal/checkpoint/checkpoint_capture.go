@@ -1616,12 +1616,27 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 		return nil, CheckpointReportOmissions{}, err
 	}
 	artifacts = append(artifacts, state...)
-	attachments := core.AttachmentStoreWorker(relayRoot)
-	attached, err := attachments.ArchiveArtifacts()
+	supplemental, omittedReports, err := CollectCheckpointSupplementalArtifacts(relayRoot, harnessHome, workspaceRoot, reportDirectories)
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
 	}
-	artifacts = append(artifacts, attached...)
+	artifacts = append(artifacts, supplemental...)
+	checkpointSortArtifacts(artifacts)
+	artifacts = slices.CompactFunc(artifacts, func(left, right core.NativeArtifact) bool {
+		return checkpointPathEqual(left.RelativePath, right.RelativePath)
+	})
+	return artifacts, omittedReports, nil
+}
+
+// CollectCheckpointSupplementalArtifacts collects launch-scoped attachments,
+// reports and project memory with the same selection and safety checks used
+// by checkpoint archives.
+func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
+	attachments := core.AttachmentStoreWorker(relayRoot)
+	artifacts, err := attachments.ArchiveArtifacts()
+	if err != nil {
+		return nil, CheckpointReportOmissions{}, err
+	}
 	launchPath := core.Join(relayRoot, "launch.json")
 	launch, launchErr := readProjectMemoryCheckpointEndpoint(launchPath)
 	// Children share the parent's workspace; only the parent's checkpoint
@@ -1670,10 +1685,6 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 	default:
 		return nil, CheckpointReportOmissions{}, fmt.Errorf("read project memory checkpoint endpoint: %w", launchErr)
 	}
-	checkpointSortArtifacts(artifacts)
-	artifacts = slices.CompactFunc(artifacts, func(left, right core.NativeArtifact) bool {
-		return checkpointPathEqual(left.RelativePath, right.RelativePath)
-	})
 	return artifacts, omittedReports, nil
 }
 

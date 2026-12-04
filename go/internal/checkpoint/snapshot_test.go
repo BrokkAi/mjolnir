@@ -3,9 +3,11 @@
 package checkpoint
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -147,6 +150,163 @@ func (r *snapRepo) startConflict(kind string) {
 	output := snapMust(runGit(fileGit{}, r.checkout, []string{kind, "side"}, nil))
 	if output.Status == 0 {
 		panic(kind + " side unexpectedly succeeded")
+	}
+}
+
+func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
+	r := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("stashed"), 0o644))
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "secret"), []byte("secret"), 0o644))
+	snapGit(r.checkout, "stash", "push", "-u")
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("working"), 0o644))
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "untracked"), []byte("untracked"), 0o644))
+	index := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))
+	refs := snapMust(readAllRefs(fileGit{}, r.checkout))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
+	if !bytes.Equal(index, snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))) {
+		t.Fatal("live capture rewrote the index")
+	}
+	if !maps.Equal(refs, snapMust(readAllRefs(fileGit{}, r.checkout))) {
+		t.Fatal("live capture changed the refs")
+	}
+	if got := string(snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))); got != "working" {
+		t.Fatalf("file %q", got)
+	}
+	restored := r.provision("live-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "working" {
+		t.Fatalf("restored file %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(restored, "untracked")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("untracked file was restored: %v", err)
+	}
+	snapGit(restored, "reset", "--hard")
+	snapGit(restored, "stash", "apply")
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "stashed" {
+		t.Fatalf("applied stash %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(restored, "secret")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stash untracked file was restored: %v", err)
+	}
+}
+
+func TestLiveCaptureExcludesUnchangedRawLaunchBranches(t *testing.T) {
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "checkout", "-b", "unrelated")
+	r.commit("unrelated history")
+	unrelated := snapGit(r.checkout, "rev-parse", "HEAD")
+	snapGit(r.checkout, "checkout", "main")
+	snapMustDo(RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"))
+	r.commit("session work")
+	sessionID := "session-a"
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, &sessionID))
+	if _, ok := snap.Metadata.Refs["refs/heads/unrelated"]; ok {
+		t.Fatalf("the unchanged launch branch was captured: %v", snap.Metadata.Refs)
+	}
+	restored := r.provision("launch-baseline")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
+	if output := snapMust(runGit(fileGit{}, restored, []string{"cat-file", "-e", unrelated}, nil)); output.Status == 0 {
+		t.Fatal("the unrelated launch branch's commit was restored")
+	}
+}
+
+func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
+	r := newSnapRepo(t)
+	r.conflict()
+	r.startConflict("rebase")
+	index := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))
+	file := snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))
+	head := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/HEAD")))
+	refs := snapMust(readAllRefs(fileGit{}, r.checkout))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
+	if !snap.Metadata.WorkingStateSkipped {
+		t.Fatal("the working state of a rebase in progress was captured")
+	}
+	if _, err := os.Stat(filepath.Join(r.checkout, ".git/rebase-merge")); err != nil {
+		t.Fatalf("the rebase was aborted: %v", err)
+	}
+	if !bytes.Equal(index, snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))) {
+		t.Fatal("live capture rewrote the index")
+	}
+	if !bytes.Equal(file, snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))) {
+		t.Fatal("live capture rewrote the file")
+	}
+	if !bytes.Equal(head, snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/HEAD")))) {
+		t.Fatal("live capture rewrote HEAD")
+	}
+	if !maps.Equal(refs, snapMust(readAllRefs(fileGit{}, r.checkout))) {
+		t.Fatal("live capture changed the refs")
+	}
+	restored := r.provision("rebase-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
+	if got := snapMust(readHead(fileGit{}, restored)); got != snap.Metadata.Head {
+		t.Fatalf("restored head %+v != %+v", got, snap.Metadata.Head)
+	}
+}
+
+func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
+	r := newSnapRepo(t)
+	r.commit("upstream")
+	snapGit(r.checkout, "push", "origin", "main")
+	old := snapGit(r.checkout, "rev-parse", "HEAD")
+	snapGit(r.origin, "update-ref", "refs/heads/main", snapGit(r.checkout, "rev-parse", "HEAD^"))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
+	if slices.Contains(snap.Metadata.Prerequisites, old) {
+		t.Fatalf("prerequisites %q contain the commit origin no longer has", snap.Metadata.Prerequisites)
+	}
+	restored := r.provision("rewritten")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
+	snapGit(r.checkout, "remote", "set-url", "origin", "/missing-origin")
+	snap = snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "offline"), nil, nil))
+	if !slices.ContainsFunc(snap.Metadata.Notices, func(notice string) bool { return strings.Contains(notice, "stale") }) {
+		t.Fatalf("notices %q", snap.Metadata.Notices)
+	}
+}
+
+// liveCaptureWriter commits to the repository once, right after the first
+// stash create, the way a running agent writes during a live capture.
+type liveCaptureWriter struct{ written atomic.Bool }
+
+func (w *liveCaptureWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
+	output, err := fileGit{}.Run(repo, command)
+	if err != nil {
+		return GitOutput{}, err
+	}
+	stashCreate := false
+	for index := 0; index+1 < len(command.Arguments); index++ {
+		if command.Arguments[index] == "stash" && command.Arguments[index+1] == "create" {
+			stashCreate = true
+		}
+	}
+	if stashCreate && !w.written.Swap(true) {
+		snapMustDo(os.WriteFile(filepath.Join(repo, "file"), []byte("writer"), 0o644))
+		snapGit(repo, "commit", "-am", "writer")
+	}
+	return output, nil
+}
+
+func (w *liveCaptureWriter) RunToFile(repo string, command *GitCommand, file *os.File) (GitOutput, error) {
+	return fileGit{}.RunToFile(repo, command, file)
+}
+
+func TestLiveCaptureWriterKeepsPinnedRefs(t *testing.T) {
+	r := newSnapRepo(t)
+	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("dirty"), 0o644))
+	head := snapMust(readHead(fileGit{}, r.checkout))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(&liveCaptureWriter{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
+	if snap.Metadata.Head != head {
+		t.Fatalf("head %+v != %+v", snap.Metadata.Head, head)
+	}
+	if !snap.Metadata.WorkingStateSkipped {
+		t.Fatal("a HEAD that moved during capture kept its working state")
+	}
+	if snap.Metadata.WorkingState != nil {
+		t.Fatalf("working state %q", *snap.Metadata.WorkingState)
+	}
+	restored := r.provision("writer-restored")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
+	if got := snapMust(readHead(fileGit{}, restored)); got != head {
+		t.Fatalf("restored head %+v != %+v", got, head)
 	}
 }
 
@@ -2057,6 +2217,40 @@ func TestHistoryCutoffCaptureAndRestoreWithoutOriginOrLaterHistory(t *testing.T)
 	}
 	if snapMust(runGit(fileGit{}, fresh, []string{"cat-file", "-e", later}, nil)).Status == 0 {
 		t.Fatal("later history was fetched")
+	}
+
+	// Live capture obeys the same cutoff even if the agent added an origin.
+	originURL := fileDirectoryURL(r.origin)
+	live := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, cutoffCheckout, filepath.Join(r.temp, "live-cutoff.pack"),
+		&originURL, nil, &[]string{cutoff}))
+	if !live.Metadata.HistoryCutoff {
+		t.Fatal("the live capture is not a history cutoff")
+	}
+	if live.Metadata.OriginURL != nil {
+		t.Fatalf("the live capture kept the origin %q", *live.Metadata.OriginURL)
+	}
+	if len(live.Metadata.BranchTracking) != 0 {
+		t.Fatalf("branch tracking %v", live.Metadata.BranchTracking)
+	}
+	liveFresh := filepath.Join(r.temp, "live-cutoff-fresh")
+	snapMustDo(os.MkdirAll(liveFresh, 0o755))
+	snapGit(liveFresh, "init", "-b", "main")
+	snapGit(liveFresh, "config", "user.name", "Test")
+	snapGit(liveFresh, "config", "user.email", "test@example.com")
+	snapGit(liveFresh, "fetch", r.origin, cutoff)
+	snapGit(liveFresh, "checkout", "-B", "main", "FETCH_HEAD")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, live, liveFresh))
+	if snapGit(liveFresh, "rev-parse", "HEAD") != workHead {
+		t.Fatal("the live restore's HEAD differs")
+	}
+	if got := string(snapMust(os.ReadFile(filepath.Join(liveFresh, "a.txt")))); got != "unstaged change\n" {
+		t.Fatalf("a.txt %q", got)
+	}
+	if snapMust(runGit(fileGit{}, liveFresh, []string{"cat-file", "-e", later}, nil)).Status == 0 {
+		t.Fatal("later history was fetched by the live restore")
+	}
+	if snapMust(runGit(fileGit{}, liveFresh, []string{"remote", "get-url", "origin"}, nil)).Status == 0 {
+		t.Fatal("the live restore created an origin")
 	}
 }
 

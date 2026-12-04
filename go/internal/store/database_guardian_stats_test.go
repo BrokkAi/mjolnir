@@ -14,14 +14,14 @@ func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite")
 	db, err := open(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, db, "DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version=171; PRAGMA user_version=170;")
+	schemaTestExec(t, db, "DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=171; PRAGMA user_version=170;")
 	schemaTestMust(t, db.Close())
 	forgetVerifiedSchema(path)
 	db, err = open(path)
 	schemaTestMust(t, err)
 	var version int64
 	schemaTestRow(t, db, "PRAGMA user_version", nil, &version)
-	if version != 171 {
+	if version != schemaVersion {
 		t.Fatalf("user_version = %d", version)
 	}
 	var floor int64

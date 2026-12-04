@@ -159,6 +159,88 @@ func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
 	}
 }
 
+// liveSyncMailbox is everything a checkpoint reads from the worker's mailbox
+// now, which at a cut is the cut.
+func (r *DurableRelay) liveSyncMailbox() (core.CheckpointMailboxRead, error) {
+	// The controller holds the cut's queued wakes as projection rows
+	// without payloads, so the worker supplies the prompt of each one its
+	// queue holds, from the same cut as the mailbox.
+	wakePrompts := map[string][]json.RawMessage{}
+	// Only the current queue: Dispatches also keeps settled commands.
+	for _, queued := range r.snapshot.QueuedPrompts {
+		commandID := queued.CommandID
+		if !core.CarriesMailboxWake(commandID) {
+			continue
+		}
+		dispatch, ok := r.snapshot.Dispatches[commandID]
+		if !ok {
+			continue
+		}
+		prompt, ok := core.RelayCommandPromptBlocks(dispatch.Command)
+		if !ok || len(prompt) == 0 {
+			continue
+		}
+		blocks := make([]json.RawMessage, 0, len(prompt))
+		for index := range prompt {
+			encoded, err := core.SerdeJSON(prompt[index])
+			if err != nil {
+				return core.CheckpointMailboxRead{}, err
+			}
+			blocks = append(blocks, encoded)
+		}
+		wakePrompts[commandID] = blocks
+	}
+	mailbox := r.mailboxAtCut()
+	quotaInput, err := checkpointQuotaInput(&r.snapshot)
+	if err != nil {
+		return core.CheckpointMailboxRead{}, err
+	}
+	mailbox.QuotaInput = quotaInput
+	return core.CheckpointMailboxRead{Mailbox: mailbox, WakePrompts: wakePrompts}, nil
+}
+
+// liveSyncFields are the worker-owned restore fields, read with the relay
+// ordinal in one look at the relay.
+func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
+	state := r.snapshot.OperationalState()
+	assessment := core.Checkpoint{
+		OpenRequest: &core.CheckpointOpenRequest{
+			Request:            state.OpenRequest,
+			PersonInputThrough: state.PersonInputThrough,
+		},
+		Version:        1,
+		Context:        state.AssessmentContext,
+		Assessment:     state.Assessment,
+		Continuation:   state.Continuation,
+		CapacityRetry:  state.CapacityRetry,
+		TurnCompletion: state.TurnCompletion,
+	}
+	encodedAssessment, err := core.SerdeJSON(assessment)
+	if err != nil {
+		return core.SyncWorkerFields{}, err
+	}
+	mailbox, err := r.liveSyncMailbox()
+	if err != nil {
+		return core.SyncWorkerFields{}, err
+	}
+	notificationStack := state.NotificationStack
+	fields := core.SyncWorkerFields{
+		Ordinal:           r.snapshot.LatestOrdinal,
+		AssessmentState:   encodedAssessment,
+		NotificationStack: &notificationStack,
+		Mailbox:           mailbox,
+	}
+	if evidence := r.snapshot.NativeUseEvidence; evidence != nil {
+		copied := *evidence
+		fields.NativeUseEvidence = &copied
+	}
+	if pending := r.snapshot.PendingPromptContext; pending != nil {
+		text := pending.Text
+		fields.PendingPromptContext = &text
+	}
+	return fields, nil
+}
+
 // checkpointMailboxText is the serialized CheckpointMailboxRead for one
 // barrier and cut.
 type checkpointMailboxText struct {
@@ -182,41 +264,11 @@ func (r *DurableRelay) checkpointMailboxReadText(barrierCommandID string, cut *c
 	}
 	if cached := r.checkpointMailboxText; cached == nil || cached.barrierCommandID != barrierCommandID || cached.cut != *cut {
 		r.checkpointMailboxText = nil
-		// The controller holds the cut's queued wakes as projection rows
-		// without payloads, so the worker supplies the prompt of each one
-		// its queue holds, from the same cut as the mailbox.
-		wakePrompts := map[string][]json.RawMessage{}
-		// Only the current queue: Dispatches also keeps settled commands.
-		for _, queued := range r.snapshot.QueuedPrompts {
-			commandID := queued.CommandID
-			if !core.CarriesMailboxWake(commandID) {
-				continue
-			}
-			dispatch, ok := r.snapshot.Dispatches[commandID]
-			if !ok {
-				continue
-			}
-			prompt, ok := core.RelayCommandPromptBlocks(dispatch.Command)
-			if !ok || len(prompt) == 0 {
-				continue
-			}
-			blocks := make([]json.RawMessage, 0, len(prompt))
-			for index := range prompt {
-				encoded, err := core.SerdeJSON(prompt[index])
-				if err != nil {
-					return "", "", err
-				}
-				blocks = append(blocks, encoded)
-			}
-			wakePrompts[commandID] = blocks
-		}
-		mailbox := r.mailboxAtCut()
-		quotaInput, err := checkpointQuotaInput(&r.snapshot)
+		read, err := r.liveSyncMailbox()
 		if err != nil {
 			return "", "", err
 		}
-		mailbox.QuotaInput = quotaInput
-		encoded, err := core.SerdeJSON(core.CheckpointMailboxRead{Mailbox: mailbox, WakePrompts: wakePrompts})
+		encoded, err := core.SerdeJSON(read)
 		if err != nil {
 			return "", "", err
 		}

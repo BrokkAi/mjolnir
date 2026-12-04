@@ -379,12 +379,17 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		pushSystemWithID(mutation, event,
 			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText)
 		if current.ActiveTurn == nil {
-			start := index.runningTurnStart(current)
-			if start == nil {
+			var start *uint64
+			if _, idle := current.Execution.(core.MaterializedExecutionStateIdle); idle {
+				zero := uint64(0)
+				start = &zero
+			} else if start = index.runningTurnStart(current); start == nil {
 				adopted := index.adoptedAutonomousStart(current, event.Ordinal)
 				start = &adopted
 			}
 			settleForegroundTools(index, mutation, start, event)
+			// A crash can leave a stream open even after execution became idle.
+			closeStreams(index, mutation, event.RecordedAtMs)
 		}
 		// A restart during a turn the harness started on its own leaves
 		// nothing that can finish it. Without this the session stays
@@ -393,7 +398,6 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			pushSystemWithID(mutation, event,
 				fmt.Sprintf("%s%d", core.WorkInterruptedItemPrefix, event.Ordinal),
 				"Work interrupted by session restart")
-			closeStreams(index, mutation, event.RecordedAtMs)
 			setExecution(mutation, core.MaterializedExecutionStateIdle{})
 		}
 	case core.RelayObservationHarnessTurnStarted:

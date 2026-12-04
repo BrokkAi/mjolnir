@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -761,6 +760,10 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	temp := t.TempDir()
 	release := make(chan struct{})
 	var releaseOnce sync.Once
+	// entered is closed when the steer's attachment preparation reaches the
+	// stub (scenarios 5 and 7), the signal Rust gets from its blocked thread
+	// starting (started_rx).
+	entered := make(chan struct{})
 	if scenario == 5 || scenario == 7 {
 		// Rust holds the steer in attachment preparation by exhausting the
 		// runtime's blocking threads; Go holds the attachment work itself.
@@ -768,20 +771,27 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		// The preparation goroutine reads the seam when it calls it, so the
 		// seam is restored only once the stub has returned: the stub's
 		// return is ordered after that read, and the wait after the return.
-		var entered atomic.Bool
+		// The scenario waits for entered before it ends the turn, so by the
+		// time the test is over the preparation has read the seam and the
+		// cleanup always has the stub to wait for.
+		var enteredOnce sync.Once
 		stubReturned := make(chan struct{})
 		var returnedOnce sync.Once
 		previous := steeringResolveAttachments
 		steeringResolveAttachments = func(_ string, prompt []acpschema.ContentBlock) ([]acpschema.ContentBlock, error) {
-			entered.Store(true)
+			enteredOnce.Do(func() { close(entered) })
 			defer returnedOnce.Do(func() { close(stubReturned) })
 			<-release
 			return prompt, nil
 		}
 		t.Cleanup(func() {
 			releaseOnce.Do(func() { close(release) })
-			if entered.Load() {
+			select {
+			case <-entered:
 				<-stubReturned
+			default:
+				// The scenario failed before the preparation started; no
+				// goroutine has reached the stub.
 			}
 			steeringResolveAttachments = previous
 		})
@@ -821,6 +831,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				rejected, ok := event.(core.RuntimeEventCommandRejected)
 				return ok && rejected.RequestID == "blocked"
 			})
+			acpTestsReceive(t, entered, ioTimeout, "the steer's attachments are being prepared")
 			if scenario == 7 {
 				requests <- CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"}
 			} else {

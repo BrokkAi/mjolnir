@@ -3584,4 +3584,19 @@ env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
 	if err := reserved.Validate(); err == nil || !strings.Contains(err.Error(), "reserved by Mjolnir") {
 		t.Fatalf("validate: %v", err)
 	}
+
+	// serde matches member names exactly: `Command` is not `command` and
+	// `ARGS` is not `args`, so the server has no command (which validation
+	// refuses) and no arguments, and `SERVERS` is no `servers`.
+	cased := configTestFromTOML(t, "version = 24\n\n[mcp.servers.x]\nCommand = \"foo\"\nARGS = [\"-y\"]\n")
+	if server := cased.Mcp.Servers["x"]; server.Command != "" || len(server.Args) != 0 {
+		t.Fatalf("a differently cased key was read: %+v", server)
+	}
+	if err := cased.Validate(); err == nil || !strings.Contains(err.Error(), "needs a non-empty command") {
+		t.Fatalf("validate: %v", err)
+	}
+	upper := configTestFromTOML(t, "version = 24\n\n[mcp.SERVERS.x]\ncommand = \"foo\"\n")
+	if len(upper.Mcp.Servers) != 0 {
+		t.Fatalf("a differently cased section was read: %+v", upper.Mcp.Servers)
+	}
 }

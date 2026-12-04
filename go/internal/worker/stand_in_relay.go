@@ -811,6 +811,7 @@ func subagentConnectionResponse(request *core.RelayRequestEnvelope) *core.RelayR
 			LatestOrdinal:        r.AfterOrdinal,
 			StateDigest:          digest,
 			SubagentQueueChanged: len(requests()) > 0 || len(results()) > 0,
+			GitRefsChanged:       false,
 		}
 	default:
 		return nil
@@ -975,6 +976,7 @@ func ServeLeasedRelay() {
 					StateDigest:          digest,
 					SubagentQueueChanged: queueChanged,
 					GuardianQueueChanged: guardianQueueChanged,
+					GitRefsChanged:       false,
 				}},
 			}, "answer a change wait")
 			continue
