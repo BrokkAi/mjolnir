@@ -197,6 +197,9 @@ impl Controller {
             .clone();
         if for_resume {
             let source = super::resume::select_restore_source(&record, &self.config)?;
+            if let super::resume::RestoreSource::LegacyArchive(checkpoint) = &source {
+                super::resume::verify_resume_checkpoint(session_id, checkpoint)?;
+            }
             ensure!(
                 !matches!(source, super::resume::RestoreSource::None)
                     || record.native_session_id.is_none(),
