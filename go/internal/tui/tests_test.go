@@ -4417,6 +4417,15 @@ func TestASubagentTheWorkerReportsAsRunningCountsAsWorkingForItsParent(t *testin
 	if working := dashboard.WorkingSubagentCountFor(parent); working != 1 {
 		t.Fatalf("working %d", working)
 	}
+
+	// Nested working descendants (e.g. under an orchestrator) are included, matching the dashboard row.
+	verdict := dashboard.verdict(parent)
+	verdict.WorkingChildren = 2
+	verdict.WorkingDescendants = 9
+	dashboard.sessionVerdicts.Mut().Insert(parent, verdict)
+	if working := dashboard.WorkingSubagentCountFor(parent); working != 9 {
+		t.Fatalf("working %d", working)
+	}
 }
 
 func TestStartingSessionClipboardShortcutsAndEmptyPasteUseTheComposerPipeline(t *testing.T) {

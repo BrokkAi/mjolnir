@@ -44,7 +44,7 @@ func (d *DashboardState) subagentParentFor(id string) (string, bool) {
 }
 
 func (d *DashboardState) WorkingSubagentCountFor(parent string) int {
-	return d.verdict(parent).WorkingChildren
+	return d.verdict(parent).WorkingDescendants
 }
 
 func (d *DashboardState) SubagentCountFor(parent string) int {
