@@ -704,7 +704,7 @@ func (p *QuotaPool) reportedWeight() float64 {
 func (p *QuotaPool) availableCapacity() float64 {
 	total := 0.0
 	for _, member := range p.reportedMembers() {
-		total += member.Weight * float64(member.Remaining)
+		total += float64(member.Weight * float64(member.Remaining))
 	}
 	return total
 }
@@ -1147,7 +1147,7 @@ func refillWidths(available float64, refills []float64, total float64, cells int
 	widths := make([]int, 0, len(capacities))
 	fractions := make([]fraction, 0, len(capacities))
 	for index, capacity := range capacities {
-		exact := float64(cells) * capacity / total
+		exact := float64(float64(cells)*capacity) / total
 		widths = append(widths, saturatingInt(math.Floor(exact)))
 		fractions = append(fractions, fraction{index, exact - math.Trunc(exact)})
 	}

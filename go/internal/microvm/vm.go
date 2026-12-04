@@ -420,7 +420,7 @@ func MicrovmBuildState(layout MicrovmLayout, spec MicrovmRunSpec, imageID string
 		ImageID:        imageID,
 		Labels:         spec.Labels,
 		VCPUs:          vcpus,
-		NanoCPUs:       int64(math.Round(cpus * 1e9)),
+		NanoCPUs:       int64(math.Round(float64(cpus * 1e9))),
 		MemoryBytes:    spec.MemoryBytes,
 		Env:            env,
 		MbxRemote:      mbxRemote,

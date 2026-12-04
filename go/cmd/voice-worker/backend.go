@@ -376,7 +376,7 @@ var negativeZero = float32(math.Copysign(0, -1))
 // normalizedLevel normalizes an RMS value into the 0.0..=1.0 meter range
 // used by the UI (f32::clamp: NaN stays NaN, -0.0 stays -0.0).
 func normalizedLevel(rms float32) float32 {
-	level := rms * 18.0
+	level := float32(rms * 18.0)
 	if level < 0.0 {
 		level = 0.0
 	}
@@ -575,7 +575,7 @@ func resampleLinear(samples []float32, inputRate, outputRate uint32) ([]float32,
 	last := len(samples) - 1
 	resampled := make([]float32, outputLen)
 	for index := range resampled {
-		position := float64(index) * scale
+		position := float64(float64(index) * scale)
 		left := int(math.Floor(position))
 		fraction := float32(position - float64(left))
 		leftSample := samples[min(left, last)]
@@ -633,7 +633,7 @@ func pcm16(sample float32) int16 {
 	if math.IsNaN(float64(sample)) {
 		return 0
 	}
-	scaled := min(max(sample, -1.0), 1.0) * math.MaxInt16
+	scaled := float32(min(max(sample, -1.0), 1.0) * math.MaxInt16)
 	return int16(math.Round(float64(scaled)))
 }
 

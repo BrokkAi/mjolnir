@@ -149,11 +149,11 @@ func parseZaiLimit(limit zaiLimit) *ZaiUsageWindow {
 		*limit.CurrentValue >= 0 && *limit.Remaining >= 0 &&
 		core.SaturatingAddInt64(*limit.CurrentValue, *limit.Remaining) > 0:
 		sum := core.SaturatingAddInt64(*limit.CurrentValue, *limit.Remaining)
-		percent := saturatingU8(math.Round(float64(*limit.Remaining) / float64(sum) * 100.0))
+		percent := saturatingU8(math.Round(float64(float64(*limit.Remaining) / float64(sum) * 100.0)))
 		used, total, remainingPercent = limit.CurrentValue, &sum, min(percent, 100)
 	case limit.CurrentValue != nil && limit.Remaining != nil &&
 		*limit.CurrentValue >= 0 && limit.Usage != nil && *limit.Usage > 0:
-		percent := saturatingU8(math.Round(100.0 - float64(*limit.CurrentValue)/float64(*limit.Usage)*100.0))
+		percent := saturatingU8(math.Round(100.0 - float64(float64(*limit.CurrentValue)/float64(*limit.Usage)*100.0)))
 		used, total, remainingPercent = limit.CurrentValue, limit.Usage, min(percent, 100)
 	default:
 		if limit.Percentage == nil {

@@ -10515,7 +10515,10 @@ struct LiveParent {
 #[cfg(unix)]
 impl LiveParent {
     fn relay_state(&self) -> String {
-        std::fs::read_to_string(self.relay_root.join(mj_core::relay::RELAY_STATE_FILE)).unwrap()
+        serde_json::to_string(
+            &mj_worker::stand_in_relay::read_relay_snapshot(&self.relay_root).unwrap(),
+        )
+        .unwrap()
     }
 
     /// The daemon's projected transcript. The worker collects journal files
@@ -10538,16 +10541,12 @@ impl LiveParent {
 /// journal cannot answer this, because acknowledged files are collected.
 #[cfg(unix)]
 fn relay_sealed(relay_root: &Path) -> bool {
-    let state: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(relay_root.join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-    )
-    .unwrap();
+    let state = mj_worker::stand_in_relay::read_relay_snapshot(relay_root).unwrap();
     [
         mj_core::relay::RelayExecutionState::Closing,
         mj_core::relay::RelayExecutionState::Closed,
     ]
-    .iter()
-    .any(|sealed| state["execution"] == serde_json::to_value(sealed).unwrap())
+    .contains(&state.execution)
 }
 
 /// A live parent with one Mjolnir sub-agent at work ("Review the docs"),
@@ -13125,6 +13124,7 @@ async fn unreachable_child_keeps_its_private_journal_until_worker_death_is_prove
     );
     assert_eq!(stored.sessions[LATCH_RELAY_SESSION].target, child.target);
     assert!(child_root.join(mj_core::relay::RELAY_STATE_FILE).exists());
+    assert!(child_root.join("relay.db").exists());
     assert_eq!(stored.sessions[parent_id], parent);
     assert_eq!(
         std::fs::read_to_string(parent_dir.join("parent-work")).unwrap(),
@@ -13799,6 +13799,7 @@ async fn stuck_cancelled_in_place_move() {
         assert_eq!(kept.target, child.target);
         assert!(child_root.exists());
         assert!(child_root.join(mj_core::relay::RELAY_STATE_FILE).exists());
+        assert!(child_root.join("relay.db").exists());
         assert!(
             !interrupted_suspend_session_ids(&Controller::load().unwrap())
                 .contains(&LATCH_RELAY_SESSION.to_string())

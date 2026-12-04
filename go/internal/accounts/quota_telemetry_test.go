@@ -1851,8 +1851,36 @@ func TestDrawAndReserveLatchesActiveGoogleAccountAcrossScopesRolesAndRollover(t 
 	}
 	r3.Commit(nil)
 
-	// 4. Once agy-2 hits the 1% floor, draws roll over to agy-1 and latch
-	//    it.
+	// 3b. An abandoned (released without commit) rollover reservation must
+	//     roll back the provisional latch to the last committed account.
+	abandonedDraw := []*ScheduledCandidate{
+		makeAgy("agy-1", "gemini-4-neon", 100, now+5*86_400, 100, now+5*86_400),
+		makeAgy("agy-2", "gemini-4-neon", 1, now+2*86_400, 100, now+6*86_400),
+	}
+	rAbandoned := googleLatchDraw(t, store, &abandonedDraw, "reviewer", ranking, now+3)
+	if abandonedDraw[0].ProfileID != "agy-1" {
+		t.Fatalf("abandoned draw %s", abandonedDraw[0].ProfileID)
+	}
+	if got := googleLatchActive(store); got != "agy-1" {
+		t.Fatalf("concurrent draws see the in-flight rollover while pending: %s", got)
+	}
+	rAbandoned.Release()
+	if got := googleLatchActive(store); got != "agy-2" {
+		t.Fatalf("dropping an uncommitted reservation must restore the last committed account: %s", got)
+	}
+
+	// 4. An older still-pending reservation on agy-2 must not eclipse or
+	//    overwrite a newer committed rollover to agy-1 (even when committed
+	//    late).
+	stalePendingDraw := []*ScheduledCandidate{
+		makeAgy("agy-1", "gemini-4-neon", 100, now+5*86_400, 100, now+5*86_400),
+		makeAgy("agy-2", "gemini-4-neon", 10, now+2*86_400, 100, now+6*86_400),
+	}
+	rOldAgy2 := googleLatchDraw(t, store, &stalePendingDraw, "reviewer", ranking, now+3)
+	if stalePendingDraw[0].ProfileID != "agy-2" {
+		t.Fatalf("stale pending draw %s", stalePendingDraw[0].ProfileID)
+	}
+
 	draw4 := []*ScheduledCandidate{
 		makeAgy("agy-1", "gemini-4-neon", 100, now+5*86_400, 100, now+5*86_400),
 		makeAgy("agy-2", "gemini-4-neon", 1, now+2*86_400, 100, now+6*86_400),
@@ -1861,10 +1889,14 @@ func TestDrawAndReserveLatchesActiveGoogleAccountAcrossScopesRolesAndRollover(t 
 	if draw4[0].ProfileID != "agy-1" {
 		t.Fatalf("draw 4 %s", draw4[0].ProfileID)
 	}
-	if got := googleLatchActive(store); got != "agy-1" {
-		t.Fatalf("latched %s", got)
-	}
 	r4.Commit(nil)
+	if got := googleLatchActive(store); got != "agy-1" {
+		t.Fatalf("still-pending older reservation on agy-2 must not eclipse committed agy-1: %s", got)
+	}
+	rOldAgy2.Commit(nil)
+	if got := googleLatchActive(store); got != "agy-1" {
+		t.Fatalf("late commit of older agy-2 reservation must not overwrite committed agy-1: %s", got)
+	}
 
 	// 5. After agy-2 resets back to 100%, draws remain locked on agy-1.
 	draw5 := []*ScheduledCandidate{

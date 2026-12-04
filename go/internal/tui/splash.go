@@ -200,7 +200,7 @@ func fill(area uv.Rectangle, buf *uv.Buffer, background chat.Color) {
 // drawStatus draws the startup notice, or a quiet default, centred on the
 // bottom row.
 func drawStatus(area uv.Rectangle, buf *uv.Buffer, status *string, t float32) {
-	dots := asUsize(t*3.0) % 4
+	dots := asUsize(float32(t*3.0)) % 4
 	notice := "Starting Mjolnir"
 	if status != nil {
 		notice = *status
@@ -231,13 +231,13 @@ type View struct {
 func newView(width, height int, t float32) View {
 	scale := min(float32(width)/2.6, float32(height)/2.1)
 	since := t - impact
-	amplitude := 0.035 * splashExp(-max(since, 0.0)*9.0)
+	amplitude := float32(0.035 * splashExp(float32(-max(since, 0.0)*9.0)))
 	// Shaking by less than half a pixel only shimmers every edge.
 	var shake [2]float32
 	if since >= 0.0 && amplitude*scale > 0.5 {
 		shake = [2]float32{
-			amplitude * splashSin(since*95.0),
-			amplitude * 0.7 * splashCos(since*71.0),
+			float32(amplitude * splashSin(float32(since*95.0))),
+			float32(float32(amplitude*0.7) * splashCos(float32(since*71.0))),
 		}
 	}
 	return View{width: width, height: height, scale: scale, shake: shake}
@@ -254,8 +254,8 @@ func (v *View) scene(x, y int) [2]float32 {
 // pixel is a scene point in continuous pixel coordinates.
 func (v *View) pixel(point [2]float32) [2]float32 {
 	return [2]float32{
-		(point[0]+v.shake[0])*v.scale + float32(v.width)/2.0,
-		(point[1]+v.shake[1])*v.scale + float32(v.height)/2.0,
+		float32((point[0]+v.shake[0])*v.scale) + float32(v.width)/2.0,
+		float32((point[1]+v.shake[1])*v.scale) + float32(v.height)/2.0,
 	}
 }
 
@@ -269,25 +269,25 @@ func (v *View) extent() [2]float32 {
 
 func smoothstep(edge0, edge1, x float32) float32 {
 	t := min(max((x-edge0)/(edge1-edge0), 0.0), 1.0)
-	return t * t * (3.0 - 2.0*t)
+	return float32(float32(t*t) * (3.0 - float32(2.0*t)))
 }
 
 func mix(a, b Rgb, t float32) Rgb {
 	return Rgb{
-		a[0] + (b[0]-a[0])*t,
-		a[1] + (b[1]-a[1])*t,
-		a[2] + (b[2]-a[2])*t,
+		a[0] + float32((b[0]-a[0])*t),
+		a[1] + float32((b[1]-a[1])*t),
+		a[2] + float32((b[2]-a[2])*t),
 	}
 }
 
 func scaled(color Rgb, factor float32) Rgb {
-	return Rgb{color[0] * factor, color[1] * factor, color[2] * factor}
+	return Rgb{float32(color[0] * factor), float32(color[1] * factor), float32(color[2] * factor)}
 }
 
 func rotate(point [2]float32, angle float32) [2]float32 {
 	sin, cos := math.Sincos(float64(angle))
 	s, c := float32(sin), float32(cos)
-	return [2]float32{point[0]*c - point[1]*s, point[0]*s + point[1]*c}
+	return [2]float32{float32(point[0]*c) - float32(point[1]*s), float32(point[0]*s) + float32(point[1]*c)}
 }
 
 // Rng is SplitMix64: small, seedable, and identical on every platform.
@@ -311,7 +311,7 @@ func (r *Rng) unit() float32 {
 
 // between is Rust's `Rng::range`, renamed because range is a Go keyword.
 func (r *Rng) between(low, high float32) float32 {
-	return low + (high-low)*r.unit()
+	return low + float32((high-low)*r.unit())
 }
 
 // hash2 is a stable pseudo-random value in [0, 1) for a lattice point.

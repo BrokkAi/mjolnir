@@ -326,7 +326,7 @@ func GrokUsageParse(result any) (GrokUsageReport, error) {
 		usedPercent = 0
 		if limit, ok := grokUsageCents(jvGet(config, "monthlyLimit")); ok && limit > 0 {
 			used, _ := grokUsageCents(jvGet(config, "used"))
-			usedPercent = float64(used) * 100.0 / float64(limit)
+			usedPercent = float64(float64(used)*100.0) / float64(limit)
 		}
 	}
 	usedPercent = grokClamp(usedPercent, 0, 100)

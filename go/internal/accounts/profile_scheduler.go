@@ -220,7 +220,7 @@ func quotaRankOf(candidate *SubagentCandidate, model string, nowSeconds int64) q
 		if quota.MonthlyPriceUsd != nil && *quota.MonthlyPriceUsd > 0 {
 			price = float64(*quota.MonthlyPriceUsd) / 100.0
 		}
-		return quotaRank{kind: quotaRankAvailable, value: score * price}
+		return quotaRank{kind: quotaRankAvailable, value: float64(score * price)}
 	}
 	if weight, ok := paidWeight(quota.PaidCredits); ok {
 		return quotaRank{kind: quotaRankPaid, value: weight}
@@ -456,6 +456,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			exhausted++
 		}
 	}
+	scored, standby := collapseGooglePools(scored, ctx)
 	// The failing window with the least margin among the unsafe
 	// subscriptions; the first minimum wins, as Iterator::min_by keeps it.
 	type profileFailure struct {
@@ -476,7 +477,6 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			spillBinding = &candidate
 		}
 	}
-	scored, standby := collapseGooglePools(scored, ctx)
 	type keyedPool struct {
 		key  float64
 		pool scoredPool[T]
@@ -686,7 +686,7 @@ func windowRemainingPct(window *client.QuotaWindow) (float64, bool) {
 		} else if *window.Used > 0 && rem > *window.Limit {
 			rem = math.MinInt64
 		}
-		return min(max(100.0*float64(rem)/float64(*window.Limit), 0.0), 100.0), true
+		return min(max(float64(100.0*float64(rem))/float64(*window.Limit), 0.0), 100.0), true
 	}
 	if window.RemainingPercent != nil {
 		return float64(*window.RemainingPercent), true
@@ -807,7 +807,7 @@ func benchmarkTaskUsd(lookup *PowerRankingLookup) *float64 {
 			planPrice = *price
 		}
 		planScale := planPrice / 200.0
-		value := (*weeklyBudget * weeksPerMonth) / (*tp200 * planScale)
+		value := (float64(*weeklyBudget * weeksPerMonth)) / (float64(*tp200 * planScale))
 		estimate = &value
 	} else if tp200 := schedulerPositive(lookup.TasksPer200API); tp200 != nil {
 		value := 200.0 / *tp200
@@ -818,7 +818,7 @@ func benchmarkTaskUsd(lookup *PowerRankingLookup) *float64 {
 
 func shrinkCellCostUsd(observation *store.CellCostObservation, priorUsd float64) float64 {
 	if observation != nil && positiveCostObservation(observation) {
-		return (costPriorWeightK*priorUsd + observation.TotalAPIUsd) /
+		return (float64(costPriorWeightK*priorUsd) + observation.TotalAPIUsd) /
 			(costPriorWeightK + float64(observation.SampleCount))
 	}
 	return priorUsd
@@ -861,7 +861,7 @@ func cellPriorUsd(bench *float64, scale, defaultUsd float64) float64 {
 	if bench == nil {
 		return defaultUsd
 	}
-	return schedulerMax(scale**bench, schedulerMinPositive)
+	return schedulerMax(float64(scale**bench), schedulerMinPositive)
 }
 
 type subscriptionPricing struct {
@@ -904,7 +904,7 @@ func (p *subscriptionPricing) pricedCapacity(estimateUsd, priorUsd, priorScale f
 		return &capacity
 	}
 	if p.pEff != nil && p.tp200 != nil {
-		coldWeekly := (*p.tp200 * (*p.pEff / 200.0)) / (priorScale * weeksPerMonth)
+		coldWeekly := (float64(*p.tp200 * (*p.pEff / 200.0))) / (float64(priorScale * weeksPerMonth))
 		if estimateUsd > 0 && priorUsd > 0 {
 			coldWeekly *= priorUsd / estimateUsd
 		}
@@ -1203,7 +1203,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					if !candidate.MayConsumeCredits {
 						continue
 					}
-					tier, weight = 2, subscriptionRate()*creditWeight
+					tier, weight = 2, float64(subscriptionRate()*creditWeight)
 				} else if len(quota.Windows) == 0 && quota.PaidCredits != nil {
 					// Exhausted paid-only subscription with 0 credits.
 					continue
@@ -1217,7 +1217,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 				if !ok || !candidate.MayConsumeCredits {
 					continue
 				}
-				tier, weight = 2, subscriptionRate()*creditWeight
+				tier, weight = 2, float64(subscriptionRate()*creditWeight)
 			default:
 				scoring := subscriptionScoring{
 					ctx:                  ctx,
@@ -1293,6 +1293,20 @@ func googleAccountKey(profileID string, reserves *CrossRoleReservePlan) string {
 	return reserves.ProfileToPool[*found].AccountKey
 }
 
+// googlePoolAtFloor is true when the subscription has no usable headroom
+// above ReserveFloorPct on its applying long window (or short window when no
+// long window applies).
+func googlePoolAtFloor(candidate *ScheduledCandidate, nowSeconds int64) bool {
+	if candidate.Quota.Kind != CandidateQuotaSubscription {
+		return false
+	}
+	evals := evaluateApplyingWindows(candidate.Quota.Windows, candidate.Model, nowSeconds)
+	hasLong := slices.ContainsFunc(evals, func(eval windowEval) bool { return eval.kind == WindowKindLong })
+	return slices.ContainsFunc(evals, func(eval windowEval) bool {
+		return eval.hW <= 0.0 && (!hasLong || eval.kind == WindowKindLong)
+	})
+}
+
 // googleColdStartKey is Rust's `(i64, bool, i64, String)` cold-start
 // drain key.
 type googleColdStartKey struct {
@@ -1339,7 +1353,7 @@ func googleColdStartKeyFor(candidate *ScheduledCandidate, nowSeconds int64) goog
 	}
 	return googleColdStartKey{
 		// minRem lies in [0, 100], so the `as i64` cast cannot saturate.
-		minRemMilli:   int64(math.Round(minRem * 1000.0)),
+		minRemMilli:   int64(math.Round(float64(minRem * 1000.0))),
 		unknown:       candidate.Quota.Kind == CandidateQuotaUnknown,
 		earliestReset: earliestReset,
 		profileID:     candidate.ProfileID,
@@ -1366,17 +1380,14 @@ func collapseGooglePools[T ScheduledCandidateRef](scored []scoredPool[T], ctx *S
 		switch {
 		case !isGoogleSub:
 			other = append(other, pool)
-		case pool.tier == 4 && !pool.crossRoleReserved:
-			// At/below the 1% reserve floor or failing its own weekly
-			// runway: spent for normal routing so another live Google sub
-			// can take over.
+		case pool.tier == 4 && googlePoolAtFloor(pool.item.AsScheduledCandidate(), ctx.NowSeconds):
+			// At/below the 1% reserve floor: no usable headroom left, so
+			// another live Google sub can take over. Subscriptions demoted
+			// to Tier 4 only by weekly-runway pacing or cross-role reserves
+			// still have quota left and stay in `live` so we never open a
+			// second Google sub while the first is not gone.
 			googleSpent = append(googleSpent, pool)
 		default:
-			// Live Google subscription (Tier 0, 1, 3, or Tier 4 only
-			// because another role reserved its weekly quota). Keeping
-			// cross-role-reserved accounts in `live` prevents a flexible
-			// role from opening a second Google sub while protected roles
-			// still draw from the active one.
 			googleLive = append(googleLive, pool)
 		}
 	}
@@ -1407,14 +1418,37 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 		accounts[index] = googleAccountKey(pool.item.AsScheduledCandidate().ProfileID, reserves)
 	}
 
-	// Follow the store-latched active Google account while it remains in
-	// this group (resolving through the current reserve plan so refreshes
-	// never drift keys); otherwise fall back to the most-drained account.
+	// 1. Follow the in-memory store-latched active Google account while it
+	//    remains in this group (resolving through the current reserve plan
+	//    so refreshes never drift keys).
+	// 2. Across a daemon restart (when ActiveGoogleProfile is unset),
+	//    reconstruct the active account from the most recent durable
+	//    placement in Telemetry.RecentPlacements (rebuilt from SQLite on
+	//    startup).
+	// 3. Otherwise fall back to the most-drained account.
 	activeAccount := ""
 	latched := false
 	if profileID := ctx.Telemetry.ActiveGoogleProfile; profileID != nil {
 		if active := googleAccountKey(*profileID, reserves); slices.Contains(accounts, active) {
 			activeAccount, latched = active, true
+		}
+	}
+	if !latched {
+		// Iterator::max_by keeps the last maximum: latest placement first,
+		// then the smallest account key.
+		var bestTs int64
+		for index, pool := range group {
+			placements := ctx.Telemetry.RecentPlacements[pool.item.AsScheduledCandidate().ProfileID]
+			if len(placements) == 0 {
+				continue
+			}
+			latest := placements[0].CreatedAtEpochSeconds
+			for _, placement := range placements[1:] {
+				latest = max(latest, placement.CreatedAtEpochSeconds)
+			}
+			if !latched || cmp.Or(cmp.Compare(latest, bestTs), strings.Compare(activeAccount, accounts[index])) >= 0 {
+				bestTs, activeAccount, latched = latest, accounts[index], true
+			}
 		}
 	}
 	if !latched {
@@ -1450,24 +1484,37 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 		scope   telemetryScope
 		account string
 	}
-	standbyWeights := map[standbyKey]float64{}
+	type standbyWeight struct {
+		weight float64
+		model  string
+	}
+	standbyWeights := map[standbyKey]standbyWeight{}
 	var activePools, standbyPools []scoredPool[T]
 	for index, pool := range group {
-		if pool.item.AsScheduledCandidate().ProfileID == activeProfile {
+		candidate := pool.item.AsScheduledCandidate()
+		if candidate.ProfileID == activeProfile {
 			activePools = append(activePools, pool)
 			continue
 		}
 		if account := accounts[index]; account != activeAccount {
-			key := standbyKey{pool.tier, telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate())), account}
-			standbyWeights[key] = schedulerMax(standbyWeights[key], pool.weight)
+			key := standbyKey{pool.tier, telemetryScopeOf(bindingWindowScope(candidate)), account}
+			entry, ok := standbyWeights[key]
+			if !ok {
+				entry = standbyWeight{weight: 0.0, model: candidate.Model}
+			}
+			if pool.weight > entry.weight {
+				entry = standbyWeight{weight: pool.weight, model: candidate.Model}
+			}
+			standbyWeights[key] = entry
 		}
 		standbyPools = append(standbyPools, pool)
 	}
 
-	// Fold standby accounts' same-tier, same-scope weights onto the active
-	// profile's matching pool (exact Efraimidis–Spirakis equivalence:
-	// max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2)). The sum runs in Rust's
-	// BTreeMap key order.
+	// Fold each standby account's same-tier weight onto the active
+	// profile's matching scope pool (or same-model pool when plans scope the
+	// same model differently), preserving exact Efraimidis–Spirakis
+	// equivalence: max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2). The folds
+	// run in Rust's BTreeMap key order.
 	keys := slices.SortedFunc(maps.Keys(standbyWeights), func(left, right standbyKey) int {
 		return cmp.Or(
 			cmp.Compare(left.tier, right.tier),
@@ -1476,16 +1523,19 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 			strings.Compare(left.account, right.account),
 		)
 	})
-	for index := range activePools {
-		pool := &activePools[index]
-		scope := telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate()))
-		extra := 0.0
-		for _, key := range keys {
-			if key.tier == pool.tier && key.scope == scope {
-				extra += standbyWeights[key]
-			}
+	for _, key := range keys {
+		entry := standbyWeights[key]
+		target := slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
+			return pool.tier == key.tier && telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate())) == key.scope
+		})
+		if target < 0 {
+			target = slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
+				return pool.tier == key.tier && pool.item.AsScheduledCandidate().Model == entry.model
+			})
 		}
-		pool.weight += extra
+		if target >= 0 {
+			activePools[target].weight += entry.weight
+		}
 	}
 
 	sortScoredPools(standbyPools)
@@ -1550,7 +1600,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	case s.capacity != nil:
 		baseCapacity = *s.capacity
 	case pricing.pEff != nil:
-		baseCapacity = s.peerGeomMeanCapacity * (*pricing.pEff / 200.0)
+		baseCapacity = float64(s.peerGeomMeanCapacity * (*pricing.pEff / 200.0))
 	default:
 		baseCapacity = s.peerGeomMeanCapacity
 	}
@@ -1575,7 +1625,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 		evUW := eval.uW
 		if crossRoleReserve > 0.0 {
 			if eval.hW > 0.0 {
-				evUW = eval.uW * (effHW / eval.hW)
+				evUW = float64(eval.uW * (effHW / eval.hW))
 			} else {
 				evUW = 0.0
 			}
@@ -1627,7 +1677,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 		required := 0.0
 		var runwayMargin *float64
 		if eval.tLeftHours > 0 {
-			required = v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
+			required = float64(v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours))
 			margin := remEff - required
 			runwayMargin = &margin
 			if margin < 0 {
@@ -1663,11 +1713,11 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	var weight float64
 	switch {
 	case uLong != nil && u5h != nil:
-		weight = baseCapacity * math.Pow(*uLong, PaceExponentAlpha) * schedulerMin(*u5h, 1.0)
+		weight = float64(float64(baseCapacity*math.Pow(*uLong, PaceExponentAlpha)) * schedulerMin(*u5h, 1.0))
 	case uLong != nil:
-		weight = baseCapacity * math.Pow(*uLong, PaceExponentAlpha)
+		weight = float64(baseCapacity * math.Pow(*uLong, PaceExponentAlpha))
 	case u5h != nil:
-		weight = baseCapacity * math.Pow(*u5h, PaceExponentAlpha)
+		weight = float64(baseCapacity * math.Pow(*u5h, PaceExponentAlpha))
 	default:
 		weight = baseCapacity
 	}

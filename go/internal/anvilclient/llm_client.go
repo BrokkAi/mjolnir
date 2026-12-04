@@ -413,7 +413,7 @@ type ModelPricing struct {
 func (p ModelPricing) EstimateCostUsd(usage TokenUsage) float64 {
 	billedInput := usage.InputTokens + usage.CachedReadTokens + usage.CachedWriteTokens
 	billedOutput := usage.OutputTokens + usage.ThoughtTokens
-	return float64(billedInput)*p.InputCostPerTokenUsd + float64(billedOutput)*p.OutputCostPerTokenUsd
+	return float64(float64(billedInput)*p.InputCostPerTokenUsd) + float64(float64(billedOutput)*p.OutputCostPerTokenUsd)
 }
 
 type ModelDiscoveryNotice struct {

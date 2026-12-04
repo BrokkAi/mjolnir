@@ -59,10 +59,10 @@ func (s *CpuSampler) Observe(at time.Time, cpuTime time.Duration, onlineCpus uin
 	lastCPU := s.lastCPU
 	s.lastAt, s.lastCPU = at, cpuTime
 	seconds := dt.Seconds()
-	share := min(max(max(cpuTime-lastCPU, 0).Seconds()/(seconds*float64(onlineCpus)), 0), 1)
+	share := min(max(max(cpuTime-lastCPU, 0).Seconds()/(float64(seconds*float64(onlineCpus))), 0), 1)
 	decay := math.Exp(-seconds / 3600)
-	s.weightedShare = s.weightedShare*decay + share*seconds
-	s.weight = s.weight*decay + seconds
+	s.weightedShare = float64(s.weightedShare*decay) + float64(share*seconds)
+	s.weight = float64(s.weight*decay) + seconds
 	s.covered = min(s.covered+dt, time.Hour)
 	scope := s.scope
 	if scope == "" {
@@ -70,8 +70,8 @@ func (s *CpuSampler) Observe(at time.Time, cpuTime time.Duration, onlineCpus uin
 	}
 	s.latest = &core.SessionCpuUsage{
 		Scope:             scope,
-		RecentPermille:    saturatingUint16(math.Round(share * 1000)),
-		HourlyPermille:    saturatingUint16(math.Round(s.weightedShare / s.weight * 1000)),
+		RecentPermille:    saturatingUint16(math.Round(float64(share * 1000))),
+		HourlyPermille:    saturatingUint16(math.Round(float64(s.weightedShare / s.weight * 1000))),
 		HourlyCoveredSecs: uint32(s.covered / time.Second),
 		OnlineCpus:        onlineCpus,
 	}

@@ -1730,7 +1730,7 @@ mod settled_task_tests {
             .as_object_mut()
             .unwrap()
             .remove("notifications_read_through");
-        drop(relay);
+        crate::relay::test_support::export_legacy_root(relay);
         std::fs::write(
             dir.path().join(RELAY_STATE_FILE),
             serde_json::to_vec(&legacy).unwrap(),

@@ -961,7 +961,7 @@ func TestResetTimeNormalizationUses24HourMonthDayFormat(t *testing.T) {
 
 func TestResetTimestampAcceptsSecondsAndMilliseconds(t *testing.T) {
 	seconds := 1_781_712_540.0
-	fromSeconds, fromMillis := FormatResetLocal(seconds), FormatResetLocal(seconds*1_000)
+	fromSeconds, fromMillis := FormatResetLocal(seconds), FormatResetLocal(float64(seconds*1_000))
 	if fromSeconds == nil || fromMillis == nil || *fromSeconds != *fromMillis {
 		t.Fatalf("%v != %v", fromSeconds, fromMillis)
 	}

@@ -133,7 +133,7 @@ fn legacy_startup_with_pruned_receipt(clear: bool, omit_watermark: bool, removed
     }
     let frontier = relay.latest_ordinal();
     relay.persist_snapshot().unwrap();
-    drop(relay);
+    crate::relay::test_support::export_legacy_root(relay);
     let path = temp.path().join(RELAY_STATE_FILE);
     let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["format_version"] = serde_json::json!(27);
@@ -199,7 +199,7 @@ fn startup_upgrade_completes_one_of_two_accepted_commands_exactly_once() {
     let accepted = submit_relay(&mut relay, "initial-model", commands[0].command.clone());
     assert!(relay.snapshot.latest_prompt_accepted_ordinal.is_none());
     relay.persist_snapshot().unwrap();
-    drop(relay);
+    crate::relay::test_support::export_legacy_root(relay);
     let path = temp.path().join(RELAY_STATE_FILE);
     let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["format_version"] = serde_json::json!(27);
@@ -2044,14 +2044,7 @@ fn a_used_native_session_stays_used_across_persist_and_replay() {
     drop(relay);
     let relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
     assert!(relay.native_session_may_have_history());
-    assert!(
-        serde_json::from_slice::<serde_json::Value>(
-            &std::fs::read(temp.path().join("relay-state.json")).unwrap()
-        )
-        .unwrap()["native_session_used"]
-            .as_bool()
-            .unwrap()
-    );
+    assert!(relay.snapshot.native_session_used);
 }
 
 // Hard-won: 0f070506: Zcode could not resume its native session and crash-looped after restart or restore.
@@ -2268,6 +2261,7 @@ fn acp_activity_clock_is_shared_with_operational_status_but_not_persisted() {
     relay.acp_activity_clock().mark();
     assert!(relay.operational_state().last_acp_activity_at_ms.is_some());
 
+    drop(relay);
     let reopened = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
     assert_eq!(reopened.operational_state().last_acp_activity_at_ms, None);
 }
@@ -2377,7 +2371,7 @@ fn legacy_snapshot_keeps_its_live_turn_when_activity_clocks_are_upgraded() {
         .as_object_mut()
         .unwrap()
         .remove("activity_turn_started_at_ms");
-    drop(relay);
+    crate::relay::test_support::export_legacy_root(relay);
     fs::write(
         temp.path().join(RELAY_STATE_FILE),
         serde_json::to_vec(&legacy).unwrap(),
@@ -2426,7 +2420,7 @@ fn revision_15_snapshot_reads_its_existing_journal_when_upgraded_to_16() {
         .unwrap();
     let journal_ordinal = relay.latest_ordinal();
     let journal_digest = relay.latest_digest().to_owned();
-    drop(relay);
+    crate::relay::test_support::export_legacy_root(relay);
 
     fs::write(
         temp.path().join(RELAY_STATE_FILE),
@@ -2511,8 +2505,7 @@ fn idle_clock_waits_for_background_work_and_persists_its_completion() {
     let reattached: RelayOperationalState =
         serde_json::from_slice(&serde_json::to_vec(&relay.operational_state()).unwrap()).unwrap();
     assert_eq!(reattached.activity_turn_started_at_ms, turn_start);
-    let stored: RelaySnapshot =
-        serde_json::from_slice(&fs::read(temp.path().join(RELAY_STATE_FILE)).unwrap()).unwrap();
+    let stored = relay.db.committed_snapshot();
     assert_eq!(stored.activity_turn_started_at_ms, turn_start);
     let next_turn = turn_start.unwrap() + 1_000;
     relay
@@ -2685,18 +2678,6 @@ fn restored_prompt_context_waits_for_a_prompt_and_survives_an_interruption() {
     assert_eq!(third[0].hidden_prompt_context, None);
 }
 
-/// A history large enough to seal several segments and to overflow one
-/// replay page, so an attach against it really does read and decompress.
-fn record_paged_history(relay: &mut DurableRelay, events: usize) {
-    for index in 0..events {
-        relay
-            .record_observation(RelayObservation::Warning {
-                message: format!("{index:04}:{}", "x".repeat(64 * 1024)),
-            })
-            .unwrap();
-    }
-}
-
 /// A controller that names the digest of the state it holds is not sent that
 /// state again. A stale digest or a changed state brings the whole state back;
 /// the worker rebuilds the state for every attach, so the unchanged case also
@@ -2748,310 +2729,6 @@ fn an_attach_skips_a_state_the_controller_already_holds() {
         .unwrap();
     let (_, changed) = full(attach(&mut relay, "changed", Some(&digest)));
     assert_ne!(changed.as_deref(), Some(digest.as_str()));
-}
-
-fn attach_envelope(
-    relay: &DurableRelay,
-    request_id: &str,
-    after_ordinal: u64,
-) -> RelayRequestEnvelope {
-    relay_request(
-        request_id,
-        RelayRequest::Attach {
-            after_ordinal,
-            after_digest: relay.digest_at(after_ordinal).unwrap().unwrap(),
-            known_state_digest: None,
-        },
-    )
-}
-
-// Hard-won: 08e2dde6: disk replay under the relay mutex stalled live event recording during catch-up.
-#[test]
-fn a_deferred_attach_reads_its_page_while_the_relay_keeps_recording() {
-    let temp = tempfile::tempdir().unwrap();
-    let relay = Arc::new(Mutex::new(
-        DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap(),
-    ));
-    record_paged_history(&mut relay.lock().unwrap(), 80);
-    let planned_frontier = relay.lock().unwrap().latest_ordinal();
-
-    let deferred = {
-        let guard = relay.lock().unwrap();
-        guard
-            .take_deferred_attach(&attach_envelope(&guard, "catch-up", 0))
-            .expect("an attach is deferred off the relay lock")
-    };
-
-    // The catch-up page has not been assembled yet, and the relay is free.
-    for index in 0..8 {
-        relay
-            .lock()
-            .expect("the relay lock is not held by the pending replay")
-            .record_observation(RelayObservation::Warning {
-                message: format!("live-{index}"),
-            })
-            .unwrap();
-    }
-    let live_frontier = relay.lock().unwrap().latest_ordinal();
-    assert_eq!(live_frontier, planned_frontier + 8);
-
-    let response = deferred.finish();
-    let RelayResponseBody::Ok {
-        payload:
-            RelayResponsePayload::Attached {
-                events,
-                through_ordinal,
-                through_digest,
-                state,
-                state_digest: _,
-            },
-    } = response.body
-    else {
-        panic!("deferred attach failed");
-    };
-    assert!(
-        !events.is_empty() && through_ordinal < planned_frontier,
-        "the history should not fit in one page: {through_ordinal} of {planned_frontier}"
-    );
-    // The page is one unbroken run of the chain the cursor asked for, and
-    // it reports the frontier captured with the plan rather than the one
-    // the live appends moved it to.
-    let mut cursor = RelayCursor {
-        ordinal: 0,
-        digest: RELAY_EVENT_GENESIS_DIGEST.to_owned(),
-    };
-    for event in &events {
-        validate_relay_event(cursor.ordinal, &cursor.digest, event).unwrap();
-        cursor.ordinal = event.ordinal;
-        cursor.digest.clone_from(&event.digest);
-    }
-    assert_eq!(cursor.ordinal, through_ordinal);
-    assert_eq!(cursor.digest, through_digest);
-    assert_eq!(state.latest_ordinal, planned_frontier);
-}
-
-#[test]
-fn a_proven_replay_cursor_does_not_reread_its_old_segment() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
-    record_paged_history(&mut relay, 80);
-    let first_request = attach_envelope(&relay, "first", 0);
-    let first = relay.handle(first_request);
-    let RelayResponseBody::Ok {
-        payload:
-            RelayResponsePayload::Attached {
-                through_ordinal,
-                through_digest,
-                ..
-            },
-    } = &first.body
-    else {
-        panic!("first replay page failed: {:?}", first.body);
-    };
-    assert!(*through_ordinal < relay.latest_ordinal());
-    relay.remember_replay_cursor(&first);
-
-    let old_segment = relay
-        .journal_spans
-        .iter()
-        .find(|span| {
-            *through_ordinal > span.after_ordinal && *through_ordinal <= span.file_last_ordinal
-        })
-        .expect("the replay cursor belongs to a journal segment")
-        .path
-        .clone();
-    std::fs::rename(&old_segment, old_segment.with_extension("moved")).unwrap();
-
-    assert_eq!(
-        relay.digest_at(*through_ordinal).unwrap().as_deref(),
-        Some(through_digest.as_str()),
-        "validating the returned cursor must not reopen its old segment"
-    );
-}
-
-// Hard-won: 0c505b8: ACK GC copied the entire live suffix under the relay owner lock.
-#[test]
-fn acknowledgement_collects_only_covered_files_and_preserves_live_segments() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
-    record_paged_history(&mut relay, 80);
-    let spans = relay.journal_spans.clone();
-    assert!(spans.len() >= 4);
-    let through = spans[0].file_last_ordinal;
-    let digest = relay.digest_at(through).unwrap().unwrap();
-    let frontier = relay.latest_ordinal();
-    let partial = spans[0].file_first_ordinal + 1;
-    assert!(partial < through);
-    let partial_digest = relay.digest_at(partial).unwrap().unwrap();
-    let deferred = relay
-        .take_deferred_attach(&attach_envelope(&relay, "before-partial-ack", 0))
-        .unwrap();
-    let generation = deferred.journal_generation();
-
-    let live = &spans[2].path;
-    let saved = fs::read(live).unwrap();
-    // A later unreadable segment cannot prevent collection of the covered prefix.
-    fs::write(live, b"unreadable live segment").unwrap();
-    let response = relay.handle(relay_request(
-        "collect-boundary-prefix",
-        RelayRequest::Acknowledge {
-            through_ordinal: partial,
-            through_digest: partial_digest,
-        },
-    ));
-    assert!(
-        matches!(response.body, RelayResponseBody::Ok { .. }),
-        "{response:?}"
-    );
-    assert!(
-        spans[0].path.exists(),
-        "a straddling file is retained until completely covered"
-    );
-    relay.flush_for_clean_shutdown().unwrap();
-    assert_eq!(relay.journal_spans[0].after_ordinal, partial);
-    assert_ne!(
-        relay.journal_generation(),
-        generation,
-        "logical collection invalidates prepared reads"
-    );
-    let response = relay.handle(relay_request(
-        "collect-prefix",
-        RelayRequest::Acknowledge {
-            through_ordinal: through,
-            through_digest: digest.clone(),
-        },
-    ));
-    assert!(
-        matches!(response.body, RelayResponseBody::Ok { .. }),
-        "{response:?}"
-    );
-    relay.flush_for_clean_shutdown().unwrap();
-    assert!(!spans[0].path.exists());
-    for span in &spans[1..] {
-        assert!(span.path.exists(), "a fully live segment was replaced");
-    }
-    assert_eq!(fs::read(live).unwrap(), b"unreadable live segment");
-    fs::write(live, saved).unwrap();
-    drop(relay);
-    let relay = DurableRelay::open(temp.path(), SESSION, "reopened").unwrap();
-    let events = relay.events_after(through, &digest).unwrap();
-    assert_eq!(events.first().unwrap().ordinal, through + 1);
-    assert_eq!(events.last().unwrap().ordinal, frontier);
-}
-
-#[test]
-fn a_deferred_attach_refuses_a_page_from_a_collected_journal() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
-    record_paged_history(&mut relay, 80);
-    let sealed = |root: &Path| {
-        fs::read_dir(root.join(RELAY_JOURNAL_DIR))
-            .unwrap()
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|name| name == "gz"))
-            .count()
-    };
-    assert!(sealed(temp.path()) >= 2, "history did not seal segments");
-
-    let deferred = relay
-        .take_deferred_attach(&attach_envelope(&relay, "catch-up", 0))
-        .expect("an attach is deferred off the relay lock");
-    let generation = deferred.journal_generation();
-
-    // Another controller acknowledges the whole history, which rewrites
-    // the journal and deletes every sealed segment this plan named.
-    let frontier = relay.latest_ordinal();
-    let frontier_digest = relay.latest_digest().to_owned();
-    submit_floor(
-        &mut relay,
-        "floor-command-0001",
-        RelayCursor {
-            ordinal: frontier,
-            digest: frontier_digest,
-        },
-    );
-    acknowledge_relay(&mut relay, "ack-everything", frontier);
-    relay.flush_for_clean_shutdown().unwrap();
-    assert_eq!(sealed(temp.path()), 0, "collection kept sealed segments");
-
-    let response = deferred.finish();
-    let RelayResponseBody::Error { error } = &response.body else {
-        panic!("a page read from a collected journal must not be served: {response:?}");
-    };
-    assert!(
-        error.retryable,
-        "a collected journal is retryable, not a controller fault: {error:?}"
-    );
-    assert_ne!(
-        relay.journal_generation(),
-        generation,
-        "collection must mark captured replay plans stale"
-    );
-}
-
-/// A replay page is assembled from files the relay lock no longer guards,
-/// so a span whose file was pruned under the reader must fail the read.
-/// Silently contributing nothing would answer a catch-up with a page that
-/// claims to reach the frontier while carrying none of the events.
-#[test]
-fn a_deferred_attach_never_serves_a_torn_page_after_its_segments_are_pruned() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
-    record_paged_history(&mut relay, 80);
-    let frontier = relay.latest_ordinal();
-
-    let deferred = relay
-        .take_deferred_attach(&attach_envelope(&relay, "catch-up", 0))
-        .expect("an attach is deferred off the relay lock");
-    for entry in fs::read_dir(temp.path().join(RELAY_JOURNAL_DIR)).unwrap() {
-        fs::remove_file(entry.unwrap().path()).unwrap();
-    }
-
-    let response = deferred.finish();
-    match response.body {
-        RelayResponseBody::Error { error } => assert!(
-            error.retryable,
-            "a pruned segment is retryable, not a controller fault: {error:?}"
-        ),
-        RelayResponseBody::Ok {
-            payload:
-                RelayResponsePayload::Attached {
-                    events,
-                    through_ordinal,
-                    ..
-                },
-        } => panic!(
-            "served {} events but claimed to reach event {through_ordinal} of {frontier}",
-            events.len()
-        ),
-        other => panic!("unexpected attach response: {other:?}"),
-    }
-}
-
-#[test]
-fn a_deferred_attach_refuses_a_page_from_a_resealed_segment() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
-    // Fill the active segment without crossing its seal threshold.
-    record_paged_history(&mut relay, 8);
-    let deferred = relay
-        .take_deferred_attach(&attach_envelope(&relay, "catch-up", 0))
-        .expect("an attach is deferred off the relay lock");
-    let generation = deferred.journal_generation();
-
-    // The next append seals the active segment, moving every event the
-    // plan expects to find in `active.jsonl` into a compressed file.
-    record_paged_history(&mut relay, 12);
-    assert_ne!(relay.journal_generation(), generation);
-
-    let response = deferred.finish();
-    let RelayResponseBody::Error { error } = &response.body else {
-        panic!("a page read from a resealed segment must not be served: {response:?}");
-    };
-    assert!(
-        error.retryable,
-        "a resealed segment is retryable: {error:?}"
-    );
 }
 
 #[test]
@@ -4638,7 +4315,7 @@ fn unanswered_stop_ends_an_announced_claude_turn_and_releases_its_task() {
         .record_command_completed("stop-before-restart", RelayCommandOutcome::Cancelled)
         .unwrap();
     let stopped = replay.unanswered_harness_turn_stop().unwrap();
-    drop(replay);
+    crate::relay::test_support::export_legacy_root(replay);
     // A pre-revision-24 snapshot has only the legacy continuation field.
     let state_path = replay_temp.path().join(mj_core::relay::RELAY_STATE_FILE);
     let mut legacy: serde_json::Value =
@@ -7791,17 +7468,13 @@ fn antigravity_adopts_tool_announced_before_its_autonomous_turn() {
 fn rolling_back_a_tool_journal_append_leaves_the_live_tracker_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
-    relay.journal_append_fault = Some(journal::JournalAppendFault::PartialWrite {
-        fail_rollback: false,
-    });
+    relay.inject_commit_write_fault();
     assert!(relay.record_session_update(tool_call_update()).is_err());
     assert!(relay.tools_in_flight().is_empty());
     relay.record_session_update(tool_call_update()).unwrap();
     assert_eq!(relay.tools_in_flight().snapshot().len(), 1);
 
-    relay.journal_append_fault = Some(journal::JournalAppendFault::PartialWrite {
-        fail_rollback: false,
-    });
+    relay.inject_commit_write_fault();
     assert!(
         relay
             .record_observation(RelayObservation::SessionRestarted)
@@ -8580,9 +8253,9 @@ fn continuation_expectation_is_process_local_and_clears_when_a_harness_turn_open
         mj_core::activity::ActivityState::Expecting { since_ms: 1_234 }
     ));
     assert_eq!(relay.activity_facts(), relay.operational_state().facts());
-    let reopened = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
-    assert_eq!(reopened.activity_facts().expected_continuation, None);
-    drop(reopened);
+    drop(relay);
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
+    assert_eq!(relay.activity_facts().expected_continuation, None);
     relay
         .record_observation(RelayObservation::HarnessTurnStarted {
             started_at_ms: 2_000,
@@ -8683,9 +8356,10 @@ fn new_prompt_invalidates_a_completed_turn_verdict_and_resets_its_evidence() {
     );
     // A restart must retain the empty current reply rather than reconstructing
     // it from the older question in authorization history.
-    let recovered = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
+    drop(relay);
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
     assert_eq!(
-        recovered.operational_state().assessment.unwrap().evidence,
+        relay.operational_state().assessment.unwrap().evidence,
         Some(assessment)
     );
     relay
@@ -8752,6 +8426,7 @@ fn configuration_notice_is_recorded_only_after_confirmed_completion() {
     relay
         .record_command_completed("change-model", RelayCommandOutcome::Configured)
         .unwrap();
+    drop(relay);
     let reopened = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
     let events = reopened
         .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
@@ -10786,15 +10461,6 @@ fn guardian_parent_upgrade_seeds_pruned_deliveries_before_replaying_the_suffix()
         });
     assert_eq!(context.messages.len(), 5);
 
-    super::journal::set_seal_byte_limit_override(Some(1));
-    let sealed = relay.record_observation(RelayObservation::Notice {
-        message: "Seal old prefix".into(),
-    });
-    super::journal::set_seal_byte_limit_override(None);
-    sealed.unwrap();
-    let pruned = relay.journal_spans.first().unwrap().path.clone();
-    assert!(pruned.exists());
-
     let through = relay.latest_ordinal();
     let digest = relay.latest_digest().to_owned();
     submit_floor(
@@ -10807,7 +10473,6 @@ fn guardian_parent_upgrade_seeds_pruned_deliveries_before_replaying_the_suffix()
     );
     acknowledge_relay(&mut relay, "ack-old-prefix", through);
     relay.flush_for_clean_shutdown().unwrap();
-    assert!(!pruned.exists());
     assert_eq!(relay.snapshot.retained_through(), through);
     assert!(relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).is_err());
     let mut legacy = relay.snapshot.clone();
@@ -10825,7 +10490,7 @@ fn guardian_parent_upgrade_seeds_pruned_deliveries_before_replaying_the_suffix()
     );
     assert_eq!(drain_mailbox_for_test(&mut relay, "later-hook").1, 1);
     assert!(relay.latest_ordinal() > legacy.latest_ordinal);
-    drop(relay);
+    crate::relay::test_support::export_legacy_root(relay);
     super::journal::persist_relay_snapshot(temp.path(), &legacy).unwrap();
 
     let mut restored = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
@@ -10905,8 +10570,9 @@ fn guardian_parent_upgrade_reports_missing_legacy_evidence() {
         finish_prompt(&mut relay, "original-brief");
         relay.snapshot.format_version = 31;
         relay.snapshot.handback_checks.context = context;
-        relay.persist_snapshot().unwrap();
-        drop(relay);
+        let legacy = relay.snapshot.clone();
+        crate::relay::test_support::export_legacy_root(relay);
+        super::journal::persist_relay_snapshot(temp.path(), &legacy).unwrap();
 
         let restored = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
         let (contents, omitted) = restored.turn_context().delegated_parent_instructions();
@@ -10972,8 +10638,9 @@ fn guardian_parent_upgrade_respects_a_retained_clear_receipt() {
     let expected = relay.snapshot.delegated_parent_instructions.clone();
     relay.snapshot.format_version = 31;
     relay.snapshot.delegated_parent_instructions.clear();
-    relay.persist_snapshot().unwrap();
-    drop(relay);
+    let legacy = relay.snapshot.clone();
+    crate::relay::test_support::export_legacy_root(relay);
+    super::journal::persist_relay_snapshot(temp.path(), &legacy).unwrap();
 
     let restored = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
     assert_eq!(expected.len(), 1);
@@ -12657,15 +12324,6 @@ fn unused_native_evidence_survives_ack_pruning_and_worker_restart() {
     relay.flush_for_clean_shutdown().unwrap();
     assert_eq!(relay.snapshot.acknowledged_through, ordinal);
     assert!(relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).is_err());
-    assert!(
-        fs::read(
-            temp.path()
-                .join(RELAY_JOURNAL_DIR)
-                .join(RELAY_ACTIVE_SEGMENT)
-        )
-        .unwrap()
-        .is_empty()
-    );
     drop(relay);
     let relay = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
     assert!(!relay.native_session_may_have_history());
@@ -13253,20 +12911,11 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
 fn startup_collects_an_acknowledged_full_active_segment_before_appending() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION, "old").unwrap();
-    let active = temp
-        .path()
-        .join(RELAY_JOURNAL_DIR)
-        .join(RELAY_ACTIVE_SEGMENT);
-    let payload = "x".repeat(64 * 1024);
-    while fs::metadata(&active).map_or(0, |metadata| metadata.len())
-        < mj_core::relay::RELAY_SEGMENT_BYTE_LIMIT
-    {
-        relay
-            .record_observation(RelayObservation::Warning {
-                message: payload.clone(),
-            })
-            .unwrap();
-    }
+    relay
+        .record_observation(RelayObservation::Warning {
+            message: "before acknowledgement".into(),
+        })
+        .unwrap();
     let frontier = relay.latest_ordinal();
     let digest = relay.latest_digest().to_owned();
     // Crash between the durable ACK and physical active-file replacement.
@@ -13288,64 +12937,6 @@ fn startup_collects_an_acknowledged_full_active_segment_before_appending() {
         events[0].observation,
         RelayObservation::SessionRestarted
     ));
-}
-
-// Hard-won: 7a9a7ec: legacy duplicate sealed files lost cleanup eligibility before a later ACK covered them.
-#[test]
-fn later_acknowledgements_collect_legacy_rewrite_duplicates_without_restarting() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "legacy").unwrap();
-    record_paged_history(&mut relay, 80);
-    let spans = relay.journal_spans.clone();
-    let sealed: Vec<_> = spans
-        .iter()
-        .filter(|span| span.path.extension().is_some_and(|ext| ext == "gz"))
-        .map(|span| span.path.clone())
-        .collect();
-    assert!(sealed.len() >= 2);
-    let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
-    let partial = spans[0].file_last_ordinal - 1;
-    let partial_digest = relay.digest_at(partial).unwrap().unwrap();
-    let frontier = relay.latest_ordinal();
-    let digest = relay.latest_digest().to_owned();
-    relay.snapshot.acknowledged_through = partial;
-    relay.snapshot.acknowledged_digest = partial_digest;
-    relay.persist_snapshot().unwrap();
-    drop(relay);
-    // A legacy rewrite installed its complete replacement active file and
-    // crashed before deleting the sealed originals it had copied.
-    let mut replacement = Vec::new();
-    for event in events {
-        serde_json::to_writer(&mut replacement, &event).unwrap();
-        replacement.push(b'\n');
-    }
-    fs::write(
-        temp.path()
-            .join(RELAY_JOURNAL_DIR)
-            .join(RELAY_ACTIVE_SEGMENT),
-        replacement,
-    )
-    .unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "current").unwrap();
-    assert_eq!(relay.journal_spans.len(), 1);
-    assert!(relay.journal_cleanup_pending);
-    assert!(sealed.iter().all(|path| path.exists()));
-    let first_end = spans[0].file_last_ordinal;
-    acknowledge_relay(&mut relay, "first-duplicate-covered", first_end);
-    relay.flush_for_clean_shutdown().unwrap();
-    assert!(!sealed[0].exists());
-    assert!(relay.journal_cleanup_pending);
-    acknowledge_relay(&mut relay, "all-duplicates-covered", frontier);
-    relay.flush_for_clean_shutdown().unwrap();
-    assert!(sealed.iter().all(|path| !path.exists()));
-    assert!(!relay.journal_cleanup_pending);
-    assert!(relay.events_after(frontier, &digest).unwrap().is_empty());
-    relay
-        .record_observation(RelayObservation::SessionRestarted)
-        .unwrap();
-    drop(relay);
-    let relay = DurableRelay::open(temp.path(), SESSION, "reopened").unwrap();
-    assert_eq!(relay.events_after(frontier, &digest).unwrap().len(), 1);
 }
 
 // Hard-won: b4985a8: SessionOpened discarded a new bridge's still-live startup form.
@@ -15146,9 +14737,7 @@ fn ack_mailbox_releases_active_lease_only_after_journal_commit() {
     let lease_id = lease_id.expect("lease created");
 
     // Pre-commit journal write failure preserves the lease so retry works.
-    relay.journal_append_fault = Some(crate::relay::journal::JournalAppendFault::PartialWrite {
-        fail_rollback: false,
-    });
+    relay.inject_commit_write_fault();
     let pre_commit_fail = relay.handle(relay_request(
         "ack-pre-commit-fail",
         RelayRequest::AckMailbox {
@@ -15165,29 +14754,15 @@ fn ack_mailbox_releases_active_lease_only_after_journal_commit() {
         std::slice::from_ref(&first)
     );
 
-    // Post-commit snapshot failure already published delivery, so the lease must clear.
-    let state_path = temp.path().join(RELAY_STATE_FILE);
-    fs::remove_file(&state_path).unwrap();
-    fs::create_dir(&state_path).unwrap();
-    let post_commit_fail = relay.handle(relay_request(
-        "ack-post-commit-fail",
+    // A retry commits delivery and releases the lease.
+    let committed = relay.handle(relay_request(
+        "ack-retry",
         RelayRequest::AckMailbox { lease_id },
     ));
-    assert!(matches!(
-        post_commit_fail.body,
-        RelayResponseBody::Error { .. }
-    ));
+    assert!(matches!(committed.body, RelayResponseBody::Ok { .. }));
     assert!(relay.snapshot.pending_mailbox_events.is_empty());
-    assert!(
-        relay
-            .snapshot
-            .delivered_mailbox_event_keys
-            .contains_key(&first.key)
-    );
     assert!(relay.active_hook_lease.is_none());
 
-    // Restoring writability lets subsequent mail drain immediately without waiting for lease timeout.
-    fs::remove_dir(&state_path).unwrap();
     let second = mailbox_fixture_event("ack-commit-second", false);
     submit_relay(
         &mut relay,

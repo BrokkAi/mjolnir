@@ -445,7 +445,8 @@ fn in_place_move_preserves_uncertain_steering_hold() {
 fn relay_state_version_28_without_in_place_move_hold_decodes_cleanly() {
     let temp = tempfile::tempdir().unwrap();
     {
-        let _relay = configured(&temp);
+        let relay = configured(&temp);
+        crate::relay::test_support::export_legacy_root(relay);
     }
     let state_path = temp.path().join(RELAY_STATE_FILE);
     let mut saved: serde_json::Value =
@@ -501,6 +502,7 @@ fn in_place_harness_restart_requires_matching_hold_and_is_idempotent_after_mark(
     relay
         .mark_in_place_harness_restarted("move-op-1", &store_id)
         .unwrap();
+    drop(relay);
     let mut reopened = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
     assert_eq!(
         reopened

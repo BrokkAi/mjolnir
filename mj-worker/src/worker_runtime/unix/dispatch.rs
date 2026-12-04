@@ -1622,7 +1622,7 @@ async fn record_runtime_event_with_startup_async(
     facts: Option<mj_core::work_facts::WorkFacts>,
     startup: Option<&mut HarnessStartup>,
 ) -> Result<RecordedRuntimeEvent> {
-    let mut flight = in_flight.clone();
+    let mut flight = std::mem::take(in_flight);
     let mut config = *configuration;
     let mut start = startup.as_deref().cloned();
     let (result, flight_out, config_out, start_out) = relay
@@ -1654,7 +1654,7 @@ fn record_runtime_event_with_startup(
     facts: Option<mj_core::work_facts::WorkFacts>,
     startup: Option<&mut HarnessStartup>,
 ) -> Result<RecordedRuntimeEvent> {
-    let mut flight = in_flight.clone();
+    let mut flight = std::mem::take(in_flight);
     let mut config = *configuration;
     let mut start = startup.as_deref().cloned();
     let (result, flight_out, config_out, start_out) = relay.write_blocking(move |relay| {
@@ -3343,9 +3343,7 @@ mod staged_reload_tests {
         super::super::super::reload_commit::commit_pending_reload(root, &pending).unwrap();
         assert!(relay.read_blocking(|state| state.committed_reload_operation().is_none()));
         // Simulate failure persisting Committed, before the WAL directory sync.
-        let state_path = root.join(RELAY_STATE_FILE);
-        std::fs::remove_file(&state_path).unwrap();
-        std::fs::create_dir(&state_path).unwrap();
+        relay.write_blocking(|r| r.inject_commit_write_fault());
         let resolution =
             reload_failure_resolution_blocking(&relay, "post-rename sync failure".into()).unwrap();
         assert!(matches!(

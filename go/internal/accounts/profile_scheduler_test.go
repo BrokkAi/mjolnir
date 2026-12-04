@@ -290,7 +290,7 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 	astra := schedulerLookup(t, ranking, candidates[1])
 	solBudget := schedulerValue(t, sol.WeeklyBudgetUsd) / 2.0
 	astraBudget := schedulerValue(t, astra.WeeklyBudgetUsd)
-	masterRatio := schedulerValue(t, sol.TasksPer200Sub) / (2.0 * schedulerValue(t, astra.TasksPer200Sub))
+	masterRatio := schedulerValue(t, sol.TasksPer200Sub) / (float64(2.0 * schedulerValue(t, astra.TasksPer200Sub)))
 	scores := prepareScoredPools(schedulerCloneCandidates(candidates), &ctx)
 	weight := func(id string) float64 { return schedulerScore(t, scores, id).weight }
 	if !(math.Abs(weight("cheap")/weight("pricey")-masterRatio) < 1e-6) {
@@ -301,8 +301,8 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 	if !(cheapUsd < defaultUsd && defaultUsd < priceyUsd) {
 		t.Fatalf("cheap %v, default %v, pricey %v", cheapUsd, defaultUsd, priceyUsd)
 	}
-	if !(math.Abs(math.Sqrt(cheapUsd*priceyUsd)-defaultUsd) < 1e-6) {
-		t.Fatalf("geometric mean %v, default %v", math.Sqrt(cheapUsd*priceyUsd), defaultUsd)
+	if !(math.Abs(math.Sqrt(float64(cheapUsd*priceyUsd))-defaultUsd) < 1e-6) {
+		t.Fatalf("geometric mean %v, default %v", math.Sqrt(float64(cheapUsd*priceyUsd)), defaultUsd)
 	}
 	single := prepareScoredPools(schedulerCloneCandidates(candidates[:1]), &ctx)
 	if !(math.Abs(solBudget/single[0].weight-defaultUsd) < 1e-6) {
@@ -316,7 +316,7 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 	for index, budget := range []float64{solBudget, astraBudget} {
 		candidate := candidates[index]
 		candidate.Quota.Windows = schedulerClaudeWindow(11, schedulerI64(now+3600), nil).Windows
-		ratio := 10.05 * budget / (200.0 * defaultUsd)
+		ratio := float64(10.05*budget) / (float64(200.0 * defaultUsd))
 		telemetry.Windows[NewWindowKey(candidate.ProfileID, *candidate.CacheIdentity, WindowKindShort5h, nil)] = WindowTelemetry{
 			FiveHourToWeeklyRatio: &ratio,
 		}
@@ -379,7 +379,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		{"straightforward", candidates[0], 0.20, 3},
 	} {
 		telemetry.CellCosts[store.NewCellCostKey(c.category, c.candidate.Model, c.candidate.Effort)] = store.CellCostObservation{
-			TotalAPIUsd: c.mean * float64(c.count),
+			TotalAPIUsd: float64(c.mean * float64(c.count)),
 			SampleCount: c.count,
 		}
 	}
@@ -389,8 +389,8 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 	}
 	scale := (1.41/benchmarks[0] + 16.0/benchmarks[1]) / 2.0
 	expected := []float64{
-		(3.0*scale*benchmarks[0] + 141.0) / 103.0,
-		(3.0*scale*benchmarks[1] + 1600.0) / 103.0,
+		(float64(float64(3.0*scale)*benchmarks[0]) + 141.0) / 103.0,
+		(float64(float64(3.0*scale)*benchmarks[1]) + 1600.0) / 103.0,
 	}
 	score := func(candidates []*ScheduledCandidate, powerRanking *PowerRankingSnapshot) []scoredPool[*ScheduledCandidate] {
 		return prepareScoredPools(schedulerCloneCandidates(candidates), &SchedulingContext{
@@ -426,9 +426,9 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 	}
 	fallbackScale := (1.41/apiBenchmarks[0] + 16.0/apiBenchmarks[1]) / 2.0
 	for index, observedMean := range []float64{1.41, 16.0} {
-		prior := fallbackScale * apiBenchmarks[index]
-		estimate := (3.0*prior + 100.0*observedMean) / 103.0
-		coldWeekly := schedulerValue(t, fallbackLookups[index].TasksPer200Sub) / (fallbackScale * weeksPerMonth)
+		prior := float64(fallbackScale * apiBenchmarks[index])
+		estimate := (float64(3.0*prior) + float64(100.0*observedMean)) / 103.0
+		coldWeekly := schedulerValue(t, fallbackLookups[index].TasksPer200Sub) / (float64(fallbackScale * weeksPerMonth))
 		weight := schedulerScore(t, fallbackScores, candidates[index].ProfileID).weight
 		if !(math.Abs(weight/coldWeekly-prior/estimate) < 1e-6) {
 			t.Fatalf("%s: weight / cold %v, prior / estimate %v", candidates[index].ProfileID, weight/coldWeekly, prior/estimate)
@@ -451,12 +451,12 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		placement    bool
 		expectedTier uint8
 	}{
-		{0.99 * expected[1], false, 3},
-		{1.01 * expected[1], false, 0},
-		{1.99 * expected[1], true, 3},
-		{2.01 * expected[1], true, 0},
+		{float64(0.99 * expected[1]), false, 3},
+		{float64(1.01 * expected[1]), false, 0},
+		{float64(1.99 * expected[1]), true, 3},
+		{float64(2.01 * expected[1]), true, 0},
 	} {
-		ratio := 0.10 * kimiBudget / c.headroomUsd
+		ratio := float64(0.10*kimiBudget) / c.headroomUsd
 		telemetry.Windows[kimiWindow] = WindowTelemetry{FiveHourToWeeklyRatio: &ratio}
 		if c.placement {
 			telemetry.RecentPlacements["kimi"] = []RecentPlacement{{
@@ -488,7 +488,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		{expected[0] + crossCategoryUsd - 0.01, 3},
 		{expected[0] + crossCategoryUsd + 0.01, 0},
 	} {
-		ratio := 0.10 * solBudget / c.headroomUsd
+		ratio := float64(0.10*solBudget) / c.headroomUsd
 		telemetry.Windows[windowKey(candidates[0])] = WindowTelemetry{FiveHourToWeeklyRatio: &ratio}
 		if tier := schedulerScore(t, score(candidates, ranking), "sol").tier; tier != c.expectedTier {
 			t.Fatalf("headroom %v: tier %d, want %d", c.headroomUsd, tier, c.expectedTier)
@@ -1392,5 +1392,99 @@ func TestGoogleActiveAccountHoldsStandbyAcrossTiersWhenReserved(t *testing.T) {
 	OrderScheduledCandidatesByDraw(&reviewerCandidates, []float64{0.5, 0.5}, &reviewerCtx)
 	if reviewerCandidates[0].ProfileID != "agy-1" {
 		t.Fatalf("reviewer %v", scheduledIDs(reviewerCandidates))
+	}
+
+	// When active agy-1 enters Tier 4 because of weekly runway velocity
+	// (still 25% remaining > 1% floor), it is NOT gone: agy-2 stays in
+	// standby and subtle spills to paid dsh rather than opening agy-2.
+	pacingTelemetry := QuotaTelemetrySnapshot{
+		ActiveGoogleProfile: schedulerText("agy-1"),
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("agy-1", "id-agy-1", WindowKindLong, schedulerText("gemini,!argon")): {
+				Trailing60mPctPerHour: 40.0,
+				HasTrailingInterval:   true,
+			},
+		},
+	}
+	pacingCtx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &pacingTelemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	agy1Hot := scheduledSub("agy-1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(25, reset, schedulerText("gemini,!argon"))}, nil, false)
+	agy1Hot.CacheIdentity = schedulerText("id-agy-1")
+	pacingCandidates := []*ScheduledCandidate{
+		agy1Hot,
+		scheduledSub("agy-2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(100, reset, schedulerText("gemini,!argon"))}, nil, false),
+		{
+			ProfileID:         "dsh",
+			Harness:           core.HarnessKindDsh,
+			Model:             "gemini-4-neon",
+			Quota:             CandidateQuota{Kind: CandidateQuotaUsagePriced},
+			MayConsumeCredits: true,
+		},
+	}
+	OrderScheduledCandidatesByDraw(&pacingCandidates, []float64{0.5, 0.5}, &pacingCtx)
+	if pacingCandidates[0].ProfileID != "dsh" {
+		t.Fatalf("weekly-runway Tier 4 on agy-1 (25%% left) must spill to paid instead of opening agy-2: %v", scheduledIDs(pacingCandidates))
+	}
+
+	// Paid spill attribution must blame active agy-1, never a standby
+	// Google sub with a lower margin.
+	standbyLower := scheduledSub("agy-2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(1, reset, schedulerText("gemini,!argon"))}, nil, false)
+	standbyLower.CacheIdentity = schedulerText("id-agy-2")
+	agy1HotAgain := scheduledSub("agy-1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(25, reset, schedulerText("gemini,!argon"))}, nil, false)
+	agy1HotAgain.CacheIdentity = schedulerText("id-agy-1")
+	spillCandidates := []*ScheduledCandidate{
+		agy1HotAgain,
+		standbyLower,
+		{
+			ProfileID:         "dsh",
+			Harness:           core.HarnessKindDsh,
+			Model:             "gemini-4-neon",
+			Quota:             CandidateQuota{Kind: CandidateQuotaUsagePriced},
+			MayConsumeCredits: true,
+		},
+	}
+	spillDecision := OrderScheduledCandidatesByDrawWithDecision(&spillCandidates, []float64{0.5, 0.5}, &pacingCtx)
+	if spillDecision == nil {
+		t.Fatal("decision")
+	}
+	if spillCandidates[0].ProfileID != "dsh" {
+		t.Fatalf("spill %v", scheduledIDs(spillCandidates))
+	}
+	if spillDecision.BindingProfile == nil || *spillDecision.BindingProfile != "agy-1" {
+		t.Fatalf("paid spill must report the active Google sub, not a standby sub: %v", spillDecision.BindingProfile)
+	}
+
+	// Across a daemon restart (`active_google_profile == None`), the active
+	// Google subscription is reconstructed from durable recent placements
+	// even when another subscription has a lower quota reading.
+	restartTelemetry := QuotaTelemetrySnapshot{RecentPlacements: map[string][]RecentPlacement{
+		"agy-2": {{Category: "reviewer", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now - 120}},
+		"agy-1": {{Category: "reviewer", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now - 600}},
+	}}
+	restartCtx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("reviewer"),
+		Telemetry:    &restartTelemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	restartCandidates := []*ScheduledCandidate{
+		scheduledSub("agy-1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(40, reset, schedulerText("gemini,!argon"))}, nil, false),
+		scheduledSub("agy-2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(80, reset, schedulerText("gemini,!argon"))}, nil, false),
+	}
+	OrderScheduledCandidatesByDraw(&restartCandidates, []float64{0.5}, &restartCtx)
+	if restartCandidates[0].ProfileID != "agy-2" {
+		t.Fatalf("post-restart draw must reconstruct the most recently placed Google sub: %v", scheduledIDs(restartCandidates))
 	}
 }

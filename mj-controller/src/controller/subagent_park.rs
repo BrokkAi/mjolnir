@@ -1314,10 +1314,7 @@ pub(in crate::controller) mod tests {
                 .unwrap()
                 .is_none()
         );
-        let snapshot: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-            &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-        )
-        .unwrap();
+        let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(root.path()).unwrap();
         assert_eq!(
             snapshot.active_prompt.unwrap().command_id,
             "seed-running-prompt"
@@ -2025,11 +2022,8 @@ pub(in crate::controller) mod tests {
             .unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE))
+                if mj_worker::stand_in_relay::read_relay_snapshot(root.path())
                     .ok()
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<mj_core::relay::RelaySnapshot>(&bytes).ok()
-                    })
                     .is_some_and(|snapshot| snapshot.active_prompt.is_some())
                 {
                     break;
@@ -2063,10 +2057,7 @@ pub(in crate::controller) mod tests {
             .unwrap()
             .target
             .unwrap();
-        let snapshot: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-            &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-        )
-        .unwrap();
+        let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(root.path()).unwrap();
         assert_eq!(
             snapshot.active_prompt.unwrap().command_id,
             "seed-running-prompt"

@@ -250,7 +250,7 @@ func antigravityUsageParse(bytes []byte) ([]client.QuotaWindow, error) {
 			// Only a provider-reported zero means the pool is exhausted.
 			var percent uint8
 			if remaining != 0 {
-				percent = saturatingU8(math.Max(math.Round(remaining*100), 1))
+				percent = saturatingU8(math.Max(math.Round(float64(remaining*100)), 1))
 			}
 			for _, earlier := range buckets {
 				if earlier.pool == pool && earlier.label == label {

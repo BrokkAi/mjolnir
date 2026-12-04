@@ -187,7 +187,7 @@ func EffectiveWeeklyBudgetUsd(weeklyBudgetUsd *float64, pEff float64, planUsdPer
 	if usable(&pEff) {
 		scale = pEff / planPrice
 	}
-	effectiveBudget := *weeklyBudgetUsd * scale
+	effectiveBudget := float64(*weeklyBudgetUsd * scale)
 	if !usable(&effectiveBudget) {
 		return nil
 	}
@@ -201,7 +201,7 @@ func MeanBurnWeeklyPct(meanAPIUsd float64, weeklyBudgetUsd *float64, pEff float6
 	if budget == nil {
 		return 0
 	}
-	return schedulerMax(100*meanAPIUsd / *budget, 0)
+	return schedulerMax(float64(100*meanAPIUsd) / *budget, 0)
 }
 
 // MeanBurnForWindowPct converts a weekly percentage burn into a 5-hour
@@ -214,7 +214,7 @@ func MeanBurnForWindowPct(meanAPIUsd float64, windowKind WindowKind, weeklyBudge
 		return weeklyPct
 	}
 	if ratio := fiveHourToWeeklyRatio; ratio != nil && !math.IsInf(*ratio, 0) && !math.IsNaN(*ratio) && *ratio > 0 {
-		return weeklyPct * *ratio
+		return float64(weeklyPct * *ratio)
 	}
 	return 0
 }
@@ -536,7 +536,7 @@ func normalizedCellEffort(effort *string) *string {
 // `100.0 - remaining_percent`.
 func windowUsedPct(window *client.QuotaWindow) (float64, bool) {
 	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
-		return min(max(100*float64(*window.Used)/float64(*window.Limit), 0), 100), true
+		return min(max(float64(100*float64(*window.Used))/float64(*window.Limit), 0), 100), true
 	}
 	if window.RemainingPercent != nil {
 		return min(max(100-float64(*window.RemainingPercent), 0), 100), true
@@ -1069,7 +1069,7 @@ func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading 
 			intervals = append(intervals, measuredInterval{
 				start:   start,
 				end:     end,
-				usedPct: used * float64(end-start) / float64(cur.ts-from),
+				usedPct: float64(used*float64(end-start)) / float64(cur.ts-from),
 			})
 		}
 	}
@@ -1097,7 +1097,7 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		return WeeklyConsumption{}, 0, false
 	}
 	return WeeklyConsumption{
-		BasisPoints: uint64(math.Round(consumedPct * 100)),
+		BasisPoints: uint64(math.Round(float64(consumedPct * 100))),
 		Partial:     covered < duration,
 	}, covered, true
 }
@@ -1496,9 +1496,9 @@ func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[str
 				continue
 			}
 			fraction := float64(overlap) / 3600.0
-			pricedUsd += bucket.PricedUsd * fraction
-			pricedTurns += float64(bucket.PricedTurns) * fraction
-			unpricedTurns += float64(bucket.UnpricedTurns) * fraction
+			pricedUsd += float64(bucket.PricedUsd * fraction)
+			pricedTurns += float64(float64(bucket.PricedTurns) * fraction)
+			unpricedTurns += float64(float64(bucket.UnpricedTurns) * fraction)
 		}
 		inputs = append(inputs, EmpiricalBudgetInput{
 			ProviderName:    providerName,
@@ -1562,6 +1562,11 @@ type pendingReservation struct {
 	profileID string
 	placement RecentPlacement
 	decision  *PlacementDecision
+	// googleProfile is the provisional Google subscription profile claimed
+	// by this in-flight draw. Concurrent draws see it immediately;
+	// abandoning the reservation without Commit rolls back automatically to
+	// committedGoogleProfile.
+	googleProfile *string
 }
 
 type quotaTelemetryStoreInner struct {
@@ -1574,11 +1579,37 @@ type quotaTelemetryStoreInner struct {
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	roleDemand        RoleDemandCache
 	weeklyReserves    *CrossRoleReservePlan
-	// activeGoogleProfile is Rust's `active_google_profile`.
-	activeGoogleProfile *string
-	nextReservationID   uint64
-	inFlight            map[uint64]pendingReservation
-	committedPending    map[committedPlacementKey]profilePlacement
+	// committedGoogleProfile is the last committed Google subscription
+	// `(reservation_id, profile_id)`. Storing the monotonic reservation ID
+	// prevents an older in-flight reservation from eclipsing or
+	// overwriting a newer committed rollover.
+	committedGoogleProfile *committedGoogleProfile
+	nextReservationID      uint64
+	inFlight               map[uint64]pendingReservation
+	committedPending       map[committedPlacementKey]profilePlacement
+}
+
+// committedGoogleProfile is Rust's `(u64, String)` committed latch.
+type committedGoogleProfile struct {
+	reservationID uint64
+	profileID     string
+}
+
+// activeGoogleProfile is the newest in-flight reservation's provisional
+// Google profile that is newer than the committed latch, else the
+// committed one.
+func (i *quotaTelemetryStoreInner) activeGoogleProfile() *string {
+	ids := slices.Sorted(maps.Keys(i.inFlight))
+	for index := len(ids) - 1; index >= 0; index-- {
+		profile := i.inFlight[ids[index]].googleProfile
+		if profile != nil && (i.committedGoogleProfile == nil || ids[index] > i.committedGoogleProfile.reservationID) {
+			return cloneOptionalString(profile)
+		}
+	}
+	if i.committedGoogleProfile == nil {
+		return nil
+	}
+	return cloneOptionalString(&i.committedGoogleProfile.profileID)
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
@@ -1628,7 +1659,7 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		CategoryStats:       categoryStats,
 		CellCosts:           maps.Clone(i.cellCosts),
 		WeeklyReserves:      i.weeklyReserves,
-		ActiveGoogleProfile: cloneOptionalString(i.activeGoogleProfile),
+		ActiveGoogleProfile: i.activeGoogleProfile(),
 	}
 }
 
@@ -1688,6 +1719,9 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 			}
 			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
 		}
+	}
+	if pending.googleProfile != nil && (r.store.inner.committedGoogleProfile == nil || r.reservationID > r.store.inner.committedGoogleProfile.reservationID) {
+		r.store.inner.committedGoogleProfile = &committedGoogleProfile{reservationID: r.reservationID, profileID: *pending.googleProfile}
 	}
 	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}
 	key := committedPlacementKey{profileID: entry.profileID}
@@ -1842,13 +1876,14 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 		return nil, nil
 	}
 	first := (*candidates)[0].AsScheduledCandidate()
-	// Latch the active Google subscription under the store write lock so
-	// concurrent, cross-scope, and cross-role draws keep draining the same
-	// subscription until it is gone (cautious Google TOS interpretation;
-	// hopefully temporary if Google's TOS clarifies).
+	// Tentatively bind the chosen Google subscription to this in-flight
+	// reservation so concurrent draws share it, an abandoned reservation
+	// rolls back on release, and Commit updates committedGoogleProfile
+	// monotonically by reservation ID.
+	var googleProfile *string
 	if first.Harness == core.HarnessKindAntigravity && (decision == nil || decision.ChosenTier != 2) {
-		profileID := first.ProfileID
-		s.inner.activeGoogleProfile = &profileID
+		chosenID := first.ProfileID
+		googleProfile = &chosenID
 	}
 	reservationID := s.inner.nextReservationID
 	if s.inner.nextReservationID != math.MaxUint64 {
@@ -1865,7 +1900,8 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 			Effort:                cloneOptionalString(first.Effort),
 			CreatedAtEpochSeconds: nowSeconds,
 		},
-		decision: decision,
+		decision:      decision,
+		googleProfile: googleProfile,
 	}
 	return &PlacementReservation{store: s, reservationID: reservationID}, nil
 }
@@ -2036,7 +2072,7 @@ func buildStampedProjections(snapshot *QuotaTelemetrySnapshot, reports []QuotaPr
 			}
 			var exhaustion *int64
 			if observed != nil && *observed > 0 && pace != nil && *pace > 1 {
-				value := core.SaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(remaining / *observed * 3600.0)))
+				value := core.SaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(float64(remaining / *observed * 3600.0))))
 				exhaustion = &value
 			}
 			if exhaustion != nil && *exhaustion <= now {

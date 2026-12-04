@@ -756,7 +756,7 @@ func (r *RetainedContainer) ApplySettings(applied []core.AdditionalMount, change
 			if err != nil {
 				return err
 			}
-			nanos := cpus * 1e9
+			nanos := float64(cpus * 1e9)
 			if !(nanos >= 0 && nanos < float64(math.MaxInt64)) {
 				return fmt.Errorf("invalid container CPU limit %s", core.RustDebugString(*template.CPUs))
 			}
