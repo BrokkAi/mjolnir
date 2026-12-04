@@ -10269,7 +10269,7 @@ for line in sys.stdin:
         res = {"protocolVersion": 1}
     elif req["method"] == "session/new":
         Path("mcp.json").write_text(json.dumps(req["params"]["mcpServers"]))
-        res = {"sessionId": "reload-tools", "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
+        res = {"sessionId": "reload-tools", "configOptions": [{"id":"model", "name":"Model", "category":"model", "type":"select", "currentValue":"m:minimax:MiniMax-M4:v:", "options":[{"value":"m:minimax:MiniMax-M4:v:","name":"M4"},{"value":"m:minimax:MiniMax-M4:v:thinking","name":"M4 · thinking"}]}], "modes": {"currentModeId": "agent", "availableModes": [{"id": "auto", "name": "Auto"}, {"id": "agent", "name": "Agent"}, {"id": "default", "name": "Default"}, {"id": "bypassPermissions", "name": "Bypass"}]}}
     else:
         res = {}
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
@@ -10285,6 +10285,7 @@ for line in sys.stdin:
     let mut socket = worker_socket(SubagentMcpRole::Parent);
     socket.review_tools = true;
     socket.profile_registration = true;
+    socket.path = temp.path().join("mcp.sock");
     spec.subagent_mcp_socket = Some(socket.clone());
     let (commands, receiver) = mpsc::channel(8);
     let (events, mut event_rx) = mpsc::channel(32);
@@ -10295,6 +10296,7 @@ for line in sys.stdin:
         HarnessKind::Claude,
         HarnessKind::Antigravity,
         HarnessKind::Codex,
+        HarnessKind::Mcode,
     ] {
         if harness != HarnessKind::Claude {
             let mut config =
@@ -10327,20 +10329,29 @@ for line in sys.stdin:
                 })
                 .await
                 .unwrap();
-            assert!(matches!(
-                tokio::time::timeout(crate::test_support::IO_TIMEOUT, resolution)
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                ReloadResolution::Started
-            ));
+            let result = tokio::time::timeout(crate::test_support::IO_TIMEOUT, resolution)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(result, ReloadResolution::Started),
+                "{harness:?}: {result:?}"
+            );
         }
         loop {
             let event = tokio::time::timeout(crate::test_support::IO_TIMEOUT, event_rx.recv())
                 .await
                 .unwrap()
                 .unwrap();
-            if matches!(event, RuntimeEvent::SessionConfigured { .. }) {
+            if let RuntimeEvent::SessionConfigured { config_options } = event {
+                let choices = session_config_choices(&config_options, "model");
+                if harness == HarnessKind::Mcode {
+                    assert_eq!(choices[0].name, "M4 · default");
+                    assert_eq!(choices[1].name, "M4");
+                } else {
+                    assert_eq!(choices[0].name, "M4");
+                    assert_eq!(choices[1].name, "M4 · thinking");
+                }
                 break;
             }
         }
@@ -10355,7 +10366,7 @@ for line in sys.stdin:
                 .find(|s| s["name"] == name);
             assert_eq!(
                 server.is_some(),
-                harness == HarnessKind::Antigravity,
+                matches!(harness, HarnessKind::Antigravity | HarnessKind::Mcode),
                 "{servers}"
             );
             if harness == HarnessKind::Antigravity {

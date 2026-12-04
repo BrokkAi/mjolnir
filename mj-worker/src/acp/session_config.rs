@@ -239,15 +239,6 @@ pub(super) fn resolve_selector_value(
     key: &str,
     value: &str,
 ) -> Result<Option<String>> {
-    // Look names up in the list the worker publishes, so a name the user
-    // picked from it selects the same value.
-    let published;
-    let options = if harness == HarnessKind::Mcode {
-        published = super::mcode_published_options(options)?;
-        &published[..]
-    } else {
-        options
-    };
     let option = find_session_config_option(options, key)
         .with_context(|| mj_core::acp::missing_config_selector_refusal(Some(harness), key))?;
     if select_contains(&option.kind, value) {
@@ -345,6 +336,7 @@ pub(super) async fn set_session_config(
     // worse than a stale value, so the catalogue in hand stays.
     if !response.config_options.is_empty() {
         *options = response.config_options;
+        normalize_config_options(harness, options)?;
     }
     if resolved.is_none() && lands_on_the_default_model(options, &option_id, &sent) {
         // claude-agent-acp resolves full model ids, but its fuzzy last resort
@@ -370,6 +362,7 @@ pub(super) async fn set_session_config(
                 })?;
             if !restored.config_options.is_empty() {
                 *options = restored.config_options;
+                normalize_config_options(harness, options)?;
             }
             adopt_requested_value(options, &option_id, Some(DEFAULT_MODEL_VALUE), previous);
         }
@@ -585,6 +578,7 @@ async fn select_confirmed(
         .await
         .with_context(|| format!("select required ACP {label} {desired}"))?;
     *config_options = response.config_options;
+    normalize_config_options(harness, config_options)?;
     // Codex and Kimi answer with the configuration they held before the
     // change (see `adopt_requested_value`). Every other harness must confirm
     // the value it now runs, since acknowledging one mode while running in

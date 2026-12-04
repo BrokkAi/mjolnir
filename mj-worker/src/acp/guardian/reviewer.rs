@@ -1008,6 +1008,7 @@ impl ReviewerHost {
         };
         self.replies.open(&session.id.to_string());
         let mut options = created.config_options.unwrap_or_default();
+        normalize_config_options(spec.harness, &mut options)?;
         let mut modes = created.modes;
         // The reviewed session's policy, so whatever would ask there asks
         // here and is refused.

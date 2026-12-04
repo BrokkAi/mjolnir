@@ -316,6 +316,7 @@ for line in sys.stdin:
         result = {'configOptions':options()}
     elif method == 'session/prompt':
         assert (model, effort) in [('m:minimax:MiniMax-M4:v:', 'default'), ('m:minimax:MiniMax-M4:v:thinking', 'high')]
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'config_option_update','configOptions':options()}}}), flush=True)
         print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ok'}}}}), flush=True)
         result = {'stopReason':'end_turn'}
     else: result = {}
@@ -342,11 +343,24 @@ for line in sys.stdin:
     };
     assert_eq!(reported(&options, "model"), "m:minimax:MiniMax-M4:v:");
     prompt(&commands, "restored").await;
+    let mut saw_update = false;
     loop {
-        if matches!(next(&mut events).await, RuntimeEvent::PromptFinished { .. }) {
-            break;
+        match next(&mut events).await {
+            RuntimeEvent::SessionUpdate { update }
+                if update["sessionUpdate"] == "config_option_update" =>
+            {
+                assert_eq!(
+                    update["configOptions"][0]["options"][0]["name"],
+                    "M4 · default"
+                );
+                assert_eq!(update["configOptions"][0]["options"][1]["name"], "M4");
+                saw_update = true;
+            }
+            RuntimeEvent::PromptFinished { .. } => break,
+            _ => {}
         }
     }
+    assert!(saw_update);
     let choices = session_config_choices(&options, "model");
     let names = choices
         .iter()
@@ -366,6 +380,7 @@ for line in sys.stdin:
     // Selecting by the published name picks the same value as resolution.
     let options = set_config(&commands, &mut events, "model", "M4").await;
     assert_eq!(reported(&options, "model"), offer.value);
+    assert_eq!(session_config_choices(&options, "model")[1].name, "M4");
     assert!(
         session_config_choices(&options, "effort")
             .iter()

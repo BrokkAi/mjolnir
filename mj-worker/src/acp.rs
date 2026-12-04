@@ -433,24 +433,7 @@ pub(crate) async fn run_with_guardian(
     shutdown: tokio_util::sync::CancellationToken,
     guardian_endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
 ) -> Result<()> {
-    let result = if spec.harness == HarnessKind::Mcode {
-        let (raw_events, mut incoming) = mpsc::channel(128);
-        let forward = async {
-            while let Some(mut event) = incoming.recv().await {
-                project_mcode_event(&mut event)?;
-                emit_runtime_event(&events, event).await?;
-            }
-            Ok::<(), anyhow::Error>(())
-        };
-        let (result, forwarded) = tokio::join!(
-            run_inner(spec, requests, raw_events, shutdown, guardian_endpoint),
-            forward
-        );
-        forwarded?;
-        result
-    } else {
-        run_inner(spec, requests, events.clone(), shutdown, guardian_endpoint).await
-    };
+    let result = run_inner(spec, requests, events.clone(), shutdown, guardian_endpoint).await;
     if let Err(error) = &result {
         emit_runtime_event(
             &events,
@@ -469,8 +452,8 @@ pub(crate) async fn run_with_guardian(
 // an effort option, and "M4 · thinking", which carries one. Name the thinking
 // entry after the model so "m4" with an effort resolves to it, as MiniMax
 // Code's own /model does, and keep the plain entry as "M4 · default". Every
-// value stays offered. The published stream and selector lookup by name both
-// use these names; the values sent to MiniMax Code are unchanged.
+// value stays offered. Normalize on receipt so every consumer sees the same
+// names; the values sent to MiniMax Code are unchanged.
 fn name_mcode_model_variants(options: &mut serde_json::Value) {
     let Some(options) = options.as_array_mut() else {
         return;
@@ -510,31 +493,15 @@ fn name_mcode_model_variants(options: &mut serde_json::Value) {
     }
 }
 
-/// MiniMax Code's options as the worker publishes them.
-pub(super) fn mcode_published_options(
-    options: &[SessionConfigOption],
-) -> Result<Vec<SessionConfigOption>> {
-    let mut value = serde_json::to_value(options)?;
-    name_mcode_model_variants(&mut value);
-    Ok(serde_json::from_value(value)?)
-}
-
-fn project_mcode_event(event: &mut RuntimeEvent) -> Result<()> {
-    match event {
-        RuntimeEvent::SessionConfigured { config_options }
-        | RuntimeEvent::ConfigApplied { config_options, .. }
-        | RuntimeEvent::SessionModeApplied { config_options, .. } => {
-            *config_options = mcode_published_options(config_options)?;
-        }
-        RuntimeEvent::SessionUpdate { update }
-            if update.get("sessionUpdate").and_then(|v| v.as_str())
-                == Some("config_option_update") =>
-        {
-            if let Some(options) = update.get_mut("configOptions") {
-                name_mcode_model_variants(options);
-            }
-        }
-        _ => {}
+/// Normalize the current bridge's options at every ACP ingress.
+fn normalize_config_options(
+    harness: HarnessKind,
+    options: &mut Vec<SessionConfigOption>,
+) -> Result<()> {
+    if harness == HarnessKind::Mcode {
+        let mut value = serde_json::to_value(&*options)?;
+        name_mcode_model_variants(&mut value);
+        *options = serde_json::from_value(value)?;
     }
     Ok(())
 }

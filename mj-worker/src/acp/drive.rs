@@ -304,6 +304,11 @@ where
                         }
                     },
                 };
+                if let SessionUpdate::ConfigOptionUpdate(config) = &mut update {
+                    normalize_config_options(notification_harness, &mut config.config_options)
+                        .map_err(|error| agent_client_protocol::Error::internal_error()
+                            .data(serde_json::Value::String(format!("normalize ACP config options: {error:#}"))))?;
+                }
                 if !notification_live_history_enabled.load(Ordering::Acquire) {
                     if !session_update_is_session_state(&update) {
                         return Ok(());
