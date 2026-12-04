@@ -77,10 +77,17 @@ impl Controller {
     pub(in crate::controller) fn prepare_mirror_archive(
         &self,
         record: &SessionRecord,
-        generation: &crate::database::SessionMirrorRecord,
+        selection: &crate::controller::resume::RestoreSelection,
         _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<PreparedMirrorArchive> {
-        let manifest = crate::controller::resume::verify_published_mirror(&record.id, generation)?;
+        let crate::controller::resume::RestoreSource::Mirror(generation) = &selection.source else {
+            anyhow::bail!("selected recovery copy is not a mirror");
+        };
+        let verified = selection
+            .mirror
+            .as_ref()
+            .context("selected mirror was not verified")?;
+        let manifest = verified.manifest();
         let layout = mj_core::config::DataLayout::current();
         let session_dir = layout.session_mirror_build_dir(&record.id, "");
         let prepared = crate::controller::resume::mirror_canonical::prepare_mirror_canonical(
@@ -111,9 +118,8 @@ impl Controller {
             primary_repository: primary,
         };
         let frontier = prepared.canonical.event_frontier;
-        let archive = mj_checkpoint::mirror::synthesize_mirror_archive(
-            &session_dir,
-            &manifest,
+        let archive = mj_checkpoint::mirror::synthesize_verified_mirror_archive(
+            verified,
             prepared.canonical,
             session,
             target,

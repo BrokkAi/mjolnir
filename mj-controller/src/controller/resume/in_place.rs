@@ -30,6 +30,7 @@ struct InPlaceRestorePlan {
     verified_archive: super::VerifiedResumeArchive,
     _transient_archive: Option<mj_checkpoint::mirror::TransientArchive>,
     mirror_mailbox: Option<(mj_core::archive::CanonicalMailbox, u64)>,
+    resume_notices: Vec<String>,
     profile: mj_core::config::HarnessProfile,
     native_continuity: bool,
     retain_native: bool,
@@ -201,6 +202,7 @@ impl Controller {
                 verified_archive,
                 _transient_archive,
                 mirror_mailbox,
+                resume_notices,
                 profile,
                 native_continuity,
                 retain_native,
@@ -347,7 +349,7 @@ impl Controller {
                         move_transfer: None,
                         utility_handoff,
                         projection_build,
-                        resume_notices: Vec::new(),
+                        resume_notices,
                         include_in_place_subagents,
                         // EC2-only, and in-place eligibility requires unchanged
                         // attached resources, so they are already on the instance.
@@ -420,20 +422,45 @@ impl Controller {
         };
         let mut transient_archive = None;
         let mut mirror_mailbox = None;
-        let source = match restart_intent
+        let handoff = restart_intent
             .as_ref()
-            .and_then(|intent| intent.handoff.as_ref())
-        {
-            Some(checkpoint) => super::RestoreSource::LegacyArchive(checkpoint.clone()),
-            None => super::select_restore_source(previous, &self.config)?.into_source()?,
+            .and_then(|intent| intent.handoff.as_ref());
+        let mut selection = if handoff.is_none() {
+            Some(super::select_restore_source(previous, &self.config)?)
+        } else {
+            None
         };
+        let source = match handoff {
+            Some(checkpoint) => super::RestoreSource::LegacyArchive(checkpoint.clone()),
+            None => selection.as_mut().expect("selection exists").source.clone(),
+        };
+        if matches!(source, super::RestoreSource::None)
+            && let Some(selection) = &selection
+            && !selection.failures.is_empty()
+        {
+            anyhow::bail!(
+                "no recovery copy verifies: {}",
+                selection.failures.join("; ")
+            );
+        }
         let verified_archive = match source {
             super::RestoreSource::LegacyArchive(checkpoint) => {
-                verify_resume_checkpoint(session_id, &checkpoint)?
+                match selection
+                    .as_mut()
+                    .and_then(|selection| selection.archive.take())
+                {
+                    Some(verified) => verified,
+                    None => verify_resume_checkpoint(session_id, &checkpoint)?,
+                }
             }
             super::RestoreSource::Mirror(generation) => {
-                let prepared =
-                    self.prepare_mirror_archive(previous, &generation, sync_exclusion)?;
+                let prepared = self.prepare_mirror_archive(
+                    previous,
+                    selection
+                        .as_ref()
+                        .context("selected mirror was not verified")?,
+                    sync_exclusion,
+                )?;
                 let metadata = mj_core::state::CheckpointMetadata {
                     archive_path: prepared.archive.path.clone(),
                     sha256: prepared.archive.sha256.clone(),
@@ -549,10 +576,29 @@ impl Controller {
                 )
             })?;
         let previous_profile_root = removable_profile_root(&backend, session_id, source_profile);
+        let resume_notices = selection
+            .as_ref()
+            .filter(|_| {
+                matches!(
+                    mode,
+                    InPlaceRestoreMode::LegacyRecovery {
+                        restore_repositories: true
+                    }
+                )
+            })
+            .filter(|selection| !selection.missing_repositories.is_empty())
+            .map(|selection| {
+                vec![format!(
+                    "The recovery copy did not restore these repositories: {}.",
+                    selection.missing_repositories.join(", ")
+                )]
+            })
+            .unwrap_or_default();
         Ok(InPlaceRestorePlan {
             verified_archive,
             _transient_archive: transient_archive,
             mirror_mailbox,
+            resume_notices,
             profile,
             native_continuity,
             retain_native,

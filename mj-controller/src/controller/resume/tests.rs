@@ -726,12 +726,12 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
         config
             .bundles
             .insert(session.bundle_id.clone(), local_bundle(checkout.path()));
-        session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
-            archive_path: checkout.path().join("unused.hel.zip"),
-            sha256: "a".repeat(64),
-            created_at: "2026-09-14T00:00:00Z".into(),
-            event_frontier: 3,
-        }));
+        let archive_directory = tempfile::tempdir().unwrap();
+        session.checkpoint = Some(Box::new(write_checkpoint_gate_archive(
+            archive_directory.path(),
+            &session.id,
+            3,
+        )));
         let session_id = session.id.clone();
         let controller = Controller {
             config,
@@ -1030,7 +1030,7 @@ async fn raw_in_place_preflight_does_not_require_its_synthetic_bundle() {
     let ResumeRepositorySourcePreflight::Ready(receipt) = preflight else {
         panic!("raw in-place resume unexpectedly needs a repository replacement");
     };
-    assert!(controller.repository_source_receipt_is_current(session_id, &receipt));
+    assert!(controller.repository_source_receipt_is_current(session_id, &receipt, None));
 }
 
 #[test]
@@ -1265,7 +1265,7 @@ fn repository_preflight_checks_independent_sources_concurrently_and_receipts_are
     let ResumeRepositorySourcePreflight::Ready(receipt) = preflight else {
         panic!("expected repository source receipt");
     };
-    assert!(controller.repository_source_receipt_is_current(session_id, &receipt));
+    assert!(controller.repository_source_receipt_is_current(session_id, &receipt, None));
 
     controller
         .config
@@ -1275,7 +1275,7 @@ fn repository_preflight_checks_independent_sources_concurrently_and_receipts_are
         .unwrap()
         .repositories[0]
         .local = Some(PathBuf::from("/different-origin"));
-    assert!(!controller.repository_source_receipt_is_current(session_id, &receipt));
+    assert!(!controller.repository_source_receipt_is_current(session_id, &receipt, None));
 }
 
 #[test]

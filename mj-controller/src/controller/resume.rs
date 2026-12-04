@@ -262,22 +262,21 @@ pub(super) fn destination_settings(
 pub(super) fn verify_published_mirror(
     session_id: &str,
     generation: &crate::database::SessionMirrorRecord,
-) -> Result<mj_checkpoint::mirror::Manifest> {
+) -> Result<mj_checkpoint::mirror::VerifiedPublishedMirror> {
     let manifest = serde_json::from_str(&generation.manifest_json)
         .context("decode published mirror manifest")?;
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
-    mj_checkpoint::mirror::validate_published_files(&directory, &manifest)
-        .context("verify published mirror files")?;
-    Ok(manifest)
+    mj_checkpoint::mirror::VerifiedPublishedMirror::verify(directory, manifest)
+        .context("verify published mirror files")
 }
 
 /// A verified recovery copy, its repository coverage, and rejected candidates.
-#[allow(dead_code)] // Consumed by the subsequent cleanup and Resume steps.
 pub(super) struct RestoreSelection {
     pub source: RestoreSource,
     pub missing_repositories: Vec<String>,
     pub failures: Vec<String>,
     pub archive: Option<VerifiedResumeArchive>,
+    pub mirror: Option<mj_checkpoint::mirror::VerifiedPublishedMirror>,
 }
 
 impl RestoreSelection {
@@ -330,6 +329,7 @@ pub(super) fn select_restore_source(
                 RestoreSource::LegacyArchive(archive.clone()),
                 missing,
                 Some(verified),
+                None,
             )),
             Err(error) => failures.push(format!(
                 "archive {}: {error:#}",
@@ -339,26 +339,31 @@ pub(super) fn select_restore_source(
     }
     if let Some(mirror) = crate::database::load_published_generation(&session.id)? {
         let result = (|| -> Result<_> {
-            verify_published_mirror(&session.id, &mirror)?;
+            let verified = verify_published_mirror(&session.id, &mirror)?;
             let missing = mirror_missing_repositories(session, config, &mirror)?;
             let time = chrono::DateTime::parse_from_rfc3339(&mirror.published_at)
                 .context("invalid mirror publication time")?;
-            Ok((time, missing))
+            Ok((time, missing, verified))
         })();
         match result {
-            Ok((time, missing)) => {
-                candidates.push((time, RestoreSource::Mirror(mirror), missing, None))
-            }
+            Ok((time, missing, verified)) => candidates.push((
+                time,
+                RestoreSource::Mirror(mirror),
+                missing,
+                None,
+                Some(verified),
+            )),
             Err(error) => failures.push(format!("mirror {}: {error:#}", mirror.build_dir)),
         }
     }
     candidates.sort_by(|a, b| a.2.is_empty().cmp(&b.2.is_empty()).then(a.0.cmp(&b.0)));
-    if let Some((_, source, missing_repositories, archive)) = candidates.pop() {
+    if let Some((_, source, missing_repositories, archive, mirror)) = candidates.pop() {
         return Ok(RestoreSelection {
             source,
             missing_repositories,
             failures,
             archive,
+            mirror,
         });
     }
     Ok(RestoreSelection {
@@ -366,6 +371,7 @@ pub(super) fn select_restore_source(
         missing_repositories: Vec::new(),
         failures,
         archive: None,
+        mirror: None,
     })
 }
 
@@ -629,6 +635,25 @@ impl Controller {
         github_token: Option<&str>,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<ResumeRepositorySourcePreflight> {
+        self.preflight_repository_sources_with_source(
+            session_id,
+            target_id,
+            describe_conversion,
+            github_token,
+            executor,
+            None,
+        )
+    }
+
+    fn preflight_repository_sources_with_source(
+        &self,
+        session_id: &str,
+        target_id: &str,
+        describe_conversion: bool,
+        github_token: Option<&str>,
+        executor: &(impl CommandExecutor + Sync),
+        selected: Option<&RestoreSource>,
+    ) -> Result<ResumeRepositorySourcePreflight> {
         let session = self
             .state
             .sessions
@@ -639,14 +664,18 @@ impl Controller {
         {
             return Ok(ResumeRepositorySourcePreflight::Ready(receipt));
         }
-        let source = select_restore_source(session, &self.config)?.into_source()?;
+        let source = match selected {
+            Some(source) => source.clone(),
+            None => select_restore_source(session, &self.config)?.into_source()?,
+        };
         self.ensure_mirror_session_owned(&source, session_id)?;
         if let RestoreSource::Mirror(generation) = &source {
             let checkout = self.state.checkout(session_id)?;
             let plan =
                 resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
                     .map_err(|reason| anyhow::anyhow!(reason))?;
-            let manifest = verify_published_mirror(session_id, generation)?;
+            let manifest: mj_checkpoint::mirror::Manifest =
+                serde_json::from_str(&generation.manifest_json)?;
             let session_dir =
                 mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
             validate_mirror_git_preflight(&session_dir, &manifest)?;
@@ -853,15 +882,20 @@ impl Controller {
         &self,
         session_id: &str,
         receipt: &ResumeRepositorySourceReceipt,
+        selected: Option<&RestoreSource>,
     ) -> bool {
         let Some(session) = self.state.sessions.get(session_id) else {
             return false;
         };
         if receipt.session_id != session_id
             || receipt.bundle_id != session.bundle_id
-            || select_restore_source(session, &self.config)
-                .ok()
-                .and_then(|selection| selection.into_source().ok())
+            || selected
+                .cloned()
+                .or_else(|| {
+                    select_restore_source(session, &self.config)
+                        .ok()
+                        .and_then(|selection| selection.into_source().ok())
+                })
                 .and_then(|source| source.id())
                 .map(|id| id.receipt_key())
                 .as_ref()
@@ -2561,7 +2595,11 @@ impl Controller {
         if let Some(checkpoint) = move_operation.as_deref().and_then(|operation| operation.checkpoint.as_ref()) {
             source_record.checkpoint = Some(Box::new(checkpoint.clone()));
         }
-        let selected_source = select_restore_source(&source_record, &self.config)?.into_source()?;
+        let mut selection = select_restore_source(&source_record, &self.config)?;
+        if matches!(selection.source, RestoreSource::None) && !selection.failures.is_empty() {
+            bail!("no recovery copy verifies: {}", selection.failures.join("; "));
+        }
+        let selected_source = selection.source.clone();
         if let Some(receipt) = repository_preflight.as_ref()
             && !receipt.checkpoint_sha256.is_empty()
             && selected_source.id().map(|id| id.receipt_key()).as_ref() != Some(&receipt.checkpoint_sha256)
@@ -2711,12 +2749,12 @@ impl Controller {
             if !transferring_workspace
                 && (moving_to_raw
                     || !repository_preflight.as_ref().is_some_and(|receipt| {
-                        self.repository_source_receipt_is_current(session_id, receipt)
+                        self.repository_source_receipt_is_current(session_id, receipt, Some(&selected_source))
                     }))
             {
                 let _phase = ResumePhaseTimer::new(session_id, "preflight repository sources");
                 if let ResumeRepositorySourcePreflight::RepositoryMoved(mismatch) =
-                    self.preflight_repository_sources(
+                    self.preflight_repository_sources_with_source(
                         session_id,
                         target_id,
                         false,
@@ -2724,6 +2762,7 @@ impl Controller {
                             .await?
                             .as_deref(),
                         executor,
+                        Some(&selected_source),
                     )?
                 {
                     bail!(
@@ -2736,11 +2775,11 @@ impl Controller {
                 }
             }
             match &selected_source {
-                RestoreSource::LegacyArchive(checkpoint) => {
-                    verify_resume_checkpoint(session_id, checkpoint)?
+                RestoreSource::LegacyArchive(_) => {
+                    selection.archive.take().context("selected archive was not verified")?
                 }
                 RestoreSource::Mirror(generation) => {
-                    let prepared = self.prepare_mirror_archive(&previous, generation, &sync_exclusion)?;
+                    let prepared = self.prepare_mirror_archive(&previous, &selection, &sync_exclusion)?;
                     let metadata = mj_core::state::CheckpointMetadata { archive_path: prepared.archive.path.clone(), sha256: prepared.archive.sha256.clone(), created_at: generation.published_at.clone(), event_frontier: prepared.frontier };
                     let verified = verify_resume_checkpoint(session_id, &metadata)?;
                     mirror_mailbox = Some((prepared.mailbox, prepared.worker_fields_ordinal));
@@ -2933,8 +2972,14 @@ impl Controller {
             && let RestoreSource::Mirror(generation) = &selected_source
         {
             resume_notices.extend(mirror_restore_notice(generation));
-            let missing = mirror_missing_repositories(&previous, &self.config, generation)?;
-            resume_notices.extend(mirror_missing_repositories_notice(&missing));
+            resume_notices.extend(mirror_missing_repositories_notice(&selection.missing_repositories));
+        } else if matches!(selected_source, RestoreSource::LegacyArchive(_))
+            && !selection.missing_repositories.is_empty()
+        {
+            resume_notices.push(format!(
+                "The recovery copy did not restore these repositories: {}.",
+                selection.missing_repositories.join(", ")
+            ));
         }
         if history_only_archive && !is_attached_checkout {
             resume_notices.push("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.".to_owned());

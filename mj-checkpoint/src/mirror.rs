@@ -226,6 +226,49 @@ pub fn git_part<'a>(path: &'a str, primary: &'a str) -> Option<(&'a str, &'a str
     }
 }
 
+/// A published generation whose files were verified under its owner's sync slot.
+pub struct VerifiedPublishedMirror {
+    directory: PathBuf,
+    manifest: Manifest,
+}
+
+impl VerifiedPublishedMirror {
+    pub fn verify(directory: PathBuf, manifest: Manifest) -> Result<Self> {
+        validate_published_files(&directory, &manifest)?;
+        Ok(Self {
+            directory,
+            manifest,
+        })
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+}
+
+/// Synthesize from files already verified while the publication slot is held.
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_verified_mirror_archive(
+    verified: &VerifiedPublishedMirror,
+    canonical: mj_core::archive::CanonicalSessionSnapshot,
+    session: mj_core::archive::SessionManifest,
+    target: mj_core::archive::TargetManifest,
+    bundle: mj_core::archive::BundleManifest,
+    repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
+    out_dir: &Path,
+) -> Result<TransientArchive> {
+    synthesize_mirror_archive_inner(
+        &verified.directory,
+        &verified.manifest,
+        canonical,
+        session,
+        target,
+        bundle,
+        repository_templates,
+        out_dir,
+    )
+}
+
 /// Synthesize the existing archive format from a published generation.
 #[allow(clippy::too_many_arguments)]
 pub fn synthesize_mirror_archive(
@@ -238,9 +281,32 @@ pub fn synthesize_mirror_archive(
     repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
     out_dir: &Path,
 ) -> Result<TransientArchive> {
+    validate_published_files(session_mirror_dir, manifest)?;
+    synthesize_mirror_archive_inner(
+        session_mirror_dir,
+        manifest,
+        canonical,
+        session,
+        target,
+        bundle,
+        repository_templates,
+        out_dir,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn synthesize_mirror_archive_inner(
+    session_mirror_dir: &Path,
+    manifest: &Manifest,
+    canonical: mj_core::archive::CanonicalSessionSnapshot,
+    session: mj_core::archive::SessionManifest,
+    target: mj_core::archive::TargetManifest,
+    bundle: mj_core::archive::BundleManifest,
+    repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
+    out_dir: &Path,
+) -> Result<TransientArchive> {
     use crate::archive::{NativeArtifact, NativeArtifactData, RepositorySnapshot, StagedPayload};
     use mj_core::relay::LIVE_SYNC_NATIVE_PREFIX;
-    validate_published_files(session_mirror_dir, manifest)?;
     std::fs::create_dir_all(out_dir)?;
     let directory = tempfile::Builder::new()
         .prefix("mirror-")
