@@ -6,6 +6,7 @@ package worker
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,4 +88,41 @@ func feedPagesEqual(a, b core.SubagentQueuePage) bool {
 	}
 	right, err := workerRuntimeMarshalJSON(b)
 	return err == nil && string(left) == string(right)
+}
+
+// Every page, including an unchanged one, carries the peer-accepted request
+// IDs still queued for the daemon's catch-up.
+func TestPeerAcceptedRequestsArePublishedWithQueuedRequests(t *testing.T) {
+	directory := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	for _, id := range []string{"accepted", "plain"} {
+		_, err := endpoint.enqueue(core.SubagentToolRequest{RequestID: id, CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}})
+		subagentsMust(t, err)
+	}
+	endpoint.state.mu.Lock()
+	endpoint.state.state.peerAcceptedRequests["accepted"] = struct{}{}
+	endpoint.state.mu.Unlock()
+
+	feed := defaultSubagentFeed()
+	page, err := feed.Poll(endpoint, nil)
+	subagentsMust(t, err)
+	if !slices.Equal(page.PeerAcceptedRequestIDs, []string{"accepted"}) {
+		t.Fatalf("%v", page.PeerAcceptedRequestIDs)
+	}
+	// A reconnecting daemon that last acknowledged this page still needs the
+	// fact, so an unchanged generation resends it.
+	unchanged, err := feed.Poll(endpoint, &page.Sequence)
+	subagentsMust(t, err)
+	if !slices.Equal(unchanged.PeerAcceptedRequestIDs, []string{"accepted"}) {
+		t.Fatalf("%v", unchanged.PeerAcceptedRequestIDs)
+	}
+
+	_, err = endpoint.Complete(core.SubagentToolResult{RequestID: "accepted", CompletedAtMs: 2, IsError: false, Message: "done"})
+	subagentsMust(t, err)
+	completed, err := feed.Poll(endpoint, &unchanged.Sequence)
+	subagentsMust(t, err)
+	if len(completed.PeerAcceptedRequestIDs) != 0 {
+		t.Fatalf("a completed request needs no catch-up route: %v", completed.PeerAcceptedRequestIDs)
+	}
 }

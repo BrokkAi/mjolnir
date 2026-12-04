@@ -92,17 +92,23 @@ func (p *testPeer) undelivered() []string {
 
 // spawnTestPeer serves every connection, one at a time, until shut down.
 func spawnTestPeer(t *testing.T, root, sessionID string, steps ...peerStep) *testPeer {
-	return startTestPeer(t, root, sessionID, steps, false)
+	return startTestPeer(t, root, sessionID, steps, false, false)
+}
+
+// spawnStalledTestPeer answers Hello, then stops reading so a large submit
+// frame fills the socket buffer. Exercises the bounded frame write.
+func spawnStalledTestPeer(t *testing.T, root, sessionID string) *testPeer {
+	return startTestPeer(t, root, sessionID, nil, false, true)
 }
 
 // spawnTestPeerOnce accepts exactly one connection, then drops the listener
 // before the connection handler runs. A later resubmit cannot connect, which
 // is how a target that died after a post-write failure looks.
 func spawnTestPeerOnce(t *testing.T, root, sessionID string, steps ...peerStep) *testPeer {
-	return startTestPeer(t, root, sessionID, steps, true)
+	return startTestPeer(t, root, sessionID, steps, true, false)
 }
 
-func startTestPeer(t *testing.T, root, sessionID string, steps []peerStep, once bool) *testPeer {
+func startTestPeer(t *testing.T, root, sessionID string, steps []peerStep, once, stallAfterHello bool) *testPeer {
 	t.Helper()
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		t.Fatal(err)
@@ -131,7 +137,7 @@ func startTestPeer(t *testing.T, root, sessionID string, steps []peerStep, once 
 				listener.Close()
 			}
 			closeStream := context.AfterFunc(ctx, func() { stream.Close() })
-			peer.serveConnection(ctx, stream)
+			peer.serveConnection(ctx, stream, stallAfterHello)
 			closeStream()
 			stream.Close()
 			if once {
@@ -196,7 +202,7 @@ func (p *testPeer) handle(envelope core.RelayRequestEnvelope) core.RelayResponse
 	return p.relay.Handle(envelope).Body
 }
 
-func (p *testPeer) serveConnection(ctx context.Context, stream net.Conn) {
+func (p *testPeer) serveConnection(ctx context.Context, stream net.Conn, stallAfterHello bool) {
 	reader := bufio.NewReader(stream)
 	for {
 		line, ok, err := readBoundedLine(reader, core.MaxFrameBytes)
@@ -208,6 +214,7 @@ func (p *testPeer) serveConnection(ctx context.Context, stream net.Conn) {
 			return
 		}
 		var body core.RelayResponseBody
+		_, hello := envelope.Request.(core.RelayRequestHello)
 		switch request := envelope.Request.(type) {
 		case core.RelayRequestHello:
 			if _, incompatible := p.frontStep().(peerStepIncompatibleProtocol); incompatible {
@@ -255,6 +262,12 @@ func (p *testPeer) serveConnection(ctx context.Context, stream net.Conn) {
 			return
 		}
 		if _, err := stream.Write(append(reply, '\n')); err != nil {
+			return
+		}
+		if hello && stallAfterHello {
+			// Keep both halves open but never read again, so a later submit
+			// frame can only fill the socket buffer.
+			<-ctx.Done()
 			return
 		}
 	}
@@ -412,6 +425,32 @@ func TestCrossInstanceOwnershipNeverResolves(t *testing.T) {
 	}
 }
 
+// A reviewer or oracle child reports through the daemon's review/oracle
+// path; it must never message its parent over the parent's mailbox.
+func TestReviewerAndOracleChildrenNeverResolveADirectParent(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	parent := peerTestParentID
+	for _, sibling := range []struct {
+		id     string
+		kind   core.SubagentKind
+		oracle bool
+	}{
+		{peerTestReviewer, core.SubagentKindReviewer, false},
+		{peerTestOracleID, core.SubagentKindOracle, true},
+	} {
+		kind := sibling.kind
+		root := filepath.Join(pair.temporary, sibling.id)
+		writeWorkerIdentity(t, root, sibling.id, &parent, &kind, sibling.oracle, peerTestInstance)
+		child := testLocalPeer(t, root)
+		if _, ok := child.resolveParent(); ok {
+			t.Fatalf("%s must use the daemon for parent messages", kind)
+		}
+		if _, ok := child.resolveTarget(peerTestParentID); ok {
+			t.Fatalf("%s must not bypass daemon routing", kind)
+		}
+	}
+}
+
 func TestReviewerOracleAndUnrelatedSiblingsFallThrough(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	peer := testLocalPeer(t, pair.parentRoot)
@@ -504,6 +543,32 @@ func TestSubmitPeerMailboxDeliversOnceAcrossIdempotentResubmits(t *testing.T) {
 	}
 	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{send.eventKey}) {
 		t.Fatalf("%v", keys)
+	}
+}
+
+// A peer that answers Hello and then stops reading must not hold the sender
+// past the frame deadline: a large submit frame fills the socket buffer, the
+// bounded write expires, and the ambiguous frame is reported as a lost ACK
+// so the idempotent resubmit decides.
+func TestStalledPeerBoundsTheSubmitWriteAndReportsALostAck(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	spawnStalledTestPeer(t, pair.childRoot, peerTestChildID)
+	text := strings.Repeat("x", 2*1024*1024)
+	send, ok := testLocalPeer(t, pair.parentRoot).prepareSendMessage(peerTestChildID, "request-big", text, 7)
+	if !ok {
+		t.Fatal("the child resolves")
+	}
+	started := time.Now()
+	outcome := submitPeerMailboxTo(context.Background(), &send.target, &send.event, nil)
+	elapsed := time.Since(started)
+	if outcome != (peerSubmitLostAck{}) {
+		t.Fatalf("%#v", outcome)
+	}
+	if elapsed < socketIODeadline {
+		t.Fatalf("the bounded write must wait for its deadline: %v", elapsed)
+	}
+	if elapsed >= socketIODeadline*4 {
+		t.Fatalf("the write must not hang past its deadline: %v", elapsed)
 	}
 }
 

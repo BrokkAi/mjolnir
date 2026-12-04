@@ -391,8 +391,8 @@ func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
 	// target, so the daemon keeps the ordering.
 	served, client := subagentsStartCall(t, endpoint, peerSendRequest("message-3", peerTestChildID, "third"))
 	third := peer.nextAttempt(t)
-	if !slices.Equal(third.afterEventKeys, []string{"subagent-message-message-1", "subagent-message-message-2"}) {
-		t.Fatalf("%v", third.afterEventKeys)
+	if !slices.Equal(third.afterEventKeys, []string{"subagent-message-message-2"}) {
+		t.Fatalf("the single newest predecessor stands for the whole prefix: %v", third.afterEventKeys)
 	}
 	_, err = endpoint.Complete(subagentsTestDone("message-3"))
 	subagentsMust(t, err)
@@ -407,7 +407,7 @@ func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
 
 	served, client = subagentsStartCall(t, endpoint, peerSendRequest("message-4", peerTestChildID, "fourth"))
 	fourth := peer.nextAttempt(t)
-	if !slices.Equal(fourth.afterEventKeys, []string{"subagent-message-message-1", "subagent-message-message-2", "subagent-message-message-3"}) {
+	if !slices.Equal(fourth.afterEventKeys, []string{"subagent-message-message-3"}) {
 		t.Fatalf("%v", fourth.afterEventKeys)
 	}
 	reply = subagentsReadReply(t, client, nil)
@@ -425,42 +425,127 @@ func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
 	})
 }
 
-// Past 16 unconfirmed sends the accelerator stops rather than dropping the
-// oldest ordering evidence; the daemon route continues.
-func TestMoreThanSixteenUnconfirmedSendsTakeTheDaemonRoute(t *testing.T) {
+func peerQueuedResult(id string) core.SubagentToolResult {
+	return core.SubagentToolResult{RequestID: id, CompletedAtMs: 2, IsError: false, Message: `{"status":"queued","via":"mailbox"}`}
+}
+
+// Twenty daemon-routed sends that completed as queued must not permanently
+// lock out the accelerator: one newest predecessor is enough, and an
+// accepted send prunes the whole prefix.
+func TestTwentyQueuedDaemonSendsDoNotLockOutTheAccelerator(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	setPeerCheckpointBarrier(t, peer)
 	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
 	subagentsMust(t, err)
 	presence, connection := connectedPresence(pair.parentRoot)
 	defer connection.Close()
 	endpoint.presence = presence
-	peerQueueState(endpoint, func(state *queueState) {
-		var order [][2]string
-		for index := range 16 {
-			order = append(order, [2]string{fmt.Sprintf("seed-%d", index), fmt.Sprintf("subagent-message-seed-%d", index)})
-		}
-		state.unconfirmedSendOrder[peerTestChildID] = order
-	})
 
-	served, client := subagentsStartCall(t, endpoint, peerSendRequest("so-many", peerTestChildID, "late"))
-	peer.noAttempt(t)
-	_, err = endpoint.Complete(subagentsTestDone("so-many"))
-	subagentsMust(t, err)
-	reply := subagentsReadReply(t, client, nil)
-	subagentsJoin(t, served)
-	if reply["acknowledgment_required"] != true {
-		t.Fatalf("%v", reply)
+	for index := 1; index <= 20; index++ {
+		requestID := fmt.Sprintf("queued-%d", index)
+		served, client := subagentsStartCall(t, endpoint, peerSendRequest(requestID, peerTestChildID, "queued while parked"))
+		attempt := peer.nextAttempt(t)
+		expected := []string{}
+		if index > 1 {
+			expected = []string{fmt.Sprintf("subagent-message-queued-%d", index-1)}
+		}
+		if !slices.Equal(attempt.afterEventKeys, expected) {
+			t.Fatalf("send %d: %v", index, attempt.afterEventKeys)
+		}
+		_, err := endpoint.Complete(peerQueuedResult(requestID))
+		subagentsMust(t, err)
+		reply := subagentsReadReply(t, client, nil)
+		subagentsJoin(t, served)
+		if reply["acknowledgment_required"] != true {
+			t.Fatalf("%v", reply)
+		}
 	}
 	peerQueueState(endpoint, func(state *queueState) {
-		order := state.unconfirmedSendOrder[peerTestChildID]
-		if len(order) != 17 {
-			t.Fatalf("no ordering entry is silently dropped: %d", len(order))
-		}
-		if order[0][0] != "seed-0" || order[16] != [2]string{"so-many", "subagent-message-so-many"} {
-			t.Fatalf("%v", order)
+		if len(state.unconfirmedSendOrder[peerTestChildID]) != 20 || len(state.peerAcceptedRequests) != 0 {
+			t.Fatalf("%+v", state)
 		}
 	})
+
+	peer.withRelay(func(relay *DurableRelay) {
+		if _, _, err := relay.CancelCheckpointBarrierOnDisconnect("barrier-command-1"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// The daemon's catch-up reaches the 20th event; by FIFO the target holds
+	// everything before it.
+	deliverEventToTarget(t, endpoint, peer, "queued-20", "queued while parked")
+
+	served, client := subagentsStartCall(t, endpoint, peerSendRequest("after-outage", peerTestChildID, "now live"))
+	attempt := peer.nextAttempt(t)
+	if !slices.Equal(attempt.afterEventKeys, []string{"subagent-message-queued-20"}) {
+		t.Fatalf("%v", attempt.afterEventKeys)
+	}
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "accepted" {
+		t.Fatalf("%v", payload)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if len(state.unconfirmedSendOrder) != 0 {
+			t.Fatalf("the whole 20-entry prefix is pruned: %v", state.unconfirmedSendOrder)
+		}
+	})
+}
+
+// Two concurrent calls for one request ID must not submit twice or withdraw
+// while the first submission is still in flight.
+func TestConcurrentIdenticalSendSubmitsOnceAndNeverWithdraws(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	step, release := delayedPeerStep()
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, step)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	// The daemon is already unavailable, so the old code's withdrawal check
+	// is live for the second caller while the first is blocked.
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+	request := peerSendRequest("same-request", peerTestChildID, "keep going")
+
+	firstServed, firstClient := subagentsStartCall(t, endpoint, request)
+	if attempt := peer.nextAttempt(t); attempt.eventKey != "subagent-message-same-request" {
+		t.Fatal(attempt.eventKey)
+	}
+
+	secondServed, secondClient := subagentsStartCall(t, endpoint, request)
+	time.Sleep(100 * time.Millisecond)
+	peerQueueState(endpoint, func(state *queueState) {
+		if !peerHas(state.peerSendInFlight, "same-request") {
+			t.Fatal("the first caller still owns the submission")
+		}
+		if _, queued := state.requests["same-request"]; !queued {
+			t.Fatal("the waiting caller must never withdraw the request")
+		}
+		if peerHas(state.answeredWithoutAck, "same-request") {
+			t.Fatal("nothing is answered yet")
+		}
+	})
+	// No second submit while the first is in flight.
+	peer.noAttempt(t)
+
+	release()
+	first := subagentsReadReply(t, firstClient, nil)
+	subagentsJoin(t, firstServed)
+	second := subagentsReadReply(t, secondClient, nil)
+	subagentsJoin(t, secondServed)
+
+	if first["acknowledgment_required"] != false || second["acknowledgment_required"] != false {
+		t.Fatalf("%v %v", first, second)
+	}
+	if subagentsRefusalPayload(t, first)["status"] != "accepted" || subagentsRefusalPayload(t, second)["status"] != "accepted" {
+		t.Fatalf("%v %v", first, second)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if !peerHas(state.peerAcceptedRequests, "same-request") || !peerHas(state.answeredWithoutAck, "same-request") ||
+			peerHas(state.peerSendInFlight, "same-request") {
+			t.Fatalf("%+v", state)
+		}
+	})
+	peer.noAttempt(t)
 }
 
 // A caller retrying an already-accelerated request gets the same synthetic

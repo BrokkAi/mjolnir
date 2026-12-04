@@ -141,7 +141,11 @@ func (l *localPeer) resolveTarget(targetID string) (peerTarget, bool) {
 	ownChild := peer.ParentSessionID != nil && *peer.ParentSessionID == l.peer.SessionID &&
 		peer.SubagentKind != nil && *peer.SubagentKind == core.SubagentKindWorker &&
 		!peer.Oracle
-	ownParent := l.peer.ParentSessionID != nil && *l.peer.ParentSessionID == peer.SessionID
+	// A reviewer or oracle session reports to its parent through the
+	// daemon's review/oracle path, never through a parent mailbox.
+	ownParent := l.peer.ParentSessionID != nil && *l.peer.ParentSessionID == peer.SessionID &&
+		l.peer.SubagentKind != nil && *l.peer.SubagentKind == core.SubagentKindWorker &&
+		!l.peer.Oracle
 	if !ownChild && !ownParent {
 		return peerTarget{}, false
 	}
@@ -239,6 +243,9 @@ func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.Ma
 			Supported:         core.RelayVersionRange{Min: core.RelayColocatedP2PProtocol, Max: core.RelayProtocolVersion},
 		},
 	}
+	// A stalled target must never hold the caller past the frame deadline.
+	// Nothing of the submit frame has been written yet, so a failed hello is
+	// a clean fallback.
 	if writePeerFrame(stream, &hello) != nil {
 		return peerSubmitExplicitFallback{}
 	}
@@ -269,10 +276,12 @@ func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.Ma
 			AfterEventKeys: append([]string{}, afterEventKeys...),
 		},
 	}
-	// A write failure means the newline-terminated frame never reached the
-	// target's line reader, so the target cannot have accepted it.
+	// A timeout or reset can still leave the newline-terminated frame with
+	// the target's line reader (the bytes may have been accepted before the
+	// write returned), so this is a lost ACK: only an idempotent resubmit of
+	// the same command ID can decide whether the target accepted it.
 	if writePeerFrame(stream, &submit) != nil {
-		return peerSubmitExplicitFallback{}
+		return peerSubmitLostAck{}
 	}
 	reply, err := readPeerReply(stream, reader, submit.RequestID, peerSubmitReadTimeout)
 	if err != nil {
@@ -368,12 +377,13 @@ func readOptionalJSON(path string, value any) bool {
 	return true
 }
 
+// writePeerFrame writes one frame within socketIODeadline.
 func writePeerFrame(stream net.Conn, envelope *core.RelayRequestEnvelope) error {
 	body, err := json.Marshal(envelope)
 	if err != nil {
 		return err
 	}
-	if err := stream.SetWriteDeadline(time.Time{}); err != nil {
+	if err := stream.SetWriteDeadline(time.Now().Add(socketIODeadline)); err != nil {
 		return err
 	}
 	_, err = stream.Write(append(body, '\n'))
