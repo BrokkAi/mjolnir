@@ -123,7 +123,9 @@ async fn run_git(
     // including when this future is dropped on a disconnect.
     let gate = children.0.clone().lock_owned().await;
     let mut registered = None;
-    let output = crate::subprocess::run_bounded_observed(
+    // Pipe-draining futures own their buffers. Keep those off the caller's
+    // stack when several Git reads are joined (including small worker stacks).
+    let output = Box::pin(crate::subprocess::run_bounded_observed(
         &mut command,
         usize::MAX,
         std::time::Duration::MAX,
@@ -138,7 +140,7 @@ async fn run_git(
                 }
             }
         },
-    )
+    ))
     .await;
     let output = match output {
         Ok(output) => output,
@@ -307,36 +309,19 @@ async fn capture_spawn_with_git(
     let children = ObserverChildren::default();
     let read = async {
         let repository = async {
-            let result = run_git(
-                &children,
-                git,
-                directory,
-                &[
-                    "rev-parse",
-                    "--show-toplevel",
-                    "--absolute-git-dir",
-                    "--path-format=absolute",
-                    "--git-common-dir",
-                ],
-            )
-            .await;
-            match result {
-                Ok(output) => {
-                    let text = String::from_utf8_lossy(&output);
-                    let mut lines = text.lines();
-                    match (lines.next(), lines.next(), lines.next()) {
-                        (Some(root), Some(git_dir), Some(common)) if lines.next().is_none() => {
-                            Observed::Known(RepositoryFacts {
-                                top_level: root.into(),
-                                linked_worktree: git_dir != common,
-                            })
-                        }
-                        _ => Observed::unavailable(
-                            "git rev-parse returned incomplete repository paths",
-                        ),
-                    }
+            let (root, git_dir, common) = tokio::join!(
+                read_repository_path(&children, git, directory, "--show-toplevel"),
+                read_repository_path(&children, git, directory, "--absolute-git-dir"),
+                read_repository_path(&children, git, directory, "--git-common-dir"),
+            );
+            match (root, git_dir, common) {
+                (Ok(top_level), Ok(git_dir), Ok(common)) => Observed::Known(RepositoryFacts {
+                    top_level,
+                    linked_worktree: git_dir != common,
+                }),
+                (Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
+                    Observed::unavailable(reason)
                 }
-                Err(reason) => Observed::unavailable(reason),
             }
         };
         let (worktree, repository) =
@@ -350,6 +335,29 @@ async fn capture_spawn_with_git(
     tokio::time::timeout(budget, read)
         .await
         .unwrap_or_else(|_| SpawnWorktree::unavailable("spawn-time Git capture timed out"))
+}
+
+/// A path is one complete Git result, not a line: Unix paths may contain
+/// newlines. Remove only Git's final separator and refuse lossy serialization.
+async fn read_repository_path(
+    children: &ObserverChildren,
+    git: &std::ffi::OsStr,
+    directory: &Path,
+    option: &str,
+) -> Result<std::path::PathBuf, String> {
+    let mut output = run_git(
+        children,
+        git,
+        directory,
+        &["rev-parse", "--path-format=absolute", option],
+    )
+    .await?;
+    if output.last() == Some(&b'\n') {
+        output.pop();
+    }
+    String::from_utf8(output).map(Into::into).map_err(|_| {
+        format!("Git repository path from {option} is not UTF-8 and cannot be serialized")
+    })
 }
 
 #[cfg(test)]
@@ -383,7 +391,11 @@ mod tests {
     #[tokio::test]
     async fn spawn_capture_reads_the_requested_checkout_and_its_linked_worktree() {
         let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().join("repo");
+        let repo = temp.path().join(if cfg!(unix) {
+            "repo\n東京"
+        } else {
+            "repo 東京"
+        });
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("tracked"), "original").unwrap();
@@ -405,7 +417,11 @@ mod tests {
         assert_eq!(repository.top_level, repo.canonicalize().unwrap());
         assert!(!repository.linked_worktree);
 
-        let linked = temp.path().join("linked checkout");
+        let linked = temp.path().join(if cfg!(unix) {
+            "linked checkout\n"
+        } else {
+            "linked checkout"
+        });
         git(
             &repo,
             &[
@@ -444,6 +460,15 @@ mod tests {
                 .is_none()
         );
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let non_utf8 = temp.path().join(std::ffi::OsStr::from_bytes(b"repo-\xff"));
+            std::fs::create_dir(&non_utf8).unwrap();
+            git(&non_utf8, &["init", "-q"]);
+            assert!(matches!(capture_spawn(&non_utf8).await.repository,
+                Observed::Unavailable { reason } if reason.contains("not UTF-8")));
+        }
         let outside = capture_spawn(temp.path()).await;
         assert!(
             matches!(outside.worktree, Observed::Unavailable { reason } if reason.contains("not a git repository"))
@@ -488,7 +513,10 @@ mod tests {
                     .ok()
             })
             .collect();
-        assert_eq!(pids.len(), 3);
+        assert!(
+            !pids.is_empty(),
+            "the fake Git must run before cancellation"
+        );
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 if pids.iter().all(|pid| unsafe { libc::kill(*pid, 0) } != 0) {

@@ -12,7 +12,9 @@ Child benchmark tasks need their starting checkout, not their parent's previous 
 - [x] Extract shared Git reader and subprocess ownership into mj-core.
 - [x] Carry immutable capture and resolved task type through spawn request and durable child record.
 - [x] Validate Git fixtures (2), MCP serialization (41), controller registration (1), metadata preservation (1) and schema upgrades (78).
-- [ ] Finish final fixture/API reruns, request review and push.
+- [x] Final fixture reruns pass (2 Git, 20 worker observations).
+- [x] Validate reviewed path handling and timeout cleanup (2), and daemon API propagation (1).
+- [ ] Obtain final review and push.
 
 ## Context and Orientation
 
@@ -52,8 +54,12 @@ Capture in the parent's MCP process because it has direct access to the child's 
 
 ## Outcomes & Retrospective
 
-Implementation complete. Shared collection preserves turn-end behavior; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; final fixture/API reruns and review remain.
+Implementation complete. Shared collection preserves turn-end behavior; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; all targeted checks pass (144 tests across Git, worker, MCP, controller, store and API); final review and push remain.
 
 Revision note: user additionally requested task type. Store the existing resolved accounting category in the immutable record, without a second classifier.
 
 Updated 2026-12-04T16:55:39.489210+00:00: record validation receipts and dispatcher-based fixture correction.
+
+Review follow-up: preserve newline-containing Git paths by reading each path as its own output, stripping only the terminator. Refuse invalid UTF-8 explicitly. Retain explicit unavailable provenance for HTTP and independent orchestrator creation, outside the spawn_worker capture scope.
+
+Review validation: separate path outputs preserve embedded newlines and reject invalid UTF-8. Boxing pipe-draining futures keeps the five concurrent Git reads within ordinary worker stacks; the normal-stack Git tests pass.
