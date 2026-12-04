@@ -430,7 +430,7 @@ action: ProbeGitStatus { session_id: "session-1" }
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────╮
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────╮
 │                                                                                                  │
 │                                                                                           en.    │
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮  ───────╯
@@ -510,9 +510,9 @@ action: None
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────╮
-│                                      ││No conversation open.                                     │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.    │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────╮
+│                                      ▐│No conversation open.                                     │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │
@@ -536,10 +536,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
-│ Create   Open   Filter: _____________│╰──────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────╮
-│                                  ◇ ⋯ ││No conversation open.                                     │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.    │
+│ Create   Open   Filter: _____________▐╰──────────────────────────────────────────────────────────╯
+│                                      ▐╭ No conversation open ────────────────────────────────────╮
+│                                      ▐│No conversation open.                                     │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.    │
 ╰───────────                                                                            ───────────╯
 ╭ Targets ▾                                                                             ──── ▁   ▄ ╮
 │  Host / fl  ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │

@@ -3,9 +3,9 @@
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮╰──────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────╮
-│                                      ││No conversation open.                 │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────╮
+│                                      ▐│No conversation open.                 │
+│                                      ▐│Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ─ Targets ▾ ── none configured ───────────────────────────────────────── ▁   ▄ ─
 ─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, … ─────────── ▁   ▄ ─
@@ -48,9 +48,9 @@ action: None; mode: New=true
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮╰──────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────╮
-│                                      ││No conversation open.                 │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────╮
+│                                      ▐│No conversation open.                 │
+│                                      ▐│Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ─ Targets ▾ ── none configured ───────────────────────────────────────── ▁   ▄ ─
 ─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, … ─────────── ▁   ▄ ─
