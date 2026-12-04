@@ -3790,6 +3790,7 @@ fn phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears() {
         git: mj_core::relay::GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],

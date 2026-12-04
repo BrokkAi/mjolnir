@@ -20,6 +20,8 @@ import subprocess
 import tempfile
 import time
 import traceback
+import urllib.request
+import urllib.error
 
 ROOT = Path(__file__).resolve().parents[2]
 MJ = ROOT / 'target/debug/mj'
@@ -112,7 +114,8 @@ class Test:
         assert any(r.get('report') and not r['report'].get('error') and any(w.get('remaining_percent', 0) > 0 for w in r['report'].get('windows', [])) for r in rows), 'codex profile has no verified quota'
         status = self.mj('daemon', 'status').stdout
         self.pid = int(re.search(r'daemon (\d+)', status, re.I).group(1))
-        self.mj('workspaces', 'create', 'live-ckpt-test')
+        workspace = self.mj('workspaces', 'create', 'live-ckpt-test').stdout.split()
+        self.workspace_id = workspace[1]
 
     def new(self):
         prompt = ('Remember the secret phrase purple flamingo lantern. In committed.txt replace the contents with committed checkpoint marker, commit it with message checkpoint marker, then replace dirty.txt contents with uncommitted checkpoint marker without committing it. Do not edit anything else.')
@@ -330,7 +333,28 @@ class Test:
 
     def originless_restart(self):
         repo = self.temp / 'repo'
-        sid = self.local_session(repo, 'Remember the secret phrase purple flamingo lantern. Reply ready.', '--subagents', 'none')
+        endpoint = json.loads((self.data / 'api-endpoint.json').read_text())
+        def api(path, body):
+            request = urllib.request.Request('http://' + endpoint['address'] + path,
+                data=json.dumps(body).encode(), method='POST',
+                headers={'Authorization': 'Bearer ' + endpoint['token'], 'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(request, timeout=180) as reply:
+                    return json.loads(reply.read() or b'null')
+            except urllib.error.HTTPError as error:
+                raise RuntimeError(f'API {path}: {error.code}: {error.read().decode()}') from error
+        created = api('/api/v1/sessions/create', {
+            'workspace_id': self.workspace_id, 'profile_id': 'codex', 'bundle_id': 'live_ckpt_test',
+            'target_template_id': 'local', 'project_directory': str(repo),
+            'create_managed_worktree': False, 'additional_mounts': [], 'resource_allocation': None,
+            'title': 'originless restart', 'session_title_override': None,
+            'initial_prompt': 'Reply ready.', 'subagents': {'mode': 'none'}, 'no_project_memory': True,
+            'no_github_events': True, 'no_github_credentials': True,
+        })
+        sid = created['session']['id']
+        self.sessions.append(sid)
+        api(f'/api/v1/sessions/{sid}/create/wait', {})
+        self.mj('wait', '--session', sid, '--timeout', '180', timeout=200)
         self.run(['git', '-C', repo, 'remote', 'remove', 'origin'])
         (repo / 'dirty.txt').write_text('originless tracked edit\n')
         (repo / 'untracked.txt').write_text('originless untracked file\n')
@@ -346,6 +370,12 @@ class Test:
         response = self.mj('prompt', '--session', sid, '--timeout', '120',
                            'Reply with exactly: restart is working', timeout=140)
         assert 'restart is working' in response.stdout.lower(), response.stdout
+        manifest = self.sealed_suspend(sid)
+        assert manifest['git']['type'] == 'retained', manifest
+        assert not any(f['path'].startswith('git/') for f in manifest['files']), manifest
+        assert self.directory_files(repo) == before
+        self.resumed(sid, 'local')
+        assert self.directory_files(repo) == before
 
     def plain_suspend(self):
         directory = self.temp / 'plain'

@@ -1984,6 +1984,7 @@ mod admission_tests {
             git: mj_core::relay::GitCapture::Borrowed,
             git_ordinal: None,
             git_ordinals: Default::default(),
+            retained_checkouts: Default::default(),
             git_capture_times: None,
             history_only: false,
             git_notices: Vec::new(),
