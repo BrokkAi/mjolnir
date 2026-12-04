@@ -324,9 +324,12 @@ def run_hook(lab: Lab, hook: str) -> None:
                 if (checkout / "restore-sentinel").read_text() != "last published contents\n":
                     raise ScenarioFailure("cancel rollback changed the working tree")
                 lab.record_action("cancel-validated", state=state, generation=row[0])
-                lab.stop_daemon()
-                lab.daemon_pid = None
-                restart_after_daemon_crash(lab, port, 1)
+                lab.wait_snapshot(
+                    lambda value: (item := lab.session(value, session_id) or {}).get("state") == "running"
+                    and item.get("operation") is None
+                    and item.get("capabilities", {}).get("suspend"),
+                    "cancelled suspend to finish",
+                )
                 status, result = lab.request("POST", "/api/v1/actions", {
                     "action": "suspend", "session_id": session_id,
                     "discard_untracked": "None", "abort_operations": "None",
