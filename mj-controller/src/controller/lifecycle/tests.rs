@@ -3994,7 +3994,7 @@ async fn final_sync_failure_retains_the_stopped_checkout() {
         .env("MJ_INSTANCE", "final-suspend-failure")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            "104",
+            mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
         )
         .isolated_store(directory.path())
         .run();
