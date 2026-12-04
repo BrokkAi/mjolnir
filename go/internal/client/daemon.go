@@ -517,10 +517,10 @@ func (v *ImportedBundle) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), true)
 }
 
-// WikiRow is one session in the user's SessionWiki index, as a control
+// WikiRow is one session in the user's history index, as a control
 // surface shows it.
 //
-// It is the daemon's own shape rather than SessionWiki's row: it carries the
+// It is the daemon's own shape rather than the index's row: it carries the
 // search snippet that found the row and, for a Mjolnir session this daemon
 // still holds, the id that resumes it instead of restoring it.
 type WikiRow struct {
@@ -531,7 +531,7 @@ type WikiRow struct {
 	Started *string `json:"started"`
 	Msgs    int64   `json:"msgs"`
 	Preview *string `json:"preview"`
-	// Archived: the tool deleted its own copy and SessionWiki kept the
+	// Archived: the tool deleted its own copy and the history index kept the
 	// transcript.
 	Archived bool `json:"archived"`
 	// NativeID is the session id the tool that ran it knows it by, when its
@@ -568,7 +568,7 @@ func (v *WikiRow) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), true)
 }
 
-// WikiIndexState is how far along the daemon's SessionWiki index is when a
+// WikiIndexState is how far along the daemon's history index is when a
 // search answers. The zero value is the Rust default, WikiIndexStateIndexing.
 type WikiIndexState int
 
@@ -871,13 +871,13 @@ func (s *WikiSessionStatus) UnmarshalText(text []byte) error {
 	return daemonUnknownVariant(string(text), []string{"mine", "archived", "native"})
 }
 
-// WikiSessionInfo is one row of the SessionWiki index, with what Mjolnir
+// WikiSessionInfo is one row of the history index, with what Mjolnir
 // knows about it.
 //
 // This is what `mj resume --wiki` branches on and what `mj sessions
 // --session` reports when the id names no Mjolnir session.
 type WikiSessionInfo struct {
-	// WikiID is the SessionWiki id of the row.
+	// WikiID is the history index id of the row.
 	WikiID string `json:"wiki_id"`
 	// Tool is the tool that produced the session, as SessionWiki names it.
 	Tool string `json:"tool"`
@@ -918,7 +918,7 @@ func (v *WikiSessionInfo) UnmarshalJSON(data []byte) error {
 // WikiRestoreRequest starts a new session carrying a compacted hand-off from
 // an archived one.
 type WikiRestoreRequest struct {
-	// WikiID is the SessionWiki session id to restore from.
+	// WikiID is the history index session id to restore from.
 	WikiID           string `json:"wiki_id"`
 	WorkspaceID      string `json:"workspace_id"`
 	ProfileID        string `json:"profile_id"`

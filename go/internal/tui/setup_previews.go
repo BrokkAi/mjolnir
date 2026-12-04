@@ -428,9 +428,9 @@ func (d *SetupDialog) mbxUnavailable() (string, bool) {
 	}
 }
 
-// archiveAfterDaysPage is the `archive_after_days` value the SessionWiki
+// archiveAfterDaysPage is the `archive_after_days` value the Session History
 // page is showing right now: the text being typed when that editor is open,
-// otherwise the saved value. ok is false when no SessionWiki page is
+// otherwise the saved value. ok is false when no Session History page is
 // showing, so there is nothing to estimate; days is nil for no number.
 func (d *SetupDialog) archiveAfterDaysPage() (days *uint32, ok bool) {
 	if len(d.path) != 1 || d.path[0] != "sessionwiki" {
@@ -465,7 +465,7 @@ func setupParseDays(text string) *uint32 {
 	return &days
 }
 
-// previewArchiveSpaceAction starts measuring what the SessionWiki page's
+// previewArchiveSpaceAction starts measuring what the Session History page's
 // current archive window would reclaim, unless that value is already
 // measured or in flight.
 func (d *SetupDialog) previewArchiveSpaceAction() DashboardAction {
@@ -486,30 +486,8 @@ func (d *SetupDialog) previewArchiveSpaceAction() DashboardAction {
 	}
 }
 
-// archiveSpaceAutomaticLabel is what the SessionWiki page shows in the value
-// column of "Archive after (days)": the value, then the space sessions use
-// today and what that value would reclaim. Replaces the plain number, not
-// just the placeholder.
-func (d *SetupDialog) archiveSpaceAutomaticLabel(field string) (string, bool) {
-	if field != "archive_after_days" {
-		return "", false
-	}
-	days, ok := d.archiveAfterDaysPage()
-	if !ok {
-		return "", false
-	}
-	estimate, ok := d.archiveSpaceEstimate()
-	if !ok {
-		return "", false
-	}
-	if days == nil {
-		return estimate, true
-	}
-	return fmt.Sprintf("%d · %s", *days, estimate), true
-}
-
 // archiveSpaceEstimate is the estimate for the archive window the
-// SessionWiki page is showing, without the value itself: under the open
+// Session History page is showing, without the value itself: under the open
 // editor the value is the text being typed, so repeating it would only add
 // noise.
 func (d *SetupDialog) archiveSpaceEstimate() (string, bool) {
@@ -524,12 +502,29 @@ func (d *SetupDialog) archiveSpaceEstimate() (string, bool) {
 		return "Unknown", true
 	case ArchiveSpacePreviewResultReady:
 		preview := result.value
-		if days == nil {
-			return "Never · sessions use " + core.FormatResourceBytes(preview.Bytes), true
+		used := core.FormatResourceBytes(preview.Bytes)
+		total := preview.Sessions
+		noun := "sessions"
+		if total == 1 {
+			noun = "session"
 		}
-		return fmt.Sprintf("would reclaim %s of %s (%d of %d sessions)",
-			core.FormatResourceBytes(preview.ReclaimableBytes), core.FormatResourceBytes(preview.Bytes),
-			preview.ReclaimableSessions, preview.Sessions), true
+		usage := fmt.Sprintf("Sessions use %s (%d %s)", used, total, noun)
+		switch {
+		case setupDaysEqual(days, d.savedArchiveAfterDays):
+			if days == nil || preview.ReclaimableSessions == 0 {
+				return usage, true
+			}
+			return fmt.Sprintf("%s · %s (%d) awaiting archive", usage,
+				core.FormatResourceBytes(preview.ReclaimableBytes), preview.ReclaimableSessions), true
+		case days == nil:
+			return fmt.Sprintf("Keeps all sessions · sessions use %s (%d %s)", used, total, noun), true
+		case preview.ReclaimableSessions == 0:
+			return usage + " · nothing to reclaim", true
+		default:
+			return fmt.Sprintf("Would reclaim %s of %s (%d of %d %s)",
+				core.FormatResourceBytes(preview.ReclaimableBytes), used,
+				preview.ReclaimableSessions, total, noun), true
+		}
 	}
 	return "", false
 }

@@ -30,7 +30,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -308,7 +307,7 @@ func apiClientWithHTTP(baseURL, token string, httpClient *http.Client) *apiClien
 		base:       strings.TrimRight(baseURL, "/"),
 		token:      token,
 		busyRetry:  defaultBusyRetry,
-		waitNotice: func(line string) { fmt.Fprintln(os.Stderr, line) },
+		waitNotice: emitTerminalNotice,
 		http:       httpClient,
 	}
 }
@@ -684,8 +683,8 @@ func (c *apiClient) setConfig(ctx context.Context, session string, request *serv
 }
 
 // sessionIfKnown is one session, or nil when the daemon knows no session
-// with that id. An id that names nothing here may still name a SessionWiki
-// row.
+// with that id. An id that names nothing here may still name a session
+// history row.
 func (c *apiClient) sessionIfKnown(ctx context.Context, sessionID string) (*server.ApiSession, error) {
 	request := newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID)).withTimeout(requestTimeout)
 	response, err := c.sendOptional(ctx, request)
@@ -699,7 +698,7 @@ func (c *apiClient) sessionIfKnown(ctx context.Context, sessionID string) (*serv
 	return &session, nil
 }
 
-// wikiSession is what the SessionWiki index knows about one row, or nil
+// wikiSession is what the session history index knows about one row, or nil
 // when the index holds no session with that id.
 func (c *apiClient) wikiSession(ctx context.Context, wikiID string) (*client.WikiSessionInfo, error) {
 	request := newAPIRequest(http.MethodGet, c.url("/wiki/sessions/"+wikiID)).withTimeout(requestTimeout)

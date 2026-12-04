@@ -4995,6 +4995,278 @@ async fn a_create_watches_each_stream_for_byte_progress() {
     ));
 }
 
+// Hard-won: #1738: parking interrupted a replacement and failed against its absent socket.
+#[cfg(unix)]
+#[tokio::test]
+async fn park_declines_active_startup_and_worker_replacement_without_cancelling_them() {
+    use mj_controller::recovery_gate::BackgroundWork;
+    if !in_isolated_parked_test(
+        "park_declines_active_startup_and_worker_replacement_without_cancelling_them",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Park admission").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let parent = "0123456789abcdef0123456789abcdef";
+    let child = "55555555555555555555555555555555";
+    mj_controller::database::save_session(&runtime_test_session(
+        parent,
+        &workspace.id,
+        SessionState::Running,
+    ))
+    .unwrap();
+    parked_child(root.path(), child, parent, &workspace.id);
+    let (state, recovery, mut upgrades) = test_runtime_state_loading_the_store_with_live_recovery();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+    let startup = state
+        .start_or_join_lifecycle(
+            child.into(),
+            LifecycleKind::Unpark,
+            move |_, _, _, _| async move {
+                started_tx.send(()).unwrap();
+                finish_rx.await.unwrap();
+                Ok(DaemonLifecycleResult::Done)
+            },
+        )
+        .await
+        .unwrap();
+    started_rx.await.unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(
+        state
+            .owner()
+            .lifecycle
+            .get(child)
+            .is_some_and(|active| active.kind == LifecycleKind::Unpark)
+    );
+    finish_tx.send(()).unwrap();
+    RuntimeState::wait_lifecycle_result(startup).await.unwrap();
+    let replacement = state
+        .session_gate()
+        .try_start(child, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(!replacement.cancellation().load(Ordering::Acquire));
+    assert!(
+        !state
+            .owner()
+            .lifecycle
+            .get(child)
+            .is_some_and(|active| active.kind == LifecycleKind::Park)
+    );
+    drop(replacement);
+    let slot = state.session_gate().project_memory_sync_slot(child);
+    let (turn_sync, cancel) = slot.start_turn().unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(!cancel.is_cancelled());
+    drop(turn_sync);
+    let (park_started, parked) = tokio::sync::oneshot::channel();
+    let (park_finish, release_park) = tokio::sync::oneshot::channel();
+    let park = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .run_housekeeping_park(child.into(), move |_, _, _, _| async move {
+                    park_started.send(()).unwrap();
+                    release_park.await.unwrap();
+                    Ok(DaemonLifecycleResult::Park(
+                        mj_controller::controller::ParkOutcome::Busy,
+                    ))
+                })
+                .await
+        }
+    });
+    parked.await.unwrap();
+    assert!(slot.start_turn().is_none());
+    assert!(
+        state
+            .session_gate()
+            .try_start(child, BackgroundWork::WorkerReplacement)
+            .is_err()
+    );
+    park_finish.send(()).unwrap();
+    park.await.unwrap().unwrap();
+    let (sync_after_park, _) = slot
+        .start_turn()
+        .expect("park releases memory at completion");
+    drop(sync_after_park);
+    // A startup-failure stop uses ordinary Park admission and retains the
+    // pre-existing preemption behavior.
+    let replacement = state
+        .session_gate()
+        .try_start(child, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    let cancelled = replacement.cancellation();
+    let failure_stop = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .run_lifecycle(child.into(), LifecycleKind::Park, |_, _, _, _| async {
+                    Ok(DaemonLifecycleResult::Park(
+                        mj_controller::controller::ParkOutcome::Busy,
+                    ))
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        mj_controller::recovery_gate::wait_until_cancelled(&cancelled),
+    )
+    .await
+    .expect("ordinary Park admission must preempt the replacement");
+    drop(replacement);
+    failure_stop.await.unwrap().unwrap();
+
+    // A failed Restart's retained owner must survive every declined park.
+    let intent = mj_controller::database::begin_session_restart(
+        child,
+        "restart-retained",
+        Arc::new(AtomicBool::new(false)),
+        true,
+    )
+    .unwrap();
+    let (restart_started, started) = tokio::sync::oneshot::channel();
+    let (fail_restart, finish) = tokio::sync::oneshot::channel();
+    let failed = state
+        .start_or_join_lifecycle(
+            child.into(),
+            LifecycleKind::Restart,
+            move |_, _, _, _| async move {
+                restart_started.send(()).unwrap();
+                finish.await.unwrap();
+                Err(anyhow!("retained restart failed"))
+            },
+        )
+        .await
+        .unwrap();
+    started.await.unwrap();
+    state
+        .bind_restart_intent(child, &intent.operation_id)
+        .unwrap();
+    fail_restart.send(()).unwrap();
+    assert!(
+        RuntimeState::wait_lifecycle_result(failed.clone())
+            .await
+            .is_err()
+    );
+    state.remove_completed_lifecycle(&failed);
+    let assert_restart_retained = || {
+        let owner = state.owner();
+        let entry = owner
+            .lifecycle
+            .get(child)
+            .expect("failed Restart remains registered");
+        assert_eq!(entry.kind, LifecycleKind::Restart);
+        assert_eq!(
+            entry.restart_intent.as_deref(),
+            Some(intent.operation_id.as_str())
+        );
+        drop(owner);
+        assert_eq!(
+            mj_controller::database::load_session_restarts().unwrap(),
+            vec![intent.clone()]
+        );
+    };
+    let (sync, _) = slot.start_turn().unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert_restart_retained();
+    drop(sync);
+    let replacement = state
+        .session_gate()
+        .try_start(child, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert_restart_retained();
+    drop(replacement);
+    mj_controller::upgrade::gate().begin_draining();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(
+        !state
+            .owner()
+            .lifecycle
+            .get(child)
+            .is_some_and(|active| active.kind == LifecycleKind::Park && active.is_running())
+    );
+    let (sync_during_drain, _) = slot
+        .start_turn()
+        .expect("a declined park leaves memory available");
+    drop(sync_during_drain);
+    assert_restart_retained();
+    mj_controller::upgrade::gate().expire_drain_for_test();
+    state.wait_before_close(child).await.unwrap();
+    assert!(
+        mj_controller::database::load_session_restarts()
+            .unwrap()
+            .is_empty()
+    );
+    recovery.close();
+    upgrades.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_housekeeping_park_releases_memory_before_notice_delivery() {
+    let Some(_writer) = startup_prompt_test_store(
+        "failed_housekeeping_park_releases_memory_before_notice_delivery",
+    ) else {
+        return;
+    };
+    let mut manager = TestRemoteManager::new().await;
+    mj_controller::database::save_session(&runtime_test_session(
+        "session-1",
+        mj_core::workspace::DEFAULT_WORKSPACE_ID,
+        SessionState::Running,
+    ))
+    .unwrap();
+    let recovery = manager.control.session_gate.clone();
+    let mut upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(manager.control.clone(), &recovery);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        manager.control.clone(),
+        Controller::load().unwrap(),
+        recovery.clone(),
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    let slot = state.session_gate().project_memory_sync_slot("session-1");
+    let result = state
+        .run_housekeeping_park("session-1".into(), |_, _, _, _| async {
+            anyhow::bail!("park failed")
+        })
+        .await;
+    assert!(result.is_err());
+    let (session, _, reply) = manager.next_submit().await;
+    assert_eq!(session, "session-1");
+    let (sync, _) = slot
+        .start_turn()
+        .expect("a pending failure notice must not hold memory");
+    drop(sync);
+    reply.send(Ok(1)).unwrap();
+    recovery.close();
+    upgrades.shutdown().await.unwrap();
+}
+
 // Hard-won: #1571: removing the transfer deadline left an unattended wake unable to end when its stream stopped.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]

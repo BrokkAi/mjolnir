@@ -42,6 +42,7 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -158,52 +159,161 @@ const startNoticeDelay = 8 * time.Second
 // allowing those migrations to finish.
 const startTimeout = 300 * time.Second
 
-// startupNotices is where slow-startup notices go while a splash owns the
-// terminal. A nil route means stderr, as for every command that has no
-// splash.
-var startupNotices struct {
-	mu    sync.Mutex
-	route *core.Unbounded[string]
+// terminalNoticeSink is where terminal notices go while a surface owns the
+// terminal: a splash's receiver, or the dashboard's notices bar.
+type terminalNoticeSink struct {
+	splashRoute uint64
+	splash      *core.Unbounded[string]
+	dashboard   *chat.Notices
+}
+
+// terminalNotices is the one router of daemon startup notices and the API
+// client's wait-notices. Every transition of terminal ownership and every
+// write to stderr happens under its lock, so a notice can never be printed
+// over a terminal that was claimed between the check and the print.
+var terminalNotices struct {
+	mu            sync.Mutex
+	terminalOwned bool
+	sink          *terminalNoticeSink
+	buffered      []string
+	nextRoute     uint64
+	// stderr, when set, collects what would go to standard error (Rust's
+	// test-only field).
+	stderr *[]string
+}
+
+// emitTerminalNotice delivers a notice: to the splash or dashboard that owns
+// the terminal, to a buffer while the terminal is owned and neither has
+// taken it, and to stderr otherwise.
+func emitTerminalNotice(message string) {
+	state := &terminalNotices
+	state.mu.Lock()
+	switch sink := state.sink; {
+	case sink != nil && sink.splash != nil:
+		if sink.splash.Send(message) == nil {
+			state.mu.Unlock()
+			return
+		}
+		if state.terminalOwned {
+			slog.Info("terminal notice dropped after splash closed", "notice", message)
+			state.mu.Unlock()
+			return
+		}
+		writeNoticeStderr(message)
+		state.mu.Unlock()
+		return
+	case sink != nil:
+		// The router's lock stays held across Set, so live delivery stays
+		// serialized with routeNoticesToDashboard's backlog drain. chat's
+		// Notices only locks its own leaf slot and cannot call back into
+		// this package.
+		sink.dashboard.Set(message)
+		state.mu.Unlock()
+		return
+	case state.terminalOwned:
+		slog.Info("terminal notice buffered", "notice", message)
+		state.buffered = append(state.buffered, message)
+		state.mu.Unlock()
+		return
+	}
+	writeNoticeStderr(message)
+	state.mu.Unlock()
+}
+
+// writeNoticeStderr prints a notice; the caller holds terminalNotices.mu.
+func writeNoticeStderr(message string) {
+	if terminalNotices.stderr != nil {
+		*terminalNotices.stderr = append(*terminalNotices.stderr, message)
+		return
+	}
+	fmt.Fprintln(os.Stderr, message)
 }
 
 // startupNotice reports startup that is taking a while. A splash on the
 // alternate screen shows the message itself, since stderr would scribble
 // over its frame.
 func startupNotice(message string) {
-	startupNotices.mu.Lock()
-	defer startupNotices.mu.Unlock()
-	if route := startupNotices.route; route != nil && route.Send(message) == nil {
-		return
+	slog.Info("daemon startup notice", "notice", message)
+	emitTerminalNotice(message)
+}
+
+// terminalNoticeOwnership holds notice routing until after the terminal has
+// been restored (Rust's TerminalNoticeOwnership; Close is its Drop).
+type terminalNoticeOwnership struct{}
+
+// claimTerminalNotices takes ownership of notice routing before the terminal
+// is put into raw mode. Claiming twice is a defect.
+func claimTerminalNotices() *terminalNoticeOwnership {
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	if terminalNotices.terminalOwned {
+		panic("terminal is already owned")
 	}
-	fmt.Fprintln(os.Stderr, message)
+	terminalNotices.terminalOwned = true
+	return &terminalNoticeOwnership{}
+}
+
+// Close releases the terminal: notices go to stderr again, and what was
+// buffered for a surface that never came is dropped.
+func (o *terminalNoticeOwnership) Close() {
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	terminalNotices.terminalOwned = false
+	terminalNotices.sink = nil
+	terminalNotices.buffered = nil
+}
+
+// routeNoticesToDashboard sends the notices buffered so far, and every later
+// one, to the dashboard's notices bar.
+func routeNoticesToDashboard(notices chat.Notices) {
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	// The lock is held across the drain, so a notice emitted meanwhile cannot
+	// land ahead of the older buffered ones.
+	for _, message := range terminalNotices.buffered {
+		notices.Set(message)
+	}
+	terminalNotices.buffered = nil
+	terminalNotices.sink = &terminalNoticeSink{dashboard: &notices}
 }
 
 // startupNoticeRoute sends startup notices to the receiver
 // openStartupNoticeRoute returns until it is closed (Rust drops it).
-type startupNoticeRoute struct{}
+type startupNoticeRoute struct{ id uint64 }
 
-// openStartupNoticeRoute is Rust's `StartupNoticeRoute::open`.
+// openStartupNoticeRoute is Rust's `StartupNoticeRoute::open`: notices
+// buffered before the splash opened go to it first.
 func openStartupNoticeRoute() (*startupNoticeRoute, *core.Unbounded[string]) {
 	channel := core.NewUnbounded[string]()
-	startupNotices.mu.Lock()
-	startupNotices.route = channel
-	startupNotices.mu.Unlock()
-	return &startupNoticeRoute{}, channel
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	terminalNotices.nextRoute++
+	id := terminalNotices.nextRoute
+	for _, message := range terminalNotices.buffered {
+		// The receiver was just created and is still open.
+		_ = channel.Send(message)
+	}
+	terminalNotices.buffered = nil
+	terminalNotices.sink = &terminalNoticeSink{splashRoute: id, splash: channel}
+	return &startupNoticeRoute{id: id}, channel
 }
 
-// Close is Rust's Drop: notices go to stderr again.
+// Close is Rust's Drop: the route stops taking notices, unless a later
+// surface has replaced it.
 func (r *startupNoticeRoute) Close() {
-	startupNotices.mu.Lock()
-	startupNotices.route = nil
-	startupNotices.mu.Unlock()
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	if sink := terminalNotices.sink; sink != nil && sink.splash != nil && sink.splashRoute == r.id {
+		terminalNotices.sink = nil
+	}
 }
 
 // startupNoticeInterval is how often a notice repeats: the splash replaces
-// its status line every second; stderr notices remain infrequent.
+// its status line every second; other notices remain infrequent.
 func startupNoticeInterval() time.Duration {
-	startupNotices.mu.Lock()
-	defer startupNotices.mu.Unlock()
-	if startupNotices.route != nil {
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	if sink := terminalNotices.sink; sink != nil && sink.splash != nil {
 		return time.Second
 	}
 	return 30 * time.Second

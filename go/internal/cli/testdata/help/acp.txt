@@ -32,7 +32,7 @@ Options:
           Record this Git revision as the diff base, when it should not be --at
 
       --workspace <NAME>
-          Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --wiki` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace
+          Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --history` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace
 
       --on-exit <ON_EXIT>
           What happens to the sessions this process created when it exits

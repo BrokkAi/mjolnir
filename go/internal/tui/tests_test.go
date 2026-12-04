@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -3447,6 +3448,50 @@ func TestAFailedSessionShowsItsErrorInsteadOfAnAttachThatCannotFinish(t *testing
 	dashboard.HandleKey(key(tea.KeyEnter))
 	if _, ok := dashboard.mode.(ModeConfirm); !ok {
 		t.Fatalf("%#v", dashboard.mode)
+	}
+}
+
+// Hard-won: image refresh errors containing newlines scrolled the alternate screen.
+func TestFooterAndNoticeLogKeepImageErrorsOutOfTerminalCells(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.FocusSessions()
+	dashboard.SetFailureNotice("Earlier failure")
+	dashboard.SetFailureNotice("Could not pull image: Error: interrupted: \"XPC connection error: Connection invalid\"\nEnsure container system service has been started with `container system start`.\t\x1b[31mend\x1b[0m")
+	text := renderedSymbols(dashboard, 120, 40)
+	if !strings.Contains(text, "2 failures") {
+		t.Fatal(text)
+	}
+	if strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		t.Fatalf("the footer carries a control character: %q", text)
+	}
+	dashboard.DispatchCommand(CommandIdNoticeLog)
+	text = renderedSymbols(dashboard, 120, 40)
+	if !strings.Contains(text, "container system start") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "Connection invalid") {
+		t.Fatal(text)
+	}
+	if strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		t.Fatalf("the notice log carries a control character: %q", text)
+	}
+}
+
+func TestFailedSessionErrorCellsDoNotContainControls(t *testing.T) {
+	session := runningSession()
+	session.State = core.SessionStateError
+	session.LastError = optionalText("target\n\x1b[31mfailed\x1b[0m\twith\rreason")
+	dashboard := dashboardWithSession(session)
+	dashboard.FocusSessions()
+	text := renderedSymbols(dashboard, 120, 40)
+	if !strings.Contains(text, "failed with") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "reason") {
+		t.Fatal(text)
+	}
+	if strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		t.Fatalf("the failed session carries a control character: %q", text)
 	}
 }
 

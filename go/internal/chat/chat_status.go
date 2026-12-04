@@ -664,7 +664,7 @@ func (c *ChatState) setVoiceAvailable(available bool) {
 }
 
 func (c *ChatState) setConnectionNotice(text string) {
-	sanitized := core.SanitizeTerminalText(text)
+	sanitized := core.SanitizeTerminalLine(text)
 	c.connectionFeedback = &sanitized
 }
 

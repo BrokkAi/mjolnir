@@ -881,7 +881,7 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 				if hasNotice {
 					blank := len(rows) - 1
 					rows = slices.Insert(rows, blank, WrapStyledLine(
-						StyledLine("  "+sanitizeTerminalText(notice), Muted()),
+						StyledLine("  "+core.SanitizeTerminalLine(notice), Muted()),
 						width,
 						2,
 					)...)
@@ -1585,7 +1585,7 @@ func (s *ChatState) renderTrailingEntry(entry *core.ChatEntry, width int) []Line
 	rows := renderTranscriptEntry(entry, width, s.renderMode)
 	if status, ok := s.submissionStatus(entry); ok {
 		rows = append(rows, WrapStyledLine(
-			Line{Spans: []Span{{Content: "  " + core.SanitizeTerminalText(status), Style: Muted()}}},
+			Line{Spans: []Span{{Content: "  " + core.SanitizeTerminalLine(status), Style: Muted()}}},
 			width,
 			2,
 		)...)

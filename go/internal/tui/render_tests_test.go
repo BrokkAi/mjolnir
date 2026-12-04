@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -4323,4 +4324,34 @@ func TestGoldenOperatorAwayDialog(t *testing.T) {
 		}
 	}
 	core.AssertGolden(t, "testdata", "operator-away-dialog", output.String())
+}
+
+func TestFailedTransitionSummaryDoesNotRenderControls(t *testing.T) {
+	session := runningSession()
+	failure := "failed\n\x1b[31mbad\x1b[0m\tend"
+	line := sessionTransitionLine(
+		"",
+		&session,
+		"session",
+		core.SessionTransitionKindResuming,
+		nil,
+		0,
+		"target",
+		120,
+		&failure,
+	)
+	terminal := newRenderTerminal(120, 1)
+	terminal.draw(func(frame *chat.Frame) {
+		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), frame.Area())
+	})
+	var text strings.Builder
+	for x := range 120 {
+		text.WriteString(renderCellSymbol(terminal.buffer, x, 0))
+	}
+	if !strings.Contains(text.String(), "failed bad end") {
+		t.Fatal(text.String())
+	}
+	if strings.IndexFunc(text.String(), unicode.IsControl) >= 0 {
+		t.Fatalf("the transition summary carries a control character: %q", text.String())
+	}
 }

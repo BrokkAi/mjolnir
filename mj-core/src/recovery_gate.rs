@@ -192,6 +192,19 @@ impl Drop for ProjectMemorySyncGuard {
 }
 
 impl ProjectMemorySyncSlot {
+    /// Claim the slot without cancelling or waiting for an existing sync.
+    pub fn try_exclusive(self: &Arc<Self>) -> Option<ProjectMemorySyncGuard> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.active.is_some() || state.checkpoints_waiting != 0 {
+            return None;
+        }
+        state.active = Some(None);
+        Some(ProjectMemorySyncGuard(self.clone()))
+    }
+
     pub async fn wait_available(&self) {
         loop {
             let changed = self.changed.notified();

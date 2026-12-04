@@ -74,13 +74,13 @@ type migrateArgs struct {
 	dryRun bool
 	// includeLogs copies logs, diagnostics, backups, and other optional data.
 	includeLogs bool
-	// includeSessionwiki copies the SessionWiki index.
-	includeSessionwiki bool
-	// skipSessionwiki leaves the destination SessionWiki index untouched.
-	skipSessionwiki bool
-	// overwriteSessionwiki replaces an existing destination SessionWiki
+	// includeHistory copies the session history index.
+	includeHistory bool
+	// skipHistory leaves the destination session history index untouched.
+	skipHistory bool
+	// overwriteHistory replaces an existing destination session history
 	// index.
-	overwriteSessionwiki bool
+	overwriteHistory bool
 	// disconnectLocal skips source-host connectivity checks when retiring
 	// this host.
 	disconnectLocal bool
@@ -107,9 +107,9 @@ func (args *migrateArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("remote_command", "Path to the mj executable on the destination", storeString(&args.remoteCommand), defaultValue("mj"))
 	meta.flag(&args.dryRun, "dry_run", "Inspect and report the migration without changing either host")
 	meta.flag(&args.includeLogs, "include_logs", "Copy logs, diagnostics, backups, and other optional data")
-	meta.flag(&args.includeSessionwiki, "include_sessionwiki", "Copy the SessionWiki index")
-	meta.flag(&args.skipSessionwiki, "skip_sessionwiki", "Leave the destination SessionWiki index untouched", conflictsWith("include_sessionwiki"))
-	meta.flag(&args.overwriteSessionwiki, "overwrite_sessionwiki", "Replace an existing destination SessionWiki index")
+	meta.flag(&args.includeHistory, "include_history", "Copy the session history index")
+	meta.flag(&args.skipHistory, "skip_history", "Leave the destination session history index untouched", conflictsWith("include_history"))
+	meta.flag(&args.overwriteHistory, "overwrite_history", "Replace an existing destination session history index")
 	meta.flag(&args.disconnectLocal, "disconnect_local", "Skip source-host connectivity checks when retiring this host")
 	meta.flag(&args.noAWSModify, "no_aws_modify", "Report EC2 SSH ingress gaps without changing security groups")
 	meta.flag(&args.noStart, "no_start", "Do not start the destination daemon after activation")

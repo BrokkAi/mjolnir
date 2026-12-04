@@ -3,6 +3,16 @@ use mj_controller::recovery_gate::SessionAdmission;
 
 pub(super) use mj_controller::recovery_gate::LifecycleOrigin;
 
+#[derive(Debug)]
+pub(super) struct ParkDeferred;
+
+impl std::fmt::Display for ParkDeferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("worker lifecycle is busy")
+    }
+}
+impl std::error::Error for ParkDeferred {}
+
 pub(super) struct LifecycleStart {
     pub(super) origin: LifecycleOrigin,
     pub(super) resume_workspace_id: Option<String>,
@@ -60,6 +70,8 @@ enum AdmissionMode {
     FreshRequest,
     /// Durable caller keys also identify a previously completed request.
     Replay,
+    /// A coordinator's finished-child park declines instead of preempting.
+    HousekeepingPark,
 }
 
 struct LifecycleAdmissionOptions {
@@ -282,6 +294,15 @@ impl RuntimeState {
                 let mut owner = self.owner();
                 owner.ensure_available()?;
                 if start.origin == LifecycleOrigin::Automatic {
+                    if mode == AdmissionMode::HousekeepingPark
+                        && (owner.lifecycle_intents.contains_key(&session_id)
+                            || owner
+                                .lifecycle
+                                .get(&session_id)
+                                .is_some_and(|active| active.is_running()))
+                    {
+                        return Err(ParkDeferred.into());
+                    }
                     ensure!(
                         !owner.lifecycle_intents.contains_key(&session_id),
                         "a person's lifecycle request is waiting for session {session_id}"
@@ -559,13 +580,18 @@ impl RuntimeState {
                         ),
                     "an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session"
                 );
-                superseded_restart_intent = lifecycle.remove(&session_id).and_then(|active| {
-                    (kind != LifecycleKind::UpgradeContainer)
-                        .then_some(active.restart_intent)
-                        .flatten()
-                });
+                if mode != AdmissionMode::HousekeepingPark {
+                    superseded_restart_intent = lifecycle.remove(&session_id).and_then(|active| {
+                        (kind != LifecycleKind::UpgradeContainer)
+                            .then_some(active.restart_intent)
+                            .flatten()
+                    });
+                }
             }
-            if let Some(active) = lifecycle.get(&session_id) {
+            if let Some(active) = lifecycle
+                .get(&session_id)
+                .filter(|_| !completed_other_request)
+            {
                 active.check_request(
                     &session_id,
                     kind,
@@ -592,6 +618,25 @@ impl RuntimeState {
                     destroy_admission,
                 )
             } else {
+                // The registry lock and gate decision together serialize Park
+                // against both lifecycle operations and worker replacement.
+                let park_admission = if mode == AdmissionMode::HousekeepingPark {
+                    let admission = self
+                        .session_gate
+                        .try_enter_foreground(&session_id, "park", origin)
+                        .map_err(|_| ParkDeferred)?;
+                    if mj_controller::database::load_worker_restart(&session_id)?.is_some() {
+                        return Err(ParkDeferred.into());
+                    }
+                    let memory = self
+                        .session_gate
+                        .project_memory_sync_slot(&session_id)
+                        .try_exclusive()
+                        .ok_or(ParkDeferred)?;
+                    Some((admission, memory))
+                } else {
+                    None
+                };
                 // A destroy is waited for by a stop or handoff, up to a bound;
                 // other lifecycles hold the handoff until they finish.
                 // The operation's own id is also what a failure reports as its
@@ -626,6 +671,12 @@ impl RuntimeState {
                         } else {
                             mj_controller::upgrade::destroy_activity(&session_id)?
                         }
+                    } else if mode == AdmissionMode::HousekeepingPark {
+                        mj_controller::upgrade::activity_unless_draining_described(
+                            "subagent park admission",
+                            describer,
+                        )
+                        .map_err(|_| ParkDeferred)?
                     } else if kind == LifecycleKind::Unpark {
                         mj_controller::upgrade::activity_unless_draining_described(
                             "subagent unpark admission",
@@ -654,6 +705,14 @@ impl RuntimeState {
                     None
                 };
                 let admitted = if resumable { None } else { Some(admit()?) };
+                if completed_other_request && mode == AdmissionMode::HousekeepingPark {
+                    // A deferral must leave the old result and its durable
+                    // Restart owner intact. All Park admission checks have
+                    // passed, so this locked decision can supersede it now.
+                    superseded_restart_intent = lifecycle
+                        .remove(&session_id)
+                        .and_then(|active| active.restart_intent);
+                }
                 let destroy_admission = (kind == LifecycleKind::ForceDestroy)
                     .then(|| admitted.clone())
                     .flatten();
@@ -734,7 +793,14 @@ impl RuntimeState {
                         operation_state.clone(),
                         operation_id.clone(),
                     );
+                    let (park_admission, park_memory_guard) = match park_admission {
+                        Some((admission, guard)) => (Some(admission), Some(guard)),
+                        None => (None, None),
+                    };
                     let foreground = async {
+                        if let Some(admission) = park_admission {
+                            return Ok(admission);
+                        }
                         if kind == LifecycleKind::Unpark {
                             executor.begin_resumable_work()?;
                         }
@@ -1122,6 +1188,7 @@ impl RuntimeState {
                         );
                         // Waiters and state readers cross the same completion
                         // boundary; the channel is notification, not ownership.
+                        drop(park_memory_guard);
                         drop(foreground_hold);
                         result_tx.send_replace(Some(result));
                     }
@@ -1213,6 +1280,35 @@ impl RuntimeState {
         Fut: std::future::Future<Output = Result<DaemonLifecycleResult>> + Send + 'static,
     {
         let result = self.start_or_join_lifecycle(session_id, kind, work).await?;
+        let channel = result.clone();
+        let outcome = Self::wait_lifecycle_result(result).await;
+        self.remove_completed_lifecycle(&channel);
+        outcome
+    }
+
+    pub(super) async fn run_housekeeping_park<F, Fut>(
+        self: &Arc<Self>,
+        session_id: String,
+        work: F,
+    ) -> Result<DaemonLifecycleResult>
+    where
+        F: FnOnce(Arc<Self>, String, LifecycleControl, SessionAdmission) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<DaemonLifecycleResult>> + Send + 'static,
+    {
+        let mut start = LifecycleStart::request(String::new(), None, None);
+        start.request_key = None;
+        start.origin = LifecycleOrigin::Automatic;
+        let result = self
+            .admit_lifecycle_mode(
+                session_id,
+                LifecycleKind::Park,
+                start,
+                None,
+                AdmissionMode::HousekeepingPark,
+                boxed_lifecycle_work(work),
+            )
+            .await?
+            .result;
         let channel = result.clone();
         let outcome = Self::wait_lifecycle_result(result).await;
         self.remove_completed_lifecycle(&channel);

@@ -764,6 +764,33 @@ func (k HarnessKind) ManagedProfileHomeIn(configRoot, profileID string) string {
 	return filepath.Join(ConfigLayoutAt(configRoot).ProfilesDir(), profileID, k.ID())
 }
 
+// CanonicalHomeIn is the canonical user home for this harness with explicit
+// environment inputs: $XDG_CONFIG_HOME/<id> for a harness with an XDG home
+// when the variable is an absolute path, else the harness's leaf under the
+// user's home. False when neither input says.
+func (k HarnessKind) CanonicalHomeIn(userHome, xdgConfigHome *string) (string, bool) {
+	if k.NestedHome() && xdgConfigHome != nil && filepath.IsAbs(*xdgConfigHome) {
+		return k.HomeFromEnvironment(*xdgConfigHome), true
+	}
+	if userHome == nil {
+		return "", false
+	}
+	return filepath.Join(*userHome, k.DefaultHomeLeaf()), true
+}
+
+// CanonicalHome is the canonical user home for this harness on the current
+// host.
+func (k HarnessKind) CanonicalHome() (string, bool) {
+	var userHome, xdgConfigHome *string
+	if home, ok := UserHome(); ok {
+		userHome = &home
+	}
+	if config, ok := absoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
+		xdgConfigHome = &config
+	}
+	return k.CanonicalHomeIn(userHome, xdgConfigHome)
+}
+
 // IsOwnNestedHome reports whether home is the person's own home for a harness
 // with an XDG home (HarnessKind.NestedHome): $XDG_CONFIG_HOME/<id>, or
 // ~/.config/<id> when that variable is unset or relative, as XDG requires.
@@ -771,11 +798,8 @@ func (k HarnessKind) IsOwnNestedHome(home string) bool {
 	if !k.NestedHome() {
 		return false
 	}
-	if config, ok := absoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
-		return samePath(k.HomeFromEnvironment(config), home)
-	}
-	user, ok := UserHome()
-	return ok && samePath(filepath.Join(user, k.DefaultHomeLeaf()), home)
+	canonical, ok := k.CanonicalHome()
+	return ok && samePath(canonical, home)
 }
 
 // NestedDataDir is where a harness with an XDG home (HarnessKind.NestedHome)

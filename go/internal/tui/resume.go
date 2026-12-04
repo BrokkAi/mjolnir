@@ -76,8 +76,8 @@ const (
 	ResumeTabLive ResumeTab = iota
 	ResumeTabHel
 	ResumeTabImport
-	// ResumeTabArchive lists sessions SessionWiki kept after the tool that
-	// ran them deleted its own copy. They have no checkpoint; Enter restores
+	// ResumeTabArchive lists sessions the history index kept after the tool
+	// that ran them deleted its own copy. They have no checkpoint; Enter restores
 	// one into a new session.
 	ResumeTabArchive
 )
@@ -130,7 +130,7 @@ const (
 	// harness and native id.
 	ResumeRowKeyKindNative
 	// ResumeRowKeyKindArchive is an archived session that lives only in the
-	// SessionWiki index, keyed by its SessionWiki id.
+	// history index, keyed by its history index id.
 	ResumeRowKeyKindArchive
 )
 
@@ -138,7 +138,7 @@ const (
 // selection survives an incremental scan update.
 //
 // Rust's enum is a kind and its fields: ID is the Hel session id (Live,
-// Hel), the native session id (Native) or the SessionWiki id (Archive), and
+// Hel), the native session id (Native) or the history index id (Archive), and
 // Harness is set only on a Native key. The struct is comparable, so == is
 // Rust's derived PartialEq; compare is its derived Ord.
 type ResumeRowKey struct {
@@ -213,8 +213,8 @@ const (
 	// ResumeRowStatusImportable is a native session Hel has never adopted:
 	// Enter imports it.
 	ResumeRowStatusImportable
-	// ResumeRowStatusRestorable means only SessionWiki's copy is left: Enter
-	// restores it into a new session carrying a summary of the old
+	// ResumeRowStatusRestorable means only the history index's copy is left:
+	// Enter restores it into a new session carrying a summary of the old
 	// transcript.
 	ResumeRowStatusRestorable
 	// ResumeRowStatusLost: the target vanished without a verified
@@ -288,7 +288,7 @@ type ResumeRow struct {
 	// recovery is possible. The dialog turns Enter into an explicit recovery
 	// choice.
 	moveRecovery *core.MoveOperation
-	// wikiMatch is the SessionWiki session a search matched to this live row,
+	// wikiMatch is the history index session a search matched to this live row,
 	// so the preview can show the same transcript the hit came from.
 	wikiMatch *string
 	// wikiRank is where the matching hit sat in the index's answer. A query
@@ -311,8 +311,8 @@ func (r *ResumeRow) sessionID() (string, bool) {
 	return "", false
 }
 
-// wikiID is the SessionWiki session this row previews, which an archived row
-// always has and a live row has when a search matched it.
+// wikiID is the history index session this row previews, which an archived
+// row always has and a live row has when a search matched it.
 func (r *ResumeRow) wikiID() (string, bool) {
 	if r.key.Kind == ResumeRowKeyKindArchive {
 		return r.key.ID, true
@@ -357,13 +357,13 @@ type ResumeDialog struct {
 	// generation. It is independent of the limited history page and its
 	// failures.
 	liveSearch LiveSearchState
-	// previews are briefings already fetched, by SessionWiki id, for the
+	// previews are briefings already fetched, by history index id, for the
 	// dialog's life.
 	previews map[string]string
 	// previewPending is the briefing being fetched now, so one selection asks
 	// only once.
 	previewPending *string
-	// hits are matching passages already fetched, by SessionWiki id and
+	// hits are matching passages already fetched, by history index id and
 	// query. A different query over the same session is a different answer.
 	hits map[PreviewKey]client.WikiHitTranscript
 	// hitsPending is the passages being fetched now, so one selection asks
@@ -377,7 +377,7 @@ type ResumeDialog struct {
 	// previewHit is which hit of the shown transcript the pane is sitting on,
 	// so `n` and `N` move from where the reader is.
 	previewHit int
-	// previewKey is the SessionWiki session and query the scroll offset
+	// previewKey is the history index session and query the scroll offset
 	// belongs to. Either one changing starts the pane at the top, or at the
 	// new query's first hit.
 	previewKey *PreviewKey
@@ -530,7 +530,7 @@ func resumeDialogMut(mode *Mode) *ResumeDialog {
 	return resumeDialog(*mode)
 }
 
-// PreviewKey is what the preview pane is showing: a SessionWiki session, and
+// PreviewKey is what the preview pane is showing: a history index session, and
 // the query whose passages are shown in it (Rust's `(String, String)`). The
 // query is empty when the pane is showing the briefing instead.
 type PreviewKey struct {
@@ -617,7 +617,7 @@ func (d *ResumeDialog) searchPlaceholder() (string, bool) {
 	}
 	status, ok := wikiSearchStateStatus(d.wikiSearch)
 	if ok && status.State == client.WikiIndexStateVersionMismatch {
-		return "SessionWiki index is from a newer version", true
+		return "History index is from a newer version", true
 	}
 	return "", false
 }
@@ -662,7 +662,7 @@ func (d *ResumeDialog) scanProgress() (scanned int, total int) {
 	return scanned, total
 }
 
-// previewWikiID is the SessionWiki session the preview pane is showing,
+// previewWikiID is the history index session the preview pane is showing,
 // which is the one behind the selected row. False when the row has none, and
 // the pane is then not drawn at all.
 func (d *ResumeDialog) previewWikiID(rows []ResumeRow) (string, bool) {
@@ -740,8 +740,8 @@ func (d *ResumeDialog) errors() []string {
 }
 
 // localizeBriefDate is the briefing's metadata line with its date moved to
-// zone. SessionWiki writes `- Tool: … | Date: YYYY-MM-DD HH:MM` in UTC, while
-// every other time on screen is local. Any other line comes back unchanged.
+// zone. The history index writes `- Tool: … | Date: YYYY-MM-DD HH:MM` in UTC,
+// while every other time on screen is local. Any other line comes back unchanged.
 func localizeBriefDate(line string, zone *time.Location) string {
 	const marker = " | Date: "
 	const format = "2006-01-02 15:04"
@@ -1033,7 +1033,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			})
 		}
 	}
-	// SessionWiki rows either annotate a row already here or become archived
+	// History index rows either annotate a row already here or become archived
 	// rows of their own. A row is archived only when nothing on this machine
 	// still holds the session: no Mjolnir record, and no native file an
 	// import could adopt.
@@ -1111,7 +1111,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 }
 
 // snippetText is the matching text a search returned, on one line and
-// without the markers SessionWiki wraps a hit in.
+// without the markers the history index wraps a hit in.
 func snippetText(hit *client.WikiRow) (string, bool) {
 	if hit.Snippet == nil {
 		return "", false
@@ -1186,7 +1186,7 @@ func archiveDetails(hit *client.WikiRow) string {
 // The dialog has two search paths, and this is the index's. With an empty
 // query a tab lists everything it owns, newest first. With a query it lists
 // only the rows the index returned, in the order the index ranked them, so
-// what the dialog shows and what SessionWiki found are the same thing. The
+// what the dialog shows and what the history index found are the same thing. The
 // Live tab takes the other path, DashboardState.liveResumeRows, so metadata
 // matches appear immediately and conversation matches are not restricted to
 // the history page.
@@ -2931,7 +2931,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 	case WikiSearchStateAnswered:
 		if wiki.Value.State == client.WikiIndexStateVersionMismatch {
 			indexMismatch = true
-			spans = append(spans, chat.RawSpan(" · index from a newer SessionWiki"))
+			spans = append(spans, chat.RawSpan(" · history index from a newer version"))
 		}
 	}
 	var progress chat.Line

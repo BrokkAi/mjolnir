@@ -204,6 +204,16 @@ func (d *DashboardState) invalidateProfileLoginStatuses() {
 	}
 }
 
+// refreshSavedArchivePolicy re-reads the saved `archive_after_days` into the
+// open Settings dialog after a configuration reload that left the profiles
+// alone.
+func (d *DashboardState) refreshSavedArchivePolicy() {
+	if dialog := setupDialogMut(d.mode); dialog != nil {
+		_, saved := client.DraftOpen(d.config.Get())
+		dialog.savedArchiveAfterDays = archiveAfterDaysFromDraft(saved)
+	}
+}
+
 // TakeProfileLoginRefresh takes the request to read saved-profile sign-in
 // status off the loop.
 func (d *DashboardState) TakeProfileLoginRefresh() (uint64, bool) {

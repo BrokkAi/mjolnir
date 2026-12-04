@@ -36,6 +36,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -220,11 +221,107 @@ func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
 	}
 }
 
+// noticeTestLock serializes the tests that touch the process-wide notice
+// router (Rust's NOTICE_TEST_LOCK).
+var noticeTestLock sync.Mutex
+
+// captureNoticeStderr collects what the router would write to stderr.
+func captureNoticeStderr() {
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	captured := []string{}
+	terminalNotices.stderr = &captured
+}
+
+// takeNoticeStderr is what the router would have written to stderr since
+// captureNoticeStderr, and stops collecting it.
+func takeNoticeStderr() []string {
+	terminalNotices.mu.Lock()
+	defer terminalNotices.mu.Unlock()
+	taken := *terminalNotices.stderr
+	terminalNotices.stderr = nil
+	return taken
+}
+
+func TestTerminalNoticeRoutesFollowOwnershipAndSplashLifetime(t *testing.T) {
+	noticeTestLock.Lock()
+	defer noticeTestLock.Unlock()
+	captureNoticeStderr()
+	if got := startupNoticeInterval(); got != 30*time.Second {
+		t.Fatalf("interval %v", got)
+	}
+	owner := claimTerminalNotices()
+	defer owner.Close()
+	emitTerminalNotice("before splash")
+	if got := startupNoticeInterval(); got != 30*time.Second {
+		t.Fatalf("interval %v", got)
+	}
+	route, receiver := openStartupNoticeRoute()
+	defer route.Close()
+	if got := startupNoticeInterval(); got != time.Second {
+		t.Fatalf("interval %v", got)
+	}
+	if notice, ok, _ := receiver.TryRecv(); !ok || notice != "before splash" {
+		t.Fatalf("splash notice %q (%t)", notice, ok)
+	}
+	route.Close()
+	emitTerminalNotice("gap")
+	notices := chat.NewNotices()
+	routeNoticesToDashboard(notices)
+	if got, ok := notices.Current(); !ok || got != "gap" {
+		t.Fatalf("dashboard notice %q (%t)", got, ok)
+	}
+	if got := startupNoticeInterval(); got != 30*time.Second {
+		t.Fatalf("interval %v", got)
+	}
+	emitTerminalNotice("dashboard")
+	if got, ok := notices.Current(); !ok || got != "dashboard" {
+		t.Fatalf("dashboard notice %q (%t)", got, ok)
+	}
+	owner.Close()
+	emitTerminalNotice("after")
+	if got := takeNoticeStderr(); !slices.Equal(got, []string{"after"}) {
+		t.Fatalf("stderr %q", got)
+	}
+}
+
+func TestClosedSplashReceiverNeverWritesWhileTerminalOwned(t *testing.T) {
+	noticeTestLock.Lock()
+	defer noticeTestLock.Unlock()
+	captureNoticeStderr()
+	owner := claimTerminalNotices()
+	defer owner.Close()
+	route, receiver := openStartupNoticeRoute()
+	defer route.Close()
+	receiver.Close()
+	emitTerminalNotice("lost")
+	if got := takeNoticeStderr(); len(got) != 0 {
+		t.Fatalf("stderr %q", got)
+	}
+}
+
+func TestOldSplashRouteDoesNotClearNewDashboardSink(t *testing.T) {
+	noticeTestLock.Lock()
+	defer noticeTestLock.Unlock()
+	owner := claimTerminalNotices()
+	defer owner.Close()
+	route, _ := openStartupNoticeRoute()
+	notices := chat.NewNotices()
+	routeNoticesToDashboard(notices)
+	route.Close()
+	emitTerminalNotice("still routed")
+	if got, ok := notices.Current(); !ok || got != "still routed" {
+		t.Fatalf("dashboard notice %q (%t)", got, ok)
+	}
+}
+
 // Hard-won: #1568: a slow blocker query held up startup lock retries.
 func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_PENDING_STARTUP_BLOCKERS") {
 		return
 	}
+	noticeTestLock.Lock()
+	defer noticeTestLock.Unlock()
 	ctx := context.Background()
 	path := core.CurrentDataLayout().DaemonStartLock()
 	held, err := acquireStartGuard(ctx, path)
@@ -642,6 +739,8 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 	if rerunInIsolatedChild(t, "MJ_TEST_LIVE_HANDOFF_NOTICES") {
 		return
 	}
+	noticeTestLock.Lock()
+	defer noticeTestLock.Unlock()
 	// A live daemon owns the store; the handoff treats a free store as a
 	// daemon that has gone.
 	store, err := controller.ControllerStoreGuardAcquire()

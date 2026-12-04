@@ -408,7 +408,7 @@ var settingsLabels = map[string]string{
 	"daemon":                             "Daemon",
 	"mounts":                             "Extra host directories",
 	"runtime":                            "Run in",
-	"sessionwiki":                        "SessionWiki",
+	"sessionwiki":                        "Session History",
 	"archive_after_days":                 "Archive after (days)",
 	"subagents":                          "Sub-agents",
 	"primary":                            "Primary and orchestrator",
@@ -1153,9 +1153,9 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "fastino_key" && first == "jev":
 		return "Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving.", true
 	case last == "sessionwiki":
-		return "Sessions are always indexed into SessionWiki. This page sets archiving; the row below shows what it frees.", true
+		return "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts.", true
 	case last == "archive_after_days":
-		return "After this many days, indexed suspended sessions lose their checkpoint and attachments. Blank keeps all.", true
+		return "Suspended sessions older than this are archived once indexed. Blank keeps every session.", true
 	case last == "subagents":
 		return "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.", true
 	case last == "primary":

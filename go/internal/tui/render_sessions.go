@@ -1651,7 +1651,7 @@ func sessionTransitionLine(
 	name := truncateToCells(displayName, max(contentWidth/2, 12), TruncatePlain)
 	failed := ""
 	if failure != nil {
-		failed = " · failed: " + *failure
+		failed = " · failed: " + core.SanitizeTerminalLine(*failure)
 	}
 	line := fmt.Sprintf("%s%s  %s · %s · %s  %s · %s%s",
 		prefix, name, transition.Label(), stages, elapsed, target, profile, failed)

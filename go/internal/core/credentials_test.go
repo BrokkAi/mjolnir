@@ -1177,12 +1177,13 @@ printf signed-in > "$selected/antigravity-cli/antigravity-oauth-token"
 // Hard-won: #1581: registration could restore Pending after the worker's matching report.
 func TestDeliveryRegistrationConsumesAMatchingHeldLoginInEitherOrder(t *testing.T) {
 	target := CredentialSyncTarget{
-		SessionID:   "child",
-		ProfileID:   "helper",
-		Harness:     HarnessKindClaude,
-		ProfileHome: "profile",
-		SkillsScope: SkillsScopeLocalhost,
-		Spec:        NewCommandSpec("unused", []string{}),
+		SessionID:    "child",
+		ProfileID:    "helper",
+		Harness:      HarnessKindClaude,
+		ProfileHome:  "profile",
+		SkillSources: SkillSourcesForHome("profile"),
+		SkillsScope:  SkillsScopeLocalhost,
+		Spec:         NewCommandSpec("unused", []string{}),
 	}
 	const current = "renewed"
 	for _, reportFirst := range []bool{false, true} {
