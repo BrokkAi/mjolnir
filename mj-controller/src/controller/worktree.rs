@@ -1218,10 +1218,11 @@ pub(super) fn plan_raw_to_workspace_from_metadata(
     })
 }
 
-/// Resolve a history-only mirror's recorded primary network source without probing its checkout.
+/// Resolve a history-only mirror's recorded network source without probing its checkout.
 pub(super) fn history_only_mirror_source(
     session: &SessionRecord,
     config: &Config,
+    repository_id: &str,
 ) -> Result<Option<mj_core::remote_git::NetworkGitSource>> {
     let bundle = session
         .project_bundle(config)
@@ -1229,8 +1230,8 @@ pub(super) fn history_only_mirror_source(
     let repository = bundle
         .repositories
         .iter()
-        .find(|repo| repo.id == bundle.primary_repo)
-        .context("session primary repository is missing")?;
+        .find(|repo| repo.id == repository_id)
+        .context("session repository is missing")?;
     if let Some(source) = session
         .project
         .as_ref()
@@ -1265,7 +1266,7 @@ pub(super) fn plan_raw_history_only_mirror(
         .iter()
         .find(|repository| repository.id == bundle.primary_repo)
         .context("accepted project primary repository is missing")?;
-    let source = history_only_mirror_source(session, config)?.context(
+    let source = history_only_mirror_source(session, config, &repository.id)?.context(
         "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
     )?;
     ensure!(

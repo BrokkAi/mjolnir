@@ -44,14 +44,14 @@ impl Controller {
             .is_some_and(|bundle| missing.contains(&bundle.primary_repo));
         let plain = super::layout::is_plain_project_directory(session);
         let borrowed = matches!(manifest.git, mj_core::relay::GitCapture::Borrowed);
-        let repositories = destinations
+        let mut repositories: Vec<_> = destinations
             .into_iter()
             .filter(|(id, _, _)| {
                 !missing.contains(id)
                     && !(id == super::HOST_CHECKOUT_REPOSITORY
                         && primary_missing
                         && checkout.project_directory().is_some())
-                    && (manifest.history_only && id == &primary
+                    && (manifest.history_only
                         || plain
                         || (!borrowed
                             && if manifest.repositories_covered.is_empty() {
@@ -81,6 +81,26 @@ impl Controller {
                 },
             )
             .collect();
+        if manifest.history_only {
+            for template in &mut repositories {
+                let id = if template.id == super::HOST_CHECKOUT_REPOSITORY {
+                    session
+                        .project_bundle(&self.config)
+                        .context("session bundle is missing")?
+                        .primary_repo
+                        .clone()
+                } else {
+                    template.id.clone()
+                };
+                let source =
+                    super::super::worktree::history_only_mirror_source(session, &self.config, &id)?;
+                if let Some(source) = source {
+                    template.origin = source.fetch_url;
+                    template.push_urls = source.push_urls;
+                }
+                template.review_refs_metadata_only = true;
+            }
+        }
         Ok((primary, repositories))
     }
     pub(in crate::controller) fn prepare_mirror_archive(
@@ -109,16 +129,6 @@ impl Controller {
             )?;
         let (primary, mut repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
-        if manifest.history_only {
-            let source = super::super::worktree::history_only_mirror_source(record, &self.config)?;
-            if let Some(template) = repositories.first_mut() {
-                if let Some(source) = source {
-                    template.origin = source.fetch_url;
-                    template.push_urls = source.push_urls;
-                }
-                template.review_refs_metadata_only = true;
-            }
-        }
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
             title: record.title.clone(),
