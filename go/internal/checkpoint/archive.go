@@ -1047,6 +1047,8 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 	var schemaVersion uint32
 	switch {
+	case input.canonicalSession.UncertainSteering != nil:
+		schemaVersion = core.ArchiveSchemaVersionUncertainSteering
 	case input.canonicalSession.Mailbox != nil && !input.canonicalSession.Mailbox.QuotaInput.IsEmpty():
 		schemaVersion = core.ArchiveSchemaVersionQuotaInput
 	case input.canonicalSession.PendingPromptContext != nil:
@@ -2214,6 +2216,14 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires quota input",
 					core.ArchiveSchemaVersionQuotaInput)
 			}
+			if manifest.SchemaVersion < core.ArchiveSchemaVersionUncertainSteering && snapshot.UncertainSteering != nil {
+				return verifiedZipContents{}, fmt.Errorf("uncertain steering requires archive schema %d",
+					core.ArchiveSchemaVersionUncertainSteering)
+			}
+			if manifest.SchemaVersion == core.ArchiveSchemaVersionUncertainSteering && snapshot.UncertainSteering == nil {
+				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires uncertain steering",
+					core.ArchiveSchemaVersionUncertainSteering)
+			}
 			if canonicalSession != nil {
 				return verifiedZipContents{}, errors.New("archive contains duplicate canonical session payloads")
 			}
@@ -2390,7 +2400,8 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 		core.ArchiveSchemaVersionOriginDelta,
 		core.ArchiveSchemaVersionNativeUse,
 		core.ArchiveSchemaVersionPromptContext,
-		core.ArchiveSchemaVersionQuotaInput:
+		core.ArchiveSchemaVersionQuotaInput,
+		core.ArchiveSchemaVersionUncertainSteering:
 	default:
 		return core.ArchiveManifest{}, fmt.Errorf("incompatible Mjolnir archive schema %d; this build requires schema %d",
 			header.SchemaVersion, core.ArchiveSchemaVersion)
@@ -2501,6 +2512,7 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 	schema := manifest.SchemaVersion
 	if !(schema == expectedSchema ||
 		schema == core.ArchiveSchemaVersionQuotaInput ||
+		schema == core.ArchiveSchemaVersionUncertainSteering ||
 		schema == core.ArchiveSchemaVersionPromptContext ||
 		schema == core.ArchiveSchemaVersionNativeUse ||
 		schema == core.ArchiveSchemaVersionMailbox ||

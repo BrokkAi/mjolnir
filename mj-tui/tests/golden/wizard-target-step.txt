@@ -1114,7 +1114,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: None
-=== resume_skips_the_target_step_when_only_one_target_suits_the_session (140x40) ===
+=== resume_raw_legacy_offers_daemon_decision (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                  ≡ ││Nothing needs you                                                                           │
 ╰────────────────────────────────────────────╯│                                                                                            │
@@ -1123,7 +1123,7 @@ action: None
 │project ────────────────────────────────────││                                                                                            │
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  machine/projec                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 1/2 profile (cross-harness supported) ────────────────────────────────╮                           │
+│  │ No messages yet        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
 │  │                        │                                                                                  │  ─────────────────────────╯
 │                           │   PROFILE   HARNESS      WEEKLY      5H                                          │  ──────────────── ◇   ⋯───╮
 │                           │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
@@ -1155,7 +1155,7 @@ action: None
 │                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
-=== resume_skips_the_target_step_when_only_one_target_suits_the_session (140x40) ===
+=== resume_raw_legacy_offers_daemon_decision (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                  ≡ ││Nothing needs you                                                                           │
 ╰────────────────────────────────────────────╯│                                                                                            │
@@ -1164,16 +1164,16 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │project ────────────────────────────────────││                                                                                            │
 │› ■ ACP pretty name                                                                                                                       │
 │  Stopped  machine/projec                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 2/2 review ───────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
 │  │                        │                                                                                  │  ─────────────────────────╯
-│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
-│                           │ Project directory: /srv/project (reused)                                         │                           │
-│                           │ Target: machine (named SSH machine)                                              │                           │
-│                           │ Compute: fixed/default resources                                                 │                           │
+│                           │   TARGET     KIND               CPU     MEM (GiB)     STATUS                     │  ──────────────── ◇   ⋯───╮
+│                           │   docker     local Docker       —       —                                        │                           │
+│                           │   localhost  localhost          —       —             unavailable                │                           │
+│                           │   machine    named SSH machine  —       —                                        │                           │
+│                           │   podman     local Podman       —       —                                        │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ localhost: this session opens /srv/project directly on its host; resume it on    │                           │
+│                           │ the same kind of bare target                                                     │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1186,7 +1186,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Resume                                                     │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮
@@ -1196,7 +1196,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
-action: PreflightResumeRepositories { launch: ResumeSession { workspace_id: "default", session_id: "session-1", profile_id: "codex-1", target_template_id: "machine", additional_mounts: [], resource_allocation: None, discard_queue: false } }
 action: None
 === resume_shows_the_target_step_when_two_targets_suit_the_session (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮

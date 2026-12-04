@@ -2020,6 +2020,12 @@ fn a_raw_checkout_on_an_ssh_host_cannot_convert() {
     )
     .unwrap_err();
     assert!(reason.contains("on an SSH host"), "{reason}");
+    let mut mirrored = raw_session_on("ssh-bare", "/srv/project");
+    mirrored.published_mirror_at_ms = Some(1);
+    assert_eq!(
+        resume_compatibility(&mirrored, &config, "podman"),
+        Ok(ResumePlan::NeedsDaemonDecision)
+    );
 }
 #[test]
 fn a_session_that_opens_a_subdirectory_of_its_worktree_cannot_convert() {

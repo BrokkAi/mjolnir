@@ -15,7 +15,7 @@ impl RuntimeState {
             .lifecycle
             .get(session_id)
             .filter(|active| {
-                active.is_running()
+                active.is_joinable()
                     && active
                         .check_request(session_id, kind, Some(key), None, false)
                         .is_ok()

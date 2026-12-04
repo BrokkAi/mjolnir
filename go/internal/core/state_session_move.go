@@ -858,6 +858,9 @@ type MoveSourceSnapshot struct {
 	// Mailbox is the pending worker mail captured at the source barrier for
 	// post-commit admission.
 	Mailbox *CanonicalMailbox `json:"mailbox,omitempty"`
+	// UncertainSteering is the uncertain steering captured at the same
+	// barrier as the queue.
+	UncertainSteering *CanonicalUncertainSteering `json:"uncertain_steering,omitempty"`
 }
 
 func (s *MoveSourceSnapshot) UnmarshalJSON(data []byte) error {

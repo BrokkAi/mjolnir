@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = SPAWN_WORKTREE_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = HISTORY_ONLY_INTENT_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4164,6 +4164,22 @@ PRAGMA user_version=171;"#)?;
                  VALUES (177, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=177;"
         ))?;
+        transaction.commit()?;
+    }
+    // Revision 178 is breaking: older readers cannot complete a history-only suspend intent.
+    if version < HISTORY_ONLY_INTENT_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if !super::legacy_schema::table_has_column(
+            &transaction,
+            "session_suspend_generations",
+            "history_only",
+        )? {
+            transaction.execute_batch("ALTER TABLE session_suspend_generations ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {HISTORY_ONLY_INTENT_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({HISTORY_ONLY_INTENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={HISTORY_ONLY_INTENT_REVISION};"))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -9173,7 +9189,6 @@ mod reader_tests {
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert!(state.ensure_supported_by(175).is_err());
-        state.ensure_supported_by(SPAWN_WORKTREE_REVISION).unwrap();
         state.ensure_supported_by(SCHEMA_VERSION).unwrap();
         let json: String = connection
             .query_row(
@@ -9186,6 +9201,34 @@ mod reader_tests {
         assert!(record.spawn_worktree.is_none());
         assert!(record.task_type.is_none());
         assert_eq!(record.initial_prompt, "say ready");
+    }
+
+    #[test]
+    fn history_only_suspend_intent_migration_refuses_older_readers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("history-intent", "project");
+        super::super::save_session_to(&path, &session).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("ALTER TABLE session_suspend_generations DROP COLUMN history_only;
+            INSERT INTO session_suspend_generations(session_id, generation) VALUES ('history-intent', 1);").unwrap();
+        drop(connection);
+        stamp_schema_version(&path, MIRROR_SEAL_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(HISTORY_ONLY_INTENT_REVISION));
+        assert!(
+            state
+                .ensure_supported_by(HISTORY_ONLY_INTENT_REVISION - 1)
+                .is_err()
+        );
+        let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
+        assert!(!history);
+        connection.execute("UPDATE session_suspend_generations SET history_only=1 WHERE session_id='history-intent'", []).unwrap();
+        connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('history-intent', 2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", []).unwrap();
+        let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
+        assert!(history);
     }
 
     #[test]

@@ -689,6 +689,10 @@ impl ActiveLifecycle {
         !matches!(self.phase, LifecyclePhase::Completed(_))
     }
 
+    fn is_joinable(&self) -> bool {
+        self.is_running() && !self.control.cancel_accepted()
+    }
+
     fn check_request(
         &self,
         session_id: &str,

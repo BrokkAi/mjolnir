@@ -26,7 +26,7 @@ mod imp {
 
     pub(in super::super) fn lookup(pid: u32) -> io::Result<Option<ProcessEntry>> {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(text) => parse(pid, &text).map(Some),
+            Ok(text) => parse(pid, &text),
             // A process can vanish between listing and reading it.
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
@@ -57,20 +57,33 @@ mod imp {
 
     /// The command name may hold spaces and parentheses, so fields are counted
     /// from the last `)`. The tail starts at field 3 (state): ppid is field 4,
-    /// pgrp 5 and starttime 22.
-    pub(super) fn parse(pid: u32, text: &str) -> io::Result<ProcessEntry> {
-        let invalid =
-            || io::Error::new(io::ErrorKind::InvalidData, format!("bad /proc/{pid}/stat"));
+    /// pgrp 5 and starttime 22. A process caught mid-exit reads as an empty
+    /// stat or as state `X` with placeholder (-1) fields; either way it is gone.
+    pub(super) fn parse(pid: u32, text: &str) -> io::Result<Option<ProcessEntry>> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        // Name the content so an unexpected format can be diagnosed from the log.
+        let invalid = || {
+            let shown: String = text.chars().take(200).collect();
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("bad /proc/{pid}/stat: {shown:?}"),
+            )
+        };
         let (_, tail) = text.rsplit_once(')').ok_or_else(invalid)?;
         let fields: Vec<&str> = tail.split_whitespace().collect();
         let field = |index: usize| fields.get(index).copied().ok_or_else(invalid);
-        Ok(ProcessEntry {
+        if field(0)? == "X" {
+            return Ok(None);
+        }
+        Ok(Some(ProcessEntry {
             pid,
             ppid: field(1)?.parse().map_err(|_| invalid())?,
             pgid: field(2)?.parse().map_err(|_| invalid())?,
             start: field(19)?.parse().map_err(|_| invalid())?,
-            zombie: matches!(field(0)?, "Z" | "X"),
-        })
+            zombie: field(0)? == "Z",
+        }))
     }
 }
 
@@ -158,8 +171,16 @@ mod tests {
             42,
             "42 (a) b (c) S 7 9 9 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 123456 0 0",
         )
+        .unwrap()
         .unwrap();
         assert_eq!((entry.ppid, entry.pgid, entry.start), (7, 9, 123456));
         assert!(!entry.zombie);
+    }
+
+    #[test]
+    fn a_dead_process_reads_as_gone() {
+        let dead = "238378 (exe) X 0 -1 -1 0 -1 4210764 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0";
+        assert!(super::imp::parse(238378, dead).unwrap().is_none());
+        assert!(super::imp::parse(238378, "").unwrap().is_none());
     }
 }

@@ -1707,11 +1707,9 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
                     |row| row.get(0),
                 )
                 .optional()?;
-            if let Some(generation) = generation {
-                ensure!(
-                    generation != super::session_mirrors::PENDING_SUSPEND_GENERATION,
-                    "final suspend sync did not publish"
-                );
+            // Older daemons could persist zero before publishing. It is not a
+            // generation to seal; recovery verifies a new capture or archive.
+            if let Some(generation) = generation.filter(|generation| *generation > 0) {
                 ensure!(
                     super::session_mirrors::seal_published_generation(
                         &tx,

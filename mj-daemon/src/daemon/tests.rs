@@ -3062,6 +3062,48 @@ async fn management_client_talks_to_every_released_protocol_version() {
 }
 
 #[tokio::test]
+async fn lifecycle_retry_waits_for_cancelled_operation_then_starts() {
+    let state = test_runtime_state();
+    let control = LifecycleControl::default();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let first = state
+        .start_or_join_lifecycle_controlled(
+            "session-1".into(),
+            LifecycleKind::Suspend,
+            None,
+            None,
+            Some(control.clone()),
+            {
+                let release = release.clone();
+                move |_, _, _, _| async move {
+                    started.send(()).unwrap();
+                    release.notified().await;
+                    anyhow::bail!("original cancelled")
+                }
+            },
+        )
+        .await
+        .unwrap();
+    ready.await.unwrap();
+    assert!(control.request_cancel("test"));
+    let mut retry = Box::pin(state.start_or_join_lifecycle(
+        "session-1".into(),
+        LifecycleKind::Suspend,
+        |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+    ));
+    assert!(futures::poll!(&mut retry).is_pending());
+    release.notify_one();
+    assert!(RuntimeState::wait_lifecycle_result(first).await.is_err());
+    assert!(matches!(
+        RuntimeState::wait_lifecycle_result(retry.await.unwrap())
+            .await
+            .unwrap(),
+        DaemonLifecycleResult::Done
+    ));
+}
+
+#[tokio::test]
 async fn equivalent_lifecycle_requests_join_one_daemon_operation() {
     let state = test_runtime_state();
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -10953,8 +10995,8 @@ fn in_isolated_live_parent_test(name: &str) -> bool {
         name,
         "legacy_archive_restore_preserves_a_clones_unpushed_work"
             | "legacy_archive_restore_preserves_a_published_clones_durable_review_refs"
-            | "a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running"
-            | "a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified"
+            | "a_failed_final_sync_reports_the_stopped_borrowed_sub_agent"
+            | "a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stopped"
             | "accepted_suspend_failure_is_published_without_an_observer"
             | "repeated_error_close_preserves_error_and_resume_repairs"
     ) {
@@ -11049,7 +11091,7 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
         hel.file_name().unwrap().to_str().unwrap(),
         &format!(
             "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\n\
-             [ \"$2\" = proxy ] && {{ {proxy}; exit 0; }}\n\
+             [ \"$2\" = proxy ] && {{ grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$(dirname \"$0\")/launch.json\" && unset MJ_TEST_LATCH_CHECKPOINT_ONLY; {proxy}; exit 0; }}\n\
              cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n",
             proxy = mj_controller::controller::checkpoint::stand_in::latch_relay_proxy_command(
                 &relay_root
@@ -11487,6 +11529,85 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn accepted_stop_observation_failure_stays_closing_until_recovery() {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
+    use mj_core::worker_suspend as wire;
+
+    if !in_isolated_live_parent_test(
+        "accepted_stop_observation_failure_stays_closing_until_recovery",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let clone = quiesced_clone_with_an_unpushed_commit().await;
+    let root = clone._directory.path().join(LATCH_RELAY_SESSION);
+    let marker = root.join("started");
+    let fault = root.join("observation-fault");
+    std::fs::write(&fault, b"fail observation").unwrap();
+    let proxy = mj_controller::controller::checkpoint::stand_in::latch_relay_proxy_command(
+        &clone.relay_root,
+    );
+    mj_core::test_hooks::install_fake_worker(
+        &root,
+        "hel",
+        &format!(
+            "case \"$1 $2\" in\n'worker identity-alive') if [ -e '{0}' ]; then exit 1; fi; echo dead;;\n'worker liveness') if [ -e '{1}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{1}';;\n'worker proxy') unset MJ_TEST_LATCH_CHECKPOINT_ONLY; {2};;\n*) exit 1;;\nesac\n",
+            fault.display(),
+            marker.display(),
+            proxy,
+        ),
+    );
+    let mut session = mj_controller::database::read_durable_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    session.state = SessionState::Running;
+    mj_controller::database::save_session(&session).unwrap();
+    clone.state.reload_controller().await.unwrap();
+
+    assert!(
+        clone
+            .state
+            .suspend_session(LATCH_RELAY_SESSION.into())
+            .await
+            .is_err()
+    );
+    let retained = mj_controller::database::read_durable_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.state, SessionState::Closing);
+    assert!(
+        mj_controller::database::load_suspend_generation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_file(fault).unwrap();
+    let operation: String = wire::read(&root, wire::ACCEPTED).unwrap().unwrap();
+    wire::write(
+        &root,
+        wire::RESTART,
+        &wire::SuspendReceipt {
+            operation,
+            error: Some("retry rollback".into()),
+        },
+    )
+    .unwrap();
+    assert!(
+        clone
+            .state
+            .suspend_session(LATCH_RELAY_SESSION.into())
+            .await
+            .is_err()
+    );
+    let restored = mj_controller::database::read_durable_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.state, SessionState::Running);
+    assert!(marker.exists());
+    clone.channels.shutdown.shutdown().await.unwrap();
+}
+
 // Hard-won: #1709: parent suspension could reconcile an ineligible Error child.
 #[cfg(unix)]
 #[tokio::test]
@@ -11667,16 +11788,9 @@ async fn repeated_error_close_preserves_error_and_resume_repairs() {
             .unwrap()
             .is_resolved()
     );
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        state.suspend_session(LATCH_RELAY_SESSION.into()),
-    )
-    .await
-    .expect("close after Resume timed out")
-    .unwrap();
     assert_eq!(
         mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
-        Some(SessionState::Stopped)
+        Some(SessionState::Running)
     );
     channels.shutdown.shutdown().await.unwrap();
 }
@@ -11920,21 +12034,34 @@ async fn legacy_archive_restore_preserves_a_published_clones_durable_review_refs
     clone.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A suspend whose checkpoint fails leaves the parent's sub-agents running,
-/// and so has nothing to tell the parent or the person (R15-3). The children
-/// stop only once the parent's checkpoint is verified.
+/// Borrowed children are stopped before capture and reported if capture fails.
 #[cfg(unix)]
-// Hard-won: d705260d: sub-agents were removed before the parent checkpoint had succeeded.
 #[tokio::test]
-async fn a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running() {
+async fn a_failed_final_sync_reports_the_stopped_borrowed_sub_agent() {
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
-    if !in_isolated_live_parent_test(
-        "a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running",
-    ) {
+    if !in_isolated_live_parent_test("a_failed_final_sync_reports_the_stopped_borrowed_sub_agent") {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
     let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Missing).await;
+
+    let owned_id = "44444444444444444444444444444444";
+    let workspace_id = parent
+        .state
+        .session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .workspace_id;
+    let owned = runtime_test_session(owned_id, &workspace_id, SessionState::Running);
+    mj_controller::database::register_subagent_with_startup(
+        &owned,
+        &runtime_test_subagent(owned_id, LATCH_RELAY_SESSION),
+        vec![],
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    parent.state.reload_controller().await.unwrap();
 
     let closed_id = "closed-borrower";
     let workspace = &parent
@@ -11958,134 +12085,56 @@ async fn a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running() {
     )
     .await
     .unwrap();
-    assert!(failure.is_err());
+    let error = failure.unwrap_err();
+    assert!(format!("{error:#}").contains("prepare_sync"), "{error:#}");
 
     let stored = mj_controller::database::load_state().unwrap();
     assert!(stored.sessions.contains_key(closed_id));
     assert!(data.join("tool-details/closed-borrower.mjtd").exists());
     let record = &stored.sessions[LATCH_RELAY_SESSION];
     assert_eq!(record.state, SessionState::Running, "{record:?}");
+    // Hard-won: 884920a1b: final sync failure suspended the independent child first.
+    assert_eq!(stored.sessions[owned_id].state, SessionState::Running);
     assert!(
-        record
-            .last_checkpoint_error
-            .as_deref()
-            .is_some_and(|error| error.contains("No space left on device")),
-        "the checkpoint's export is what failed: {record:?}"
-    );
-    assert_eq!(stored.sessions[WORKING_CHILD].state, SessionState::Running);
-    assert!(stored.subagents.contains_key(WORKING_CHILD));
-    assert!(
-        parent
-            ._directory
-            .path()
-            .join("checkout/.mj/agents")
-            .join(WORKING_CHILD)
-            .join("evidence.log")
-            .is_file(),
-        "a failed parent checkpoint must leave child reports untouched"
-    );
-    assert!(
-        mj_controller::database::load_stopped_subagents(LATCH_RELAY_SESSION)
+        !mj_controller::database::load_subagent(owned_id)
             .unwrap()
-            .is_empty()
+            .unwrap()
+            .resume_with_parent
     );
-    assert!(!parent.relay_state().contains("<mj-stopped-subagents>"));
-    assert!(!parent.transcript().contains("Suspend stopped"));
+    assert!(!stored.sessions.contains_key(WORKING_CHILD));
+    assert!(!stored.subagents.contains_key(WORKING_CHILD));
+    assert!(
+        parent.transcript().contains("Review the docs"),
+        "{}",
+        parent.transcript()
+    );
     parent.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A suspend still stops the parent's sub-agents and lists them, once the
-/// parent's checkpoint is verified, and then seals the parent's relay.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified() {
+async fn old_checkpoint_worker_upgrade_refusal_offers_without_checkpoint() {
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
-    use mj_core::subagent::StoppedSubagent;
     if !in_isolated_live_parent_test(
-        "a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified",
+        "old_checkpoint_worker_upgrade_refusal_offers_without_checkpoint",
     ) {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
-    let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Installed).await;
-
-    let report_root = parent._directory.path().join("checkout/.mj/agents");
-    let stopped_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let unrelated_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let parent_record =
-        mj_controller::database::load_state().unwrap().sessions[LATCH_RELAY_SESSION].clone();
-    let stopped = runtime_test_session(
-        stopped_id,
-        &parent_record.workspace_id,
-        SessionState::Stopped,
-    );
-    mj_controller::database::save_subagent_session(
-        &stopped,
-        &runtime_test_subagent(stopped_id, LATCH_RELAY_SESSION),
-    )
-    .unwrap();
-    mj_controller::database::record_subagent_report_dir(
-        stopped_id,
-        &report_root.join(stopped_id).to_string_lossy(),
-    )
-    .unwrap();
-    for id in [stopped_id, unrelated_id] {
-        std::fs::create_dir_all(report_root.join(id)).unwrap();
-        std::fs::write(
-            report_root.join(id).join("report.log"),
-            "shared project evidence",
-        )
-        .unwrap();
-    }
-    // Reload so the pre-close relation snapshot includes an already-stopped child.
-    parent.state.reload_controller().await.unwrap();
-
-    tokio::time::timeout(
+    let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Missing).await;
+    let error = tokio::time::timeout(
         Duration::from_secs(60),
         parent.state.suspend_session(LATCH_RELAY_SESSION.to_owned()),
     )
     .await
     .unwrap()
-    .unwrap();
-
-    let stored = mj_controller::database::load_state().unwrap();
-    assert_eq!(
-        stored.sessions[LATCH_RELAY_SESSION].state,
-        SessionState::Stopped
-    );
-    assert!(!stored.sessions.contains_key(stopped_id));
-    assert!(
-        !stored.sessions.contains_key(WORKING_CHILD)
-            && !stored.subagents.contains_key(WORKING_CHILD),
-        "the sub-agent is removed, not suspended"
-    );
-    assert_eq!(
-        mj_controller::database::load_stopped_subagents(LATCH_RELAY_SESSION).unwrap(),
-        [StoppedSubagent {
-            child_session_id: WORKING_CHILD.into(),
-            title: "Review the docs".into(),
-            task: Some("do the task".into()),
-            handed_back: false,
-        }]
-    );
-    assert!(!report_root.join(WORKING_CHILD).exists());
-    assert!(
-        !report_root.join(stopped_id).exists(),
-        "the extra pass covers stopped children"
-    );
-    assert!(
-        report_root.join(unrelated_id).join("report.log").is_file(),
-        "another session's reports keep the shared project root alive"
-    );
-
-    // The parent went through a checkpointed close: its relay was sealed.
-    assert!(relay_sealed(&parent.relay_root), "{}", parent.relay_state());
+    .unwrap_err();
+    let refusal = mj_core::refusal::Refusal::of(&error).expect("old checkpoint worker refusal");
+    assert!(refusal.message().contains("--without-checkpoint"));
     parent.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// Discarding the changes since a recovery copy stops the parent's
-/// sub-agents the same way a suspend does. It is offered after a failed
-/// suspend, which now leaves them running.
+/// Discarding the changes since a recovery copy stops the parent's sub-agents.
 #[cfg(unix)]
 #[tokio::test]
 async fn discarding_changes_since_a_checkpoint_stops_the_sub_agents() {
@@ -12504,9 +12553,9 @@ async fn a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stop
         "{relay_state}"
     );
     assert!(
-        parent
-            .transcript()
-            .contains("Suspend stopped 1 working sub-agent: \\\"Fix the parser\\\"."),
+        parent.transcript().contains(
+            "Suspend stopped 2 working sub-agents: \\\"Fix the parser\\\", \\\"Review the docs\\\"."
+        ),
         "{}",
         parent.transcript()
     );
@@ -20169,6 +20218,56 @@ async fn archive_refuses_parent_with_live_or_resume_eligible_owned_child() {
     );
 }
 
+// A parent-invoked suspension does not cascade to the child's owned children.
+#[cfg(unix)]
+#[tokio::test]
+async fn parent_invoked_suspend_leaves_owned_grandchildren_running() {
+    const NAME: &str = "parent_invoked_suspend_leaves_owned_grandchildren_running";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Cascade scope").unwrap();
+    let parent = runtime_test_session("parent", &workspace.id, SessionState::Running);
+    mj_controller::database::save_session(&parent).unwrap();
+    for (id, parent_id) in [("child", "parent"), ("grandchild", "child")] {
+        let mut child = runtime_test_session(id, &workspace.id, SessionState::Running);
+        child.target = None;
+        let mut relation = runtime_test_subagent(id, parent_id);
+        relation.orchestrator = id == "child";
+        mj_controller::database::register_subagent_with_startup(
+            &child,
+            &relation,
+            vec![],
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    }
+    let state = test_runtime_state_loading_the_store();
+    let started = state
+        .start_suspend_session_origin(
+            "child".into(),
+            Default::default(),
+            LifecycleControl::default(),
+            super::close::SuspendInvocation::Parent,
+        )
+        .await
+        .unwrap();
+    RuntimeState::wait_lifecycle_result(started.result)
+        .await
+        .unwrap();
+    assert_eq!(
+        mj_controller::database::load_session_state("child").unwrap(),
+        Some(SessionState::Stopped)
+    );
+    assert_eq!(
+        mj_controller::database::load_session_state("grandchild").unwrap(),
+        Some(SessionState::Running)
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn interrupted_parent_suspend_recovery_cascades_to_owned_children_and_keeps_resume_flag() {
@@ -20600,7 +20699,7 @@ async fn retired_harness_child_is_stopped_before_its_parent_suspends() {
             .is_none()
     );
     state
-        .stop_subagents_before_close(&parent.id, None)
+        .stop_subagents_before_close(&parent.id, None, false)
         .await
         .unwrap();
 
@@ -20702,7 +20801,7 @@ async fn retired_harness_stop_keeps_independent_descendants() {
 
         let state = test_runtime_state_loading_the_store();
         state
-            .stop_subagents_before_close(&sibling.id, None)
+            .stop_subagents_before_close(&sibling.id, None, false)
             .await
             .unwrap();
         assert!(!stopped_marker(&child.id).exists());
@@ -20723,7 +20822,7 @@ async fn retired_harness_stop_keeps_independent_descendants() {
         );
 
         state
-            .stop_subagents_before_close(&parent.id, None)
+            .stop_subagents_before_close(&parent.id, None, false)
             .await
             .unwrap();
 

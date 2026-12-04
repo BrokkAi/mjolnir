@@ -938,7 +938,7 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		// pass.
 		jevChanged, stopJev := jev.Subscribe()
 		guardianChanged := guardian.Changed()
-		// Only a controller that negotiated protocol 103 is told of ref
+		// Only a controller that negotiated protocol 104 is told of ref
 		// changes; the others never wake for them.
 		var gitRefsChanged <-chan struct{}
 		if supportsGitRefs {

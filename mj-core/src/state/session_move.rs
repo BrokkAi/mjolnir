@@ -146,6 +146,9 @@ pub struct RawConversionPreview {
     /// True when the session opened the user's own checkout, which stays on
     /// this machine untouched after the move.
     pub host_checkout_retained: bool,
+    /// Description of a captured checkout when live counts cannot be known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_description: Option<String>,
 }
 
 impl RawConversionPreview {
@@ -172,6 +175,9 @@ impl RawConversionPreview {
     /// Every surface renders these in its own warning style, so the wording
     /// lives here rather than in each of the TUI, the CLI, and the browser.
     pub fn warning_lines(&self) -> Vec<String> {
+        if let Some(description) = &self.capture_description {
+            return vec![description.clone()];
+        }
         let mut lines = Vec::new();
         let dirty = self.staged_files + self.unstaged_files + self.untracked_files;
         if dirty > 0 {
