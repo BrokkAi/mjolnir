@@ -59,7 +59,10 @@ const run = (file, args, options = {}) => execFileSync(file, args, {
   stdio: options.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
   ...options,
 });
-const gh = (args, options = {}) => run('gh', ['--hostname', HOST, ...args], options);
+const gh = (args, options = {}) => run('gh', args, {
+  ...options,
+  env: { ...process.env, GH_HOST: HOST },
+});
 const ghJson = endpoint => JSON.parse(gh(['api', endpoint]));
 const ghSucceeds = (endpoint) => {
   try {
