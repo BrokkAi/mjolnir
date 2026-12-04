@@ -10464,8 +10464,8 @@ fn in_isolated_live_parent_test(name: &str) -> bool {
     .env("XDG_CONFIG_HOME", home.join(".config"));
     if matches!(
         name,
-        "suspend_recovery_preserves_a_clones_unpushed_work"
-            | "suspend_recovery_preserves_a_published_clones_durable_review_refs"
+        "legacy_archive_restore_preserves_a_clones_unpushed_work"
+            | "legacy_archive_restore_preserves_a_published_clones_durable_review_refs"
             | "a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running"
             | "a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified"
             | "accepted_suspend_failure_is_published_without_an_observer"
@@ -10772,32 +10772,42 @@ struct LiveClone {
 
 #[cfg(unix)]
 impl LiveClone {
-    /// Recover suspension, then restore the checkpoint into a clean origin seed.
-    async fn suspend_and_restore(&self, workspace: &Path) -> PathBuf {
+    /// Export a legacy archive directly, then restore it into a clean origin seed.
+    async fn restore_legacy_archive(&self, workspace: &Path) -> PathBuf {
+        use mj_checkpoint::checkpoint::{
+            CHECKPOINT_ORIGIN_DELTA_EXPORT_PROTOCOL_VERSION, CheckpointExportSpec,
+            CheckpointRepositoryCapture, CheckpointRepositorySpec,
+        };
         use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
-        use mj_controller::controller::test_support::test_git;
+        use mj_controller::controller::test_support::{checkpoint_archive_input, test_git};
 
-        tokio::time::timeout(
-            Duration::from_secs(60),
-            self.state.recover_suspension(LATCH_RELAY_SESSION.into()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let record = mj_controller::database::load_session_record(LATCH_RELAY_SESSION)
-            .unwrap()
-            .unwrap();
-        assert_eq!(record.state, SessionState::Stopped, "{record:?}");
-        assert!(record.target.is_none());
-        assert!(relay_sealed(&self.relay_root));
-        assert!(
-            !self.checkout.exists(),
-            "suspend must release the original clone"
-        );
-
-        let checkpoint = record.checkpoint.unwrap();
-        let archive =
-            mj_checkpoint::archive::read_checkpoint_manifest(&checkpoint.archive_path).unwrap();
+        let input = checkpoint_archive_input(LATCH_RELAY_SESSION, 0, Vec::new(), Vec::new());
+        let worker_root = self._directory.path().join(LATCH_RELAY_SESSION);
+        let output_path = worker_root.join("legacy-checkpoint.zip");
+        let repository_name = self.checkout.file_name().unwrap();
+        let spec = CheckpointExportSpec {
+            protocol_version: CHECKPOINT_ORIGIN_DELTA_EXPORT_PROTOCOL_VERSION,
+            consent: Default::default(),
+            session: input.session,
+            target: input.target,
+            bundle: input.bundle,
+            relay_root: worker_root.clone(),
+            harness_home: worker_root.join("profile"),
+            workspace_root: self.checkout.parent().unwrap().to_path_buf(),
+            repositories: vec![CheckpointRepositorySpec {
+                id: "project".into(),
+                relative_destination: repository_name.into(),
+                capture: CheckpointRepositoryCapture::OriginDelta,
+                origin_override: Some(self.origin.to_string_lossy().into_owned()),
+            }],
+            report_directories: None,
+            canonical_session: input.canonical_session,
+            output_path: output_path.clone(),
+        };
+        let bytes = serde_json::to_vec(&spec).unwrap();
+        let checkpoint =
+            mj_worker::checkpoint::export_from_spec_reader(&mut bytes.as_slice()).unwrap();
+        let archive = mj_checkpoint::archive::read_checkpoint_manifest(&checkpoint.path).unwrap();
         let [repository] = archive.repositories.as_slice() else {
             panic!("expected a single archived repository");
         };
@@ -10813,7 +10823,7 @@ impl LiveClone {
             ],
         );
         mj_checkpoint::checkpoint::restore_repositories(
-            &checkpoint.archive_path,
+            &checkpoint.path,
             workspace,
             &mj_checkpoint::archive::SystemGit,
         )
@@ -11181,18 +11191,18 @@ async fn repeated_error_close_preserves_error_and_resume_repairs() {
     channels.shutdown.shutdown().await.unwrap();
 }
 
-/// Suspend must preserve commits available only in the session clone.
+/// Legacy archives preserve commits available only in the session clone.
 #[cfg(unix)]
 #[tokio::test]
-async fn suspend_recovery_preserves_a_clones_unpushed_work() {
+async fn legacy_archive_restore_preserves_a_clones_unpushed_work() {
     use mj_controller::controller::test_support::test_git;
-    if !in_isolated_live_parent_test("suspend_recovery_preserves_a_clones_unpushed_work") {
+    if !in_isolated_live_parent_test("legacy_archive_restore_preserves_a_clones_unpushed_work") {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
     let clone = quiesced_clone_with_an_unpushed_commit().await;
     let workspace = tempfile::tempdir().unwrap();
-    let restored = clone.suspend_and_restore(workspace.path()).await;
+    let restored = clone.restore_legacy_archive(workspace.path()).await;
     assert_eq!(
         test_git(&restored, &["rev-parse", "HEAD"]),
         clone.unpushed_commit
@@ -11382,14 +11392,14 @@ async fn sealed_suspend_retains_its_checkpoint_when_capture_contact_fails() {
     clone.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A published clone can suspend with private review refs. Durable review
-/// refs return on restore, while the obsolete review-baseline pin is omitted.
+/// Legacy archives restore durable review refs while omitting the obsolete
+/// review-baseline pin.
 #[cfg(unix)]
 #[tokio::test]
-async fn suspend_recovery_preserves_a_published_clones_durable_review_refs() {
+async fn legacy_archive_restore_preserves_a_published_clones_durable_review_refs() {
     use mj_controller::controller::test_support::test_git;
     if !in_isolated_live_parent_test(
-        "suspend_recovery_preserves_a_published_clones_durable_review_refs",
+        "legacy_archive_restore_preserves_a_published_clones_durable_review_refs",
     ) {
         return;
     }
@@ -11411,7 +11421,7 @@ async fn suspend_recovery_preserves_a_published_clones_durable_review_refs() {
     );
 
     let workspace = tempfile::tempdir().unwrap();
-    let restored = clone.suspend_and_restore(workspace.path()).await;
+    let restored = clone.restore_legacy_archive(workspace.path()).await;
     assert_eq!(
         test_git(&restored, &["rev-parse", &reviewed]),
         clone.unpushed_commit

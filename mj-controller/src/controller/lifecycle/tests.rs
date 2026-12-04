@@ -3333,7 +3333,9 @@ fn suspend_without_checkpoint_respects_cancellation_without_settling_stopped() {
     let data = mj_core::config::DataLayout::current().root().to_path_buf();
     crate::database::tool_details::append_tool_detail(&data, child_id, "detail", "{}").unwrap();
     let err = crate::controller::test_support::worker_test_scope(session_id, || {
-        controller.suspend_without_checkpoint(session_id, true, &CancellingFailingExecutor)
+        let owner = crate::worker_lifecycle::require(session_id).unwrap();
+        let guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
+        controller.suspend_without_checkpoint(session_id, true, &CancellingFailingExecutor, &guard)
     })
     .unwrap_err();
     assert!(format!("{err:#}").contains("cancelled cleanup"));
@@ -3714,6 +3716,120 @@ fn suspend_without_checkpoint_requires_confirmation_for_corrupt_mirror() {
     });
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn final_sync_failure_retains_the_stopped_checkout() {
+    use crate::controller::checkpoint::tests::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use std::os::unix::fs::PermissionsExt;
+    const NAME: &str = "final_sync_failure_retains_the_stopped_checkout";
+    const CHILD: &str = "MJ_FINAL_SUSPEND_FAILURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(crate::controller::test_support::test_name(
+            module_path!(),
+            NAME,
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "final-suspend-failure")
+        .env(
+            mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
+            "104",
+        )
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+    let (origin, checkout) = init_managed_clone_with_origin(&data, LATCH_RELAY_SESSION);
+    let (mut controller, channels, handle) =
+        close_cut_controller_with(SessionState::Parked, false).await;
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let mut lease = handle.lease_connection(&admission).await.unwrap();
+    lease.connection_mut().sync().await.unwrap();
+    lease.release();
+    channels
+        .control
+        .install_sync_repository_provider(std::sync::Arc::new(|_| Ok(Vec::new())));
+    controller
+        .config
+        .targets
+        .insert("local".into(), TargetTemplate::LocalBare);
+    let session = controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap();
+    session.target_template_id = "local".into();
+    session.checkpoint = None;
+    attach_local_managed_clone(session, checkout.clone(), origin);
+    let worker_root = match session.target.as_deref().unwrap() {
+        TargetLocator::LocalBare { worker_root } => worker_root.clone(),
+        _ => panic!("expected local worker"),
+    };
+    std::fs::create_dir_all(&worker_root).unwrap();
+    persist_controller_fixture(&mut controller);
+    let (backend, _) = controller.worker_placement(LATCH_RELAY_SESSION).unwrap();
+    let mut launch = controller
+        .current_worker_launch_config(LATCH_RELAY_SESSION, &backend)
+        .unwrap();
+    launch.run_mode = WorkerRunMode::CheckpointOnly;
+    launch.write(&worker_root.join("launch.json")).unwrap();
+    let proxy =
+        crate::controller::checkpoint::stand_in::latch_relay_proxy_command(&data.join("relay"));
+    let script = format!(
+        "#!/bin/sh\nif [ \"$3\" = --help ]; then exit 0; fi\ncase \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') MJ_TEST_LATCH_CHECKPOINT_ONLY=1 {proxy};;\n*) exit 1;;\nesac\n"
+    );
+    let hel = worker_root.join("hel");
+    std::fs::write(&hel, script).unwrap();
+    std::fs::set_permissions(&hel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let log = crate::test_log::CapturedLog::default();
+    let _subscriber = tracing::subscriber::set_default(log.clone());
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        controller.suspend_session_controlled_with_manager(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &ProcessExecutor,
+            Some(&channels.control),
+            None,
+            SourceTargetDisposition::Destroy,
+            CheckpointExportPolicy::OriginDelta,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            None,
+            LatchExclusivity::HoldThroughClose,
+            None,
+            SuspendSettlement::Suspend,
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("suspend must finish: {:?}", log.events()))
+    .unwrap_err();
+    assert!(
+        format!("{error:#}")
+            .contains("connection-only requests must be handled by the live relay transport"),
+        "{error:#}"
+    );
+    assert!(checkout.is_dir());
+    assert_eq!(
+        controller.state.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Parked
+    );
+    assert!(
+        controller.state.sessions[LATCH_RELAY_SESSION]
+            .target
+            .is_some()
+    );
+    assert!(
+        controller.state.sessions[LATCH_RELAY_SESSION]
+            .checkpoint
+            .is_none()
+    );
+    channels.shutdown.shutdown().await.unwrap();
+}
+
 #[test]
 fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
     if !in_isolated_store("lifecycle_refuses_to_destroy_from_replaced_suspend_generation") {
@@ -3755,6 +3871,65 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
             .unwrap()
             .is_sealed
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lifecycle_rolls_back_suspend_interrupted_before_publication() {
+    if !in_isolated_store("lifecycle_rolls_back_suspend_interrupted_before_publication") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let id = "pending-mirror-suspend";
+    let (mut controller, worker_root) = interrupted_local_suspend_fixture(directory.path(), id);
+    let checkout = directory.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(id)
+        .unwrap()
+        .project_directory = Some(checkout);
+    controller.config.profiles.insert(
+        "codex".into(),
+        mj_core::config::HarnessProfile::new(
+            mj_core::config::HarnessKind::Codex,
+            directory.path().join("profile"),
+        ),
+    );
+    persist_controller_fixture(&mut controller);
+    let (backend, _) = controller.worker_placement(id).unwrap();
+    controller
+        .current_worker_launch_config(id, &backend)
+        .unwrap()
+        .write(&worker_root.join("launch.json"))
+        .unwrap();
+    mj_core::test_hooks::install_fake_worker_from(
+        mj_core::test_hooks::script_only_fake_dispatcher(),
+        &worker_root,
+        "hel",
+        "if [ \"$1 $2\" = \"worker liveness\" ]; then echo alive; exit 0; fi\nexit 1\n",
+    );
+    crate::database::begin_mirror_suspend(&controller.state.sessions[id]).unwrap();
+    let manager = crate::session_manager::spawn_session_manager().unwrap();
+    let admission = crate::controller::test_support::session_admission(id);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            id,
+            &ProcessExecutor,
+            &manager.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("interrupted before final sync published"));
+    assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+    assert_eq!(crate::database::load_suspend_generation(id).unwrap(), None);
+    manager.shutdown.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -3801,7 +3976,7 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     );
     assert_eq!(
         crate::database::load_suspend_generation(id).unwrap(),
-        Some(1)
+        Some(crate::database::SuspendGeneration::Published(1))
     );
     manager.shutdown.shutdown().await.unwrap();
 }
@@ -6810,7 +6985,9 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
         .unwrap_err();
     manager.shutdown.shutdown().await.unwrap();
     assert_eq!(
-        mj_core::refusal::Refusal::of(&error).unwrap().message(),
+        mj_core::refusal::Refusal::of(&error)
+            .unwrap_or_else(|| panic!("{error:#}"))
+            .message(),
         refusal
     );
     let restart: SuspendReceipt =

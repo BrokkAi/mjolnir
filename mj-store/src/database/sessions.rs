@@ -1709,6 +1709,10 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
                 .optional()?;
             if let Some(generation) = generation {
                 ensure!(
+                    generation != super::session_mirrors::PENDING_SUSPEND_GENERATION,
+                    "final suspend sync did not publish"
+                );
+                ensure!(
                     super::session_mirrors::seal_published_generation(
                         &tx,
                         &session.id,

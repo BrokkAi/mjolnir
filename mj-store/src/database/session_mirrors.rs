@@ -84,8 +84,37 @@ pub fn seal_published_generation(
     Ok(tx.execute("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", params![session_id, generation])? != 0)
 }
 
+// Live sync starts generation numbering at 1; zero denotes an unpublished intent.
+pub(super) const PENDING_SUSPEND_GENERATION: i64 = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspendGeneration {
+    Pending,
+    Published(i64),
+}
+
+/// Start the final sync in the same transaction as the durable Closing state.
+pub fn begin_mirror_suspend(session: &SessionRecord) -> Result<()> {
+    ensure!(
+        session.state == SessionState::Closing,
+        "mirror suspend must be closing"
+    );
+    let session = session.clone();
+    submit_database_write("begin mirror suspend", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        update_lifecycle_fields(&tx, &session)?;
+        tx.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", params![session.id, PENDING_SUSPEND_GENERATION])?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 /// Persist the final publication identity only while this session is closing.
 pub fn record_suspend_generation(session_id: &str, generation: i64) -> Result<()> {
+    ensure!(
+        generation > PENDING_SUSPEND_GENERATION,
+        "invalid suspend generation"
+    );
     let session_id = session_id.to_owned();
     submit_database_write("record suspend generation", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -102,15 +131,22 @@ pub fn record_suspend_generation(session_id: &str, generation: i64) -> Result<()
     })
 }
 
-pub fn load_suspend_generation(session_id: &str) -> Result<Option<i64>> {
+pub fn load_suspend_generation(session_id: &str) -> Result<Option<SuspendGeneration>> {
     let connection = open_reader(&database_path())?;
-    Ok(connection
+    let generation: Option<i64> = connection
         .query_row(
             "SELECT generation FROM session_suspend_generations WHERE session_id=?1",
             [session_id],
             |row| row.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(generation.map(|generation| {
+        if generation == PENDING_SUSPEND_GENERATION {
+            SuspendGeneration::Pending
+        } else {
+            SuspendGeneration::Published(generation)
+        }
+    }))
 }
 
 pub fn load_published_generation(session_id: &str) -> Result<Option<SessionMirrorRecord>> {

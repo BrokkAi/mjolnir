@@ -259,6 +259,8 @@ impl RuntimeState {
                         if session.as_ref().is_some_and(|session| {
                             session.state == SessionState::Stopped && session.target.is_some()
                         }) {
+                            let sync_exclusion =
+                                state.session_manager.hold_live_sync(&session_id).await?;
                             blocking({
                                 let state = state.clone();
                                 let session_id = session_id.clone();
@@ -270,7 +272,11 @@ impl RuntimeState {
                                         state,
                                         session_id.clone(),
                                     );
-                                    controller.cleanup_stopped_target(&session_id, &executor)
+                                    controller.cleanup_stopped_target(
+                                        &session_id,
+                                        &executor,
+                                        &sync_exclusion,
+                                    )
                                 }
                             })
                             .await?;
@@ -858,7 +864,11 @@ impl RuntimeState {
                     })
                 {
                     mj_controller::targets::CommandExecutor::begin_resumable_work(&executor)?;
-                    controller.cleanup_stopped_target_resumable(&session_id, &executor)?;
+                    controller.cleanup_stopped_target_resumable(
+                        &session_id,
+                        &executor,
+                        &_live_sync,
+                    )?;
                 }
                 let kept = controller.destroy_session_controlled_with_checkout_and_loss(
                     &session_id,

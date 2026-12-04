@@ -3667,7 +3667,9 @@ impl Controller {
                         && self.state.sessions[&id].state == SessionState::Stopped
                         && self.state.sessions[&id].target.is_some()
                     {
-                        self.cleanup_stopped_target(&id, &cleanup)?;
+                        let (gate, _) = admission.gate_and_session();
+                        let sync_exclusion = gate.project_memory_sync_slot(&id).checkpoint().await;
+                        self.cleanup_stopped_target(&id, &cleanup, &sync_exclusion)?;
                     }
                     let reopened = matches!(
                         self.state.sessions[&id].state,
@@ -3869,7 +3871,9 @@ impl Controller {
                     }
                     operation.checkpoint = self.state.sessions[&id].checkpoint.clone().map(|v| *v);
                     if !operation.retains_source_environment() && self.state.sessions[&id].state == SessionState::Stopped && self.state.sessions[&id].target.is_some() {
-                        self.cleanup_stopped_target(&id, executor)?;
+                        let (gate, _) = admission.gate_and_session();
+                        let sync_exclusion = gate.project_memory_sync_slot(&id).checkpoint().await;
+                        self.cleanup_stopped_target(&id, executor, &sync_exclusion)?;
                     }
                     if !operation.in_place
                         && operation.is_active()
