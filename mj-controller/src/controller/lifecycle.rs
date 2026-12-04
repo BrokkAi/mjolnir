@@ -1709,6 +1709,13 @@ impl Controller {
         let owning_suspend = settlement == SuspendSettlement::Suspend
             && move_intent.is_none()
             && disposition == SourceTargetDisposition::Destroy;
+        let plain_directory = owning_suspend
+            && self
+                .state
+                .sessions
+                .get(session_id)
+                .and_then(|session| session.project.as_ref())
+                .is_some_and(|project| project.primary_is_plain_directory());
         let mirror_suspend = move_intent.is_none()
             && disposition == SourceTargetDisposition::Destroy
             && matches!(
@@ -1716,7 +1723,8 @@ impl Controller {
                 CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
             )
             || (owning_suspend
-                && checkpoint_export_policy == CheckpointExportPolicy::OriginDeltaRaw);
+                && checkpoint_export_policy == CheckpointExportPolicy::OriginDeltaRaw)
+            || plain_directory;
         let result = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
         let previous = self
@@ -1830,7 +1838,7 @@ impl Controller {
         let close = async {
         if mirror_suspend {
             let checkpoint = match self.take_final_checkpoint(
-                admission, session_id, "suspend", None, executor, manager, &mut origin_delta, &previous,
+                admission, session_id, "suspend", plain_directory.then(Vec::new), executor, manager, &mut origin_delta, &previous,
                 &mut held_relay, before_close, harness_failure, owning_suspend,
                 legacy_mirror_recovery, &mut relay_sealed,
             ).await? {
