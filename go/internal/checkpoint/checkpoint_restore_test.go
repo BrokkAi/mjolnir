@@ -1258,3 +1258,96 @@ func TestLiveSyncSqliteStagingKeepsWalAndRemovesCredentials(t *testing.T) {
 		t.Fatalf("%d credentials were kept", credentials)
 	}
 }
+
+func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	checkout := filepath.Join(spec.WorkspaceRoot, "app")
+	origin := filepath.Join(temp, "origin.git")
+	checkpointMkdirAll(t, origin)
+	git(origin, "init", "--bare")
+	git(checkout, "remote", "set-url", "origin", origin)
+	git(checkout, "push", "origin", "HEAD:master")
+	checkpointWriteFile(t, filepath.Join(checkout, "new"), []byte("committed"))
+	git(checkout, "add", "new")
+	git(checkout, "commit", "-m", "new")
+	expected := gitLine(checkout, "rev-parse", "HEAD")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	manifest := checkpointMust(ReadCheckpointManifest(spec.OutputPath))(t)
+	repository := manifest.Repositories[0].Metadata
+	mirrorDir := filepath.Join(temp, "mirror")
+	checkpointMkdirAll(t, mirrorDir)
+	snapshot := checkpointMust(CaptureLiveWorkspaceSnapshot(SystemGit{}, checkout, filepath.Join(mirrorDir, "pack"), nil, nil))(t)
+	if snapshot.Pack != nil {
+		checkpointWriteFile(t, filepath.Join(mirrorDir, "pack"), checkpointReadFile(t, *snapshot.Pack))
+	}
+	encodedMetadata := checkpointMust(core.SerdeJSON(snapshot.Metadata))(t)
+	checkpointWriteFile(t, filepath.Join(mirrorDir, "metadata"), encodedMetadata)
+	checkpointWriteFile(t, filepath.Join(mirrorDir, "checkout"), []byte(`{"checkout_subdirectory":null}`))
+	checkpointWriteFile(t, filepath.Join(mirrorDir, "native"), []byte("native\npartial"))
+	files := []ManifestFile{}
+	add := func(name, storage string, kind core.SyncType) {
+		contents := checkpointReadFile(t, filepath.Join(mirrorDir, storage))
+		sum := sha256.Sum256(contents)
+		hash := core.LowerHex(sum[:])
+		file := ManifestFile{
+			Path:        name,
+			SyncType:    kind,
+			Inode:       nil,
+			Storage:     storage,
+			Len:         uint64(len(contents)),
+			Sha256:      nil,
+			ChunkHashes: []string{},
+			TailSha256:  nil,
+			PageSize:    nil,
+			PageHashes:  []string{},
+			Patches:     []SqlitePatch{},
+		}
+		if kind == core.SyncTypeWholeFile {
+			file.Sha256 = &hash
+		}
+		if kind == core.SyncTypeAppendLog {
+			file.ChunkHashes = []string{hash}
+		}
+		files = append(files, file)
+	}
+	add("git/metadata.json", "metadata", core.SyncTypeWholeFile)
+	add("git/checkout.json", "checkout", core.SyncTypeWholeFile)
+	if snapshot.Pack != nil {
+		add("git/pack", "pack", core.SyncTypeWholeFile)
+	}
+	add("native/sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl", "native", core.SyncTypeAppendLog)
+	mirror := Manifest{
+		Files:               files,
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          nil,
+		GitNotices:          []string{},
+	}
+	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
+		spec.Target, spec.Bundle, &repository, temp))(t)
+	workspace := filepath.Join(temp, "restored")
+	checkpointMkdirAll(t, workspace)
+	primary := filepath.Join(workspace, "app")
+	git(workspace, "clone", "--no-checkout", origin, primary)
+	home := filepath.Join(temp, "restored-home")
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ArchivePath:           archive.Path,
+		WorkspaceRoot:         workspace,
+		ReportRoot:            nil,
+		RelayRoot:             filepath.Join(temp, "restored-relay"),
+		HarnessHome:           home,
+		RestoreRepositories:   true,
+		RestoreNative:         true,
+		QueuePolicy:           QueueRestorePolicyRestore,
+		PrimaryRepositoryRoot: &primary,
+	}, SystemGit{}))
+	if got := gitLine(primary, "rev-parse", "HEAD"); got != expected {
+		t.Fatalf("restored HEAD %s, want %s", got, expected)
+	}
+	rollout := checkpointReadFile(t, filepath.Join(home, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl"))
+	if string(rollout) != "native\n" {
+		t.Fatalf("restored rollout %q", rollout)
+	}
+}
