@@ -1239,6 +1239,96 @@ impl DurableRelay {
         command: RelayCommand,
         insert_at_front: bool,
     ) -> Result<std::result::Result<RelayResponsePayload, RelayProtocolError>> {
+        // Normalize context commands for identity without rejecting a retry:
+        // its original acceptance predates today's validation rules.
+        let (normalized, invalid_context) = if let RelayCommand::Prompt { prompt } = &command {
+            if let Some((maintenance, args)) = mj_core::acp::context_command(prompt) {
+                let invalid = prompt.len() != 1
+                    || (maintenance == mj_core::acp::ContextCommand::Clear && !args.is_empty())
+                    || (maintenance == mj_core::acp::ContextCommand::Compact
+                        && !args.is_empty()
+                        && self.verdict_harness == Some(mj_core::config::HarnessKind::Codex));
+                let normalized = if maintenance == mj_core::acp::ContextCommand::Clear {
+                    RelayCommand::ClearContext
+                } else {
+                    RelayCommand::Prompt {
+                        prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                            if args.is_empty() {
+                                "/compact".to_owned()
+                            } else {
+                                format!("/compact {args}")
+                            },
+                        )],
+                    }
+                };
+                ((!invalid).then_some(normalized), invalid)
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, SubmitResult, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::Submit {
+                command_id: command_id.to_owned(),
+                command: normalized.as_ref().unwrap_or(&command).clone(),
+            },
+        );
+        let Some(DispatchEffect::Reply(result)) = effects.pop() else {
+            unreachable!("submit decision must reply");
+        };
+        match result? {
+            SubmitResult::Conflict => {
+                return Ok(Err(relay_protocol_error(
+                    RelayErrorCode::InvalidRequest,
+                    "command ID was already used for a different command",
+                    false,
+                    None,
+                )));
+            }
+            SubmitResult::Duplicate(accepted_ordinal) => {
+                // Resume relay-local work if a previous commit reported an error.
+                if normalized.as_ref().unwrap_or(&command).is_relay_local()
+                    || self.is_relay_local_interrupt(command_id)
+                {
+                    self.finish_relay_local_command(command_id)?;
+                }
+                return Ok(Ok(RelayResponsePayload::Accepted {
+                    command_id: command_id.to_owned(),
+                    ordinal: accepted_ordinal,
+                }));
+            }
+            SubmitResult::New => {}
+        }
+        if let RelayCommand::DeliverMailboxEvent { event } = &command
+            && (self
+                .snapshot
+                .pending_mailbox_events
+                .iter()
+                .any(|pending| pending.key == event.key)
+                || self
+                    .snapshot
+                    .delivered_mailbox_event_keys
+                    .contains_key(&event.key)
+                || self
+                    .snapshot
+                    .mailbox_hook_lease
+                    .as_ref()
+                    .is_some_and(|lease| lease.events.iter().any(|leased| leased.key == event.key)))
+        {
+            // A producer may retry after losing the ACK, or independently
+            // submit the same event under a fresh command ID. Pending events
+            // are always deduplicated; delivered keys cover the retry window.
+            return Ok(Ok(RelayResponsePayload::Accepted {
+                command_id: command_id.to_owned(),
+                ordinal: self.snapshot.latest_ordinal,
+            }));
+        }
         if let Err(error) =
             ensure_serialized_budget(&command, RELAY_COMMAND_BYTE_BUDGET, "relay command")
         {
@@ -1274,99 +1364,15 @@ impl DurableRelay {
                 None,
             )));
         }
-        let command = if let RelayCommand::Prompt { prompt } = &command {
-            if let Some((maintenance, args)) = mj_core::acp::context_command(prompt) {
-                if prompt.len() != 1
-                    || (maintenance == mj_core::acp::ContextCommand::Clear && !args.is_empty())
-                    || (maintenance == mj_core::acp::ContextCommand::Compact
-                        && !args.is_empty()
-                        && self.verdict_harness == Some(mj_core::config::HarnessKind::Codex))
-                {
-                    return Ok(Err(relay_protocol_error(
-                        RelayErrorCode::InvalidRequest,
-                        "This context command does not support these arguments or attachments",
-                        false,
-                        None,
-                    )));
-                }
-                if maintenance == mj_core::acp::ContextCommand::Clear {
-                    RelayCommand::ClearContext
-                } else {
-                    RelayCommand::Prompt {
-                        prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
-                            if args.is_empty() {
-                                "/compact".to_owned()
-                            } else {
-                                format!("/compact {args}")
-                            },
-                        )],
-                    }
-                }
-            } else {
-                command
-            }
-        } else {
-            command
-        };
-        use mj_core::relay::dispatch_machine::{
-            DispatchEffect, DispatchEvent, DispatchMachine, SubmitResult, step,
-        };
-        let mut machine = DispatchMachine::borrowed(&self.snapshot);
-        let mut effects = step(
-            &mut machine,
-            DispatchEvent::Submit {
-                command_id: command_id.to_owned(),
-                command: command.clone(),
-            },
-        );
-        let Some(DispatchEffect::Reply(result)) = effects.pop() else {
-            unreachable!("submit decision must reply");
-        };
-        match result? {
-            SubmitResult::Conflict => {
-                return Ok(Err(relay_protocol_error(
-                    RelayErrorCode::InvalidRequest,
-                    "command ID was already used for a different command",
-                    false,
-                    None,
-                )));
-            }
-            SubmitResult::Duplicate(accepted_ordinal) => {
-                // Resume relay-local work if a previous commit reported an error.
-                if command.is_relay_local() || self.is_relay_local_interrupt(command_id) {
-                    self.finish_relay_local_command(command_id)?;
-                }
-                return Ok(Ok(RelayResponsePayload::Accepted {
-                    command_id: command_id.to_owned(),
-                    ordinal: accepted_ordinal,
-                }));
-            }
-            SubmitResult::New => {}
+        if invalid_context {
+            return Ok(Err(relay_protocol_error(
+                RelayErrorCode::InvalidRequest,
+                "This context command does not support these arguments or attachments",
+                false,
+                None,
+            )));
         }
-        if let RelayCommand::DeliverMailboxEvent { event } = &command
-            && (self
-                .snapshot
-                .pending_mailbox_events
-                .iter()
-                .any(|pending| pending.key == event.key)
-                || self
-                    .snapshot
-                    .delivered_mailbox_event_keys
-                    .contains_key(&event.key)
-                || self
-                    .snapshot
-                    .mailbox_hook_lease
-                    .as_ref()
-                    .is_some_and(|lease| lease.events.iter().any(|leased| leased.key == event.key)))
-        {
-            // A producer may retry after losing the ACK, or independently
-            // submit the same event under a fresh command ID. Pending events
-            // are always deduplicated; delivered keys cover the retry window.
-            return Ok(Ok(RelayResponsePayload::Accepted {
-                command_id: command_id.to_owned(),
-                ordinal: self.snapshot.latest_ordinal,
-            }));
-        }
+        let command = normalized.unwrap_or(command);
         if self.snapshot.clear_context_in_progress() {
             return Ok(Err(relay_protocol_error(
                 RelayErrorCode::InvalidState,
