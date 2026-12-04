@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -860,6 +861,78 @@ func TestReloadCommitPreservesUnsyncedProjectMemoryEditAndDeletion(t *testing.T)
 	}
 	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the seed survived: %v", err)
+	}
+}
+
+// Hard-won: #1712: a committed in-place Move was reported failed, and its
+// session put in Error, because removing the consumed candidate returned
+// ENOTEMPTY after the destination profile and launch were already published.
+func TestCommittedReloadSurvivesACandidateThatCannotBeRemoved(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
+	removed, err := applyCommittedReloadWith(root, &pending, func(string) error { return syscall.ENOTEMPTY })
+	if err != nil {
+		t.Fatalf("a garbage candidate must not unsettle the committed reload: %v", err)
+	}
+	if removed.CandidateID != pending.CandidateID {
+		t.Fatalf("candidate = %s", removed.CandidateID)
+	}
+	if info, err := os.Stat(candidate); err != nil || !info.IsDir() {
+		t.Fatalf("a failed cleanup leaves the candidate for the next worker start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the write-ahead record survived: %v", err)
+	}
+	if got, want := reloadCommitRead(t, filepath.Join(root, "launch.json")), reloadCommitRead(t, filepath.Join(candidate, "launch.json")); got != want {
+		t.Fatalf("launch.json = %q, want %q", got, want)
+	}
+	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
+		t.Fatalf("config.toml = %q", got)
+	}
+	// The next worker start sweeps the leftover and serves the committed
+	// launch instead of failing startup.
+	operation, err := RollForwardPendingReloadIfAny(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation != nil {
+		t.Fatalf("rolled forward %s", *operation)
+	}
+	if _, err := os.Stat(candidate); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the candidate survived the sweep: %v", err)
+	}
+}
+
+// Hard-won: #1712: a leftover reload candidate that would not delete made
+// worker startup report "recover committed harness reload: Directory not
+// empty", so a session whose profile switch had committed could not start.
+func TestAnAbandonedCandidateThatWillNotDeleteDoesNotFailWorkerStart(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	for _, directory := range []string{"stuck", "sweepable"} {
+		if err := os.MkdirAll(filepath.Join(candidates, directory), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reloadCommitWrite(t, filepath.Join(candidates, "stuck/keep"), "keep")
+	reloadCommitWrite(t, filepath.Join(candidates, "sweepable/old"), "old")
+	if err := sweepAbandonedCandidatesWith(root, func(path string) error {
+		if filepath.Base(path) == "stuck" {
+			return syscall.ENOTEMPTY
+		}
+		return reloadRemove(path)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "stuck")); err != nil {
+		t.Fatalf("stuck was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "sweepable")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("sweepable survived: %v", err)
 	}
 }
 
