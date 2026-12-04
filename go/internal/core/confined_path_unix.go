@@ -7,6 +7,7 @@
 package core
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 
@@ -130,4 +131,24 @@ func syncDir(dir *os.File, path string) error {
 	}
 	defer directory.Close()
 	return directory.Sync()
+}
+
+// setDirectoryPermissions changes permissions through the already-open
+// directory handle.
+func (d *ConfinedDir) setDirectoryPermissions(mode fs.FileMode) error {
+	return d.dir.Chmod(mode)
+}
+
+// setFilePermissions changes permissions on an opened regular file, never
+// through a link.
+func (d *ConfinedDir) setFilePermissions(name string, mode fs.FileMode) error {
+	file, err := d.openRegularFile(name)
+	if err != nil {
+		return err
+	}
+	if file == nil {
+		return errors.New("rendered memory file disappeared")
+	}
+	defer file.Close()
+	return file.Chmod(mode)
 }

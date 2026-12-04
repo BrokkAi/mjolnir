@@ -4,12 +4,14 @@ package core
 
 import (
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 )
@@ -286,6 +288,9 @@ func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
 	if _, err := store.InstallSnapshot(&write); err == nil {
 		t.Fatal("install_snapshot wrote through a link")
 	}
+	if err := RenderMemoryTree(root, &write, false); err == nil {
+		t.Fatal("render_memory_tree wrote through a link")
+	}
 
 	if got := readMemoryFixture(t, filepath.Join(outside, "a.md")); got != "victim" {
 		t.Fatalf("outside file = %q", got)
@@ -334,12 +339,16 @@ func TestReplaceTreeValidatesTheEntireTreeBeforeDeleting(t *testing.T) {
 }
 
 func TestSwapCanonicalReportsAChangedVersionWithoutWriting(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "project/memory")
+	root := filepath.Join(memoryRenderTempDir(t), "project/memory")
 	store := NewProjectMemoryStore(root)
-	mustMemory(store.InstallSnapshot(&ProjectMemorySnapshot{Files: map[string]string{"/memory.md": "read version"}}))
+	initial := memorySnapshotOf(map[string]string{"/memory.md": "read version"})
+	mustMemory(store.InstallSnapshot(&initial))
 	read := mustMemory(ReadCanonical(root))
 	expected := read.Version()
-	mustMemory(store.InstallSnapshot(&ProjectMemorySnapshot{Files: map[string]string{"/memory.md": "changed later"}}))
+	later := memorySnapshotOf(map[string]string{"/memory.md": "changed later"})
+	if got := mustMemory(SwapCanonical(root, expected, &later)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
+	}
 	replacement := memorySnapshotOf(map[string]string{"/replacement.md": "must not write"})
 
 	if got := mustMemory(SwapCanonical(root, expected, &replacement)); got != SwapOutcomeChanged {
@@ -354,7 +363,7 @@ func TestSwapCanonicalReportsAChangedVersionWithoutWriting(t *testing.T) {
 }
 
 func TestProjectMergeRedirectsStaleCanonicalSwaps(t *testing.T) {
-	directory := t.TempDir()
+	directory := memoryRenderTempDir(t)
 	old := filepath.Join(directory, "old/memory")
 	new := filepath.Join(directory, "new/memory")
 	snapshot := func(text string) ProjectMemorySnapshot {
@@ -410,4 +419,183 @@ func TestProjectMergeRedirectsStaleCanonicalSwaps(t *testing.T) {
 	if _, ok := mustMemory(oldStore.Snapshot()).Files["/late.md"]; ok {
 		t.Fatal("the stale swap wrote the old store")
 	}
+}
+
+func TestCanonicalConcurrentSessionsRetryAndPreserveBothCommits(t *testing.T) {
+	directory := memoryRenderTempDir(t)
+	root := filepath.Join(directory, "project/memory")
+	initial := mustMemory(ReadCanonicalState(root))
+	var start, done sync.WaitGroup
+	start.Add(2)
+	failures := make(chan error, 2)
+	for _, id := range []string{"a", "b"} {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			expected := initial.clone()
+			start.Done()
+			start.Wait()
+			for {
+				tree := ProjectMemorySnapshot{Files: maps.Clone(expected.Tree.Files)}
+				tree.Files["/"+id+".md"] = id
+				outcome, err := CommitCanonical(root, &expected, id, &tree, &id)
+				if err != nil {
+					failures <- err
+					return
+				}
+				if outcome == SwapOutcomeSwapped {
+					return
+				}
+				if expected, err = ReadCanonicalState(root); err != nil {
+					failures <- err
+					return
+				}
+			}
+		}()
+	}
+	done.Wait()
+	close(failures)
+	for err := range failures {
+		t.Fatal(err)
+	}
+	state := mustMemory(ReadCanonicalState(root))
+	if len(state.Tree.Files) != 2 {
+		t.Fatalf("files = %v", state.Tree.Files)
+	}
+	if got, ok := state.Absorbed["a"]; !ok || got != "a" {
+		t.Fatalf("absorbed a = %q, %v", got, ok)
+	}
+	if got, ok := state.Absorbed["b"]; !ok || got != "b" {
+		t.Fatalf("absorbed b = %q, %v", got, ok)
+	}
+	// A different tree can have the same version when only this session's
+	// acknowledgement changed; the session check must still reject it.
+	laterAck := "later"
+	if got := mustMemory(CommitCanonical(root, &initial, "a", &initial.Tree, &laterAck)); got != SwapOutcomeChanged {
+		t.Fatalf("outcome = %v", got)
+	}
+	beforeAck := state.clone()
+	newAck := "new"
+	if got := mustMemory(CommitCanonical(root, &state, "a", &state.Tree, &newAck)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
+	}
+	staleAck := "stale"
+	if got := mustMemory(CommitCanonical(root, &beforeAck, "a", &state.Tree, &staleAck)); got != SwapOutcomeChanged {
+		t.Fatalf("outcome = %v", got)
+	}
+}
+
+func TestCanonicalInterruptedBeforeRenamePreservesPreviousFile(t *testing.T) {
+	directory := memoryRenderTempDir(t)
+	root := filepath.Join(directory, "project/memory")
+	old := mustMemory(ReadCanonicalState(root))
+	next := old.clone()
+	newContent := "new"
+	next.Tree = memoryFileSnapshot(&newContent)
+	next.Version = next.Tree.Version()
+	if err := writeCanonicalBeforeRename(root, &next, func() error { return errors.New("interrupted") }); err == nil {
+		t.Fatal("an interrupted write succeeded")
+	}
+	if got := mustMemory(ReadCanonicalState(root)); !reflect.DeepEqual(got, old) {
+		t.Fatalf("state = %#v, want %#v", got, old)
+	}
+}
+
+func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
+	directory := memoryRenderTempDir(t)
+	projects := filepath.Join(directory, "projects")
+	root := filepath.Join(projects, "project/memory")
+	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "legacy")
+	writeMemoryFixture(t, filepath.Join(root, "sub/note.md"), "note")
+	writeMemoryFixture(t, filepath.Join(root, "empty.md"), "")
+	writeMemoryFixture(t, filepath.Join(root, ".hidden"), "hidden")
+	writeMemoryFixture(t, filepath.Join(root, "sub/.hidden"), "nested hidden")
+	alias := filepath.Join(projects, "alias/memory")
+	redirect, err := projectMemoryMarshalJSON(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeMemoryFixture(t, filepath.Join(filepath.Dir(alias), "memory-redirect.json"), string(redirect))
+	store := NewProjectMemoryStore(root)
+	expected := mustMemory(store.Snapshot())
+	if err := InitializeCanonicalMemories(projects); err != nil {
+		t.Fatal(err)
+	}
+	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
+	if got := readMemoryFixture(t, filepath.Join(root, ".hidden")); got != "hidden" {
+		t.Fatalf(".hidden = %q", got)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(root, "MEMORY.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o444 {
+			t.Fatalf("MEMORY.md mode %o", mode)
+		}
+		info, err = os.Stat(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o555 {
+			t.Fatalf("root mode %o", mode)
+		}
+	}
+	opened := mustMemory(ConfinedDirOpenRoot(root))
+	if opened == nil {
+		t.Fatal("the rendered root is missing")
+	}
+	err = setRenderDirectoryWritable(opened)
+	closeConfinedDir(opened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "MEMORY.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "stale edit")
+	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
+	if err := InitializeCanonicalMemories(projects); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMemoryFixture(t, filepath.Join(root, "MEMORY.md")); got != "legacy" {
+		t.Fatalf("MEMORY.md = %q", got)
+	}
+	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
+}
+
+// memoryFileSnapshot is a tree holding /memory.md with content, or nothing
+// when content is nil (Rust's file_snapshot).
+func memoryFileSnapshot(content *string) ProjectMemorySnapshot {
+	if content == nil {
+		return ProjectMemorySnapshot{Files: map[string]string{}}
+	}
+	return ProjectMemorySnapshot{Files: map[string]string{"/memory.md": *content}}
+}
+
+// clone is CanonicalMemory's derived Clone: no map is shared.
+func (c *CanonicalMemory) clone() CanonicalMemory {
+	return CanonicalMemory{
+		Version:  c.Version,
+		Tree:     ProjectMemorySnapshot{Files: maps.Clone(c.Tree.Files)},
+		Absorbed: maps.Clone(c.Absorbed),
+	}
+}
+
+// memoryRenderTempDir is t.TempDir for a test that renders canonical memory
+// read-only: before the directory is removed, every directory below it is
+// made writable again, which Go's TempDir cleanup needs when the test does
+// not run as root (Rust's tempdir ignores the failure).
+func memoryRenderTempDir(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
+	})
+	return directory
 }

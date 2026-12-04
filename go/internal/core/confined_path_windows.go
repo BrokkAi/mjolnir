@@ -96,3 +96,24 @@ func removeAt(dir *os.File, name string, directory bool) error {
 
 // syncDir is a no-op: directory fsync is only available on Unix.
 func syncDir(*os.File, string) error { return nil }
+
+// setFileReadonly sets or clears a regular file's read-only attribute,
+// refusing a link instead of following it.
+func (d *ConfinedDir) setFileReadonly(name string, readonly bool) error {
+	path := confinedName(d.dir, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("rendered memory entry is not a regular file")
+	}
+	mode := fs.FileMode(0o666)
+	if readonly {
+		mode = 0o444
+	}
+	return os.Chmod(path, mode)
+}
