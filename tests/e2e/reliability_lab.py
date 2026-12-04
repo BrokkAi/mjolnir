@@ -77,6 +77,31 @@ def process_is_running(pid: int) -> bool:
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
 
 
+def process_records():
+    """Yield process identity and environment without exposing environment values in logs."""
+    proc = pathlib.Path("/proc")
+    if proc.is_dir():
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                command = (entry / "cmdline").read_bytes().decode("utf-8", "replace").replace("\0", " ").strip()
+                executable = os.readlink(entry / "exe")
+                environment = (entry / "environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+                yield int(entry.name), executable, command, environment
+            except (OSError, ProcessLookupError):
+                continue
+        return
+    output = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    for line in output.splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) != 2 or not fields[0].isdigit():
+            continue
+        pid, command = int(fields[0]), fields[1]
+        extended = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+        yield pid, command.split(None, 1)[0], command, extended
+
+
 def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
     """Apply the small ANSI subset emitted by crossterm to a fixed screen."""
     text = raw.decode("utf-8", "replace")
@@ -1169,33 +1194,16 @@ pull_policy = "never"
         directory and is exactly the process a worker crash hook names.
         """
         owned: list[tuple[int, str]] = []
-        expected = {
-            f"MJ_CONFIG_DIR={self.config}".encode(),
-            f"MJ_DATA_DIR={self.data}".encode(),
-        }
+        expected = (f"MJ_CONFIG_DIR={self.config}", f"MJ_DATA_DIR={self.data}")
         runtime = f"{self.runtime_root}{os.sep}"
-        for entry in pathlib.Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+        for pid, executable, command, environment in process_records():
+            if pid == os.getpid():
                 continue
-            try:
-                command = (
-                    (entry / "cmdline")
-                    .read_bytes()
-                    .decode("utf-8", "replace")
-                    .replace("\0", " ")
-                    .strip()
-                )
-                executable = ""
-                with contextlib.suppress(OSError):
-                    executable = os.readlink(entry / "exe")
-                ours = executable.startswith(runtime) or str(self.runtime_root) in command
-                if not ours and executable == str(self.hel):
-                    environment = set((entry / "environ").read_bytes().split(b"\0"))
-                    ours = expected.issubset(environment)
-            except (FileNotFoundError, PermissionError, ProcessLookupError):
-                continue
+            ours = executable.startswith(runtime) or str(self.runtime_root) in command
+            if not ours and executable == str(self.hel):
+                ours = all(item in environment for item in expected)
             if ours:
-                owned.append((int(entry.name), f"exe={executable} cmd={command}"))
+                owned.append((pid, f"exe={executable} cmd={command}"))
         return sorted(owned)
 
     def owned_pids(self) -> list[int]:

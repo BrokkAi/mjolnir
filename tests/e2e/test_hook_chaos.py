@@ -17,7 +17,7 @@ import threading
 import time
 import tomllib
 
-from reliability_lab import Lab, ScenarioFailure, TIMEOUT
+from reliability_lab import Lab, ScenarioFailure, TIMEOUT, process_is_running
 
 
 HOOKS = [
@@ -43,7 +43,7 @@ def wait_hook(lab: Lab, hook: str) -> int:
         with contextlib.suppress(OSError, ValueError):
             line = marker.read_text().strip()
             pid = int(line.removeprefix("pid="))
-            if pathlib.Path(f"/proc/{pid}").exists():
+            if process_is_running(pid):
                 lab.record_action("hook-reached", hook=hook, pid=pid)
                 return pid
         time.sleep(0.02)
@@ -59,12 +59,7 @@ def kill_hook_owner(lab: Lab, hook: str, pid: int) -> None:
     os.kill(pid, signal.SIGKILL)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        status = pathlib.Path(f"/proc/{pid}/stat")
-        try:
-            fields = status.read_text().split()
-        except FileNotFoundError:
-            break
-        if len(fields) > 2 and fields[2] == "Z":
+        if not process_is_running(pid):
             break
         time.sleep(0.02)
     else:
