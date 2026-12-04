@@ -105,6 +105,11 @@ func (r *memoryRecord) prepareSave(memory *core.ProjectMemoryLaunchConfig) (stri
 	if err == nil {
 		_, err = temporary.Write(encoded)
 	}
+	if err == nil {
+		if err = temporary.Sync(); err != nil {
+			err = fmt.Errorf("sync project memory record: %w", err)
+		}
+	}
 	if closeErr := temporary.Close(); err == nil {
 		err = closeErr
 	}
@@ -130,7 +135,7 @@ func persistRecord(temporary string, memory *core.ProjectMemoryLaunchConfig) err
 		os.Remove(temporary)
 		return err
 	}
-	return nil
+	return core.SyncDirectory(memory.BaselineRoot)
 }
 
 func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) error {
@@ -236,6 +241,9 @@ func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id st
 	record, err := loadMemoryRecord(memory)
 	if err != nil {
 		return "", err
+	}
+	if !tools.IsEmpty() {
+		return core.ProjectMemoryDeliveryOutcomeBusy, nil
 	}
 	if err := record.finishIncoming(memory); err != nil {
 		return "", err

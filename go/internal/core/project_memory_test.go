@@ -578,7 +578,12 @@ func TestCanonicalInterruptedBeforeRenamePreservesPreviousFile(t *testing.T) {
 	}
 }
 
+// Hard-won: 1e7e59c0d: non-UTF-8 legacy documents blocked canonical migration.
 func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
+	log := NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(log))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	directory := memoryRenderTempDir(t)
 	projects := filepath.Join(directory, "projects")
 	root := filepath.Join(projects, "project/memory")
@@ -596,6 +601,7 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	}
 	bad := filepath.Join(projects, "bad-utf8/memory")
 	writeMemoryFixture(t, filepath.Join(bad, "note.md"), string([]byte{0xff, 0xfe}))
+	writeMemoryFixture(t, filepath.Join(bad, "valid.md"), "kept")
 	// Resume after a crash between preserving the old directory and the
 	// canonical file commit.
 	recovering := filepath.Join(projects, "recovering")
@@ -626,8 +632,16 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 		t.Fatalf("recovered /notes/a.md = %q", got)
 	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if _, err := ReadCanonical(bad); err == nil {
-		t.Fatal("invalid UTF-8 read as a tree")
+	migratedBad := mustMemory(ReadCanonical(bad))
+	assertMemorySnapshot(t, migratedBad, memorySnapshotOf(map[string]string{"/valid.md": "kept"}))
+	if got := readMemoryFixture(t, filepath.Join(filepath.Dir(bad), "memory.pre-migration/note.md")); got != string([]byte{0xff, 0xfe}) {
+		t.Fatalf("the backup of the non-UTF-8 note = %q", got)
+	}
+	warnings := log.At(slog.LevelWarn)
+	if !slices.ContainsFunc(warnings, func(line string) bool {
+		return strings.Contains(line, "bad-utf8") && strings.Contains(line, "/note.md") && strings.Contains(line, "non-UTF-8")
+	}) {
+		t.Fatalf("warnings = %q", warnings)
 	}
 	if got := readMemoryFixture(t, filepath.Join(recovering, "memory/notes/a.md")); got != "recover me" {
 		t.Fatalf("recovered notes/a.md = %q", got)
@@ -647,8 +661,8 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 			t.Fatalf("%s is in the rendered view: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(bad), "memory.json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a failed migration writes no canonical file: %v", err)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(bad), "memory.json")); err != nil {
+		t.Fatalf("the migration wrote no canonical file: %v", err)
 	}
 	if runtime.GOOS != "windows" {
 		mode := func(path string) fs.FileMode {

@@ -870,6 +870,36 @@ func TestDeliveryValidatesBeforeReportingABusyTool(t *testing.T) {
 	}
 }
 
+// Hard-won: 1e7e59c0d: a busy tool's edits were overwritten by pending delivery recovery.
+func TestBusyDeliveryDoesNotFinishPendingIncoming(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/note.md"] = "incoming"
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	pending := memoryRecordClone(incoming)
+	record.Incoming = &pending
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	tools := &core.ToolsInFlight{}
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	if got := memoryRecordMust(t, projectMemoryDeliver(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), tools)); got != core.ProjectMemoryDeliveryOutcomeBusy {
+		t.Fatalf("outcome = %v", got)
+	}
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "note.md")); got != "initial\n" {
+		t.Fatalf("note.md = %q", got)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got == nil || !maps.Equal(got.Files, incoming.Files) {
+		t.Fatalf("incoming = %v", got)
+	}
+}
+
 func TestForeignDeletionDoesNotResurrectAPreviouslyPushedEdit(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
 	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "edited\n")

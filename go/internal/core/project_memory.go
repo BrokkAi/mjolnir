@@ -669,10 +669,17 @@ func loadCanonicalLocked(root string) (CanonicalMemory, error) {
 		if fromPending {
 			source = pending
 		}
-		store := NewProjectMemoryStore(source)
-		tree, err := store.Snapshot()
+		tree := ProjectMemorySnapshot{Files: map[string]string{}}
+		directory, err := ConfinedDirOpenRoot(source)
 		if err != nil {
 			return CanonicalMemory{}, err
+		}
+		if directory != nil {
+			tree, err = migrationSnapshot(directory, projectMemoryKey(root))
+			closeConfinedDir(directory)
+			if err != nil {
+				return CanonicalMemory{}, err
+			}
 		}
 		maps.DeleteFunc(tree.Files, func(_ string, content string) bool { return !IsMemoryDocument(content) })
 		state = newCanonicalMemory(tree)
@@ -1785,13 +1792,23 @@ func writeDocument(rootPath string, root **ConfinedDir, relative string, content
 // neither hidden names nor links are read or entered.
 func rootSnapshot(root *ConfinedDir) (ProjectMemorySnapshot, error) {
 	files := map[string]string{}
-	if err := collectDocuments(root, "", files); err != nil {
+	if err := collectDocuments(root, "", files, nil); err != nil {
 		return ProjectMemorySnapshot{}, err
 	}
 	return ProjectMemorySnapshot{Files: files}, nil
 }
 
-func collectDocuments(directory *ConfinedDir, relative string, files map[string]string) error {
+// migrationSnapshot is rootSnapshot for a legacy directory being migrated:
+// a document that is not UTF-8 is skipped with a warning naming project.
+func migrationSnapshot(root *ConfinedDir, project string) (ProjectMemorySnapshot, error) {
+	files := map[string]string{}
+	if err := collectDocuments(root, "", files, &project); err != nil {
+		return ProjectMemorySnapshot{}, err
+	}
+	return ProjectMemorySnapshot{Files: files}, nil
+}
+
+func collectDocuments(directory *ConfinedDir, relative string, files map[string]string, migrationProject *string) error {
 	entries, err := directory.Entries()
 	if err != nil {
 		return err
@@ -1809,7 +1826,7 @@ func collectDocuments(directory *ConfinedDir, relative string, files map[string]
 				return err
 			}
 			if subdirectory != nil {
-				err := collectDocuments(subdirectory, child, files)
+				err := collectDocuments(subdirectory, child, files, migrationProject)
 				closeConfinedDir(subdirectory)
 				if err != nil {
 					return err
@@ -1820,14 +1837,22 @@ func collectDocuments(directory *ConfinedDir, relative string, files map[string]
 			if _, err := validateVirtualPath(path); err != nil {
 				return err
 			}
-			content, err := directory.ReadToString(name)
+			content, err := directory.ReadBytes(name)
 			if err == nil && content == nil {
 				err = errors.New("the document disappeared")
 			}
 			if err != nil {
 				return fmt.Errorf("read memory snapshot document %s: %w", path, err)
 			}
-			files[path] = *content
+			if err := skillsUTF8Error(content); err != nil {
+				if migrationProject != nil {
+					slog.Warn("skipping non-UTF-8 legacy project memory document",
+						"project", *migrationProject, "path", path)
+					continue
+				}
+				return fmt.Errorf("read memory snapshot document %s: %w", path, err)
+			}
+			files[path] = string(content)
 		case EntryKindOther:
 		}
 	}
