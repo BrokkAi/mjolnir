@@ -1,6 +1,7 @@
 //! Native harness storage shared by import and checkpoint restoration.
 
 pub mod antigravity;
+pub(crate) mod mcode;
 pub mod muse;
 pub mod opencode;
 

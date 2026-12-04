@@ -363,7 +363,8 @@ fn an_opencode_checkpoint_keeps_live_sessions_and_no_login_secret() {
 /// directory, in a shared SQLite database. A checkpoint keeps that session's
 /// directories and the database, the record still only in the write-ahead log
 /// included, and never another session's directories or the database's
-/// backups.
+/// backups. mcode loads a session only in the workspace its record names, so
+/// a restore at a new workspace path records the new one.
 // Hard-won: #1736: mcode sessions could not suspend because the checkpoint scanned none of mcode's storage.
 #[test]
 fn an_mcode_checkpoint_keeps_the_conversation_and_its_session_record() {
@@ -399,12 +400,14 @@ fn an_mcode_checkpoint_keeps_the_conversation_and_its_session_record() {
         "PRAGMA journal_mode = WAL;
          PRAGMA wal_autocheckpoint = 0;
          CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY,
-             record_json TEXT NOT NULL, history_relative_dir TEXT);
+             record_json TEXT NOT NULL, workspace_dir TEXT, project_workspace_dir TEXT,
+             history_relative_dir TEXT);
          PRAGMA wal_checkpoint(TRUNCATE);",
     )
     .unwrap();
     live.execute(
-        "INSERT INTO local_runtime_sessions VALUES (?1, '{}', ?2)",
+        "INSERT INTO local_runtime_sessions VALUES
+             (?1, '{\"workspaceDir\":\"/old/app\",\"title\":\"t\"}', '/old/app', '/old/app', ?2)",
         [ID, DIRECTORY.strip_prefix("v2/sessions/").unwrap()],
     )
     .unwrap();
@@ -436,6 +439,7 @@ fn an_mcode_checkpoint_keeps_the_conversation_and_its_session_record() {
     assert_eq!(native, expected);
 
     let restored = temp.path().join("restored");
+    let moved = temp.path().join("moved workspace");
     restore_checkpoint(
         &CheckpointRestoreSpec {
             report_root: None,
@@ -446,20 +450,27 @@ fn an_mcode_checkpoint_keeps_the_conversation_and_its_session_record() {
             restore_repositories: false,
             restore_native: true,
             queue_policy: QueueRestorePolicy::Restore,
-            primary_repository_root: None,
+            primary_repository_root: Some(moved.clone()),
         },
         &SystemGit,
     )
     .unwrap();
 
     let database = rusqlite::Connection::open(restored.join(DATABASE)).unwrap();
-    let directory: String = database
+    let (directory, workspace, project, record): (String, String, String, String) = database
         .query_row(
-            "SELECT history_relative_dir FROM local_runtime_sessions WHERE session_id = ?1",
+            "SELECT history_relative_dir, workspace_dir, project_workspace_dir, record_json
+             FROM local_runtime_sessions WHERE session_id = ?1",
             [ID],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .unwrap();
+    let moved = moved.to_str().unwrap();
+    assert_eq!((workspace.as_str(), project.as_str()), (moved, moved));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&record).unwrap(),
+        serde_json::json!({"workspaceDir": moved, "title": "t"})
+    );
     assert!(
         restored
             .join("v2/sessions")
