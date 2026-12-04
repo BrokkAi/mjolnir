@@ -21,7 +21,7 @@ pub struct DispatchMachine<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 enum PendingCommit {
-    Claim(RelaySnapshot, Vec<ClaimedRelayCommand>),
+    Claim(Box<RelaySnapshot>, Vec<ClaimedRelayCommand>),
     Journal,
 }
 
@@ -74,7 +74,7 @@ pub enum DispatchEvent {
     },
     PreparedInterrupt(RelayEvent),
     Committed(bool),
-    JournalCommitted(Option<RelaySnapshot>),
+    JournalCommitted(Option<Box<RelaySnapshot>>),
 }
 
 pub enum DispatchEffect {
@@ -87,7 +87,7 @@ pub enum DispatchEffect {
     RecoveryCommands(Vec<String>),
     RecoveryCommand(RecoveryCommand),
     PersistJournal(RelayEvent),
-    Persist(RelaySnapshot),
+    Persist(Box<RelaySnapshot>),
     SendToHarness(Vec<ClaimedRelayCommand>),
 }
 
@@ -130,7 +130,7 @@ pub enum SubmitResult {
 
 pub enum InterruptDecision {
     AlreadyTerminal(u64),
-    Record(RelayObservation),
+    Record(Box<RelayObservation>),
 }
 
 pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<DispatchEffect> {
@@ -213,7 +213,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 Some(PendingCommit::Journal)
             ));
             if let Some(durable) = durable {
-                machine.committed = Cow::Owned(durable);
+                machine.committed = Cow::Owned(*durable);
             }
             Vec::new()
         }
@@ -283,7 +283,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                     && dispatch.state == RelayDispatchState::InFlight
                     && snapshot.cancelling_prompt_id.as_deref() != Some(&command_id))
                 .then(|| snapshot.restart_continuation_id(&command_id));
-                Ok(InterruptDecision::Record(
+                Ok(InterruptDecision::Record(Box::new(
                     RelayObservation::CommandInterrupted {
                         continuation_id,
                         reason: Some(reason),
@@ -291,7 +291,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                         command,
                         message,
                     },
-                ))
+                )))
             })();
             vec![DispatchEffect::Interrupted(decision)]
         }
@@ -340,15 +340,15 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 next.native_session_used = true;
                 next.record_native_use(NativeSessionUse::Unknown);
             }
-            machine.pending = Some(PendingCommit::Claim(next.clone(), claims));
-            vec![DispatchEffect::Persist(next)]
+            machine.pending = Some(PendingCommit::Claim(Box::new(next.clone()), claims));
+            vec![DispatchEffect::Persist(Box::new(next))]
         }
         DispatchEvent::Committed(success) => {
             let Some(PendingCommit::Claim(next, claims)) = machine.pending.take() else {
                 panic!("claim commit result without pending claim");
             };
             if success {
-                machine.committed = Cow::Owned(next);
+                machine.committed = Cow::Owned(*next);
                 vec![DispatchEffect::SendToHarness(claims)]
             } else {
                 Vec::new()

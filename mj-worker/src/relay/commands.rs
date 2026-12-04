@@ -2510,7 +2510,7 @@ impl DurableRelay {
         let effects = step(&mut machine, DispatchEvent::ClaimReady(claimed));
         for effect in effects {
             if let DispatchEffect::Persist(next) = effect {
-                let result = self.commit_snapshot(next);
+                let result = self.commit_snapshot(*next);
                 let effects = step(&mut machine, DispatchEvent::Committed(result.is_ok()));
                 result?;
                 for effect in effects {
@@ -3287,7 +3287,7 @@ impl DurableRelay {
         };
         let observation = match decision? {
             InterruptDecision::AlreadyTerminal(ordinal) => return Ok(ordinal),
-            InterruptDecision::Record(observation) => observation,
+            InterruptDecision::Record(observation) => *observation,
         };
         let command = self.snapshot.dispatches[command_id].command.kind();
         let commit = (|| {
@@ -3299,7 +3299,10 @@ impl DurableRelay {
                 unreachable!("prepared interruption must be persisted");
             };
             let result = self.commit_prepared_relay_event(event, false);
-            let durable = result.as_ref().ok().map(|_| self.snapshot.clone());
+            let durable = result
+                .as_ref()
+                .ok()
+                .map(|_| Box::new(self.snapshot.clone()));
             step(&mut machine, DispatchEvent::JournalCommitted(durable));
             result
         })();

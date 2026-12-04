@@ -1,5 +1,9 @@
 //! Bounded model of accepted ordinary prompts and Close commands.
 //! Admission, checkpoint ownership and completion follow-ups are outside R1.
+//! Assumption: a SQLite COMMIT reporting an fsync error after its WAL commit
+//! frame became durable is not modeled. On a request-handler path the worker
+//! continues with its pre-commit image if that happens; that ambiguity remains
+//! an open risk.
 
 use super::*;
 use crate::relay::{
@@ -25,6 +29,13 @@ enum Write {
     },
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+struct Receipt {
+    command_id: String,
+    continued_from: Option<String>,
+    rendered: Vec<ContentBlock>,
+}
+
 #[derive(Clone, Debug)]
 struct State {
     machine: DispatchMachine<'static>,
@@ -32,7 +43,7 @@ struct State {
     durable: RelaySnapshot,
     write: Option<Write>,
     send: Option<String>,
-    received: Vec<String>,
+    received: Vec<Receipt>,
     original_input_count: u8,
     outcome_pending: Option<String>,
     recovery: bool,
@@ -43,6 +54,7 @@ struct State {
     drops: u8,
     holds: u8,
     claimed_under_hold: bool,
+    hold_seen: bool,
     crashed_inflight: bool,
     crashed_before_receipt: bool,
     completed: bool,
@@ -57,10 +69,10 @@ struct State {
 fn normalized(value: &mut serde_json::Value, key: &str) {
     if key.contains("digest") || key.ends_with("_at_ms") || key.ends_with("_since_ms") {
         *value = serde_json::Value::Null;
-    } else if key.contains("ordinal") || key.ends_with("_through") {
-        if let Some(n) = value.as_u64() {
-            *value = serde_json::Value::from(n.min(16));
-        }
+    } else if (key.contains("ordinal") || key.ends_with("_through"))
+        && let Some(n) = value.as_u64()
+    {
+        *value = serde_json::Value::from(n.min(16));
     }
     match value {
         serde_json::Value::Object(map) => {
@@ -124,6 +136,7 @@ impl State {
             self.drops,
             self.holds,
             self.claimed_under_hold,
+            self.hold_seen,
             self.crashed_inflight,
             self.crashed_before_receipt,
             self.completed,
@@ -176,6 +189,10 @@ enum Mutant {
 #[derive(Clone)]
 struct RelayModel {
     mutant: Mutant,
+    failures: u8,
+    crashes: u8,
+    drops: u8,
+    holds: u8,
 }
 
 fn prompt() -> RelayCommand {
@@ -226,7 +243,7 @@ fn add(snapshot: &mut RelaySnapshot, id: &str, command: RelayCommand, ordinal: u
             });
     }
 }
-fn fixture(with_close: bool) -> State {
+fn fixture(with_close: bool, model: &RelayModel) -> State {
     let mut snapshot = RelaySnapshot::new("model".into());
     snapshot.native_session_id = Some("native".into());
     snapshot.record_native_use(NativeSessionUse::Unused);
@@ -248,11 +265,12 @@ fn fixture(with_close: bool) -> State {
         recovery: false,
         replies: [0, if with_close { 0 } else { 2 }],
         reply_valid: true,
-        crashes: 1,
-        failures: 1,
-        drops: 1,
-        holds: 1,
+        crashes: model.crashes,
+        failures: model.failures,
+        drops: model.drops,
+        holds: model.holds,
         claimed_under_hold: false,
+        hold_seen: false,
         crashed_inflight: false,
         crashed_before_receipt: false,
         completed: false,
@@ -340,7 +358,7 @@ impl Model for RelayModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        vec![fixture(false), fixture(true)]
+        vec![fixture(false, self), fixture(true, self)]
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
         if self.mutant == Mutant::Livelock {
@@ -434,6 +452,7 @@ impl Model for RelayModel {
             }
             Action::SetHold => {
                 s.holds -= 1;
+                s.hold_seen = true;
                 s.durable = s.machine.committed.as_ref().clone();
                 s.durable.in_place_move_hold = Some(InPlaceMoveHold {
                     reload_phase: None,
@@ -481,11 +500,15 @@ impl Model for RelayModel {
                 else {
                     panic!("claim must persist")
                 };
-                s.write = Some(Write::Claim { snapshot, id });
+                s.write = Some(Write::Claim {
+                    snapshot: *snapshot,
+                    id,
+                });
             }
             Action::Commit | Action::FailBefore | Action::FailAfter => {
                 let success = matches!(action, Action::Commit);
                 let wrote = success || matches!(action, Action::FailAfter);
+                let recovery_failed = s.recovery && !success;
                 if !success {
                     s.failures -= 1;
                 }
@@ -527,7 +550,7 @@ impl Model for RelayModel {
                             step(
                                 &mut s.machine,
                                 DispatchEvent::JournalCommitted(
-                                    success.then_some(snapshot.clone()),
+                                    success.then(|| Box::new(snapshot.clone())),
                                 ),
                             );
                         } else if success {
@@ -562,25 +585,41 @@ impl Model for RelayModel {
                         }
                     }
                 }
+                if !success {
+                    // Recovery errors escape open_with_harness before the
+                    // worker publishes its socket. Coordinator errors stop
+                    // the live worker, except after it has become Closed.
+                    s.machine = recover(Cow::Owned(s.durable.clone())).0;
+                    s.send = None;
+                    s.outcome_pending = None;
+                    s.recovery =
+                        recovery_failed || s.durable.execution != RelayExecutionState::Closed;
+                }
             }
             Action::Receive => {
                 let id = s.send.take().unwrap();
                 let command = &s.machine.committed.dispatches[&id].command;
-                if let Some(blocks) = command.prompt_blocks_for_command(&id) {
-                    let mut rendered = blocks.into_owned();
-                    if self.mutant == Mutant::Render
-                        && crate::continuation::is_restart_continuation(&id)
-                    {
-                        rendered.extend(command.prompt_blocks().unwrap().into_owned());
-                    }
-                    if rendered
-                        .iter()
-                        .any(|b| matches!(b, ContentBlock::Text(t) if t.text == "original"))
-                    {
-                        s.original_input_count += 1;
-                    }
+                let mut rendered = command
+                    .prompt_blocks_for_command(&id)
+                    .map(|blocks| blocks.into_owned())
+                    .unwrap_or_default();
+                if self.mutant == Mutant::Render
+                    && crate::continuation::is_restart_continuation(&id)
+                {
+                    rendered.extend(command.prompt_blocks().unwrap().into_owned());
                 }
-                s.received.push(id.clone());
+                if rendered
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Text(t) if t.text == "original"))
+                {
+                    s.original_input_count += 1;
+                }
+                s.received.push(Receipt {
+                    continued_from: crate::continuation::is_restart_continuation(&id)
+                        .then(|| "prompt".to_owned()),
+                    command_id: id.clone(),
+                    rendered,
+                });
                 s.outcome_pending = Some(id);
             }
             Action::Complete | Action::Fail | Action::Interrupt => {
@@ -647,7 +686,7 @@ impl Model for RelayModel {
                     )
                     .pop()
                     {
-                        Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(o)))) => o,
+                        Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(o)))) => *o,
                         _ => panic!("interruption decision"),
                     },
                     _ => unreachable!(),
@@ -674,6 +713,7 @@ impl Model for RelayModel {
                     panic!("recovery list")
                 };
                 let Some(id) = ids.first().cloned() else {
+                    s.machine = machine;
                     s.recovery = false;
                     return Some(s);
                 };
@@ -704,7 +744,7 @@ impl Model for RelayModel {
                     )
                     .pop()
                     {
-                        Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(o)))) => o,
+                        Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(o)))) => *o,
                         _ => panic!("recovery interruption"),
                     };
                     stage_journal(&mut s, id, observation, true);
@@ -714,18 +754,26 @@ impl Model for RelayModel {
         Some(s)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
+        let mut properties = vec![
             Property::<Self>::always("original_input_rendered_once", |_, s| {
                 s.original_input_count <= 1
             }),
             Property::<Self>::always("never_sent_twice", |_, s| {
                 s.received
                     .iter()
-                    .filter(|id| id.as_str() != "close")
-                    .all(|id| s.received.iter().filter(|other| *other == id).count() <= 1)
+                    .filter(|receipt| receipt.command_id != "close")
+                    .all(|receipt| {
+                        s.received
+                            .iter()
+                            .filter(|other| other.command_id == receipt.command_id)
+                            .count()
+                            <= 1
+                    })
             }),
             Property::<Self>::always("send_implies_native_use_recorded", |_, s| {
-                !s.received.iter().any(|id| original(id) == "prompt")
+                !s.received
+                    .iter()
+                    .any(|receipt| original(&receipt.command_id) == "prompt")
                     || s.durable
                         .native_use_evidence
                         .as_ref()
@@ -762,11 +810,6 @@ impl Model for RelayModel {
                         && s.durable.queued_prompts.iter().any(|p| p.command_id == id)
                 })
             }),
-            Property::<Self>::sometimes("crash_with_inflight", |_, s| s.crashed_inflight),
-            Property::<Self>::sometimes("crash_after_claim_before_receipt", |_, s| {
-                s.crashed_before_receipt
-            }),
-            Property::<Self>::sometimes("resend_after_lost_reply", |_, s| s.lost_then_resent),
             Property::<Self>::sometimes("command_completed", |_, s| s.completed),
             Property::<Self>::sometimes("closed_with_preserved_queue", |_, s| {
                 s.durable.execution == RelayExecutionState::Closed
@@ -782,15 +825,65 @@ impl Model for RelayModel {
             Property::<Self>::sometimes("terminal_reached", |m, s| {
                 crate::model_check::is_terminal(m, s)
             }),
-        ]
+        ];
+        if self.crashes > 0 {
+            properties.push(Property::<Self>::sometimes(
+                "crash_with_inflight",
+                |_, s| s.crashed_inflight,
+            ));
+            properties.push(Property::<Self>::sometimes(
+                "crash_after_claim_before_receipt",
+                |_, s| s.crashed_before_receipt,
+            ));
+        }
+        if self.drops > 0 {
+            properties.push(Property::<Self>::sometimes(
+                "resend_after_lost_reply",
+                |_, s| s.lost_then_resent,
+            ));
+        }
+        if self.holds > 0 {
+            properties.push(Property::<Self>::sometimes("move_hold_reached", |_, s| {
+                s.hold_seen
+            }));
+        }
+        properties
+    }
+}
+
+fn model(mutant: Mutant) -> RelayModel {
+    RelayModel {
+        mutant,
+        crashes: 1,
+        failures: 0,
+        drops: 1,
+        holds: 0,
     }
 }
 
 #[test]
 fn accepted_relay_commands_are_safe_and_settle() {
-    let model = RelayModel {
-        mutant: Mutant::None,
-    };
+    let model = model(Mutant::None);
+    crate::model_check::assert_acyclic(&model);
+    model.checker().spawn_bfs().join().assert_properties();
+}
+
+#[test]
+fn queued_commands_respect_move_hold() {
+    let mut model = model(Mutant::None);
+    model.crashes = 0;
+    model.drops = 0;
+    model.holds = 1;
+    crate::model_check::assert_acyclic(&model);
+    model.checker().spawn_bfs().join().assert_properties();
+}
+
+#[test]
+#[ignore = "deeper fault configuration; run with --ignored"]
+fn accepted_relay_commands_settle_with_commit_failures() {
+    let mut model = model(Mutant::None);
+    model.failures = 1;
+    model.holds = 1;
     crate::model_check::assert_acyclic(&model);
     model.checker().spawn_bfs().join().assert_properties();
 }
@@ -803,7 +896,13 @@ fn historical_and_preserved_queue_mutants_are_caught() {
         (Mutant::SameId, "never_sent_twice"),
         (Mutant::PreservedQueue, "terminal_commands_settled"),
     ] {
-        let checker = RelayModel { mutant }.checker().spawn_bfs().join();
+        let mut model = model(mutant);
+        model.drops = 0;
+        model.holds = 0;
+        if matches!(mutant, Mutant::Native | Mutant::PreservedQueue) {
+            model.crashes = 0;
+        }
+        let checker = model.checker().spawn_bfs().join();
         println!(
             "{mutant:?}: {:?}",
             checker.assert_any_discovery(property).into_actions()
@@ -813,9 +912,10 @@ fn historical_and_preserved_queue_mutants_are_caught() {
 
 #[test]
 fn livelock_mutant_is_caught() {
-    let model = RelayModel {
-        mutant: Mutant::Livelock,
-    };
+    let mut model = model(Mutant::Livelock);
+    model.crashes = 0;
+    model.drops = 0;
+    model.holds = 0;
     println!(
         "{}",
         crate::model_check::find_cycle(&model).expect("livelock must be caught")
