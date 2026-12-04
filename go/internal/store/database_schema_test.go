@@ -252,12 +252,6 @@ func schemaTestOpen(t testing.TB, path string) *Connection {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// rusqlite's bundled SQLite is built with SQLITE_DEFAULT_FOREIGN_KEYS=1,
-	// so Rust's Connection::open, which this stands for, enforces foreign
-	// keys.
-	if _, err := connection.Exec("PRAGMA foreign_keys = ON"); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { _ = connection.Close() })
 	return connection
 }

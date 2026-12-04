@@ -79,8 +79,8 @@ const (
 )
 
 // OpenConnection is rusqlite's Connection::open: path read-write, created
-// when missing, with SQLite's defaults (deferred transactions, no busy
-// timeout).
+// when missing, with the defaults of Rust's bundled SQLite (deferred
+// transactions, no busy timeout, foreign keys enforced).
 func OpenConnection(path string) (*Connection, error) {
 	return openConnectionWith(path, "mode=rwc")
 }
@@ -89,9 +89,12 @@ func OpenConnection(path string) (*Connection, error) {
 // SQLite URI parameters (mode=ro, mode=rwc). Every connection is opened with
 // modernc.org/sqlite's `_txlock=immediate`, under which a transaction begun
 // with sql.TxOptions{ReadOnly: true} still issues a plain BEGIN, so Begin
-// and BeginWith choose the behaviour per transaction as rusqlite does.
+// and BeginWith choose the behaviour per transaction as rusqlite does. Every
+// connection enforces foreign keys from the start: Rust's bundled SQLite is
+// compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1 (libsqlite3-sys 0.40.0
+// build.rs:171), so every rusqlite connection does.
 func openConnectionWith(path string, query string) (*Connection, error) {
-	db, err := sql.Open("sqlite", sqliteURI(path, query+"&_txlock=immediate"))
+	db, err := sql.Open("sqlite", sqliteURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
