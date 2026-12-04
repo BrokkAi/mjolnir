@@ -2272,6 +2272,31 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 		t.Fatal("a missing profile was rendered")
 	}
 	output += "\n=== mj quota --profile missing ===\n" + missing.Error()
+	forecastSnapshot := snapshot
+	resets, exhausts := int64(now)+54*3600, int64(now)+28*3600
+	observed, sustainable, pace := 1.0, 0.625, 1.6
+	forecastSnapshot.QuotaProjections = append(slices.Clone(snapshot.QuotaProjections), core.ProfileQuotaProjection{
+		ProfileID:                       "claude",
+		WindowLabel:                     "Week",
+		RemainingPercent:                38,
+		ResetsAtEpochSeconds:            &resets,
+		ObservedPctPerHour:              &observed,
+		SustainablePctPerHour:           &sustainable,
+		PaceRatio:                       &pace,
+		ProjectedExhaustionEpochSeconds: &exhausts,
+	})
+	forecastMetadata := metadata
+	forecastMetadata.Quotas = core.NewSharedSnapshot(forecastSnapshot)
+	forecast := func(json bool) string {
+		t.Helper()
+		rendered, err := renderQuotaAt(&forecastMetadata, stringPointer("claude"), false, json, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rendered
+	}
+	output += "\n=== mj quota forecast ===\n" + forecast(false)
+	output += "\n=== mj quota forecast --json ===\n" + forecast(true)
 	core.AssertGolden(t, "testdata", "api-quota", output)
 }
 

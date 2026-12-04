@@ -507,7 +507,7 @@ func (s *AttachmentStore) RemoveSessionData() error {
 	if syncErr != nil {
 		return syncErr
 	}
-	if err := os.RemoveAll(s.root); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := RemoveDirAllChecked(s.root); err != nil {
 		return err
 	}
 	if runtime.GOOS != "windows" {

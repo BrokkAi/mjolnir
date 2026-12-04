@@ -1267,6 +1267,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		t.Fatalf("query %#v", query)
 	}
 	model := func(name string) *string { return &name }
+	deepseekFlash := core.ModelUsageEstimate{
+		Model:           model("deepseek-flash"),
+		UnreportedTurns: 2,
+		CostUsdTicks:    core.KnownCost(0),
+	}
 	report := core.SessionUsageReport{
 		Profiles:     []string{"claude", "codex"},
 		CostUsdTicks: core.CostUsdTicks{Unknown: true},
@@ -1278,7 +1283,14 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 				CostUsdTicks: core.KnownCost(82_000_000_000),
 				Models: []core.ModelUsageEstimate{
 					{Model: model("claude-opus-5-5"), CostUsdTicks: core.KnownCost(62_000_000_000)},
-					{Model: model("gpt-6.1-sol"), CostUsdTicks: core.KnownCost(20_000_000_000)},
+					{
+						Model: model("gpt-6.1-sol"),
+						Totals: map[string]core.UsageCounterTotal{
+							"total_tokens": {Tokens: 1_100_000, ReportedTurns: 1},
+						},
+						UnreportedTurns: 1,
+						CostUsdTicks:    core.KnownCost(20_000_000_000),
+					},
 				},
 				Coverage: core.UsageCoverage{RecordedTurns: 5, FullTurnReports: 3, MissingReports: 2},
 			},
@@ -1294,8 +1306,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 					{Model: model("claude-opus-5-5"), CostUsdTicks: core.KnownCost(71_000_000_000)},
 					{Model: model("gpt-6-luna"), CostUsdTicks: core.KnownCost(1_050_000_000)},
 					{Model: model("custom-model"), CostUsdTicks: core.CostUsdTicks{Unknown: true}},
+					deepseekFlash,
 				},
-				Coverage: core.UsageCoverage{RecordedTurns: 4, FullTurnReports: 4},
+				Coverage: core.UsageCoverage{RecordedTurns: 6, FullTurnReports: 4, MissingReports: 2},
 			},
 		},
 	}
@@ -1315,7 +1328,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			CostUsdTicks: core.KnownCost(72_000_000_000),
 		},
 		roleModel(core.UsageAgentRoleOrchestrator, splitSol(20_000_000_000)),
-		roleModel(core.UsageAgentRoleSubtle, splitSol(15_000_000_000)),
+		{
+			Role:         core.UsageAgentRoleSubtle,
+			Models:       []core.ModelUsageEstimate{splitSol(15_000_000_000), deepseekFlash},
+			CostUsdTicks: core.KnownCost(15_000_000_000),
+		},
 		roleModel(core.UsageAgentRoleStraightforward, splitSol(10_000_000_000)),
 		roleModel(core.UsageAgentRoleOracle, splitSol(5_000_000_000)),
 		roleModel(core.UsageAgentRoleReviewer, codexModels[2]),
@@ -1387,6 +1404,22 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage unresolved and retained provider labels", 120, 36, drawn(usage, 120, 36))
 	appendDialogRender(&output, "Usage unresolved and retained providers", 70, 17, drawn(usage, 70, 17))
 	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
+	now := int64(core.EpochSeconds())
+	forecastReport := report
+	resets, exhausts := now+54*3600+30, now+28*3600+30
+	observed, sustainable, pace := 1.0, 0.625, 1.6
+	forecastReport.QuotaProjections = []core.ProfileQuotaProjection{{
+		ProfileID:                       "codex4",
+		WindowLabel:                     "Week",
+		RemainingPercent:                38,
+		ResetsAtEpochSeconds:            &resets,
+		ObservedPctPerHour:              &observed,
+		SustainablePctPerHour:           &sustainable,
+		PaceRatio:                       &pace,
+		ProjectedExhaustionEpochSeconds: &exhausts,
+	}}
+	usage.ApplySessionUsageResult(first, forecastReport, nil)
+	appendDialogRender(&output, "Usage quota forecast", 120, 36, drawn(usage, 120, 36))
 	usage.ApplySessionUsageResult(first, report, nil)
 	appendDialogRender(&output, "Usage by session All with model costs", 120, 36, drawn(usage, 120, 36))
 	// Hard-won: #1501: a wrapped fixed header clipped models and crowded out sessions.
@@ -1394,7 +1427,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		usage.HandleKey(key(tea.KeyTab))
 	}
 	usage.HandleKey(key(tea.KeyHome))
-	for range 15 {
+	for range 16 {
 		usage.HandleKey(key(tea.KeyDown))
 	}
 	appendDialogRender(&output, "Usage by session All with remaining agent roles", 120, 36, drawn(usage, 120, 36))
@@ -1442,7 +1475,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	codexReport.AgentUsage = []core.AgentUsageEstimate{
 		roleModel(core.UsageAgentRolePrimary, codexModels[1]),
 		roleModel(core.UsageAgentRoleOrchestrator, splitSol(10_000_000_000)),
-		roleModel(core.UsageAgentRoleSubtle, splitSol(10_000_000_000)),
+		{
+			Role:         core.UsageAgentRoleSubtle,
+			Models:       []core.ModelUsageEstimate{splitSol(10_000_000_000), deepseekFlash},
+			CostUsdTicks: core.KnownCost(10_000_000_000),
+		},
 		roleModel(core.UsageAgentRoleStraightforward, splitSol(5_000_000_000)),
 		roleModel(core.UsageAgentRoleOracle, splitSol(5_000_000_000)),
 		{Role: core.UsageAgentRoleReviewer, Models: []core.ModelUsageEstimate{}, CostUsdTicks: core.KnownCost(0)},

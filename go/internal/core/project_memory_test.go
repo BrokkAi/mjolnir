@@ -199,6 +199,18 @@ func TestBundleIdentityIsIndependentOfMemberOrder(t *testing.T) {
 	}
 }
 
+func TestMergeTreesDropEmptyAndWhitespaceDocuments(t *testing.T) {
+	for _, content := range []string{"", " \n\t"} {
+		merged := mergeMemoryFile(nil, nil, &content)
+		if len(merged.Tree.Files) != 0 {
+			t.Fatalf("content %q: files %v", content, merged.Tree.Files)
+		}
+		if len(merged.Conflicts) != 0 {
+			t.Fatalf("content %q: conflicts %v", content, merged.Conflicts)
+		}
+	}
+}
+
 func TestStartupIndexHonorsBothLimitsWithoutSplittingUTF8(t *testing.T) {
 	manyLines := strings.TrimSuffix(strings.Repeat("memory\n", 250), "\n")
 	if got := len(memoryLines(TruncateStartupIndex(manyLines))); got != 200 {
@@ -282,7 +294,8 @@ func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
 	// The link is neither read as part of the tree nor deleted through.
 	assertMemorySnapshot(t, mustMemory(store.Snapshot()), ProjectMemorySnapshot{})
 	mustMemory(store.ReplaceTree(&ProjectMemorySnapshot{}))
-	// Writing a document under the link is refused instead of followed.
+	// Store writes refuse the link; rendering unlinks it and creates a
+	// real directory without following it.
 	write := memorySnapshotOf(map[string]string{"/notes/a.md": "sync content"})
 	if _, err := store.ReplaceTree(&write); err == nil {
 		t.Fatal("replace_tree wrote through a link")
@@ -290,15 +303,18 @@ func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
 	if _, err := store.InstallSnapshot(&write); err == nil {
 		t.Fatal("install_snapshot wrote through a link")
 	}
-	if err := RenderMemoryTree(root, &write, false); err == nil {
-		t.Fatal("render_memory_tree wrote through a link")
+	if err := RenderMemoryTree(root, &write, false); err != nil {
+		t.Fatal(err)
 	}
 
 	if got := readMemoryFixture(t, filepath.Join(outside, "a.md")); got != "victim" {
 		t.Fatalf("outside file = %q", got)
 	}
-	if info, err := os.Lstat(filepath.Join(root, "notes")); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("the planted link was replaced")
+	if info, err := os.Lstat(filepath.Join(root, "notes")); err != nil || !info.IsDir() {
+		t.Fatalf("notes is not a real directory: %v", err)
+	}
+	if got := readMemoryFixture(t, filepath.Join(root, "notes/a.md")); got != "sync content" {
+		t.Fatalf("notes/a.md = %q", got)
 	}
 }
 
@@ -361,6 +377,109 @@ func TestSwapCanonicalReportsAChangedVersionWithoutWriting(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "replacement.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("replacement.md was written")
+	}
+}
+
+// Hard-won: e0573215d: interrupted delivery could advance its record before directory changes were durable.
+func TestDeliveryRetriesSyncOfAllPotentiallyChangedDirectoriesDeepestFirst(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "memory")
+	writeMemoryFixture(t, filepath.Join(root, "notes/old/remove.md"), "old")
+	handout := memorySnapshotOf(map[string]string{"/notes/old/remove.md": "old"})
+	incoming := memorySnapshotOf(map[string]string{"/notes/new/deep/note.md": "new"})
+	preparedHandout := mustMemory(PrepareMemoryTree(&handout))
+	preparedIncoming := mustMemory(PrepareMemoryTree(&incoming))
+	store := NewProjectMemoryStore(root)
+	if _, err := store.applyDeliveryWithSync(&preparedHandout, &preparedIncoming, MemoryApplyModeDelivery,
+		func(string, *ConfinedDir) error { return errors.New("injected directory sync failure") }); err == nil {
+		t.Fatal("the failed sync was not reported")
+	}
+	if _, err := os.Stat(filepath.Join(root, "notes/old/remove.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("remove.md survived: %v", err)
+	}
+	if got := readMemoryFixture(t, filepath.Join(root, "notes/new/deep/note.md")); got != "new" {
+		t.Fatalf("note.md = %q", got)
+	}
+	var synced []string
+	if _, err := store.applyDeliveryWithSync(&preparedHandout, &preparedIncoming, MemoryApplyModePreserveEdits,
+		func(path string, directory *ConfinedDir) error {
+			synced = append(synced, path)
+			if directory != nil {
+				return directory.sync()
+			}
+			return SyncDirectory(path)
+		}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(root, "notes/new/deep"),
+		filepath.Join(root, "notes/new"),
+		filepath.Join(root, "notes/old"),
+		filepath.Join(root, "notes"),
+		root,
+		temp,
+	}
+	if !slices.EqualFunc(synced, want, PathEqual) {
+		t.Fatalf("synced %q, want %q", synced, want)
+	}
+}
+
+// Hard-won: 518a785f0: a project merge committed an unrenderable tree before rendering.
+func TestProjectMergeRejectsUnrenderableTreeBeforeWritingDestination(t *testing.T) {
+	directory := memoryRenderTempDir(t)
+	source := filepath.Join(directory, "old/memory")
+	destination := filepath.Join(directory, "new/memory")
+	sourceState := mustMemory(ReadCanonicalState(source))
+	sourceTree := memorySnapshotOf(map[string]string{"/notes/topic.md": "source"})
+	if got := mustMemory(CommitCanonical(source, &sourceState, "source", &sourceTree, nil)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
+	}
+	destinationState := mustMemory(ReadCanonicalState(destination))
+	destinationFile := mustMemory(canonicalFile(destination))
+	beforeInvalidCommit := readMemoryFixture(t, destinationFile)
+	for _, tree := range []ProjectMemorySnapshot{
+		memorySnapshotOf(map[string]string{"/notes/": "old alias"}),
+		memorySnapshotOf(map[string]string{"/notes": "parent", "/notes/topic.md": "child"}),
+	} {
+		if _, err := CommitCanonical(destination, &destinationState, "destination", &tree, nil); err == nil {
+			t.Fatalf("committed the unrenderable %v", tree.Files)
+		}
+		if err := RenderMemoryTree(filepath.Join(directory, "rejected"), &tree, false); err == nil {
+			t.Fatalf("rendered the unrenderable %v", tree.Files)
+		}
+		if got := readMemoryFixture(t, destinationFile); got != beforeInvalidCommit {
+			t.Fatalf("the destination changed: %q", got)
+		}
+	}
+
+	// A previously accepted on-disk canonical tree can contain this alias.
+	// Merge used to miss its collision with /notes/topic.md and commit it.
+	legacy := destinationState.clone()
+	legacy.Tree.Files["/notes/"] = "old alias"
+	legacy.Version = legacy.Tree.Version()
+	encoded, err := projectMemoryMarshalJSON(&legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destinationFile, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeMerge := readMemoryFixture(t, destinationFile)
+	empty := ProjectMemorySnapshot{Files: map[string]string{}}
+	merged := MergeTrees(&empty, &legacy.Tree, &sourceTree)
+	for _, path := range []string{"/notes/", "/notes/topic.md"} {
+		if _, ok := merged.Tree.Files[path]; !ok {
+			t.Fatalf("the merge lacks %s: %v", path, merged.Tree.Files)
+		}
+	}
+	if _, err := MergeCanonicalStores(source, destination); err == nil {
+		t.Fatal("the merge committed an unrenderable tree")
+	}
+	if got := readMemoryFixture(t, destinationFile); got != beforeMerge {
+		t.Fatalf("the destination changed: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(source), "memory-redirect.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the redirect was published: %v", err)
 	}
 }
 
@@ -503,43 +622,101 @@ func TestCanonicalInterruptedBeforeRenamePreservesPreviousFile(t *testing.T) {
 	}
 }
 
+// Hard-won: 1e7e59c0d: non-UTF-8 legacy documents blocked canonical migration.
+// Hard-won: e0573215d: unsupported names blocked canonical migration.
 func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
+	log := NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(log))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	directory := memoryRenderTempDir(t)
 	projects := filepath.Join(directory, "projects")
 	root := filepath.Join(projects, "project/memory")
 	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "legacy")
 	writeMemoryFixture(t, filepath.Join(root, "sub/note.md"), "note")
+	writeMemoryFixture(t, filepath.Join(root, "skills"), "unsupported name kept in backup")
 	writeMemoryFixture(t, filepath.Join(root, "empty.md"), "")
+	writeMemoryFixture(t, filepath.Join(root, "whitespace.md"), " \n\t")
 	writeMemoryFixture(t, filepath.Join(root, ".hidden"), "hidden")
 	writeMemoryFixture(t, filepath.Join(root, "sub/.hidden"), "nested hidden")
 	// A directory whose only leftover is hidden must not block a document
 	// that takes its name. The render owns everything inside it.
 	writeMemoryFixture(t, filepath.Join(root, "topic/.secret"), "secret")
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(root), "memory.pre-migration"), 0o777); err != nil {
+		t.Fatal(err)
+	}
 	bad := filepath.Join(projects, "bad-utf8/memory")
 	writeMemoryFixture(t, filepath.Join(bad, "note.md"), string([]byte{0xff, 0xfe}))
+	writeMemoryFixture(t, filepath.Join(bad, "valid.md"), "kept")
+	// Resume after a crash between preserving the old directory and the
+	// canonical file commit.
+	recovering := filepath.Join(projects, "recovering")
+	pending := filepath.Join(recovering, ".memory-migration-pending")
+	writeMemoryFixture(t, filepath.Join(pending, "notes/a.md"), "recover me")
+	writeMemoryFixture(t, filepath.Join(pending, "notes/.hidden"), "keep me")
+	lazy := filepath.Join(projects, "lazy/memory")
+	writeMemoryFixture(t, filepath.Join(lazy, "notes/a.md"), "lazy migration")
+	writeMemoryFixture(t, filepath.Join(lazy, "notes/.hidden"), "preserved")
+	mustMemory(ReadCanonical(lazy))
+	if got := readMemoryFixture(t, filepath.Join(lazy, "notes/a.md")); got != "lazy migration" {
+		t.Fatalf("lazy notes/a.md = %q", got)
+	}
+	if got := readMemoryFixture(t, filepath.Join(filepath.Dir(lazy), "memory.pre-migration/notes/.hidden")); got != "preserved" {
+		t.Fatalf("lazy backup .hidden = %q", got)
+	}
 	alias := filepath.Join(projects, "alias/memory")
 	redirect, err := projectMemoryMarshalJSON(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeMemoryFixture(t, filepath.Join(filepath.Dir(alias), "memory-redirect.json"), string(redirect))
-	store := NewProjectMemoryStore(root)
-	expected := mustMemory(store.Snapshot())
-	if err := InitializeCanonicalMemories(projects); err != nil {
-		t.Fatal(err)
+	expected := memorySnapshotOf(map[string]string{
+		"/MEMORY.md":   "legacy",
+		"/sub/note.md": "note",
+	})
+	if got := mustMemory(ReadCanonical(filepath.Join(recovering, "memory"))).Files["/notes/a.md"]; got != "recover me" {
+		t.Fatalf("recovered /notes/a.md = %q", got)
 	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if got := readMemoryFixture(t, filepath.Join(root, ".hidden")); got != "hidden" {
-		t.Fatalf(".hidden = %q", got)
+	migratedBad := mustMemory(ReadCanonical(bad))
+	assertMemorySnapshot(t, migratedBad, memorySnapshotOf(map[string]string{"/valid.md": "kept"}))
+	if got := readMemoryFixture(t, filepath.Join(filepath.Dir(bad), "memory.pre-migration/note.md")); got != string([]byte{0xff, 0xfe}) {
+		t.Fatalf("the backup of the non-UTF-8 note = %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(root, "topic")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("topic survived the render: %v", err)
+	warnings := log.At(slog.LevelWarn)
+	if !slices.ContainsFunc(warnings, func(line string) bool {
+		return strings.Contains(line, "bad-utf8") && strings.Contains(line, "/note.md") && strings.Contains(line, "non-UTF-8")
+	}) {
+		t.Fatalf("warnings = %q", warnings)
 	}
-	if _, err := ReadCanonical(bad); err == nil {
-		t.Fatal("invalid UTF-8 is an error, not an empty tree")
+	if got := readMemoryFixture(t, filepath.Join(recovering, "memory/notes/a.md")); got != "recover me" {
+		t.Fatalf("recovered notes/a.md = %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(bad), "memory.json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a failed migration writes no canonical file: %v", err)
+	if got := readMemoryFixture(t, filepath.Join(recovering, "memory.pre-migration/notes/.hidden")); got != "keep me" {
+		t.Fatalf("recovered backup .hidden = %q", got)
+	}
+	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
+	backup := filepath.Join(filepath.Dir(root), "memory.pre-migration.1")
+	if got := readMemoryFixture(t, filepath.Join(backup, "skills")); got != "unsupported name kept in backup" {
+		t.Fatalf("backup skills = %q", got)
+	}
+	if !slices.ContainsFunc(warnings, func(line string) bool {
+		return strings.Contains(line, "project") && strings.Contains(line, "/skills") && strings.Contains(line, "name memory cannot hold")
+	}) {
+		t.Fatalf("warnings = %q", warnings)
+	}
+	for path, want := range map[string]string{".hidden": "hidden", "sub/.hidden": "nested hidden", "topic/.secret": "secret"} {
+		if got := readMemoryFixture(t, filepath.Join(backup, path)); got != want {
+			t.Fatalf("backup %s = %q", path, got)
+		}
+	}
+	for _, name := range []string{".hidden", "topic", "empty.md", "whitespace.md"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s is in the rendered view: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(bad), "memory.json")); err != nil {
+		t.Fatalf("the migration wrote no canonical file: %v", err)
 	}
 	if runtime.GOOS != "windows" {
 		mode := func(path string) fs.FileMode {
@@ -575,16 +752,17 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	}
 	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "stale edit")
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if err := InitializeCanonicalMemories(projects); err != nil {
-		t.Fatal(err)
+	if got := readMemoryFixture(t, filepath.Join(root, "MEMORY.md")); got != "stale edit" {
+		t.Fatalf("MEMORY.md = %q", got)
+	}
+	state := mustMemory(ReadCanonicalState(root))
+	if got := mustMemory(CommitCanonical(root, &state, "", &state.Tree, nil)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
 	}
 	if got := readMemoryFixture(t, filepath.Join(root, "MEMORY.md")); got != "legacy" {
 		t.Fatalf("MEMORY.md = %q", got)
 	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if _, err := ReadCanonical(bad); err == nil {
-		t.Fatal("invalid UTF-8 read as a tree")
-	}
 }
 
 func TestCommitReportsSuccessWhenRenderFailsAfterRename(t *testing.T) {
@@ -622,15 +800,6 @@ func TestCommitReportsSuccessWhenRenderFailsAfterRename(t *testing.T) {
 	}) {
 		t.Fatalf("warnings = %q", warnings)
 	}
-}
-
-// memoryFileSnapshot is a tree holding /memory.md with content, or nothing
-// when content is nil (Rust's file_snapshot).
-func memoryFileSnapshot(content *string) ProjectMemorySnapshot {
-	if content == nil {
-		return ProjectMemorySnapshot{Files: map[string]string{}}
-	}
-	return ProjectMemorySnapshot{Files: map[string]string{"/memory.md": *content}}
 }
 
 // clone is CanonicalMemory's derived Clone: no map is shared.

@@ -30,13 +30,14 @@ func OracleLaunchEnabled(session *core.SessionRecord, ownsEnvironment bool, choi
 type WorkerFilePreparationKind int
 
 // WorkerFilePreparation is how a worker's files are prepared (Rust enum
-// WorkerFilePreparation). OperationID, ExpectedStoreID and CandidateID are
-// set only for WorkerFilePreparationStageCandidate.
+// WorkerFilePreparation). OperationID, ExpectedStoreID, CandidateID and
+// WorkerProtocol are set only for WorkerFilePreparationStageCandidate.
 type WorkerFilePreparation struct {
 	Kind            WorkerFilePreparationKind
 	OperationID     string
 	ExpectedStoreID string
 	CandidateID     string
+	WorkerProtocol  uint32
 }
 
 const (

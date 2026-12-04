@@ -699,6 +699,8 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 	checkpointMkdirAll(t, filepath.Join(baseline, "nested"))
 	baselineBody := strings.Repeat("baseline before unsynced edit\n", 4096)
 	checkpointWriteFile(t, filepath.Join(baseline, "nested/note.md"), []byte(baselineBody))
+	record := `{"base":{"files":{}},"base_version":null,"handout":null,"incoming":null}`
+	checkpointWriteFile(t, filepath.Join(baseline, ".hel-memory-record.json"), []byte(record))
 	native := checkpointTestNative
 	launch := core.WorkerLaunchConfig{
 		CPUAccounting:         core.CpuAccountingModeProcessTree,
@@ -782,6 +784,9 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 	}
 	if got := readText(filepath.Join(crossHome, "projects/replica/.hel-memory-baseline/nested/note.md")); got != baselineBody {
 		t.Fatalf("cross-harness baseline %q", got)
+	}
+	if got := readText(filepath.Join(crossHome, "projects/replica/.hel-memory-baseline/.hel-memory-record.json")); got != record {
+		t.Fatalf("cross-harness record %q", got)
 	}
 
 	// Claude remaps project directories for native history. The private memory

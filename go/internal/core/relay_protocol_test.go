@@ -124,10 +124,20 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 	// The variants of each sealed interface, so the walk follows a field
 	// that holds one.
 	variants := map[reflect.Type][]reflect.Type{}
+	// Variants whose body serde requires: a null body is refused, as serde
+	// refuses it, so they are decoded from a valid body.
+	bodies := map[string]string{
+		"checkpoint_mailbox_page": `{"page":"","next_offset":null}`,
+		"checkpoint_quota_input":  `{"page":"","next_offset":null}`,
+	}
 	for _, registry := range registries {
 		decoders := reflect.ValueOf(registry).MapRange()
 		for decoders.Next() {
-			results := decoders.Value().Call([]reflect.Value{reflect.ValueOf(json.RawMessage("null"))})
+			body := "null"
+			if valid, ok := bodies[decoders.Key().String()]; ok {
+				body = valid
+			}
+			results := decoders.Value().Call([]reflect.Value{reflect.ValueOf(json.RawMessage(body))})
 			if !results[1].IsNil() {
 				t.Fatalf("variant %v: %v", decoders.Key(), results[1])
 			}
@@ -254,5 +264,42 @@ func TestRetiredLoginWireTypesRefuseWhatSerdeRefuses(t *testing.T) {
 		if value, err := UnmarshalRelayRequestJSON([]byte(refused)); err == nil {
 			t.Fatalf("accepted %s as %+v", refused, value)
 		}
+	}
+}
+
+// Not a Rust test: serde requires every field of the project memory turn
+// sync variants that is not an Option, so a body missing one is refused
+// (review of batch 34).
+func TestProjectMemoryTurnSyncVariantsRequireTheirFields(t *testing.T) {
+	for _, entry := range []struct {
+		body   string
+		decode func([]byte) (any, error)
+		field  string
+	}{
+		{`{"action":"begin_turn_snapshot","params":{}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryTransferActionJSON(data)
+		}, "head_version"},
+		{`{"kind":"deliver","params":{"version":"v"}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryUploadKindJSON(data)
+		}, "id"},
+		{`{"kind":"deliver","params":{"id":"i"}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryUploadKindJSON(data)
+		}, "version"},
+		{`{"action":"delivered","data":{}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryTransferResultJSON(data)
+		}, "outcome"},
+	} {
+		value, err := entry.decode([]byte(entry.body))
+		if err == nil || !strings.Contains(err.Error(), "missing field `"+entry.field+"`") {
+			t.Fatalf("%s: %+v, %v; want missing field `%s`", entry.body, value, err, entry.field)
+		}
+	}
+	// absorbed is an Option and may be missing.
+	action, err := UnmarshalProjectMemoryTransferActionJSON([]byte(`{"action":"begin_turn_snapshot","params":{"head_version":"v"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (ProjectMemoryTransferActionBeginTurnSnapshot{HeadVersion: "v"}); action != want {
+		t.Fatalf("%+v, want %+v", action, want)
 	}
 }

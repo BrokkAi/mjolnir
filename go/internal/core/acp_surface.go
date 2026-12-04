@@ -101,6 +101,11 @@ func (s *AcpSessionSurface) SetConfigOptions(options []schema.SessionConfigOptio
 	s.syncPlanMode()
 }
 
+func (s *AcpSessionSurface) setEffectiveSelectors(model, effort *string) {
+	s.currentModel = model
+	s.currentEffort = effort
+}
+
 func (s *AcpSessionSurface) ConfigOptions() []schema.SessionConfigOption {
 	return s.configOptions
 }

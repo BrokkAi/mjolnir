@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 )
 
 // recoveryCancellationPoll is how often a wait checks an admission's
@@ -226,6 +227,144 @@ type recoveryGateState struct {
 	reservations map[string][]*reservation
 	leases       map[string]string
 	version      uint64
+	memorySync   map[string]weak.Pointer[ProjectMemorySyncSlot]
+}
+
+// ProjectMemorySyncSlot is one session's turn sync or checkpoint capture. A
+// checkpoint cancels the turn holding this slot and owns it until capture
+// finishes. The zero value is ready to use.
+type ProjectMemorySyncSlot struct {
+	mu sync.Mutex
+	// active is set while a turn or a checkpoint holds the slot; cancel is
+	// the holding turn's, nil while a checkpoint holds it (Rust's
+	// Option<Option<CancellationToken>>).
+	active             bool
+	cancel             context.CancelFunc
+	checkpointsWaiting int
+	// changed is closed and replaced on every change, waking every waiter
+	// (Rust's Notify::notify_waiters).
+	changed chan struct{}
+}
+
+// ProjectMemorySyncGuard is the holder of a ProjectMemorySyncSlot. Release
+// gives the slot up (Rust's Drop).
+type ProjectMemorySyncGuard struct {
+	slot     *ProjectMemorySyncSlot
+	released bool
+}
+
+// Release frees the slot and wakes its waiters. Rust leaves a turn's token
+// uncancelled when its guard drops; Go cancels the turn's context here so it
+// is not leaked, after the turn has stopped using it.
+func (g *ProjectMemorySyncGuard) Release() {
+	if g == nil || g.released {
+		return
+	}
+	g.released = true
+	slot := g.slot
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if slot.cancel != nil {
+		slot.cancel()
+	}
+	slot.active, slot.cancel = false, nil
+	slot.notifyLocked()
+}
+
+// changedLocked is the channel the next change closes. The caller holds mu.
+func (s *ProjectMemorySyncSlot) changedLocked() chan struct{} {
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
+
+// notifyLocked wakes every waiter. The caller holds mu.
+func (s *ProjectMemorySyncSlot) notifyLocked() {
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
+// WaitAvailable returns once neither a turn nor a checkpoint holds the slot
+// and no checkpoint waits for it, or with ctx's error.
+func (s *ProjectMemorySyncSlot) WaitAvailable(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		if !s.active && s.checkpointsWaiting == 0 {
+			s.mu.Unlock()
+			return nil
+		}
+		changed := s.changedLocked()
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// StartTurn takes the slot for a turn sync, with the context a checkpoint
+// cancels to preempt it; false when the slot is held or a checkpoint waits.
+func (s *ProjectMemorySyncSlot) StartTurn() (*ProjectMemorySyncGuard, context.Context, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active || s.checkpointsWaiting != 0 {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.active, s.cancel = true, cancel
+	return &ProjectMemorySyncGuard{slot: s}, ctx, true
+}
+
+// Checkpoint cancels the turn holding the slot and takes the slot once it is
+// free, ahead of any new turn; it returns ctx's error if ctx ends first.
+func (s *ProjectMemorySyncSlot) Checkpoint(ctx context.Context) (*ProjectMemorySyncGuard, error) {
+	s.mu.Lock()
+	s.checkpointsWaiting++
+	if s.active && s.cancel != nil {
+		s.cancel()
+	}
+	s.mu.Unlock()
+	for {
+		s.mu.Lock()
+		if !s.active {
+			s.active, s.cancel = true, nil
+			s.checkpointsWaiting--
+			s.notifyLocked()
+			s.mu.Unlock()
+			return &ProjectMemorySyncGuard{slot: s}, nil
+		}
+		changed := s.changedLocked()
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			s.mu.Lock()
+			s.checkpointsWaiting--
+			s.notifyLocked()
+			s.mu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// ProjectMemorySyncSlot is the session's slot, shared by everyone who holds
+// it; a new one once nobody does.
+func (g *RecoveryGate) ProjectMemorySyncSlot(sessionID string) *ProjectMemorySyncSlot {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.state.memorySync == nil {
+		g.state.memorySync = map[string]weak.Pointer[ProjectMemorySyncSlot]{}
+	}
+	if slot := g.state.memorySync[sessionID].Value(); slot != nil {
+		return slot
+	}
+	slot := &ProjectMemorySyncSlot{}
+	g.state.memorySync[sessionID] = weak.Make(slot)
+	return slot
 }
 
 // reservationKind: reviews exclude automatic work except accepted replies,

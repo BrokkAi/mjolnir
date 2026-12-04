@@ -122,14 +122,6 @@ func RelocateSSHArgs(args []string, oldConfig, newConfig, oldHome, newHome strin
 	})
 }
 
-// PathParent is Rust's Path::parent; false for a path that ends in its root
-// or prefix, or is empty.
-func PathParent(path string) (string, bool) { return pathParent(path) }
-
-// PathFileName is Rust's Path::file_name; false when the last component is
-// not a normal name.
-func PathFileName(path string) (string, bool) { return pathFileName(path) }
-
 // PathPush is Rust's PathBuf::push (and Path::join) on this machine.
 func PathPush(base, part string) string { return rustPathPush(base, part) }
 

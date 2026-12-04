@@ -653,8 +653,11 @@ func installTree(home string, dir string, entries []*SkillsEntry, kept []string)
 		return fmt.Errorf("skills destination %s is a symbolic link", destination)
 	}
 	for _, path := range []string{incoming, retired} {
-		if err := os.RemoveAll(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		switch outcome, err := RemoveDirAll(path); {
+		case err != nil:
 			slog.Warn("could not remove stale skills staging tree", "path", path, "error", err)
+		case outcome.IsLeftovers():
+			slog.Warn("could not empty stale skills staging tree; the next sync will retry", "path", outcome.LeftoversPath)
 		}
 	}
 	var present []string
@@ -688,8 +691,11 @@ func installTree(home string, dir string, entries []*SkillsEntry, kept []string)
 		}
 	}
 	if len(entries) == 0 && len(kept) == 0 {
-		if err := os.RemoveAll(retired); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		switch outcome, err := RemoveDirAll(retired); {
+		case err != nil:
 			slog.Warn("could not remove retired skills tree", "path", retired, "error", err)
+		case outcome.IsLeftovers():
+			slog.Warn("could not empty retired skills tree; the next sync will retry", "path", outcome.LeftoversPath)
 		}
 		return nil
 	}
@@ -713,8 +719,11 @@ func installTree(home string, dir string, entries []*SkillsEntry, kept []string)
 		}
 		return fmt.Errorf("swap refreshed skills tree into place: %w", swapped)
 	}
-	if err := os.RemoveAll(retired); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	switch outcome, err := RemoveDirAll(retired); {
+	case err != nil:
 		slog.Warn("could not remove retired skills tree after a successful swap", "path", retired, "error", err)
+	case outcome.IsLeftovers():
+		slog.Warn("could not empty retired skills tree after a successful swap; the next sync will retry", "path", outcome.LeftoversPath)
 	}
 	return nil
 }

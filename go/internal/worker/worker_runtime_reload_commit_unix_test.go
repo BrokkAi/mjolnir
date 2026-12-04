@@ -16,7 +16,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -863,6 +865,243 @@ func TestReloadCommitPreservesUnsyncedProjectMemoryEditAndDeletion(t *testing.T)
 	}
 }
 
+// reloadWaitForPathGone waits for a detached sweep to remove path.
+func reloadWaitForPathGone(t *testing.T, path string) {
+	t.Helper()
+	for range 200 {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s was not removed", path)
+}
+
+// reloadWaitForDirEmpty waits for a detached sweep to empty path.
+func reloadWaitForDirEmpty(t *testing.T, path string) {
+	t.Helper()
+	for range 200 {
+		entries, err := os.ReadDir(path)
+		if err != nil || len(entries) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s was not emptied", path)
+}
+
+// Hard-won: #1712: a committed in-place Move was reported failed, and its
+// session put in Error, because removing the consumed candidate returned
+// ENOTEMPTY after the destination profile and launch were already published.
+func TestCommittedReloadRetiresTheCandidateForTheWorkerGC(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
+	retired := filepath.Join(root, core.ReloadCandidatesDir, ".retired-candidate")
+	applied, err := applyCommittedReload(root, &pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.CandidateID != pending.CandidateID {
+		t.Fatalf("candidate = %s", applied.CandidateID)
+	}
+	if _, err := os.Lstat(candidate); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the consumed candidate leaves the staging namespace: %v", err)
+	}
+	if info, err := os.Stat(retired); err != nil || !info.IsDir() {
+		t.Fatalf("the worker's GC owns the retired tree, not the commit: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the write-ahead record survived: %v", err)
+	}
+	if got, want := reloadCommitRead(t, filepath.Join(root, "launch.json")), reloadCommitRead(t, filepath.Join(retired, "launch.json")); got != want {
+		t.Fatalf("launch.json = %q, want %q", got, want)
+	}
+	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
+		t.Fatalf("config.toml = %q", got)
+	}
+	// The next worker start sweeps the retired tree and serves the committed
+	// launch instead of failing startup.
+	operation, err := RollForwardPendingReloadIfAny(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation != nil {
+		t.Fatalf("rolled forward %s", *operation)
+	}
+	reloadWaitForPathGone(t, retired)
+}
+
+func TestAFailedCandidateRetirementDoesNotUnsettleTheCommittedReload(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
+	applied, err := applyCommittedReloadWith(root, &pending, func(candidate, retired string) error {
+		if info, err := os.Stat(candidate); err != nil || !info.IsDir() {
+			t.Errorf("the candidate is not a directory: %v", err)
+		}
+		if name := filepath.Base(retired); name != ".retired-candidate" {
+			t.Errorf("retired name = %s", name)
+		}
+		return syscall.ENOTEMPTY
+	})
+	if err != nil {
+		t.Fatalf("a garbage candidate must not unsettle the committed reload: %v", err)
+	}
+	if applied.CandidateID != pending.CandidateID {
+		t.Fatalf("candidate = %s", applied.CandidateID)
+	}
+	if info, err := os.Stat(candidate); err != nil || !info.IsDir() {
+		t.Fatalf("a failed retirement leaves the candidate for the next worker start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the write-ahead record survived: %v", err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
+		t.Fatalf("config.toml = %q", got)
+	}
+	operation, err := RollForwardPendingReloadIfAny(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation != nil {
+		t.Fatalf("rolled forward %s", *operation)
+	}
+	reloadWaitForPathGone(t, candidate)
+}
+
+func TestACandidateIDCannotUseTheRetiredNamespace(t *testing.T) {
+	if err := core.ValidateCandidateID("candidate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.ValidateCandidateID(".retired-candidate"); err == nil {
+		t.Fatal("a candidate id took the retired namespace")
+	}
+}
+
+func TestTheWorkerGCSweepsTheRetiredCandidate(t *testing.T) {
+	root := t.TempDir()
+	retired := filepath.Join(root, core.ReloadCandidatesDir, ".retired-candidate")
+	if err := os.MkdirAll(filepath.Join(retired, "nested"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(retired, "nested/keep.md"), "x")
+	sweepRetiredCandidate(root, "candidate")
+	if _, err := os.Lstat(retired); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the retired candidate survived: %v", err)
+	}
+}
+
+func TestTheWorkerGCRemovesAStrayFileFromTheCandidatesDirectory(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	if err := os.MkdirAll(candidates, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(candidates, "stray")
+	reloadCommitWrite(t, stray, "x")
+	retireAbandonedCandidates(root)
+	if _, err := os.Lstat(stray); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the stray stayed in the live namespace: %v", err)
+	}
+	spawnAbandonedCandidateCleanup(root)
+	reloadWaitForDirEmpty(t, filepath.Join(root, abandonedCandidatesDir))
+}
+
+// Hard-won: #1712: a candidate id from a legacy request must not become a
+// path component that escapes the candidates directory.
+func TestTheWorkerGCRefusesACandidateIDThatWouldEscapeTheCandidatesDirectory(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	// `.retired-x/../../victim` resolves to `root/victim`.
+	if err := os.MkdirAll(filepath.Join(candidates, ".retired-x"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(root, "victim")
+	if err := os.MkdirAll(victim, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(victim, "keep.md"), "x")
+	sweepRetiredCandidate(root, "x/../../victim")
+	if _, err := os.Stat(filepath.Join(victim, "keep.md")); err != nil {
+		t.Fatalf("the sweep escaped the candidates directory: %v", err)
+	}
+}
+
+// Hard-won: #1712: a leftover reload candidate that would not delete made
+// worker startup report "recover committed harness reload: Directory not
+// empty", so a session whose profile switch had committed could not start.
+func TestAnAbandonedCandidateThatWillNotDeleteDoesNotFailWorkerStart(t *testing.T) {
+	root := t.TempDir()
+	abandoned := filepath.Join(root, abandonedCandidatesDir)
+	for _, directory := range []string{"stuck", "sweepable"} {
+		if err := os.MkdirAll(filepath.Join(abandoned, directory), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reloadCommitWrite(t, filepath.Join(abandoned, "stuck/keep"), "keep")
+	reloadCommitWrite(t, filepath.Join(abandoned, "sweepable/old"), "old")
+	// This is the loop production startup hands to its detached cleanup;
+	// one failing tree must not stop its siblings.
+	sweepAbandonedCandidatesWith(abandoned, func(path string) error {
+		if filepath.Base(path) == "stuck" {
+			return syscall.ENOTEMPTY
+		}
+		return reloadRemove(path)
+	})
+	if _, err := os.Stat(filepath.Join(abandoned, "stuck")); err != nil {
+		t.Fatalf("stuck was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(abandoned, "sweepable")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("sweepable survived: %v", err)
+	}
+}
+
+// Hard-won: b15961b: abandoned-candidate retirement failure blocked worker startup
+func TestAbandonedCandidateRetirementFailureDoesNotBlockStartup(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	if err := os.MkdirAll(filepath.Join(candidates, "leftover"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(candidates, "leftover/launch.json"), "x")
+	reloadCommitWrite(t, filepath.Join(root, abandonedCandidatesDir), "not a directory")
+	operation, err := RollForwardPendingReloadIfAny(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation != nil {
+		t.Fatalf("operation = %q", *operation)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "leftover")); err != nil {
+		t.Fatalf("the leftover candidate must still be reported: %v", err)
+	}
+}
+
+func TestAbandonedCandidatesLeaveTheLiveNamespaceBeforeCleanup(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	if err := os.MkdirAll(filepath.Join(candidates, "candidate"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(candidates, "candidate/launch.json"), "x")
+	reloadCommitWrite(t, filepath.Join(candidates, "stray"), "x")
+	retireAbandonedCandidates(root)
+	entries, err := os.ReadDir(candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("no live candidate may remain when the worker starts serving: %v", entries)
+	}
+}
+
 func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *testing.T) {
 	root := t.TempDir()
 	pending := reloadCommitFixture(t, root)
@@ -1110,13 +1349,7 @@ func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchP
 		if _, err := os.Lstat(filepath.Join(root, "github-token")); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("cut %d: the GitHub token survived: %v", cut, err)
 		}
-		entries, err := os.ReadDir(filepath.Join(root, core.ReloadCandidatesDir))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
-			t.Fatalf("cut %d: candidates left: %v", cut, entries)
-		}
+		reloadWaitForDirEmpty(t, filepath.Join(root, core.ReloadCandidatesDir))
 		again, err := RollForwardPendingReloadIfAny(root)
 		if err != nil {
 			t.Fatal(err)
@@ -1163,8 +1396,10 @@ func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RollForwardPendingReloadIfAny(root); err == nil {
-		t.Fatal("the sweep followed a linked candidates root")
+	// The sweep is garbage collection; refusing to follow the link must
+	// warn and let startup continue.
+	if _, err := RollForwardPendingReloadIfAny(root); err != nil {
+		t.Fatal(err)
 	}
 	if got := reloadCommitRead(t, filepath.Join(outside, "keep")); got != "outside data" {
 		t.Fatal(got)

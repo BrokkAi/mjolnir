@@ -326,7 +326,9 @@ func layoutThirdName(relative string) (string, bool) {
 // ClassifyConfigEntry classifies a path relative to a configuration
 // directory. See ClassifyDataEntry.
 func ClassifyConfigEntry(relative string) Classification {
-	names, ok := layoutNames(relative, 1)
+	// Two names, as Rust's leading_names reads them: a second component
+	// that is not a normal UTF-8 name makes the entry Unknown too.
+	names, ok := layoutNames(relative, 2)
 	if !ok {
 		return Classification{Kind: ClassificationUnknown}
 	}

@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -337,6 +338,147 @@ func dollars(cost core.CostUsdTicks, partial bool) string {
 	return fmt.Sprintf("$%.3f%s", float64(ticks)/10_000_000_000.0, plus)
 }
 
+// quotaForecastLines is the Quota Pace & Forecast section: every window
+// burning faster than its sustainable pace, worst pace first.
+func quotaForecastLines(report *core.SessionUsageReport, now int64) []string {
+	var forecasts []*core.ProfileQuotaProjection
+	for index := range report.QuotaProjections {
+		if projection := &report.QuotaProjections[index]; projection.PaceRatio != nil && *projection.PaceRatio > 1.0 {
+			forecasts = append(forecasts, projection)
+		}
+	}
+	if len(forecasts) == 0 {
+		return nil
+	}
+	orZero := func(value *float64) float64 {
+		if value == nil {
+			return 0
+		}
+		return *value
+	}
+	orMax := func(value *int64) int64 {
+		if value == nil {
+			return math.MaxInt64
+		}
+		return *value
+	}
+	slices.SortStableFunc(forecasts, func(left, right *core.ProfileQuotaProjection) int {
+		return cmp.Or(
+			totalCmp(orZero(right.PaceRatio), orZero(left.PaceRatio)),
+			cmp.Compare(orMax(left.ProjectedExhaustionEpochSeconds), orMax(right.ProjectedExhaustionEpochSeconds)),
+			strings.Compare(left.ProfileID, right.ProfileID),
+			strings.Compare(left.WindowLabel, right.WindowLabel),
+		)
+	})
+	duration := func(end *int64) string {
+		if end == nil {
+			return "unknown"
+		}
+		secs := core.SaturatingSubInt64(*end, now)
+		hours := secs / 3600
+		switch {
+		case hours >= 24:
+			return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+		case hours >= 1:
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dm", max(secs/60, 1))
+	}
+	lines := make([]string, 0, len(forecasts)+1)
+	lines = append(lines, "Quota Pace & Forecast")
+	for _, projection := range forecasts {
+		lines = append(lines, fmt.Sprintf("%s  %s  %d%% left  %.1f× pace  exhausts in %s (resets in %s)",
+			projection.ProfileID,
+			projection.WindowLabel,
+			projection.RemainingPercent,
+			*projection.PaceRatio,
+			duration(projection.ProjectedExhaustionEpochSeconds),
+			duration(projection.ResetsAtEpochSeconds)))
+	}
+	return lines
+}
+
+// assembleSummaryLines fits the provider totals and quota forecast into
+// budget rows, keeping exhaustion warnings visible when provider totals fill
+// a short terminal.
+func assembleSummaryLines(providerLines, forecastLines []string, budget int) []string {
+	if budget == 0 {
+		return nil
+	}
+	if len(providerLines)+len(forecastLines) <= budget {
+		return append(slices.Clone(providerLines), forecastLines...)
+	}
+	if len(forecastLines) == 0 {
+		explanation := ""
+		if len(providerLines) > 0 {
+			explanation = providerLines[len(providerLines)-1]
+		}
+		visible := max(budget-2, 0)
+		hidden := max(len(providerLines)-(1+visible), 0)
+		lines := slices.Clone(providerLines[:min(visible, len(providerLines))])
+		lines = append(lines, fmt.Sprintf("… %d more provider rows (enlarge terminal)", hidden))
+		if budget > 1 {
+			lines = append(lines, explanation)
+		}
+		return lines
+	}
+	// Reserve at most one summary line for clipped provider totals.
+	minProvider := 0
+	if len(providerLines) > 0 && budget >= 4 {
+		minProvider = 1
+	}
+	forecastBudget := min(len(forecastLines), max(budget-minProvider, 0))
+	providerBudget := max(budget-forecastBudget, 0)
+
+	var providers []string
+	switch {
+	case providerBudget == 0:
+	case len(providerLines) > providerBudget:
+		if providerBudget == 1 {
+			count := max(len(providerLines)-1, 1)
+			providers = []string{fmt.Sprintf("… %d provider rows (enlarge terminal)", count)}
+		} else {
+			explanation := providerLines[len(providerLines)-1]
+			visible := max(providerBudget-2, 0)
+			hidden := max(len(providerLines)-(1+visible), 0)
+			providers = slices.Clone(providerLines[:min(visible, len(providerLines))])
+			providers = append(providers, fmt.Sprintf("… %d more provider rows (enlarge terminal)", hidden), explanation)
+		}
+	default:
+		providers = slices.Clone(providerLines)
+	}
+
+	var forecasts []string
+	switch {
+	case forecastBudget == 0:
+	case len(forecastLines) > forecastBudget:
+		warnings := max(len(forecastLines)-1, 0)
+		// forecastLines[0] is the section title; [1] is the worst pace.
+		top := forecastLines[1]
+		switch forecastBudget {
+		case 1:
+			if warnings > 1 {
+				top = fmt.Sprintf("%s (+%d more)", top, warnings-1)
+			}
+			forecasts = []string{top}
+		case 2:
+			title := "Quota Pace & Forecast"
+			if more := max(warnings-1, 0); more > 0 {
+				title = fmt.Sprintf("Quota Pace & Forecast (+%d more)", more)
+			}
+			forecasts = []string{title, top}
+		default:
+			shownWarnings := forecastBudget - 2
+			hidden := max(warnings-shownWarnings, 0)
+			forecasts = slices.Clone(forecastLines[:1+shownWarnings])
+			forecasts = append(forecasts, fmt.Sprintf("… %d more quota warnings (enlarge terminal)", hidden))
+		}
+	default:
+		forecasts = slices.Clone(forecastLines)
+	}
+	return append(providers, forecasts...)
+}
+
 // providerTotals uses the same provider snapshot as quota pools; file-backed
 // profiles can remain unresolved until background discovery finishes.
 func providerTotals(dashboard *DashboardState, report *core.SessionUsageReport, width int) []string {
@@ -520,26 +662,19 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	}
 	shownHints := hints[ifCompact(1, 0):]
 	footerHeight := len(shownHints) + 1
-	var providerLines []string
+	var providerLines, forecastLines []string
 	if dialog.report != nil && dialog.report.Error == nil {
 		providerLines = providerTotals(dashboard, &dialog.report.Report, inner.Dx())
+		forecastLines = quotaForecastLines(&dialog.report.Report, int64(core.EpochSeconds()))
 	}
 	// Keep the chart and at least one selectable detail row on short
 	// screens.
-	providerHeight := min(len(providerLines), max(inner.Dy()-(headerHeight+barRows+rowGap+footerHeight+1), 0))
-	if len(providerLines) > providerHeight && providerHeight > 0 {
-		explanation := providerLines[len(providerLines)-1]
-		visible := max(providerHeight-2, 0)
-		hidden := len(providerLines) - 1 - visible
-		providerLines = providerLines[:visible]
-		providerLines = append(providerLines, fmt.Sprintf("… %d more provider rows (enlarge terminal)", hidden))
-		if providerHeight > 1 {
-			providerLines = append(providerLines, explanation)
-		}
-	}
+	summaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+footerHeight+1), 0)
+	summaryLines := assembleSummaryLines(providerLines, forecastLines, summaryBudget)
+	providerHeight := len(summaryLines)
 	chartY := inner.Min.Y + headerHeight + providerHeight
 	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText(strings.Join(providerLines, "\n"))),
+		chat.NewParagraph(chat.RawText(strings.Join(summaryLines, "\n"))),
 		uv.Rect(inner.Min.X, chartY-providerHeight, inner.Dx(), providerHeight),
 	)
 	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+1), dialog, barRows, form)
@@ -595,16 +730,27 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		if len(report.Sessions) > 0 {
 			for _, agents := range report.AgentUsage {
+				rolePartial := partial
+				for _, model := range agents.Models {
+					if model.UnreportedTurns > 0 {
+						rolePartial = true
+						break
+					}
+				}
 				pushRow(
-					chat.StyledLine(fmt.Sprintf("%s  %s", agents.Role.Label(), dollars(agents.CostUsdTicks, partial)), chat.Title(false)),
+					chat.StyledLine(fmt.Sprintf("%s  %s", agents.Role.Label(), dollars(agents.CostUsdTicks, rolePartial)), chat.Title(false)),
 					&UsageRow{kind: usageRowRole, role: agents.Role},
 				)
 				for _, model := range agents.Models {
-					cost := dollars(model.CostUsdTicks, partial)
-					name := truncateToCells(modelName(model.Model), max(inner.Dx()-(len(cost)+4), 0), TruncatePlain)
+					cost := dollars(model.CostUsdTicks, partial || model.UnreportedTurns > 0)
+					detail := cost
+					if model.UnreportedTurns > 0 {
+						detail = fmt.Sprintf("%s · %d %s unreported", cost, model.UnreportedTurns, usageTurnNoun(model.UnreportedTurns))
+					}
+					name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+4), 0), TruncatePlain)
 					modelID, hasModel := usageModel(model.Model)
 					pushRow(
-						chat.RawLine(fmt.Sprintf("  %s  %s", name, cost)),
+						chat.RawLine(fmt.Sprintf("  %s  %s", name, detail)),
 						&UsageRow{kind: usageRowModelTotal, role: agents.Role, model: modelID, hasModel: hasModel},
 					)
 				}
@@ -624,12 +770,21 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 				&UsageRow{kind: usageRowSession, sessionID: session.SessionID},
 			)
 			for _, model := range session.Models {
-				tokens := "tokens unknown"
-				if total, ok := model.Totals["total_tokens"]; ok {
+				unreported := model.UnreportedTurns
+				total, hasTotal := model.Totals["total_tokens"]
+				var tokens string
+				switch {
+				case hasTotal && unreported == 0:
 					tokens = fmt.Sprintf("%d tokens", total.Tokens)
+				case hasTotal:
+					tokens = fmt.Sprintf("%d tokens · %d %s unreported", total.Tokens, unreported, usageTurnNoun(unreported))
+				case unreported == 0:
+					tokens = "tokens unknown"
+				default:
+					tokens = fmt.Sprintf("%d %s unreported", unreported, usageTurnNoun(unreported))
 				}
-				detail := fmt.Sprintf("%s  %s", dollars(model.CostUsdTicks, false), tokens)
-				name := truncateToCells(modelName(model.Model), max(inner.Dx()-(len(detail)+6), 0), TruncatePlain)
+				detail := fmt.Sprintf("%s  %s", dollars(model.CostUsdTicks, unreported > 0), tokens)
+				name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+6), 0), TruncatePlain)
 				modelID, hasModel := usageModel(model.Model)
 				pushRow(
 					chat.RawLine(fmt.Sprintf("    %s  %s", name, detail)),
@@ -869,4 +1024,12 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		columns,
 		shown > 0,
 	)
+}
+
+// usageTurnNoun is "turn" for one unreported turn and "turns" otherwise.
+func usageTurnNoun(count uint64) string {
+	if count == 1 {
+		return "turn"
+	}
+	return "turns"
 }

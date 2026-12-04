@@ -710,12 +710,51 @@ func recordSubagentReportDirTo(path string, childSessionID string, reportDir str
 	return recordSubagentReportDirWith(connection, childSessionID, reportDir)
 }
 
+// recordSubagentReportDirWith: one writer owns both facts: the child's
+// report directory and the environment's obligation to capture and remove
+// that directory. Recording the same directory again is the same fact, so
+// the environment row is present already and is left alone; the check and
+// both writes share one transaction (the caller's, or its own when
+// connection is a *Connection outside one, as Rust checks is_autocommit).
 func recordSubagentReportDirWith(connection Queryer, childSessionID string, reportDir string) error {
-	_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id, report_dir)
+	if outer, ok := connection.(*Connection); ok && outer.isAutocommit() {
+		tx, err := outer.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := recordSubagentReportDirRows(tx, childSessionID, reportDir); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return recordSubagentReportDirRows(connection, childSessionID, reportDir)
+}
+
+func recordSubagentReportDirRows(connection Queryer, childSessionID string, reportDir string) error {
+	if _, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id, report_dir)
          SELECT ?1, ?2 WHERE EXISTS (
              SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1
          )
          ON CONFLICT(child_session_id) DO UPDATE SET report_dir = excluded.report_dir`,
+		childSessionID, reportDir); err != nil {
+		return err
+	}
+	// The environment ledger is keyed by exactly this fact. A report
+	// directory recorded again under the same environment is the row that is
+	// already there, so it is not inserted twice, and no conflict resolution
+	// is left for a trigger to raise.
+	_, err := connection.Exec(`INSERT INTO environment_reports(environment_id, child_session_id, report_dir)
+         SELECT b.environment_id, ?1, ?2
+           FROM environment_bindings b
+          WHERE b.session_id = ?1
+            AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1)
+            AND NOT EXISTS (
+                SELECT 1 FROM environment_reports r
+                 WHERE r.environment_id = b.environment_id
+                   AND r.child_session_id = ?1
+                   AND r.report_dir = ?2
+            )`,
 		childSessionID, reportDir)
 	return err
 }

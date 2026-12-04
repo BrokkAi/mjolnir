@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -621,47 +622,6 @@ func runtimeRelayAbort[T any](t *testing.T, task *core.JoinHandle[T], cancel con
 func fatalReports() (chan<- error, <-chan error) {
 	reports := make(chan error, 1)
 	return reports, reports
-}
-
-// launchConfig is a Codex launch whose harness home is profileHome. The
-// worker_runtime/unix tests share it.
-func launchConfig(profileHome string) core.WorkerLaunchConfig {
-	return core.WorkerLaunchConfig{
-		CPUAccounting:         core.CpuAccountingModeProcessTree,
-		NoGithubCredentials:   false,
-		Oracle:                false,
-		InitialCommands:       []core.InitialWorkerCommand{},
-		ReviewerLaunch:        nil,
-		Subagents:             core.SubagentPolicy{Mode: core.SubagentPolicyNative},
-		HandbackTool:          false,
-		SubagentKind:          nil,
-		AgentMailboxesEnabled: true,
-		SubtleSubagents:       true,
-		InitialModel:          nil,
-		ReviewTrigger:         core.ReviewTriggerOff,
-		ReviewCapture:         false,
-		GoalResumeRequest:     nil,
-		TargetEnvironment:     map[string]string{},
-		SeedImageEnvironment:  false,
-		RunMode:               core.WorkerRunModeHarness,
-		SessionID:             runtimeRelayTestsSessionID,
-		Harness:               core.HarnessKindCodex,
-		HarnessHome:           profileHome,
-		AuthenticationMarker:  nil,
-		BridgeCommand:         "/usr/bin/false",
-		BridgeArgs:            []string{},
-		HarnessRuntime:        core.HarnessRuntimePolicyAmbient,
-		Environment:           map[string]string{"CODEX_HOME": profileHome},
-		ExcludedEnvironment:   []string{},
-		Cwd:                   ".local/share/hel/workspaces/session/repo",
-		AdditionalDirectories: []string{},
-		NativeSessionID:       nil,
-		ProjectMemory:         nil,
-		ExecutionPolicy:       core.ExecutionPolicyUnconstrained,
-		ClaudePermissionMode:  core.ClaudePermissionModeAuto,
-		MjolnirGuardian:       true,
-		ObservePolicy:         nil,
-	}
 }
 
 // expectDaemonLaunchFailure runs the worker daemon on config and waits until
@@ -2082,7 +2042,9 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		if !strings.HasPrefix(retry.RequestID, "auth-retry-") {
 			t.Fatalf("retry request = %q", retry.RequestID)
 		}
-		if !reflect.DeepEqual(retry.Prompt, core.PromptBlocks()) {
+		expected := []acpschema.ContentBlock{runtimeRelayTextBlock(core.QuotaReplayNote), runtimeRelayTextBlock("finish this task")}
+		expected = append(expected, core.PromptBlocks()...)
+		if !reflect.DeepEqual(retry.Prompt, expected) {
 			t.Fatalf("retry prompt = %#v", retry.Prompt)
 		}
 		if got := runtimeRelayOperationalState(relay).Continuation.UserCommandID; !runtimeRelayIs(got, "user-request") {
@@ -9937,6 +9899,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
 		t.Fatalf("claimed %#v, %v", claimed, err)
 	}
+	relay.Shutdown()
 	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	for _, entry := range [][2]string{{"compact-command", "/compact"}, {"slash-command", "/review"}} {
@@ -9964,6 +9927,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	expectOnce(second)
 	_, err := relay.RecordCommandInterrupted(second.CommandID, core.OutcomeReasonWorkerRestarted, "test restart")
 	runtimeRelayMust(t, err)
+	relay.Shutdown()
 	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	recovered := runtimeRelayClaimOne(t, relay)
@@ -10303,6 +10267,7 @@ func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T)
 		t.Fatalf("the started prompt carried later context: %s", text)
 	}
 	runtimeRelayFinishPrompt(t, relay, "started-prompt", "end_turn")
+	relay.Shutdown()
 	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	runtimeRelayTestsSubmit(t, relay, "next-prompt", runtimeRelayTestsPrompt("second"))
@@ -10311,4 +10276,506 @@ func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T)
 	if count := strings.Count(text, "late hidden input"); count != 1 {
 		t.Fatalf("the late context appears %d times: %s", count, text)
 	}
+}
+
+// runtimeRelayCommitCanonical commits tree to canonical as session, failing
+// the test unless it is swapped in.
+func runtimeRelayCommitCanonical(t *testing.T, canonical, session string, tree *core.ProjectMemorySnapshot, absorbed *string) {
+	t.Helper()
+	state, err := core.ReadCanonicalState(canonical)
+	runtimeRelayMust(t, err)
+	outcome, err := core.CommitCanonical(canonical, &state, session, tree, absorbed)
+	runtimeRelayMust(t, err)
+	if outcome != core.SwapOutcomeSwapped {
+		t.Fatalf("canonical commit for %s = %v", session, outcome)
+	}
+}
+
+// runtimeRelayUploadStarted is the transfer ID of an upload that started.
+func runtimeRelayUploadStarted(t *testing.T, response core.RelayResponseEnvelope) uint64 {
+	t.Helper()
+	started, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultUploadStarted)
+	if !ok {
+		t.Fatalf("unexpected begin: %#v", response.Body)
+	}
+	return started.TransferID
+}
+
+// Hard-won: 0d930fcd3: checkpoint capture raced a delivery after its reply was lost.
+func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) {
+	temp := t.TempDir()
+	home := filepath.Join(temp, "home")
+	relayRoot := filepath.Join(temp, "relay")
+	workspace := filepath.Join(temp, "workspace")
+	runtimeRelayMust(t, os.MkdirAll(filepath.Join(workspace, "app"), 0o777))
+	memory := core.ProjectMemoryLaunchConfig{
+		ProjectKey:      "project",
+		Root:            filepath.Join(home, "projects/replica/memory"),
+		BaselineRoot:    filepath.Join(home, "projects/replica/.hel-memory-baseline"),
+		RepositoryRoots: map[string]string{},
+		MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
+		HistorySocket:   nil,
+	}
+	initial := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "old"}}
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.Root, &initial, false))
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.BaselineRoot, &initial, false))
+	canonical := filepath.Join(temp, "canonical/memory")
+	t.Cleanup(func() { runtimeRelayMakeWritable(canonical) })
+	runtimeRelayCommitCanonical(t, canonical, "other", &initial, nil)
+	first, err := projectMemorySnapshot(&memory, nil, initial.Version())
+	runtimeRelayMust(t, err)
+	if first == nil {
+		t.Fatal("the replica is in sync")
+	}
+	id := first.id
+	incoming := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "after apply"}}
+	runtimeRelayCommitCanonical(t, canonical, runtimeRelayTestsSessionID, &incoming, &id)
+	wire, err := core.ProjectMemoryWireTreeEncode(incoming, core.RelayProtocolVersion)
+	runtimeRelayMust(t, err)
+	data := runtimeRelayJSON(t, wire)
+
+	relay := runtimeRelayCell(t, relayRoot, "test")
+	launch := launchConfig(home)
+	launch.ProjectMemory = &memory
+	runtimeRelayMust(t, launch.Write(filepath.Join(relayRoot, "launch.json")))
+	reports := []string{}
+	capture := checkpoint.CheckpointCaptureSpec{
+		ProtocolVersion: checkpoint.CheckpointStagingProtocolVersion,
+		Session: core.SessionManifest{
+			ID:              runtimeRelayTestsSessionID,
+			Title:           "test",
+			HarnessKind:     core.HarnessKindCodex,
+			ProfileID:       "test",
+			NativeSessionID: "native-session",
+			CreatedAt:       "2026-11-27T00:00:00Z",
+			CheckpointedAt:  "2026-11-27T00:00:00Z",
+			HelVersion:      "test",
+			RelayVersion:    "test",
+			AdapterVersion:  "test",
+		},
+		Target:        core.TargetManifest{TemplateID: "local", TargetKind: "local", Details: map[string]string{}},
+		Bundle:        core.BundleManifest{ID: "bundle", PrimaryRepository: "app"},
+		RelayRoot:     relayRoot,
+		HarnessHome:   home,
+		WorkspaceRoot: workspace,
+		Repositories: []checkpoint.CheckpointRepositorySpec{{
+			ID:                  "app",
+			RelativeDestination: "app",
+			Capture:             checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCapturePlainDirectory},
+			OriginOverride:      nil,
+		}},
+		ReportDirectories: &reports,
+		AllowEmptyNative:  true,
+		StagePath:         filepath.Join(relayRoot, "checkpoint-stage"),
+		RefreshExisting:   false,
+	}
+	endpoint := newProjectMemoryEndpoint(&memory)
+	// Rust's std mpsc sender never blocks.
+	release := make(chan error, 8)
+	block := &projectMemoryIoBlock{started: make(chan struct{}, 1), release: release, panicAfterRelease: false}
+	endpoint.ioBlock = block
+	client, server := projectMemorySocket(t, relay, endpoint)
+	lines := bufio.NewReader(client)
+	sequence := uint64(0)
+	release <- nil
+	begin := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionBeginUpload{
+		Kind:       core.ProjectMemoryUploadKindDeliver{ID: id, Version: incoming.Version()},
+		TotalBytes: uint64(len(data)),
+	})
+	runtimeRelayNotified(t, block.started, "the begin upload to start")
+	transferID := runtimeRelayUploadStarted(t, begin)
+	release <- nil
+	appended := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionAppendUpload{
+		TransferID: transferID,
+		Offset:     0,
+		Chunk:      base64.StdEncoding.EncodeToString(data),
+	})
+	runtimeRelayNotified(t, block.started, "the append to start")
+	if _, ok := appended.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("append = %#v", appended.Body)
+	}
+	runtimeRelaySend(t, client, core.RelayRequestEnvelope{
+		RequestID:       "lost-delivery",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionCommitUpload{TransferID: transferID}},
+	})
+	runtimeRelayNotified(t, block.started, "the commit to start")
+	runtimeRelayMust(t, client.CloseWrite())
+	client.Close()
+	runtimeRelayNotified(t, endpoint.ioDisconnected, "the disconnect to reach the project-memory I/O")
+
+	// The lost reply came from an earlier turn. This checkpoint's own sync
+	// fails before Snapshot, so it must still fence that earlier delivery.
+	checkpointEndpoint := endpoint
+	checkpointEndpoint.ioBlock = nil
+	failedClient, failedServer := projectMemorySocket(t, relay, checkpointEndpoint)
+	failedLines := bufio.NewReader(failedClient)
+	rejected := projectMemoryTransferExchangeAt(t, failedLines, failedClient, "failed-checkpoint-sync", 98,
+		core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: nil, HeadVersion: incoming.Version()})
+	if _, ok := rejected.Body.(core.RelayResponseBodyError); !ok {
+		t.Fatalf("a protocol-98 turn snapshot was served: %#v", rejected.Body)
+	}
+	failedClient.Close()
+	runtimeRelayJoinOk(t, failedServer, "serve the failed checkpoint sync")
+
+	fenceClient, fenceServer := projectMemorySocket(t, relay, checkpointEndpoint)
+	fenceLines := bufio.NewReader(fenceClient)
+	state, err := core.ReadCanonicalState(canonical)
+	runtimeRelayMust(t, err)
+	// Clear notifications from the earlier upload before observing the fence.
+	runtimeRelayNotified(t, endpoint.ioRequested, "the earlier upload's notification")
+	var absorbed *string
+	if value, ok := state.Absorbed[runtimeRelayTestsSessionID]; ok {
+		absorbed = &value
+	}
+	type fenced struct {
+		replica []byte
+		record  map[string]any
+		err     error
+	}
+	fence := core.Spawn(func() fenced {
+		frame, err := core.SerdeJSON(core.RelayRequestEnvelope{
+			RequestID:       "fence",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request: core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionBeginTurnSnapshot{
+				Absorbed: absorbed, HeadVersion: state.Version,
+			}},
+		})
+		if err != nil {
+			return fenced{err: err}
+		}
+		if _, err := fenceClient.Write(append(frame, '\n')); err != nil {
+			return fenced{err: err}
+		}
+		line, err := fenceLines.ReadBytes('\n')
+		if err != nil {
+			return fenced{err: err}
+		}
+		var response core.RelayResponseEnvelope
+		if err := json.Unmarshal(line, &response); err != nil {
+			return fenced{err: err}
+		}
+		switch runtimeRelayTransferResult(response).(type) {
+		case core.ProjectMemoryTransferResultSnapshotStarted, core.ProjectMemoryTransferResultInSync:
+		default:
+			return fenced{err: fmt.Errorf("unexpected fence: %#v", response.Body)}
+		}
+		captured, err := checkpoint.CaptureCheckpoint(&capture, checkpoint.SystemGit{})
+		if err != nil {
+			return fenced{err: err}
+		}
+		stage := captured.StagePath
+		manifestBytes, err := os.ReadFile(filepath.Join(stage, "stage.json"))
+		if err != nil {
+			return fenced{err: err}
+		}
+		var manifest struct {
+			NativeArtifacts []struct {
+				RelativePath string `json:"relative_path"`
+				BodyPath     string `json:"body_path"`
+			} `json:"native_artifacts"`
+		}
+		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+			return fenced{err: err}
+		}
+		capturedFile := func(name string) ([]byte, error) {
+			for _, artifact := range manifest.NativeArtifacts {
+				if artifact.RelativePath == name {
+					return os.ReadFile(filepath.Join(stage, artifact.BodyPath))
+				}
+			}
+			return nil, fmt.Errorf("%s was not captured", name)
+		}
+		replica, err := capturedFile("projects/replica/memory/note.md")
+		if err != nil {
+			return fenced{err: err}
+		}
+		recordBytes, err := capturedFile("projects/replica/.hel-memory-baseline/.hel-memory-record.json")
+		if err != nil {
+			return fenced{err: err}
+		}
+		var record map[string]any
+		if err := json.Unmarshal(recordBytes, &record); err != nil {
+			return fenced{err: err}
+		}
+		return fenced{replica: replica, record: record}
+	})
+	select {
+	case <-endpoint.ioRequested:
+	case <-fence.Done():
+		t.Fatal("fence completed before queueing")
+	case <-time.After(ioTimeout):
+		t.Fatal("the fence never reached the project-memory I/O")
+	}
+	select {
+	case <-fence.Done():
+		t.Fatal("capture must wait for the admitted delivery")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release <- nil
+	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	result, err := fence.Join(ctx)
+	cancel()
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, result.err)
+	if string(result.replica) != "after apply" {
+		t.Fatalf("captured replica = %q", result.replica)
+	}
+	base, _ := result.record["base"].(map[string]any)
+	files, _ := base["files"].(map[string]any)
+	if files["/note.md"] != "after apply" {
+		t.Fatalf("captured record base = %v", result.record["base"])
+	}
+	if incoming := result.record["incoming"]; incoming != nil {
+		t.Fatalf("captured record incoming = %v", incoming)
+	}
+	fenceClient.Close()
+	runtimeRelayJoinOk(t, fenceServer, "serve the fence")
+	runtimeRelayJoinOk(t, server, "serve the lost delivery")
+}
+
+// Hard-won: 0d930fcd3: an ABA head could leave a late pull-only delivery valid after a fence.
+func TestCheckpointSnapshotFenceMakesBufferedDeliveryStaleAfterABA(t *testing.T) {
+	temp := t.TempDir()
+	memory := runtimeRelayMemoryConfig(temp)
+	initial := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "initial"}}
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.Root, &initial, false))
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.BaselineRoot, &initial, false))
+	canonical := filepath.Join(temp, "canonical/memory")
+	t.Cleanup(func() { runtimeRelayMakeWritable(canonical) })
+	runtimeRelayCommitCanonical(t, canonical, "other", &initial, nil)
+	first, err := projectMemorySnapshot(&memory, nil, initial.Version())
+	runtimeRelayMust(t, err)
+	if first == nil {
+		t.Fatal("the replica is in sync")
+	}
+	outcome, err := projectMemoryDeliver(&memory, first.id, core.ProjectMemorySnapshot{Files: maps.Clone(initial.Files)}, initial.Version(), &core.ToolsInFlight{})
+	runtimeRelayMust(t, err)
+	if outcome != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("first delivery = %v", outcome)
+	}
+	foreign := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "foreign"}}
+	runtimeRelayCommitCanonical(t, canonical, "other", &foreign, nil)
+	handout, err := projectMemorySnapshot(&memory, nil, foreign.Version())
+	runtimeRelayMust(t, err)
+	if handout == nil {
+		t.Fatal("the replica is in sync")
+	}
+	if !maps.Equal(handout.base.Files, handout.tree.Files) {
+		t.Fatalf("base %v, replica %v", handout.base.Files, handout.tree.Files)
+	}
+	id := handout.id
+	runtimeRelayCommitCanonical(t, canonical, runtimeRelayTestsSessionID, &foreign, &id)
+	runtimeRelayCommitCanonical(t, canonical, "other", &initial, nil)
+	state, err := core.ReadCanonicalState(canonical)
+	runtimeRelayMust(t, err)
+	if state.Version != initial.Version() {
+		t.Fatalf("head = %s", state.Version)
+	}
+	if got, ok := state.Absorbed[runtimeRelayTestsSessionID]; !ok || got != id {
+		t.Fatalf("absorbed = %q, %v", got, ok)
+	}
+
+	relay := runtimeRelayCell(t, filepath.Join(temp, "relay"), "test")
+	endpoint := newProjectMemoryEndpoint(&memory)
+	client, server := projectMemorySocket(t, relay, endpoint)
+	lines := bufio.NewReader(client)
+	sequence := uint64(0)
+	wire, err := core.ProjectMemoryWireTreeEncode(foreign, core.RelayProtocolVersion)
+	runtimeRelayMust(t, err)
+	data := runtimeRelayJSON(t, wire)
+	begin := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionBeginUpload{
+		Kind:       core.ProjectMemoryUploadKindDeliver{ID: id, Version: foreign.Version()},
+		TotalBytes: uint64(len(data)),
+	})
+	transferID := runtimeRelayUploadStarted(t, begin)
+	appended := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionAppendUpload{
+		TransferID: transferID,
+		Offset:     0,
+		Chunk:      base64.StdEncoding.EncodeToString(data),
+	})
+	if _, ok := appended.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("append = %#v", appended.Body)
+	}
+
+	fenceClient, fenceServer := projectMemorySocket(t, relay, endpoint)
+	fenceLines := bufio.NewReader(fenceClient)
+	absorbed := state.Absorbed[runtimeRelayTestsSessionID]
+	fence := projectMemoryTransferExchange(t, fenceLines, fenceClient, "fence", core.ProjectMemoryTransferActionBeginTurnSnapshot{
+		Absorbed:    &absorbed,
+		HeadVersion: state.Version,
+	})
+	if _, ok := runtimeRelayTransferResult(fence).(core.ProjectMemoryTransferResultSnapshotStarted); !ok {
+		t.Fatalf("fence = %#v", fence.Body)
+	}
+	late := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionCommitUpload{TransferID: transferID})
+	if delivered, ok := runtimeRelayTransferResult(late).(core.ProjectMemoryTransferResultDelivered); !ok || delivered.Outcome != core.ProjectMemoryDeliveryOutcomeStale {
+		t.Fatalf("late delivery = %#v", late.Body)
+	}
+	store := core.NewProjectMemoryStore(memory.Root)
+	replica, err := store.Snapshot()
+	runtimeRelayMust(t, err)
+	if !maps.Equal(replica.Files, initial.Files) {
+		t.Fatalf("replica = %v", replica.Files)
+	}
+	client.Close()
+	fenceClient.Close()
+	runtimeRelayJoinOk(t, server, "serve the late delivery")
+	runtimeRelayJoinOk(t, fenceServer, "serve the fence")
+}
+
+// runtimeRelayMakeWritable makes every directory below root writable again,
+// so Go's TempDir cleanup can remove a read-only rendered canonical view
+// when the test does not run as root (Rust's tempdir ignores the failure).
+func runtimeRelayMakeWritable(root string) {
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+}
+
+func TestTurnMemoryProtocolGatesOldPeersReportsBusyAndPagesDelivery(t *testing.T) {
+	directory := t.TempDir()
+	memory := runtimeRelayMemoryConfig(directory)
+	tree := core.ProjectMemorySnapshot{Files: map[string]string{
+		"/large.md": incompressibleMemoryText(10 * 1024 * 1024),
+	}}
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.BaselineRoot, &tree, false))
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.Root, &tree, false))
+	relay := runtimeRelayCell(t, filepath.Join(directory, "relay"), "test")
+	guard := relay.Lock()
+	tools := guard.ToolsInFlight()
+	guard.Unlock()
+	endpoint := newProjectMemoryEndpoint(&memory)
+	client, serverTask := projectMemorySocket(t, relay, endpoint)
+	lines := bufio.NewReader(client)
+	sequence := uint64(0)
+	action := core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: nil, HeadVersion: tree.Version()}
+	old := projectMemoryTransferExchangeAt(t, lines, client, "old", 98, action)
+	if _, ok := old.Body.(core.RelayResponseBodyError); !ok {
+		t.Fatalf("a protocol-98 peer was served a turn snapshot: %#v", old.Body)
+	}
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	busy := nextProjectMemoryTransferExchange(t, lines, client, &sequence, action)
+	if _, ok := runtimeRelayTransferResult(busy).(core.ProjectMemoryTransferResultBusy); !ok {
+		t.Fatalf("a turn snapshot during a tool call was not busy: %#v", busy.Body)
+	}
+	tools.RetireOwner(core.ForegroundOwnerUnowned{})
+	response := nextProjectMemoryTransferExchange(t, lines, client, &sequence, action)
+	started, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultSnapshotStarted)
+	if !ok {
+		t.Fatalf("unexpected snapshot: %#v", response.Body)
+	}
+	transferID, totalBytes := started.TransferID, started.TotalBytes
+	if totalBytes <= uint64(core.MaxFrameBytes) {
+		t.Fatalf("the turn snapshot must exceed one frame, got %d bytes", totalBytes)
+	}
+	received := []byte{}
+	offset := uint64(0)
+	for {
+		response := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionReadSnapshotPage{
+			TransferID: transferID,
+			Offset:     offset,
+		})
+		page, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultSnapshotPage)
+		if !ok {
+			t.Fatalf("unexpected page: %#v", response.Body)
+		}
+		chunk, err := base64.StdEncoding.DecodeString(page.Chunk)
+		runtimeRelayMust(t, err)
+		received = append(received, chunk...)
+		offset = page.NextOffset
+		if page.Complete {
+			break
+		}
+	}
+	var snapshot core.ProjectMemoryTurnSnapshot
+	runtimeRelayMust(t, json.Unmarshal(received, &snapshot))
+	decoded, err := core.ProjectMemoryWireTreeDecode(snapshot.Tree)
+	runtimeRelayMust(t, err)
+	if !maps.Equal(decoded.Files, tree.Files) {
+		t.Fatal("the turn snapshot's tree differs from the replica")
+	}
+	uploadWire, err := core.ProjectMemoryWireTreeEncode(tree, core.RelayProtocolVersion)
+	runtimeRelayMust(t, err)
+	upload := runtimeRelayJSON(t, uploadWire)
+	if len(upload) <= core.MaxFrameBytes {
+		t.Fatalf("the upload must exceed one frame, got %d bytes", len(upload))
+	}
+	result := uploadProjectMemoryBytes(t, lines, client, &sequence, upload, core.ProjectMemoryUploadKindDeliver{
+		ID:      snapshot.ID,
+		Version: tree.Version(),
+	})
+	transfer, ok := result.(core.RelayResponsePayloadProjectMemoryTransfer)
+	if !ok {
+		t.Fatalf("unexpected delivery result: %#v", result)
+	}
+	if delivered, ok := transfer.Result.(core.ProjectMemoryTransferResultDelivered); !ok || delivered.Outcome != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("unexpected delivery result: %#v", transfer.Result)
+	}
+	response = nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionBeginTurnSnapshot{
+		Absorbed:    nil,
+		HeadVersion: tree.Version(),
+	})
+	if _, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultInSync); !ok {
+		t.Fatalf("the delivered replica is not in sync: %#v", response.Body)
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serverTask, "serve the project memory connection")
+}
+
+// Hard-won: 844612f9f: Busy was returned before the uploaded tree was decoded.
+func TestDeliverDecodesUploadedTreeBeforeBusyCheck(t *testing.T) {
+	directory := t.TempDir()
+	memory := runtimeRelayMemoryConfig(directory)
+	for _, path := range []string{memory.Root, memory.BaselineRoot} {
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay := runtimeRelayCell(t, filepath.Join(directory, "relay"), "test")
+	guard := relay.Lock()
+	tools := guard.ToolsInFlight()
+	guard.Unlock()
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	endpoint := newProjectMemoryEndpoint(&memory)
+	client, serverTask := projectMemorySocket(t, relay, endpoint)
+	lines := bufio.NewReader(client)
+	sequence := uint64(0)
+	data := runtimeRelayJSON(t, core.ProjectMemoryWireTreeGzip{Gzip: "invalid base64"})
+	empty := core.ProjectMemorySnapshot{Files: map[string]string{}}
+	response := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionBeginUpload{
+		Kind:       core.ProjectMemoryUploadKindDeliver{ID: "unused", Version: empty.Version()},
+		TotalBytes: uint64(len(data)),
+	})
+	started, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultUploadStarted)
+	if !ok {
+		t.Fatalf("unexpected upload response: %#v", response.Body)
+	}
+	response = nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionAppendUpload{
+		TransferID: started.TransferID,
+		Offset:     0,
+		Chunk:      base64.StdEncoding.EncodeToString(data),
+	})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("the upload page failed: %#v", response.Body)
+	}
+	response = nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionCommitUpload{TransferID: started.TransferID})
+	if _, ok := response.Body.(core.RelayResponseBodyError); !ok {
+		t.Fatalf("an undecodable delivery was not refused: %#v", response.Body)
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serverTask, "serve the project memory connection")
 }

@@ -161,11 +161,10 @@ type CompatibleProfile struct {
 // profilePrediction is the sort key load balancing would rank a profile
 // by; smaller is preferred.
 type profilePrediction struct {
-	tier       uint8
-	preferRank int
-	primary    uint8
-	fiveHour   uint8
-	id         string
+	tier     uint8
+	primary  uint8
+	fiveHour uint8
+	id       string
 }
 
 func (d *DashboardState) commandSessionID() (string, bool) {
@@ -1525,7 +1524,7 @@ func (d *DashboardState) newWizardProfileChoice(id string) PickerChoice {
 
 // predictedProfileForCandidates is a best-effort preview of which offered
 // profile in candidates would be selected by quota load balancing, using
-// the same preference and remaining-headroom signals already cached on the
+// the same quota and remaining-headroom signals already cached on the
 // dashboard.
 func (d *DashboardState) predictedProfileForCandidates(candidates []string) (string, bool) {
 	var best *profilePrediction
@@ -1549,9 +1548,6 @@ func (d *DashboardState) predictedProfileForCandidates(candidates []string) (str
 // compare is the lexicographic order of Rust's prediction tuple.
 func (p profilePrediction) compare(other profilePrediction) int {
 	if c := cmp.Compare(p.tier, other.tier); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(p.preferRank, other.preferRank); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(p.primary, other.primary); c != 0 {
@@ -1630,12 +1626,8 @@ func windowRemainingPercent(window *client.QuotaWindow) (uint8, bool) {
 }
 
 func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, bool) {
-	preferRank := slices.Index(d.config.Get().Quota.Prefer, id)
-	if preferRank < 0 {
-		preferRank = math.MaxInt
-	}
 	unknown := func(tier uint8) (profilePrediction, bool) {
-		return profilePrediction{tier: tier, preferRank: preferRank, primary: math.MaxUint8, fiveHour: math.MaxUint8, id: id}, true
+		return profilePrediction{tier: tier, primary: math.MaxUint8, fiveHour: math.MaxUint8, id: id}, true
 	}
 	if _, refreshing := d.quotaRefreshing[id]; refreshing {
 		return unknown(1)
@@ -1648,7 +1640,7 @@ func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, boo
 		return unknown(4)
 	}
 	if quota.IsUsagePriced() {
-		return unknown(3)
+		return unknown(2)
 	}
 	primary, hasPrimary := windowRemainingPercent(quota.SummaryWindow())
 	fiveHour, hasFiveHour := windowRemainingPercent(quota.FiveHourWindow())
@@ -1663,17 +1655,16 @@ func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, boo
 		fiveHourUsed = 100 - min(fiveHour, 100)
 	}
 	tier := uint8(0)
-	// Subscriptions at the 1% reserve floor rank behind unknown quota,
-	// matching profile_scheduler's reserve-floor tiering.
+	// Subscriptions at the 1% reserve floor rank behind unknown quota and
+	// usage-priced fallback, matching profile_scheduler's tiering.
 	if primary <= 1 || (hasFiveHour && fiveHour <= 1) {
-		tier = 2
+		tier = 3
 	}
 	return profilePrediction{
-		tier:       tier,
-		preferRank: preferRank,
-		primary:    100 - min(primary, 100),
-		fiveHour:   fiveHourUsed,
-		id:         id,
+		tier:     tier,
+		primary:  100 - min(primary, 100),
+		fiveHour: fiveHourUsed,
+		id:       id,
 	}, true
 }
 

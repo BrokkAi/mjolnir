@@ -138,6 +138,28 @@ const (
 	chronoMaxYear = (math.MaxInt32 >> 13) - 1
 )
 
+// ChronoCheckedAddSeconds is chrono's `DateTime<Utc>::checked_add_signed`
+// of whole seconds: nothing when the sum leaves the years chrono's
+// NaiveDateTime represents.
+func ChronoCheckedAddSeconds(t time.Time, seconds int64) (time.Time, bool) {
+	unix := t.Unix()
+	if (seconds > 0 && unix > math.MaxInt64-seconds) || (seconds < 0 && unix < math.MinInt64-seconds) {
+		return time.Time{}, false
+	}
+	total := unix + seconds
+	if total < chronoMinUnix || total > chronoMaxUnix {
+		return time.Time{}, false
+	}
+	return time.Unix(total, int64(t.Nanosecond())).UTC(), true
+}
+
+// chronoMinUnix and chronoMaxUnix are the first and last whole seconds of
+// chrono's NaiveDateTime range.
+var (
+	chronoMinUnix = time.Date(chronoMinYear, time.January, 1, 0, 0, 0, 0, time.UTC).Unix()
+	chronoMaxUnix = time.Date(chronoMaxYear, time.December, 31, 23, 59, 59, 0, time.UTC).Unix()
+)
+
 // ParseChronoDateTime parses a timestamp as chrono's `FromStr` for
 // `DateTime<FixedOffset>` and `DateTime<Utc>` does, which is how serde
 // deserializes a chrono DateTime field: chrono's parse_rfc3339_relaxed

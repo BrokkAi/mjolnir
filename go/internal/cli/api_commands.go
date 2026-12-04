@@ -4462,12 +4462,22 @@ func renderQuotaAt(metadata *client.RuntimeMetadata, only *string, withDisabled,
 		}
 		return "", fmt.Errorf("no enabled profile %s", core.RustDebugString(*only))
 	}
+	var projections []core.ProfileQuotaProjection
+	for _, projection := range snapshot.QuotaProjections {
+		if only == nil || projection.ProfileID == *only {
+			projections = append(projections, projection)
+		}
+	}
 	if json {
 		profiles := make([]any, 0, len(rows))
 		for _, row := range rows {
 			profiles = append(profiles, row.entry)
 		}
-		encoded, err := core.SerdeJSONPretty(jsonvalue.Object{{Key: "cycles", Value: snapshot.Cycles}, {Key: "profiles", Value: profiles}})
+		value := jsonvalue.Object{{Key: "cycles", Value: snapshot.Cycles}, {Key: "profiles", Value: profiles}}
+		if len(projections) > 0 {
+			value = append(value, jsonvalue.Member{Key: "quota_projections", Value: projections})
+		}
+		encoded, err := core.SerdeJSONPretty(value)
 		if err != nil {
 			return "", fmt.Errorf("serialize quota reports: %w", err)
 		}
@@ -4478,9 +4488,47 @@ func renderQuotaAt(metadata *client.RuntimeMetadata, only *string, withDisabled,
 	}
 	texts := make([]string, 0, len(rows))
 	for _, row := range rows {
-		texts = append(texts, row.text)
+		id, ok := "", false
+		if value, present := row.entry.Get("profile_id"); present {
+			id, ok = value.(string)
+		}
+		if !ok {
+			if value, present := row.entry.Get("profile"); present {
+				id, ok = value.(string)
+			}
+		}
+		var notes []string
+		for _, projection := range projections {
+			if !ok || projection.ProfileID != id || projection.PaceRatio == nil || !(*projection.PaceRatio > 1.0) {
+				continue
+			}
+			exhaustion := int64(now)
+			if projection.ProjectedExhaustionEpochSeconds != nil {
+				exhaustion = *projection.ProjectedExhaustionEpochSeconds
+			}
+			notes = append(notes, fmt.Sprintf("%s: %.1f× pace, exhausts in %s",
+				projection.WindowLabel, *projection.PaceRatio, quotaForecastDuration(core.SaturatingSubInt64(exhaustion, int64(now)))))
+		}
+		if len(notes) == 0 {
+			texts = append(texts, row.text)
+		} else {
+			texts = append(texts, fmt.Sprintf("%s (%s)", row.text, strings.Join(notes, "; ")))
+		}
 	}
 	return strings.Join(texts, "\n"), nil
+}
+
+// quotaForecastDuration writes the seconds until a forecast quota
+// exhaustion as days and hours, hours, or at least one minute.
+func quotaForecastDuration(secs int64) string {
+	hours := secs / 3600
+	switch {
+	case hours >= 24:
+		return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+	case hours >= 1:
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dm", max(secs/60, 1))
 }
 
 // hostsArgs are the arguments of `mj hosts`.

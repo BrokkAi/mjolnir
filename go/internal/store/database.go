@@ -24,7 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const schemaVersion int64 = 164
+const schemaVersion int64 = 165
 
 // StoreSchemaVersion is the schema revision this build reads and writes,
 // for migration peers to compare.

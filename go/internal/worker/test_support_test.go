@@ -79,3 +79,45 @@ func testSupportGit(repository string, arguments ...string) string {
 // tests install a global subscriber that keeps every callsite asking the
 // scoped one. log/slog has no callsite cache, so there is nothing to do.
 func scopedLogCaptureSeesEveryCallsite() {}
+
+// launchConfig is a Codex launch whose harness home is profileHome, shared by
+// the tests on every platform.
+func launchConfig(profileHome string) core.WorkerLaunchConfig {
+	const sessionID = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	return core.WorkerLaunchConfig{
+		CPUAccounting:         core.CpuAccountingModeProcessTree,
+		NoGithubCredentials:   false,
+		Oracle:                false,
+		InitialCommands:       []core.InitialWorkerCommand{},
+		ReviewerLaunch:        nil,
+		Subagents:             core.SubagentPolicy{Mode: core.SubagentPolicyNative},
+		HandbackTool:          false,
+		SubagentKind:          nil,
+		AgentMailboxesEnabled: true,
+		SubtleSubagents:       true,
+		InitialModel:          nil,
+		ReviewTrigger:         core.ReviewTriggerOff,
+		ReviewCapture:         false,
+		GoalResumeRequest:     nil,
+		TargetEnvironment:     map[string]string{},
+		SeedImageEnvironment:  false,
+		RunMode:               core.WorkerRunModeHarness,
+		SessionID:             sessionID,
+		Harness:               core.HarnessKindCodex,
+		HarnessHome:           profileHome,
+		AuthenticationMarker:  nil,
+		BridgeCommand:         "/usr/bin/false",
+		BridgeArgs:            []string{},
+		HarnessRuntime:        core.HarnessRuntimePolicyAmbient,
+		Environment:           map[string]string{"CODEX_HOME": profileHome},
+		ExcludedEnvironment:   []string{},
+		Cwd:                   ".local/share/hel/workspaces/session/repo",
+		AdditionalDirectories: []string{},
+		NativeSessionID:       nil,
+		ProjectMemory:         nil,
+		ExecutionPolicy:       core.ExecutionPolicyUnconstrained,
+		ClaudePermissionMode:  core.ClaudePermissionModeAuto,
+		MjolnirGuardian:       true,
+		ObservePolicy:         nil,
+	}
+}

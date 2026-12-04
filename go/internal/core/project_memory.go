@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 )
 
@@ -107,6 +108,12 @@ type TreeMerge struct {
 	Conflicts []ConflictedFile
 }
 
+// IsMemoryDocument reports whether file content qualifies as a
+// project-memory document.
+func IsMemoryDocument(content string) bool {
+	return strings.TrimSpace(content) != ""
+}
+
 // MergeTrees merges a session replica into the canonical tree relative to the
 // baseline the replica was seeded from, line by line within each file.
 func MergeTrees(base, canonical, replica *ProjectMemorySnapshot) TreeMerge {
@@ -162,7 +169,7 @@ func MergeTrees(base, canonical, replica *ProjectMemorySnapshot) TreeMerge {
 			merged = nil
 		}
 
-		if merged != nil {
+		if merged != nil && IsMemoryDocument(*merged) {
 			tree.Files[path] = *merged
 		}
 	}
@@ -622,34 +629,111 @@ func loadCanonicalLocked(root string) (CanonicalMemory, error) {
 	if err != nil {
 		return CanonicalMemory{}, err
 	}
+	parent, ok := memoryPathParent(path)
+	if !ok {
+		return CanonicalMemory{}, errors.New("canonical file has no parent")
+	}
+	// A fixed intermediate name makes the rename recoverable if the daemon
+	// stops before writing the canonical file or naming the final backup.
+	pending := filepath.Join(parent, ".memory-migration-pending")
+	pendingExists, err := projectMemoryTryExists(pending)
+	if err != nil {
+		return CanonicalMemory{}, err
+	}
+	if pendingExists {
+		rootExists, err := projectMemoryTryExists(root)
+		if err != nil {
+			return CanonicalMemory{}, err
+		}
+		if rootExists {
+			return CanonicalMemory{}, fmt.Errorf("both project memory and a pending migration exist in %s", parent)
+		}
+	}
+	var state CanonicalMemory
+	migrated := false
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		var state CanonicalMemory
 		if err := json.Unmarshal(data, &state); err != nil {
 			return CanonicalMemory{}, fmt.Errorf("decode %s: %w", path, err)
 		}
 		if state.Version != state.Tree.Version() {
 			return CanonicalMemory{}, fmt.Errorf("project memory version does not match tree in %s", path)
 		}
-		return state, nil
 	case errors.Is(err, fs.ErrNotExist):
-		store := NewProjectMemoryStore(root)
-		tree, err := store.Snapshot()
+		fromPending, err := projectMemoryTryExists(pending)
 		if err != nil {
 			return CanonicalMemory{}, err
 		}
-		state := newCanonicalMemory(tree)
+		source := root
+		if fromPending {
+			source = pending
+		}
+		tree := ProjectMemorySnapshot{Files: map[string]string{}}
+		directory, err := ConfinedDirOpenRoot(source)
+		if err != nil {
+			return CanonicalMemory{}, err
+		}
+		if directory != nil {
+			tree, err = migrationSnapshot(directory, projectMemoryKey(root))
+			closeConfinedDir(directory)
+			if err != nil {
+				return CanonicalMemory{}, err
+			}
+		}
+		maps.DeleteFunc(tree.Files, func(_ string, content string) bool { return !IsMemoryDocument(content) })
+		state = newCanonicalMemory(tree)
+		if !fromPending {
+			rootExists, err := projectMemoryTryExists(root)
+			if err != nil {
+				return CanonicalMemory{}, err
+			}
+			if rootExists {
+				if err := os.Rename(root, pending); err != nil {
+					return CanonicalMemory{}, fmt.Errorf("preserve legacy project memory: %w", err)
+				}
+			}
+		}
 		if err := writeCanonicalLocked(root, &state); err != nil {
 			return CanonicalMemory{}, err
 		}
-		return state, nil
+		migrated = true
 	default:
 		return CanonicalMemory{}, fmt.Errorf("read %s: %w", path, err)
 	}
+	preservedLegacy, err := projectMemoryTryExists(pending)
+	if err != nil {
+		return CanonicalMemory{}, err
+	}
+	if preservedLegacy {
+		backup := filepath.Join(parent, "memory.pre-migration")
+		for suffix := uint64(1); ; suffix++ {
+			_, err := os.Lstat(backup)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return CanonicalMemory{}, fmt.Errorf("inspect project memory backup path: %w", err)
+			}
+			backup = filepath.Join(parent, fmt.Sprintf("memory.pre-migration.%d", suffix))
+		}
+		if err := os.Rename(pending, backup); err != nil {
+			return CanonicalMemory{}, fmt.Errorf("finish legacy project memory backup: %w", err)
+		}
+	}
+	if migrated || preservedLegacy {
+		if err := RenderMemoryTree(root, &state.Tree, true); err != nil {
+			slog.Warn("project memory render failed after migration",
+				"project", projectMemoryKey(root), "error", err.Error())
+		}
+	}
+	return state, nil
 }
 
 func writeCanonicalLocked(root string, state *CanonicalMemory) error {
+	if err := validateRenderableTree(&state.Tree); err != nil {
+		return err
+	}
 	return writeCanonicalBeforeRename(root, state, func() error { return nil })
 }
 
@@ -759,7 +843,7 @@ func ReadCanonical(canonicalRoot string) (ProjectMemorySnapshot, error) {
 // one session (absorbed nil for none). A stale tree or session
 // acknowledgement must be read and merged again.
 func CommitCanonical(canonicalRoot string, expected *CanonicalMemory, sessionID string, tree *ProjectMemorySnapshot, absorbed *string) (SwapOutcome, error) {
-	if err := validateTree(tree); err != nil {
+	if err := validateRenderableTree(tree); err != nil {
 		return 0, err
 	}
 	for {
@@ -801,7 +885,7 @@ func CommitCanonical(canonicalRoot string, expected *CanonicalMemory, sessionID 
 				return 0, false, err
 			}
 			// The rename is the commit. A later render failure leaves the new
-			// tree in place; the next commit or daemon start renders it again.
+			// tree in place; the next commit renders it again.
 			if err := RenderMemoryTree(root, tree, true); err != nil {
 				slog.Warn("project memory render failed after the commit",
 					"project", projectMemoryKey(root), "error", err.Error())
@@ -1324,7 +1408,7 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 		relative string
 		content  string
 	}
-	if err := validateTree(tree); err != nil {
+	if err := validateRenderableTree(tree); err != nil {
 		return false, err
 	}
 	desired := map[string]desiredDocument{}
@@ -1396,7 +1480,314 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 	return changed, nil
 }
 
-func validateTree(tree *ProjectMemorySnapshot) error {
+// ApplyDelivery applies only paths named in a handout or its delivered
+// tree. The result is handout-based, before verification against the
+// replica.
+func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) (MemoryApplyResult, error) {
+	return s.applyDeliveryWithSync(handout, incoming, mode, func(path string, directory *ConfinedDir) error {
+		if directory != nil {
+			return directory.sync()
+		}
+		return SyncDirectory(path)
+	})
+}
+
+// applyDeliveryWithSync is ApplyDelivery with the directory sync it makes
+// before returning: a directory handle, or nil and a path to sync by name.
+func (s *ProjectMemoryStore) applyDeliveryWithSync(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode, sync func(string, *ConfinedDir) error) (MemoryApplyResult, error) {
+	root, err := ConfinedDirOpenRoot(s.root)
+	if err != nil {
+		return MemoryApplyResult{}, err
+	}
+	defer func() { closeConfinedDir(root) }()
+	base := ProjectMemorySnapshot{Files: maps.Clone(handout.tree.Files)}
+	if base.Files == nil {
+		base.Files = map[string]string{}
+	}
+	preservedEdits := map[string]struct{}{}
+
+	// Replica-only entries, including hidden files and symlinks, are not in
+	// either prepared tree and are never removed.
+	for _, relative := range handout.sortedPaths() {
+		previous := handout.files[relative]
+		if _, ok := incoming.files[relative]; ok {
+			continue
+		}
+		destination, current, err := deliveryDestination(root, relative)
+		if err != nil {
+			return MemoryApplyResult{}, err
+		}
+		if destination != deliveryDestinationFile {
+			// Missing or untracked entries are already absent from the
+			// snapshot.
+			delete(base.Files, handout.paths[relative])
+			continue
+		}
+		if !IsMemoryDocument(current) {
+			delete(base.Files, handout.paths[relative])
+			continue
+		}
+		if mode == MemoryApplyModePreserveEdits && current != previous {
+			continue
+		}
+		parent, name := documentLocation(relative)
+		directory, err := root.OpenDir(parent)
+		if err != nil {
+			return MemoryApplyResult{}, err
+		}
+		if directory == nil {
+			continue
+		}
+		err = directory.RemoveFile(name)
+		closeConfinedDir(directory)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return MemoryApplyResult{}, fmt.Errorf("delete memory document %s: %w", relative, err)
+		}
+		delete(base.Files, handout.paths[relative])
+	}
+
+	// Directories that block an incoming file can be removed only while
+	// they are empty: an empty directory at the incoming path itself (for
+	// example left behind when this session deleted its last note there),
+	// and directories that held tracked handout files.
+	if root != nil {
+		blockingSet := map[string]struct{}{}
+		for _, destination := range incoming.sortedPaths() {
+			blockingSet[destination] = struct{}{}
+			for _, previous := range handout.sortedPaths() {
+				if !memoryRelativeStartsWith(previous, destination) || PathEqual(previous, destination) {
+					continue
+				}
+				for path, ok := memoryPathParent(previous); ok; path, ok = memoryPathParent(path) {
+					if path == "" || !memoryRelativeStartsWith(path, destination) {
+						break
+					}
+					blockingSet[path] = struct{}{}
+					if PathEqual(path, destination) {
+						break
+					}
+				}
+			}
+		}
+		blocking := sortedRelativeMemoryPaths(blockingSet)
+		slices.SortStableFunc(blocking, func(a, b string) int {
+			return len(PathComponents(b)) - len(PathComponents(a))
+		})
+		for _, relative := range blocking {
+			if err := removeEmptyTrackedDirectory(root, relative); err != nil {
+				return MemoryApplyResult{}, err
+			}
+		}
+	}
+
+	for _, relative := range incoming.sortedPaths() {
+		content := incoming.files[relative]
+		destination, value, err := deliveryDestination(root, relative)
+		if err != nil {
+			return MemoryApplyResult{}, err
+		}
+		var current *string
+		switch destination {
+		case deliveryDestinationObstructed:
+			slog.Warn("untracked entry blocks project-memory delivery", "path", relative)
+			continue
+		case deliveryDestinationFile:
+			current = &value
+		}
+		previous, inHandout := handout.files[relative]
+		differs := current == nil || *current != content
+		shouldWrite := differs && (mode == MemoryApplyModeDelivery || current == nil ||
+			!IsMemoryDocument(*current) || (inHandout && *current == previous))
+		if shouldWrite {
+			if err := writeDocument(s.root, &root, relative, content); err != nil {
+				return MemoryApplyResult{}, fmt.Errorf("write memory document %s: %w", relative, err)
+			}
+		} else if differs {
+			preservedEdits[incoming.paths[relative]] = struct{}{}
+		}
+	}
+	if root != nil {
+		// A prior interrupted apply may have changed paths that already
+		// match now. Sync every potentially affected ancestor on recovery
+		// too, including parents of created or removed directories.
+		directorySet := map[string]struct{}{}
+		for _, tree := range []*PreparedMemoryTree{handout, incoming} {
+			for path := range tree.files {
+				for relative, ok := memoryPathParent(path); ok; relative, ok = memoryPathParent(relative) {
+					directorySet[relative] = struct{}{}
+				}
+			}
+		}
+		directories := sortedRelativeMemoryPaths(directorySet)
+		slices.SortStableFunc(directories, func(a, b string) int {
+			return len(PathComponents(b)) - len(PathComponents(a))
+		})
+		for _, relative := range directories {
+			directory, err := openMemoryDirectory(root, relative)
+			if err != nil {
+				return MemoryApplyResult{}, err
+			}
+			if directory == nil {
+				continue
+			}
+			err = sync(directory.Path(), directory)
+			closeConfinedDir(directory)
+			if err != nil {
+				return MemoryApplyResult{}, err
+			}
+		}
+		// The replica root itself may have been created by this apply or by
+		// an interrupted earlier attempt.
+		parent, ok := memoryPathParent(s.root)
+		if !ok || parent == "" {
+			parent = "."
+		}
+		if err := sync(parent, nil); err != nil {
+			return MemoryApplyResult{}, err
+		}
+	}
+	return MemoryApplyResult{Base: base, PreservedEdits: preservedEdits}, nil
+}
+
+// removeEmptyTrackedDirectory removes the directory relative below root when
+// it is an empty directory.
+func removeEmptyTrackedDirectory(root *ConfinedDir, relative string) error {
+	parent, name := documentLocation(relative)
+	directory, err := openMemoryDirectory(root, parent)
+	if err != nil || directory == nil {
+		return err
+	}
+	defer closeConfinedDir(directory)
+	entries, err := directory.Entries()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(entries, func(entry ConfinedEntry) bool {
+		return entry.Name == name && entry.Kind == EntryKindDirectory
+	}) {
+		return nil
+	}
+	child, err := directory.OpenDir(name)
+	if err != nil || child == nil {
+		return err
+	}
+	childEntries, err := child.Entries()
+	closeConfinedDir(child)
+	if err != nil {
+		return err
+	}
+	if len(childEntries) != 0 {
+		return nil
+	}
+	err = directory.RemoveDir(name)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) {
+		return nil
+	}
+	return fmt.Errorf("remove empty tracked memory directory %s: %w", relative, err)
+}
+
+// memoryRelativeStartsWith is Path::starts_with on relative memory paths.
+func memoryRelativeStartsWith(path, base string) bool {
+	_, ok := statePathStripPrefix(path, base)
+	return ok
+}
+
+// sortedRelativeMemoryPaths is a set's relative paths in Rust's Path order.
+func sortedRelativeMemoryPaths[V any](paths map[string]V) []string {
+	sorted := slices.Collect(maps.Keys(paths))
+	slices.SortFunc(sorted, func(a, b string) int {
+		return slices.Compare(PathComponents(a), PathComponents(b))
+	})
+	return sorted
+}
+
+func openMemoryDirectory(root *ConfinedDir, relative string) (*ConfinedDir, error) {
+	directory, err := root.OpenDir(relative)
+	if err != nil && errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	return directory, err
+}
+
+// deliveryDestinationKind is what a delivery finds at a document's path.
+type deliveryDestinationKind int
+
+const (
+	deliveryDestinationMissing deliveryDestinationKind = iota
+	deliveryDestinationFile
+	deliveryDestinationObstructed
+)
+
+// deliveryDestination inspects every component without following links. A
+// directory at the final name, a link, or a non-directory ancestor is not
+// part of the snapshot (obstructed). The content is set for a file.
+func deliveryDestination(root *ConfinedDir, relative string) (deliveryDestinationKind, string, error) {
+	if root == nil {
+		return deliveryDestinationMissing, "", nil
+	}
+	directory, err := root.OpenDir("")
+	if err != nil {
+		return 0, "", err
+	}
+	if directory == nil {
+		panic("open root handle")
+	}
+	defer func() { closeConfinedDir(directory) }()
+	find := func(name string) (*ConfinedEntry, error) {
+		entries, err := directory.Entries()
+		if err != nil {
+			return nil, err
+		}
+		for index := range entries {
+			if entries[index].Name == name {
+				return &entries[index], nil
+			}
+		}
+		return nil, nil
+	}
+	parent, name := documentLocation(relative)
+	for _, part := range PathComponents(parent) {
+		entry, err := find(part)
+		if err != nil {
+			return 0, "", err
+		}
+		if entry == nil {
+			return deliveryDestinationMissing, "", nil
+		}
+		if entry.Kind != EntryKindDirectory {
+			return deliveryDestinationObstructed, "", nil
+		}
+		child, err := directory.OpenDir(part)
+		if err != nil {
+			return 0, "", err
+		}
+		if child == nil {
+			return deliveryDestinationMissing, "", nil
+		}
+		closeConfinedDir(directory)
+		directory = child
+	}
+	entry, err := find(name)
+	if err != nil {
+		return 0, "", err
+	}
+	switch {
+	case entry == nil:
+		return deliveryDestinationMissing, "", nil
+	case entry.Kind == EntryKindFile:
+		content, err := directory.ReadToString(name)
+		if err != nil {
+			return 0, "", err
+		}
+		if content == nil {
+			return deliveryDestinationMissing, "", nil
+		}
+		return deliveryDestinationFile, *content, nil
+	}
+	return deliveryDestinationObstructed, "", nil
+}
+
+func validateRenderableTree(tree *ProjectMemorySnapshot) error {
 	relativePaths := map[string]struct{}{}
 	for _, path := range sortedMemoryPaths(tree.Files) {
 		relative, err := validateVirtualPath(path)
@@ -1455,13 +1846,23 @@ func writeDocument(rootPath string, root **ConfinedDir, relative string, content
 // neither hidden names nor links are read or entered.
 func rootSnapshot(root *ConfinedDir) (ProjectMemorySnapshot, error) {
 	files := map[string]string{}
-	if err := collectDocuments(root, "", files); err != nil {
+	if err := collectDocuments(root, "", files, nil); err != nil {
 		return ProjectMemorySnapshot{}, err
 	}
 	return ProjectMemorySnapshot{Files: files}, nil
 }
 
-func collectDocuments(directory *ConfinedDir, relative string, files map[string]string) error {
+// migrationSnapshot is rootSnapshot for a legacy directory being migrated:
+// a document that is not UTF-8 is skipped with a warning naming project.
+func migrationSnapshot(root *ConfinedDir, project string) (ProjectMemorySnapshot, error) {
+	files := map[string]string{}
+	if err := collectDocuments(root, "", files, &project); err != nil {
+		return ProjectMemorySnapshot{}, err
+	}
+	return ProjectMemorySnapshot{Files: files}, nil
+}
+
+func collectDocuments(directory *ConfinedDir, relative string, files map[string]string, migrationProject *string) error {
 	entries, err := directory.Entries()
 	if err != nil {
 		return err
@@ -1479,7 +1880,7 @@ func collectDocuments(directory *ConfinedDir, relative string, files map[string]
 				return err
 			}
 			if subdirectory != nil {
-				err := collectDocuments(subdirectory, child, files)
+				err := collectDocuments(subdirectory, child, files, migrationProject)
 				closeConfinedDir(subdirectory)
 				if err != nil {
 					return err
@@ -1487,17 +1888,34 @@ func collectDocuments(directory *ConfinedDir, relative string, files map[string]
 			}
 		case EntryKindFile:
 			path := "/" + strings.ReplaceAll(child, "\\", "/")
+			// A name the tree cannot hold (a reserved component, for
+			// example) is untracked, like a hidden file: a legacy one stays
+			// in the migration backup, and a replica one stays on disk.
 			if _, err := validateVirtualPath(path); err != nil {
-				return err
+				attributes := []any{}
+				if migrationProject != nil {
+					attributes = append(attributes, "project", *migrationProject)
+				}
+				attributes = append(attributes, "path", path, "error", err.Error())
+				slog.Warn("skipping a project memory file whose name memory cannot hold", attributes...)
+				continue
 			}
-			content, err := directory.ReadToString(name)
+			content, err := directory.ReadBytes(name)
 			if err == nil && content == nil {
 				err = errors.New("the document disappeared")
 			}
 			if err != nil {
 				return fmt.Errorf("read memory snapshot document %s: %w", path, err)
 			}
-			files[path] = *content
+			if err := skillsUTF8Error(content); err != nil {
+				if migrationProject != nil {
+					slog.Warn("skipping non-UTF-8 legacy project memory document",
+						"project", *migrationProject, "path", path)
+					continue
+				}
+				return fmt.Errorf("read memory snapshot document %s: %w", path, err)
+			}
+			files[path] = string(content)
 		case EntryKindOther:
 		}
 	}
@@ -1600,13 +2018,60 @@ func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
 	return nil
 }
 
-// RenderMemoryTree materializes a tree without reading documents from the
-// destination. Existing hidden entries are left alone. Set readOnly for the
-// canonical view.
-func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) error {
-	if err := validateTree(tree); err != nil {
-		return err
+// MemoryApplyMode is whether an apply may replace all tracked paths or must
+// preserve later edits.
+type MemoryApplyMode int
+
+const (
+	MemoryApplyModeDelivery MemoryApplyMode = iota
+	MemoryApplyModePreserveEdits
+)
+
+// MemoryApplyResult is ApplyDelivery's handout-based result before
+// verification against the replica after apply.
+type MemoryApplyResult struct {
+	Base           ProjectMemorySnapshot
+	PreservedEdits map[string]struct{}
+}
+
+// PreparedMemoryTree is a tree whose paths have been validated before a
+// rendering decision: each document's content by its relative path.
+type PreparedMemoryTree struct {
+	files map[string]string
+	// paths is each relative path's virtual path in tree.
+	paths map[string]string
+	tree  ProjectMemorySnapshot
+}
+
+// sortedPaths is the relative paths in Rust's Path order (a BTreeMap of
+// PathBuf).
+func (p *PreparedMemoryTree) sortedPaths() []string {
+	return sortedRelativeMemoryPaths(p.files)
+}
+
+// PrepareMemoryTree validates and resolves every document path before
+// beginning a render.
+func PrepareMemoryTree(tree *ProjectMemorySnapshot) (PreparedMemoryTree, error) {
+	if err := validateRenderableTree(tree); err != nil {
+		return PreparedMemoryTree{}, err
 	}
+	files := map[string]string{}
+	paths := map[string]string{}
+	for _, path := range sortedMemoryPaths(tree.Files) {
+		relative, err := validateVirtualPath(path)
+		if err != nil {
+			return PreparedMemoryTree{}, err
+		}
+		files[relative] = tree.Files[path]
+		paths[relative] = path
+	}
+	return PreparedMemoryTree{files: files, paths: paths, tree: *tree}, nil
+}
+
+// Render materializes the prepared tree without rereading the destination.
+// Existing hidden entries are left alone. Set readOnly for the canonical
+// view.
+func (p PreparedMemoryTree) Render(root string, readOnly bool) error {
 	directory, err := ConfinedDirOpenRoot(root)
 	if err != nil {
 		return err
@@ -1620,12 +2085,8 @@ func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) e
 	if err := clearRender(directory); err != nil {
 		return err
 	}
-	for _, path := range sortedMemoryPaths(tree.Files) {
-		relative, err := validateVirtualPath(path)
-		if err != nil {
-			return err
-		}
-		if err := writeDocument(root, &directory, relative, tree.Files[path]); err != nil {
+	for _, relative := range p.sortedPaths() {
+		if err := writeDocument(root, &directory, relative, p.files[relative]); err != nil {
 			return err
 		}
 	}
@@ -1635,76 +2096,15 @@ func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) e
 	return nil
 }
 
-// InitializeCanonicalMemories migrates each existing project once and
-// repairs rendered views at daemon start. One project's failure is logged
-// and skipped. The next canonical access, or the next daemon start, tries
-// that project again. A failed migration writes nothing, so a later read
-// reports the error instead of an empty tree.
-func InitializeCanonicalMemories(projects string) error {
-	entries, err := os.ReadDir(projects)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+// RenderMemoryTree materializes a tree without reading documents from the
+// destination. Existing hidden entries are left alone. Set readOnly for the
+// canonical view.
+func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) error {
+	prepared, err := PrepareMemoryTree(tree)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		project := filepath.Join(projects, entry.Name())
-		if err := initializeOneCanonicalMemory(project); err != nil {
-			slog.Warn("project memory initialization failed; it will be retried",
-				"project", projectMemoryKey(filepath.Join(project, "memory")), "error", err.Error())
-		}
-	}
-	return nil
-}
-
-func initializeOneCanonicalMemory(project string) error {
-	original := filepath.Join(project, "memory")
-	present := false
-	for _, path := range []string{original, filepath.Join(project, "memory.json"), filepath.Join(project, "memory-redirect.json")} {
-		exists, err := projectMemoryTryExists(path)
-		if err != nil {
-			return err
-		}
-		if exists {
-			present = true
-			break
-		}
-	}
-	if !present {
-		return nil
-	}
-	for {
-		root, err := ResolveCanonicalRoot(original)
-		if err != nil {
-			return err
-		}
-		lock, err := lockCanonical(root)
-		if err != nil {
-			return err
-		}
-		retry, err := func() (bool, error) {
-			defer lock.release()
-			again, err := ResolveCanonicalRoot(original)
-			if err != nil {
-				return false, err
-			}
-			if !PathEqual(again, root) {
-				return true, nil
-			}
-			state, err := loadCanonicalLocked(root)
-			if err != nil {
-				return false, err
-			}
-			return false, RenderMemoryTree(root, &state.Tree, true)
-		}()
-		if !retry {
-			return err
-		}
-	}
+	return prepared.Render(root, readOnly)
 }
 
 // projectMemoryKey names a memory root's project in logs: its project
@@ -1834,8 +2234,13 @@ func MergeCanonicalStores(oldRoot, newRoot string) ([]string, error) {
 			if err := writeCanonicalLocked(destination, &destinationState); err != nil {
 				return nil, false, err
 			}
+			// As for ordinary commits, the rename is the commit and the
+			// rendered view is derived. A render failure must not stop the
+			// redirect, or a retry would merge the source again over later
+			// destination edits.
 			if err := RenderMemoryTree(destination, &destinationState.Tree, true); err != nil {
-				return nil, false, err
+				slog.Warn("project memory render failed after the store merge",
+					"project", projectMemoryKey(destination), "error", err.Error())
 			}
 			parent, ok := memoryPathParent(source)
 			if !ok {
@@ -1961,6 +2366,9 @@ func validateVirtualPath(path string) (string, error) {
 	}
 	if path == "/" {
 		return "", errors.New("memory document path cannot be the root")
+	}
+	if strings.HasSuffix(path, "/") {
+		return "", errors.New("memory document path cannot end with a slash")
 	}
 	// Rust's Path::components: repeated separators and `.` segments vanish
 	// and `..` is a parent component.

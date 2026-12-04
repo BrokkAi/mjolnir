@@ -30,27 +30,26 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		return core.MaterializedSession{}, err
 	}
 	maps.Copy(values, optionValues)
-	for _, canonical := range []string{"model", "effort"} {
-		option := core.FindSessionConfigOption(state.ConfigOptions, canonical)
+	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
+	for _, selector := range []struct {
+		canonical string
+		value     *string
+	}{{"model", effective.Model}, {"effort", effective.Effort}} {
+		option := core.FindSessionConfigOption(state.ConfigOptions, selector.canonical)
 		if option == nil {
 			continue
 		}
-		value, ok := values[string(option.ID)]
-		if !ok {
-			continue
-		}
-		// A provider restart may select a replacement for a withdrawn
-		// model. Only an unselectable transcript ID needs the previously
-		// accepted picker value instead of the catalogue's current value.
-		current, isString := value.(string)
-		selectable := isString && core.SelectContains(option, current)
-		if canonical == "model" && !selectable {
-			if accepted := core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions).Model; accepted != nil {
-				value = *accepted
+		if option.Select != nil {
+			if selector.value != nil {
+				values[string(option.ID)] = *selector.value
+				values[selector.canonical] = *selector.value
+			} else {
+				delete(values, string(option.ID))
+				delete(values, selector.canonical)
 			}
+		} else if value, ok := values[string(option.ID)]; ok {
+			values[selector.canonical] = value
 		}
-		values[string(option.ID)] = value
-		values[canonical] = value
 	}
 	// CurrentModeUpdate changes the legacy mode without reissuing the option
 	// catalogue. Its accepted value is newer than that catalogue's mode value.

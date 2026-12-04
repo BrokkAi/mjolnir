@@ -87,7 +87,7 @@ func CaptureCheckpointWithNativeState(spec *CheckpointCaptureSpec, git GitComman
 		if captured != nil {
 			return *captured, nil
 		}
-		if err := os.RemoveAll(resolved.StagePath); err != nil {
+		if err := core.RemoveDirAllChecked(resolved.StagePath); err != nil {
 			return CapturedCheckpoint{}, fmt.Errorf("remove stale checkpoint prestage %s: %w", resolved.StagePath, err)
 		}
 	}
@@ -253,7 +253,7 @@ func refreshCheckpointStage(spec *CheckpointCaptureSpec, sourceFingerprintBefore
 	}
 	repositoriesRoot := core.Join(spec.StagePath, "repositories")
 	if checkpointExists(repositoriesRoot) {
-		if err := os.RemoveAll(repositoriesRoot); err != nil {
+		if err := core.RemoveDirAllChecked(repositoriesRoot); err != nil {
 			return nil, fmt.Errorf("replace prestaged repository state %s: %w", repositoriesRoot, err)
 		}
 	}
@@ -755,7 +755,7 @@ func PackCheckpoint(spec *CheckpointPackSpec) (TargetCheckpoint, error) {
 	}
 
 	result, resultErr := packStagedCheckpoint(spec, stagePath, outputPath, started)
-	if cleanupErr := os.RemoveAll(stagePath); cleanupErr != nil && !errors.Is(cleanupErr, fs.ErrNotExist) {
+	if cleanupErr := core.RemoveDirAllChecked(stagePath); cleanupErr != nil {
 		if resultErr == nil {
 			return TargetCheckpoint{}, fmt.Errorf("remove consumed checkpoint stage %s: %w", stagePath, cleanupErr)
 		}

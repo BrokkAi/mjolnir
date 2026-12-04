@@ -38,3 +38,40 @@ func TestUnreadNeverMasksServedPersonFacingAttention(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardPredictionRanksUsagePricedAheadOfReserveFloorSubscription(t *testing.T) {
+	dashboard := NewDashboardState(
+		core.DefaultConfig(),
+		core.StateState{Version: core.StateVersion},
+		map[string]client.ProfileQuota{},
+	)
+	subReport := func(profileID string, remaining uint8) client.ProfileQuota {
+		duration := int64(7 * 86_400)
+		return client.ProfileQuota{
+			ProfileID: profileID,
+			Harness:   core.HarnessKindCodex,
+			Windows: []client.QuotaWindow{{
+				Label:            "Week",
+				RemainingPercent: &remaining,
+				DurationSeconds:  &duration,
+			}},
+			RefreshedAtEpochSeconds: 100,
+		}
+	}
+	apiLabel := client.APILabel
+	dashboard.quotas["sub-floor"] = subReport("sub-floor", 1)
+	dashboard.quotas["dsf"] = client.ProfileQuota{
+		ProfileID:               "dsf",
+		Harness:                 core.HarnessKindDsh,
+		Windows:                 []client.QuotaWindow{},
+		Extra:                   &apiLabel,
+		RefreshedAtEpochSeconds: 100,
+	}
+	if got, ok := dashboard.predictedProfileForCandidates([]string{"sub-floor", "dsf"}); !ok || got != "dsf" {
+		t.Fatalf("prediction = %q, %v", got, ok)
+	}
+	dashboard.quotas["sub-safe"] = subReport("sub-safe", 50)
+	if got, ok := dashboard.predictedProfileForCandidates([]string{"sub-floor", "dsf", "sub-safe"}); !ok || got != "sub-safe" {
+		t.Fatalf("prediction = %q, %v", got, ok)
+	}
+}

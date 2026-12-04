@@ -92,7 +92,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 		slog.Debug("prewarm skips the model catalog", "profile_id", profileID, "error", err.Error())
 		// A failed catalog step may have left a partial change in the stage;
 		// stage the plain profile again rather than offer it.
-		os.RemoveAll(stage)
+		_, _ = core.RemoveDirAll(stage)
 		if err := StageProfile(&profile, stage); err != nil {
 			return nil, err
 		}

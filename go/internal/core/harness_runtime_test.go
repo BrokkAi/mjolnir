@@ -15,27 +15,43 @@ import (
 
 func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
 	legacy := LegacyDshACPLaunchScript()
+	previousPin, ok := dshACPLaunchScriptForVersion("0.8.1", true)
+	if !ok {
+		t.Fatal("no 0.8.1 launch script")
+	}
+	previousLegacy, ok := dshACPLaunchScriptForVersion("0.8.1", false)
+	if !ok {
+		t.Fatal("no 0.8.1 legacy launch script")
+	}
 	if strings.Contains(legacy, BakedHarnessRoot) || legacy == DshACPLaunchScript() {
 		t.Fatal(legacy)
+	}
+	if previousPin == DshACPLaunchScript() {
+		t.Fatal("the previous pin's script equals the current one")
 	}
 	for _, policy := range []ExecutionPolicy{ExecutionPolicyConfiguredApprovals, ExecutionPolicyUnconstrained} {
 		command, args := FallbackLaunch(HarnessKindDsh, policy)
 		if !IsFallbackLaunch(HarnessKindDsh, policy, command, args) {
 			t.Fatal("the current launch is not the fallback")
 		}
-		if !IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", legacy}) {
-			t.Fatal("a launch persisted before baked images is not the fallback")
+		for _, saved := range []string{legacy, previousPin, previousLegacy} {
+			if !IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", saved}) {
+				t.Fatalf("a persisted generated launch is not the fallback: %s", saved)
+			}
 		}
 		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "exec custom-dsh"}) {
 			t.Fatal("a custom launch was taken for the fallback")
+		}
+		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "set -- npx -y " + DshACPPackage + "@0.8.1; exec custom-dsh"}) {
+			t.Fatal("a custom launch naming the previous pin was taken for the fallback")
 		}
 	}
 }
 
 func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
 	skipUnlessUnix(t)
-	// The pin is 0.8.1; 0.8.0 fails every turn longer than 180 s.
-	if DshACPVersion != "0.8.1" {
+	// The pin is 0.8.2; 0.8.1 omits native DSH per-turn usage.
+	if DshACPVersion != "0.8.2" {
 		t.Fatal("update the cases with the pin")
 	}
 	cases := []struct {
@@ -43,8 +59,9 @@ func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
 		expected bool
 	}{
 		{"dsh-acp 0.8.0", false},
-		{"dsh-acp 0.8.1", true},
+		{"dsh-acp 0.8.1", false},
 		{"dsh-acp 0.8.2", true},
+		{"dsh-acp 0.8.3", true},
 		{"dsh-acp 0.9.0", true},
 		{"dsh-acp 1.0.0", true},
 		{"dsh-acp 0.7.9", false},
@@ -53,7 +70,7 @@ func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
 		{"dsh-acp 0.9.0-rc.1", false},
 		{"dsh-acp ", false},
 		{"dsh-acp", false},
-		{"0.8.1", false},
+		{"0.8.2", false},
 		{"other 0.9.0", false},
 		{"", false},
 		{"garbage", false},

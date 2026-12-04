@@ -39,7 +39,7 @@ type RelaySessionTarget struct {
 func (t *RelaySessionTarget) SameActorIdentity(other *RelaySessionTarget) bool {
 	return t.SessionID == other.SessionID &&
 		t.Spec.Equal(other.Spec) &&
-		core.ValueEqual(t.ProjectMemory, other.ProjectMemory) &&
+		projectMemorySyncTargetEqual(t.ProjectMemory, other.ProjectMemory) &&
 		core.ValueEqual(recoverySourceTarget(t.WorkerRecovery), recoverySourceTarget(other.WorkerRecovery))
 }
 
@@ -54,6 +54,16 @@ func recoverySourceTarget(plan *WorkerRecoveryPlan) *core.TargetLocator {
 
 type ProjectMemorySyncTarget struct {
 	CanonicalRoot string
+	Relay         core.CommandSpec
+}
+
+// projectMemorySyncTargetEqual is Option<ProjectMemorySyncTarget>'s derived
+// PartialEq.
+func projectMemorySyncTargetEqual(left, right *ProjectMemorySyncTarget) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return core.PathEqual(left.CanonicalRoot, right.CanonicalRoot) && left.Relay.Equal(right.Relay)
 }
 
 // WorkerWorkspace is the working directory a bare-target worker must be able

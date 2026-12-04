@@ -60,6 +60,7 @@ path=$root/github-token
 if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
     echo 'session GitHub token is not a regular file' >&2; exit 1
 fi
+[ -d "$root" ] || { echo 'session worker root is missing' >&2; exit 1; }
 temporary=$(mktemp "$root/github-token.XXXXXXXX")
 trap 'rm -f -- "$temporary"' EXIT
 cat > "$temporary"
@@ -74,12 +75,19 @@ func InstallConfiguredSessionGithubToken(github *core.GithubConfig, executor cor
 	if err != nil || !ok {
 		return err
 	}
+	return WriteSessionGithubToken(token, executor, locator, workerRoot)
+}
+
+// WriteSessionGithubToken writes a GitHub token beside a worker whose root
+// must already exist. The caller owns where the token came from; a retained
+// session with no live actor still receives a renewed App token this way.
+func WriteSessionGithubToken(token string, executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) error {
 	// A token is a few bytes and a session waits on it, so it must not queue
 	// behind bulk transfers to the same target.
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
 		"sh", "-c", sessionGithubTokenInstallScript, "mj-session-github-token", workerRoot,
 	}).WithPurpose("install configured session GitHub token").
 		WithSensitiveStdin([]byte(token + "\n"))
-	_, err = targets.ExecuteChecked(executor, command)
+	_, err := targets.ExecuteChecked(executor, command)
 	return err
 }

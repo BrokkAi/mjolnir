@@ -952,6 +952,9 @@ func lockFile(ctx context.Context, file *os.File, shared bool, purpose string) (
 // will not go is reported and retried by the next resolution; it must not
 // block a launch, because nothing but this sweep ever looks at it.
 func removeAbandonedStaging(harnessRoot string) error {
+	// Collect before deleting: unlinking during a streaming readdir shifts
+	// offsets on fuse-overlayfs and can skip later abandoned installs
+	// (os.ReadDir reads the whole directory before returning).
 	entries, err := os.ReadDir(harnessRoot)
 	if err != nil {
 		return fmt.Errorf("scan managed harness staging in %s: %w", harnessRoot, err)
@@ -962,11 +965,22 @@ func removeAbandonedStaging(harnessRoot string) error {
 			continue
 		}
 		path := filepath.Join(harnessRoot, name)
-		if err := os.RemoveAll(path); err != nil {
-			slog.Warn("could not remove abandoned harness staging", "error", err, "path", path)
-		}
+		outcome, err := core.RemoveDirAll(path)
+		warnLeftoverTree(path, "abandoned harness staging", outcome, err)
 	}
 	return nil
+}
+
+// warnLeftoverTree reports a best-effort tree removal without failing the
+// caller. These caches and staging trees are collected again by the next
+// install or sweep, so a tree that still has entries is left for that pass.
+func warnLeftoverTree(path, what string, outcome core.RemoveOutcome, err error) {
+	switch {
+	case err != nil:
+		slog.Warn("could not remove "+what, "path", path, "error", err)
+	case outcome.IsLeftovers():
+		slog.Warn("could not empty "+what+"; the next sweep will retry", "path", outcome.LeftoversPath)
+	}
 }
 
 // setAsideIncomplete takes an unusable installation out of the way so a fresh
@@ -985,9 +999,8 @@ func setAsideIncomplete(parent, install, what string) error {
 	if err := harnessRename(install, aside); err != nil {
 		return fmt.Errorf("set aside incomplete %s %s as %s: %w", what, install, aside, err)
 	}
-	if err := os.RemoveAll(aside); err != nil {
-		slog.Warn(fmt.Sprintf("could not remove incomplete %s; the next installation will retry", what), "error", err, "path", aside)
-	}
+	outcome, err := core.RemoveDirAll(aside)
+	warnLeftoverTree(aside, "incomplete "+what, outcome, err)
 	return nil
 }
 
@@ -1064,9 +1077,8 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		return nil
 	}
 	if _, err := os.Lstat(finalPath); err == nil {
-		if err := os.RemoveAll(staging); err != nil {
-			return fmt.Errorf("remove losing harness staging %s: %w", staging, err)
-		}
+		outcome, err := core.RemoveDirAll(staging)
+		warnLeftoverTree(staging, "losing harness staging", outcome, err)
 		complete, err := completeInstall(finalPath, harness, selected)
 		if err != nil {
 			return err
@@ -1082,6 +1094,9 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 // staging survive its rename. Do not follow directory links or rewrite links
 // to external tools.
 func relativizeInternalLinks(root, directory string) error {
+	// Replacing links while the parent readdir is streaming can shift
+	// offsets on fuse-overlayfs; snapshot this level first (os.ReadDir reads
+	// it whole).
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return err
@@ -2050,6 +2065,9 @@ func gcNodeRoot(root, keep string) error {
 // gcLeasedDirectories removes every directory in root but keep (and hidden
 // ones) whose lease no process holds. The caller holds root's install lock.
 func gcLeasedDirectories(root, keep, what string) error {
+	// Collect first so deleting an obsolete install cannot hide a later
+	// entry from this scan on fuse-overlayfs (os.ReadDir reads the whole
+	// directory before returning).
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return fmt.Errorf("scan %s cache %s: %w", what, root, err)
@@ -2076,9 +2094,8 @@ func gcLeasedDirectories(root, keep, what string) error {
 			continue
 		}
 		lease := core.NewFileLock(leaseFile)
-		if err := os.RemoveAll(path); err != nil {
-			slog.Warn("could not remove obsolete "+what, "error", err, "path", path)
-		}
+		outcome, err := core.RemoveDirAll(path)
+		warnLeftoverTree(path, "obsolete "+what, outcome, err)
 		lease.Drop()
 	}
 	return nil

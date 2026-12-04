@@ -14,8 +14,78 @@ import (
 	"testing"
 	"time"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// Hard-won: 1e7e59c0d: snapshot recovery could overwrite a foreground tool's edit.
+func TestBusyTurnSnapshotDoesNotFinishPendingIncoming(t *testing.T) {
+	temp := t.TempDir()
+	memory := core.ProjectMemoryLaunchConfig{
+		ProjectKey:      "test",
+		Root:            filepath.Join(temp, "replica"),
+		BaselineRoot:    filepath.Join(temp, "baseline"),
+		RepositoryRoots: map[string]string{},
+		HistorySocket:   nil,
+	}
+	for _, path := range []string{memory.Root, memory.BaselineRoot} {
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(memory.Root, "note.md"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]any{"files": map[string]any{"/note.md": "original"}}
+	incoming := map[string]any{"files": map[string]any{"/note.md": "incoming"}}
+	record := map[string]any{"base": old, "base_version": nil, "handout": map[string]any{"id": "id", "tree": old}, "incoming": incoming}
+	recordPath := filepath.Join(memory.BaselineRoot, ".hel-memory-record.json")
+	recordBytes, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath, recordBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tools := &core.ToolsInFlight{}
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	var transfer connectionProjectMemoryTransfer
+	empty := core.ProjectMemorySnapshot{Files: map[string]string{}}
+	action := core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: nil, HeadVersion: empty.Version()}
+	result, err := applyProjectMemoryTransferRequest(&memory, &transfer, action, "request", core.RelayProtocolVersion, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload, ok := result.(core.RelayResponsePayloadProjectMemoryTransfer); !ok {
+		t.Fatalf("result = %#v", result)
+	} else if _, busy := payload.Result.(core.ProjectMemoryTransferResultBusy); !busy {
+		t.Fatalf("result = %#v", payload.Result)
+	}
+	if got, err := os.ReadFile(recordPath); err != nil || !bytes.Equal(got, recordBytes) {
+		t.Fatalf("record = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(memory.Root, "note.md")); err != nil || string(got) != "original" {
+		t.Fatalf("note.md = %q, %v", got, err)
+	}
+	tools.RetireOwner(core.ForegroundOwnerUnowned{})
+	result, err = applyProjectMemoryTransferRequest(&memory, &transfer, action, "request", core.RelayProtocolVersion, tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload, ok := result.(core.RelayResponsePayloadProjectMemoryTransfer); !ok {
+		t.Fatalf("result = %#v", result)
+	} else if _, started := payload.Result.(core.ProjectMemoryTransferResultSnapshotStarted); !started {
+		t.Fatalf("result = %#v", payload.Result)
+	}
+	if got, err := os.ReadFile(filepath.Join(memory.Root, "note.md")); err != nil || string(got) != "incoming" {
+		t.Fatalf("note.md = %q, %v", got, err)
+	}
+}
 
 func requestsCodexLogin(t *testing.T, refreshed string) []byte {
 	t.Helper()
