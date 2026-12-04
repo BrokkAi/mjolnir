@@ -125,7 +125,8 @@ func TestLayeredSymlinksAndHarnessOwnedEntries(t *testing.T) {
 }
 
 func TestCanonicalHomeSourcesCoverAllHarnesses(t *testing.T) {
-	home, xdg := "/users/alice", "/other/config"
+	temp := t.TempDir()
+	home, xdg := filepath.Join(temp, "users/alice"), filepath.Join(temp, "other/config")
 	relative := "relative"
 	for _, kind := range HarnessKindAll {
 		sources := CanonicalSkillSourcesIn(kind, &home, &xdg)
