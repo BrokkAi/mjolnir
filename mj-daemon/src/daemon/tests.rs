@@ -19401,6 +19401,15 @@ async fn archive_missing_repository_preserves_recovery_archive() {
     std::fs::create_dir(&source).unwrap();
     assert!(state.archive_stopped_session(id.into()).await.is_err());
     assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    std::fs::remove_dir(&source).unwrap();
+    let unrelated = mj_controller::controller::test_support::committed_repository();
+    std::fs::rename(unrelated.path(), &source).unwrap();
+    assert!(state.archive_stopped_session(id.into()).await.is_err());
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    let saved = Controller::load().unwrap();
+    let error = saved.state.sessions[id].last_error.as_deref().unwrap();
+    assert!(error.contains(&format!("mj/{id}")));
+    assert!(error.contains("explicitly destroy"));
 }
 
 #[cfg(unix)]

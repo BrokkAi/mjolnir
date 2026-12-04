@@ -45,8 +45,8 @@ impl PreparedManagedCheckout {
 }
 
 impl Controller {
-    /// Keep recovery data when the repository and checkout that would hold
-    /// the session branch are both gone. Run under archive lifecycle ownership.
+    /// Keep recovery data when neither the checkout nor its retained branch
+    /// can hold the session's work. Run under archive lifecycle ownership.
     pub fn guard_stopped_archive_recovery(
         &mut self,
         session_id: &str,
@@ -65,12 +65,14 @@ impl Controller {
             path_exists_on_managed_target(executor, &worktree.target, &worktree.source_repository)?;
         if source_exists
             && resolve_git_root(&worktree.target, &worktree.source_repository, executor)?.is_some()
+            && managed_worktree_branch_exists(executor, worktree)?
         {
             return Ok(());
         }
         let message = format!(
-            "Archive kept this session and its recovery data because its source repository {} is unavailable and its managed worktree is absent. Restore the repository; automatic archive retries after daemon restart. Alternatively, explicitly destroy the session.",
-            worktree.source_repository.display()
+            "Archive kept this session and its recovery data because its managed worktree is absent and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries after daemon restart. Once its work is preserved elsewhere, you can explicitly destroy the session.",
+            worktree.source_repository.display(),
+            worktree.branch
         );
         let record = self.state.sessions.get_mut(session_id).unwrap();
         record.last_error = Some(message.clone());
@@ -3886,6 +3888,28 @@ fn managed_branch_is_merged(
     Ok(Some(refs.lines().any(containing_ref_is_not_a_session)))
 }
 
+fn managed_worktree_branch_exists(
+    executor: &impl CommandExecutor,
+    worktree: &ManagedWorktree,
+) -> Result<bool> {
+    let branch_ref = format!("refs/heads/{}", worktree.branch);
+    let output = executor.execute(&managed_git_command(
+        SshTrafficClass::Control,
+        &worktree.target,
+        &worktree.source_repository,
+        ["show-ref", "--verify", "--quiet", &branch_ref],
+        "check managed worktree branch",
+    ))?;
+    match output.status {
+        0 => Ok(true),
+        1 => Ok(false),
+        status => bail!(
+            "check managed worktree branch failed with status {status}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+    }
+}
+
 /// A ref that proves the session branch's commits live somewhere else: any
 /// branch outside `refs/heads/mj/`, including a remote-tracking branch, since
 /// work merged upstream and fetched is merged. A remote's symbolic `HEAD` is
@@ -3932,23 +3956,7 @@ pub(super) fn cleanup_managed_worktree_branch(
     {
         return Ok(());
     }
-    let branch_ref = format!("refs/heads/{}", worktree.branch);
-    let check = managed_git_command(
-        SshTrafficClass::Control,
-        &worktree.target,
-        &worktree.source_repository,
-        ["show-ref", "--verify", "--quiet", &branch_ref],
-        "check managed worktree branch",
-    );
-    let output = executor.execute(&check)?;
-    let present = match output.status {
-        0 => true,
-        1 => false,
-        status => bail!(
-            "check managed worktree branch failed with status {status}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-    };
+    let present = managed_worktree_branch_exists(executor, worktree)?;
     let delete = match branch {
         BranchDisposition::Delete => present,
         BranchDisposition::DeleteIfMerged if present => {

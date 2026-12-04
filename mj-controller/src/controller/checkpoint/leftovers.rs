@@ -259,13 +259,11 @@ const HOST_SWEEP_BACKOFF_SECONDS: [i64; 6] = [60, 120, 240, 480, 900, 1800];
 struct HostSweepBackoff {
     failures: usize,
     retry_at: DateTime<Utc>,
-    error: String,
-    missing_identity: Option<PathBuf>,
 }
 
 /// The sweep's memory of unreachable hosts, per data directory so isolated
-/// instances never share it. Rows stay in SQLite. A missing identity blocks
-/// retries until it returns; a restarted daemon tries every host once.
+/// instances never share it. It is a retry delay only: the rows themselves
+/// stay in SQLite, so a restarted daemon simply tries every host once.
 fn host_sweep_backoff()
 -> &'static std::sync::Mutex<std::collections::HashMap<(PathBuf, String), HostSweepBackoff>> {
     static LEDGER: std::sync::OnceLock<
@@ -286,21 +284,10 @@ fn host_is_backed_off(host: &str, now: DateTime<Utc>) -> bool {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&host_sweep_key(host))
-        .is_some_and(|backoff| match &backoff.missing_identity {
-            Some(path) => match path.try_exists() {
-                Ok(exists) => !exists,
-                Err(_) => backoff.retry_at > now,
-            },
-            None => backoff.retry_at > now,
-        })
+        .is_some_and(|backoff| backoff.retry_at > now)
 }
 
-fn record_host_sweep_failure(
-    host: &str,
-    now: DateTime<Utc>,
-    error: &str,
-    missing_identity: Option<PathBuf>,
-) -> bool {
+fn record_host_sweep_failure(host: &str, now: DateTime<Utc>) {
     let mut ledger = host_sweep_backoff()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -309,17 +296,11 @@ fn record_host_sweep_failure(
         .or_insert(HostSweepBackoff {
             failures: 0,
             retry_at: now,
-            error: String::new(),
-            missing_identity: None,
         });
-    let changed = backoff.error != error;
-    backoff.error = error.to_owned();
-    backoff.missing_identity = missing_identity;
     let delay =
         HOST_SWEEP_BACKOFF_SECONDS[backoff.failures.min(HOST_SWEEP_BACKOFF_SECONDS.len() - 1)];
     backoff.failures += 1;
     backoff.retry_at = now + chrono::Duration::seconds(delay);
-    changed
 }
 
 fn clear_host_sweep_backoff(host: &str) {
@@ -364,11 +345,9 @@ fn sweep_host_snapshot_group(
         if stop() {
             return swept;
         }
-        let path_key = format!("{host_key}\0{}", entry.path);
         match remove_host_cache_file(&host, &entry.path, executor) {
             Ok(bytes) => {
                 clear_host_sweep_backoff(host_key);
-                clear_host_sweep_backoff(&path_key);
                 if let Err(error) = delete_host_snapshot_cache_entry(entry.id) {
                     tracing::warn!(
                         row_id = entry.id,
@@ -381,30 +360,22 @@ fn sweep_host_snapshot_group(
                 }
             }
             Err(error) => {
+                tracing::warn!(
+                    row_id = entry.id,
+                    host = %entry.host,
+                    path = %entry.path,
+                    error = %format!("{error:#}"),
+                    "could not remove overdue host snapshot cache file; keeping row for retry"
+                );
                 if matches!(host, HostCacheTarget::Ssh(_)) {
                     if error.is::<HostCachePathFailure>() {
                         // The host answered; only this path failed. Its other
                         // rows are still worth trying.
                         clear_host_sweep_backoff(host_key);
                     } else {
-                        let detail = format!("{error:#}");
-                        let missing_identity = match &host {
-                            HostCacheTarget::Ssh(ssh) if detail.contains("Identity file") => {
-                                mj_core::ec2_records::ssh_identity_files(ssh)
-                                    .into_iter()
-                                    .find(|path| matches!(path.try_exists(), Ok(false)))
-                            }
-                            _ => None,
-                        };
-                        if record_host_sweep_failure(host_key, now, &detail, missing_identity) {
-                            tracing::warn!(row_id = entry.id, host = %entry.host, path = %entry.path, error = %detail, "could not remove overdue host snapshot cache file; keeping row for retry");
-                        }
+                        record_host_sweep_failure(host_key, now);
                         return swept;
                     }
-                }
-                let detail = format!("{error:#}");
-                if record_host_sweep_failure(&path_key, now, &detail, None) {
-                    tracing::warn!(row_id = entry.id, host = %entry.host, path = %entry.path, error = %detail, "could not remove overdue host snapshot cache file; keeping row for retry");
                 }
             }
         }
@@ -780,7 +751,6 @@ mod tests {
         slow: Option<&'static str>,
         healthy_done: std::sync::atomic::AtomicBool,
         healthy: Option<&'static str>,
-        missing_identity: bool,
     }
 
     impl SweepHosts {
@@ -826,8 +796,6 @@ mod tests {
                 stdout: Vec::new(),
                 stderr: if status == 0 {
                     Vec::new()
-                } else if self.missing_identity {
-                    b"Warning: Identity file unavailable: No such file or directory".to_vec()
                 } else {
                     b"ssh: connect to host: timed out".to_vec()
                 },
@@ -961,49 +929,6 @@ mod tests {
         assert_eq!(hosts.calls_to("a.example"), calls + 1);
         assert_eq!(sweep(recovered + chrono::Duration::seconds(60)).count, 0);
         assert_eq!(hosts.calls_to("a.example"), calls + 2);
-    }
-
-    // Hard-won: #1739: missing SSH identity retried overdue snapshots indefinitely.
-    #[test]
-    fn missing_identity_waits_for_the_key_to_return() {
-        if !in_isolated_store(
-            "missing_identity_waits_for_the_key_to_return",
-            "MJ_HOST_SWEEP_KEY_CHILD",
-        ) {
-            return;
-        }
-        clear_host_sweep_backoff_for_test();
-        let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("identity");
-        let mut locator = ssh_locator("a.example");
-        if let mj_core::targets::TargetLocator::SshBare { ssh, .. } = &mut locator {
-            ssh.ssh_args
-                .extend(["-i".into(), key.to_string_lossy().into_owned()]);
-        }
-        let now = Utc::now();
-        let host = super::super::host_cache::host_cache_key(&locator);
-        crate::database::record_host_snapshot_cache_entry(
-            "sess-key",
-            &host,
-            "sha",
-            "/cache/file",
-            &(now - chrono::Duration::hours(49)).to_rfc3339(),
-        )
-        .unwrap();
-        let hosts = SweepHosts {
-            missing_identity: true,
-            ..Default::default()
-        };
-        hosts.failing.lock().unwrap().insert("a.example".into());
-        sweep_expired_host_snapshot_cache(&hosts, now, &|| false);
-        sweep_expired_host_snapshot_cache(&hosts, now + chrono::Duration::days(1), &|| false);
-        assert_eq!(hosts.calls_to("a.example"), 1);
-        assert_eq!(rows("sess-key"), 1);
-        std::fs::write(&key, "key").unwrap();
-        hosts.failing.lock().unwrap().clear();
-        sweep_expired_host_snapshot_cache(&hosts, now + chrono::Duration::seconds(1), &|| false);
-        assert_eq!(hosts.calls_to("a.example"), 2);
-        assert_eq!(rows("sess-key"), 0);
     }
 
     /// Runs the remote command line an SSH command carries in a local `sh`, as
