@@ -24,7 +24,7 @@ import (
 var ReservedMcpServerNames = [4]string{
 	SubagentMCPServer,
 	ReviewMCPServer,
-	ClaudeMCPServer,
+	UtilMCPServer,
 	MemoryMcpServer,
 }
 

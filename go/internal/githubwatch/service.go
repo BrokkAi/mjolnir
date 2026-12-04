@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -92,6 +93,134 @@ type GithubWatchSnapshot struct {
 	Enabled bool
 	Config  core.GithubWatchConfig
 	State   core.StateState
+}
+
+// GithubSubscribeResult is the issue or pull request registered for a
+// session.
+type GithubSubscribeResult struct {
+	Owner        string `json:"owner"`
+	Repo         string `json:"repo"`
+	Number       int64  `json:"number"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	SubscribedAt string `json:"subscribed_at"`
+}
+
+// SubscribeSession hydrates the issue or pull request target names and
+// subscribes the session to what happens to it from now on, as a
+// participant. It never demotes a subscription the session already holds as
+// the item's creator.
+func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, target string) (GithubSubscribeResult, error) {
+	snapshot := host.GithubWatchSnapshot()
+	if !snapshot.Enabled {
+		return GithubSubscribeResult{}, errors.New("GitHub Watch is disabled in Mjolnir configuration.")
+	}
+	session := snapshot.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return GithubSubscribeResult{}, errors.New("session not found")
+	}
+	if session.State == core.SessionStateDestroyedWithDataLoss {
+		return GithubSubscribeResult{}, errors.New("session was destroyed")
+	}
+	if session.NoGithubEvents {
+		return GithubSubscribeResult{}, errors.New("session has --no-github-events enabled")
+	}
+	if !isSubscriptionOwner(&snapshot.State, session) {
+		return GithubSubscribeResult{}, errors.New("subagents cannot own GitHub subscriptions")
+	}
+	target = strings.TrimSpace(target)
+	normalized := target
+	if target != "" && !strings.ContainsFunc(target, func(r rune) bool { return r < '0' || r > '9' }) {
+		normalized = "#" + target
+	}
+	references := core.GithubReferences(normalized)
+	validReference := len(references) == 1 && references[0].Start == 0 && references[0].Number > 0 && func() bool {
+		suffix := normalized[len(references[0].Text):]
+		return suffix == "" ||
+			(strings.HasPrefix(asciiLowercase(references[0].Text), "https://") &&
+				(suffix[0] == '/' || suffix[0] == '?' || suffix[0] == '#') &&
+				!strings.ContainsFunc(suffix, unicode.IsSpace))
+	}()
+	if !validReference {
+		return GithubSubscribeResult{}, errors.New("expected one GitHub issue or pull request reference")
+	}
+	reference := references[0]
+	if reference.Number > math.MaxInt64 {
+		return GithubSubscribeResult{}, errors.New("GitHub item number is too large")
+	}
+	number := int64(reference.Number)
+	var owner, repo string
+	if reference.Owner != nil && reference.Repo != nil {
+		owner, repo = asciiLowercase(*reference.Owner), asciiLowercase(*reference.Repo)
+	} else {
+		repositories := sessionGithubRepositories(session)
+		if len(repositories) != 1 {
+			return GithubSubscribeResult{}, errors.New("specify owner/repo#number or a full GitHub URL when the session does not have exactly one GitHub repository")
+		}
+		owner, repo = repositories[0].Owner, repositories[0].Repo
+	}
+	type clearState struct {
+		state store.SessionClearState
+		ok    bool
+	}
+	clear, err := blockingDB(func() (clearState, error) {
+		state, ok, err := store.LoadSessionClearState(sessionID)
+		return clearState{state: state, ok: ok}, err
+	})
+	if err != nil {
+		return GithubSubscribeResult{}, err
+	}
+	if !clear.ok {
+		return GithubSubscribeResult{}, errors.New("session not found")
+	}
+	control := newPollControl(host.GithubEventsEnabled)
+	api, err := makeRepoAPI(ctx, host, &snapshot.Config, control, owner, repo, session)
+	if err != nil {
+		return GithubSubscribeResult{}, err
+	}
+	item, err := hydrateItem(ctx, api, owner, repo, number)
+	if err != nil {
+		if isGone(err) {
+			return GithubSubscribeResult{}, fmt.Errorf("GitHub issue or pull request %s/%s#%d was not found or is not accessible with Mjolnir's GitHub credentials", owner, repo, number)
+		}
+		return GithubSubscribeResult{}, err
+	}
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	subscribedAt := now
+	// A clock behind the item's creation cannot subscribe before it exists.
+	nowMs, nowOK := timestampMillis(now)
+	createdMs, createdOK := timestampMillis(item.CreatedAt)
+	if createdOK && (!nowOK || nowMs < createdMs) {
+		subscribedAt = item.CreatedAt
+	}
+	result := GithubSubscribeResult{
+		Owner:        owner,
+		Repo:         repo,
+		Number:       number,
+		Kind:         item.Kind,
+		Title:        item.Title,
+		URL:          item.URL,
+		SubscribedAt: subscribedAt,
+	}
+	reg := registration(owner, repo, session, clear.state.ClearOrdinal, item, store.GithubSubscriptionRoleParticipant, subscribedAt, nil)
+	committed, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) })
+	if err != nil {
+		return GithubSubscribeResult{}, err
+	}
+	if !committed {
+		return GithubSubscribeResult{}, errors.New("session was cleared or closed before the subscription could be saved")
+	}
+	return result, nil
+}
+
+// isSubscriptionOwner is whether session can hold GitHub subscriptions: it
+// is not destroyed, takes GitHub events, and is a primary or orchestrator
+// session.
+func isSubscriptionOwner(state *core.StateState, session *core.SessionRecord) bool {
+	return session.State != core.SessionStateDestroyedWithDataLoss &&
+		!session.NoGithubEvents &&
+		(!state.IsSubagentSession(session.ID) || isOrchestratorSubagent(state, session.ID))
 }
 
 // Run is the cancellable periodic poller; it returns once ctx is done (Rust's
@@ -354,7 +483,7 @@ func resolveSubscriptionOwner(state *core.StateState, actor string) (core.Sessio
 			return core.SessionRecord{}, false
 		}
 		session, ok := state.Sessions.Get(id)
-		if !ok || session.State == core.SessionStateDestroyedWithDataLoss || session.NoGithubEvents {
+		if !ok || !isSubscriptionOwner(state, &session) {
 			return core.SessionRecord{}, false
 		}
 		return session, true
@@ -641,9 +770,7 @@ func compareOwnerRepo(a, b ownerRepo) int {
 // has a live worker, is a primary or orchestrator session, and was not
 // started with `--no-github-events`.
 func isLiveGithubSession(state *core.StateState, session *core.SessionRecord) bool {
-	return session.State.HasLiveWorker() &&
-		!(state.IsSubagentSession(session.ID) && !isOrchestratorSubagent(state, session.ID)) &&
-		!session.NoGithubEvents
+	return session.State.HasLiveWorker() && isSubscriptionOwner(state, session)
 }
 
 // sessionsByGithubRepo is the live primary and orchestrator sessions of each
