@@ -46,12 +46,13 @@ pub(crate) async fn handle_request(
                         budget_serialize_us = 0u64,
                         journal_sync_us = 0u64,
                         snapshot_persist_us = 0u64,
-                        journal_syncs = counters.journal_syncs,
-                        snapshot_syncs = counters.snapshot_syncs,
-                        acknowledge_snapshot_syncs = counters.acknowledge_snapshot_syncs,
-                        drain_mailbox_syncs = counters.drain_mailbox_syncs,
-                        ack_mailbox_syncs = counters.ack_mailbox_syncs,
-                        agent_message_chunk_syncs = counters.agent_message_chunk_syncs,
+                        journal_appends = counters.journal_appends,
+                        snapshot_persists = counters.snapshot_persists,
+                        segment_seals = counters.segment_seals,
+                        acknowledge_snapshot_persists = counters.acknowledge_snapshot_persists,
+                        drain_mailbox_persists = counters.drain_mailbox_persists,
+                        ack_mailbox_persists = counters.ack_mailbox_persists,
+                        agent_message_chunk_appends = counters.agent_message_chunk_appends,
                         "relay request timing"
                     );
                 };
@@ -74,6 +75,7 @@ pub(crate) async fn handle_request(
                 let before = guard.timing;
                 let response = guard.handle(envelope);
                 let after = guard.timing;
+                drop(guard);
                 let total_us = started.elapsed().as_micros() as u64;
                 let error = matches!(response.body, RelayResponseBody::Error { .. });
                 macro_rules! log_timing {
@@ -89,12 +91,13 @@ pub(crate) async fn handle_request(
                                 (after.journal_sync_us - before.journal_sync_us) as u64,
                             snapshot_persist_us =
                                 (after.snapshot_persist_us - before.snapshot_persist_us) as u64,
-                            journal_syncs = after.journal_syncs,
-                            snapshot_syncs = after.snapshot_syncs,
-                            acknowledge_snapshot_syncs = after.acknowledge_snapshot_syncs,
-                            drain_mailbox_syncs = after.drain_mailbox_syncs,
-                            ack_mailbox_syncs = after.ack_mailbox_syncs,
-                            agent_message_chunk_syncs = after.agent_message_chunk_syncs,
+                            journal_appends = after.journal_appends,
+                            snapshot_persists = after.snapshot_persists,
+                            segment_seals = after.segment_seals,
+                            acknowledge_snapshot_persists = after.acknowledge_snapshot_persists,
+                            drain_mailbox_persists = after.drain_mailbox_persists,
+                            ack_mailbox_persists = after.ack_mailbox_persists,
+                            agent_message_chunk_appends = after.agent_message_chunk_appends,
                             error,
                             "relay request timing"
                         );
@@ -130,6 +133,7 @@ pub(crate) async fn handle_request(
             if guard.journal_generation() == generation {
                 guard.remember_replay_cursor(&response);
             }
+            drop(guard);
             log_deferred!(false);
             return Ok(response);
         }
@@ -140,6 +144,7 @@ pub(crate) async fn handle_request(
             counters = guard.timing;
             if guard.journal_generation() == generation {
                 // The journal never moved, so this really is the answer.
+                drop(guard);
                 log_deferred!(true);
                 return Ok(response);
             }

@@ -10243,19 +10243,22 @@ fn mailbox_fixture_event(key: &str, wake: bool) -> mj_core::mailbox::MailboxEven
 }
 
 #[test]
-fn relay_timing_sync_counters_track_mailbox_chunks_and_acknowledgements() {
+fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements() {
     let root = tempfile::tempdir().unwrap();
     let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
     let before = relay.timing;
     let (_, count, _) = request_mailbox_drain_for_test(&mut relay, "empty");
     assert_eq!(count, 0);
-    assert_eq!(relay.timing.drain_mailbox_syncs, before.drain_mailbox_syncs);
+    assert_eq!(
+        relay.timing.drain_mailbox_persists,
+        before.drain_mailbox_persists
+    );
     relay
         .record_session_update(agent_text_chunk("chunk"))
         .unwrap();
     assert_eq!(
-        relay.timing.agent_message_chunk_syncs,
-        before.agent_message_chunk_syncs + 1
+        relay.timing.agent_message_chunk_appends,
+        before.agent_message_chunk_appends + 1
     );
     submit_relay(
         &mut relay,
@@ -10266,9 +10269,9 @@ fn relay_timing_sync_counters_track_mailbox_chunks_and_acknowledgements() {
     );
     let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "drain");
     assert_eq!(count, 1);
-    assert!(relay.timing.drain_mailbox_syncs > before.drain_mailbox_syncs);
+    assert!(relay.timing.drain_mailbox_persists > before.drain_mailbox_persists);
     acknowledge_mailbox_for_test(&mut relay, "ack-mailbox", &lease.unwrap());
-    assert!(relay.timing.ack_mailbox_syncs > before.ack_mailbox_syncs);
+    assert!(relay.timing.ack_mailbox_persists > before.ack_mailbox_persists);
     let ordinal = relay.snapshot.latest_ordinal;
     let digest = relay.snapshot.latest_digest.clone();
     let response = relay.handle(relay_request(
@@ -10280,8 +10283,8 @@ fn relay_timing_sync_counters_track_mailbox_chunks_and_acknowledgements() {
     ));
     assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
     assert_eq!(
-        relay.timing.acknowledge_snapshot_syncs,
-        before.acknowledge_snapshot_syncs + 1
+        relay.timing.acknowledge_snapshot_persists,
+        before.acknowledge_snapshot_persists + 1
     );
 }
 

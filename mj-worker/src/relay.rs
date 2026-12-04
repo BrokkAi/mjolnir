@@ -594,17 +594,20 @@ pub struct DurableRelay {
 }
 
 #[derive(Default, Clone, Copy)]
+/// Counts persistence calls, not individual sync syscalls. On Unix each snapshot
+/// persist syncs file and directory; each fresh journal append also syncs its directory.
 pub(crate) struct RelayTiming {
     pub(crate) stage_clone_us: u128,
     pub(crate) budget_serialize_us: u128,
     pub(crate) journal_sync_us: u128,
     pub(crate) snapshot_persist_us: u128,
-    pub(crate) journal_syncs: u64,
-    pub(crate) snapshot_syncs: u64,
-    pub(crate) acknowledge_snapshot_syncs: u64,
-    pub(crate) drain_mailbox_syncs: u64,
-    pub(crate) ack_mailbox_syncs: u64,
-    pub(crate) agent_message_chunk_syncs: u64,
+    pub(crate) journal_appends: u64,
+    pub(crate) snapshot_persists: u64,
+    pub(crate) segment_seals: u64,
+    pub(crate) acknowledge_snapshot_persists: u64,
+    pub(crate) drain_mailbox_persists: u64,
+    pub(crate) ack_mailbox_persists: u64,
+    pub(crate) agent_message_chunk_appends: u64,
 }
 
 impl DurableRelay {

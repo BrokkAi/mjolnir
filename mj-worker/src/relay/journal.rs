@@ -787,10 +787,10 @@ impl DurableRelay {
         let committed = self.commit_journal_append(&journal, &path, ordinal, &encoded);
         self.timing.journal_sync_us += start.elapsed().as_micros();
         committed?;
-        self.timing.journal_syncs += 1;
+        self.timing.journal_appends += 1;
         if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
         {
-            self.timing.agent_message_chunk_syncs += 1;
+            self.timing.agent_message_chunk_appends += 1;
         }
         mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
 
@@ -1159,7 +1159,7 @@ impl DurableRelay {
         let result = persist_relay_snapshot(&self.root, &self.snapshot);
         self.timing.snapshot_persist_us += start.elapsed().as_micros();
         result?;
-        self.timing.snapshot_syncs += 1;
+        self.timing.snapshot_persists += 1;
         self.unpersisted_journal_bytes = 0;
         Ok(())
     }
@@ -1185,7 +1185,7 @@ impl DurableRelay {
         let result = persist_relay_snapshot(&self.root, &next_snapshot);
         self.timing.snapshot_persist_us += start.elapsed().as_micros();
         result?;
-        self.timing.snapshot_syncs += 1;
+        self.timing.snapshot_persists += 1;
         self.snapshot = next_snapshot;
         self.checkpoint_mailbox_text = None;
         self.unpersisted_journal_bytes = 0;
@@ -1211,7 +1211,9 @@ impl DurableRelay {
         // Sealing moves the active segment's events into a new file, so any
         // replay plan already captured stops describing the journal here.
         self.invalidate_replay_plans();
-        seal_active_relay_segment(&journal, &mut self.journal_spans[index])
+        seal_active_relay_segment(&journal, &mut self.journal_spans[index])?;
+        self.timing.segment_seals += 1;
+        Ok(())
     }
 
     fn record_journal_append(&mut self, active: &Path, event: &RelayEvent) {

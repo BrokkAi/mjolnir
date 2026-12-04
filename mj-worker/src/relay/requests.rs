@@ -67,14 +67,17 @@ impl DurableRelay {
                 "could not journal writes held behind a checkpoint barrier: {error:#}"
             );
         }
-        let syncs = self.timing.journal_syncs - before.journal_syncs + self.timing.snapshot_syncs
-            - before.snapshot_syncs;
+        let persists = self.timing.journal_appends - before.journal_appends
+            + self.timing.snapshot_persists
+            - before.snapshot_persists
+            + self.timing.segment_seals
+            - before.segment_seals;
         match method {
-            "drain_mailbox" => self.timing.drain_mailbox_syncs += syncs,
-            "ack_mailbox" => self.timing.ack_mailbox_syncs += syncs,
+            "drain_mailbox" => self.timing.drain_mailbox_persists += persists,
+            "ack_mailbox" => self.timing.ack_mailbox_persists += persists,
             "acknowledge" => {
-                self.timing.acknowledge_snapshot_syncs +=
-                    self.timing.snapshot_syncs - before.snapshot_syncs;
+                self.timing.acknowledge_snapshot_persists +=
+                    self.timing.snapshot_persists - before.snapshot_persists;
             }
             _ => {}
         }

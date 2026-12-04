@@ -139,7 +139,6 @@ fn run_hook_with_timeout(
     timeout: Duration,
 ) -> Result<()> {
     let start = Instant::now();
-    let deadline = start + timeout;
     let mut timing = HookTiming {
         ts_ms: mj_core::clock::epoch_millis(),
         hook_event,
@@ -195,7 +194,7 @@ fn run_hook_with_timeout(
                 fully_idle: hook_input.fully_idle,
                 termination_reason: hook_input.termination_reason,
             },
-            deadline,
+            Instant::now() + timeout,
             &mut timing.drain_connect_us,
             &mut timing.drain_rpc_us,
         ) {
@@ -239,7 +238,7 @@ fn run_hook_with_timeout(
         hook_event,
         conversation_id,
         initial_num_steps,
-        deadline,
+        Instant::now() + timeout,
         &mut timing.drain_connect_us,
         &mut timing.drain_rpc_us,
     ) {
@@ -271,7 +270,7 @@ fn run_hook_with_timeout(
             if let Err(error) = acknowledge(
                 socket,
                 &lease_id,
-                deadline,
+                Instant::now() + timeout,
                 &mut timing.ack_connect_us,
                 &mut timing.ack_rpc_us,
             ) {
@@ -404,6 +403,40 @@ fn is_timeout(error: &anyhow::Error) -> bool {
 }
 
 #[cfg(unix)]
+struct DeadlineStream<'a> {
+    stream: &'a mut std::os::unix::net::UnixStream,
+    deadline: Instant,
+}
+
+#[cfg(unix)]
+impl DeadlineStream<'_> {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        remaining(self.deadline)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::TimedOut, error))
+    }
+}
+
+#[cfg(unix)]
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+#[cfg(unix)]
 fn send_request(
     socket: &Path,
     request: mj_core::relay::RelayRequest,
@@ -414,13 +447,17 @@ fn send_request(
     let request_id = mj_core::state::new_session_id()?;
     remaining(deadline)?;
     let connect = Instant::now();
+    // The shared connect helper is blocking; its elapsed time is recorded here.
     let stream = mj_core::local_sockets::connect_unix_stream(socket)
         .with_context(|| format!("connect to worker control socket {}", socket.display()));
     *connect_us = Some(connect.elapsed().as_micros());
     let mut stream = stream?;
     let rpc = Instant::now();
     let result = (|| {
-        stream.set_write_timeout(Some(remaining(deadline)?))?;
+        let mut stream = DeadlineStream {
+            stream: &mut stream,
+            deadline,
+        };
         let envelope = mj_core::relay::RelayRequestEnvelope {
             request_id: request_id.clone(),
             protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
@@ -429,7 +466,6 @@ fn send_request(
         serde_json::to_writer(&mut stream, &envelope)?;
         stream.write_all(b"\n")?;
 
-        stream.set_read_timeout(Some(remaining(deadline)?))?;
         let mut reader = std::io::BufReader::new(stream);
         let mut line = Vec::new();
         let (read, complete) = mj_core::relay::read_bounded_line(
@@ -607,31 +643,32 @@ mod tests {
 
     #[test]
     fn mailbox_hook_timing_timeout_fails_open() {
-        struct SlowInput(usize, Duration);
-        impl Read for SlowInput {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                if self.0 == 0 {
-                    std::thread::sleep(self.1 + Duration::from_millis(10));
-                }
-                let count = buffer.len().min(2 - self.0);
-                buffer[..count].copy_from_slice(&b"{}"[self.0..self.0 + count]);
-                self.0 += count;
-                Ok(count)
-            }
-        }
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            for _ in 0..10 {
+                if stream.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
         let mut output = Vec::new();
         let timeout = Duration::from_millis(20);
         run_hook_with_timeout(
             &socket,
             "PostToolBatch",
             HookOutputFormat::Standard,
-            SlowInput(0, timeout),
+            b"{}".as_slice(),
             &mut output,
             timeout,
         )
         .unwrap();
+        server.join().unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
             json!({})
@@ -641,8 +678,107 @@ mod tests {
         )
         .unwrap();
         assert_eq!(record["outcome"], "timeout");
-        assert!(record["drain_connect_us"].is_null());
+        assert!(record["drain_connect_us"].is_number());
+        assert!(record["drain_rpc_us"].is_number());
         assert!(record["total_us"].as_u64().unwrap() >= timeout.as_micros() as u64);
+    }
+
+    #[test]
+    fn mailbox_hook_slow_input_and_output_do_not_consume_rpc_deadlines() {
+        struct SlowInput {
+            inner: std::io::Cursor<&'static [u8]>,
+            delayed: bool,
+        }
+        impl Read for SlowInput {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if !self.delayed {
+                    self.delayed = true;
+                    std::thread::sleep(Duration::from_millis(550));
+                }
+                self.inner.read(buffer)
+            }
+        }
+        struct SlowOutput(Vec<u8>);
+        impl Write for SlowOutput {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                std::thread::sleep(Duration::from_millis(550));
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            for payload in [
+                RelayResponsePayload::MailboxDrained {
+                    lease_id: Some("lease".into()),
+                    text: Some("message".into()),
+                    count: 1,
+                    contexts: Vec::new(),
+                },
+                RelayResponsePayload::MailboxAcknowledged { acknowledged: true },
+            ] {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(1))
+                        }
+                        Err(error) => panic!("waiting for hook request: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+                if matches!(request.request, RelayRequest::DrainMailbox { .. }) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                serde_json::to_writer(
+                    &mut stream,
+                    &RelayResponseEnvelope {
+                        request_id: request.request_id,
+                        protocol_version: request.protocol_version,
+                        body: RelayResponseBody::Ok { payload },
+                    },
+                )
+                .unwrap();
+                stream.write_all(b"\n").unwrap();
+            }
+        });
+        let mut output = SlowOutput(Vec::new());
+        run_hook_with_timeout(
+            &socket,
+            "PostToolBatch",
+            HookOutputFormat::Standard,
+            SlowInput {
+                inner: std::io::Cursor::new(b"{}"),
+                delayed: false,
+            },
+            &mut output,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        server.join().unwrap();
+        let output: serde_json::Value = serde_json::from_slice(&output.0).unwrap();
+        assert_eq!(output["hookSpecificOutput"]["additionalContext"], "message");
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("mailbox-hook-timing.jsonl")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["outcome"], "delivered");
+        assert!(record["ack_rpc_us"].is_number());
     }
 
     // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
