@@ -4145,6 +4145,27 @@ PRAGMA user_version=171;"#)?;
             PRAGMA user_version={SPAWN_WORKTREE_REVISION};"))?;
         transaction.commit()?;
     }
+    // Revision 177 is compatible: old explicit-column writers preserve this column.
+    if version < 177 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        let add_column = if super::legacy_schema::table_has_column(
+            &transaction,
+            "turn_review_state",
+            "review_chains",
+        )? {
+            ""
+        } else {
+            "ALTER TABLE turn_review_state ADD COLUMN review_chains TEXT;"
+        };
+        transaction.execute_batch(&format!(
+            "{add_column}
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (177, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=177;"
+        ))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9150,8 +9171,9 @@ mod reader_tests {
         state.ensure_supported_by(175).unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, SPAWN_WORKTREE_REVISION);
+        assert_eq!(state.revision, SCHEMA_VERSION);
         assert!(state.ensure_supported_by(175).is_err());
+        state.ensure_supported_by(SPAWN_WORKTREE_REVISION).unwrap();
         state.ensure_supported_by(SCHEMA_VERSION).unwrap();
         let json: String = connection
             .query_row(

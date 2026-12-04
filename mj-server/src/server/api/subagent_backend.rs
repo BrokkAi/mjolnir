@@ -594,6 +594,15 @@ pub trait SubagentBackend: Send + Sync {
         Box::pin(async {})
     }
 
+    fn submit_human_prompt_with_id(
+        &self,
+        session_id: String,
+        text: String,
+        command_id: Option<String>,
+    ) -> BoxFuture<'_, AnyResult<u64>> {
+        self.prompt_with_id(session_id, text, command_id)
+    }
+
     /// Submit under a producer-owned identity, preserving the receipt on retries.
     fn prompt_with_id(
         &self,

@@ -56,24 +56,19 @@ impl TerminalOperations for RuntimeState {
                 .wait_for_session(&session_id, Duration::from_secs(5))
                 .await?;
             let session_id = session.session_id().to_owned();
-            // History is written before the session sees the prompt; see
-            // `record_user_prompt`.
-            if let Some(text) = history {
-                let history_id = session_id.clone();
-                let history_command = command_id.clone();
-                if let Err(error) = blocking(move || {
-                    mj_controller::database::record_user_prompt(
-                        &history_id,
-                        &history_command,
-                        &text,
+            let ordinal = match command {
+                RelayCommand::Prompt { prompt } => {
+                    self.submit_human_prompt(
+                        &session_id,
+                        &session.client(),
+                        command_id,
+                        prompt,
+                        history,
                     )
-                })
-                .await
-                {
-                    tracing::warn!(%error, "prompt history could not be stored");
+                    .await?
                 }
-            }
-            let ordinal = session.submit(command_id, command).await?;
+                command => session.submit(command_id, command).await?,
+            };
             if let Some(expected) = inherited_draft {
                 let persisted_id = session_id.clone();
                 let persisted_expected = expected.clone();
