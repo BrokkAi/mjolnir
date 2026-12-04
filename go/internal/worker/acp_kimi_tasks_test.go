@@ -40,7 +40,7 @@ func parseComplete(bytes []byte, path string) (TaskTracker, uint64, error) {
 		return TaskTracker{}, 0, err
 	}
 	for _, line := range lines {
-		if err := parseLine(&tracker, line.line, line.number, path); err != nil {
+		if err := parseLine(&tracker, line.line, line.number, path, &turnChanges{}); err != nil {
 			return TaskTracker{}, 0, err
 		}
 		lineCount = line.number + 1
@@ -581,4 +581,317 @@ func TestFollowerDetectsTruncationAndReplacement(t *testing.T) {
 	if _, ok := kimiRefresh(t, follower).(KimiWireRefreshRescanRequired); !ok {
 		t.Fatal("the replacement was not detected")
 	}
+}
+
+// kimiRecords is Rust's slice of json! records.
+func kimiRecords(t *testing.T, texts ...string) []any {
+	t.Helper()
+	records := make([]any, 0, len(texts))
+	for _, text := range texts {
+		records = append(records, acpFeaturesJSON(t, text))
+	}
+	return records
+}
+
+func kimiCurrentTurn(t *testing.T, follower *KimiWireFollower, what string) KimiNativeTurn {
+	t.Helper()
+	turn := follower.CurrentTurn()
+	if turn == nil {
+		t.Fatalf("no current turn: %s", what)
+	}
+	return *turn
+}
+
+func kimiAssertBatch(t *testing.T, follower *KimiWireFollower, want []KimiNativeTurn) {
+	t.Helper()
+	if got := follower.TakeTurnBatch(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("batch %#v\nwant %#v", got, want)
+	}
+}
+
+// The record order #1705 reports: the prompt's turn ends, its prompt
+// completes, and Kimi's own notification turn opens and later ends.
+func TestCurrentTurnReportsTheIssueTurnSequenceAndItsNotificationSuccessor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_0","turnId":0,"time":1000}`,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":5,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}`,
+		`{"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","durationMs":2,"time":1002}`,
+		`{"type":"prompt.completed","agentId":"main","promptId":"msg_0","reason":"completed","time":1003}`))
+	follower := kimiOpen(t, path)
+	turn := kimiCurrentTurn(t, follower, "the prompt turn")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(0)) || turn.StartedAtMs != 1000 || !turn.Ended || turn.Failed || turn.Diagnostic != nil {
+		t.Fatalf("turn %#v", turn)
+	}
+	if !turn.Baseline {
+		t.Fatal("a complete scan materialized this turn")
+	}
+	if turn.Notification {
+		t.Fatal("the prompt turn is not a notification")
+	}
+	if usage := follower.TurnUsageSince(1000); usage == nil || usage.OutputTokens != 5 {
+		t.Fatalf("usage attribution is unchanged: %#v", usage)
+	}
+	// The baseline scan reports its turn.
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+
+	// The notification opener carries the origin that tells the relay this
+	// turn is Kimi's own, not one of Mjolnir's prompts.
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-r5ae","status":"completed","notificationId":"task:bash-r5ae:completed"},"trigger":"notify","promptId":"task:bash-r5ae:completed","turnId":1,"time":1019}`))
+	kimiRefresh(t, follower)
+	turn = kimiCurrentTurn(t, follower, "the notification turn")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(1)) || turn.StartedAtMs != 1019 || turn.Ended || !turn.Notification {
+		t.Fatalf("turn %#v", turn)
+	}
+	if turn.Baseline {
+		t.Fatal("an incremental append opened this turn")
+	}
+	if follower.TurnUsageSince(1019) != nil {
+		t.Fatal("no usage yet")
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":7,"output":3,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1030}`,
+		`{"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"message":"quota exhausted"},"time":1031}`,
+		`{"type":"prompt.completed","agentId":"main","promptId":"task:bash-r5ae:completed","reason":"failed","time":1032}`))
+	kimiRefresh(t, follower)
+	turn = kimiCurrentTurn(t, follower, "the failed notification turn")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(1)) || !turn.Ended || !turn.Failed || turn.Diagnostic == nil || turn.Diagnostic.Message != "quota exhausted" {
+		t.Fatalf("turn %#v", turn)
+	}
+	if usage := follower.TurnUsageSince(1019); usage == nil || usage.OutputTokens != 3 {
+		t.Fatalf("usage %#v", usage)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+
+	// `failed` stays true even when the closing record carries no error this
+	// build can parse.
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":2,"time":1040}`,
+		`{"type":"turn.ended","agentId":"main","turnId":2,"reason":"failed","time":1041}`))
+	kimiRefresh(t, follower)
+	turn = kimiCurrentTurn(t, follower, "the unparsed failure")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(2)) || !turn.Ended || !turn.Failed || turn.Diagnostic != nil {
+		t.Fatalf("turn %#v", turn)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+}
+
+// One append can close a notification turn and open the wake prompt it
+// deferred. Both must be reported together so a relay can settle the old
+// turn and start the new one under one lock hold, before the queue is
+// promoted.
+func TestBatchKeepsTheEndedTurnBeforeItsDeferredWakeSuccessor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	follower := kimiOpen(t, path)
+	if follower.CurrentTurn() != nil || len(follower.TakeTurnBatch()) != 0 {
+		t.Fatal("an empty stream has no turn")
+	}
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-681xsupq","status":"completed","notificationId":"task:bash-681xsupq:completed"},"trigger":"notify","promptId":"task:bash-681xsupq:completed","turnId":1,"time":1000}`))
+	kimiRefresh(t, follower)
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","durationMs":8025,"time":1005}`,
+		`{"type":"prompt.completed","agentId":"main","promptId":"task:bash-681xsupq:completed","reason":"completed","time":1006}`,
+		// The wake prompt Kimi deferred, now running as an ordinary user
+		// turn.
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"trigger":"normal","promptId":"msg_wake","turnId":2,"time":1007}`))
+	kimiRefresh(t, follower)
+	batch := follower.TakeTurnBatch()
+	if len(batch) != 2 {
+		t.Fatalf("the replaced turn is preserved before its successor: %#v", batch)
+	}
+	settled := batch[0]
+	if !reflect.DeepEqual(settled.ID, KimiNativeTurnNumber(1)) || settled.StartedAtMs != 1000 || !settled.Ended ||
+		settled.Failed || settled.Diagnostic != nil || !settled.Notification || settled.Baseline {
+		t.Fatalf("settled %#v", settled)
+	}
+	current := batch[1]
+	if !reflect.DeepEqual(current.ID, KimiNativeTurnNumber(2)) || current.StartedAtMs != 1007 || current.Ended || current.Notification {
+		t.Fatalf("current %#v", current)
+	}
+	if settled.IsSameTurn(&current) {
+		t.Fatal("two turns")
+	}
+	if got := kimiCurrentTurn(t, follower, "the wake turn"); !reflect.DeepEqual(got, current) {
+		t.Fatalf("current turn %#v", got)
+	}
+
+	// A poll with no new records reports no change.
+	kimiRefresh(t, follower)
+	if len(follower.TakeTurnBatch()) != 0 {
+		t.Fatal("no change")
+	}
+	if got := kimiCurrentTurn(t, follower, "still the wake turn"); !reflect.DeepEqual(got.ID, KimiNativeTurnNumber(2)) {
+		t.Fatalf("current %#v", got)
+	}
+
+	// A second settle-then-start batch behaves the same way.
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.ended","agentId":"main","turnId":2,"reason":"completed","time":1010}`,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":3,"time":1011}`))
+	kimiRefresh(t, follower)
+	batch = follower.TakeTurnBatch()
+	if len(batch) != 2 || !reflect.DeepEqual(batch[0].ID, KimiNativeTurnNumber(2)) || !batch[0].Ended ||
+		!reflect.DeepEqual(batch[1].ID, KimiNativeTurnNumber(3)) || batch[1].Ended {
+		t.Fatalf("batch %#v", batch)
+	}
+}
+
+// A turn that opens and closes between two polls is still reported, and
+// stays current until a newer opener replaces it so a consumer can settle it
+// exactly once.
+func TestTurnOpenedAndClosedBetweenPollsIsReportedUntilReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	follower := kimiOpen(t, path)
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","turnId":7,"time":2000}`,
+		`{"type":"turn.ended","agentId":"main","turnId":7,"reason":"completed","time":2001}`))
+	kimiRefresh(t, follower)
+	turn := kimiCurrentTurn(t, follower, "the between-polls turn")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(7)) || !turn.Ended || turn.Baseline {
+		t.Fatalf("turn %#v", turn)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+
+	kimiRefresh(t, follower)
+	again := kimiCurrentTurn(t, follower, "the retained turn")
+	if !reflect.DeepEqual(again.ID, KimiNativeTurnNumber(7)) || !again.Ended {
+		t.Fatalf("the ended turn stays current across polls: %#v", again)
+	}
+	if len(follower.TakeTurnBatch()) != 0 {
+		t.Fatal("no change")
+	}
+
+	// The ended turn was already reported, so its later replacement does
+	// not settle it a second time.
+	kimiAppendLines(t, path, kimiRecords(t, `{"type":"turn.prompt","agentId":"main","turnId":8,"time":2010}`))
+	kimiRefresh(t, follower)
+	batch := follower.TakeTurnBatch()
+	if len(batch) != 1 || !reflect.DeepEqual(batch[0].ID, KimiNativeTurnNumber(8)) || batch[0].Ended {
+		t.Fatalf("batch %#v", batch)
+	}
+	if got := kimiCurrentTurn(t, follower, "the replacement"); !reflect.DeepEqual(got.ID, KimiNativeTurnNumber(8)) {
+		t.Fatalf("current %#v", got)
+	}
+}
+
+func TestBaselineMarksScanHistoryAndPreservesALiveTurnAcrossRescan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","turnId":0,"time":100}`,
+		`{"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":101}`))
+	follower := kimiOpen(t, path)
+	if !kimiCurrentTurn(t, follower, "history").Baseline {
+		t.Fatal("the scanned turn is baseline")
+	}
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	kimiAppendLines(t, path, kimiRecords(t, `{"type":"turn.prompt","agentId":"main","turnId":1,"time":200}`))
+	kimiRefresh(t, follower)
+	if kimiCurrentTurn(t, follower, "live").Baseline {
+		t.Fatal("an appended turn is live")
+	}
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	// A rescan preserves the live provenance of a turn it has seen open.
+	if _, err := follower.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	if kimiCurrentTurn(t, follower, "rescanned").Baseline {
+		t.Fatal("the rescan kept the live provenance")
+	}
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","time":201}`,
+		`{"type":"turn.prompt","agentId":"main","turnId":2,"time":202}`))
+	kimiRefresh(t, follower)
+	batch := follower.TakeTurnBatch()
+	if len(batch) != 2 || !reflect.DeepEqual(batch[0].ID, KimiNativeTurnNumber(1)) || !batch[0].Ended ||
+		!reflect.DeepEqual(batch[1].ID, KimiNativeTurnNumber(2)) || batch[1].Baseline {
+		t.Fatalf("batch %#v", batch)
+	}
+
+	// A different turn materialized by a complete scan is history again.
+	kimiAppendJSONL(t, path, kimiRecords(t, `{"type":"turn.prompt","agentId":"main","turnId":9,"time":300}`))
+	if _, err := follower.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	turn := kimiCurrentTurn(t, follower, "the new history")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(9)) || !turn.Baseline {
+		t.Fatalf("turn %#v", turn)
+	}
+	batch = follower.TakeTurnBatch()
+	if len(batch) != 1 || !batch[0].Baseline {
+		t.Fatalf("batch %#v", batch)
+	}
+}
+
+func TestATurnWithoutATurnIDUsesItsOpenerTimeAsIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","input":[],"origin":{"kind":"user"},"time":2000}`,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":2001}`,
+		`{"type":"turn.ended","turnId":1,"reason":"completed","durationMs":1,"time":2002}`))
+	follower := kimiOpen(t, path)
+	first := kimiCurrentTurn(t, follower, "the first turn")
+	if first.ID != nil {
+		t.Fatalf("the closing record's id is not the opener's: %#v", first.ID)
+	}
+	if first.StartedAtMs != 2000 || !first.Ended || !first.Baseline {
+		t.Fatalf("first %#v", first)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{first})
+
+	kimiAppendLines(t, path, kimiRecords(t, `{"type":"turn.prompt","input":[],"origin":{"kind":"user"},"time":3000}`))
+	kimiRefresh(t, follower)
+	second := kimiCurrentTurn(t, follower, "the second turn")
+	if second.ID != nil || second.StartedAtMs != 3000 || first.IsSameTurn(&second) {
+		t.Fatalf("second %#v", second)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{second})
+}
+
+func TestRepeatedStringTurnIDKeepsTheTurnAndMergesTheNotification(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.started","agentId":"main","turnId":"turn-a","time":100}`,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":5,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":101}`,
+		// A later opener for the same turn adds the notification origin the
+		// first record did not carry.
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-r5ae"},"trigger":"notify","promptId":"task:bash-r5ae:completed","turnId":"turn-a","time":102}`))
+	follower := kimiOpen(t, path)
+	turn := kimiCurrentTurn(t, follower, "the string turn")
+	if !reflect.DeepEqual(turn.ID, KimiNativeTurnText("turn-a")) {
+		t.Fatalf("id %#v", turn.ID)
+	}
+	if turn.StartedAtMs != 100 {
+		t.Fatalf("the repeated opener does not restart it: %d", turn.StartedAtMs)
+	}
+	if turn.Ended || !turn.Notification {
+		t.Fatalf("turn %#v", turn)
+	}
+	if usage := follower.TurnUsageSince(100); usage == nil || usage.OutputTokens != 5 {
+		t.Fatalf("usage %#v", usage)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
 }

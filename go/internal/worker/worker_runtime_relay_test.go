@@ -43,6 +43,7 @@ import (
 	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go"
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BurntSushi/toml"
 
@@ -10778,4 +10779,401 @@ func TestDeliverDecodesUploadedTreeBeforeBusyCheck(t *testing.T) {
 	}
 	client.Close()
 	runtimeRelayJoinOk(t, serverTask, "serve the project memory connection")
+}
+
+// kimiWireRuntimeFixture is a Kimi home whose session index points at one
+// empty main-agent wire stream; it returns the home and the wire.
+func kimiWireRuntimeFixture(t *testing.T, temp string) (string, string) {
+	t.Helper()
+	home, _, wire := runtimeRelayKimiSession(t, temp)
+	runtimeRelayWriteFile(t, wire, nil)
+	return home, wire
+}
+
+func appendKimiRuntimeWire(t *testing.T, wire string, records ...any) {
+	t.Helper()
+	file, err := os.OpenFile(wire, os.O_APPEND|os.O_WRONLY, 0)
+	runtimeRelayMust(t, err)
+	defer file.Close()
+	_, err = file.Write(runtimeRelayJSONLines(t, records...))
+	runtimeRelayMust(t, err)
+}
+
+// kimiWirePromptTurn is a normal agent turn, as a prompt of ours opens it.
+func kimiWirePromptTurn(turnID uint64, time int64) any {
+	return jsonvalue.Object{
+		{Key: "type", Value: "turn.prompt"},
+		{Key: "agentId", Value: "main"},
+		{Key: "turnId", Value: turnID},
+		{Key: "trigger", Value: "normal"},
+		{Key: "origin", Value: jsonvalue.Object{{Key: "kind", Value: "user"}}},
+		{Key: "time", Value: time},
+	}
+}
+
+// kimiWireNotificationTurn is Kimi's own notification turn, which no ACP
+// prompt owns.
+func kimiWireNotificationTurn(turnID uint64, time int64) any {
+	return jsonvalue.Object{
+		{Key: "type", Value: "turn.prompt"},
+		{Key: "agentId", Value: "main"},
+		{Key: "turnId", Value: turnID},
+		{Key: "trigger", Value: "notify"},
+		{Key: "origin", Value: jsonvalue.Object{
+			{Key: "kind", Value: "task"},
+			{Key: "taskId", Value: "bash-wire"},
+			{Key: "status", Value: "completed"},
+			{Key: "notificationId", Value: "task:bash-wire:completed"},
+		}},
+		{Key: "time", Value: time},
+	}
+}
+
+func kimiWireTurnEnd(turnID uint64, failed bool, time int64) any {
+	if failed {
+		return jsonvalue.Object{
+			{Key: "type", Value: "turn.ended"},
+			{Key: "agentId", Value: "main"},
+			{Key: "turnId", Value: turnID},
+			{Key: "reason", Value: "failed"},
+			{Key: "error", Value: jsonvalue.Object{{Key: "message", Value: "provider refused the request"}, {Key: "code", Value: "internal"}}},
+			{Key: "time", Value: time},
+		}
+	}
+	return jsonvalue.Object{
+		{Key: "type", Value: "turn.ended"},
+		{Key: "agentId", Value: "main"},
+		{Key: "turnId", Value: turnID},
+		{Key: "reason", Value: "completed"},
+		{Key: "time", Value: time},
+	}
+}
+
+func kimiNativeTestRelay(t *testing.T, root string) *DurableRelay {
+	t.Helper()
+	durable := runtimeRelayOpen(t, root, "1.0.0")
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetTurnVerdictHarness(core.HarnessKindKimi)
+	durable.setAcpReady(true)
+	_, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	runtimeRelayMust(t, err)
+	return durable
+}
+
+func kimiStartedOrdinals(events []core.RelayEvent) []uint64 {
+	var ordinals []uint64
+	for _, event := range events {
+		if _, ok := event.Observation.(core.RelayObservationHarnessTurnStarted); ok {
+			ordinals = append(ordinals, event.Ordinal)
+		}
+	}
+	return ordinals
+}
+
+func kimiCompletedOrdinal(t *testing.T, events []core.RelayEvent, commandID string) uint64 {
+	t.Helper()
+	for _, event := range events {
+		if completed, ok := event.Observation.(core.RelayObservationCommandCompleted); ok && completed.CommandID == commandID {
+			return event.Ordinal
+		}
+	}
+	t.Fatalf("the completion of %s is journaled", commandID)
+	return 0
+}
+
+func TestKimiNativeWireTurnOpensAndSettlesTheRelayTurn(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	guard := relay.Lock()
+	open := guard.OperationalState().HarnessTurn != nil
+	guard.Unlock()
+	if open {
+		t.Fatal("no turn before the wire opens one")
+	}
+
+	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard = relay.Lock()
+	operational := guard.OperationalState()
+	if operational.HarnessTurn == nil {
+		guard.Unlock()
+		t.Fatal("the driverless wire turn opens a harness turn")
+	}
+	if !guard.turnInProgress() || operational.SafeToReplace(core.HarnessKindKimi) {
+		guard.Unlock()
+		t.Fatal("an open turn blocks replacement")
+	}
+	if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))); started != 1 {
+		guard.Unlock()
+		t.Fatalf("%d starts", started)
+	}
+	guard.Unlock()
+
+	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, false, 1_100))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard = relay.Lock()
+	defer guard.Unlock()
+	operational = guard.OperationalState()
+	if operational.HarnessTurn != nil || operational.Execution != core.RelayExecutionStateIdle {
+		t.Fatalf("operational %#v", operational)
+	}
+	settled := 0
+	for _, event := range runtimeRelayEvents(t, guard.DurableRelay) {
+		if observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled); ok && observation.Origin != nil &&
+			*observation.Origin == "kimi" && observation.Autonomous != nil && observation.Autonomous.StopReason == "end_turn" {
+			settled++
+		}
+	}
+	if settled != 1 {
+		t.Fatalf("%d settles", settled)
+	}
+}
+
+func TestKimiNativeWireFailureSettlesWithTheErrorStopReason(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, true, 1_100))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard := relay.Lock()
+	defer guard.Unlock()
+	if guard.OperationalState().HarnessTurn != nil {
+		t.Fatal("the failed turn settled")
+	}
+	if !slices.ContainsFunc(runtimeRelayEvents(t, guard.DurableRelay), func(event core.RelayEvent) bool {
+		observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled)
+		return ok && observation.Origin != nil && *observation.Origin == "kimi" &&
+			observation.Autonomous != nil && observation.Autonomous.StopReason == "error"
+	}) {
+		t.Fatal("the failure settles with the error stop reason")
+	}
+}
+
+func TestKimiNativeWireReplacementBatchSettlesThenOpensInOrder(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	starts := kimiStartedOrdinals(runtimeRelayLockedEvents(t, relay))
+	if len(starts) == 0 {
+		t.Fatal("the notification turn started")
+	}
+	first := starts[len(starts)-1]
+	guard := relay.Lock()
+	runtimeRelayTestsSubmit(t, guard.DurableRelay, "queued-followup", runtimeRelayTestsPrompt("next"))
+	guard.Unlock()
+
+	// One append batch: Kimi's notification turn ends and the deferred
+	// mailbox-wake input opens a normal turn of its own.
+	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, false, 1_100), kimiWirePromptTurn(2, 1_101))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard = relay.Lock()
+	defer guard.Unlock()
+	events := runtimeRelayEvents(t, guard.DurableRelay)
+	settledOrdinal, found := uint64(0), false
+	for _, event := range events {
+		if observation, ok := event.Observation.(core.RelayObservationHarnessTurnSettled); ok &&
+			observation.Autonomous != nil && observation.Autonomous.StartOrdinal == first {
+			settledOrdinal, found = event.Ordinal, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("the notification turn settled")
+	}
+	starts = kimiStartedOrdinals(events)
+	if len(starts) == 0 {
+		t.Fatal("the deferred turn started")
+	}
+	if !(settledOrdinal < slices.Max(starts)) {
+		t.Fatalf("settled %d, starts %v", settledOrdinal, starts)
+	}
+	if guard.OperationalState().HarnessTurn == nil {
+		t.Fatal("the deferred turn is the open harness turn")
+	}
+	if !guard.turnInProgress() {
+		t.Fatal("the deferred turn is in progress")
+	}
+	if queued := guard.OperationalState().QueuedPrompts; len(queued) == 0 || queued[0].CommandID != "queued-followup" {
+		t.Fatalf("queued %#v", queued)
+	}
+	claimed, err := guard.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 0 {
+		t.Fatal("queued work must wait for the deferred turn to settle")
+	}
+}
+
+func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	durable := kimiNativeTestRelay(t, filepath.Join(temp, "relay"))
+	runtimeRelayTestsSubmit(t, durable, "wake-prompt", runtimeRelayTestsPrompt("wake"))
+	claimed, err := durable.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d", len(claimed))
+	}
+	started := durable.OperationalState().ActivePrompt.StartedAtMs
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	// An earlier poll sees the prompt's own turn open.
+	appendKimiRuntimeWire(t, wire, kimiWirePromptTurn(1, started))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard := relay.Lock()
+	open := guard.OperationalState().HarnessTurn != nil
+	guard.Unlock()
+	if open {
+		t.Fatal("the prompt owns its own turn")
+	}
+	// The prompt's turn ends and Kimi's successor opens before the ACP
+	// response.
+	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, false, started+10), kimiWireNotificationTurn(2, started+11))
+	var event core.RuntimeEvent = core.RuntimeEventPromptFinished{RequestID: "wake-prompt", StopReason: "end_turn"}
+	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
+	guard = relay.Lock()
+	open = guard.OperationalState().HarnessTurn != nil
+	startedEarly := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))) != 0
+	guard.Unlock()
+	if open {
+		t.Fatal("the successor stays held until the prompt boundary")
+	}
+	if startedEarly {
+		t.Fatal("the held successor must not be journaled before the boundary")
+	}
+	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
+	runtimeRelayMust(t, err)
+	guard = relay.Lock()
+	defer guard.Unlock()
+	if guard.OperationalState().HarnessTurn == nil {
+		t.Fatal("the held successor opens after Completion")
+	}
+	events := runtimeRelayEvents(t, guard.DurableRelay)
+	completed := kimiCompletedOrdinal(t, events, "wake-prompt")
+	starts := kimiStartedOrdinals(events)
+	if len(starts) == 0 {
+		t.Fatal("the held successor started")
+	}
+	if !(starts[len(starts)-1] > completed) {
+		t.Fatalf("started %v, completed %d", starts, completed)
+	}
+}
+
+func TestKimiNativeFirstScanHoldsAnAlreadyOpenNotificationTurn(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	durable := kimiNativeTestRelay(t, filepath.Join(temp, "relay"))
+	runtimeRelayTestsSubmit(t, durable, "wake-prompt", runtimeRelayTestsPrompt("wake"))
+	claimed, err := durable.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d", len(claimed))
+	}
+	started := durable.OperationalState().ActivePrompt.StartedAtMs
+	// Kimi already opened its notification turn before the monitor's first
+	// scan, so the complete scan materializes it as baseline.
+	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, started))
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	guard := relay.Lock()
+	open := guard.OperationalState().HarnessTurn != nil
+	startedEarly := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))) != 0
+	guard.Unlock()
+	if open || startedEarly {
+		t.Fatal("the baseline successor waits for the boundary")
+	}
+	var event core.RuntimeEvent = core.RuntimeEventPromptFinished{RequestID: "wake-prompt", StopReason: "end_turn"}
+	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
+	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
+	runtimeRelayMust(t, err)
+	guard = relay.Lock()
+	defer guard.Unlock()
+	if guard.OperationalState().HarnessTurn == nil {
+		t.Fatal("the first-scan baseline successor opens after the boundary")
+	}
+	events := runtimeRelayEvents(t, guard.DurableRelay)
+	completed := kimiCompletedOrdinal(t, events, "wake-prompt")
+	starts := kimiStartedOrdinals(events)
+	if len(starts) == 0 {
+		t.Fatal("the held successor started")
+	}
+	if !(starts[len(starts)-1] > completed) {
+		t.Fatalf("started %v, completed %d", starts, completed)
+	}
+}
+
+func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	appendKimiRuntimeWire(t, wire, jsonvalue.Object{
+		{Key: "type", Value: "task.started"},
+		{Key: "agentId", Value: "main"},
+		{Key: "info", Value: jsonvalue.Object{
+			{Key: "taskId", Value: "bash-wire"},
+			{Key: "description", Value: "background build"},
+			{Key: "status", Value: "running"},
+			{Key: "detached", Value: true},
+			{Key: "startedAt", Value: int64(900)},
+			{Key: "kind", Value: "process"},
+			{Key: "agentId", Value: "main"},
+		}},
+	})
+	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	guard := relay.Lock()
+	commands := len(guard.OperationalState().BackgroundCommands)
+	guard.Unlock()
+	if commands != 1 {
+		t.Fatalf("%d background commands", commands)
+	}
+
+	appendKimiRuntimeWire(t, wire, jsonvalue.Object{
+		{Key: "type", Value: "task.terminated"},
+		{Key: "agentId", Value: "main"},
+		{Key: "info", Value: jsonvalue.Object{
+			{Key: "taskId", Value: "bash-wire"},
+			{Key: "status", Value: "completed"},
+			{Key: "detached", Value: true},
+			{Key: "startedAt", Value: int64(900)},
+			{Key: "endedAt", Value: int64(1_000)},
+			{Key: "kind", Value: "process"},
+			{Key: "agentId", Value: "main"},
+		}},
+	}, kimiWireNotificationTurn(1, 1_001))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard = relay.Lock()
+	defer guard.Unlock()
+	operational := guard.OperationalState()
+	if operational.HarnessTurn == nil {
+		t.Fatal("the notification turn is open when the tasks report empty")
+	}
+	if len(operational.BackgroundCommands) != 0 {
+		t.Fatalf("background %#v", operational.BackgroundCommands)
+	}
+	if guard.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("the open turn covers the terminated task, so no imminent window is needed")
+	}
+	if started := len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))); started != 1 {
+		t.Fatalf("%d starts", started)
+	}
 }
