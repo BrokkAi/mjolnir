@@ -889,6 +889,16 @@ fn target_availability_with_start(
         .sessions
         .get(session_id)
         .with_context(|| format!("unknown session {session_id}"))?;
+    target_availability_for_record(controller, record, executor, start)
+}
+
+fn target_availability_for_record(
+    controller: &Controller,
+    record: &SessionRecord,
+    executor: &impl CommandExecutor,
+    start: bool,
+) -> Result<TargetAvailability> {
+    let session_id = record.id.as_str();
     let Some(locator) = record.target.as_ref() else {
         return Ok(TargetAvailability::Missing);
     };
@@ -1163,19 +1173,56 @@ pub struct ConfirmedTargetLoss {
     template: Option<mj_core::config::TargetTemplate>,
 }
 
+/// The stopped raw checkout outlives its worker placement. Its reclaimed
+/// environment is the durable owner of the host identity after target is cleared.
+fn loss_placement(
+    session: &SessionRecord,
+) -> Result<
+    Option<(
+        mj_core::state::TargetLocator,
+        Option<mj_core::config::MachineId>,
+    )>,
+> {
+    if let Some(target) = session.target.as_deref() {
+        return Ok(Some((target.clone(), session.machine_id.clone())));
+    }
+    if session.state != mj_core::state::SessionState::Stopped
+        || session.project_directory.is_none()
+        || session.managed_worktree.is_some()
+    {
+        return Ok(None);
+    }
+    let Some(environment) = database::session_environment(&session.id)? else {
+        return Ok(None);
+    };
+    if environment.owner_session_id != session.id
+        || environment.placement.project_directory != session.project_directory
+        || environment.placement.target_template_id != session.target_template_id
+        || environment.placement.machine_id != session.machine_id
+    {
+        return Ok(None);
+    }
+    Ok(environment
+        .placement
+        .target
+        .map(|target| (target, environment.placement.machine_id)))
+}
+
 impl ConfirmedTargetLoss {
     pub fn still_matches(&self, session: &SessionRecord, config: &Config) -> bool {
-        if session.target.as_deref() != Some(&self.target)
-            || session.machine_id != self.machine_id
+        if !loss_placement(session)
+            .ok()
+            .flatten()
+            .is_some_and(|(target, machine)| target == self.target && machine == self.machine_id)
             || session.target_template_id != self.target_template_id
         {
             return false;
         }
         match &self.ec2 {
             None => placement_no_longer_configured(
-                session.target.as_deref(),
+                Some(&self.target),
                 &session.target_template_id,
-                session.machine_id.as_ref(),
+                self.machine_id.as_ref(),
                 config,
             ),
             Some(expected) => {
@@ -1209,6 +1256,13 @@ pub fn commit_confirmed_target_loss(
         loss.still_matches(&current, &config),
         "Session target changed during classification; run the command again"
     );
+    if current.state == mj_core::state::SessionState::Stopped {
+        ensure!(
+            current.updated_at == session.updated_at,
+            "Session changed during target classification; run the command again"
+        );
+        return Ok(current.state);
+    }
     let write = if session.state == mj_core::state::SessionState::Error {
         database::reconfirm_session_target_missing_if_current
     } else {
@@ -1264,17 +1318,17 @@ pub fn classify_target_loss(
         .sessions
         .get(session_id)
         .context("unknown session")?;
-    let target = session
-        .target
-        .as_deref()
-        .context("session has no recorded target")?
-        .clone();
+    let (target, machine_id) =
+        loss_placement(session)?.context("session has no recorded target")?;
+    let mut effective = session.clone();
+    effective.target = Some(Box::new(target.clone()));
+    effective.machine_id = machine_id.clone();
     let mut evidence = ConfirmedTargetLoss {
         target,
-        machine_id: session.machine_id.clone(),
+        machine_id: machine_id.clone(),
         target_template_id: session.target_template_id.clone(),
         ec2: None,
-        machine: session
+        machine: effective
             .machine_id
             .as_ref()
             .and_then(|id| controller.config.machines.get(id))
@@ -1286,20 +1340,24 @@ pub fn classify_target_loss(
             .cloned(),
     };
     if placement_no_longer_configured(
-        session.target.as_deref(),
+        effective.target.as_deref(),
         &session.target_template_id,
-        session.machine_id.as_ref(),
+        effective.machine_id.as_ref(),
         &controller.config,
     ) {
         return Ok(TargetLossClassification::Lost(Box::new(evidence)));
     }
-    let host = session
+    let host = effective
         .machine_id
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_else(|| session.target_template_id.clone());
-    let (backend, _) = controller.worker_placement(session_id)?;
-    let availability = target_availability_with_start(controller, session_id, executor, false);
+    let backend = super::backend_locator(
+        effective.target.as_deref().unwrap(),
+        &effective,
+        &controller.config,
+    )?;
+    let availability = target_availability_for_record(controller, &effective, executor, false);
     match availability {
         Ok(TargetAvailability::Reachable) => Ok(TargetLossClassification::Reachable),
         Ok(TargetAvailability::Missing) => Ok(TargetLossClassification::Missing),

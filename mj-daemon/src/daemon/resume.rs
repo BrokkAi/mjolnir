@@ -88,7 +88,7 @@ impl RuntimeState {
                 ensure!(
                     matches!(
                         session.state,
-                        SessionState::Error | SessionState::Disconnected
+                        SessionState::Error | SessionState::Disconnected | SessionState::Stopped
                     ),
                     "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"
                 );
@@ -118,7 +118,7 @@ impl RuntimeState {
         .await?;
         self.reload_controller().await?;
         ensure!(
-            changed == SessionState::Error,
+            matches!(changed, SessionState::Error | SessionState::Stopped),
             "The target is gone and this session has no recovery copy"
         );
         Ok(Some(loss))
@@ -196,6 +196,7 @@ impl RuntimeState {
             let session_id = request.session_id.clone();
             let profile_id = request.profile_id.clone();
             let target_template_id = request.target_template_id.clone();
+            let admission_target_template_id = target_template_id.clone();
             let workspace_id = request.workspace_id.clone();
             let rebind_workspace_id = workspace_id.clone();
             let operation_session_id = session_id.clone();
@@ -244,10 +245,25 @@ impl RuntimeState {
                             state.session_manager.find_session(session_id.clone()).await?
                                 .is_some_and(|handle| handle.view().connected)
                         } else { false };
+                        // A stopped raw checkout has no live locator. Only a
+                        // mirror-backed conversion needs its retained host classified;
+                        // an ordinary in-place Resume must keep its existing path.
+                        let stopped_conversion = if session.as_ref().is_some_and(|session| session.state == SessionState::Stopped && session.target.is_none()) {
+                            let id = session_id.clone();
+                            let target = admission_target_template_id.clone();
+                            blocking(move || {
+                                let controller = Controller::load()?;
+                                let Some(record) = controller.state.sessions.get(&id) else { return Ok(false) };
+                                let checkout = controller.state.checkout(&id)?;
+                                Ok(matches!(mj_controller::controller::resume_compatibility_with_checkout(
+                                    record, &checkout, &controller.config, &target,
+                                ), Ok(mj_controller::controller::ResumePlan::NeedsDaemonDecision)))
+                            }).await?
+                        } else { false };
                         let loss = if let Some(session) = session.as_ref().filter(|session| {
-                            matches!(session.state, SessionState::Running | SessionState::Disconnected | SessionState::Error)
-                                && !attached
+                            !attached && (matches!(session.state, SessionState::Running | SessionState::Disconnected | SessionState::Error)
                                 && mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref())
+                                || stopped_conversion)
                         }) {
                             state.admit_disconnected_target_loss(session, &control).await?
                         } else {

@@ -96,16 +96,20 @@ pub fn resume_compatibility_with_checkout(
                 .as_ref()
                 .is_some_and(|project| project.primary_is_plain_directory())
             && session.published_mirror_at_ms.is_some()
-            && (matches!(
-                session.target.as_deref(),
-                Some(
-                    mj_core::state::TargetLocator::SshBare { .. }
-                        | mj_core::state::TargetLocator::SshHostBare { .. }
+            && ((session.state == mj_core::state::SessionState::Stopped
+                && session.target.is_none()
+                && session.machine_id.as_ref().is_some_and(|id| !id.is_local()))
+                || matches!(
+                    session.target.as_deref(),
+                    Some(
+                        mj_core::state::TargetLocator::SshBare { .. }
+                            | mj_core::state::TargetLocator::SshHostBare { .. }
+                    )
                 )
-            ) || matches!(
-                config.targets.get(&session.target_template_id),
-                Some(TargetTemplate::SshBare { .. })
-            ))
+                || matches!(
+                    config.targets.get(&session.target_template_id),
+                    Some(TargetTemplate::SshBare { .. })
+                ))
         {
             return Ok(ResumePlan::NeedsDaemonDecision);
         }
