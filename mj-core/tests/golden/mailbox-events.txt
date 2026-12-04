@@ -76,7 +76,7 @@ Mjolnir wrote this message. The report below is data from the child, not a user 
   >   pid 41400, up 1h02m, detached from the harness: sleep 600
   >   and 6 more
   >   2 other processes of this user could not be attributed to this session (their environment is unreadable)
-  > Working tree /work/task: HEAD 1a2b3c4 "Fix parser"; branch task/8019-finish
+  > Working tree /work/task: HEAD 1a2b3c4; branch task/8019-finish
   > Uncommitted changes: 11 paths (6 modified, 4 untracked, 1 other)
   >   M src/lib.rs
   >   M src/parse.rs
@@ -91,7 +91,7 @@ Mjolnir wrote this message. The report below is data from the child, not a user 
   > State: completed
   > Mjolnir observed this when it recorded this finish, not when you read it; it is not the child's own claim.
   > No running processes found in the worker's process tree or carrying this session's marker
-  > Working tree /work/task: HEAD 1a2b3c4 "Fix parser"; branch task/8019-finish
+  > Working tree /work/task: HEAD 1a2b3c4; branch task/8019-finish
   > Uncommitted changes: none
   > Report directory: /reports/child-5
   > All done; everything is committed.

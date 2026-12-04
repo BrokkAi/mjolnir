@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -94,6 +95,133 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 		strings.Repeat("Review detail. ", 400), strings.Repeat("Additional review detail.\n", 30)))
 	browser := BrowserTranscript([]core.ChatEntry{entry, noticeEntry, longNotice}, 4, 0, nil)
 	assertRestGolden(t, "mailbox-browser-transcript", transcriptPretty(t, transcriptEncode(t, browser)))
+}
+
+// Turns the harness starts on its own, from relay events through the
+// projection to the browser feed. A marker is left out where a neighbouring
+// row already shows what started the turn (the mail its wake delivered, or a
+// compaction as its first row), and kept where nothing else does, even right
+// after mail a hook delivered in the previous turn. Stored rows keep every
+// marker, because each one is a turn boundary.
+func TestGoldenHarnessTurnMarkersBrowserTranscript(t *testing.T) {
+	apply := func(session *core.MaterializedSession, observation core.RelayObservation) uint64 {
+		t.Helper()
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV1,
+			Ordinal:        session.AppliedEventOrdinal + 1,
+			PreviousDigest: session.AppliedEventDigest,
+			Observation:    observation,
+		}
+		event.RecordedAtMs = int64(event.Ordinal) * 100
+		digest, err := core.RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Digest = digest
+		projected, err := transcript.ProjectRelayEvent(session, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := transcript.ApplyCommittedProjectionEvent(session, &event, projected.Mutation); err != nil {
+			t.Fatal(err)
+		}
+		return event.Ordinal
+	}
+	update := func(text string) core.RelayObservation {
+		t.Helper()
+		var decoded schema.SessionUpdate
+		if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return core.RelayObservationSessionUpdate{Update: decoded}
+	}
+	agent := func(text string) core.RelayObservation {
+		encoded, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return update(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":` + string(encoded) + `}}`)
+	}
+	settle := func(startOrdinal uint64) core.RelayObservation {
+		return core.RelayObservationHarnessTurnSettled{
+			Autonomous: &core.SettledHarnessTurn{StartOrdinal: startOrdinal, StopReason: "end_turn"},
+		}
+	}
+	started := func() core.RelayObservation { return core.RelayObservationHarnessTurnStarted{StartedAtMs: 0} }
+
+	session := core.MaterializedSessionEmpty("harness-turns")
+	// Mail wakes the agent: the message row shows why the turn started.
+	message := core.MailboxEvent{
+		Key:         "session-message-review",
+		Source:      "session_message",
+		Wake:        true,
+		CreatedAtMs: 50,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "review-session", Title: "Reviewer"},
+			Text: "Review clean.",
+		},
+	}
+	apply(&session, core.RelayObservationCommandQueued{
+		CommandID:   "mailbox-wake-review",
+		Command:     core.RelayCommandMailboxWake{Events: []core.MailboxEvent{message}},
+		CreatedAtMs: 100,
+	})
+	apply(&session, core.RelayObservationCommandStarted{CommandID: "mailbox-wake-review", StartedAtMs: 200})
+	apply(&session, agent("Pushing the reviewed commit."))
+	apply(&session, core.RelayObservationCommandCompleted{
+		CommandID: "mailbox-wake-review",
+		Outcome:   core.RelayCommandOutcomePrompt{StopReason: "end_turn"},
+	})
+	// A compaction is the whole turn, and its row says so.
+	compaction := apply(&session, started())
+	apply(&session, update(`{
+		"sessionUpdate": "tool_call",
+		"toolCallId": "compaction-1",
+		"title": "Compact conversation",
+		"kind": "think",
+		"status": "completed",
+		"_meta": {"jetbrains": {"air": {"version": 1, "contextCompaction": {"version": 1}}}}
+	}`))
+	// A hook delivers mail during that turn. It does not explain the next
+	// turn.
+	hooked := core.MailboxEvent{
+		Key:         "session-message-builder",
+		Source:      "session_message",
+		Wake:        false,
+		CreatedAtMs: 950,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "build-session", Title: "Builder"},
+			Text: "Build started.",
+		},
+	}
+	hookEvent, leaseID := "PostToolUse", "hook-lease"
+	apply(&session, core.RelayObservationMailboxEventsDelivered{
+		EventKeys: []string{hooked.Key},
+		Path:      core.MailboxDeliveryPathToolHook,
+		HookEvent: &hookEvent,
+		Events:    []core.MailboxEvent{hooked},
+		LeaseID:   &leaseID,
+	})
+	apply(&session, settle(compaction))
+	// Nothing else shows why this turn started, so its marker stays.
+	unexplained := apply(&session, started())
+	apply(&session, agent("Checking the build again."))
+	apply(&session, settle(unexplained))
+
+	stored := make([]any, 0, len(session.Transcript))
+	for _, item := range session.Transcript {
+		stored = append(stored, fmt.Sprintf("%s: %s", item.StableID, transcript.TranscriptItemText(item)))
+	}
+	projector := &BrowserTranscriptProjector{}
+	browser := transcriptAssertProjection(t, projector, &session)
+	encoded, err := jsonvalue.Marshal(jsonvalue.Object{
+		{Key: "stored", Value: stored},
+		{Key: "browser", Value: json.RawMessage(transcriptEncode(t, browser))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRestGolden(t, "harness-turn-markers-browser-transcript", transcriptPretty(t, encoded))
 }
 
 func TestGoldenDeliveredMessageBrowserHistory(t *testing.T) {

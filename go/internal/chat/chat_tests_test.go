@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/BrokkAi/acp-go/schema"
@@ -602,6 +603,31 @@ func TestSubmittingAPromptClearsAStaleQueueNotice(t *testing.T) {
 		t.Fatalf("phase = %v", chat.phase)
 	}
 	requireNoNotice(t, chat)
+}
+
+func TestNoticesCanonicalizeAllWritesAndExpectations(t *testing.T) {
+	notices := NewNotices()
+	notices.Set(" first\n\t\x1b[31mred\x1b[0m\rline ")
+	requireCurrent(t, notices, "first red line")
+	if !notices.ReplaceIf(" first\nred\rline ", "next\tvalue") {
+		t.Fatal("a canonicalized expectation did not replace the notice")
+	}
+	notices.SetFailure("failure\n\x1b[31mbad\x1b[0m")
+	requireCurrent(t, notices, "failure bad")
+	persistent := "persistent\r\nerror\tend"
+	notices.SetPersistentFailure(&persistent)
+	requireCurrent(t, notices, "persistent error end")
+	for _, record := range notices.History() {
+		if strings.IndexFunc(record.Text, unicode.IsControl) >= 0 {
+			t.Fatalf("the notice log keeps controls: %q", record.Text)
+		}
+	}
+	initial := snapshot()
+	chat := NewChatState(&initial, nil)
+	chat.setConnectionNotice("connection\n\t\x1b[31mfailed\x1b[0m\rnow")
+	if chat.connectionFeedback == nil || *chat.connectionFeedback != "connection failed now" {
+		t.Fatalf("connection feedback %v", chat.connectionFeedback)
+	}
 }
 
 func TestNoticesSetReplaceIfAndClear(t *testing.T) {

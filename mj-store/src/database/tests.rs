@@ -3579,6 +3579,59 @@ fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it
 }
 
 #[test]
+fn session_notices_wait_for_delivery_and_are_removed_with_their_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("hel.sqlite3");
+    save_session_to(&database, &session("session-1", "project-1")).unwrap();
+    save_session_to(&database, &session("session-2", "project-1")).unwrap();
+    let mut connection = open(&database).unwrap();
+    let tx = connection.transaction().unwrap();
+    let first =
+        notices::enqueue_session_notice_with(&tx, "session-1", "Restart failed: nope").unwrap();
+    let second =
+        notices::enqueue_session_notice_with(&tx, "session-1", "Suspend failed: nope").unwrap();
+    notices::enqueue_session_notice_with(&tx, "session-2", "Move failed: nope").unwrap();
+    tx.commit().unwrap();
+
+    assert_ne!(first.command_id, second.command_id);
+    let pending = notices::load_session_notices_from(&connection, "session-1").unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].text, "Restart failed: nope");
+    assert_eq!(
+        notices::load_all_session_notices_from(&connection)
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let tx = connection.transaction().unwrap();
+    notices::delete_session_notice_with(&tx, &first.command_id).unwrap();
+    notices::delete_session_notice_with(&tx, "action-notice-missing").unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        notices::load_session_notices_from(&connection, "session-1")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    connection
+        .execute("DELETE FROM sessions WHERE session_id = 'session-1'", [])
+        .unwrap();
+    assert!(
+        notices::load_session_notices_from(&connection, "session-1")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        notices::load_all_session_notices_from(&connection)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn projection_page_advances_the_frontier_only_when_the_whole_page_commits() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("hel.sqlite3");
@@ -6927,6 +6980,8 @@ pub(super) fn subagent_pair(path: &Path) -> (SessionRecord, SessionRecord) {
 
 pub(super) fn test_subagent(parent_id: &str, child_id: &str) -> SubagentRecord {
     SubagentRecord {
+        task_type: None,
+        spawn_worktree: None,
         resume_with_parent: false,
         kind: mj_core::subagent::SubagentKind::Worker,
         reviewer_launch: None,
@@ -6962,6 +7017,10 @@ fn metadata_state_saves_preserve_complete_subagent_launch_intent() {
         .unwrap();
     let mut launch: mj_core::subagent::SubagentRecord = serde_json::from_str(&json).unwrap();
     launch.kind = mj_core::subagent::SubagentKind::Reviewer;
+    launch.task_type = Some("subtle".into());
+    launch.spawn_worktree = Some(mj_core::worktree_observation::SpawnWorktree::unavailable(
+        "fixture capture",
+    ));
     launch.initial_prompt = "private durable launch 🙂\n".repeat(10_000);
     launch.reviewer_launch = Some(mj_core::worker_launch::ReviewerLaunchConfig {
         role: mj_core::worker_launch::ReviewChildRole::Reviewer,

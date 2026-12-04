@@ -192,6 +192,19 @@ impl Drop for ProjectMemorySyncGuard {
 }
 
 impl ProjectMemorySyncSlot {
+    /// Claim the slot without cancelling or waiting for an existing sync.
+    pub fn try_exclusive(self: &Arc<Self>) -> Option<ProjectMemorySyncGuard> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.active.is_some() || state.checkpoints_waiting != 0 {
+            return None;
+        }
+        state.active = Some(None);
+        Some(ProjectMemorySyncGuard(self.clone()))
+    }
+
     pub async fn wait_available(&self) {
         loop {
             let changed = self.changed.notified();
@@ -743,6 +756,19 @@ impl RecoveryGate {
             });
         }
         None
+    }
+
+    /// Observe whether background work would currently be refused, without
+    /// admitting it. This snapshot must not be used to authorize work.
+    pub fn background_refusal(&self, session_id: &str, kind: BackgroundWork) -> Option<Refusal> {
+        if crate::upgrade::is_draining() {
+            return Some(Refusal::draining());
+        }
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::session_refusal(&state, session_id, kind, None)
     }
 
     /// Whether a non-waiting foreground admission can start. Reviews do not

@@ -298,6 +298,158 @@ func TestPairsCodexUserNoteWithItsQuestion(t *testing.T) {
 	}
 }
 
+func TestPairsAntigravityOtherFieldsAndPreservesWriteInKey(t *testing.T) {
+	request := elicitationTestRequest(t, "elicit-agy", `{
+		"sessionId": "session-1",
+		"mode": "form",
+		"message": "The agent has 3 questions.",
+		"requestedSchema": {
+			"type": "object",
+			"properties": {
+				"q1": {
+					"type": "string",
+					"title": "Which database?",
+					"oneOf": [
+						{"const": "opt_pg", "title": "PostgreSQL"},
+						{"const": "opt_sqlite", "title": "SQLite"}
+					]
+				},
+				"q1_other": {
+					"type": "string",
+					"title": "Other",
+					"description": "Optional free-form answer to: Which database?"
+				},
+				"q2": {
+					"type": "array",
+					"title": "Which targets?",
+					"items": {
+						"anyOf": [
+							{"const": "t_linux", "title": "Linux"},
+							{"const": "t_macos", "title": "macOS"}
+						]
+					}
+				},
+				"q2_other": {
+					"type": "string",
+					"title": "Other",
+					"description": "Optional free-form answer to: Which targets?"
+				},
+				"q3_other": {
+					"type": "string",
+					"title": "Any extra notes?"
+				}
+			}
+		}
+	}`)
+
+	for id, parent := range map[string]string{"q1_other": "q1", "q2_other": "q2"} {
+		field := elicitationTestField(t, &request, id)
+		if field.CustomAnswerFor == nil || *field.CustomAnswerFor != parent {
+			t.Fatalf("%s pairs with %v", id, field.CustomAnswerFor)
+		}
+		if field.CompanionRole() != CompanionRoleAlternative {
+			t.Fatalf("%s role %v", id, field.CompanionRole())
+		}
+	}
+	if field := elicitationTestField(t, &request, "q3_other"); field.CustomAnswerFor != nil {
+		t.Fatalf("q3_other pairs with %v", *field.CustomAnswerFor)
+	}
+
+	// Antigravity filters `qN` strictly against option IDs and reads
+	// write-ins only from `qN_other`, so free-form answers must stay under
+	// `qN_other` instead of being moved into `qN`.
+	writeIn := elicitationTestAnswer([2]string{"q1_other", "DuckDB"}, [2]string{"q2_other", "FreeBSD"})
+	elicitationTestHarnessResponse(t, &request, writeIn, writeIn)
+
+	reply := request.ReplyText(&writeIn)
+	if !strings.Contains(reply, "Which database?: DuckDB") {
+		t.Fatal(reply)
+	}
+	if !strings.Contains(reply, "Which targets?: FreeBSD") {
+		t.Fatal(reply)
+	}
+
+	trusted := request.TrustedAnswers(&writeIn)
+	if len(trusted) != 2 {
+		t.Fatalf("%#v", trusted)
+	}
+	if trusted[0].FieldLabel != "Which database?" {
+		t.Fatalf("%#v", trusted[0])
+	}
+	if trusted[0].SelectedOption {
+		t.Fatalf("%#v", trusted[0])
+	}
+	if trusted[0].Value != "DuckDB" {
+		t.Fatalf("%#v", trusted[0])
+	}
+	if trusted[0].OptionLabel != nil {
+		t.Fatalf("%#v", trusted[0])
+	}
+
+	// Prefilled picks remain valid on their own, while combining a pick
+	// with its alternative or stuffing custom text into `q1` is rejected.
+	picked := ElicitationResponse{Action: ElicitationResponseAccept, Content: map[string]ElicitationValue{
+		"q1": ElicitationValueString("opt_pg"),
+		"q2": ElicitationValueStringArray{"t_linux", "t_macos"},
+	}}
+	elicitationTestHarnessResponse(t, &request, picked, picked)
+	both := elicitationTestAnswer([2]string{"q1", "opt_pg"}, [2]string{"q1_other", "DuckDB"})
+	if request.ValidateResponse(&both) == nil {
+		t.Fatal("a pick and its alternative were both accepted")
+	}
+	stuffed := elicitationTestAnswer([2]string{"q1", "DuckDB"})
+	if request.ValidateResponse(&stuffed) == nil {
+		t.Fatal("custom text in the select was accepted")
+	}
+}
+
+func TestDoesNotPairUnrelatedOtherFieldsWithoutAntigravityShape(t *testing.T) {
+	request := elicitationTestRequest(t, "elicit-unrelated", `{
+		"sessionId": "session-1",
+		"mode": "form",
+		"message": "Custom form",
+		"requestedSchema": {
+			"type": "object",
+			"required": ["q2"],
+			"properties": {
+				"q0": {
+					"type": "string",
+					"oneOf": [{"const": "a", "title": "A"}]
+				},
+				"q0_other": {
+					"type": "string",
+					"title": "Other",
+					"description": "Optional free-form answer to: Q0"
+				},
+				"q1": {
+					"type": "string",
+					"oneOf": [{"const": "a", "title": "A"}]
+				},
+				"q1_other": {
+					"type": "string",
+					"title": "Notes",
+					"description": "Additional context"
+				},
+				"q2": {
+					"type": "string",
+					"oneOf": [{"const": "a", "title": "A"}]
+				},
+				"q2_other": {
+					"type": "string",
+					"title": "Other",
+					"description": "Optional free-form answer to: Q2"
+				}
+			}
+		}
+	}`)
+
+	for _, id := range []string{"q0_other", "q1_other", "q2_other"} {
+		if field := elicitationTestField(t, &request, id); field.CustomAnswerFor != nil {
+			t.Fatalf("%s should not be paired", id)
+		}
+	}
+}
+
 // Hard-won: #1312: plan-review feedback alone was forwarded as the plan decision
 func TestPlanReviewFeedbackNeverStandsInForItsDecision(t *testing.T) {
 	review := NormalizedPlanReview("plan-review-1", transcriptParse([]byte(`{"plan": "1. Do it"}`)))

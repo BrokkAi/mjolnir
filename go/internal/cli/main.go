@@ -52,14 +52,14 @@ type workspaceName struct {
 	// name is the workspace to work in, by name. `mj new` and `mj acp`
 	// require it. `mj sessions` and `mj events` show only that workspace
 	// when it is given, and every workspace when it is not. `mj import`, and
-	// `mj resume --wiki` when it imports another tool's session, put the
+	// `mj resume --history` when it imports another tool's session, put the
 	// session in it, and need it when the instance has more than one
 	// workspace. Flag `--workspace NAME`, clap id `workspace_name`.
 	name *string
 }
 
 // workspaceNameHelp is the help of the flattened `--workspace`.
-const workspaceNameHelp = "Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --wiki` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace"
+const workspaceNameHelp = "Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --history` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace"
 
 // bind declares the flattened `--workspace NAME` option on cmd (the clap
 // derive of WorkspaceName).
@@ -1109,6 +1109,8 @@ func commandName(parsed command) string {
 		return "hosts"
 	case commandSetConfig:
 		return "set-config"
+	case commandMcp:
+		return "mcp"
 	case commandClose:
 		return "close"
 	case commandCancelTurn:
@@ -1333,6 +1335,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return hosts(ctx, parsed.args)
 	case commandSetConfig:
 		return setConfig(ctx, parsed.args)
+	case commandMcp:
+		return mcpRun(parsed.args)
 	case commandApiToken:
 		return apiToken(ctx)
 	case commandApiInfo:
@@ -2857,6 +2861,10 @@ func doctorFailure(json bool) error {
 // chosen when the dashboard is ported, so until then the guard refuses to
 // take the terminal rather than half-own it.
 type terminalGuard struct {
+	// noticeOwnership keeps notices off stderr for the whole life of the
+	// guard: claimed before raw mode is enabled, released after the terminal
+	// is restored.
+	noticeOwnership     *terminalNoticeOwnership
 	keyboardEnhancement bool
 	// title is the window title last written, so it is only rewritten when
 	// it changes and cleared on exit only if it was ever set.
@@ -2898,6 +2906,10 @@ func (g *terminalGuard) copyToTerminalClipboard(text string) error {
 	return errTerminalNotPorted
 }
 
-// close restores the terminal (Rust's Drop). A guard that never took the
-// terminal has nothing to restore.
-func (g *terminalGuard) close() {}
+// close restores the terminal (Rust's Drop), then lets notices reach stderr
+// again. A guard that never took the terminal has nothing to restore.
+func (g *terminalGuard) close() {
+	if g.noticeOwnership != nil {
+		g.noticeOwnership.Close()
+	}
+}

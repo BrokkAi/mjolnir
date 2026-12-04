@@ -246,7 +246,8 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		delegation = "Native"
 	}
 	if total := dashboard.SubagentCountFor(session.ID); total > 0 {
-		delegation += fmt.Sprintf(" · %d of %d working", dashboard.WorkingSubagentCountFor(session.ID), total)
+		// `total` counts direct children, so pair it with direct working branches.
+		delegation += fmt.Sprintf(" · %d of %d working", dashboard.verdict(session.ID).WorkingChildren, total)
 	}
 	facts = append(facts, fact("Sub-agents", delegation))
 

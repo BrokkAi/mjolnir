@@ -1304,6 +1304,8 @@ fn a_parent_lists_its_reviewers_apart_from_its_other_children() {
         state.subagents.insert(
             id.into(),
             mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind,
                 reviewer_launch: None,

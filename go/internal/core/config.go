@@ -112,14 +112,29 @@ type GuardianConfig struct {
 	// UseGPU is whether the local Wolf classifier may use a GPU execution
 	// provider when available; false keeps Stage-1 inference on CPU.
 	UseGPU bool `json:"use_gpu" toml:"use_gpu"`
+	// GpuDevice is the GPU device index the local classifier uses; nil is the
+	// execution provider's default device.
+	GpuDevice *uint32 `json:"gpu_device,omitempty" toml:"gpu_device,omitempty"`
+	// ContainerPermissions is the approval policy of newly created
+	// containerized sessions: yolo (the default) or guardian.
+	ContainerPermissions PermissionMode `json:"container_permissions" toml:"container_permissions"`
 }
 
 // DefaultGuardianConfig is GuardianConfig's Default.
 func DefaultGuardianConfig() GuardianConfig {
-	return GuardianConfig{Enabled: true, LocalClassifier: true, UseGPU: true}
+	return GuardianConfig{Enabled: true, LocalClassifier: true, UseGPU: true, ContainerPermissions: PermissionModeYolo}
 }
 
-func (g GuardianConfig) IsDefault() bool { return g == DefaultGuardianConfig() }
+// IsDefault is `self == &Self::default()`, comparing GpuDevice by value.
+func (g GuardianConfig) IsDefault() bool {
+	return g.Enabled && g.LocalClassifier && g.UseGPU && g.GpuDevice == nil && g.ContainerPermissions == PermissionModeYolo
+}
+
+// Equal is Rust's derived PartialEq, comparing GpuDevice by value.
+func (g GuardianConfig) Equal(other GuardianConfig) bool {
+	return g.Enabled == other.Enabled && g.LocalClassifier == other.LocalClassifier && g.UseGPU == other.UseGPU &&
+		ValueEqual(g.GpuDevice, other.GpuDevice) && g.ContainerPermissions == other.ContainerPermissions
+}
 
 // MarshalJSON skips each switch while it is on (skip_serializing_if is_true).
 func (g GuardianConfig) MarshalJSON() ([]byte, error) {
@@ -127,10 +142,13 @@ func (g GuardianConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(isTrue(g.Enabled), "enabled", g.Enabled)
 	object.fieldUnless(isTrue(g.LocalClassifier), "local_classifier", g.LocalClassifier)
 	object.fieldUnless(isTrue(g.UseGPU), "use_gpu", g.UseGPU)
+	object.fieldUnless(g.GpuDevice == nil, "gpu_device", g.GpuDevice)
+	object.fieldUnless(g.ContainerPermissions == PermissionModeYolo, "container_permissions", g.ContainerPermissions)
 	return object.finish()
 }
 
-// UnmarshalJSON defaults every switch to on (serde default = default_true).
+// UnmarshalJSON defaults every switch to on (serde default = default_true),
+// the device to none and the container policy to yolo.
 func (g *GuardianConfig) UnmarshalJSON(data []byte) error {
 	type plain GuardianConfig
 	value := plain(DefaultGuardianConfig())
@@ -1556,6 +1574,9 @@ type Config struct {
 	Profiles      map[string]HarnessProfile
 	Bundles       map[string]ProjectBundle
 	Images        ImagesConfig
+	// Mcp is the stdio MCP servers every session receives in addition to
+	// Mjolnir's own.
+	Mcp McpConfig
 	// Machines is the hosts runtimes run on. `local` is implied even when it
 	// is absent.
 	Machines map[MachineID]Machine
@@ -1640,6 +1661,7 @@ type storedConfig struct {
 	Profiles      map[string]HarnessProfile `json:"profiles" toml:"profiles"`
 	Bundles       map[string]ProjectBundle  `json:"bundles" toml:"bundles"`
 	Images        ImagesConfig              `json:"images" toml:"images"`
+	Mcp           McpConfig                 `json:"mcp" toml:"mcp"`
 	Machines      map[MachineID]Machine     `json:"machines" toml:"machines"`
 	Targets       map[string]targetEntry    `json:"targets" toml:"targets"`
 }
@@ -1668,6 +1690,7 @@ func (s storedConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(len(s.Profiles) == 0, "profiles", s.Profiles)
 	object.fieldUnless(len(s.Bundles) == 0, "bundles", s.Bundles)
 	object.fieldUnless(s.Images.isDefault(), "images", s.Images)
+	object.fieldUnless(s.Mcp.IsEmpty(), "mcp", s.Mcp)
 	object.fieldUnless(len(s.Machines) == 0, "machines", s.Machines)
 	object.fieldUnless(len(s.Targets) == 0, "targets", s.Targets)
 	return object.finish()
@@ -1728,6 +1751,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 		"profiles":              &value.Profiles,
 		"bundles":               &value.Bundles,
 		"images":                &value.Images,
+		"mcp":                   &value.Mcp,
 	}
 	for _, key := range sortedKeys(fields) {
 		raw := fields[key]
@@ -2058,7 +2082,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		}
 		resolved[id] = target
 	}
-	// Versions 1 through 23 acquire this build's defaults in memory and
+	// Versions 1 through 24 acquire this build's defaults in memory and
 	// upgrade on the next ordinary save. Version 12 splits machines from
 	// runtimes; version 13 added automatic continuation (since removed);
 	// version 14 moves the global cache opt-out onto machines; version 15
@@ -2069,9 +2093,10 @@ func configFromStored(stored storedConfig) (Config, error) {
 	// runtimes; 20 adds `[daemon]`; 21 adds review counts; 22 adds the
 	// session GitHub credential default; 23 adds target-specific sub-agent
 	// choices; 24 generalizes [subagents] into multi-pair category lists and
-	// drops [subagents.yolo.*].
+	// drops [subagents.yolo.*]; 25 adds configured MCP servers under
+	// [mcp.servers].
 	version := stored.Version
-	if version >= 1 && version <= 23 {
+	if version >= 1 && version <= 24 {
 		version = ConfigVersion
 	}
 	bundles := stored.Bundles
@@ -2099,6 +2124,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		Profiles:        profiles,
 		Bundles:         bundles,
 		Images:          stored.Images,
+		Mcp:             stored.Mcp,
 		Machines:        machines,
 		Targets:         resolved,
 		DefaultTargets:  map[string]struct{}{},
@@ -2175,6 +2201,7 @@ func storedConfigFrom(config Config) storedConfig {
 		Profiles:     config.Profiles,
 		Bundles:      config.Bundles,
 		Images:       config.Images,
+		Mcp:          config.Mcp,
 		Machines:     machines,
 		Targets:      targets,
 	}
@@ -2523,6 +2550,9 @@ func (c Config) Validate() error {
 	if c.Version != ConfigVersion {
 		return fmt.Errorf("unsupported Mjolnir config version %d; expected %d", c.Version, ConfigVersion)
 	}
+	if c.Guardian.GpuDevice != nil && uint64(*c.Guardian.GpuDevice) > math.MaxInt32 {
+		return errors.New("guardian.gpu_device exceeds the supported device index")
+	}
 	if err := c.Phone.validate(); err != nil {
 		return err
 	}
@@ -2548,6 +2578,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := c.Images.validate(c.Bundles); err != nil {
+		return err
+	}
+	if err := c.Mcp.Validate(); err != nil {
 		return err
 	}
 	if err := validateMachines(c.Machines); err != nil {

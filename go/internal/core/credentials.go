@@ -1133,6 +1133,9 @@ type CredentialSyncTarget struct {
 	Harness   HarnessKind
 	// ProfileHome is the controller-side canonical home for the profile.
 	ProfileHome string
+	// SkillSources is the canonical user skills sources on the controller
+	// host.
+	SkillSources SkillSources
 	// SkipsLoginFileSync is true when the profile has no harness login file
 	// to synchronize. Such a profile has no credential file to exchange with
 	// the session, so only skills and the GitHub token are reconciled.

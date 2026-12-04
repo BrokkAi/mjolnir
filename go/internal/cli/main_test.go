@@ -106,7 +106,7 @@ func TestWorkspaceIsOfferedOnlyWhereItSelectsSomething(t *testing.T) {
 		{"new", "--workspace", "w", "--project-directory", "/p"},
 		{"sessions", "--workspace", "w"},
 		{"events", "--workspace", "w"},
-		{"resume", "--wiki", "x", "--workspace", "w"},
+		{"resume", "--history", "x", "--workspace", "w"},
 		{"import", "codex", "--latest", "--workspace", "w"},
 		{"acp", "--workspace", "w"},
 		{"--workspace", "w", "new", "--project-directory", "/p"},

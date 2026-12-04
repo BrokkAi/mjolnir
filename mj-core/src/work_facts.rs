@@ -105,9 +105,20 @@ pub struct WorktreeFacts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadCommit {
     pub sha: String,
-    /// The commit's subject, or why it is unavailable: it is read beside the
-    /// status and is the subject of this commit only if Git still says HEAD is it.
-    pub subject: Observed<String>,
+    // Old relay events hash this exact field, and older parent workers require
+    // it on completion reports. Preserve old values on replay; new observations
+    // carry only an unavailable marker, never collected subject text.
+    #[serde(default, rename = "subject", skip_serializing_if = "Option::is_none")]
+    legacy_subject: Option<Observed<String>>,
+}
+
+impl HeadCommit {
+    pub fn new(sha: impl Into<String>) -> Self {
+        Self {
+            sha: sha.into(),
+            legacy_subject: Some(Observed::unavailable("commit subjects are not collected")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,7 +263,7 @@ fn render_processes(processes: &ProcessFacts) -> Vec<String> {
 }
 
 /// Text from the machine as a reader sees it: terminal controls removed and a
-/// long value cut. Paths, branch names and subjects are stored exactly as Git
+/// long value cut. Paths and branch names are stored exactly as Git
 /// reported them; only this rendering changes them.
 fn display_text(text: &str) -> String {
     let clean = crate::transcript::sanitize_terminal_text(text);
@@ -268,15 +279,7 @@ fn render_worktree(tree: &WorktreeFacts) -> Vec<String> {
     let head = match &tree.head {
         Some(head) => {
             let short: String = head.sha.chars().take(7).collect();
-            match &head.subject {
-                Observed::Known(subject) => format!("HEAD {short} {:?}", display_text(subject)),
-                Observed::Unavailable { reason } => {
-                    format!(
-                        "HEAD {short} (subject unavailable: {})",
-                        display_text(reason)
-                    )
-                }
-            }
+            format!("HEAD {short}")
         }
         None => "no commits yet".to_owned(),
     };

@@ -55,7 +55,7 @@ func installStderrLogging() error {
 	var filterError error
 	if value, present := os.LookupEnv("RUST_LOG"); present {
 		if !utf8.ValidString(value) {
-			filterError = errors.New("environment variable was not valid unicode: " + rustOsStrDebug(value))
+			filterError = errors.New("environment variable was not valid unicode: " + core.RustOsStrDebug(value))
 		} else if parsed, err := parseLogFilter(value); err != nil {
 			filterError = err
 		} else {
@@ -85,29 +85,9 @@ func NewTracingHandler(spec string, writer io.Writer) (slog.Handler, error) {
 	return &stderrLogHandler{filter: filter, writer: writer}, nil
 }
 
-// RustOsStrDebug is rustOsStrDebug, for callers that report a variable that
-// is not Unicode as Rust's VarError::NotUnicode does.
-func RustOsStrDebug(text string) string { return rustOsStrDebug(text) }
-
-// rustOsStrDebug is Rust's Debug for an OsStr on Unix: a quoted string with
-// the valid UTF-8 escaped as Rust escapes it and each invalid byte as
-// `\xNN`.
-func rustOsStrDebug(text string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for len(text) > 0 {
-		r, size := utf8.DecodeRuneInString(text)
-		if r == utf8.RuneError && size == 1 {
-			fmt.Fprintf(&b, "\\x%02X", text[0])
-		} else {
-			quoted := core.RustDebugString(text[:size])
-			b.WriteString(quoted[1 : len(quoted)-1])
-		}
-		text = text[size:]
-	}
-	b.WriteByte('"')
-	return b.String()
-}
+// RustOsStrDebug is core.RustOsStrDebug, for callers that report a variable
+// that is not Unicode as Rust's VarError::NotUnicode does.
+func RustOsStrDebug(text string) string { return core.RustOsStrDebug(text) }
 
 // levelTrace is tracing's TRACE, more verbose than slog's Debug.
 const levelTrace = slog.LevelDebug - 4

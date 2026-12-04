@@ -208,12 +208,26 @@ func harnessTestFakeNodeArchive(t *testing.T, root string, filler int) (string, 
 	target := harnessTestEnvironmentTarget(t)
 	archive := filepath.Join(root, fmt.Sprintf("node-v%s-%s.tar.gz", core.NodeVersion, target))
 	folder := fmt.Sprintf("node-v%s-%s", core.NodeVersion, target)
+	// The installer runs `node`, `npm` and `npx` as soon as it has unpacked
+	// them, and no test may exec a file its own process has just written:
+	// see `install_fake_command` on ETXTBSY. So every program in the archive
+	// is a link that ends at the checked-in dispatcher, and its behaviour is
+	// a `.script` beside the name the installer runs, which only `/bin/sh`
+	// reads.
 	entries := []harnessTarEntry{
-		{name: folder + "/bin/node", body: fmt.Sprintf("#!/bin/sh\necho v%s\n", core.NodeVersion), mode: 0o755},
-		{name: folder + "/lib/node_modules/npm/bin/npm-cli.js", body: "#!/bin/sh\necho 11.6.2\n", mode: 0o755},
-		{name: folder + "/bin/npm", link: "../lib/node_modules/npm/bin/npm-cli.js", mode: 0o777},
-		{name: folder + "/bin/npx", link: "../lib/node_modules/npm/bin/npm-cli.js", mode: 0o777},
+		{name: folder + "/bin/node.script", body: fmt.Sprintf("#!/bin/sh\necho v%s\n", core.NodeVersion), mode: 0o644},
+		{name: folder + "/bin/npm.script", body: "#!/bin/sh\necho 11.6.2\n", mode: 0o644},
+		{name: folder + "/bin/npx.script", body: "#!/bin/sh\necho 11.6.2\n", mode: 0o644},
 	}
+	dispatcher := core.ScriptOnlyFakeDispatcher()
+	// As in a real archive, `npm` and `npx` reach their program through a
+	// relative link into `lib`.
+	entries = append(entries,
+		harnessTarEntry{name: folder + "/bin/node", link: dispatcher, mode: 0o777},
+		harnessTarEntry{name: folder + "/lib/node_modules/npm/bin/npm-cli.js", link: dispatcher, mode: 0o777},
+		harnessTarEntry{name: folder + "/bin/npm", link: "../lib/node_modules/npm/bin/npm-cli.js", mode: 0o777},
+		harnessTarEntry{name: folder + "/bin/npx", link: "../lib/node_modules/npm/bin/npm-cli.js", mode: 0o777},
+	)
 	for index := range filler {
 		entries = append(entries, harnessTarEntry{name: fmt.Sprintf("%s/lib/filler/%d", folder, index), body: "x", mode: 0o644})
 	}

@@ -148,7 +148,7 @@ func TestClassifierRetriesFailedLoadingOnlyOnARequestAfterBackoff(t *testing.T) 
 
 func TestOversizedUnicodeActionLeavesClassifierDormant(t *testing.T) {
 	ctx := context.Background()
-	classifier := NewGuardianClassifier(t.TempDir(), false)
+	classifier := NewGuardianClassifier(t.TempDir(), false, nil)
 	request := guardianRequest(strings.Repeat("α", core.WolfStage1MaxActionChars+1))
 	if verdict := classifier.Classify(ctx, &request); verdict != (GuardianStage1ResultEscalated{Reason: core.WolfStage1SkipReasonActionTooLong}) {
 		t.Fatalf("verdict %#v", verdict)
@@ -182,7 +182,7 @@ func TestOversizedUnicodeActionLeavesClassifierDormant(t *testing.T) {
 
 func TestGuardianAlignmentGatesLeaveClassifierDormant(t *testing.T) {
 	ctx := context.Background()
-	classifier := NewGuardianClassifier(t.TempDir(), false)
+	classifier := NewGuardianClassifier(t.TempDir(), false, nil)
 	request := guardianRequest("git status")
 	for _, tc := range []struct {
 		field, value string
@@ -283,7 +283,7 @@ func TestWolfOnnxMatchesPythonReferenceScores(t *testing.T) {
 		}
 		runtimeLibrary = library
 	}
-	engine, err := loadGuardianClassifierEngine(directory, runtimeLibrary, false)
+	engine, err := loadGuardianClassifierEngine(directory, runtimeLibrary, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

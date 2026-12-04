@@ -159,3 +159,14 @@ func TestCoalesceContentChunksCollapsesRunsAndKeepsSegmentBoundaries(t *testing.
 		image,
 	})
 }
+
+func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
+	if got, want := SanitizeTerminalLine("  A\x1b[31mred\x1b[0m\u0085\nB\r\nC\rD\t E  "), "Ared B C D E"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	xpc := "Error: interrupted: \"XPC connection error: Connection invalid\"\nEnsure container system service has been started with `container system start`."
+	want := "Error: interrupted: \"XPC connection error: Connection invalid\" Ensure container system service has been started with `container system start`."
+	if got := SanitizeTerminalLine(xpc); got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}

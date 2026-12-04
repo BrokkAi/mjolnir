@@ -1,6 +1,6 @@
 ---
 name: mj
-description: Configure Mjolnir (mj) for the user, arrange their dashboard, or drive its coding sessions from localhost. Use for requests to configure mj profiles, targets, review, delegation, or interface preferences; to resize panes, show a session, or change a setting in the dashboard; to start and steer sessions; or to diagnose the daemon.
+description: Configure Mjolnir (mj) for the user, arrange their dashboard, add MCP servers, or drive its coding sessions from localhost. Use for requests to configure mj profiles, targets, review, delegation, MCP servers, or interface preferences; to resize panes, show a session, or change a setting in the dashboard; to start and steer sessions; or to diagnose the daemon.
 ---
 
 # Configure and drive Mjolnir
@@ -44,6 +44,37 @@ agent preparation guide. `mj set-config` changes one live session's harness
 settings (model, effort, etc.); it does not edit the user's mj defaults. In an
 interactive conversation, `/config` lists user-settable settings the harness advertises,
 `/config <key>` opens its values, and `/config <key> <value>` applies one. The target permission policy owns permission settings; use plan mode to enter or leave Plan.
+
+## Add an MCP server
+
+A person can make a third-party stdio MCP server available to every Mjolnir
+agent with `mj mcp`. Do not edit a harness profile for this: profile entries
+reach one harness and never reach Mjolnir's sub-agents or reviewers.
+
+```sh
+mj mcp add context7 -- npx -y @upstash/context7-mcp
+mj mcp add linear --env-from-secret LINEAR_API_KEY -- npx -y mcp-remote https://mcp.linear.app/mcp
+mj mcp list
+mj mcp remove context7
+```
+
+Use `--env KEY=VALUE` for a literal value, `--env-from-env KEY` to pass through
+a variable already set for the daemon, and `--env-from-secret KEY` to read
+`KEY` from `secrets.toml` beside `config.toml`. Ask the person for the command
+the server's own documentation gives rather than guessing it.
+
+The command runs on the session's target, so a container or SSH session must
+have that executable installed there; a server that works in a localhost
+session does not automatically work in a container. Servers are stdio only.
+
+Mjolnir treats these as the person's servers, not Mjolnir-owned ones: Claude
+and harness approval prompts still apply, and Mjolnir adds no allow rule or
+Antigravity grant. Do not promise prompt-free use.
+
+New sessions receive a configured server automatically. Apply it to a running
+session with `mj restart <session>`, or to a stopped one with
+`mj resume <session>`. `mj mcp list` shows the configuration; a session's own
+tools confirm the server started.
 
 ## Change the user's dashboard for them
 

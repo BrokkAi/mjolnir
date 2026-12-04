@@ -9137,14 +9137,14 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 	guard.Unlock()
 	agentName, agentVersion := "antigravity", "1.5.11"
 	protocolVersion := acpschema.ProtocolVersion(1)
-	unsupported := false
+	supported := true
 	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, core.RuntimeEventConnected{
 		AgentName:         &agentName,
 		AgentVersion:      &agentVersion,
 		ProtocolVersion:   &protocolVersion,
 		Capabilities:      &acpschema.AgentCapabilities{},
 		AgentInfo:         &acpschema.Implementation{Name: "antigravity", Version: "1.5.11"},
-		SteeringSupported: &unsupported,
+		SteeringSupported: &supported,
 	})
 	runtimeRelayMust(t, err)
 
@@ -9180,13 +9180,13 @@ func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteerin
 	submit("agy-connected-steer", "steer me")
 	claimed, err = locked.ClaimPendingCommands(true)
 	runtimeRelayMust(t, err)
-	if len(claimed) != 0 {
-		t.Fatalf("a hook steer was claimed as an ACP command: %#v", claimed)
+	if len(claimed) != 1 || claimed[0].SteeringPrompt == nil || claimed[0].SteeringPrompt.QueuedCommandID != "agy-connected-steer" {
+		t.Fatalf("claimed %#v", claimed)
 	}
 	answer, err := locked.DrainMailbox("PostToolBatch", nil)
 	runtimeRelayMust(t, err)
 	drained, ok := answer.(core.RelayResponsePayloadMailboxDrained)
-	if !ok || drained.LeaseID == nil || drained.Text == nil || drained.Count != 1 || !strings.Contains(*drained.Text, "steer me") {
+	if !ok || drained.LeaseID != nil || drained.Count != 0 {
 		t.Fatalf("drain = %#v", answer)
 	}
 }

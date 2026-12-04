@@ -176,9 +176,23 @@ impl RepositoriesOperations for RuntimeState {
     ) -> BoxFuture<'static, Result<ArchiveSpacePreview>> {
         Box::pin(async move {
             let ArchiveSpacePreviewRequest { older_than_days } = request;
-
+            let blocked = self
+                .blocked_archives
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
             terminal_blocking(move || {
-                mj_controller::sessionwiki::archive_space_preview(older_than_days)
+                mj_controller::sessionwiki::archive_space_preview(
+                    older_than_days,
+                    |config, state, now, days| {
+                        let controller = Controller {
+                            config: config.clone(),
+                            state: state.clone(),
+                        };
+                        Self::archive_selection(&controller, now, days, &blocked)
+                            .map(|selection| selection.ready)
+                    },
+                )
             })
             .await
         })

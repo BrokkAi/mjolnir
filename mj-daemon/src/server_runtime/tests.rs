@@ -737,6 +737,8 @@ fn only_a_stopped_sub_agent_can_read_its_history() {
         controller.state.subagents.insert(
             id.into(),
             mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Reviewer,
                 reviewer_launch: None,
@@ -1248,6 +1250,8 @@ fn golden_phone_session_snapshot() {
     controller.state.subagents.insert(
         "child-1".into(),
         mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -2083,6 +2087,8 @@ async fn phone_projects_resolve_a_sub_agent_from_its_suspended_parent() {
     controller.state.subagents.insert(
         child.id.clone(),
         mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -3134,6 +3140,8 @@ fn child_worker_turn_and_attention_publish_together_and_update_the_parent() {
     controller.state.subagents.insert(
         "child".into(),
         mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,

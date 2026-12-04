@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -1095,10 +1096,16 @@ func TestConfiguredApprovalsPreserveOtherProfilesAndSelectGuardians(t *testing.T
 	}
 	configTestLacks(t, configTestTOML(t, config), "[guardian]")
 
-	config.Guardian = GuardianConfig{Enabled: false, LocalClassifier: false, UseGPU: false}
+	gpuDevice := uint32(2)
+	config.Guardian = GuardianConfig{Enabled: false, LocalClassifier: false, UseGPU: false, GpuDevice: &gpuDevice, ContainerPermissions: PermissionModeGuardian}
 	loaded := configTestFromTOML(t, configTestTOML(t, config))
-	if loaded.Guardian != config.Guardian {
+	if !loaded.Guardian.Equal(config.Guardian) {
 		t.Fatalf("round trip [guardian]: %+v", loaded.Guardian)
+	}
+	beyond := uint32(math.MaxInt32) + 1
+	config.Guardian.GpuDevice = &beyond
+	if config.Validate() == nil {
+		t.Fatal("a GPU device index beyond i32 validated")
 	}
 
 	profileOn := NewHarnessProfile(HarnessKindKimi, "/profiles/kimi")
@@ -2801,6 +2808,14 @@ machine = "ec2"
 	if nitro.ExecutionPolicy() != ExecutionPolicyUnconstrained || !ContainerMemoryIsHardLimit(nitro) {
 		t.Fatal("nitro policy")
 	}
+	guardian := GuardianConfig{Enabled: true, LocalClassifier: true, UseGPU: true, ContainerPermissions: PermissionModeGuardian}
+	recorded := TargetRuntimeSettingsFromTemplateWithGuardian(config.Targets["ec2-nitro"], guardian)
+	if recorded.ExecutionPolicy != ExecutionPolicyConfiguredApprovals {
+		t.Fatalf("recorded policy %v", recorded.ExecutionPolicy)
+	}
+	if TargetRuntimeSettingsFromTemplate(config.Targets["ec2-nitro"]).ExecutionPolicy != ExecutionPolicyUnconstrained {
+		t.Fatal("a template recorded without a guardian setting is unconstrained")
+	}
 	configTestWrite(t, path, source+"memory_hard_limit = false\n")
 	configTestContains(t, configTestLoadError(t, path), "cannot disable memory_hard_limit")
 	configTestWrite(t, path, source+"memory_hard_limit = true\n")
@@ -3023,7 +3038,7 @@ model = "kimi-k2.5"
 	saved := configTestReadFile(t, path)
 	configTestLacks(t, saved, "yolo")
 	configTestLacks(t, saved, "use_same_on_all_targets")
-	configTestContains(t, saved, "version = 24")
+	configTestContains(t, saved, fmt.Sprintf("version = %d", ConfigVersion))
 }
 
 func TestSubagentConfigRejectsSameProviderInOneCategory(t *testing.T) {
@@ -3533,4 +3548,40 @@ func TestRoleDiffDescribesOrderAndMultipleChanges(t *testing.T) {
 	b.BriefWriter = &writer
 	check(diff(a, b), "Subtle: reordered (b, a); Brief writer: off → writer")
 	check(diff(b, a), "Subtle: reordered (a, b); Brief writer: writer → off")
+}
+
+func TestMcpServersUpgradeFromVersion24AndRoundTripReferences(t *testing.T) {
+	text := `version = 24
+
+[mcp.servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
+`
+	config := configTestFromTOML(t, text)
+	if config.Version != ConfigVersion {
+		t.Fatalf("version %d, want %d", config.Version, ConfigVersion)
+	}
+	server := config.Mcp.Servers["context7"]
+	if !reflect.DeepEqual(server.Args, []string{"-y", "@upstash/context7-mcp"}) {
+		t.Fatalf("args %v", server.Args)
+	}
+	if source := server.Env.Sources()["CONTEXT7_KEY"]; !reflect.DeepEqual(source, EnvironmentValue(EnvironmentValueFromSecret{Value: "MCP_TEST_KEY"})) {
+		t.Fatalf("env source %#v", source)
+	}
+
+	// A save writes the current version and keeps the reference, not the
+	// secret it resolved to.
+	saved := configTestTOML(t, config)
+	configTestContains(t, saved, `from_secret = "MCP_TEST_KEY"`)
+	reparsed := configTestFromTOML(t, saved)
+	if !serdeEqual(reparsed.Mcp, config.Mcp) {
+		t.Fatalf("reparsed %+v, want %+v", reparsed.Mcp, config.Mcp)
+	}
+
+	reserved := DefaultConfig()
+	reserved.Mcp.Servers = map[string]McpServerConfig{"mj-agents": {Command: "server"}}
+	if err := reserved.Validate(); err == nil || !strings.Contains(err.Error(), "reserved by Mjolnir") {
+		t.Fatalf("validate: %v", err)
+	}
 }

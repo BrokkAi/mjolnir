@@ -53,7 +53,6 @@ func Defaults(path []string, value any) any {
 			{Key: "github", Value: jsonvalue.Object{}},
 			{Key: "guardian", Value: jsonvalue.Object{}},
 			{Key: "jev", Value: jsonvalue.Object{}},
-			{Key: "quota", Value: jsonvalue.Object{}},
 			{Key: "daemon", Value: jsonvalue.Object{}},
 			{Key: "sessionwiki", Value: jsonvalue.Object{}},
 			{Key: "subagents", Value: jsonvalue.Object{}},
@@ -69,6 +68,8 @@ func Defaults(path []string, value any) any {
 			{Key: "enabled", Value: g.Enabled},
 			{Key: "local_classifier", Value: g.LocalClassifier},
 			{Key: "use_gpu", Value: g.UseGPU},
+			{Key: "gpu_device", Value: nil},
+			{Key: "container_permissions", Value: string(g.ContainerPermissions)},
 		}
 	case first == "phone":
 		return jsonvalue.Object{
@@ -109,8 +110,6 @@ func Defaults(path []string, value any) any {
 		}
 	case first == "jev" && len(path) == 1:
 		return jsonvalue.Object{{Key: "enabled", Value: true}, {Key: "fastino_key", Value: nil}}
-	case first == "quota":
-		return jsonvalue.Object{}
 	case first == "daemon":
 		return jsonvalue.Object{{Key: "runtime", Value: "host"}, {Key: "image", Value: nil}, {Key: "mounts", Value: []any{}}}
 	case first == "sessionwiki":
@@ -326,6 +325,8 @@ func settingsPathIs(path []string, pattern ...string) bool {
 // the name).
 func WholeNumberOf(path []string) (WholeNumber, bool) {
 	switch {
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return WholeNumber{0, math.MaxInt32, "Enter a whole GPU index from 0 to 2147483647.", false}, true
 	case settingsPathIs(path, "notify", "delay_seconds"):
 		return WholeNumber{0, math.MaxUint64, "Enter a whole number of seconds.", true}, true
 	case settingsPathIs(path, "subagents", "max_concurrent"):
@@ -408,11 +409,10 @@ var settingsLabels = map[string]string{
 	"watch":                              "Watcher",
 	"jev":                                "Jev (hosted service)",
 	"fastino_key":                        "Fastino key",
-	"quota":                              "Quota checks",
 	"daemon":                             "Daemon",
 	"mounts":                             "Extra host directories",
 	"runtime":                            "Run in",
-	"sessionwiki":                        "SessionWiki",
+	"sessionwiki":                        "Session History",
 	"archive_after_days":                 "Archive after (days)",
 	"subagents":                          "Sub-agents",
 	"primary":                            "Primary and orchestrator",
@@ -495,6 +495,10 @@ func FieldLabel(path []string) string {
 		return "GitHub events"
 	case settingsPathIs(path, "guardian", "use_gpu"):
 		return "Use GPU for local classifier"
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return "GPU device"
+	case settingsPathIs(path, "guardian", "container_permissions"):
+		return "Containerized sessions"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "cpus"):
 		return "Concurrent compile permits"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
@@ -522,6 +526,8 @@ func SubagentOptionsPath(path []string) (task, index string, ok bool) {
 // `automatic` argument instead, because only the dialog can measure it.
 func NullLabel(path []string, draft any) string {
 	switch {
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return "0 (default)"
 	case settingsPathIs(path, "subagents", "*", "*", "model"):
 		return "None"
 	case settingsPathIs(path, "machines", "*", "build_cache", "tools_directory"):
@@ -708,8 +714,6 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 			return "On · utility/ACP only", true
 		}
 		return "On · local classifier", true
-	case "quota":
-		return "Host", true
 	case "daemon":
 		runtimeName, _ := settingsString(settingsGet(section, "runtime"))
 		switch runtimeName {
@@ -757,6 +761,9 @@ func namedEntries(value any) string {
 }
 
 func ChoiceLabel(path []string, value, draft any) string {
+	if settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
+		return OptionLabel(path, value, draft)
+	}
 	text, ok := settingsString(value)
 	if !ok {
 		if value == nil {
@@ -861,6 +868,34 @@ func ChoiceLabel(path []string, value, draft any) string {
 // choices. Unset says what it falls back to, and the build cache switch,
 // whose unset value means on, says so.
 func OptionLabel(path []string, value, draft any) string {
+	if settingsPathIs(path, "guardian", "gpu_device") {
+		if value == nil {
+			return "Default (GPU 0)"
+		}
+		index, _ := settingsU64(value)
+		if gpus, ok := settingsArray(settingsGet(draft, "__guardian_gpus")); ok {
+			for _, gpu := range gpus {
+				if !settingsEqual(settingsGet(gpu, "index"), value) {
+					continue
+				}
+				if name, ok := settingsString(settingsGet(gpu, "name")); ok {
+					return fmt.Sprintf("GPU %d: %s", index, name)
+				}
+				break
+			}
+		}
+		return fmt.Sprintf("GPU %d (not currently detected)", index)
+	}
+	if settingsPathIs(path, "guardian", "container_permissions") {
+		text, _ := settingsString(value)
+		switch text {
+		case "yolo":
+			return "YOLO (no approvals)"
+		case "guardian":
+			return "Guardian (native + Wolf)"
+		}
+		return "Unknown"
+	}
 	switch {
 	case IsBuildCacheField(path, "enabled"):
 		switch value {
@@ -906,6 +941,23 @@ func Choices(path []string, draft any) []any {
 	key := ""
 	if len(path) > 0 {
 		key = path[len(path)-1]
+	}
+	if settingsPathIs(path, "guardian", "gpu_device") {
+		gpus, _ := settingsArray(settingsGet(draft, "__guardian_gpus"))
+		if len(gpus) == 0 {
+			return []any{}
+		}
+		choices := []any{nil}
+		for _, gpu := range gpus {
+			if index, ok := settingsU64(settingsGet(gpu, "index")); ok {
+				choices = append(choices, index)
+			}
+		}
+		current := settingsPath(draft, "guardian", "gpu_device")
+		if _, isU64 := settingsU64(current); isU64 && !settingsContains(choices, current) {
+			choices = append(choices, current)
+		}
+		return choices
 	}
 	task, index, subagent := SubagentOptionsPath(path)
 	reviewer := len(path) == 4 && path[0] == "review" && path[1] == "reviewers"
@@ -959,6 +1011,8 @@ func Choices(path []string, draft any) []any {
 		// Use the canonical animation list below.
 	case key == "permissions":
 		values = []string{"guardian", "yolo"}
+	case key == "container_permissions" && slices.Equal(path, []string{"guardian", "container_permissions"}):
+		values = []string{"yolo", "guardian"}
 	case key == "claude_permission_mode":
 		values = []string{"auto", "accept-edits", "manual"}
 	case key == "pull_policy":
@@ -1084,6 +1138,10 @@ func SpecificHelp(path []string) (string, bool) {
 		return "Controls daemon reviews and new sessions immediately. When off, permission requests are sent to you.", true
 	case settingsPathIs(path, "guardian", "local_classifier"):
 		return "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.", true
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.", true
+	case settingsPathIs(path, "guardian", "container_permissions"):
+		return "Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top).", true
 	case settingsPathIs(path, "guardian", "use_gpu"):
 		return "Use a GPU for the local classifier. This takes effect when the background server next starts.", true
 	case settingsPathIs(path, "github"), settingsPathIs(path, "github", "watch"):
@@ -1146,8 +1204,6 @@ func SpecificHelp(path []string) (string, bool) {
 		return "Set either a local repository directory or a GitHub source for each repository.", true
 	case last == "review":
 		return "Reviewers for code review before push. With no reviewers, review is off.", true
-	case last == "quota":
-		return "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.", true
 	case last == "daemon":
 		return "Where the background daemon runs. Saving a change moves it there; running sessions keep going.", true
 	case last == "runtime" && first == "daemon":
@@ -1161,9 +1217,9 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "fastino_key" && first == "jev":
 		return "Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving.", true
 	case last == "sessionwiki":
-		return "Sessions are always indexed into SessionWiki. This page sets archiving; the row below shows what it frees.", true
+		return "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts.", true
 	case last == "archive_after_days":
-		return "After this many days, indexed suspended sessions lose their checkpoint and attachments. Blank keeps all.", true
+		return "Suspended sessions older than this are archived once indexed. Blank keeps every session.", true
 	case last == "subagents":
 		return "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.", true
 	case last == "primary":

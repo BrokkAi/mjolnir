@@ -1400,6 +1400,8 @@ mod tests {
         config.github.watch.enabled = true;
         let mut session = crate::database::test_fixtures::checkpoint_test_session("session");
         let child = SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             child_session_id: "child".into(),
             parent_session_id: "parent".into(),
             task_name: "task".into(),
@@ -1762,6 +1764,8 @@ mod tests {
             worker_root: layout.worker_root(child_id),
         }));
         let relation = SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             child_session_id: child_id.into(),
             parent_session_id: parent_id.into(),
             task_name: "review".into(),
@@ -1877,6 +1881,8 @@ mod tests {
             worker_root: mj_core::config::DataLayout::current().worker_root(child_id),
         }));
         let relation = SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             child_session_id: child_id.into(),
             parent_session_id: parent_id.into(),
             task_name: "isolated assignment".into(),

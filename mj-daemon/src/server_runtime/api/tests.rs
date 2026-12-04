@@ -489,6 +489,9 @@ fn spawn_with() -> mj_core::subagent::SubagentToolRequest {
         request_id: "request-1".into(),
         created_at_ms: 0,
         action: mj_core::subagent::SubagentToolAction::Spawn {
+            spawn_worktree: Some(mj_core::worktree_observation::SpawnWorktree::unavailable(
+                "fixture capture",
+            )),
             no_github_credentials: false,
             task_type: mj_core::subagent::SubagentTaskType::Straightforward,
             task_name: "audit deps".into(),
@@ -512,8 +515,15 @@ async fn spawn_runs_the_child_on_the_profile_with_the_most_quota_that_offers_the
     let _writer = mj_controller::database::install_isolated_test_writer();
     let (backend, exports) = selection_backend(SAME_MODELS, None).await;
 
+    let request = spawn_with();
+    let expected_capture = match &request.action {
+        mj_core::subagent::SubagentToolAction::Spawn { spawn_worktree, .. } => {
+            spawn_worktree.clone()
+        }
+        _ => unreachable!(),
+    };
     let result = backend
-        .execute_subagent_tool("parent-1".into(), spawn_with())
+        .execute_subagent_tool("parent-1".into(), request)
         .await;
 
     assert!(
@@ -526,6 +536,7 @@ async fn spawn_runs_the_child_on_the_profile_with_the_most_quota_that_offers_the
         registered.profile_id, "codex-high",
         "the parent's own profile has no quota left and the pay-per-use one lacks the model"
     );
+    assert_eq!(registered.spawn_worktree, expected_capture);
     assert_eq!(registered.model.as_deref(), Some("luna"));
     assert_eq!(registered.effort.as_deref(), Some("low"));
 
@@ -2782,6 +2793,8 @@ async fn a_child_hands_back_one_report_per_turn() {
     mj_controller::database::save_subagent_session(
         &child,
         &mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -4286,6 +4299,8 @@ fn store_parent_and_child_with_handback(child_id: &str, handback_tool: bool) {
     mj_controller::database::save_subagent_session(
         &parent_record(child_id, "helper"),
         &mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -5792,6 +5807,8 @@ async fn resolve_session_target_send_message_fetch_respects_visibility() {
         mj_controller::database::save_subagent_session(
             &record,
             &mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind,
                 reviewer_launch: None,
@@ -6895,7 +6912,7 @@ async fn outbox_fails_queued_parent_message_for_protocol_33_and_reports_it() {
     let exports = ParkingExports::new(SessionState::Running, None);
     let exports_trait: Arc<dyn ExportRuntime> = exports.clone();
     let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
-    crate::daemon::mailbox_delivery::deliver_session_events(
+    let _ = crate::daemon::mailbox_delivery::deliver_session_events(
         exports_trait,
         remote.control.clone(),
         tokio_util::sync::CancellationToken::new(),
@@ -8822,10 +8839,7 @@ fn observed_work() -> mj_core::work_facts::WorkFacts {
         }),
         worktree: Observed::Known(WorktreeFacts {
             directory: "/work/task".into(),
-            head: Some(HeadCommit {
-                sha: "1a2b3c4d5e6f".into(),
-                subject: Observed::Known("Fix parser".into()),
-            }),
+            head: Some(HeadCommit::new("1a2b3c4d5e6f")),
             branch: Some("task".into()),
             changed: 1,
             modified: 0,
@@ -9280,7 +9294,17 @@ async fn report_reconcile_fails_while_the_parent_queue_connects_and_a_retry_reco
         .reconcile_parent_reports("parent-1")
         .await
         .unwrap_err();
-    assert!(format!("{error:#}").contains("connecting"), "{error:#}");
+    assert!(error.is::<DelegationQueueConnecting>(), "{error:#}");
+    let mut failed = active_parent_view("working");
+    failed.snapshot.as_mut().unwrap().subagent_queue_error =
+        Some("delegation queue synchronization failed: hello timed out".into());
+    let (backend, _) = report_backend(failed);
+    let failure = backend
+        .reconcile_parent_reports("parent-1")
+        .await
+        .unwrap_err();
+    assert!(!failure.is::<DelegationQueueConnecting>());
+    assert!(format!("{failure:#}").contains("hello timed out"));
     assert!(
         mj_controller::database::pending_mailbox_events(10)
             .unwrap()
@@ -10009,6 +10033,8 @@ impl ExportRuntime for OracleExports {
             }
             let id = format!("oracle-{}", self.requests.lock().unwrap().len() + 1);
             let relation = mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: request.kind,
                 reviewer_launch: None,
@@ -10798,6 +10824,8 @@ async fn list_agents_uses_current_session_details_and_counts_only_live_direct_ch
         mj_controller::database::register_subagent_with_startup(
             &record,
             &mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: match category {
                     "oracle" => mj_core::subagent::SubagentKind::Oracle,

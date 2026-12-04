@@ -313,6 +313,8 @@ pub struct RuntimeState {
     /// Automatic recovery attempts for fenced in-place Moves, keyed by
     /// session. See `maybe_recover_fenced_in_place_move`.
     fenced_move_recovery: Mutex<BTreeMap<String, FencedMoveRecoveryState>>,
+    /// Archive refusals for unchanged session records, reset on daemon restart.
+    blocked_archives: Mutex<BTreeMap<String, SessionRecord>>,
     workspace_closes: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     login_terminals: Mutex<BTreeMap<String, terminal_streams::LoginInput>>,
     /// Resume ownership can precede its durable workspace assignment.
@@ -960,6 +962,7 @@ mod close_workspace;
 pub(crate) mod create;
 mod lifecycle;
 pub(crate) mod mailbox_delivery;
+pub(crate) mod notices;
 mod purge;
 pub(crate) mod push_delivery;
 mod resume;

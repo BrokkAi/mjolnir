@@ -350,7 +350,7 @@ const ChoiceUnavailableCode = "subagent_choice_unavailable"
 
 // eligibilityNote is how a choice is matched to a profile. Surface-neutral,
 // so it can follow any message from SubagentOptions.Validate.
-const eligibilityNote = "Mjolnir chooses an enabled profile offering that selection by remaining quota."
+const eligibilityNote = "Mjolnir does not substitute another model, effort, or login; it chooses an enabled profile offering that selection by remaining quota."
 
 // SubagentOptions are choices before a parent session exists, using the
 // same eligibility as spawn.
@@ -1262,6 +1262,11 @@ const (
 	SubagentKindOracle   SubagentKind = "oracle"
 )
 
+// IsHiddenFromAgents is whether this kind is hidden from agent callers.
+func (k SubagentKind) IsHiddenFromAgents() bool {
+	return k == SubagentKindReviewer || k == SubagentKindOracle
+}
+
 // MaxHandbackChars is the maximum report length, counted in Unicode
 // characters.
 func (k SubagentKind) MaxHandbackChars() int {
@@ -2024,7 +2029,7 @@ const FailedChildCloseGuidance = "Use close to close this child, then spawn a re
 // LoginInvalidReason is what a parent is told about a profile whose login
 // the provider refused.
 func LoginInvalidReason(profileID string) string {
-	return "the login is no longer valid; run `mj login --profile " + profileID + "` and spawn again"
+	return "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile " + profileID + "`, then spawn again"
 }
 
 // Liveness is what a caller knows of the processes a child's last turn left

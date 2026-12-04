@@ -1,6 +1,28 @@
 use super::*;
 
+pub(super) const ARCHIVE_HANDOFF_REFUSAL: &str = "archive_handoff_yield";
+
 impl RuntimeState {
+    /// One selection for both archive execution and its reclaimable preview.
+    pub(super) fn archive_selection(
+        controller: &Controller,
+        now: chrono::DateTime<chrono::Utc>,
+        days: u32,
+        blocked: &BTreeMap<String, SessionRecord>,
+    ) -> Result<mj_controller::sessionwiki::ArchiveSelection> {
+        let mut selection = mj_controller::sessionwiki::select_sessions_to_archive_from_state(
+            &controller.state,
+            now,
+            days,
+        )?;
+        selection.ready.retain(|id| {
+            !controller.deferred_cleanup_failure_unchanged(id)
+                && !blocked
+                    .get(id)
+                    .is_some_and(|previous| controller.state.sessions.get(id) == Some(previous))
+        });
+        Ok(selection)
+    }
     /// Reserve the host resources a resume would create before its potentially
     /// long preflight begins. The lease lives until the daemon has published
     /// the resumed session as `Provisioning` or the lifecycle ends.
@@ -686,13 +708,14 @@ impl RuntimeState {
             self.reload_controller().await?;
             self.publish_revision();
         }
+        let blocked = self
+            .blocked_archives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let selection = blocking(move || {
             let controller = Controller::load()?;
-            mj_controller::sessionwiki::select_sessions_to_archive_from_state(
-                &controller.state,
-                chrono::Utc::now(),
-                older_than_days,
-            )
+            Self::archive_selection(&controller, chrono::Utc::now(), older_than_days, &blocked)
         })
         .await
         .context("select the stopped sessions old enough to archive")?;
@@ -710,9 +733,17 @@ impl RuntimeState {
         }
         let mut archived = 0;
         for session_id in selection.ready {
+            self.blocked_archives
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&session_id);
             let child = selection.borrowed_children.contains(&session_id);
             match self.archive_stopped_session(session_id.clone()).await {
                 Ok(()) => {
+                    self.blocked_archives
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&session_id);
                     archived += 1;
                     tracing::info!(
                         %session_id,
@@ -721,11 +752,34 @@ impl RuntimeState {
                         "archived a stopped session; top-level conversations are retained in session history"
                     );
                 }
-                Err(error) => tracing::warn!(
-                    %session_id,
-                    error = %format!("{error:#}"),
-                    "could not archive a stopped session"
-                ),
+                Err(error)
+                    if mj_core::refusal::Refusal::of(&error)
+                        .is_some_and(|refusal| refusal.code() == Some(ARCHIVE_HANDOFF_REFUSAL)) =>
+                {
+                    tracing::debug!(%session_id, "archive yielded to daemon handoff");
+                    break;
+                }
+                Err(error) => {
+                    let record = self
+                        .owner()
+                        .controller()
+                        .state
+                        .sessions
+                        .get(&session_id)
+                        .cloned();
+                    if let Some(record) = record.filter(|_| {
+                        mj_core::refusal::Refusal::of(&error).is_some_and(|refusal| {
+                            refusal.code()
+                                == Some(mj_controller::controller::ARCHIVE_RECOVERY_REFUSAL)
+                        })
+                    }) {
+                        self.blocked_archives
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(session_id.clone(), record);
+                    }
+                    tracing::warn!(%session_id, error = %format!("{error:#}"), "could not archive a stopped session");
+                }
             }
         }
         if archived > 0 {
@@ -794,8 +848,10 @@ impl RuntimeState {
             }
         })
         .await?;
-        self.stop_subagents(children, LifecycleKind::StopSubagent, None)
-            .await?;
+        if kind != LifecycleKind::ArchiveStopped {
+            self.stop_subagents(children.clone(), LifecycleKind::StopSubagent, None)
+                .await?;
+        }
         let exists = blocking({
             let session_id = session_id.clone();
             move || Ok(Controller::load()?.state.sessions.contains_key(&session_id))
@@ -855,9 +911,26 @@ impl RuntimeState {
                 }
                 let executor = DaemonStageReportingExecutor::new(
                     control.executor(),
-                    state,
+                    state.clone(),
                     session_id.clone(),
                 );
+                if kind == LifecycleKind::ArchiveStopped {
+                    controller.guard_stopped_archive_recovery(&session_id, &executor)?;
+                    executor.begin_resumable_work()?;
+                    let stopped = tokio::select! {
+                        result = state.stop_subagents(children, LifecycleKind::StopSubagent, None) => result,
+                        () = control.shutdown_stopped() => anyhow::bail!("archive interrupted during child teardown"),
+                    };
+                    tokio::select! {
+                        result = reach_test_hook("archive_children_stopped") => result?,
+                        () = control.shutdown_stopped() => anyhow::bail!("archive interrupted after child teardown"),
+                    }
+                    executor.end_resumable_work("continue stopped archive after children")?;
+                    ensure!(!control.stopped_for_shutdown(), "archive interrupted during child teardown");
+                    stopped?;
+                    controller = Controller::load()?;
+                    controller.guard_stopped_archive_recovery(&session_id, &executor)?;
+                }
                 // If archive won the queue before automatic cleanup, finish
                 // the stopped target's checkpoint-preserving retirement
                 // without holding daemon handoff admission.
@@ -875,6 +948,9 @@ impl RuntimeState {
                         &executor,
                         &_live_sync,
                     )?;
+                    if kind == LifecycleKind::ArchiveStopped {
+                        controller.guard_stopped_archive_recovery(&session_id, &executor)?;
+                    }
                 }
                 let kept = controller.destroy_session_controlled_with_checkout_and_loss(
                     &session_id,

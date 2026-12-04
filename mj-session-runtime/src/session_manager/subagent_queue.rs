@@ -57,7 +57,7 @@ impl SubagentQueueObserver {
             requests: Default::default(),
             completions: Default::default(),
             peer_accepted: Default::default(),
-            error: Some("delegation queue is connecting".into()),
+            error: Some(mj_core::state::DELEGATION_QUEUE_CONNECTING.into()),
         });
         let (active, activity) = watch::channel(true);
         let (relay_changed, relay_changes) = watch::channel((0_u64, 0_u64, 0_u64));
@@ -180,7 +180,7 @@ impl SubagentQueueObserver {
                         let error = format!("delegation queue synchronization failed: {error:#}");
                         tx.send_if_modified(|view| {
                             if view.error.as_deref() == Some(&error) { return false }
-                            if !transport_dead && view.error.as_deref().is_none_or(|previous| previous == "delegation queue is connecting") {
+                            if !transport_dead && view.error.as_deref().is_none_or(|previous| previous == mj_core::state::DELEGATION_QUEUE_CONNECTING) {
                                 tracing::warn!(session_id = %target.session_id, %error, "delegation is unavailable; worker controls remain attached");
                             } else {
                                 tracing::debug!(session_id = %target.session_id, %error, "delegation synchronization retry");

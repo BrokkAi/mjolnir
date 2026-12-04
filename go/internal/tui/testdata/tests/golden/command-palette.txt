@@ -413,15 +413,15 @@ mode after selecting Open settings: "Setup"
 │           │   Guardian                        On · local classifier                                      │  ── ▁   ▄ ╮
 │           │   Code Review                     Off                                                        │           │
 │           │   Sub-agents                      Up to 8 at once                                            │           │
-│           │   Quota checks                    Host                                                       │           │
-│           │   SessionWiki                     Keeps every session                                        │           │
-│           │   Web Access                      On · 127.0.0.1:3765                                        │  ─────────╯
-│           │                                                                                              │  ── ▁   ▄ ╮
-│           │   Display                                                                                    │           │
+│           │   Session History                 Keeps every session                                        │           │
+│           │   Web Access                      On · 127.0.0.1:3765                                        │           │
+│           │                                                                                              │  ─────────╯
+│           │   Display                                                                                    │  ── ▁   ▄ ╮
 │           │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │           │
 │           │   Notifications                   Terminal                                                   │           │
 │           │   Advanced                        All off                                                    │           │
 │           │                                                                                              │           │
+│           │   Privacy                                                                                    │           │
 │           │   Save and Close                                                                             │           │
 │           ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯           │
 ╰─────────                                                                                                    ─────────╯

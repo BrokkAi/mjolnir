@@ -355,29 +355,66 @@ func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
 // sun_path is dialled directly. A longer one is dialled through an
 // owner-only directory under /tmp holding a symlink to the socket's parent,
 // so the dial never changes the process's working directory, which an
-// in-place reload reads concurrently.
+// in-place reload reads concurrently. The alias setup runs off the caller's
+// goroutine, so ctx's deadline covers it as Rust's timeout covers its
+// spawn_blocking setup; a setup that outlives ctx removes its own directory.
 func connectPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
 	if len(socket) <= core.UnixSocketPathLimit() {
 		return dialPeerSocket(ctx, socket)
 	}
+	setup := make(chan peerSocketAlias, 1)
+	go func() { setup <- makePeerSocketAlias(socket) }()
+	var alias peerSocketAlias
+	select {
+	case alias = <-setup:
+	case <-ctx.Done():
+		go func() {
+			if abandoned := <-setup; abandoned.tempDir != "" {
+				if err := os.RemoveAll(abandoned.tempDir); err != nil {
+					slog.Warn("could not remove an abandoned peer socket alias directory", "path", abandoned.tempDir, "error", err.Error())
+				}
+			}
+		}()
+		return nil, ctx.Err()
+	}
+	if alias.tempDir != "" {
+		defer os.RemoveAll(alias.tempDir)
+	}
+	if alias.err != nil {
+		return nil, alias.err
+	}
+	return dialPeerSocket(ctx, alias.socket)
+}
+
+// peerSocketAlias is a short path to a peer socket through a symlinked
+// directory of tempDir, which the owner removes; err is the setup's failure,
+// and tempDir is still set when it failed after creating the directory.
+type peerSocketAlias struct {
+	tempDir string
+	socket  string
+	err     error
+}
+
+// makePeerSocketAlias is the blocking setup of connectPeerSocket's long-path
+// route (Rust's spawn_blocking closure).
+func makePeerSocketAlias(socket string) peerSocketAlias {
 	parent, name := filepath.Dir(socket), filepath.Base(socket)
 	if parent == socket || name == "" || name == "." || name == string(filepath.Separator) {
-		return nil, errors.New("peer socket path has no parent directory")
+		return peerSocketAlias{err: errors.New("peer socket path has no parent directory")}
 	}
-	parent, err := core.Canonicalize(parent)
+	canonical, err := core.Canonicalize(parent)
 	if err != nil {
-		return nil, fmt.Errorf("canonicalize peer socket parent %s: %w", filepath.Dir(socket), err)
+		return peerSocketAlias{err: fmt.Errorf("canonicalize peer socket parent %s: %w", parent, err)}
 	}
 	tempDir, err := os.MkdirTemp("/tmp", "mj-p-")
 	if err != nil {
-		return nil, fmt.Errorf("create short peer socket directory: %w", err)
+		return peerSocketAlias{err: fmt.Errorf("create short peer socket directory: %w", err)}
 	}
-	defer os.RemoveAll(tempDir)
 	aliasDir := filepath.Join(tempDir, "d")
-	if err := os.Symlink(parent, aliasDir); err != nil {
-		return nil, fmt.Errorf("symlink short peer socket directory %s to %s: %w", aliasDir, parent, err)
+	if err := os.Symlink(canonical, aliasDir); err != nil {
+		return peerSocketAlias{tempDir: tempDir, err: fmt.Errorf("symlink short peer socket directory %s to %s: %w", aliasDir, canonical, err)}
 	}
-	return dialPeerSocket(ctx, filepath.Join(aliasDir, name))
+	return peerSocketAlias{tempDir: tempDir, socket: filepath.Join(aliasDir, name)}
 }
 
 func dialPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {

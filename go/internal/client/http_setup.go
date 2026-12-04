@@ -169,6 +169,11 @@ func (v *RenameTargetRequest) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), false)
 }
 
+// GuardianStats is the daemon's recorded Guardian reviews and the host's GPUs.
+func (c *HttpDaemonClient) GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error) {
+	return HttpGetJSON[core.GuardianStatsResponse](ctx, c, "/api/v1/guardian/stats")
+}
+
 func (c *HttpDaemonClient) Config(ctx context.Context) (core.Config, error) {
 	body, err := HttpGetJSON[daemonBody[core.Config]](ctx, c, "/api/v1/setup/configuration")
 	return body.value, err

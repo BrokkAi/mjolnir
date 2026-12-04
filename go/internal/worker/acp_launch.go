@@ -196,14 +196,24 @@ func launchSubagentPolicy(config *core.WorkerLaunchConfig) core.SubagentPolicy {
 	return config.Subagents
 }
 
-// launchExtraMcpServers are the reviewer's configured MCP servers a launch
-// configuration exposes, none outside a reviewer launch.
+// launchExtraMcpServers are the configured MCP servers a launch
+// configuration exposes, in name order: the global `[mcp]` servers and a
+// reviewer launch's own.
 func launchExtraMcpServers(config *core.WorkerLaunchConfig) []ReviewerMcpServer {
-	var servers []ReviewerMcpServer
+	// Reviewer-specific entries win over a global server of the same name:
+	// the review launch is the more specific configuration.
+	byName := map[string]core.ReviewMcpServer{}
+	for _, server := range config.McpServers {
+		byName[server.Name] = server
+	}
 	if config.ReviewerLaunch != nil {
 		for _, server := range config.ReviewerLaunch.MCPServers {
-			servers = append(servers, NewReviewerMcpServer(server))
+			byName[server.Name] = server
 		}
+	}
+	var servers []ReviewerMcpServer
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		servers = append(servers, NewReviewerMcpServer(byName[name]))
 	}
 	return servers
 }
@@ -338,7 +348,7 @@ func (s *LaunchSpec) StartupModel() *string {
 }
 
 // memoryMCPServer is the project-history server's name.
-const memoryMCPServer = "mj-memory"
+const memoryMCPServer = core.MemoryMcpServer
 
 // stdioMCPServer is McpServer::Stdio(McpServerStdio::new(name,
 // command).args(args)): no environment, which serializes as `[]`.
@@ -463,8 +473,12 @@ func extraMCP(spec *LaunchSpec) []schema.McpServer {
 	if core.ReviewMcpDeliveryForHarness(spec.Harness) == core.ReviewMcpDeliveryAcp {
 		for _, entry := range spec.ExtraMCPServers {
 			server := entry.server
+			env := []schema.EnvVariable{}
+			for _, name := range slices.Sorted(maps.Keys(server.Env)) {
+				env = append(env, schema.EnvVariable{Name: name, Value: server.Env[name]})
+			}
 			servers = append(servers, stdioMCPServer(schema.McpServerStdio{
-				Name: server.Name, Command: server.Command, Args: slices.Clone(server.Args),
+				Name: server.Name, Command: server.Command, Args: slices.Clone(server.Args), Env: env,
 			}))
 		}
 	}

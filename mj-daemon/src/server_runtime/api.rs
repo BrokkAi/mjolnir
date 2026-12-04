@@ -52,6 +52,16 @@ use mj_core::state::{
 use mj_core::suspend_consent::SuspendPreflight;
 use mj_core::targets::AdditionalMount;
 
+#[derive(Debug)]
+pub(crate) struct DelegationQueueConnecting;
+
+impl std::fmt::Display for DelegationQueueConnecting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(mj_core::state::DELEGATION_QUEUE_CONNECTING)
+    }
+}
+impl std::error::Error for DelegationQueueConnecting {}
+
 mod fetch_transfer;
 mod oracle;
 mod subagent_input;
@@ -1906,6 +1916,7 @@ impl ApiBackend {
                 anyhow::bail!("list_profiles is no longer available")
             }
             SubagentToolAction::Spawn {
+                spawn_worktree,
                 no_github_credentials,
                 task_name,
                 instructions,
@@ -2002,6 +2013,7 @@ impl ApiBackend {
                     };
                 let relation = self
                     .start_subagent(mj_controller::controller::RegisterSubagentRequest {
+                        spawn_worktree: spawn_worktree.clone(),
                         no_github_credentials: *no_github_credentials,
                         kind: mj_core::subagent::SubagentKind::Worker,
                         orchestrator: *task_type

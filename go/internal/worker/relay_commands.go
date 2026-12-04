@@ -1809,18 +1809,16 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	// Mailbox and user input share the same serialized steering decision.
 	// Claim the events into the durable queue before dispatch, so a hook,
 	// retry, restart or idle wake cannot also deliver them.
-	if r.snapshot.InPlaceMoveHold == nil &&
-		(r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox || r.codexParentSteering()) &&
-		len(r.snapshot.QueuedPrompts) == 0 {
-		if _, steering := r.automaticSteerActivePrompt(); steering {
-			var partition *bool
-			if r.isCodex() {
-				parent := true
-				partition = &parent
-			}
-			if err := r.enqueueMailboxWake(partition); err != nil {
-				return nil, err
-			}
+	_, codexSteering := r.automaticSteerActivePrompt()
+	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil) ||
+		(r.snapshot.InPlaceMoveHold == nil && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0 && codexSteering) {
+		var partition *bool
+		if r.isCodex() {
+			parent := true
+			partition = &parent
+		}
+		if err := r.enqueueMailboxWake(partition); err != nil {
+			return nil, err
 		}
 	}
 	if err := r.submitAutomaticSteer(); err != nil {
@@ -2050,8 +2048,28 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 	return steer.ActivePromptID, steer.QueuedPromptID, true
 }
 
+// acpCanSteerMailboxWake is whether a waking mailbox event can go to the
+// harness as an ACP steer into the running turn: the harness takes mailbox
+// events through its prompt queue, and automatic steering can reach the turn
+// now.
+func (r *DurableRelay) acpCanSteerMailboxWake() bool {
+	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox ||
+		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
+		return false
+	}
+	_, steering := r.automaticSteerActivePrompt()
+	return steering
+}
+
 func (r *DurableRelay) automaticSteerActivePrompt() (string, bool) {
 	if !r.automaticSteering || r.checkpointOnly || r.hasHeldClaudeTurn() {
+		return "", false
+	}
+	// A manual steer remains available: the ACP driver reports the
+	// harness's definite refusal without consuming the queued prompt.
+	if (r.harnessTurns == HarnessTurnPolicyAntigravity ||
+		(r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindAntigravity)) &&
+		len(r.snapshot.PendingElicitations) != 0 {
 		return "", false
 	}
 	if r.steeringDeliveryMode == SteeringDeliveryModeHookTurnEnd {
@@ -2977,6 +2995,9 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 }
 
 func (r *DurableRelay) mailboxWakeIsAllowed() bool {
+	if r.snapshot.MailboxHookLease != nil {
+		return false
+	}
 	wake := false
 	for _, event := range r.snapshot.PendingMailboxEvents {
 		if event.Wake {
@@ -3134,6 +3155,10 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		if err := r.antigravityPreInvocation(conversationID, initialNumSteps); err != nil {
 			return nil, err
 		}
+	}
+	if r.acpCanSteerMailboxWake() &&
+		slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }) {
+		return empty, nil
 	}
 	if hookEvent == "PostToolUse" &&
 		(r.mailboxDeliveryMode == nil || *r.mailboxDeliveryMode != core.MailboxDeliveryModeToolBoundary) {

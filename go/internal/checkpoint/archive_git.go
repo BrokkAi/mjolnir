@@ -2970,6 +2970,23 @@ func gitBytesOwned(runner GitCommandRunner, repository string, arguments []strin
 	return gitBytes(runner, repository, arguments, nil, action)
 }
 
+// untrackedPaths lists the untracked files Git reports, in its order.
+func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) {
+	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, raw := range snapshotNonEmptyFields(listed, 0) {
+		path, err := core.FromGitBytes(raw)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
 // HiddenTrackedPaths lists the tracked paths whose index flags
 // (skip-worktree, assume-unchanged) can hide tracked edits from Git's stash
 // machinery.
