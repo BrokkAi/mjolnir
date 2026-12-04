@@ -114,6 +114,193 @@ func memoryRecordClone(tree core.ProjectMemorySnapshot) core.ProjectMemorySnapsh
 	return core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
 }
 
+func memoryRecordRead(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func memoryRecordBareConfig(root string) core.ProjectMemoryLaunchConfig {
+	return core.ProjectMemoryLaunchConfig{
+		ProjectKey:      "test",
+		Root:            filepath.Join(root, "replica"),
+		BaselineRoot:    filepath.Join(root, "baseline"),
+		RepositoryRoots: map[string]string{},
+		HistorySocket:   nil,
+	}
+}
+
+// Hard-won: 56bbaa82d: a consumed seed prevented restart after the replica was removed.
+func TestRestartWithoutSeedRecreatesReplicaFromRecordBase(t *testing.T) {
+	memory := memoryRecordBareConfig(memoryRecordTempDir(t))
+	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
+	if err := os.MkdirAll(seed, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "seed version")
+	if err := ensureProjectMemoryReplica(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverProjectMemory(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the seed survived: %v", err)
+	}
+	seeded := memoryRecordMust(t, snapshotMemoryDocuments(memory.Root))
+	handout := memoryRecordMust(t, projectMemorySnapshot(&memory, nil, seeded.Version()))
+	if handout == nil {
+		t.Fatal("the seeded replica is in sync")
+	}
+	updated := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "record version"}}
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(updated)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if err := os.RemoveAll(memory.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureProjectMemoryReplica(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverProjectMemory(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryRecordMust(t, snapshotMemoryDocuments(memory.Root)); !maps.Equal(got.Files, updated.Files) {
+		t.Fatalf("replica = %v", got.Files)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Base; !maps.Equal(got.Files, updated.Files) {
+		t.Fatalf("record base = %v", got.Files)
+	}
+	if got := memoryRecordRead(t, filepath.Join(memory.BaselineRoot, "note.md")); got != "seed version" {
+		t.Fatalf("baseline note = %q", got)
+	}
+}
+
+func TestMissingReplicaWithoutSeedUsesLegacyBaselineOrEmptyRecord(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		memory := memoryRecordBareConfig(memoryRecordTempDir(t))
+		if legacy {
+			if err := os.MkdirAll(memory.BaselineRoot, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			memoryRecordWrite(t, filepath.Join(memory.BaselineRoot, "legacy.md"), "legacy")
+		}
+		if err := ensureProjectMemoryReplica(&memory); err != nil {
+			t.Fatal(err)
+		}
+		if err := recoverProjectMemory(&memory); err != nil {
+			t.Fatal(err)
+		}
+		expected := core.ProjectMemorySnapshot{Files: map[string]string{}}
+		if legacy {
+			expected.Files["/legacy.md"] = "legacy"
+		}
+		if got := memoryRecordMust(t, snapshotMemoryDocuments(memory.Root)); !maps.Equal(got.Files, expected.Files) {
+			t.Fatalf("legacy %t: replica = %v", legacy, got.Files)
+		}
+		if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Base; !maps.Equal(got.Files, expected.Files) {
+			t.Fatalf("legacy %t: record base = %v", legacy, got.Files)
+		}
+		if info, err := os.Stat(filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("legacy %t: no record file: %v", legacy, err)
+		}
+		canonical := memoryRecordClone(expected)
+		canonical.Files["/canonical.md"] = "canonical"
+		handout := memoryRecordMust(t, projectMemorySnapshot(&memory, nil, canonical.Version()))
+		if handout == nil {
+			t.Fatalf("legacy %t: the replica is in sync", legacy)
+		}
+		merged := core.MergeTrees(&handout.base, &canonical, &handout.tree).Tree
+		if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(merged)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+			t.Fatalf("legacy %t: outcome = %v", legacy, got)
+		}
+		if got := memoryRecordMust(t, snapshotMemoryDocuments(memory.Root)); !maps.Equal(got.Files, merged.Files) {
+			t.Fatalf("legacy %t: replica = %v, want %v", legacy, got.Files, merged.Files)
+		}
+		if got := merged.Files["/canonical.md"]; got != "canonical" {
+			t.Fatalf("legacy %t: canonical.md = %q", legacy, got)
+		}
+	}
+}
+
+// Hard-won: 56bbaa82d: delivery deleted nested hidden files and symlinks outside the snapshot.
+func TestDeliveryPreservesUntrackedNestedFilesAndSymlinks(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	memory, canonical := memoryRecordSetup(t, temp)
+	nested := filepath.Join(memory.Root, "nested")
+	if err := os.MkdirAll(nested, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(nested, "note.md"), "old")
+	memoryRecordWrite(t, filepath.Join(nested, "remove.md"), "remove")
+	memoryRecordWrite(t, filepath.Join(nested, ".private"), "hidden data")
+	if err := os.Mkdir(filepath.Join(nested, "empty-untracked"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(temp, "outside")
+	memoryRecordWrite(t, outside, "outside data")
+	if err := os.Symlink(outside, filepath.Join(nested, "link")); err != nil {
+		t.Fatal(err)
+	}
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/nested/note.md"] = "new"
+	incoming.Files["/nested/added.md"] = "added"
+	delete(incoming.Files, "/nested/remove.md")
+	if got := memoryRecordApply(t, &memory, handout.id, incoming); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	for name, want := range map[string]string{"note.md": "new", "added.md": "added", ".private": "hidden data"} {
+		if got := memoryRecordRead(t, filepath.Join(nested, name)); got != want {
+			t.Fatalf("%s = %q", name, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(nested, "remove.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("remove.md survived: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(nested, "empty-untracked")); err != nil || !info.IsDir() {
+		t.Fatalf("empty-untracked is gone: %v", err)
+	}
+	if target, err := os.Readlink(filepath.Join(nested, "link")); err != nil || target != outside {
+		t.Fatalf("link = %q, %v", target, err)
+	}
+	if got := memoryRecordRead(t, outside); got != "outside data" {
+		t.Fatalf("outside = %q", got)
+	}
+}
+
+// Hard-won: 56bbaa82d: delivery overwrote a blank file omitted from the snapshot.
+func TestDeliveryDoesNotOverwriteABlankUntrackedFile(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "blank.md"), " \n")
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/blank.md"] = "canonical note"
+	if _, err := projectMemoryDeliver(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), &core.ToolsInFlight{}); err == nil {
+		t.Fatal("delivery overwrote the blank untracked file")
+	}
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "blank.md")); got != " \n" {
+		t.Fatalf("blank.md = %q", got)
+	}
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	snapshot := memoryRecordMust(t, projectMemorySnapshot(&memory, nil, state.Version))
+	if snapshot == nil {
+		t.Fatal("the replica is in sync")
+	}
+	if !maps.Equal(snapshot.base.Files, incoming.Files) {
+		t.Fatalf("base = %v, want %v", snapshot.base.Files, incoming.Files)
+	}
+	if _, ok := snapshot.tree.Files["/blank.md"]; ok {
+		t.Fatal("the blank file is in the snapshot")
+	}
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "blank.md")); got != " \n" {
+		t.Fatalf("blank.md = %q", got)
+	}
+}
+
 func TestDirtyDeliveryMergesEditsWithForeignChangesOnNextRound(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
 	memoryRecordWrite(t, filepath.Join(memory.Root, "local.md"), "first")
@@ -217,11 +404,14 @@ func TestBlankReplicaDocumentsAreDeletionsInSnapshotAndDelivery(t *testing.T) {
 	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(merged)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
 		t.Fatalf("outcome = %v", got)
 	}
-	if got := memoryRecordSnapshotOf(t, memory.Root); !maps.Equal(got.Files, merged.Files) {
+	if got := memoryRecordMust(t, snapshotMemoryDocuments(memory.Root)); !maps.Equal(got.Files, merged.Files) {
 		t.Fatalf("replica = %v, want %v", got.Files, merged.Files)
 	}
-	if _, err := os.Stat(filepath.Join(memory.Root, "note.md")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the blank note survived: %v", err)
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "note.md")); got != " \n\t" {
+		t.Fatalf("note.md = %q", got)
+	}
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "new-empty.md")); got != "" {
+		t.Fatalf("new-empty.md = %q", got)
 	}
 }
 
@@ -316,8 +506,8 @@ func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
 		t.Fatalf("commit outcome = %v", got)
 	}
 	tools := &core.ToolsInFlight{}
-	_, failed := projectMemoryDeliverWithRender(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), tools,
-		func(root string, _ core.PreparedMemoryTree) error {
+	_, failed := projectMemoryDeliverWithApply(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), tools,
+		func(root string, _, _ *core.PreparedMemoryTree) error {
 			if err := os.WriteFile(filepath.Join(root, "note.md"), []byte("remote note"), 0o644); err != nil {
 				return err
 			}
@@ -386,9 +576,18 @@ func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
 // Hard-won: 844612f9f: a failed final record save caused recovery to overwrite later edits.
 func TestRecoveryAfterRecordSaveFailurePreservesLaterAgentEdits(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	if err := os.Mkdir(filepath.Join(memory.Root, "becomes-file"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(memory.Root, "becomes-file/note.md"), "old child")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "becomes-directory"), "old file")
 	handout := memoryRecordHandout(t, &memory, canonical)
 	incoming := memoryRecordClone(handout.tree)
 	incoming.Files["/note.md"] = "delivered"
+	delete(incoming.Files, "/becomes-file/note.md")
+	incoming.Files["/becomes-file"] = "new file"
+	delete(incoming.Files, "/becomes-directory")
+	incoming.Files["/becomes-directory/note.md"] = "new child"
 	incoming.Files["/foreign.md"] = "foreign"
 	record := memoryRecordMust(t, loadMemoryRecord(&memory))
 	pendingIncoming := memoryRecordClone(incoming)
@@ -396,7 +595,10 @@ func TestRecoveryAfterRecordSaveFailurePreservesLaterAgentEdits(t *testing.T) {
 	if err := record.save(&memory); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.RenderMemoryTree(memory.Root, &incoming, false); err != nil {
+	preparedHandout := memoryRecordMust(t, core.PrepareMemoryTree(&record.Handout.Tree))
+	delivered := memoryRecordMust(t, core.PrepareMemoryTree(&incoming))
+	store := core.NewProjectMemoryStore(memory.Root)
+	if err := store.ApplyDelivery(&preparedHandout, &delivered, core.MemoryApplyModeDelivery); err != nil {
 		t.Fatal(err)
 	}
 	// The final record save fails: the persisted record still has the
@@ -411,7 +613,13 @@ func TestRecoveryAfterRecordSaveFailurePreservesLaterAgentEdits(t *testing.T) {
 	if !maps.Equal(snapshot.base.Files, incoming.Files) {
 		t.Fatalf("base = %v, want %v", snapshot.base.Files, incoming.Files)
 	}
-	for path, want := range map[string]string{"/note.md": "later edit", "/new.md": "later addition", "/foreign.md": "foreign"} {
+	for path, want := range map[string]string{
+		"/note.md":                   "later edit",
+		"/new.md":                    "later addition",
+		"/foreign.md":                "foreign",
+		"/becomes-file":              "new file",
+		"/becomes-directory/note.md": "new child",
+	} {
 		if got := snapshot.tree.Files[path]; got != want {
 			t.Fatalf("replica %s = %q, want %q", path, got, want)
 		}

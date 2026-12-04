@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 )
 
@@ -1472,37 +1473,30 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 	return changed, nil
 }
 
-// FinishInterruptedDelivery finishes a partially applied delivery without
-// overwriting later edits.
-func (s *ProjectMemoryStore) FinishInterruptedDelivery(handout, incoming *ProjectMemorySnapshot) error {
-	if err := validateRenderableTree(handout); err != nil {
-		return err
-	}
-	if err := validateRenderableTree(incoming); err != nil {
-		return err
-	}
+// ApplyDelivery applies only paths named in a handout or its delivered
+// tree.
+func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) error {
 	root, err := ConfinedDirOpenRoot(s.root)
 	if err != nil {
 		return err
 	}
 	defer func() { closeConfinedDir(root) }()
-	removed := false
 
-	// Replica-only documents differ from both absent inputs and are kept.
-	for _, path := range sortedMemoryPaths(handout.Files) {
-		previous := handout.Files[path]
-		if _, ok := incoming.Files[path]; ok {
+	// Replica-only entries, including hidden files and symlinks, are not in
+	// either prepared tree and are never removed.
+	for _, relative := range handout.sortedPaths() {
+		previous := handout.files[relative]
+		if _, ok := incoming.files[relative]; ok {
 			continue
-		}
-		relative, err := validateVirtualPath(path)
-		if err != nil {
-			return err
 		}
 		current, err := readDocument(root, relative)
 		if err != nil {
 			return err
 		}
-		if current == nil || *current != previous {
+		if mode == MemoryApplyModeDelivery && current != nil && !IsMemoryDocument(*current) {
+			return fmt.Errorf("untracked blank file occupies memory path %s", relative)
+		}
+		if current == nil || (mode == MemoryApplyModePreserveEdits && *current != previous) {
 			continue
 		}
 		parent, name := documentLocation(relative)
@@ -1515,55 +1509,145 @@ func (s *ProjectMemoryStore) FinishInterruptedDelivery(handout, incoming *Projec
 		}
 		err = directory.RemoveFile(name)
 		closeConfinedDir(directory)
-		switch {
-		case err == nil:
-			removed = true
-		case errors.Is(err, fs.ErrNotExist):
-		default:
-			return fmt.Errorf("delete recovered memory document %s: %w", path, err)
-		}
-	}
-	if root != nil {
-		if err := pruneEmptyMemoryDirectories(root, &removed); err != nil {
-			return err
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("delete memory document %s: %w", relative, err)
 		}
 	}
 
-	for _, path := range sortedMemoryPaths(incoming.Files) {
-		content := incoming.Files[path]
-		relative, err := validateVirtualPath(path)
-		if err != nil {
-			return err
+	// Only directories that held tracked handout files and now block an
+	// incoming file can be removed, and only while they are empty.
+	if root != nil {
+		blockingSet := map[string]struct{}{}
+		for _, destination := range incoming.sortedPaths() {
+			for _, previous := range handout.sortedPaths() {
+				if !memoryRelativeStartsWith(previous, destination) || PathEqual(previous, destination) {
+					continue
+				}
+				for path, ok := memoryPathParent(previous); ok; path, ok = memoryPathParent(path) {
+					if path == "" || !memoryRelativeStartsWith(path, destination) {
+						break
+					}
+					blockingSet[path] = struct{}{}
+					if PathEqual(path, destination) {
+						break
+					}
+				}
+			}
 		}
+		blocking := sortedRelativeMemoryPaths(blockingSet)
+		slices.SortStableFunc(blocking, func(a, b string) int {
+			return len(PathComponents(b)) - len(PathComponents(a))
+		})
+		for _, relative := range blocking {
+			if err := removeEmptyTrackedDirectory(root, relative); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, relative := range incoming.sortedPaths() {
+		content := incoming.files[relative]
 		current, err := readDocument(root, relative)
 		if err != nil {
 			return err
 		}
+		if mode == MemoryApplyModeDelivery && current != nil && !IsMemoryDocument(*current) {
+			return fmt.Errorf("untracked blank file occupies memory path %s", relative)
+		}
 		if current != nil && *current == content {
 			continue
 		}
-		previous, inHandout := handout.Files[path]
-		if current == nil || (inHandout && *current == previous) {
+		previous, inHandout := handout.files[relative]
+		if mode == MemoryApplyModeDelivery || current == nil || (inHandout && *current == previous) {
 			if err := writeDocument(s.root, &root, relative, content); err != nil {
-				return fmt.Errorf("write recovered memory document %s: %w", path, err)
+				return fmt.Errorf("write memory document %s: %w", relative, err)
 			}
 		}
 	}
 	return nil
 }
 
+// removeEmptyTrackedDirectory removes the directory relative below root when
+// it is an empty directory.
+func removeEmptyTrackedDirectory(root *ConfinedDir, relative string) error {
+	parent, name := documentLocation(relative)
+	directory, err := openMemoryDirectory(root, parent)
+	if err != nil || directory == nil {
+		return err
+	}
+	defer closeConfinedDir(directory)
+	entries, err := directory.Entries()
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(entries, func(entry ConfinedEntry) bool {
+		return entry.Name == name && entry.Kind == EntryKindDirectory
+	}) {
+		return nil
+	}
+	child, err := directory.OpenDir(name)
+	if err != nil || child == nil {
+		return err
+	}
+	childEntries, err := child.Entries()
+	closeConfinedDir(child)
+	if err != nil {
+		return err
+	}
+	if len(childEntries) != 0 {
+		return nil
+	}
+	err = directory.RemoveDir(name)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) {
+		return nil
+	}
+	return fmt.Errorf("remove empty tracked memory directory %s: %w", relative, err)
+}
+
+// memoryRelativeStartsWith is Path::starts_with on relative memory paths.
+func memoryRelativeStartsWith(path, base string) bool {
+	_, ok := statePathStripPrefix(path, base)
+	return ok
+}
+
+// sortedRelativeMemoryPaths is a set's relative paths in Rust's Path order.
+func sortedRelativeMemoryPaths[V any](paths map[string]V) []string {
+	sorted := slices.Collect(maps.Keys(paths))
+	slices.SortFunc(sorted, func(a, b string) int {
+		return slices.Compare(PathComponents(a), PathComponents(b))
+	})
+	return sorted
+}
+
+func openMemoryDirectory(root *ConfinedDir, relative string) (*ConfinedDir, error) {
+	directory, err := root.OpenDir(relative)
+	if err != nil && errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	return directory, err
+}
+
 // readDocument reads one document below root; nil when root, its directory
-// or the document is missing.
+// or the document is missing, or when the name is a directory.
 func readDocument(root *ConfinedDir, relative string) (*string, error) {
 	if root == nil {
 		return nil, nil
 	}
 	parent, name := documentLocation(relative)
-	directory, err := root.OpenDir(parent)
+	directory, err := openMemoryDirectory(root, parent)
 	if err != nil || directory == nil {
 		return nil, err
 	}
 	defer closeConfinedDir(directory)
+	entries, err := directory.Entries()
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(entries, func(entry ConfinedEntry) bool {
+		return entry.Name == name && entry.Kind == EntryKindDirectory
+	}) {
+		return nil, nil
+	}
 	return directory.ReadToString(name)
 }
 
@@ -1771,15 +1855,25 @@ func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
 	return nil
 }
 
+// MemoryApplyMode is whether an apply may replace all tracked paths or must
+// preserve later edits.
+type MemoryApplyMode int
+
+const (
+	MemoryApplyModeDelivery MemoryApplyMode = iota
+	MemoryApplyModePreserveEdits
+)
+
 // PreparedMemoryTree is a tree whose paths have been validated before a
-// rendering decision.
+// rendering decision: each document's content by its relative path.
 type PreparedMemoryTree struct {
-	files []preparedMemoryDocument
+	files map[string]string
 }
 
-type preparedMemoryDocument struct {
-	relative string
-	content  string
+// sortedPaths is the relative paths in Rust's Path order (a BTreeMap of
+// PathBuf).
+func (p *PreparedMemoryTree) sortedPaths() []string {
+	return sortedRelativeMemoryPaths(p.files)
 }
 
 // PrepareMemoryTree validates and resolves every document path before
@@ -1788,13 +1882,13 @@ func PrepareMemoryTree(tree *ProjectMemorySnapshot) (PreparedMemoryTree, error) 
 	if err := validateRenderableTree(tree); err != nil {
 		return PreparedMemoryTree{}, err
 	}
-	var files []preparedMemoryDocument
+	files := map[string]string{}
 	for _, path := range sortedMemoryPaths(tree.Files) {
 		relative, err := validateVirtualPath(path)
 		if err != nil {
 			return PreparedMemoryTree{}, err
 		}
-		files = append(files, preparedMemoryDocument{relative: relative, content: tree.Files[path]})
+		files[relative] = tree.Files[path]
 	}
 	return PreparedMemoryTree{files: files}, nil
 }
@@ -1816,8 +1910,8 @@ func (p PreparedMemoryTree) Render(root string, readOnly bool) error {
 	if err := clearRender(directory); err != nil {
 		return err
 	}
-	for _, document := range p.files {
-		if err := writeDocument(root, &directory, document.relative, document.content); err != nil {
+	for _, relative := range p.sortedPaths() {
+		if err := writeDocument(root, &directory, relative, p.files[relative]); err != nil {
 			return err
 		}
 	}

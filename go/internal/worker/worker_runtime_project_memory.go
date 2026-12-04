@@ -140,8 +140,16 @@ func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) er
 	if r.Handout == nil {
 		return errors.New("pending project-memory delivery has no handout")
 	}
+	handout, err := core.PrepareMemoryTree(&r.Handout.Tree)
+	if err != nil {
+		return err
+	}
+	incoming, err := core.PrepareMemoryTree(&tree)
+	if err != nil {
+		return err
+	}
 	store := core.NewProjectMemoryStore(memory.Root)
-	if err := store.FinishInterruptedDelivery(&r.Handout.Tree, &tree); err != nil {
+	if err := store.ApplyDelivery(&handout, &incoming, core.MemoryApplyModePreserveEdits); err != nil {
 		return err
 	}
 	r.Base = tree
@@ -208,12 +216,13 @@ func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *str
 // the replica still holds the handout id named and no tool call is in
 // flight.
 func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight) (core.ProjectMemoryDeliveryOutcome, error) {
-	return projectMemoryDeliverWithRender(memory, id, tree, version, tools, func(root string, prepared core.PreparedMemoryTree) error {
-		return prepared.Render(root, false)
+	return projectMemoryDeliverWithApply(memory, id, tree, version, tools, func(root string, handout, incoming *core.PreparedMemoryTree) error {
+		store := core.NewProjectMemoryStore(root)
+		return store.ApplyDelivery(handout, incoming, core.MemoryApplyModeDelivery)
 	})
 }
 
-func projectMemoryDeliverWithRender(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, render func(string, core.PreparedMemoryTree) error) (core.ProjectMemoryDeliveryOutcome, error) {
+func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, apply func(string, *core.PreparedMemoryTree, *core.PreparedMemoryTree) error) (core.ProjectMemoryDeliveryOutcome, error) {
 	prepared, err := core.PrepareMemoryTree(&tree)
 	if err != nil {
 		return "", err
@@ -230,6 +239,10 @@ func projectMemoryDeliverWithRender(memory *core.ProjectMemoryLaunchConfig, id s
 		return core.ProjectMemoryDeliveryOutcomeStale, nil
 	}
 	handoutTree := handout.Tree
+	preparedHandout, err := core.PrepareMemoryTree(&handoutTree)
+	if err != nil {
+		return "", err
+	}
 	record.Incoming = &core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
 	pending, err := record.prepareSave(memory)
 	if err != nil {
@@ -258,7 +271,7 @@ func projectMemoryDeliverWithRender(memory *core.ProjectMemoryLaunchConfig, id s
 	if err := persistRecord(pending, memory); err != nil {
 		return "", err
 	}
-	if err := render(memory.Root, prepared); err != nil {
+	if err := apply(memory.Root, &preparedHandout, &prepared); err != nil {
 		return "", err
 	}
 	record.Base = tree
@@ -276,14 +289,6 @@ func projectMemoryDeliverWithRender(memory *core.ProjectMemoryLaunchConfig, id s
 func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
 	if !projectMemoryPathExists(memory.Root) {
-		if info, err := os.Stat(seed); err != nil || !info.IsDir() {
-			return fmt.Errorf("project memory seed is missing: %s", seed)
-		}
-		if projectMemoryPathExists(memory.BaselineRoot) {
-			if err := os.RemoveAll(memory.BaselineRoot); err != nil {
-				return err
-			}
-		}
 		parent := filepath.Dir(memory.Root)
 		if parent == memory.Root {
 			return errors.New("project memory root has no parent")
@@ -296,19 +301,34 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 			return err
 		}
 		defer os.RemoveAll(temporary)
-		baseline, err := os.MkdirTemp(parent, ".tmp")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(baseline)
-		if err := copyReloadOverlay(seed, temporary); err != nil {
-			return err
-		}
-		if err := copyReloadOverlay(seed, baseline); err != nil {
-			return err
-		}
-		if err := os.Rename(baseline, memory.BaselineRoot); err != nil {
-			return err
+		if info, err := os.Stat(seed); err == nil && info.IsDir() {
+			if projectMemoryPathExists(memory.BaselineRoot) {
+				if err := os.RemoveAll(memory.BaselineRoot); err != nil {
+					return err
+				}
+			}
+			baseline, err := os.MkdirTemp(parent, ".tmp")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(baseline)
+			if err := copyReloadOverlay(seed, temporary); err != nil {
+				return err
+			}
+			if err := copyReloadOverlay(seed, baseline); err != nil {
+				return err
+			}
+			if err := os.Rename(baseline, memory.BaselineRoot); err != nil {
+				return err
+			}
+		} else {
+			record, err := loadMemoryRecord(memory)
+			if err != nil {
+				return err
+			}
+			if err := core.RenderMemoryTree(temporary, &record.Base, false); err != nil {
+				return err
+			}
 		}
 		if err := os.Rename(temporary, memory.Root); err != nil {
 			return err
