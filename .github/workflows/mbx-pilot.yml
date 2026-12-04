@@ -34,13 +34,13 @@ jobs:
         targets: x86_64-unknown-linux-gnu
     - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
       with:
-        role-to-assume: arn:aws:iam::ACCOUNT_ID:role/ROLE_NAME
+        role-to-assume: arn:aws:iam::132218943228:role/mjolnir-mbx-ci-pilot
         aws-region: us-east-1
     - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9
       with:
         version: 2.0.0
         backend: remote
-        remote-url: s3://BUCKET_NAME
+        remote-url: s3://brokkai-mjolnir-mbx-cache
         namespace: mjolnir/pilot
     - name: Disk before build
       run: df -h; du -sh target ~/.cache/mbx 2>/dev/null || true
@@ -90,13 +90,13 @@ jobs:
         targets: x86_64-unknown-linux-gnu
     - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
       with:
-        role-to-assume: arn:aws:iam::ACCOUNT_ID:role/ROLE_NAME
+        role-to-assume: arn:aws:iam::132218943228:role/mjolnir-mbx-ci-pilot
         aws-region: us-east-1
     - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9
       with:
         version: 2.0.0
         backend: remote
-        remote-url: s3://BUCKET_NAME
+        remote-url: s3://brokkai-mjolnir-mbx-cache
         namespace: mjolnir/pilot
     - name: Disk before build
       run: df -h; du -sh target ~/.cache/mbx 2>/dev/null || true
