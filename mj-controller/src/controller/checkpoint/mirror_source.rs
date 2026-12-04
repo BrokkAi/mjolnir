@@ -124,9 +124,16 @@ impl Controller {
             target_kind: "mirror".into(),
             details: Default::default(),
         };
+        let mapped_primary = if primary == super::HOST_CHECKOUT_REPOSITORY {
+            record
+                .project_bundle(&self.config)
+                .map(|bundle| bundle.primary_repo.clone())
+        } else {
+            None
+        };
         let bundle = mj_core::archive::BundleManifest {
             id: record.bundle_id.clone(),
-            primary_repository: primary,
+            primary_repository: mapped_primary.clone().unwrap_or(primary),
         };
         let frontier = prepared.canonical.event_frontier;
         let archive = mj_checkpoint::mirror::synthesize_verified_mirror_archive(
@@ -136,6 +143,9 @@ impl Controller {
             target,
             bundle,
             repositories,
+            mapped_primary
+                .as_deref()
+                .map(|id| (super::HOST_CHECKOUT_REPOSITORY, id)),
             &layout.mirror_archive_temp_dir(),
         )?;
         Ok(PreparedMirrorArchive {
@@ -261,6 +271,7 @@ impl Controller {
             } else {
                 Vec::new()
             },
+            None,
             &layout.mirror_archive_temp_dir(),
         )
     }

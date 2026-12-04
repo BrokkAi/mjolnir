@@ -4847,6 +4847,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
         source.target,
         source.bundle,
         Vec::new(),
+        None,
         root.path(),
     )
     .unwrap();

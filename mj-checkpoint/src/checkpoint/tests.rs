@@ -2079,6 +2079,7 @@ fn a_plain_project_directory_is_recorded_but_never_captured_or_restored() {
         spec.target.clone(),
         spec.bundle.clone(),
         vec![repository.metadata.clone()],
+        None,
         temp.path(),
     )
     .unwrap();
@@ -6460,11 +6461,13 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
     git(&checkout, &["commit", "-m", "new"]);
     let expected = git(&checkout, &["rev-parse", "HEAD"]);
     export_checkpoint(&spec).unwrap();
-    let repository = crate::archive::read_checkpoint_manifest(&spec.output_path)
+    let mut repository = crate::archive::read_checkpoint_manifest(&spec.output_path)
         .unwrap()
         .repositories
         .remove(0)
         .metadata;
+    let destination_id = repository.id.clone();
+    repository.id = "host-checkout".into();
     let mirror_dir = temp.path().join("mirror");
     fs::create_dir_all(&mirror_dir).unwrap();
     let snapshot = crate::snapshot::capture_live_workspace_snapshot(
@@ -6523,7 +6526,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
     );
     let manifest = Manifest {
         repositories_covered: Vec::new(),
-        primary_repository: None,
+        primary_repository: Some("host-checkout".into()),
         files,
         worker_fields_ordinal: 0,
         trigger: "test".into(),
@@ -6541,9 +6544,11 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         spec.target,
         spec.bundle,
         vec![repository],
+        Some(("host-checkout", &destination_id)),
         temp.path(),
     )
     .unwrap();
+    assert_eq!(archive.manifest.repositories[0].metadata.id, destination_id);
     let workspace = temp.path().join("restored");
     fs::create_dir_all(&workspace).unwrap();
     let primary = workspace.join("app");
@@ -6724,6 +6729,7 @@ fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
         spec.target,
         spec.bundle,
         vec![repository, second_repository],
+        None,
         temp.path(),
     )
     .unwrap();
