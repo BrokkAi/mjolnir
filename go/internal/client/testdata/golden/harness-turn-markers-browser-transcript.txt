@@ -1,0 +1,97 @@
+{
+  "stored": [
+    "message:session-message-review: Message from Reviewer\n\nReview clean.",
+    "harness-turn:mailbox-wake-review: Agent continued on its own",
+    "agent:3: Pushing the reviewed commit.",
+    "harness-turn:5: Agent continued on its own",
+    "tool:compaction-1: Compact",
+    "message:session-message-builder: Message from Builder\n\nBuild started.",
+    "harness-turn:9: Agent continued on its own",
+    "agent:10: Checking the build again."
+  ],
+  "browser": {
+    "latest_seq": 11,
+    "presentation_key": "4b02557e78c7697a9be330beb972e4ef0dda4f1cf7bcc405e8daf9e1502ed495",
+    "window_start_seq": 1,
+    "reset": false,
+    "entries": [
+      {
+        "stable_id": "message:session-message-review",
+        "id": 1,
+        "updated_seq": 1,
+        "role": "message",
+        "label": "Message from Reviewer",
+        "recorded_at_ms": 100,
+        "lines": [
+          "Review clean."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      },
+      {
+        "id": 3,
+        "updated_seq": 3,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 300,
+        "lines": [
+          "Pushing the reviewed commit."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "stable_id": "tool:compaction-1",
+        "id": 6,
+        "updated_seq": 11,
+        "role": "tool",
+        "label": "Tool · done",
+        "recorded_at_ms": 600,
+        "tool_ended_at_ms": 600,
+        "lines": [
+          "Compact"
+        ],
+        "glyph": "✓",
+        "tone": "done",
+        "tool_status": "done"
+      },
+      {
+        "stable_id": "message:session-message-builder",
+        "id": 7,
+        "updated_seq": 7,
+        "role": "message",
+        "label": "Message from Builder",
+        "recorded_at_ms": 700,
+        "lines": [
+          "Build started."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      },
+      {
+        "id": 9,
+        "updated_seq": 9,
+        "role": "system",
+        "label": "Mjolnir",
+        "recorded_at_ms": 900,
+        "lines": [
+          "Agent continued on its own"
+        ],
+        "glyph": "─",
+        "tone": "system"
+      },
+      {
+        "id": 10,
+        "updated_seq": 10,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 1000,
+        "lines": [
+          "Checking the build again."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      }
+    ]
+  }
+}

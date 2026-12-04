@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/acp-go/schema/unstable"
 )
 
 // PlanReviewIDPrefix is the identity prefix every normalized plan decision
@@ -403,6 +404,30 @@ func SessionUpdateIsCompactionBanner(update *schema.SessionUpdate) bool {
 		}
 	}
 	return false
+}
+
+// ToolCallIsContextCompaction is whether this tool call is the adapter's
+// record of a context compaction, which AIR marks with
+// `_meta.jetbrains.air.contextCompaction`.
+func ToolCallIsContextCompaction(call *unstable.ToolCall) bool {
+	jetbrains, ok := call.Meta.Get("jetbrains")
+	if !ok {
+		return false
+	}
+	jetbrainsObject, ok := jetbrains.(jsonvalue.Object)
+	if !ok {
+		return false
+	}
+	air, ok := jetbrainsObject.Get("air")
+	if !ok {
+		return false
+	}
+	airObject, ok := air.(jsonvalue.Object)
+	if !ok {
+		return false
+	}
+	_, compaction := airObject.Get("contextCompaction")
+	return compaction
 }
 
 // ContextCommand says whether this prompt is Mjolnir forwarding a request to
