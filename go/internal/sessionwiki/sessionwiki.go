@@ -1193,10 +1193,30 @@ func ArchiveProtectsOwnedSessions(state *core.StateState, sessionID string) (boo
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_protects_owned_sessions")
 }
 
-// EligibleSessionsToArchiveFromState applies the archive job's ownership
+// eligibleSessionsToArchiveFromState applies the archive job's ownership
 // protections to the age-based candidates.
-func EligibleSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) ([]string, error) {
+func eligibleSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) ([]string, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs eligible_sessions_to_archive_from_state")
+}
+
+// ArchiveSelection is what the archive job may remove: Ready are the
+// sessions to archive, BorrowedChildren the candidates that borrow their
+// parent's environment, and Unindexed the top-level candidates the history
+// index holds no conversation for.
+type ArchiveSelection struct {
+	Ready            []string
+	BorrowedChildren map[string]struct{}
+	Unindexed        []string
+}
+
+// SelectSessionsToArchiveFromState selects the sessions the archive job may
+// remove, including its history-index gate.
+func SelectSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) (ArchiveSelection, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs select_sessions_to_archive_from_state")
+}
+
+func selectSessionsToArchiveWith(state *core.StateState, candidates []string, checkIndexed func([]string) (map[string]struct{}, error)) (ArchiveSelection, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs select_sessions_to_archive_with")
 }
 
 func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) []string {
@@ -1218,11 +1238,10 @@ func ancestorDepth(sessionID string, subagents core.SnapshotMap[string, core.Sub
 // session's image attachments; the conversation itself lives in the
 // SessionWiki index and is not counted, because archiving keeps it.
 //
-// The reclaim figure uses the archive job's own selection rule but not its
-// "is it indexed yet" gate: that gate depends on how far the hourly index
-// sync has got, so applying it would make the estimate swing between zero
-// and the true value while the first index builds. This answers what the
-// policy would reclaim, not what the next tick happens to reclaim.
+// The reclaim figure uses the archive job's exact selection rule, including
+// ownership protection and the history-index check for sessions that own
+// their environment. Borrowed-environment children are exempt from that
+// check.
 //
 // Walks the filesystem, so callers on an event loop run it as blocking work.
 func ArchiveSpacePreview(olderThanDays *uint32) (core.ArchiveSpacePreview, error) {
