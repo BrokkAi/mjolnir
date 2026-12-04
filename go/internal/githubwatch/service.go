@@ -186,6 +186,15 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 			activeWorkersByOwner[owner.ID] = append(activeWorkersByOwner[owner.ID], actor.ID)
 		}
 	}
+	liveSubscribers := map[string]struct{}{}
+	for session := range state.Sessions.Values() {
+		if isLiveGithubSession(state, session) {
+			liveSubscribers[session.ID] = struct{}{}
+		}
+	}
+	for owner := range activeWorkersByOwner {
+		liveSubscribers[owner] = struct{}{}
+	}
 	control := newPollControl(host.GithubEventsEnabled)
 	// Each stage completes before the next so a tool can see the feed acquired above.
 	keys := slices.SortedFunc(maps.Keys(repos), compareOwnerRepo)
@@ -255,21 +264,24 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 		if live {
 			session = sessions[0].ID
 		} else {
-			type subscribed struct {
-				session string
-				ok      bool
-			}
-			found, err := blockingDB(func() (subscribed, error) {
-				session, ok, err := store.FirstGithubWatchSubscribedSession(owner, repo)
-				return subscribed{session: session, ok: ok}, err
+			subscribers, err := blockingDB(func() ([]string, error) {
+				return store.LoadGithubWatchRepoSessions(owner, repo)
 			})
 			if err != nil {
 				return err
 			}
-			if !found.ok {
+			// Stopped sessions keep their watches, but polling a repository
+			// with no live subscriber feeds events to nobody and burns the
+			// shared API quota. They catch up from their cursors when they
+			// are live again.
+			index := slices.IndexFunc(subscribers, func(subscriber string) bool {
+				_, liveSubscriber := liveSubscribers[subscriber]
+				return liveSubscriber
+			})
+			if index < 0 {
 				return nil
 			}
-			session = found.session
+			session = subscribers[index]
 		}
 		token, err := host.GithubTokenForRepository(ctx, owner, repo, session)
 		if err != nil {
@@ -280,6 +292,9 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 			return err
 		}
 		if !live {
+			// A live session can watch an item in a repository that is not
+			// its project: hydrate those items so their timeline polls are
+			// re-armed after a read.
 			watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
 				return store.LoadGithubWatches(owner, repo)
 			})
@@ -622,16 +637,22 @@ func compareOwnerRepo(a, b ownerRepo) int {
 	return cmp.Or(strings.Compare(a.Owner, b.Owner), strings.Compare(a.Repo, b.Repo))
 }
 
+// isLiveGithubSession is whether session can be a GitHub delivery target: it
+// has a live worker, is a primary or orchestrator session, and was not
+// started with `--no-github-events`.
+func isLiveGithubSession(state *core.StateState, session *core.SessionRecord) bool {
+	return session.State.HasLiveWorker() &&
+		!(state.IsSubagentSession(session.ID) && !isOrchestratorSubagent(state, session.ID)) &&
+		!session.NoGithubEvents
+}
+
 // sessionsByGithubRepo is the live primary and orchestrator sessions of each
 // repository, in session ID order. Rust returns a BTreeMap; callers iterate
 // the keys sorted by compareOwnerRepo.
 func sessionsByGithubRepo(state *core.StateState) map[ownerRepo][]core.SessionRecord {
 	sessionsByRepo := map[ownerRepo][]core.SessionRecord{}
 	for session := range state.Sessions.Values() {
-		// A session started with `--no-github-events` is never a delivery target.
-		if !session.State.HasLiveWorker() ||
-			(state.IsSubagentSession(session.ID) && !isOrchestratorSubagent(state, session.ID)) ||
-			session.NoGithubEvents {
+		if !isLiveGithubSession(state, session) {
 			continue
 		}
 		for _, repository := range sessionGithubRepositories(session) {
