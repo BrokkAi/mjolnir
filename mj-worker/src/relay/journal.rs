@@ -31,9 +31,9 @@ use mj_core::clock::epoch_millis;
 use super::snapshot::validate_relay_event;
 use super::snapshot::{
     RELAY_EVENT_FORMAT_V2, RelayCommand, RelayCommandOutcome, RelayDispatchState, RelayEvent,
-    RelayObservation, RelaySnapshot, apply_relay_event, clamp_observation, ensure_byte_budget,
-    ensure_serialized_budget, observation_changes_state, relay_event_digest,
-    validate_relay_event_self,
+    RelayObservation, RelaySnapshot, clamp_observation, ensure_byte_budget,
+    ensure_serialized_budget, relay_event_digest, session_update_changes_state,
+    validate_relay_digest, validate_relay_event_self,
 };
 use super::{
     DurableRelay, RELAY_EVENT_BYTE_BUDGET, RELAY_EVENT_ENVELOPE_RESERVE, RELAY_HOT_EVENT_CAPACITY,
@@ -459,6 +459,7 @@ impl DurableRelay {
                 "steering is leased to a tool hook"
             );
         }
+        validate_relay_digest(&self.snapshot.latest_digest, "relay latest digest")?;
         let ordinal = self
             .snapshot
             .latest_ordinal
@@ -490,12 +491,52 @@ impl DurableRelay {
         };
         let encoded = serde_json::to_vec(&event).context("serialize relay event")?;
         ensure_byte_budget(encoded.len(), RELAY_EVENT_BYTE_BUDGET, "relay event")?;
-        let stage_snapshot = self.stages_snapshot(&event.observation);
-        let start = std::time::Instant::now();
-        let mut next_snapshot = self.snapshot.clone();
-        apply_relay_event(&mut next_snapshot, &event)?;
-        self.timing.stage_clone_us += start.elapsed().as_micros();
-        if stage_snapshot {
+        let frontier_only = matches!(
+            &event.observation,
+            RelayObservation::PermissionAutoApproved { .. }
+                | RelayObservation::SessionFault { .. }
+                | RelayObservation::Warning { .. }
+                | RelayObservation::UserShellOutput { .. }
+                | RelayObservation::TerminalOutput { .. }
+                | RelayObservation::Notice { .. }
+                | RelayObservation::NativeAgent {
+                    event: mj_core::native_agent::NativeAgentEvent::Update { .. }
+                }
+        ) || matches!(&event.observation, RelayObservation::SessionUpdate { update } if !session_update_changes_state(update));
+        let next_snapshot = if frontier_only {
+            debug_assert!(!hook_ack);
+            #[cfg(test)]
+            if self.stage_snapshot_every_append {
+                let start = std::time::Instant::now();
+                ensure_serialized_budget(
+                    &self.snapshot.operational_state(),
+                    RELAY_STATE_BYTE_BUDGET,
+                    "relay operational state",
+                )?;
+                self.timing.budget_serialize_us += start.elapsed().as_micros();
+            }
+            let previous_ordinal = self.snapshot.latest_ordinal;
+            let previous_digest = self.snapshot.latest_digest.clone();
+            self.snapshot
+                .advance_frontier(event.ordinal, event.digest.clone());
+            let start = std::time::Instant::now();
+            self.commit_frontier_image(&event)?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if let Err(error) =
+                mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")
+            {
+                self.snapshot
+                    .advance_frontier(previous_ordinal, previous_digest);
+                return Err(error);
+            }
+            None
+        } else {
+            let start = std::time::Instant::now();
+            let mut next_snapshot = self.snapshot.clone();
+            apply_live_observation(&mut next_snapshot, &event)?;
+            next_snapshot.advance_frontier(event.ordinal, event.digest.clone());
+            self.timing.stage_clone_us += start.elapsed().as_micros();
             let start = std::time::Instant::now();
             ensure_serialized_budget(
                 &next_snapshot.operational_state(),
@@ -503,16 +544,17 @@ impl DurableRelay {
                 "relay operational state",
             )?;
             self.timing.budget_serialize_us += start.elapsed().as_micros();
-        }
-        let start = std::time::Instant::now();
-        self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
-        self.timing.journal_sync_us += start.elapsed().as_micros();
-        self.timing.journal_appends += 1;
-        if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
-        {
-            self.timing.agent_message_chunk_appends += 1;
-        }
-        mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            let start = std::time::Instant::now();
+            self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
+            {
+                self.timing.agent_message_chunk_appends += 1;
+            }
+            mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            Some(next_snapshot)
+        };
 
         // A delivered steer terminalizes its queued prompt. Capture the summary
         // before publishing the snapshot that drops terminal execution bodies.
@@ -536,8 +578,10 @@ impl DurableRelay {
         }
         let previous_native_session_id = self.snapshot.native_session_id.clone();
         let previous_assessment = self.snapshot.assessment.clone();
-        self.retire_tools_at_boundary(&next_snapshot, &event.observation);
-        self.snapshot = next_snapshot;
+        if let Some(next_snapshot) = next_snapshot {
+            self.retire_tools_at_boundary(&next_snapshot, &event.observation);
+            self.snapshot = next_snapshot;
+        }
         if hook_ack {
             self.active_hook_lease = None;
         }
@@ -762,13 +806,51 @@ impl DurableRelay {
         }
     }
 
-    /// Whether appending this observation has to stage and persist a snapshot.
-    fn stages_snapshot(&self, observation: &RelayObservation) -> bool {
-        #[cfg(test)]
-        if self.stage_snapshot_every_append {
-            return true;
+    fn prune_for_commit(working: &mut RelaySnapshot, through: Option<u64>) -> Vec<String> {
+        let ids = through.map_or_else(Vec::new, |through| {
+            Self::prunable_command_ids(working, through)
+        });
+        for command_id in &ids {
+            working.handled_commands.remove(command_id);
+            working.dispatches.remove(command_id);
         }
-        observation_changes_state(observation)
+        ids
+    }
+
+    fn finish_image_commit(
+        &mut self,
+        result: std::result::Result<u64, db::RelayCommitError>,
+        through: Option<u64>,
+        acknowledged_through: u64,
+        acknowledged_digest: String,
+        restore_on_fatal: bool,
+    ) -> Result<()> {
+        match result {
+            Ok(_) => {
+                self.durable_acknowledged_through = acknowledged_through;
+                self.acknowledgement_gc_pending = false;
+                if let Some(through) = through {
+                    self.hot_events.retain(|event| event.ordinal > through);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(error, db::RelayCommitError::WriteRolledBack(_)) || restore_on_fatal {
+                    self.snapshot = (*self.db.committed_snapshot()).clone();
+                    if acknowledged_through > self.snapshot.acknowledged_through {
+                        self.snapshot.acknowledged_through = acknowledged_through;
+                        self.snapshot.acknowledged_digest = acknowledged_digest;
+                    }
+                }
+                match error {
+                    db::RelayCommitError::WriteRolledBack(error) => Err(error),
+                    db::RelayCommitError::FsyncFatal(error) => {
+                        self.fatal_sync_error = Some(format!("{error:#}"));
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 
     fn commit_image(&mut self, working: &mut RelaySnapshot, events: &[RelayEvent]) -> Result<()> {
@@ -778,36 +860,39 @@ impl DurableRelay {
         let through = (self.acknowledgement_gc_pending
             || working.acknowledged_through > self.durable_acknowledged_through)
             .then(|| working.retained_through());
-        if let Some(through) = through {
-            for command_id in Self::prunable_command_ids(working, through) {
-                working.handled_commands.remove(&command_id);
-                working.dispatches.remove(&command_id);
-            }
+        Self::prune_for_commit(working, through);
+        let result = self.db.commit_batch(working, events, through);
+        self.finish_image_commit(
+            result,
+            through,
+            self.snapshot.acknowledged_through,
+            self.snapshot.acknowledged_digest.clone(),
+            false,
+        )?;
+        self.durable_acknowledged_through = working.acknowledged_through;
+        Ok(())
+    }
+
+    fn commit_frontier_image(&mut self, event: &RelayEvent) -> Result<()> {
+        if let Some(failure) = &self.fatal_sync_error {
+            bail!("relay writes disabled after sync failure: {failure}");
         }
-        match self.db.commit_batch(working, events, through) {
-            Ok(_) => {
-                self.durable_acknowledged_through = working.acknowledged_through;
-                self.acknowledgement_gc_pending = false;
-                if let Some(through) = through {
-                    self.hot_events.retain(|event| event.ordinal > through);
-                }
-                Ok(())
-            }
-            Err(db::RelayCommitError::WriteRolledBack(error)) => {
-                let acknowledged_through = self.snapshot.acknowledged_through;
-                let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
-                self.snapshot = (*self.db.committed_snapshot()).clone();
-                if acknowledged_through > self.snapshot.acknowledged_through {
-                    self.snapshot.acknowledged_through = acknowledged_through;
-                    self.snapshot.acknowledged_digest = acknowledged_digest;
-                }
-                Err(error)
-            }
-            Err(db::RelayCommitError::FsyncFatal(error)) => {
-                self.fatal_sync_error = Some(format!("{error:#}"));
-                Err(error)
-            }
-        }
+        let through = (self.acknowledgement_gc_pending
+            || self.snapshot.acknowledged_through > self.durable_acknowledged_through)
+            .then(|| self.snapshot.retained_through());
+        let pruned = Self::prune_for_commit(&mut self.snapshot, through);
+        let acknowledged_through = self.snapshot.acknowledged_through;
+        let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
+        let result = self
+            .db
+            .commit_frontier_event(&self.snapshot, event, &pruned, through);
+        self.finish_image_commit(
+            result,
+            through,
+            acknowledged_through,
+            acknowledged_digest,
+            true,
+        )
     }
 
     pub(crate) fn persist_snapshot(&mut self) -> Result<()> {
@@ -1036,7 +1121,7 @@ impl DurableRelay {
             }
             // Applying this interruption records that an in-flight prompt may
             // have reached ACP before the runtime's use notification was
-            // persisted (see the `CommandInterrupted` arm of `apply_relay_event`).
+            // persisted (see the interrupted-command transition).
             self.record_command_interrupted(
                 &command_id,
                 mj_core::event_outcome::OutcomeReason::WorkerRestarted,
@@ -1056,3 +1141,214 @@ mod chaos;
 
 #[cfg(test)]
 mod tests;
+
+fn apply_live_observation(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Result<()> {
+    match &event.observation {
+        RelayObservation::ManagedSubagentConfigured { managed } => {
+            snapshot.apply_managed_subagent_configured(*managed)
+        }
+        RelayObservation::WorkLivenessChanged { liveness } => {
+            snapshot.apply_work_liveness_changed(liveness.clone())
+        }
+        RelayObservation::QuestionTargetUpdated {
+            question,
+            question_message,
+        } => snapshot.apply_question_target_updated(
+            question.completed_ordinal,
+            question_message,
+            event.ordinal,
+        ),
+        RelayObservation::QuestionLocatorFinished {
+            completed_ordinal,
+            question_message,
+        } => snapshot.apply_question_locator_finished(
+            *completed_ordinal,
+            question_message.as_deref(),
+            event.ordinal,
+        ),
+        RelayObservation::HandbackCheckStarted { assignment_id } => {
+            snapshot.apply_handback_check_started(assignment_id)
+        }
+        RelayObservation::TurnAssessmentUpdated { assessment } => snapshot
+            .apply_turn_assessment_updated(assessment, event.ordinal, event.recorded_at_ms)?,
+        RelayObservation::SteeringUnconfirmed {
+            command_id,
+            message,
+        } => snapshot.apply_steering_unconfirmed(command_id, message)?,
+        RelayObservation::AgentInitialized {
+            capabilities,
+            agent_info,
+            runtime,
+            ..
+        } => snapshot.apply_agent_initialized(
+            capabilities,
+            agent_info.as_ref(),
+            runtime.as_ref(),
+            event.ordinal,
+            event.recorded_at_ms,
+        ),
+        RelayObservation::SessionOpened {
+            native_session_id,
+            native_continuity_lost,
+            resumed,
+            replaced_unused_native_session_id,
+        } => snapshot.apply_session_opened(
+            native_session_id,
+            *native_continuity_lost,
+            *resumed,
+            replaced_unused_native_session_id.as_deref(),
+            event.ordinal,
+        ),
+        RelayObservation::SessionConfigured { config_options } => {
+            snapshot.apply_session_configured(config_options)
+        }
+        RelayObservation::SessionModesConfigured { modes } => {
+            snapshot.apply_session_modes_configured(modes.as_ref())
+        }
+        RelayObservation::CommandQueued {
+            command_id,
+            command,
+            created_at_ms,
+            insert_at_front,
+        } => snapshot.apply_command_queued(
+            command_id,
+            command,
+            *created_at_ms,
+            *insert_at_front,
+            event.ordinal,
+            event.recorded_at_ms,
+        )?,
+        RelayObservation::CommandStarted {
+            command_id,
+            started_at_ms,
+        } => snapshot.apply_command_started(command_id, *started_at_ms)?,
+        RelayObservation::CommandCompleted {
+            command_id,
+            outcome,
+            command: observed_kind,
+            barrier_command_id: observed_barrier,
+        } => snapshot.apply_command_completed(
+            command_id,
+            *observed_kind,
+            observed_barrier.as_deref(),
+            outcome,
+            event.ordinal,
+            event.recorded_at_ms,
+        )?,
+        RelayObservation::RetryAssessmentStarted {
+            command_id,
+            evidence,
+        } => snapshot.apply_retry_assessment_started(command_id, evidence, event.ordinal)?,
+        RelayObservation::RetryAssessmentResolved {
+            command_id,
+            assessment_ordinal,
+            retryable,
+        } => snapshot.apply_retry_assessment_resolved(
+            command_id,
+            *assessment_ordinal,
+            *retryable,
+            event.ordinal,
+            event.recorded_at_ms,
+        ),
+        RelayObservation::CommandRejected {
+            command_id,
+            command,
+            message,
+            ..
+        } => snapshot.apply_command_rejected(command_id, *command, message, event.ordinal)?,
+        RelayObservation::CommandInterrupted {
+            command_id,
+            command,
+            message,
+            reason,
+            continuation_id,
+        } => snapshot.apply_command_interrupted(
+            command_id,
+            *command,
+            message,
+            *reason,
+            continuation_id.as_deref(),
+            event.ordinal,
+            event.recorded_at_ms,
+        )?,
+        RelayObservation::ConfigurationUpdated { key, value } => {
+            snapshot.apply_configuration_updated(key, value)
+        }
+        RelayObservation::CheckpointReady {
+            command_id,
+            through,
+        } => snapshot.apply_checkpoint_ready(command_id, *through, event.ordinal, &event.digest)?,
+        RelayObservation::HarnessTurnStarted { started_at_ms } => {
+            snapshot.apply_harness_turn_started(*started_at_ms, event.ordinal)
+        }
+        RelayObservation::HarnessTurnSettled {
+            prompt_in_flight,
+            autonomous,
+            ..
+        } => snapshot.apply_harness_turn_settled(
+            *prompt_in_flight,
+            autonomous.as_ref(),
+            event.ordinal,
+            event.recorded_at_ms,
+        ),
+        RelayObservation::SessionRestarted => snapshot.apply_session_restarted(),
+        RelayObservation::Closing => snapshot.apply_closing(),
+        RelayObservation::Closed => snapshot.apply_closed(),
+        RelayObservation::SessionUpdate { update } => {
+            snapshot.apply_session_update(update, event.ordinal)?;
+        }
+        RelayObservation::NativeAgent { event } => {
+            snapshot.apply_native_agent_event(event);
+        }
+        RelayObservation::GuardianReviewed { review } => snapshot.apply_guardian_reviewed(review),
+        RelayObservation::PermissionAutoApproved { .. }
+        | RelayObservation::SessionFault { .. }
+        | RelayObservation::Warning { .. }
+        | RelayObservation::UserShellOutput { .. }
+        | RelayObservation::TerminalOutput { .. }
+        | RelayObservation::Notice { .. } => {}
+        RelayObservation::ElicitationRequested { request } => {
+            snapshot.apply_elicitation_requested(request)
+        }
+        RelayObservation::ElicitationResolved {
+            elicitation_id,
+            action,
+            reply,
+            answers,
+            permission_decision,
+        } => snapshot.apply_elicitation_resolved(
+            elicitation_id,
+            action,
+            reply.as_deref(),
+            answers.as_deref(),
+            *permission_decision,
+            event.ordinal,
+        ),
+        RelayObservation::ElicitationsCleared => snapshot.apply_elicitations_cleared(),
+        RelayObservation::MailboxHookLeaseCreated { lease } => {
+            snapshot.apply_mailbox_hook_lease_created(lease)?
+        }
+        RelayObservation::MailboxHookLeaseReturned { lease_id, .. } => {
+            snapshot.apply_mailbox_hook_lease_returned(lease_id)?
+        }
+        RelayObservation::MailboxEventsDelivered {
+            event_keys,
+            path,
+            prompt_command_id,
+            hook_event,
+            events,
+            lease_id,
+            steering,
+        } => snapshot.apply_mailbox_events_delivered(
+            event_keys,
+            path,
+            prompt_command_id.as_deref(),
+            hook_event.as_deref(),
+            events,
+            lease_id.as_deref(),
+            steering.as_ref(),
+            event.ordinal,
+        )?,
+    }
+    Ok(())
+}

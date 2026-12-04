@@ -2602,3 +2602,64 @@ fn routine_prepare_pending_assessment_does_not_flush_buffered_text() {
     );
     assert!(relay.pending_text_chunk.is_some());
 }
+
+#[test]
+fn frontier_only_events_commit_without_staging_and_restore_ack_on_write_failure() {
+    use agent_client_protocol::v1::schema::ToolCall;
+    use mj_core::native_agent::NativeAgentEvent;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    let updates = [
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::ToolCall(ToolCall::new(
+                "frontier-tool",
+                "build",
+            ))),
+        },
+        RelayObservation::Notice {
+            message: "notice".into(),
+        },
+        RelayObservation::NativeAgent {
+            event: NativeAgentEvent::Update {
+                session_id: "child".into(),
+                update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                    ContentBlock::from("child output"),
+                ))),
+            },
+        },
+    ];
+    for (index, observation) in updates.into_iter().enumerate() {
+        let previous_digest = relay.snapshot.latest_digest.clone();
+        relay.record_observation(observation).unwrap();
+        assert_eq!(relay.snapshot.latest_ordinal, index as u64 + 1);
+        assert_ne!(relay.snapshot.latest_digest, previous_digest);
+        assert_eq!(*relay.db.committed_snapshot(), relay.snapshot);
+    }
+    assert!(!relay.foreground_tools.snapshot().is_empty());
+    assert_eq!(relay.timing.stage_clone_us, 0);
+    assert_eq!(relay.timing.budget_serialize_us, 0);
+    let expected_ordinal = relay.snapshot.latest_ordinal;
+    let expected_digest = relay.snapshot.latest_digest.clone();
+    drop(relay);
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    assert_eq!(relay.snapshot.latest_ordinal, expected_ordinal);
+    assert_eq!(relay.snapshot.latest_digest, expected_digest);
+    let through = relay.latest_ordinal();
+    let digest = relay.latest_digest().to_owned();
+    acknowledge_relay(&mut relay, "frontier-ack", through);
+    assert_eq!(relay.snapshot.acknowledged_through, through);
+    assert_eq!(relay.snapshot.acknowledged_digest, digest);
+    relay.inject_commit_write_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Notice {
+                message: "must roll back".into()
+            })
+            .is_err()
+    );
+    assert_eq!(relay.snapshot.latest_ordinal, through);
+    assert_eq!(relay.snapshot.latest_digest, digest);
+    assert_eq!(relay.snapshot.acknowledged_through, through);
+    assert_eq!(relay.snapshot.acknowledged_digest, digest);
+}

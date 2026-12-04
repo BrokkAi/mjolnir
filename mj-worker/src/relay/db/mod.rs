@@ -88,6 +88,44 @@ impl RelayDb {
         events: &[RelayEvent],
         prune_acknowledged_through: Option<u64>,
     ) -> std::result::Result<u64, RelayCommitError> {
+        self.commit_batch_inner(working, events, prune_acknowledged_through)?;
+        self.committed = Arc::new(working.clone());
+        Ok(working.latest_ordinal)
+    }
+
+    pub(crate) fn commit_frontier_event(
+        &mut self,
+        working: &RelaySnapshot,
+        event: &RelayEvent,
+        pruned_command_ids: &[String],
+        prune_acknowledged_through: Option<u64>,
+    ) -> std::result::Result<u64, RelayCommitError> {
+        self.commit_batch_inner(
+            working,
+            std::slice::from_ref(event),
+            prune_acknowledged_through,
+        )?;
+        let committed = Arc::make_mut(&mut self.committed);
+        committed.latest_ordinal = working.latest_ordinal;
+        committed.latest_digest.clone_from(&working.latest_digest);
+        committed.acknowledged_through = working.acknowledged_through;
+        committed
+            .acknowledged_digest
+            .clone_from(&working.acknowledged_digest);
+        for command_id in pruned_command_ids {
+            committed.handled_commands.remove(command_id);
+            committed.dispatches.remove(command_id);
+        }
+        debug_assert_eq!(*committed, *working);
+        Ok(working.latest_ordinal)
+    }
+
+    fn commit_batch_inner(
+        &mut self,
+        working: &RelaySnapshot,
+        events: &[RelayEvent],
+        prune_acknowledged_through: Option<u64>,
+    ) -> std::result::Result<(), RelayCommitError> {
         if !self.root.is_dir() {
             return Err(RelayCommitError::WriteRolledBack(anyhow::anyhow!(
                 "worker root {} is missing",
@@ -135,8 +173,7 @@ impl RelayDb {
             diff::load_snapshot(&self.conn).expect("reload committed snapshot"),
             *working
         );
-        self.committed = Arc::new(working.clone());
-        Ok(working.latest_ordinal)
+        Ok(())
     }
 }
 
