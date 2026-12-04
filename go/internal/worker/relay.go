@@ -242,6 +242,9 @@ type RelayCell struct {
 	// observed (connection-only, never journaled). Rust keeps it on Unix
 	// only.
 	gitRefChanges *core.Watch[uint64]
+	// liveSync is the lock of the one prepared live sync a relay serves at a
+	// time. Rust keeps it on Unix only.
+	liveSync sync.Mutex
 }
 
 // relayReleaseWatch is the Go form of the tokio watch channel carrying the

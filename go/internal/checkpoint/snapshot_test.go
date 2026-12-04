@@ -162,7 +162,7 @@ func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "untracked"), []byte("untracked"), 0o644))
 	index := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))
 	refs := snapMust(readAllRefs(fileGit{}, r.checkout))
-	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 	if !bytes.Equal(index, snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))) {
 		t.Fatal("live capture rewrote the index")
 	}
@@ -190,6 +190,26 @@ func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
 	}
 }
 
+func TestLiveCaptureExcludesUnchangedRawLaunchBranches(t *testing.T) {
+	r := newSnapRepo(t)
+	snapGit(r.checkout, "checkout", "-b", "unrelated")
+	r.commit("unrelated history")
+	unrelated := snapGit(r.checkout, "rev-parse", "HEAD")
+	snapGit(r.checkout, "checkout", "main")
+	snapMustDo(RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"))
+	r.commit("session work")
+	sessionID := "session-a"
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, &sessionID))
+	if _, ok := snap.Metadata.Refs["refs/heads/unrelated"]; ok {
+		t.Fatalf("the unchanged launch branch was captured: %v", snap.Metadata.Refs)
+	}
+	restored := r.provision("launch-baseline")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
+	if output := snapMust(runGit(fileGit{}, restored, []string{"cat-file", "-e", unrelated}, nil)); output.Status == 0 {
+		t.Fatal("the unrelated launch branch's commit was restored")
+	}
+}
+
 func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
 	r := newSnapRepo(t)
 	r.conflict()
@@ -198,7 +218,7 @@ func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
 	file := snapMust(os.ReadFile(filepath.Join(r.checkout, "file")))
 	head := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/HEAD")))
 	refs := snapMust(readAllRefs(fileGit{}, r.checkout))
-	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 	if !snap.Metadata.WorkingStateSkipped {
 		t.Fatal("the working state of a rebase in progress was captured")
 	}
@@ -230,14 +250,14 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	snapGit(r.checkout, "push", "origin", "main")
 	old := snapGit(r.checkout, "rev-parse", "HEAD")
 	snapGit(r.origin, "update-ref", "refs/heads/main", snapGit(r.checkout, "rev-parse", "HEAD^"))
-	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 	if slices.Contains(snap.Metadata.Prerequisites, old) {
 		t.Fatalf("prerequisites %q contain the commit origin no longer has", snap.Metadata.Prerequisites)
 	}
 	restored := r.provision("rewritten")
 	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snap, restored))
 	snapGit(r.checkout, "remote", "set-url", "origin", "/missing-origin")
-	snap = snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "offline"), nil))
+	snap = snapMust(CaptureLiveWorkspaceSnapshot(fileGit{}, r.checkout, filepath.Join(r.temp, "offline"), nil, nil))
 	if !slices.ContainsFunc(snap.Metadata.Notices, func(notice string) bool { return strings.Contains(notice, "stale") }) {
 		t.Fatalf("notices %q", snap.Metadata.Notices)
 	}
@@ -273,7 +293,7 @@ func TestLiveCaptureWriterKeepsPinnedRefs(t *testing.T) {
 	r := newSnapRepo(t)
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("dirty"), 0o644))
 	head := snapMust(readHead(fileGit{}, r.checkout))
-	snap := snapMust(CaptureLiveWorkspaceSnapshot(&liveCaptureWriter{}, r.checkout, filepath.Join(r.temp, "live"), nil))
+	snap := snapMust(CaptureLiveWorkspaceSnapshot(&liveCaptureWriter{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil))
 	if snap.Metadata.Head != head {
 		t.Fatalf("head %+v != %+v", snap.Metadata.Head, head)
 	}

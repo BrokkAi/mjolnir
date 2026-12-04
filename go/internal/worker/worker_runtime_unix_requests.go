@@ -23,6 +23,134 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// liveSyncResponse answers PrepareSync, ReadSyncRange and ReleaseSync, the
+// requests of a bulk connection's live checkpoint sync. The connection owns
+// the one prepared sync (active) until it releases it or disconnects. The
+// worker fields and their ordinal are captured under the relay lock; staging
+// and range reads run off it.
+func liveSyncResponse(relay *RelayCell, envelope core.RelayRequestEnvelope, active **preparedSync) core.RelayResponseEnvelope {
+	code := core.RelayErrorCodeInvalidRequest
+	if _, prepare := envelope.Request.(core.RelayRequestPrepareSync); prepare {
+		code = core.RelayErrorCodeInvalidState
+	}
+	observer := relay.Observe()
+	rejection := observer.envelopeRejection(&envelope)
+	observer.Unlock()
+	var body core.RelayResponseBody
+	if rejection != nil {
+		body = rejection
+	} else {
+		var payload core.RelayResponsePayload
+		var err error
+		switch request := envelope.Request.(type) {
+		case core.RelayRequestPrepareSync:
+			payload, err = prepareLiveSyncRequest(relay, request, active)
+		case core.RelayRequestReadSyncRange:
+			payload, err = readLiveSyncRequest(request, active)
+		case core.RelayRequestReleaseSync:
+			payload, err = releaseLiveSyncRequest(request, active)
+		default:
+			panic("a live sync response was asked for another request")
+		}
+		if err != nil {
+			body = compactionError(code, err.Error())
+		} else {
+			body = core.RelayResponseBodyOk{Payload: payload}
+		}
+	}
+	return core.RelayResponseEnvelope{
+		RequestID:       envelope.RequestID,
+		ProtocolVersion: envelope.ProtocolVersion,
+		Body:            body,
+	}
+}
+
+func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSync, active **preparedSync) (core.RelayResponsePayload, error) {
+	if !relay.liveSync.TryLock() {
+		return nil, errors.New("a live sync is already prepared")
+	}
+	permit := newLiveSyncPermit(&relay.liveSync)
+	observer := relay.Observe()
+	fields, err := observer.liveSyncFields()
+	root := observer.root
+	nativeID := observer.OperationalState().NativeSessionID
+	observer.Unlock()
+	if err != nil {
+		permit.release()
+		return nil, err
+	}
+	type prepared struct {
+		sync    *preparedSync
+		payload core.RelayResponsePayload
+		err     error
+	}
+	// The permit and the staging belong to the blocking task from here:
+	// it releases them itself when it fails.
+	result, err := core.SpawnBlocking(func() prepared {
+		sync, payload, err := prepareLiveSync(root, request.Known, fields, nativeID, permit)
+		return prepared{sync, payload, err}
+	}).Join(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if result.err != nil {
+		return nil, result.err
+	}
+	*active = result.sync
+	return result.payload, nil
+}
+
+func readLiveSyncRequest(request core.RelayRequestReadSyncRange, active **preparedSync) (core.RelayResponsePayload, error) {
+	prepared := *active
+	if prepared == nil {
+		return nil, errors.New("unknown prepare id")
+	}
+	*active = nil
+	type read struct {
+		payload core.RelayResponsePayload
+		err     error
+	}
+	result, err := core.SpawnBlocking(func() read {
+		payload, err := readLiveSync(prepared, request.PrepareID, request.File, request.Offset, request.Len)
+		return read{payload, err}
+	}).Join(context.Background())
+	if err != nil {
+		// The task stopped with the sync in hand: Rust drops it as the task
+		// unwinds.
+		prepared.drop()
+		return nil, err
+	}
+	*active = prepared
+	return result.payload, result.err
+}
+
+func releaseLiveSyncRequest(request core.RelayRequestReleaseSync, active **preparedSync) (core.RelayResponsePayload, error) {
+	prepared := *active
+	if prepared == nil {
+		return nil, errors.New("unknown prepare id")
+	}
+	*active = nil
+	type released struct {
+		retained *preparedSync
+		payload  core.RelayResponsePayload
+		err      error
+	}
+	result, err := core.SpawnBlocking(func() released {
+		payload, err := releaseLiveSync(prepared, request.PrepareID)
+		if err != nil {
+			return released{retained: prepared, err: err}
+		}
+		prepared.drop()
+		return released{payload: payload}
+	}).Join(context.Background())
+	if err != nil {
+		prepared.drop()
+		return nil, err
+	}
+	*active = result.retained
+	return result.payload, result.err
+}
+
 // handleRequest answers one relay request, keeping the relay lock for
 // exactly as long as the request needs it.
 //

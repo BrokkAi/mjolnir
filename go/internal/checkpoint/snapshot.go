@@ -3283,9 +3283,19 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 // CaptureLiveWorkspaceSnapshot captures a live checkout without changing its
 // refs, index, or working files. Untracked files and in-progress operation
 // state are never included.
-func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packPath string, originOverride *string) (snapshot WorkspaceSnapshot, err error) {
+//
+// A session's launch record, when sessionID names one and it exists, keeps
+// the refs the checkout started with out of the snapshot, as for any raw
+// capture.
+func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string) (snapshot WorkspaceSnapshot, err error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
-	ownership := CheckoutOwnershipRaw(nil)
+	var launch *LaunchRecord
+	if sessionID != nil {
+		if launch, err = ReadLaunchRecord(runner, checkout, *sessionID); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+	}
+	ownership := CheckoutOwnershipRaw(launch)
 	configuredValues, err := configValues(runner, checkout, "remote.origin.url")
 	if err != nil {
 		return WorkspaceSnapshot{}, err

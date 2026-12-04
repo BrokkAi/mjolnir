@@ -23,6 +23,10 @@ import (
 	"unicode/utf8"
 )
 
+// LiveSyncNativePrefix is the mirror namespace for checkpoint
+// NativeArtifact paths.
+const LiveSyncNativePrefix = "native/"
+
 // RelayVersionRange refuses unknown fields.
 type RelayVersionRange struct {
 	Min uint32 `json:"min"`

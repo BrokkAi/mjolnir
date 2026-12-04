@@ -857,15 +857,22 @@ func preparationError(snapshot *preparationSnapshot, operation string) (string, 
 	return fmt.Sprintf("harness is preparing at %s; %s is not available yet", preparing.Step, operation), true
 }
 
-// removeDirAll is std::fs::remove_dir_all: a directory goes with everything
-// under it, a symbolic link goes without its target, a path that is not
-// there is no error, and anything else (a regular file) is refused with
-// "not a directory" and left alone. os.RemoveAll would remove that file.
+// removeDirAll is std::fs::remove_dir_all, except that a path that is not
+// there is no error: a directory goes with everything under it, a symbolic
+// link goes without its target, and anything else (a regular file) is
+// refused with "not a directory" and left alone. os.RemoveAll would remove
+// that file.
 func removeDirAll(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if err := removeDirAllStrict(path); !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
+	return nil
+}
+
+// removeDirAllStrict is std::fs::remove_dir_all: removeDirAll, and a path
+// that is not there is an error.
+func removeDirAllStrict(path string) error {
+	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
@@ -876,6 +883,14 @@ func removeDirAll(path string) error {
 		return os.RemoveAll(path)
 	}
 	return &fs.PathError{Op: "remove", Path: path, Err: syscall.ENOTDIR}
+}
+
+// clearSyncStaging discards the private staging a crashed worker left.
+func clearSyncStaging(root string) error {
+	if err := removeDirAll(filepath.Join(root, "sync-staging")); err != nil {
+		return fmt.Errorf("clear stale live-sync staging: %w", err)
+	}
+	return nil
 }
 
 // waitForChange holds a WaitForChange until the relay's latest event or
@@ -1315,8 +1330,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 	// A crashed worker cannot have a live sync reader. Discard its private
 	// staging only after excluding another worker that owns this root.
-	if err := removeDirAll(filepath.Join(root, "sync-staging")); err != nil {
-		return fmt.Errorf("clear stale live-sync staging: %w", err)
+	if err := clearSyncStaging(root); err != nil {
+		return err
 	}
 	// A dead daemon can leave its socket inode behind. Remove it before
 	// journal recovery so controller liveness can distinguish a worker that
@@ -3535,6 +3550,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	var gitRefGeneration uint64
 	var transfer connectionProjectMemoryTransfer
 	var liveBaselineDownload *core.FrozenSnapshotDownload
+	// The connection owns its one prepared live sync until it releases it or
+	// ends. A connection aborted from outside skips the cleanup below, as
+	// Rust's dropped task does; this releases the sync's staging and lock
+	// then, as Rust's Drop does.
+	var liveSync *preparedSync
+	defer func() {
+		if liveSync != nil {
+			liveSync.drop()
+		}
+	}()
 	servingResult := func() error {
 		for {
 			var frame connectionFrame
@@ -3587,6 +3612,15 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					Body:            body,
 				}
 				if err := writeLoggedResponse(writer, &response, sessionID, "incompatible"); err != nil {
+					return err
+				}
+				continue
+			}
+			switch envelope.Request.(type) {
+			case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+				operation := core.RelayRequestMethodName(envelope.Request)
+				response := liveSyncResponse(relay, envelope, &liveSync)
+				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err
 				}
 				continue
@@ -4351,6 +4385,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 		return err
 	}
 
+	if prepared := liveSync; prepared != nil {
+		liveSync = nil
+		_, err := core.SpawnBlocking(func() struct{} {
+			prepared.drop()
+			return struct{}{}
+		}).Join(context.Background())
+		if err != nil {
+			return fmt.Errorf("live sync cleanup task stopped: %w", err)
+		}
+	}
 	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
 	var outcome error
 	switch {
