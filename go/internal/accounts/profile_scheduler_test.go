@@ -562,14 +562,14 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	}
 }
 
-func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *testing.T) {
+func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *testing.T) {
 	now := int64(1_000_000)
-	start := now - 300
-	window := weekWindow(0, start-2*5*3600)
+	reset := now - 300
+	window := weekWindow(0, reset)
 	window.Label = "5h"
 	window.DurationSeconds = schedulerI64(5 * 3600)
 	eval := evaluateApplyingWindows([]client.QuotaWindow{window}, "gpt-6.1-sol", now)
-	if eval[0].cycleStart == nil || *eval[0].cycleStart != start {
+	if eval[0].cycleStart == nil || *eval[0].cycleStart != reset {
 		t.Fatalf("cycle start = %v", eval[0].cycleStart)
 	}
 	if !(math.Abs(eval[0].tLeftHours-(5.0-300.0/3600.0)) < 1e-9) {
@@ -581,7 +581,7 @@ func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *test
 		Windows: map[WindowKey]WindowTelemetry{
 			NewWindowKey("codex", "id-codex", WindowKindShort5h, nil): {
 				FiveHourToWeeklyRatio: &ratio,
-				SecondToLastCleanTs:   schedulerI64(start - 100),
+				SecondToLastCleanTs:   schedulerI64(reset - 100),
 			},
 		},
 		RecentPlacements: map[string][]RecentPlacement{},
@@ -589,11 +589,16 @@ func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *test
 	placement := func(ts int64) RecentPlacement {
 		return RecentPlacement{Category: "subtle", CreatedAtEpochSeconds: ts}
 	}
-	for range 500 {
-		telemetry.RecentPlacements["codex"] = append(telemetry.RecentPlacements["codex"], placement(start-1))
+	placements := func(ts int64) []RecentPlacement {
+		burst := make([]RecentPlacement, 500)
+		for index := range burst {
+			burst[index] = placement(ts)
+		}
+		return burst
 	}
+	telemetry.RecentPlacements["codex"] = placements(reset - 1)
 	candidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{window}, nil, false)
-	tier := func(telemetry *QuotaTelemetrySnapshot) uint8 {
+	tier := func(candidate *ScheduledCandidate, telemetry *QuotaTelemetrySnapshot) uint8 {
 		return prepareScoredPools(schedulerCloneCandidates([]*ScheduledCandidate{candidate}), &SchedulingContext{
 			Placement:    PlacementChild,
 			Category:     schedulerText("subtle"),
@@ -602,13 +607,11 @@ func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *test
 			NowSeconds:   now,
 		})[0].tier
 	}
-	if got := tier(&telemetry); got != 0 {
+	if got := tier(candidate, &telemetry); got != 0 {
 		t.Fatalf("tier before the reset-second burst = %d", got)
 	}
-	for range 500 {
-		telemetry.RecentPlacements["codex"] = append(telemetry.RecentPlacements["codex"], placement(start))
-	}
-	if got := tier(&telemetry); got != 3 {
+	telemetry.RecentPlacements["codex"] = append(telemetry.RecentPlacements["codex"], placements(reset)...)
+	if got := tier(candidate, &telemetry); got != 3 {
 		t.Fatalf("tier after the reset-second burst = %d", got)
 	}
 	paid := schedulerCloneCandidates([]*ScheduledCandidate{candidate})[0]
@@ -621,7 +624,7 @@ func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *test
 		PowerRanking: ranking,
 		NowSeconds:   now,
 	}
-	candidates := []*ScheduledCandidate{candidate, paid}
+	candidates := schedulerCloneCandidates([]*ScheduledCandidate{candidate, paid})
 	decision := OrderScheduledCandidatesByDrawWithDecision(&candidates, []float64{0.1, 1.0}, &ctx)
 	if decision == nil {
 		t.Fatal("no decision")
@@ -631,6 +634,36 @@ func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *test
 	}
 	if decision.BindingWindow == nil || *decision.BindingWindow != WindowKindShort5h {
 		t.Fatalf("binding window = %v", decision.BindingWindow)
+	}
+
+	// When probes fail for longer than one full 5h window, never
+	// extrapolate an unobserved reset that would discard placements made
+	// shortly before the invented boundary.
+	staleReset := now - 5*3600 - 300
+	staleWindow := weekWindow(0, staleReset)
+	staleWindow.Label = "5h"
+	staleWindow.DurationSeconds = schedulerI64(5 * 3600)
+	staleEval := evaluateApplyingWindows([]client.QuotaWindow{staleWindow}, "gpt-6.1-sol", now)
+	if staleEval[0].cycleStart == nil || *staleEval[0].cycleStart != staleReset {
+		t.Fatalf("stale cycle start = %v", staleEval[0].cycleStart)
+	}
+	if !(math.Abs(staleEval[0].tLeftHours-5.0) < 1e-9) {
+		t.Fatalf("stale t_left_hours = %v", staleEval[0].tLeftHours)
+	}
+	staleTelemetry := QuotaTelemetrySnapshot{
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("codex", "id-codex", WindowKindShort5h, nil): {
+				FiveHourToWeeklyRatio: &ratio,
+				SecondToLastCleanTs:   nil,
+			},
+		},
+		// Placed 10m ago (before an extrapolated staleReset + 5h = now -
+		// 300).
+		RecentPlacements: map[string][]RecentPlacement{"codex": placements(now - 600)},
+	}
+	staleCandidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{staleWindow}, nil, false)
+	if got := tier(staleCandidate, &staleTelemetry); got != 3 {
+		t.Fatalf("stale tier = %d", got)
 	}
 }
 

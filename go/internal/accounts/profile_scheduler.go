@@ -693,18 +693,24 @@ func evaluateApplyingWindows(windows []client.QuotaWindow, model string, nowSeco
 			default:
 				duration = 7 * 86_400
 			}
-			// The elapsed reset aligned forward to the current cycle.
-			cycleStart := museSaturatingAddInt64(reset,
-				quotaSaturatingMulInt64(quotaSaturatingSubInt64(nowSeconds, reset)/duration, duration))
-			nextReset := museSaturatingAddInt64(cycleStart, duration)
+			// Never extrapolate an unobserved subsequent reset when probes
+			// stay stale past an entire window (rolling 5h windows restart on
+			// first use, not at fixed multiples). Keep the cycle start at the
+			// observed reset so recent placements stay accounted for, and
+			// keep tLeftHours > 0 so the runway gate stays active.
+			nextReset := museSaturatingAddInt64(reset, duration)
+			tLeftSeconds := duration
+			if nowSeconds < nextReset {
+				tLeftSeconds = quotaSaturatingSubInt64(nextReset, nowSeconds)
+			}
 			evals = append(evals, windowEval{
 				kind:         kind,
 				remainingPct: 100.0,
 				hW:           (100.0 - ReserveFloorPct) / 100.0,
 				uW:           1.0,
-				tLeftHours:   float64(quotaSaturatingSubInt64(nextReset, nowSeconds)) / 3600.0,
+				tLeftHours:   float64(tLeftSeconds) / 3600.0,
 				resetElapsed: true,
-				cycleStart:   &cycleStart,
+				cycleStart:   &reset,
 				modelScope:   cloneOptionalString(window.ModelScope),
 			})
 			continue

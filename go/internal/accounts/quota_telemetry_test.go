@@ -385,7 +385,7 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	}
 	// Two readings over one hour cannot establish either weekly rate.
 	sparse := []client.ProfileQuota{row(now-3600, 30), row(now, 20)}
-	if err := telemetryStore.refreshProjectionsWithLoader(reports, now, loader(sparse)); err != nil {
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(sparse)); err != nil {
 		t.Fatal(err)
 	}
 	if observed := telemetryStore.Snapshot().Projections[0].ObservedPctPerHour; observed != nil {
@@ -393,7 +393,7 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	}
 	// A high final-hour rate must not be extrapolated across the week.
 	covered := []client.ProfileQuota{row(now-24*3600, 44), row(now-3600, 30), row(now, 20)}
-	if err := telemetryStore.refreshProjectionsWithLoader(reports, now, loader(covered)); err != nil {
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(covered)); err != nil {
 		t.Fatal(err)
 	}
 	projection := telemetryStore.Snapshot().Projections[0]
@@ -416,7 +416,7 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	}
 	history := []client.ProfileQuota{scopedRow(now-24*3600, 44, 80), scopedRow(now, 20, 68)}
 	reports = []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: history[1]}}
-	if err := telemetryStore.refreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
 		t.Fatal(err)
 	}
 	projections := telemetryStore.Snapshot().Projections
@@ -425,6 +425,89 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	}
 	if projections[1].ObservedPctPerHour == nil || !(math.Abs(*projections[1].ObservedPctPerHour-0.5) < 1e-9) {
 		t.Fatalf("scoped observed = %v", projections[1].ObservedPctPerHour)
+	}
+}
+
+func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t *testing.T) {
+	const observedAt int64 = 1_000_000
+	reset := observedAt + 10*3600
+	row := func(at int64, remaining uint8) client.ProfileQuota {
+		return telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{remaining, schedulerI64(reset)})
+	}
+	// 10% left at observedAt with 5%/hr over the prior 10h: exhausts at
+	// observedAt + 2h.
+	history := []client.ProfileQuota{row(observedAt-10*3600, 60), row(observedAt, 10)}
+	staleReport := []QuotaProjectionInput{{ProfileID: "p", Identity: "acct-a", Report: history[1]}}
+	telemetryStore := NewQuotaTelemetryStore()
+	loader := func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }
+
+	// 30m later, exhaustion stays anchored to observedAt + 2h (never
+	// pushed to now + 2h).
+	if err := telemetryStore.RefreshProjectionsWithLoader(staleReport, observedAt+1800, loader); err != nil {
+		t.Fatal(err)
+	}
+	projection := telemetryStore.Snapshot().Projections[0]
+	if projection.ProjectedExhaustionEpochSeconds == nil || *projection.ProjectedExhaustionEpochSeconds != observedAt+2*3600 {
+		t.Fatalf("exhaustion = %v", projection.ProjectedExhaustionEpochSeconds)
+	}
+	// Only the exact (cache_identity, refreshed_at) stamp matches.
+	if got := telemetryStore.ProjectionsMatching(map[string]ProjectionStamp{"p": {"acct-a", uint64(observedAt)}}); len(got) != 1 {
+		t.Fatalf("matching = %v", got)
+	}
+	if got := telemetryStore.ProjectionsMatching(map[string]ProjectionStamp{"p": {"acct-a", uint64(observedAt + 600)}}); len(got) != 0 {
+		t.Fatalf("a later refresh matched: %v", got)
+	}
+	if got := telemetryStore.ProjectionsMatching(map[string]ProjectionStamp{"p": {"acct-b", uint64(observedAt)}}); len(got) != 0 {
+		t.Fatalf("another identity matched: %v", got)
+	}
+
+	// 3h later (past observedAt + 2h), the stale forecast is suppressed
+	// rather than drifted.
+	if err := telemetryStore.RefreshProjectionsWithLoader(staleReport, observedAt+3*3600, loader); err != nil {
+		t.Fatal(err)
+	}
+	stale := telemetryStore.Snapshot().Projections[0]
+	if stale.ProjectedExhaustionEpochSeconds != nil || stale.PaceRatio != nil {
+		t.Fatalf("stale forecast = %+v", stale)
+	}
+}
+
+func TestDroppedPaidReservationDoesNotIncrementPaidSpillCounters(t *testing.T) {
+	telemetryStore := NewQuotaTelemetryStore()
+	ranking := PowerRankingSnapshotBaseline()
+	paid := ScheduledCandidate{
+		ProfileID: "dsf",
+		Harness:   core.HarnessKindDsh,
+		Model:     "deepseek-v4",
+		Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
+	}
+	subtle := schedulerText("subtle")
+
+	first := paid
+	candidates := []*ScheduledCandidate{&first}
+	dropped, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, ranking, 1_000)
+	if err != nil || dropped == nil {
+		t.Fatalf("reservation = %v, %v", dropped, err)
+	}
+	dropped.Release()
+	afterDrop := telemetryStore.Snapshot().PaidSpillCounters
+	if afterDrop.TotalDraws != 0 || afterDrop.PaidSpillExhaustedOrAbsent != 0 {
+		t.Fatalf("after drop = %+v", afterDrop)
+	}
+
+	second := paid
+	candidates = []*ScheduledCandidate{&second}
+	accepted, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, ranking, 1_001)
+	if err != nil || accepted == nil {
+		t.Fatalf("reservation = %v, %v", accepted, err)
+	}
+	session := "sess-1"
+	accepted.Commit(&session)
+	// Repeated commits stay idempotent.
+	accepted.Commit(&session)
+	afterCommit := telemetryStore.Snapshot().PaidSpillCounters
+	if afterCommit.TotalDraws != 1 || afterCommit.PaidSpillExhaustedOrAbsent != 1 {
+		t.Fatalf("after commit = %+v", afterCommit)
 	}
 }
 

@@ -988,8 +988,24 @@ func (l *ratioLedger) clone() ratioLedger {
 	return ratioLedger{sumsByScope: maps.Clone(l.sumsByScope), lastCleanTs: l.lastCleanTs, hydratedAt: l.hydratedAt}
 }
 
+// stampedQuotaProjection is a projection with the balance reading it was
+// computed from.
+type stampedQuotaProjection struct {
+	cacheIdentity           string
+	refreshedAtEpochSeconds uint64
+	projection              core.ProfileQuotaProjection
+}
+
+// pendingReservation is an in-flight placement and the draw decision that
+// chose it, counted only when the placement commits.
+type pendingReservation struct {
+	profileID string
+	placement RecentPlacement
+	decision  *PlacementDecision
+}
+
 type quotaTelemetryStoreInner struct {
-	projections       []core.ProfileQuotaProjection
+	projections       []stampedQuotaProjection
 	paidSpillCounters PaidSpillCounters
 	windows           map[WindowKey]WindowTelemetry
 	ratioLedgers      map[[2]string]ratioLedger
@@ -997,11 +1013,15 @@ type quotaTelemetryStoreInner struct {
 	categoryStats     map[string]CategoryBurnStats
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	nextReservationID uint64
-	inFlight          map[uint64]profilePlacement
+	inFlight          map[uint64]pendingReservation
 	committedPending  map[committedPlacementKey]profilePlacement
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
+	projections := make([]core.ProfileQuotaProjection, 0, len(i.projections))
+	for _, entry := range i.projections {
+		projections = append(projections, entry.projection)
+	}
 	recentPlacements := make(map[string][]RecentPlacement, len(i.durablePlacements))
 	for profileID, placements := range i.durablePlacements {
 		recentPlacements[profileID] = slices.Clone(placements)
@@ -1025,8 +1045,8 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 	}
 	slices.Sort(inFlightKeys)
 	for _, key := range inFlightKeys {
-		entry := i.inFlight[key]
-		recentPlacements[entry.profileID] = append(recentPlacements[entry.profileID], entry.placement)
+		pending := i.inFlight[key]
+		recentPlacements[pending.profileID] = append(recentPlacements[pending.profileID], pending.placement)
 	}
 	windows := make(map[WindowKey]WindowTelemetry, len(i.windows))
 	for key, value := range i.windows {
@@ -1037,7 +1057,7 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		categoryStats[key] = value
 	}
 	return QuotaTelemetrySnapshot{
-		Projections:       slices.Clone(i.projections),
+		Projections:       projections,
 		PaidSpillCounters: i.paidSpillCounters.clone(),
 		Windows:           windows,
 		RecentPlacements:  recentPlacements,
@@ -1066,14 +1086,41 @@ func (r *PlacementReservation) String() string {
 // Commit promotes this tentative reservation to a committed placement.
 // Passing a session id enables exact deduplication on RefreshFromStore.
 func (r *PlacementReservation) Commit(sessionID *string) {
-	r.committed.Store(true)
+	if r.committed.Swap(true) {
+		return
+	}
 	r.store.mu.Lock()
 	defer r.store.mu.Unlock()
-	entry, ok := r.store.inner.inFlight[r.reservationID]
+	pending, ok := r.store.inner.inFlight[r.reservationID]
 	if !ok {
 		return
 	}
 	delete(r.store.inner.inFlight, r.reservationID)
+	// Count the draw only when its placement is accepted, so dropped
+	// reservations do not skew the spill counters.
+	counters := &r.store.inner.paidSpillCounters
+	counters.TotalDraws++
+	if decision := pending.decision; decision != nil {
+		switch reason := decision.Reason; reason.Kind {
+		case PlacementDecisionPaidSpill:
+			if reason.Sub5hUnsafe > 0 {
+				counters.PaidSpill5hUnsafe++
+			}
+			if reason.SubWeeklyUnsafe > 0 {
+				counters.PaidSpillWeeklyUnsafe++
+			}
+			if reason.SubExhaustedOrAbsent > 0 || (reason.Sub5hUnsafe == 0 && reason.SubWeeklyUnsafe == 0) {
+				counters.PaidSpillExhaustedOrAbsent++
+			}
+		case PlacementDecisionUnsafeSubscriptionFallback:
+			counters.UnsafeSubFallback++
+			if counters.UnsafeSubFallbackByCategory == nil {
+				counters.UnsafeSubFallbackByCategory = map[string]uint64{}
+			}
+			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
+		}
+	}
+	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}
 	key := committedPlacementKey{profileID: entry.profileID}
 	if sessionID != nil {
 		key.sessionID = *sessionID
@@ -1110,7 +1157,7 @@ func NewQuotaTelemetryStore() *QuotaTelemetryStore {
 		durablePlacements: map[string][]RecentPlacement{},
 		categoryStats:     map[string]CategoryBurnStats{},
 		cellCosts:         map[store.CellCostKey]store.CellCostObservation{},
-		inFlight:          map[uint64]profilePlacement{},
+		inFlight:          map[uint64]pendingReservation{},
 		committedPending:  map[committedPlacementKey]profilePlacement{},
 	}}
 }
@@ -1119,6 +1166,29 @@ func (s *QuotaTelemetryStore) Snapshot() QuotaTelemetrySnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.inner.buildSnapshot()
+}
+
+// ProjectionStamp is the balance reading a profile's published quota
+// report shows: its login identity and refresh time.
+type ProjectionStamp struct {
+	CacheIdentity           string
+	RefreshedAtEpochSeconds uint64
+}
+
+// ProjectionsMatching returns only projections whose (cache identity,
+// refresh time) matches the caller's currently published balance reading
+// for that profile.
+func (s *QuotaTelemetryStore) ProjectionsMatching(stamps map[string]ProjectionStamp) []core.ProfileQuotaProjection {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	matching := []core.ProfileQuotaProjection{}
+	for _, entry := range s.inner.projections {
+		if stamp, ok := stamps[entry.projection.ProfileID]; ok &&
+			stamp.CacheIdentity == entry.cacheIdentity && stamp.RefreshedAtEpochSeconds == entry.refreshedAtEpochSeconds {
+			matching = append(matching, entry.projection)
+		}
+	}
+	return matching
 }
 
 // DrawAndReserve atomically snapshots telemetry, draws/orders candidates,
@@ -1147,7 +1217,6 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 		catKey = *category
 	}
 	counters := &s.inner.paidSpillCounters
-	counters.TotalDraws++
 	if decision != nil {
 		logDecision := func(level slog.Level) {
 			slog.Log(context.Background(), level, "quota placement decision",
@@ -1160,29 +1229,14 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 				"binding_window", telemetryDebugWindowKind(decision.BindingWindow),
 				"binding_remaining_pct", telemetryDebugOptionalFloat(decision.BindingRemainingPct))
 		}
-		switch reason := decision.Reason; reason.Kind {
-		case PlacementDecisionPaidSpill:
-			if reason.Sub5hUnsafe > 0 {
-				counters.PaidSpill5hUnsafe++
-			}
-			if reason.SubWeeklyUnsafe > 0 {
-				counters.PaidSpillWeeklyUnsafe++
-			}
-			if reason.SubExhaustedOrAbsent > 0 || (reason.Sub5hUnsafe == 0 && reason.SubWeeklyUnsafe == 0) {
-				counters.PaidSpillExhaustedOrAbsent++
-			}
-			logDecision(slog.LevelInfo)
-		case PlacementDecisionUnsafeSubscriptionFallback:
-			counters.UnsafeSubFallback++
-			if counters.UnsafeSubFallbackByCategory == nil {
-				counters.UnsafeSubFallbackByCategory = map[string]uint64{}
-			}
-			counters.UnsafeSubFallbackByCategory[catKey]++
+		switch decision.Reason.Kind {
+		case PlacementDecisionPaidSpill, PlacementDecisionUnsafeSubscriptionFallback:
 			logDecision(slog.LevelInfo)
 		default:
 			logDecision(slog.LevelDebug)
 		}
 	} else {
+		counters.TotalDraws++
 		counters.EmptyDraws++
 		if counters.EmptyDrawsByCategory == nil {
 			counters.EmptyDrawsByCategory = map[string]uint64{}
@@ -1198,21 +1252,18 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 	if s.inner.nextReservationID != math.MaxUint64 {
 		s.inner.nextReservationID++
 	}
-	recordedCategory := "primary"
-	if category != nil {
-		recordedCategory = *category
-	}
 	if s.inner.inFlight == nil {
-		s.inner.inFlight = map[uint64]profilePlacement{}
+		s.inner.inFlight = map[uint64]pendingReservation{}
 	}
-	s.inner.inFlight[reservationID] = profilePlacement{
+	s.inner.inFlight[reservationID] = pendingReservation{
 		profileID: first.ProfileID,
 		placement: RecentPlacement{
-			Category:              recordedCategory,
+			Category:              catKey,
 			Model:                 cloneOptionalString(&first.Model),
 			Effort:                cloneOptionalString(first.Effort),
 			CreatedAtEpochSeconds: nowSeconds,
 		},
+		decision: decision,
 	}
 	return &PlacementReservation{store: s, reservationID: reservationID}, nil
 }
@@ -1273,7 +1324,7 @@ func (s *QuotaTelemetryStore) ReplaceCategoryStats(stats map[string]CategoryBurn
 // RefreshProjections recomputes the burn-rate projection of every window in
 // reports, which are `(profile_id, cache_identity, report)`.
 func (s *QuotaTelemetryStore) RefreshProjections(reports []QuotaProjectionInput, now int64) error {
-	return s.refreshProjectionsWithLoader(reports, now, store.LoadQuotaHistorySince)
+	return s.RefreshProjectionsWithLoader(reports, now, store.LoadQuotaHistorySince)
 }
 
 // QuotaProjectionInput is one profile's latest report and the login
@@ -1284,9 +1335,11 @@ type QuotaProjectionInput struct {
 	Report    client.ProfileQuota
 }
 
-func (s *QuotaTelemetryStore) refreshProjectionsWithLoader(reports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) error {
+// RefreshProjectionsWithLoader is RefreshProjections reading each
+// profile's quota history through loadHistory.
+func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) error {
 	snapshot := s.Snapshot()
-	projections := []core.ProfileQuotaProjection{}
+	projections := []stampedQuotaProjection{}
 	for index := range reports {
 		profileID, identity, report := reports[index].ProfileID, reports[index].Identity, &reports[index].Report
 		since := uint64(0)
@@ -1305,15 +1358,25 @@ func (s *QuotaTelemetryStore) refreshProjectionsWithLoader(reports []QuotaProjec
 			}
 			remainingPercent := saturatingU8(math.Round(100 - used))
 			kind := WindowKindFromWindow(window)
+			observedAt := now
+			if report.RefreshedAtEpochSeconds <= math.MaxInt64 {
+				observedAt = min(int64(report.RefreshedAtEpochSeconds), now)
+			}
+			maxReadingAge := int64(HistoryLookbackSeconds)
+			if kind == WindowKindLong {
+				maxReadingAge = 6 * 3600
+			}
+			staleReading := telemetrySaturatingSub(now, observedAt) > maxReadingAge
 			var observed *float64
-			switch kind {
-			case WindowKindShort5h:
+			switch {
+			case staleReading:
+			case kind == WindowKindShort5h:
 				identity := identity
 				if telemetry := snapshot.WindowTelemetry(profileID, &identity, kind, window.ModelScope); telemetry != nil && telemetry.HasTrailingInterval {
 					value := telemetry.Trailing60mPctPerHour
 					observed = &value
 				}
-			case WindowKindLong:
+			default:
 				reading := func(probe *client.ProfileQuota) (samplePoint, bool) {
 					for candidate := range probe.Windows {
 						matching := &probe.Windows[candidate]
@@ -1344,9 +1407,12 @@ func (s *QuotaTelemetryStore) refreshProjectionsWithLoader(reports []QuotaProjec
 					observed = week
 				}
 			}
+			// Anchor sustainable pace and projected exhaustion to the
+			// balance observation time so a reused last_good reading never
+			// drifts its predicted exhaustion forward on later ticks.
 			var sustainable *float64
-			if reset := window.ResetsAtEpochSeconds; reset != nil && *reset > now {
-				value := float64(remainingPercent) / (float64(*reset-now) / 3600.0)
+			if reset := window.ResetsAtEpochSeconds; !staleReading && reset != nil && *reset > now && *reset > observedAt {
+				value := float64(remainingPercent) / (float64(*reset-observedAt) / 3600.0)
 				sustainable = &value
 			}
 			var pace *float64
@@ -1356,18 +1422,25 @@ func (s *QuotaTelemetryStore) refreshProjectionsWithLoader(reports []QuotaProjec
 			}
 			var exhaustion *int64
 			if observed != nil && *observed > 0 && pace != nil && *pace > 1 {
-				value := museSaturatingAddInt64(now, quotaF64ToInt64(math.Round(float64(remainingPercent) / *observed * 3600.0)))
+				value := museSaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(float64(remainingPercent) / *observed * 3600.0)))
 				exhaustion = &value
 			}
-			projections = append(projections, core.ProfileQuotaProjection{
-				ProfileID:                       profileID,
-				WindowLabel:                     window.Label,
-				RemainingPercent:                remainingPercent,
-				ResetsAtEpochSeconds:            window.ResetsAtEpochSeconds,
-				ObservedPctPerHour:              observed,
-				SustainablePctPerHour:           sustainable,
-				PaceRatio:                       pace,
-				ProjectedExhaustionEpochSeconds: exhaustion,
+			if exhaustion != nil && *exhaustion <= now {
+				pace, exhaustion = nil, nil
+			}
+			projections = append(projections, stampedQuotaProjection{
+				cacheIdentity:           identity,
+				refreshedAtEpochSeconds: report.RefreshedAtEpochSeconds,
+				projection: core.ProfileQuotaProjection{
+					ProfileID:                       profileID,
+					WindowLabel:                     window.Label,
+					RemainingPercent:                remainingPercent,
+					ResetsAtEpochSeconds:            window.ResetsAtEpochSeconds,
+					ObservedPctPerHour:              observed,
+					SustainablePctPerHour:           sustainable,
+					PaceRatio:                       pace,
+					ProjectedExhaustionEpochSeconds: exhaustion,
+				},
 			})
 		}
 	}
