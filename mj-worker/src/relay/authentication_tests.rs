@@ -71,6 +71,7 @@ fn authentication_recovery_survives_restart_and_never_retries_the_same_login() {
         }
         let through = relay.latest_ordinal();
         acknowledge_relay(&mut relay, "ack-auth-notices", through);
+        relay.flush_for_clean_shutdown().unwrap();
         assert!(
             !relay
                 .snapshot

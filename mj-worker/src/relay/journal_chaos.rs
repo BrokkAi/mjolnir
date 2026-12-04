@@ -341,6 +341,7 @@ proptest! {
             }
         };
 
+        relay.flush_for_clean_shutdown().unwrap();
         for size in tail_sizes {
             append_warning(&mut relay, &mut truth, size);
         }

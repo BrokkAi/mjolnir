@@ -402,6 +402,7 @@ impl DurableRelay {
         session_id: String,
         update: crate::acp::AirTaskUpdate,
     ) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         use crate::acp::AirTaskUpdate;
         if self.background_work != BackgroundWorkPolicy::AirTasks
             || matches!(
@@ -659,6 +660,7 @@ impl DurableRelay {
         observed_tool_call_ids: BTreeSet<String>,
         observed_task_ids: BTreeSet<String>,
     ) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if self.background_work != BackgroundWorkPolicy::KimiTasks
             || matches!(
                 self.snapshot.execution,
@@ -737,6 +739,7 @@ impl DurableRelay {
 
     /// A failed Kimi scan cannot prove that the previous task level ended.
     pub fn kimi_background_tasks_unavailable(&mut self) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if self.background_work == BackgroundWorkPolicy::KimiTasks {
             self.background_work_known = Some(false);
             self.persist_activity_transition()?;
@@ -783,6 +786,7 @@ impl DurableRelay {
         conversation_id: Option<&str>,
         initial_num_steps: Option<i64>,
     ) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if !self.matches_antigravity_conversation(conversation_id) {
             return Ok(());
         }
@@ -811,6 +815,7 @@ impl DurableRelay {
         termination_reason: Option<&str>,
         observed_baseline_digest: Option<Option<[u8; 32]>>,
     ) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if (self.background_work != BackgroundWorkPolicy::AntigravityTasks
             && self.harness_turns != HarnessTurnPolicy::Antigravity)
             || !self.matches_antigravity_conversation(conversation_id)
@@ -880,6 +885,7 @@ impl DurableRelay {
         snapshot: AntigravitySnapshot,
         scan_hook_epoch: u64,
     ) -> Result<bool> {
+        self.flush_pending_text_chunk()?;
         if self.background_work != BackgroundWorkPolicy::AntigravityTasks {
             return Ok(true);
         }
@@ -985,6 +991,7 @@ impl DurableRelay {
     }
 
     pub fn antigravity_tasks_unavailable(&mut self) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if self.background_work == BackgroundWorkPolicy::AntigravityTasks {
             self.background_work_known = Some(false);
             self.persist_activity_transition()?;
@@ -1136,6 +1143,7 @@ impl DurableRelay {
     }
 
     fn register_agent_terminal(&mut self, terminal: ActiveAgentTerminal) -> Result<bool> {
+        self.flush_pending_text_chunk()?;
         if self.closed_agent_terminals.contains(&terminal.terminal_id) {
             return Ok(false);
         }
@@ -1181,6 +1189,7 @@ impl DurableRelay {
     }
 
     pub fn agent_terminal_closed(&mut self, terminal_id: &str) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         self.active_agent_terminals.remove(terminal_id);
         self.foreground_tools.retire_terminal(terminal_id);
         self.closed_agent_terminals.insert(terminal_id.to_owned());
@@ -1189,6 +1198,7 @@ impl DurableRelay {
 
     #[cfg(unix)]
     pub(crate) fn retire_agent_terminal_connection(&mut self, connection_id: &str) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         // IDs already carry the registry's connection identity. An old FIFO
         // retirement must preserve a replacement's synchronous reservations.
         for id in self
@@ -1353,6 +1363,7 @@ pub(crate) struct AirTaskFixture {
 #[cfg(test)]
 impl DurableRelay {
     pub(crate) fn set_air_tasks(&mut self, tasks: Vec<AirTaskFixture>) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         use crate::acp::AirTaskUpdate;
         let ended: Vec<_> = self
             .air_tasks

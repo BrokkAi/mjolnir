@@ -1221,7 +1221,12 @@ impl DurableRelay {
         if self.durable_acknowledged_through > previous {
             self.acknowledgement_gc_pending = true;
         }
-        self.finish_acknowledgement_gc()?;
+        if let Err(error) = self.finish_acknowledgement_gc() {
+            tracing::warn!(
+                session_id = %self.snapshot.session_id,
+                "deferred relay acknowledgement cleanup failed after snapshot persist; will retry: {error:#}"
+            );
+        }
         Ok(())
     }
 
@@ -1258,7 +1263,12 @@ impl DurableRelay {
         if self.durable_acknowledged_through > previous {
             self.acknowledgement_gc_pending = true;
         }
-        self.finish_acknowledgement_gc()?;
+        if let Err(error) = self.finish_acknowledgement_gc() {
+            tracing::warn!(
+                session_id = %self.snapshot.session_id,
+                "deferred relay acknowledgement cleanup failed after snapshot persist; will retry: {error:#}"
+            );
+        }
         Ok(())
     }
 

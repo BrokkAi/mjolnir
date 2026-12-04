@@ -194,6 +194,7 @@ impl DurableRelay {
     /// operations stay compiled on Windows so their tests still build there.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn prepare_pending_assessment(&mut self) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         self.settle_local_quota()?;
         if !self.classifies_turns() {
             return self.suppress_child_assessment();
@@ -492,6 +493,7 @@ impl DurableRelay {
         ordinal: u64,
         glide: mj_core::activity::eot_glide::types::Probabilities,
     ) -> Result<&'static str> {
+        self.flush_pending_text_chunk()?;
         use mj_core::assessment::{Action, Status};
         let Some(mut a) = self
             .snapshot
@@ -665,6 +667,7 @@ impl DurableRelay {
         decision: Decision,
         since_ms: i64,
     ) -> Result<&'static str> {
+        self.flush_pending_text_chunk()?;
         let facts = self.activity_facts();
         if generation != self.turn_context.generation() {
             return Ok("stale_generation");
@@ -2078,6 +2081,7 @@ mod settled_task_tests {
         reply_with_id(&mut relay, Some("m1"), "Should I deploy?");
         answer_elicitation(&mut relay);
         reply_with_id(&mut relay, Some("m1"), "Deployed. Want me to also tag it?");
+        relay.flush_pending_text_chunk().unwrap();
         assert_eq!(
             visible_replies(&relay),
             ["Deploy it.", "Deployed. Want me to als"],
@@ -2103,6 +2107,7 @@ mod settled_task_tests {
         );
         assert_eq!(visible_replies(&relay), ["Deploy it."]);
         reply_with_id(&mut relay, Some("m1"), "Later news.");
+        relay.flush_for_clean_shutdown().unwrap();
         let relay = reopen(dir.path(), relay);
         assert_eq!(visible_replies(&relay), ["Deploy it.", "Later news."]);
         drop(relay);
@@ -2119,6 +2124,7 @@ mod settled_task_tests {
         answer_elicitation(&mut relay);
         reply_with_id(&mut relay, Some("c"), &block('C'));
         reply_with_id(&mut relay, Some("d"), &block('D'));
+        relay.flush_pending_text_chunk().unwrap();
         // 20,000 bytes exceed the 16 KiB budget: A was evicted, B stays stored.
         let stored = |relay: &DurableRelay| -> String {
             relay
@@ -2142,6 +2148,7 @@ mod settled_task_tests {
         };
         assert_eq!(letters(&relay), "CD");
         reply_with_id(&mut relay, Some("e"), &block('E'));
+        relay.flush_pending_text_chunk().unwrap();
         // E's arrival evicts B, the last set-aside entry; the fence reaches 0.
         assert_eq!(stored(&relay), "CDE");
         assert_eq!(letters(&relay), "CDE");
@@ -2530,6 +2537,7 @@ impl DurableRelay {
         &mut self,
         report: &str,
     ) -> Result<Option<(String, u64, TurnEvidence)>> {
+        self.flush_pending_text_chunk()?;
         if mj_core::jev::disabled_by_environment() {
             return Ok(None);
         }

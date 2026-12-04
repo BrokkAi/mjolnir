@@ -1677,6 +1677,16 @@ impl DurableRelay {
                 None,
             )));
         }
+        if matches!(
+            &command,
+            RelayCommand::AdvanceRecoveryFloor { .. }
+                | RelayCommand::Close { .. }
+                | RelayCommand::SetQuotaRecovery { .. }
+                | RelayCommand::ResumeAfterQuota { .. }
+                | RelayCommand::SeedAssessmentContext { .. }
+        ) {
+            self.flush_pending_text_chunk()?;
+        }
         if let RelayCommand::AdvanceRecoveryFloor { through } = &command
             && let Some(message) = self.recovery_floor_rejection(through)?
         {

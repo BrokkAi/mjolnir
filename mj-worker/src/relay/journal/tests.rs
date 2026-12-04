@@ -3083,3 +3083,94 @@ fn coalescing_flushes_on_size_and_nonmergeable_boundary() {
     assert!(relay.pending_text_chunk.is_none());
     assert_eq!(relay.latest_ordinal(), first + 2);
 }
+
+#[test]
+fn seed_assessment_context_flushes_buffered_text_before_cursor_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    submit_relay(&mut relay, "seed-prompt-1", prompt("hello"));
+    relay.claim_pending_commands(true).unwrap();
+    let stale_cursor = RelayCursor {
+        ordinal: relay.latest_ordinal(),
+        digest: relay.latest_digest().to_owned(),
+    };
+    relay
+        .record_session_update(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::from("buffered reply"),
+        )))
+        .unwrap();
+    assert!(relay.pending_text_chunk.is_some());
+    let mut seed_context = mj_core::assessment::ContextHistory::default();
+    seed_context.user("seed-prompt-1", &[ContentBlock::from("hello")]);
+    seed_context.assistant(None, stale_cursor.ordinal, "older reply");
+    let rejected = relay.handle(relay_request(
+        "seed-stale-cursor",
+        RelayRequest::Submit {
+            command_id: "seed-assessment-stale".into(),
+            command: RelayCommand::SeedAssessmentContext {
+                expected: stale_cursor,
+                context: Box::new(seed_context),
+            },
+        },
+    ));
+    assert!(matches!(
+        rejected.body,
+        RelayResponseBody::Error {
+            error: RelayProtocolError {
+                code: RelayErrorCode::InvalidState,
+                ..
+            }
+        }
+    ));
+    assert!(relay.pending_text_chunk.is_none());
+    assert!(
+        relay
+            .snapshot
+            .authorization_context()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.role == "assistant" && m.text.contains("buffered reply"))
+    );
+}
+
+#[test]
+fn ack_cleanup_error_does_not_fail_committed_dispatch_claim() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    let through = relay.latest_ordinal();
+    acknowledge_relay(&mut relay, "ack-before-claim", through);
+    // Replace a covered sealed segment with a non-empty directory so segment
+    // unlink fails during deferred GC while snapshot persistence still succeeds.
+    let bad_segment = temp
+        .path()
+        .join(RELAY_JOURNAL_DIR)
+        .join("segment-00000000000000000001-00000000000000000001.jsonl.gz");
+    fs::create_dir(&bad_segment).unwrap();
+    fs::write(bad_segment.join("keep"), b"x").unwrap();
+    relay.journal_spans.insert(
+        0,
+        RelayJournalSpan {
+            path: bad_segment.clone(),
+            file_first_ordinal: 1,
+            file_first_previous_digest: Some(RELAY_EVENT_GENESIS_DIGEST.to_owned()),
+            file_last_ordinal: 1,
+            file_last_digest: Some(relay.latest_digest().to_owned()),
+            after_ordinal: 0,
+        },
+    );
+    submit_relay(&mut relay, "claim-during-gc-error", prompt("run me"));
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].command_id, "claim-during-gc-error");
+    assert!(relay.acknowledgement_gc_pending);
+    fs::remove_dir_all(&bad_segment).unwrap();
+    fs::write(&bad_segment, b"").unwrap();
+    relay.flush_for_clean_shutdown().unwrap();
+    assert!(!relay.acknowledgement_gc_pending);
+}

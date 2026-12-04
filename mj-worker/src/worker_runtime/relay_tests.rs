@@ -4666,6 +4666,7 @@ fn typed_acp_observations_are_journaled() {
     )
     .unwrap();
 
+    relay.lock().unwrap().flush_for_clean_shutdown().unwrap();
     let events = relay
         .lock()
         .unwrap()
@@ -6286,6 +6287,23 @@ async fn a_removed_worker_root_reports_a_fatal_failure_to_the_daemon() {
         request: RelayRequest::Acknowledge {
             through_ordinal: through,
             through_digest: digest,
+        },
+    };
+    let mut encoded = serde_json::to_vec(&request).unwrap();
+    encoded.push(b'\n');
+    writer.write_all(&encoded).await.unwrap();
+    let response: mj_core::relay::RelayResponseEnvelope =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
+    // ACK is deferred; the next durable command exposes the removed root.
+    let request = RelayRequestEnvelope {
+        request_id: "submit-after-teardown".into(),
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Submit {
+            command_id: "notice-after-teardown".into(),
+            command: RelayCommand::RecordNotice {
+                text: "after teardown".into(),
+            },
         },
     };
     let mut encoded = serde_json::to_vec(&request).unwrap();

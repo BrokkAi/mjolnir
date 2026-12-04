@@ -506,6 +506,7 @@ fn an_autonomous_settle_whose_start_was_evicted_is_not_reported() {
         .first_ordinal;
     for _ in 0..(mj_core::relay::RELAY_HOT_EVENT_CAPACITY + 1) {
         record_chunk(&mut relay, "answer ");
+        relay.flush_pending_text_chunk().unwrap();
     }
     assert!(
         relay
