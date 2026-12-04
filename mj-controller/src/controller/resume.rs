@@ -148,9 +148,6 @@ pub(super) fn mirror_missing_repositories(
     mirror: &crate::database::SessionMirrorRecord,
 ) -> Result<Vec<String>> {
     let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
-    if manifest.history_only {
-        return Ok(Vec::new());
-    }
     let bundle = session.project_bundle(config);
     let primary = manifest
         .primary_repository
@@ -324,6 +321,10 @@ fn verify_published_mirror_scope(
                 .any(|file| file.path.starts_with("git/")),
         "history-only mirror contains Git data"
     );
+    ensure!(
+        scope != RestoreScope::GitOnly || !manifest.history_only,
+        "history-only mirror has no captured Git"
+    );
     if scope == RestoreScope::GitOnly {
         manifest.files.retain(|file| file.path.starts_with("git/"));
     }
@@ -436,7 +437,12 @@ pub(super) fn select_restore_source(
         let result = (|| -> Result<_> {
             let (mut verified, fields) =
                 verify_published_mirror_scope(&session.id, &mirror, scope)?;
-            let missing = mirror_missing_repositories(session, config, &mirror)?;
+            let missing = if verified.manifest().history_only && scope == RestoreScope::FullRestore
+            {
+                Vec::new()
+            } else {
+                mirror_missing_repositories(session, config, &mirror)?
+            };
             let primary = verified
                 .manifest()
                 .primary_repository

@@ -1295,6 +1295,28 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
             )
             .unwrap();
             assert!(selected.missing_repositories.is_empty());
+            let git_only = select_restore_source(
+                &controller.state.sessions[&session_id],
+                &controller.config,
+                RestoreScope::GitOnly,
+            )
+            .unwrap();
+            assert!(
+                format!("{:#}", git_only.into_source().unwrap_err())
+                    .contains("history-only mirror has no captured Git")
+            );
+            let generation = crate::database::load_published_generation(&session_id)
+                .unwrap()
+                .unwrap();
+            assert!(
+                !mirror_missing_repositories(
+                    &controller.state.sessions[&session_id],
+                    &controller.config,
+                    &generation
+                )
+                .unwrap()
+                .is_empty()
+            );
             let prepared =
                 crate::controller::test_support::worker_test_scope_async(&session_id, async {
                     let owner = crate::worker_lifecycle::require(&session_id).unwrap();
