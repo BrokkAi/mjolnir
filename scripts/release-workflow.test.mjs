@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +24,8 @@ function runStep(workflow, name) {
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'mj-release-workflow-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'scripts'));
+  copyFileSync(join(root, 'scripts/write-release-manifest.mjs'), join(dir, 'scripts/write-release-manifest.mjs'));
   return dir;
 }
 
@@ -58,7 +60,7 @@ for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', '
     const job = `package-${target}`;
     const block = release.split(`  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0];
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(block, 'Package archive')], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env, RELEASE_TAG: 'v1.2.3' },
+      cwd: dir, encoding: 'utf8', env: { ...process.env, RELEASE_TAG: 'v1.2.3', RELEASE_COMMIT: 'a'.repeat(40) },
     });
     assert.equal(result.status, 0, result.stderr);
     const name = `brokk-mjolnir-v1.2.3-${target}`;
@@ -75,6 +77,15 @@ for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', '
       for (const binary of binaries) assert.ok(entries.includes(`${name}/${binary}`), binary);
     }
     assert.ok(readdirSync(join(dir, name, 'licenses/native')).includes('notice'));
+    const releaseManifest = JSON.parse(readFileSync(join(dir, name, 'release-manifest.json'), 'utf8'));
+    assert.deepEqual(
+      { schema: releaseManifest.schema, tag: releaseManifest.tag, version: releaseManifest.version, commit: releaseManifest.commit, target: releaseManifest.target },
+      { schema: 1, tag: 'v1.2.3', version: '1.2.3', commit: 'a'.repeat(40), target },
+    );
+    const manifestFiles = new Map(releaseManifest.files.map(file => [file.path, file]));
+    for (const binary of binaries) {
+      assert.equal(manifestFiles.get(binary)?.mode, windows && binary === 'mj.exe' ? '0644' : '0755');
+    }
     for (const file of ['THIRD_PARTY_LICENSES.html', 'SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt']) {
       assert.equal(readFileSync(join(dir, name, 'licenses', file), 'utf8'), `generated for this tag: ${file}`);
     }

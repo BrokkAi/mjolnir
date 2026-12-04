@@ -450,6 +450,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         shell: bash
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-x86_64-unknown-linux-gnu"
@@ -465,6 +467,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target x86_64-unknown-linux-gnu
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -551,6 +558,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         shell: bash
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-aarch64-unknown-linux-gnu"
@@ -566,6 +575,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target aarch64-unknown-linux-gnu
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -659,6 +673,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-x86_64-apple-darwin"
           mkdir "$name"
@@ -674,6 +690,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target x86_64-apple-darwin
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -717,6 +738,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-aarch64-apple-darwin"
           mkdir "$name"
@@ -732,6 +755,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target aarch64-apple-darwin
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -812,6 +840,8 @@ jobs:
       # Windows has no execute bit; the controller marks a worker executable
       # when it stages it on the Linux target.
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         shell: bash
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-x86_64-pc-windows-msvc"
@@ -823,6 +853,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target x86_64-pc-windows-msvc
           zip -q -r -X "$name.zip" "$name"
           shasum -a 256 "$name.zip" > "$name.zip.sha256"
 
@@ -947,6 +982,15 @@ jobs:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
 
+      - name: Verify publishing credentials
+        if: needs.verify-version.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth status --hostname github.com
+          gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true' | grep -Fx true
+
       - name: Stage preflight evidence
         if: inputs.preflight_tag
         env:
@@ -1002,6 +1046,27 @@ jobs:
             artifacts/brokk-mjolnir-*.tar.gz.sha256
             artifacts/brokk-mjolnir-*.zip
             artifacts/brokk-mjolnir-*.zip.sha256
+
+      # The release is still a private draft. Prove every uploaded asset is the
+      # exact staged byte stream before the tag can create a public release.
+      - name: Verify uploaded draft assets
+        if: needs.verify-version.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir uploaded-assets
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir uploaded-assets \
+            --pattern '*'
+          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq 11
+          for expected in daemon-image.txt artifacts/*; do
+            name="$(basename "$expected")"
+            test -f "uploaded-assets/$name"
+            cmp "$expected" "uploaded-assets/$name"
+          done
+          (cd uploaded-assets && shasum -a 256 -c ./*.sha256)
 
       # Publishing makes a release latest unless told otherwise. A backfill is
       # older than the latest release and must never replace it.

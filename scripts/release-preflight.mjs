@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -76,9 +76,26 @@ const ghSucceeds = (endpoint) => {
 }
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const cargoMetadata = () => {
+  return JSON.parse(run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1']));
+}
 const metadataPackages = () => {
-  const metadata = JSON.parse(run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1']));
-  return metadata.packages.filter(pkg => pkg.publish !== []);
+  return cargoMetadata().packages.filter(pkg => pkg.publish !== []);
+}
+const assertPublishOrder = () => {
+  const packages = metadataPackages();
+  assert.deepEqual(packages.map(pkg => pkg.name).sort(), [...CRATES].sort(), 'publishable workspace packages differ from the release destination list');
+  const positions = new Map(CRATES.map((crate, index) => [crate, index]));
+  for (const pkg of packages) {
+    for (const dependency of pkg.dependencies) {
+      if (dependency.kind === 'dev' || !positions.has(dependency.name)) continue;
+      assert.ok(positions.get(dependency.name) < positions.get(pkg.name), `${pkg.name} is published before its dependency ${dependency.name}`);
+    }
+  }
+  const publishWorkflow = readFileSync('.github/workflows/publish.yml', 'utf8');
+  const loop = /for crate in ([\s\S]*?); do\n/.exec(publishWorkflow);
+  assert.ok(loop, 'publish.yml has no crate publication loop');
+  assert.deepEqual(loop[1].trim().split(/\s+/), CRATES, 'publish.yml crate order differs from release preflight');
 }
 const cratePath = (crate) => {
   if (crate.length === 1) return `1/${crate}`;
@@ -146,6 +163,12 @@ const assertGitHubJob = (runId, jobName, runRepo = REPO) => {
   assert.equal(job.status, 'completed', `${jobName} is not complete`);
   assert.equal(job.conclusion, 'success', `${jobName} did not succeed`);
 }
+const assertRunContext = (runId, expected, runRepo = REPO) => {
+  const actual = ghJson(`repos/${runRepo}/actions/runs/${runId}`);
+  for (const [field, value] of Object.entries(expected)) {
+    assert.equal(actual[field], value, `run ${runId} has ${field}=${actual[field]}, expected ${value}`);
+  }
+}
 const preflightRun = async () => {
   assert.ok(plan.preflight_run_id, 'plan is missing preflight_run_id');
   const runData = ghJson(`repos/${REPO}/actions/runs/${plan.preflight_run_id}`);
@@ -184,28 +207,93 @@ const artifactNames = (runId) => {
 const downloadArtifact = (runId, name, directory) => {
   gh(['run', 'download', String(runId), '--repo', REPO, '--name', name, '--dir', directory], { inherit: true });
 }
-const verifyArchives = async (root, names) => {
+const walkFiles = (directory, prefix = '') => {
+  const files = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) files.push(...walkFiles(join(directory, entry.name), path));
+    else if (entry.isFile()) files.push(path);
+    else throw new Error(`release archive contains a non-file payload: ${path}`);
+  }
+  return files.sort();
+}
+const verifyArchive = (archive, target) => {
+  const name = `brokk-mjolnir-${tag}-${target}`;
+  const extension = target.endsWith('windows-msvc') ? 'zip' : 'tar.gz';
+  const entries = extension === 'zip'
+    ? run('unzip', ['-Z1', archive]).split('\n').filter(Boolean)
+    : run('tar', ['-tzf', archive]).split('\n').filter(Boolean);
+  assert.ok(entries.every(entry => entry.startsWith(`${name}/`)), `${name} has files outside its top-level directory`);
+  const extracted = mkdtempSync(join(tmpdir(), 'mj-release-archive-'));
+  try {
+    if (extension === 'zip') run('unzip', ['-q', archive, '-d', extracted]);
+    else run('tar', ['-xzf', archive, '-C', extracted]);
+    const directory = join(extracted, name);
+    const manifest = JSON.parse(readFileSync(join(directory, 'release-manifest.json'), 'utf8'));
+    assert.deepEqual(
+      { schema: manifest.schema, tag: manifest.tag, version: manifest.version, commit: manifest.commit, target: manifest.target },
+      { schema: 1, tag, version, commit, target },
+      `${name} does not identify the proposed release`,
+    );
+    const actual = walkFiles(directory).filter(path => path !== 'release-manifest.json');
+    const listed = manifest.files.map(file => file.path);
+    assert.equal(new Set(listed).size, listed.length, `${name} manifest lists a file more than once`);
+    assert.deepEqual(listed.toSorted(), actual, `${name} payload differs from its manifest`);
+    const files = new Map(manifest.files.map(file => [file.path, file]));
+    for (const file of manifest.files) {
+      assert.ok(file.path && !file.path.startsWith('/') && !file.path.split('/').includes('..'), `${name} manifest has an unsafe path: ${file.path}`);
+      const absolute = join(directory, ...file.path.split('/'));
+      assert.equal(sha256(readFileSync(absolute)), file.sha256, `${name} hash mismatch for ${file.path}`);
+      const mode = (statSync(absolute).mode & 0o777).toString(8).padStart(4, '0');
+      assert.equal(mode, file.mode, `${name} mode mismatch for ${file.path}`);
+    }
+
+    const required = [
+      'README.md', 'LICENSE', 'licenses/SOURCE.md', 'licenses/OFL-1.1.md',
+      'licenses/THIRD_PARTY_LICENSES.html', 'licenses/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt',
+    ];
+    const executable = [];
+    if (target.endsWith('windows-msvc')) required.push('mj.exe');
+    else {
+      required.push('mj', 'mj-voice-worker');
+      executable.push('mj', 'mj-voice-worker');
+    }
+    if (target.endsWith('apple-darwin')) {
+      required.push('mj-worker');
+      executable.push('mj-worker');
+    }
+    const workers = target.endsWith('windows-msvc')
+      ? ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl']
+      : ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl', 'x86_64-apple-darwin', 'aarch64-apple-darwin'];
+    for (const worker of workers) {
+      const path = `mj-worker-${worker}`;
+      required.push(path);
+      executable.push(path);
+    }
+    for (const path of required) assert.ok(files.has(path), `${name} is missing ${path}`);
+    for (const path of executable) assert.equal(files.get(path).mode, '0755', `${name} does not mark ${path} executable`);
+    return manifest;
+  } finally {
+    rmSync(extracted, { recursive: true, force: true });
+  }
+}
+const verifyArchives = async (root, names = null) => {
   for (const target of TARGETS) {
     const name = `brokk-mjolnir-${tag}-${target}`;
     const extension = target.endsWith('windows-msvc') ? 'zip' : 'tar.gz';
     const archive = join(root, `${name}.${extension}`);
     const sidecar = `${archive}.sha256`;
-    assert.ok(names.has(`archive-${target}`), `missing archive-${target}`);
+    if (names) assert.ok(names.has(`archive-${target}`), `missing archive-${target}`);
     const expected = readFileSync(sidecar, 'utf8').trim().split(/\s+/)[0].toLowerCase();
     assert.match(expected, /^[a-f0-9]{64}$/);
     assert.equal(sha256(readFileSync(archive)), expected, `checksum mismatch for ${name}`);
-    if (extension === 'zip') {
-      const entries = run('unzip', ['-Z1', archive]).split('\n').filter(Boolean);
-      assert.ok(entries.every(entry => entry.startsWith(`${name}/`)), `${name} has files outside its top-level directory`);
-    } else {
-      const entries = run('tar', ['-tzf', archive]).split('\n').filter(Boolean);
-      assert.ok(entries.every(entry => entry.startsWith(`${name}/`)), `${name} has files outside its top-level directory`);
-    }
+    verifyArchive(archive, target);
   }
 }
 const verifyBuild = async () => {
   await preflightRun();
   assert.equal(run('git', ['rev-parse', 'HEAD']).trim(), commit, 'checkout is not RELEASE_COMMIT');
+  assertPublishOrder();
   const packages = metadataPackages();
   assert.deepEqual(packages.map(pkg => pkg.name).sort(), [...CRATES].sort());
   assert.ok(packages.every(pkg => pkg.version === version), 'a workspace package has the wrong version');
@@ -240,6 +328,7 @@ const verifyBuild = async () => {
 }
 
 const verifyVersion = async () => {
+  assertPublishOrder();
   assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
   assert.equal(ghSucceeds(`repos/${REPO}/releases/tags/${tag}`), false, `GitHub release ${tag} already exists`);
   for (const crate of CRATES) {
@@ -264,6 +353,20 @@ const verifyAuthorization = async () => {
   assert.equal(plan.previous_release_tag, 'v2.81.1');
   const evidence = plan.publisher_evidence;
   assert.ok(evidence, 'plan is missing publisher_evidence');
+  assertRunContext(evidence.github_release_run_id, {
+    name: 'GitHub Release', event: 'push', head_branch: plan.previous_release_tag,
+    head_sha: plan.previous_release_commit, conclusion: 'success',
+  });
+  assertRunContext(evidence.crates_run_id, {
+    name: 'Publish to crates.io', event: 'workflow_dispatch', head_branch: plan.previous_release_tag,
+    head_sha: plan.previous_release_commit, conclusion: 'success',
+  });
+  assertRunContext(evidence.npm_run_id, {
+    name: 'Package and publish npm', event: 'workflow_run', head_branch: 'master', conclusion: 'success',
+  });
+  assertRunContext(evidence.homebrew_run_id, {
+    name: 'Update formulae', event: 'schedule', head_branch: 'main', conclusion: 'success',
+  }, 'BrokkAi/homebrew-tap');
   assertGitHubJob(evidence.github_release_run_id, 'Create GitHub Release');
   assertGitHubJob(evidence.crates_run_id, 'Publish crates');
   assertGitHubJob(evidence.npm_run_id, 'Publish npm packages');
@@ -310,11 +413,28 @@ const githubReleasePublished = async () => {
     assert.ok(assets.get(name).size > 0, `GitHub release asset is empty: ${name}`);
   }
   assert.equal(assets.size, expected.size, 'GitHub release has an unexpected asset set');
+
+  const refs = run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`])
+    .trim().split('\n').filter(Boolean);
+  const direct = refs.find(line => line.endsWith(`refs/tags/${tag}`))?.split(/\s+/)[0];
+  const peeled = refs.find(line => line.endsWith(`refs/tags/${tag}^{}`))?.split(/\s+/)[0];
+  assert.equal(peeled || direct, commit, `published tag ${tag} does not resolve to RELEASE_COMMIT`);
+
+  const downloaded = mkdtempSync(join(tmpdir(), 'mj-release-published-'));
+  try {
+    gh(['release', 'download', tag, '--repo', REPO, '--dir', downloaded, '--pattern', '*']);
+    assert.deepEqual(readdirSync(downloaded).sort(), [...expected].sort(), 'downloaded GitHub release asset set differs from the release');
+    await verifyArchives(downloaded);
+    const pointer = readFileSync(join(downloaded, 'daemon-image.txt'), 'utf8').trim();
+    assert.match(pointer, new RegExp(`^ghcr\\.io/brokkai/mjolnir/daemon:${version.replaceAll('.', '\\.')}@sha256:[a-f0-9]{64}$`), 'release daemon-image pointer does not name this version');
+  } finally {
+    rmSync(downloaded, { recursive: true, force: true });
+  }
+
   const latest = JSON.parse(gh(['api', `repos/${REPO}/releases/latest`]));
   assert.equal(latest.tag_name, tag, 'GitHub latest update feed does not point at this release');
-  console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all 11 assets and is the latest update feed`);
+  console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all 11 verified assets, tag ${tag} resolves to ${commit}, and it is the latest update feed`);
 }
-
 const cratesPublished = async () => {
   for (const crate of CRATES) {
     const records = await cratesIndex(crate);
@@ -347,6 +467,13 @@ const npmPublished = async () => {
     const match = /^sha512-([A-Za-z0-9+/=]+)$/.exec(data.dist.integrity || '');
     assert.ok(match, `${pkg}@${version} has no sha512 integrity`);
     assert.equal(createHash('sha512').update(bytes).digest('base64'), match[1], `npm integrity mismatch for ${pkg}`);
+    const distTagsResponse = await fetch(`https://registry.npmjs.org/-/package/${encodeURIComponent(pkg)}/dist-tags`, {
+      headers: { 'user-agent': 'mjolnir-release-preflight' },
+    });
+    assert.equal(distTagsResponse.status, 200, `npm dist-tags lookup failed for ${pkg}`);
+    const distTags = await distTagsResponse.json();
+    const channel = version.includes('-') ? 'next' : 'latest';
+    assert.equal(distTags[channel], version, `${pkg} ${channel} dist-tag does not point at ${version}`);
   }
   if (destination === 'npm/@brokkai/mjolnir') {
     const root = await (await npmVersion('@brokkai/mjolnir')).json();

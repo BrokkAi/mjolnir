@@ -46,6 +46,34 @@ dispatch registry publishing, or send the Discord announcement. Re-run this
 mode after any change to release inputs; the tag-triggered release below remains
 the only publication trigger.
 
+Every platform archive contains `release-manifest.json`, which names the tag,
+workspace version, exact Git commit, target triple, payload paths, SHA-256
+digests and Unix modes. Preflight downloads every uploaded Actions artifact and
+checks those manifests. A publishing run uploads a private draft, re-downloads
+every draft asset and compares it byte-for-byte with the staged artifacts
+before it can publish the release.
+
+## Destinations and publishing identities
+
+A release publishes:
+
+- one GitHub Release with five platform archives, their SHA-256 sidecars and
+  `daemon-image.txt`, which also becomes the latest-release update feed;
+- all 34 publishable workspace crates on crates.io, in dependency order;
+- the `@brokkai/mjolnir` npm wrapper after its four platform packages;
+- the multi-architecture `ghcr.io/brokkai/mjolnir/daemon:<version>` image; and
+- an updated `BrokkAi/homebrew-tap` formula through that repository's own
+  scheduled workflow.
+
+GitHub assets and the package manifest use the release repository's
+`GITHUB_TOKEN`. Crates.io uses the `crates-io` environment with crates.io
+Trusted Publishing and OIDC. npm uses the `npm-publish` environment with npm
+Trusted Publishing, OIDC and provenance. The daemon image uses
+`GITHUB_TOKEN` with `packages: write`. Homebrew uses the tap repository's own
+`GITHUB_TOKEN`. The Discord announcement is optional and non-blocking. The
+documentation site deploys separately from master path-filtered changes and is
+not a release destination.
+
 ## Release the prepared commit
 
 Tag the prepared commit with its version and push the tag:
