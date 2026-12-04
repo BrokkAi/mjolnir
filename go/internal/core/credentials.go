@@ -2379,7 +2379,7 @@ func serdeStructMember(members map[string]json.RawMessage, name string, into any
 // String is Rust's Debug, which leaves the login out.
 func (s RetiredLoginSnapshot) String() string {
 	return fmt.Sprintf("RetiredLoginSnapshot { id: %s, profile_id: %s, harness: %s, .. }",
-		RustDebugString(s.ID), RustDebugString(s.ProfileID), harnessKindDebug(s.Harness))
+		RustDebugString(s.ID), RustDebugString(s.ProfileID), HarnessKindDebug(s.Harness))
 }
 
 // GoString keeps %#v from printing the login.

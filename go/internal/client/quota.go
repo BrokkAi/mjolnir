@@ -5,6 +5,7 @@
 package client
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,6 +175,20 @@ type ProfileQuota struct {
 	// the hold, whichever is later. Readers that predate it fall back to the
 	// hold's end.
 	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty"`
+	// AccountIdentityHash is the SHA-256 hex of `(harness,
+	// provider_account_id)` when the harness exposes a stable account
+	// identifier, used to deduplicate shared logins across multiple
+	// configured profiles without storing PII.
+	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
+}
+
+// HashAccountIdentity hashes a provider account identifier into the PII-free
+// key ProfileQuota.AccountIdentityHash carries. The raw identifier is
+// normalized (trimmed, lowercased) before hashing so two readings of the
+// same account always agree, and only the digest is ever stored.
+func HashAccountIdentity(harness core.HarnessKind, rawID string) string {
+	digest := sha256.Sum256([]byte(core.HarnessKindDebug(harness) + "\x00" + core.ASCIILowercase(strings.TrimSpace(rawID))))
+	return core.LowerHex(digest[:])
 }
 
 func (q ProfileQuota) MarshalJSON() ([]byte, error) {

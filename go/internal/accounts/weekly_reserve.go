@@ -11,9 +11,17 @@ package accounts
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -150,7 +158,13 @@ func RoleReserveProtected(group ProtectedGroupKey) RoleReserveMembership {
 
 // Equal is Rust's derived PartialEq.
 func (m RoleReserveMembership) Equal(other RoleReserveMembership) bool {
-	return m.Protected == other.Protected && m.Group.Compare(other.Group) == 0
+	return m.Compare(other) == 0
+}
+
+// Compare orders memberships as Rust's derived Ord does: Flexible first,
+// then protected groups by their pool sets.
+func (m RoleReserveMembership) Compare(other RoleReserveMembership) int {
+	return cmp.Or(telemetryCompareBool(m.Protected, other.Protected), m.Group.Compare(other.Group))
 }
 
 // PoolReserveAllocation is the quota reserved on one pool, in weekly
@@ -253,6 +267,363 @@ func (p *CrossRoleReservePlan) ReserveAgainst(pool PoolIdentity, caller RoleRese
 // reserveFinite is Rust's f64::is_finite.
 func reserveFinite(value float64) bool {
 	return !math.IsInf(value, 0) && !math.IsNaN(value)
+}
+
+// PoolIdentityForProfile is the physical pool one profile's `(profile_id,
+// model_scope)` window belongs to, as resolved at refresh. False means the
+// profile has no mapped weekly pool and carries no reserve.
+func (p *CrossRoleReservePlan) PoolIdentityForProfile(profileID string, modelScope *string) (PoolIdentity, bool) {
+	identity, ok := p.ProfileToPool[NewProfilePoolKey(profileID, modelScope)]
+	return identity, ok
+}
+
+// HorizonHours is the rolling reservation horizon: one weekly allowance
+// cycle.
+const HorizonHours = 168.0
+
+// DefaultSafetyFactorK is the safety multiplier on measured protected
+// demand, locked from the Milestone 1 stationary multi-day P80–P85
+// actual-over-forecast measurement. Applied per group as `k_eff(G)` (see
+// BuildCrossRoleReservePlan).
+const DefaultSafetyFactorK = 1.50
+
+// CoalesceResetToleranceSeconds: two same-harness weekly readings whose
+// reset epochs differ by at most this many seconds (provider jitter) and
+// whose remaining percentages agree are treated as one physical account
+// when no stable account id is exposed.
+const CoalesceResetToleranceSeconds int64 = 120
+
+// CoalesceRemainingTolerancePct is CoalesceResetToleranceSeconds' agreement
+// on remaining percentage, in percentage points.
+const CoalesceRemainingTolerancePct = 0.5
+
+// MaxSimplexPivots is the hard bound on total simplex pivots across both
+// stages of one solve, set from measurement rather than guesswork. Measured
+// on 2026-11-28 by this module's benchmarks
+// (`seventeen_pool_real_topology_benchmark` and
+// `randomized_stress_benchmark`): the real 17-pool production topology
+// solves in 120 pivots, and the worst of 1,000 deterministic randomized
+// instances (5–17 pools, 1–5 overlapping groups) takes 707 pivots. The cap
+// carries ~28x headroom over that observed maximum; cycling is already
+// impossible once the Bland fallback engages.
+const MaxSimplexPivots = 20_000
+
+// degenerateBlandThreshold: after this many consecutive degenerate pivots
+// the entering-variable rule switches from Dantzig's most-negative reduced
+// cost to Bland's smallest index, which cannot cycle.
+const degenerateBlandThreshold = 16
+
+// ReserveRoleChoice is a configured model choice for one role, with the
+// harness the choice runs on already resolved by the caller.
+type ReserveRoleChoice struct {
+	Harness core.HarnessKind
+	Model   string
+}
+
+// ReserveRoleInput is one configured role and its ordered choices.
+// `reviewer` carries one choice per configured reviewer leg.
+type ReserveRoleInput struct {
+	Role    string
+	Choices []ReserveRoleChoice
+}
+
+// ReserveProfileInput is one enabled profile with its advertised models and
+// latest quota report, as far as reserve planning reads it.
+type ReserveProfileInput struct {
+	ProfileID         string
+	Harness           core.HarnessKind
+	MayConsumeCredits bool
+	// Models is the advertised model ids from profile discovery.
+	Models []string
+	// Report is the latest quota report, when the daemon has one.
+	Report *client.ProfileQuota
+}
+
+// PhysicalPool is one physical subscription account's weekly allowance as
+// the LP sees it: merged across every configured profile that shares the
+// login.
+type PhysicalPool struct {
+	Identity PoolIdentity
+	// MemberProfiles is the configured profiles sharing this account,
+	// sorted.
+	MemberProfiles []string
+	Harness        core.HarnessKind
+	// Models is the union of the member profiles' advertised models,
+	// sorted.
+	Models          []string
+	MonthlyPriceUsd *uint32
+	// ResetHours is the hours until the weekly reset, cycle-aligned into
+	// `(0, 168]`.
+	ResetHours float64
+	// HasKnownFutureReset: the reset time came from a real provider reading
+	// (so the post-reset refill is credited), as opposed to an undated
+	// window.
+	HasKnownFutureReset bool
+	// RemainingPct is the remaining percentage of the current cycle, with
+	// elapsed resets accounted as a fresh 100%.
+	RemainingPct float64
+}
+
+// PhysicalPoolResolution is the physical-pool view of the configured
+// profiles: one pool per real account, plus the `(profile_id, model_scope)
+// -> PoolIdentity` map the draw path and demand attribution share.
+type PhysicalPoolResolution struct {
+	Pools         []PhysicalPool
+	ProfileToPool map[ProfilePoolKey]PoolIdentity
+}
+
+// reserveWindowRemainingPct is a window's remaining percentage from either
+// representation the provider reports.
+func reserveWindowRemainingPct(window *client.QuotaWindow) (float64, bool) {
+	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
+		remaining := core.SaturatingSubInt64(*window.Limit, *window.Used)
+		return schedulerClamp(100.0*float64(remaining)/float64(*window.Limit), 0.0, 100.0), true
+	}
+	if window.RemainingPercent != nil {
+		return float64(*window.RemainingPercent), true
+	}
+	return 0, false
+}
+
+// poolReading is one profile's weekly reading before physical-account
+// merging.
+type poolReading struct {
+	profileID    string
+	modelScope   *string
+	harness      core.HarnessKind
+	identityHash *string
+	// remainingPct is the cycle-aligned remaining percentage: a window whose
+	// reset already passed reads as a fresh 100%, exactly as
+	// profile_scheduler's `evaluate_applying_windows` treats elapsed resets.
+	// Coalescing compares this value, since profiles sharing a login reset
+	// together.
+	remainingPct        float64
+	resetsAt            *int64
+	resetHours          float64
+	hasKnownFutureReset bool
+	monthlyPriceUsd     *uint32
+	models              []string
+}
+
+// reserveFind is the union-find root of x, halving the path as it goes.
+func reserveFind(parent []int, x int) int {
+	for parent[x] != x {
+		parent[x] = parent[parent[x]]
+		x = parent[x]
+	}
+	return x
+}
+
+// ResolvePhysicalPools maps every enabled subscription profile's
+// `(profile_id, model_scope)` with a known `WindowKind::Long` weekly reading
+// to a physical pool. Profiles sharing a provider login (via
+// `account_identity_hash`, or the same-harness reset/reading coalescing
+// fallback when the harness exposes no stable id) collapse into ONE pool so
+// capacity and refills are never double-counted. Windows with unknown
+// remaining supply are excluded from the returned pools (they contribute no
+// LP capacity) but still map to an identity so the draw path resolves them
+// consistently.
+func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) PhysicalPoolResolution {
+	type unknownWindow struct {
+		profileID    string
+		modelScope   *string
+		identityHash *string
+	}
+	var readings []poolReading
+	var unknown []unknownWindow
+	seen := map[ProfilePoolKey]bool{}
+	for _, profile := range profiles {
+		report := profile.Report
+		if report == nil || report.BillingClass() != client.QuotaBillingSubscription {
+			continue
+		}
+		for index := range report.Windows {
+			window := &report.Windows[index]
+			if WindowKindFromWindow(window) != WindowKindLong || !window.IsWeeklyOrLonger() {
+				continue
+			}
+			key := NewProfilePoolKey(profile.ProfileID, window.ModelScope)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			remainingPct, ok := reserveWindowRemainingPct(window)
+			if !ok {
+				unknown = append(unknown, unknownWindow{profile.ProfileID, window.ModelScope, report.AccountIdentityHash})
+				continue
+			}
+			reset := window.ResetsAtEpochSeconds
+			var resetHours float64
+			var hasKnownFutureReset bool
+			switch {
+			case reset != nil && *reset > nowSeconds:
+				hours := float64(*reset-nowSeconds) / 3600.0
+				resetHours, hasKnownFutureReset = schedulerClamp(hours, 0.0, HorizonHours), true
+			case reset != nil:
+				// Elapsed reset: cycle-align into `(0, 168]` exactly like
+				// profile_scheduler's elapsed-reset branch. A window stale
+				// past one full duration keeps the full horizon as its time
+				// left; the scheduler never extrapolates further unobserved
+				// resets, and neither does the reserve.
+				duration := int64(604_800)
+				if window.DurationSeconds != nil && *window.DurationSeconds > 0 {
+					duration = *window.DurationSeconds
+				}
+				nextReset := core.SaturatingAddInt64(*reset, duration)
+				hours := HorizonHours
+				if nowSeconds < nextReset {
+					hours = float64(nextReset-nowSeconds) / 3600.0
+				}
+				resetHours, hasKnownFutureReset, remainingPct = schedulerClamp(hours, 0.0, HorizonHours), true, 100.0
+			default:
+				resetHours, hasKnownFutureReset = HorizonHours, false
+			}
+			readings = append(readings, poolReading{
+				profileID:           profile.ProfileID,
+				modelScope:          window.ModelScope,
+				harness:             profile.Harness,
+				identityHash:        report.AccountIdentityHash,
+				remainingPct:        remainingPct,
+				resetsAt:            reset,
+				resetHours:          resetHours,
+				hasKnownFutureReset: hasKnownFutureReset,
+				monthlyPriceUsd:     report.MonthlyPriceUsd,
+				models:              slices.Clone(profile.Models),
+			})
+		}
+	}
+
+	// Fallback coalescing: union-find over readings without a stable account
+	// id, linking same-harness, same-scope readings whose resets agree within
+	// the provider jitter tolerance and whose remaining percentages match.
+	n := len(readings)
+	parent := make([]int, n)
+	for index := range parent {
+		parent[index] = index
+	}
+	for a := 0; a < n; a++ {
+		if readings[a].identityHash != nil {
+			continue
+		}
+		for b := a + 1; b < n; b++ {
+			if readings[b].identityHash != nil {
+				continue
+			}
+			ra, rb := &readings[a], &readings[b]
+			agree := ra.harness == rb.harness &&
+				reserveOptionalEqual(ra.modelScope, rb.modelScope) &&
+				ra.resetsAt != nil && rb.resetsAt != nil &&
+				reserveAbsInt64(*ra.resetsAt-*rb.resetsAt) <= CoalesceResetToleranceSeconds &&
+				math.Abs(ra.remainingPct-rb.remainingPct) <= CoalesceRemainingTolerancePct
+			if agree {
+				fa, fb := reserveFind(parent, a), reserveFind(parent, b)
+				if fa != fb {
+					parent[max(fa, fb)] = min(fa, fb)
+				}
+			}
+		}
+	}
+
+	resolution := PhysicalPoolResolution{ProfileToPool: map[ProfilePoolKey]PoolIdentity{}}
+	poolIndex := map[PoolIdentity]int{}
+	// The canonical member of a coalesced class is its minimum profile id,
+	// so the coalesced key is stable across refreshes.
+	canonicalOfClass := map[int]string{}
+	for index, reading := range readings {
+		root := reserveFind(parent, index)
+		entry, ok := canonicalOfClass[root]
+		if !ok || reading.profileID < entry {
+			canonicalOfClass[root] = reading.profileID
+		}
+	}
+	for index, reading := range readings {
+		var accountKey string
+		if reading.identityHash != nil {
+			accountKey = "acct:" + *reading.identityHash
+		} else {
+			root := reserveFind(parent, index)
+			classSize := 0
+			for other := 0; other < n; other++ {
+				if reserveFind(parent, other) == root {
+					classSize++
+				}
+			}
+			if classSize > 1 {
+				canonical, ok := canonicalOfClass[root]
+				if !ok {
+					canonical = reading.profileID
+				}
+				accountKey = "coalesced:" + core.HarnessKindDebug(reading.harness) + ":" + canonical
+			} else {
+				accountKey = "profile:" + reading.profileID
+			}
+		}
+		identity := NewPoolIdentity(accountKey, reading.modelScope)
+		resolution.ProfileToPool[NewProfilePoolKey(reading.profileID, reading.modelScope)] = identity
+		slot, ok := poolIndex[identity]
+		if !ok {
+			resolution.Pools = append(resolution.Pools, PhysicalPool{
+				Identity:            identity,
+				Harness:             reading.harness,
+				MonthlyPriceUsd:     reading.monthlyPriceUsd,
+				ResetHours:          reading.resetHours,
+				HasKnownFutureReset: reading.hasKnownFutureReset,
+				RemainingPct:        reading.remainingPct,
+			})
+			slot = len(resolution.Pools) - 1
+			poolIndex[identity] = slot
+		}
+		pool := &resolution.Pools[slot]
+		pool.MemberProfiles = append(pool.MemberProfiles, reading.profileID)
+		for _, model := range reading.models {
+			if !slices.Contains(pool.Models, model) {
+				pool.Models = append(pool.Models, model)
+			}
+		}
+		// The canonical (minimum) member profile's reading decides the
+		// pool's capacity figures; members of one physical account report
+		// the same allowance, so any member would do, but the minimum keeps
+		// refreshes deterministic.
+		if reading.profileID == slices.Min(pool.MemberProfiles) {
+			pool.ResetHours = reading.resetHours
+			pool.HasKnownFutureReset = reading.hasKnownFutureReset
+			pool.RemainingPct = reading.remainingPct
+			pool.MonthlyPriceUsd = reading.monthlyPriceUsd
+		}
+	}
+	for index := range resolution.Pools {
+		pool := &resolution.Pools[index]
+		slices.Sort(pool.MemberProfiles)
+		slices.Sort(pool.Models)
+	}
+	// Unknown-supply windows still resolve to an identity (the hashed
+	// account when known, else the profile itself) without entering the LP
+	// pools.
+	for _, window := range unknown {
+		accountKey := "profile:" + window.profileID
+		if window.identityHash != nil {
+			accountKey = "acct:" + *window.identityHash
+		}
+		key := NewProfilePoolKey(window.profileID, window.modelScope)
+		if _, ok := resolution.ProfileToPool[key]; !ok {
+			resolution.ProfileToPool[key] = NewPoolIdentity(accountKey, window.modelScope)
+		}
+	}
+	return resolution
+}
+
+func reserveOptionalEqual[T comparable](left, right *T) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
+}
+
+func reserveAbsInt64(value int64) int64 {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 // EmpiricalBudgetInput is one physical account's measured weekly
@@ -417,4 +788,1230 @@ func ComputeUncensoredGroupRates(buckets []store.HourlyRoleDemandBucket, censore
 	rates.Rate24h, rates.UncensoredHours24h, rates.CensoredFallback24h = rate(24, UncensoredMinHours24h)
 	rates.Rate7d, rates.UncensoredHours7d, rates.CensoredFallback7d = rate(168, UncensoredMinHours7d)
 	return rates
+}
+
+// ReserveLpPool is one LP pool: a physical account's weekly allowance with
+// its refill.
+type ReserveLpPool struct {
+	Identity PoolIdentity
+	// ResetHours is the hours until the weekly reset, clamped to
+	// `[0, 168]`.
+	ResetHours float64
+	// CurrentCap is the current-cycle headroom in percentage points
+	// (remaining minus the 1% floor, floored at zero).
+	CurrentCap float64
+	// NextCap is the post-reset prorated refill in percentage points.
+	NextCap float64
+	// PctPerUsd is the weekly percentage points one API-USD of demand burns
+	// on this pool.
+	PctPerUsd float64
+}
+
+// ReserveLpGroup is one LP group: a protected role (or merged roles) and
+// the pools it may draw from.
+type ReserveLpGroup struct {
+	Key ProtectedGroupKey
+	// PriorityWeight is 1.0 for single-provider groups, 0.95 for
+	// multi-provider subscription-only groups (see the plan's Decision Log).
+	PriorityWeight float64
+	// PoolIndices are indices into the pools slice this group may draw
+	// from.
+	PoolIndices []int
+}
+
+// ReserveSolveOutcome is what a solve produced. On Failed the allocations
+// are always empty: uncertified reserves are never published.
+type ReserveSolveOutcome struct {
+	Status                 ReserveSolveStatus
+	Allocations            map[PoolIdentity]PoolReserveAllocation
+	ConnectedShortfallsUsd []ConnectedShortfall
+	// CertificateResiduals is the `(stage1, stage2)` maximum of the primal,
+	// dual and duality-gap residuals, for diagnostics and tests; nil when
+	// absent.
+	CertificateResiduals *[2]float64
+}
+
+const lpEps = 1e-10
+
+// certTolerance is the residual tolerance for the primal/dual/strong-duality
+// certificate checked after both stages. Any solve missing it is discarded.
+const certTolerance = 1e-7
+
+// The LP below keeps Rust's floating-point operations in the same order.
+// Each product is wrapped in float64() so the Go compiler never fuses a
+// multiply and an add into one FMA, which Rust (LLVM) does not do either.
+
+func reservePivot(tab [][]float64, basis []int, i, j int) {
+	scale := tab[i][j]
+	for k := range tab[i] {
+		tab[i][k] /= scale
+	}
+	row := slices.Clone(tab[i])
+	for k, r := range tab {
+		if k == i {
+			continue
+		}
+		q := r[j]
+		if math.Abs(q) > 1e-15 {
+			for c := 0; c < min(len(r), len(row)); c++ {
+				r[c] -= float64(q * row[c])
+			}
+		}
+	}
+	basis[i] = j
+}
+
+// reserveOptimize runs the primal simplex method over a tableau whose last
+// row holds reduced costs. Dantzig's most-negative reduced cost chooses the
+// entering variable; after degenerateBlandThreshold consecutive degenerate
+// pivots the rule switches to Bland's smallest index, which terminates
+// without cycling. The leaving variable is always the smallest-basis-index
+// row among ratio ties.
+func reserveOptimize(tab [][]float64, basis []int, pivots *int) error {
+	degenerateStreak := 0
+	bland := false
+	for {
+		width := len(tab[0])
+		objective := tab[len(tab)-1]
+		entering := -1
+		for j := 0; j < width-1; j++ {
+			if !(objective[j] < -lpEps) {
+				continue
+			}
+			if bland {
+				entering = j
+				break
+			}
+			// min_by keeps the first of equal minima.
+			if entering < 0 || schedulerTotalCmp(objective[j], objective[entering]) < 0 {
+				entering = j
+			}
+		}
+		if entering < 0 {
+			return nil
+		}
+		j := entering
+		leaving := -1
+		var bestTheta float64
+		var bestBasis int
+		for i := 0; i < len(tab)-1; i++ {
+			row := tab[i]
+			a := row[j]
+			if a > lpEps {
+				theta := row[width-1] / a
+				replace := leaving < 0 ||
+					theta < bestTheta-1e-12 ||
+					(math.Abs(theta-bestTheta) <= 1e-12 && basis[i] < bestBasis)
+				if replace {
+					bestTheta, bestBasis, leaving = theta, basis[i], i
+				}
+			}
+		}
+		if leaving < 0 {
+			return errors.New("simplex is unbounded")
+		}
+		theta := bestTheta
+		reservePivot(tab, basis, leaving, j)
+		*pivots++
+		if *pivots >= MaxSimplexPivots {
+			return fmt.Errorf("simplex exceeded %d pivots", MaxSimplexPivots)
+		}
+		if theta <= 1e-12 {
+			degenerateStreak++
+		} else {
+			degenerateStreak = 0
+		}
+		if degenerateStreak >= degenerateBlandThreshold {
+			bland = true
+		}
+	}
+}
+
+// reserveSetObjective writes the negated objective c into the tableau's
+// last row, canonicalized against the current basis.
+func reserveSetObjective(tab [][]float64, basis []int, c []float64) {
+	objective := make([]float64, 0, len(c)+1)
+	for _, v := range c {
+		objective = append(objective, -v)
+	}
+	objective = append(objective, 0.0)
+	for i, j := range basis {
+		q := objective[j]
+		if math.Abs(q) > 1e-15 {
+			row := slices.Clone(tab[i])
+			for k := 0; k < min(len(objective), len(row)); k++ {
+				objective[k] -= float64(q * row[k])
+			}
+		}
+	}
+	tab[len(tab)-1] = objective
+}
+
+// reserveDot is Rust's `a.iter().zip(b).map(|(a, b)| a * b).sum()`.
+func reserveDot(a, b []float64) float64 {
+	sum := 0.0
+	for k := 0; k < min(len(a), len(b)); k++ {
+		sum += float64(a[k] * b[k])
+	}
+	return sum
+}
+
+// reserveColumnDot is Rust's `a.iter().zip(y).map(|(row, y)| row[j] * y)
+// .sum()`.
+func reserveColumnDot(a [][]float64, y []float64, j int) float64 {
+	sum := 0.0
+	for k := 0; k < min(len(a), len(y)); k++ {
+		sum += float64(a[k][j] * y[k])
+	}
+	return sum
+}
+
+func reserveAllFinite(values []float64) bool {
+	for _, value := range values {
+		if !reserveFinite(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// reserveResidual is the primal/dual/strong-duality residual of x and y
+// against `max c.x, A.x <= b, x >= 0`, in Rust's order of operations.
+func reserveResidual(a [][]float64, b, c, x, y []float64) float64 {
+	residual := 0.0
+	for _, v := range x {
+		residual = schedulerMax(residual, -v)
+	}
+	for k := 0; k < min(len(a), len(b)); k++ {
+		residual = schedulerMax(residual, reserveDot(a[k], x)-b[k])
+	}
+	for _, v := range y {
+		residual = schedulerMax(residual, -v)
+	}
+	for j, cj := range c {
+		residual = schedulerMax(residual, cj-reserveColumnDot(a, y, j))
+	}
+	primalObj := reserveDot(c, x)
+	dualObj := reserveDot(b, y)
+	return schedulerMax(residual, math.Abs(primalObj-dualObj))
+}
+
+// reserveCertificate is the primal/dual/strong-duality residuals of the
+// current basis against the original `max c.x, A.x <= b, x >= 0`
+// formulation. slackCols maps each constraint row to its slack column,
+// whose reduced cost is the dual value.
+func reserveCertificate(tab [][]float64, basis []int, a [][]float64, b, c []float64, n int, slackCols []int) ([]float64, float64, error) {
+	width := len(tab[0])
+	objective := tab[len(tab)-1]
+	x := make([]float64, n)
+	for i, j := range basis {
+		if j < n {
+			x[j] = tab[i][width-1]
+		}
+	}
+	y := make([]float64, 0, len(slackCols))
+	for _, col := range slackCols {
+		y = append(y, objective[col])
+	}
+	residual := reserveResidual(a, b, c, x, y)
+	if !reserveFinite(residual) || !reserveAllFinite(x) || !reserveAllFinite(y) {
+		return nil, 0, errors.New("non-finite value in simplex certificate")
+	}
+	if residual >= certTolerance {
+		return nil, 0, fmt.Errorf("simplex certificate residual %s", reserveLowerExp(residual))
+	}
+	return x, residual, nil
+}
+
+// reserveLowerExp is Rust's `{:e}` for f64: the shortest digits, no `+`
+// and no padding in the exponent (`1e-7`, `1.5e0`).
+func reserveLowerExp(value float64) string {
+	switch {
+	case math.IsNaN(value):
+		return "NaN"
+	case math.IsInf(value, 1):
+		return "inf"
+	case math.IsInf(value, -1):
+		return "-inf"
+	}
+	text := strconv.FormatFloat(value, 'e', -1, 64)
+	mantissa, exponent, _ := strings.Cut(text, "e")
+	power, _ := strconv.Atoi(exponent)
+	return mantissa + "e" + strconv.Itoa(power)
+}
+
+// ReserveDemand is a group's API-USD demand over one horizon interval:
+// `demand(group, t_start, t_end)`.
+type ReserveDemand func(group int, tStart, tEnd float64) float64
+
+// SolveWeeklyReserveLp solves the certified two-stage
+// volume-over-horizon-with-refills LP, ported from the reference prototype
+// `.mj/agents/915d7fde717e2fae0af46e87ac627305/weekly_lp.py`.
+//
+// Stage 1 maximizes priority-weighted served demand subject to per-interval
+// demand bounds and pre/post-reset pool capacities. Stage 2 warm-starts
+// from the Stage 1 basis, preserves its optimum, and minimizes the maximum
+// current-cycle pool utilization (with a 1e-4 sum-of-utilizations
+// tie-breaker) so reserves spread evenly across peer accounts. Both stages
+// are certified: primal feasibility, dual feasibility, and a strong-duality
+// gap below 1e-7, or the solve fails and publishes nothing.
+func SolveWeeklyReserveLp(pools []ReserveLpPool, groups []ReserveLpGroup, demand ReserveDemand) ReserveSolveOutcome {
+	return solveWeeklyReserveLpInner(pools, groups, demand, false)
+}
+
+// solveWeeklyReserveLpInner takes Rust's `#[cfg(test)]` parameter
+// sabotageCertificate, which only tests set, as an ordinary argument.
+func solveWeeklyReserveLpInner(pools []ReserveLpPool, groups []ReserveLpGroup, demand ReserveDemand, sabotageCertificate bool) ReserveSolveOutcome {
+	started := time.Now()
+	pivots := 0
+	allocations, shortfalls, residuals, err := solveLpStages(pools, groups, demand, &pivots, sabotageCertificate)
+	if err != nil {
+		reason := err.Error()
+		slog.Warn("weekly cross-role reserve solve failed", "reason", reason)
+		return ReserveSolveOutcome{Status: ReserveSolveStatus{Kind: ReserveSolveFailed, Reason: reason}}
+	}
+	return ReserveSolveOutcome{
+		Status: ReserveSolveStatus{
+			Kind:        ReserveSolveSolved,
+			Pivots:      pivots,
+			SolveMicros: uint64(time.Since(started).Microseconds()),
+		},
+		Allocations:            allocations,
+		ConnectedShortfallsUsd: shortfalls,
+		CertificateResiduals:   &residuals,
+	}
+}
+
+// componentDemand is the total demand of a connected set of groups over
+// every interval, summed per group first as Rust does.
+func componentDemand(component []int, intervals int, times []float64, demand ReserveDemand) float64 {
+	total := 0.0
+	for _, g := range component {
+		groupTotal := 0.0
+		for j := 0; j < intervals; j++ {
+			groupTotal += demand(g, times[j], times[j+1])
+		}
+		total += groupTotal
+	}
+	return total
+}
+
+func componentKeys(component []int, groups []ReserveLpGroup) []ProtectedGroupKey {
+	keys := make([]ProtectedGroupKey, 0, len(component))
+	for _, g := range component {
+		keys = append(keys, groups[g].Key)
+	}
+	return keys
+}
+
+func solveLpStages(pools []ReserveLpPool, groups []ReserveLpGroup, demand ReserveDemand, pivots *int, sabotageCertificate bool) (map[PoolIdentity]PoolReserveAllocation, []ConnectedShortfall, [2]float64, error) {
+	// Sorted distinct breakpoints `{0, resets..., 168}` into K intervals.
+	times := []float64{0.0, HorizonHours}
+	for _, pool := range pools {
+		reset := schedulerClamp(pool.ResetHours, 0.0, HorizonHours)
+		if !slices.Contains(times, reset) {
+			times = append(times, reset)
+		}
+	}
+	slices.SortStableFunc(times, schedulerTotalCmp)
+	intervals := len(times) - 1
+
+	// Decision variables x[group, pool, interval] in API-USD served.
+	type variable struct{ g, p, j int }
+	var keys []variable
+	for g, group := range groups {
+		for _, p := range group.PoolIndices {
+			for j := 0; j < intervals; j++ {
+				keys = append(keys, variable{g, p, j})
+			}
+		}
+	}
+	n := len(keys)
+	if n == 0 {
+		// Nothing to allocate (no protected group has an LP pool): every
+		// group's demand is a shortfall.
+		var shortfalls []ConnectedShortfall
+		for _, component := range connectedComponents(groups, pools) {
+			totalDemand := componentDemand(component, intervals, times, demand)
+			if totalDemand > 1e-6 {
+				shortfalls = append(shortfalls, ConnectedShortfall{Groups: componentKeys(component, groups), Usd: totalDemand})
+			}
+		}
+		return map[PoolIdentity]PoolReserveAllocation{}, shortfalls, [2]float64{0.0, 0.0}, nil
+	}
+	m0 := len(groups)*intervals + 2*len(pools)
+
+	a := make([][]float64, 0, m0)
+	b := make([]float64, 0, m0)
+	for g := range groups {
+		for j := 0; j < intervals; j++ {
+			row := make([]float64, n)
+			for k, key := range keys {
+				if key.g == g && key.j == j {
+					row[k] = 1.0
+				}
+			}
+			a = append(a, row)
+			b = append(b, demand(g, times[j], times[j+1]))
+		}
+	}
+	preReset := func(p, j int) bool { return times[j+1] <= pools[p].ResetHours+lpEps }
+	for p, pool := range pools {
+		for _, side := range []struct {
+			before bool
+			cap    float64
+		}{{true, pool.CurrentCap}, {false, pool.NextCap}} {
+			row := make([]float64, n)
+			for k, key := range keys {
+				if key.p == p && preReset(p, key.j) == side.before {
+					row[k] = pool.PctPerUsd
+				}
+			}
+			a = append(a, row)
+			b = append(b, side.cap)
+		}
+	}
+	c := make([]float64, n)
+	for k, key := range keys {
+		c[k] = groups[key.g].PriorityWeight
+	}
+
+	// The all-slack basis is immediately feasible: every constraint is `<=`
+	// with a non-negative right-hand side.
+	tab := make([][]float64, 0, m0+1)
+	for i, row := range a {
+		full := make([]float64, 0, n+m0+1)
+		full = append(full, row...)
+		for k := 0; k < m0; k++ {
+			if i == k {
+				full = append(full, 1.0)
+			} else {
+				full = append(full, 0.0)
+			}
+		}
+		full = append(full, b[i])
+		tab = append(tab, full)
+	}
+	basis := make([]int, 0, m0)
+	slackCols := make([]int, 0, m0)
+	for col := n; col < n+m0; col++ {
+		basis = append(basis, col)
+		slackCols = append(slackCols, col)
+	}
+	tab = append(tab, make([]float64, n+m0+1))
+	cPadded := append(slices.Clone(c), make([]float64, m0)...)
+	reserveSetObjective(tab, basis, cPadded)
+	if err := reserveOptimize(tab, basis, pivots); err != nil {
+		return nil, nil, [2]float64{}, err
+	}
+	x, residual1, err := reserveCertificate(tab, basis, a, b, c, n, slackCols)
+	if err != nil {
+		return nil, nil, [2]float64{}, err
+	}
+	optimum := reserveDot(c, x)
+
+	// Stage 2: append z and one minimax row per active pool, warm-started
+	// from the Stage 1 optimal basis.
+	var active []int
+	for p := range pools {
+		if pools[p].CurrentCap > 1e-9 {
+			active = append(active, p)
+		}
+	}
+	extra := 1 + len(active)
+	z := n + m0
+	firstSlack := z + 1
+	for index, row := range tab {
+		rhs := row[len(row)-1]
+		row = append(row[:len(row)-1:len(row)-1], make([]float64, 1+extra)...)
+		tab[index] = append(row, rhs)
+	}
+	objective2 := make([]float64, n+m0+1+extra)
+	objective2[z] = -1.0
+	rows := make([][]float64, 0, extra)
+	bs := make([]float64, 0, extra)
+	// Preserve the Stage 1 optimum: `-sum w*x <= -optimum + 1e-9`.
+	preserve := make([]float64, 0, n+1)
+	for _, v := range c {
+		preserve = append(preserve, -v)
+	}
+	rows = append(rows, append(preserve, 0.0))
+	bs = append(bs, -optimum+1e-9)
+	for _, p := range active {
+		pool := &pools[p]
+		load := make([]float64, n)
+		for k, key := range keys {
+			if key.p == p && preReset(p, key.j) {
+				load[k] = pool.PctPerUsd / pool.CurrentCap
+			}
+		}
+		rows = append(rows, append(slices.Clone(load), -1.0))
+		bs = append(bs, 0.0)
+		for k, v := range load {
+			objective2[k] -= float64(1e-4 * v)
+		}
+	}
+	// Canonicalize the new rows against the warm basis and append them with
+	// their own slacks.
+	for k := 0; k < min(len(rows), len(bs)); k++ {
+		row := rows[k]
+		full := make([]float64, 0, n+m0+1+extra+1)
+		full = append(full, row[:n]...)
+		full = append(full, make([]float64, m0)...)
+		full = append(full, row[n])
+		for i := 0; i < extra; i++ {
+			if i == k {
+				full = append(full, 1.0)
+			} else {
+				full = append(full, 0.0)
+			}
+		}
+		full = append(full, bs[k])
+		for i, j := range basis {
+			q := full[j]
+			if math.Abs(q) > 1e-15 {
+				tabRow := slices.Clone(tab[i])
+				for v := 0; v < min(len(full), len(tabRow)); v++ {
+					full[v] -= float64(q * tabRow[v])
+				}
+			}
+		}
+		tab = slices.Insert(tab, len(tab)-1, full)
+		basis = append(basis, firstSlack+k)
+	}
+	// z can satisfy every violated minimax inequality in one pivot at the
+	// pool with the maximum current-cycle load.
+	width := len(tab[0])
+	mostViolated := -1
+	for i := m0 + 1; i < m0+extra; i++ {
+		if !(tab[i][width-1] < -lpEps) {
+			continue
+		}
+		if mostViolated < 0 || schedulerTotalCmp(tab[i][width-1], tab[mostViolated][width-1]) < 0 {
+			mostViolated = i
+		}
+	}
+	if mostViolated >= 0 {
+		reservePivot(tab, basis, mostViolated, z)
+		*pivots++
+		if *pivots >= MaxSimplexPivots {
+			return nil, nil, [2]float64{}, fmt.Errorf("simplex exceeded %d pivots", MaxSimplexPivots)
+		}
+	}
+	warmMin := math.Inf(1)
+	for _, row := range tab[:len(tab)-1] {
+		warmMin = schedulerMin(warmMin, row[width-1])
+	}
+	if warmMin < -certTolerance {
+		return nil, nil, [2]float64{}, fmt.Errorf("warm-start basis infeasible (rhs %s)", reserveLowerExp(warmMin))
+	}
+	reserveSetObjective(tab, basis, objective2)
+	if err := reserveOptimize(tab, basis, pivots); err != nil {
+		return nil, nil, [2]float64{}, err
+	}
+
+	// Explicit Stage 2 certificate: z is not contiguous with the original x
+	// in the tableau, so rebuild the expanded formulation directly.
+	a2 := make([][]float64, 0, len(a)+len(rows))
+	for _, row := range a {
+		a2 = append(a2, append(slices.Clone(row), 0.0))
+	}
+	for _, row := range rows {
+		a2 = append(a2, slices.Clone(row))
+	}
+	b2 := append(slices.Clone(b), bs...)
+	c2 := append(slices.Clone(objective2[:n]), objective2[z])
+	values := make([]float64, n+1)
+	for i, j := range basis {
+		if j < n {
+			values[j] = tab[i][width-1]
+		} else if j == z {
+			values[n] = tab[i][width-1]
+		}
+	}
+	dual := make([]float64, 0, m0+extra)
+	for col := n; col < n+m0; col++ {
+		dual = append(dual, tab[len(tab)-1][col])
+	}
+	for col := firstSlack; col < firstSlack+extra; col++ {
+		dual = append(dual, tab[len(tab)-1][col])
+	}
+	residual2 := reserveResidual(a2, b2, c2, values, dual)
+	if sabotageCertificate {
+		residual2 = certTolerance
+	}
+	if !reserveFinite(residual2) || !reserveAllFinite(values) || !reserveAllFinite(dual) {
+		return nil, nil, [2]float64{}, errors.New("non-finite value in stage-2 certificate")
+	}
+	if residual2 >= certTolerance {
+		return nil, nil, [2]float64{}, fmt.Errorf("stage-2 certificate residual %s", reserveLowerExp(residual2))
+	}
+
+	// Extract per-group reserves against the current cycle, and each
+	// group's total served demand, in one pass over the decision variables.
+	allocatedPct := make([]map[int]float64, len(pools))
+	for p := range allocatedPct {
+		allocatedPct[p] = map[int]float64{}
+	}
+	served := make([]float64, len(groups))
+	for index, key := range keys {
+		served[key.g] += values[index]
+		if preReset(key.p, key.j) {
+			allocatedPct[key.p][key.g] += float64(pools[key.p].PctPerUsd * values[index])
+		}
+	}
+	allocations := map[PoolIdentity]PoolReserveAllocation{}
+	for p, pool := range pools {
+		allocation := PoolReserveAllocation{}
+		for _, g := range slices.Sorted(maps.Keys(allocatedPct[p])) {
+			allocated := allocatedPct[p][g]
+			if allocated > 0.0 {
+				allocated = schedulerClamp(allocated, 0.0, pool.CurrentCap)
+				allocation.ByGroupPct.Insert(groups[g].Key, allocated)
+				allocation.TotalReservedPct += allocated
+			}
+		}
+		allocation.TotalReservedPct = schedulerClamp(allocation.TotalReservedPct, 0.0, pool.CurrentCap)
+		allocations[pool.Identity] = allocation
+	}
+
+	// Connected-component shortfalls: groups overlapping through shared
+	// pools report one combined shortfall rather than arbitrary per-group
+	// splits.
+	var shortfalls []ConnectedShortfall
+	for _, component := range connectedComponents(groups, pools) {
+		totalDemand := componentDemand(component, intervals, times, demand)
+		totalServed := 0.0
+		for _, g := range component {
+			totalServed += served[g]
+		}
+		shortfall := totalDemand - totalServed
+		if shortfall > 1e-6 {
+			shortfalls = append(shortfalls, ConnectedShortfall{Groups: componentKeys(component, groups), Usd: shortfall})
+		}
+	}
+	return allocations, shortfalls, [2]float64{residual1, residual2}, nil
+}
+
+// connectedComponents is union-find over groups that share at least one
+// pool, each component in group order, components by their smallest group.
+func connectedComponents(groups []ReserveLpGroup, pools []ReserveLpPool) [][]int {
+	n := len(groups)
+	parent := make([]int, n)
+	for index := range parent {
+		parent[index] = index
+	}
+	owner := map[PoolIdentity]int{}
+	for g, group := range groups {
+		for _, p := range group.PoolIndices {
+			identity := pools[p].Identity
+			if other, ok := owner[identity]; ok {
+				fa, fb := reserveFind(parent, g), reserveFind(parent, other)
+				if fa != fb {
+					parent[max(fa, fb)] = min(fa, fb)
+				}
+			} else {
+				owner[identity] = g
+			}
+		}
+	}
+	components := map[int][]int{}
+	for g := 0; g < n; g++ {
+		root := reserveFind(parent, g)
+		components[root] = append(components[root], g)
+	}
+	result := make([][]int, 0, len(components))
+	for _, root := range slices.Sorted(maps.Keys(components)) {
+		result = append(result, components[root])
+	}
+	return result
+}
+
+// providerNameForHarness is the provider name an empirical budget is pooled
+// under for the subscription harnesses, matching `QuotaProvider::
+// display_name`. Usage-priced harnesses (dsh, OpenCode) never carry
+// subscription pools, so they map to none.
+func providerNameForHarness(harness core.HarnessKind) (string, bool) {
+	switch harness {
+	case core.HarnessKindCodex:
+		return "OpenAI", true
+	case core.HarnessKindClaude:
+		return "Anthropic", true
+	case core.HarnessKindAntigravity:
+		return "Google", true
+	case core.HarnessKindGrok:
+		return "xAI", true
+	case core.HarnessKindKimi:
+		return "Moonshot", true
+	}
+	return "", false
+}
+
+// creditsPositive is whether the credits a subscription profile reports are
+// usable paid funds (positive, unlimited, or explicitly confirmed
+// available).
+func creditsPositive(credits *client.PaidCredits) bool {
+	switch credits.Kind {
+	case client.PaidCreditsLimited:
+		balance, ok := jvF64(credits.Balance, true)
+		return ok && reserveFinite(balance) && balance > 0.0
+	}
+	return true
+}
+
+// profileIsPaidFallback is whether the profile is a globally eligible paid
+// fallback: usage-priced by report or harness, or a subscription allowed to
+// spend usable credits.
+func profileIsPaidFallback(profile *ReserveProfileInput) bool {
+	billing := client.HarnessBilling(profile.Harness)
+	if profile.Report != nil {
+		billing = profile.Report.BillingClass()
+	}
+	switch billing {
+	case client.QuotaBillingUsage:
+		return true
+	case client.QuotaBillingSubscription:
+		return profile.MayConsumeCredits && profile.Report != nil &&
+			profile.Report.PaidCredits != nil && creditsPositive(profile.Report.PaidCredits)
+	}
+	return false
+}
+
+// reserveEqualIgnoreASCIICase is Rust's str::eq_ignore_ascii_case.
+func reserveEqualIgnoreASCIICase(left, right string) bool {
+	return len(left) == len(right) && core.ASCIILowercase(left) == core.ASCIILowercase(right)
+}
+
+// poolMatchesChoice: a pool offers a role choice when it runs the choice's
+// harness, one of its member profiles advertises the model, and its scoped
+// weekly window (when it has one) covers that model.
+func poolMatchesChoice(pool *PhysicalPool, choice *ReserveRoleChoice) bool {
+	return pool.Harness == choice.Harness &&
+		slices.ContainsFunc(pool.Models, func(model string) bool { return reserveEqualIgnoreASCIICase(model, choice.Model) }) &&
+		(!pool.Identity.HasModelScope || core.ModelMatchesScope(choice.Model, pool.Identity.ModelScope))
+}
+
+// profileMatchesChoice: a profile is eligible for a role choice when it runs
+// the choice's harness and advertises the model.
+func profileMatchesChoice(profile *ReserveProfileInput, choice *ReserveRoleChoice) bool {
+	return profile.Harness == choice.Harness &&
+		slices.ContainsFunc(profile.Models, func(model string) bool { return reserveEqualIgnoreASCIICase(model, choice.Model) })
+}
+
+// reservePositive is Rust's `v.is_finite() && v > 0.0` filter on an
+// optional value.
+func reservePositive(value *float64) *float64 {
+	if value == nil || !reserveFinite(*value) || *value <= 0.0 {
+		return nil
+	}
+	return value
+}
+
+// poolWeeklyBudgetUsd is the API-USD one account buys with 100% of a pool's
+// weekly allowance: the empirical pooled calibration when it exists for the
+// pool's `(provider, plan price)`, otherwise the `power_ranking` weekly
+// budget scaled by the plan price. Nil excludes the pool from LP supply.
+func poolWeeklyBudgetUsd(pool *PhysicalPool, empiricalBudgets map[EmpiricalBudgetKey]float64, powerRanking *PowerRankingSnapshot) *float64 {
+	if provider, ok := providerNameForHarness(pool.Harness); ok {
+		if budget, ok := empiricalBudgets[NewEmpiricalBudgetKey(provider, pool.MonthlyPriceUsd)]; ok && reserveFinite(budget) && budget > 0.0 {
+			return &budget
+		}
+	}
+	if len(pool.Models) == 0 {
+		return nil
+	}
+	lookup := powerRanking.Lookup(pool.Models[0], nil, pool.Harness)
+	if lookup == nil {
+		return nil
+	}
+	pEff := 200.0
+	if pool.MonthlyPriceUsd != nil && *pool.MonthlyPriceUsd > 0 {
+		pEff = float64(*pool.MonthlyPriceUsd)
+	} else if plan := reservePositive(lookup.PlanUsdPerMonth); plan != nil {
+		pEff = *plan
+	}
+	return EffectiveWeeklyBudgetUsd(lookup.WeeklyBudgetUsd, pEff, lookup.PlanUsdPerMonth)
+}
+
+// roleResolution is a role's protection decision plus the model its
+// historical demand is scaled to.
+type roleResolution struct {
+	role          string
+	membership    RoleReserveMembership
+	targetHarness *core.HarnessKind
+	targetModel   *string
+}
+
+// reserveTarget is the `(model, harness)` a role's demand is scaled to.
+type reserveTarget struct {
+	model   string
+	harness core.HarnessKind
+}
+
+// target is Rust's `target_model.as_deref().zip(target_harness)`.
+func (r *roleResolution) target() *reserveTarget {
+	if r.targetModel == nil || r.targetHarness == nil {
+		return nil
+	}
+	return &reserveTarget{model: *r.targetModel, harness: *r.targetHarness}
+}
+
+// reserveCollectGroup is Rust's `.collect::<BTreeSet<PoolIdentity>>()` over
+// pools that pass keep.
+func reserveCollectGroup(pools []PhysicalPool, keep func(*PhysicalPool) bool) ProtectedGroupKey {
+	var identities []PoolIdentity
+	for index := range pools {
+		if keep(&pools[index]) {
+			identities = append(identities, pools[index].Identity)
+		}
+	}
+	return NewProtectedGroupKey(identities...)
+}
+
+// resolveRole classifies one role's choices: Protected with the exact pool
+// set when at least one eligible subscription pool exists and no globally
+// eligible paid fallback does, else Flexible. Decided once here from global
+// config and live reports, never from a draw's surviving candidates.
+func resolveRole(role string, choices []ReserveRoleChoice, pools []PhysicalPool, profiles []ReserveProfileInput) roleResolution {
+	eligible := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
+		for index := range choices {
+			if poolMatchesChoice(pool, &choices[index]) {
+				return true
+			}
+		}
+		return false
+	})
+	hasPaidFallback := false
+	for index := range profiles {
+		profile := &profiles[index]
+		matches := false
+		for choice := range choices {
+			if profileMatchesChoice(profile, &choices[choice]) {
+				matches = true
+				break
+			}
+		}
+		if matches && profileIsPaidFallback(profile) {
+			hasPaidFallback = true
+			break
+		}
+	}
+	membership := RoleReserveFlexible
+	if len(eligible) > 0 && !hasPaidFallback {
+		membership = RoleReserveProtected(eligible)
+	}
+	resolution := roleResolution{role: role, membership: membership}
+	if len(choices) > 0 {
+		harness, model := choices[0].Harness, choices[0].Model
+		resolution.targetHarness, resolution.targetModel = &harness, &model
+	}
+	return resolution
+}
+
+// benchmarkScale is the benchmark ratio a historical turn's API-USD is
+// scaled by when the role's configured model differs from the model the
+// turn ran on: both models priced by `power_ranking`, clamped to
+// `[0.25, 4.0]`.
+func benchmarkScale(powerRanking *PowerRankingSnapshot, target *reserveTarget, sourceModel *string, sourceHarness core.HarnessKind) float64 {
+	if target == nil || sourceModel == nil {
+		return 1.0
+	}
+	bench := func(model string, harness core.HarnessKind) *float64 {
+		lookup := powerRanking.Lookup(model, nil, harness)
+		if lookup == nil {
+			return nil
+		}
+		return benchmarkTaskUsd(lookup)
+	}
+	if core.UsagePricingNormalizeModel(target.model) == core.UsagePricingNormalizeModel(*sourceModel) {
+		return 1.0
+	}
+	targetUsd, sourceUsd := bench(target.model, target.harness), bench(*sourceModel, sourceHarness)
+	if targetUsd == nil || sourceUsd == nil {
+		return 1.0
+	}
+	return schedulerClamp(*targetUsd / *sourceUsd, 0.25, 4.0)
+}
+
+// PinnedSession is an active pinned session's `(profile_id, model)`.
+type PinnedSession struct {
+	ProfileID string
+	Model     *string
+}
+
+// reservePinnedGroup is one synthetic pinned group and the target its
+// demand is scaled to.
+type reservePinnedGroup struct {
+	key    ProtectedGroupKey
+	target *reserveTarget
+}
+
+// reserveDisjoint is BTreeSet::is_disjoint.
+func reserveDisjoint(left, right ProtectedGroupKey) bool {
+	for _, pool := range left {
+		if right.Contains(pool) {
+			return false
+		}
+	}
+	return true
+}
+
+// reserveIntersection is BTreeSet::intersection over hour sets.
+func reserveIntersection(left, right map[int64]bool) map[int64]bool {
+	result := map[int64]bool{}
+	for hour := range left {
+		if right[hour] {
+			result[hour] = true
+		}
+	}
+	return result
+}
+
+// BuildCrossRoleReservePlan builds the refresh-time cross-role reserve plan.
+// All inputs are resolved by the caller (telemetry refresh) so this function
+// is pure and testable; it never touches the store, the network, or the
+// telemetry lock.
+//
+// Roles (`primary` covering `primary` + `orchestrator`, `reviewer` split by
+// configured leg model, `brief_writer`, `oracle`, `straightforward`,
+// `subtle`) are classified once as Flexible or Protected(exact pool set).
+// Active `primary`/`orchestrator` sessions pinned to a subscription profile
+// outside `P(primary)` get a synthetic protected group over their
+// same-provider Move peer set, and their turns are excluded from
+// `Configured(primary)` demand. Each protected group's uncensored demand
+// rate (`max(rate_24h, rate_7d)` times `k_eff(G)`) feeds the certified
+// two-stage LP; groups with zero demand are skipped.
+func BuildCrossRoleReservePlan(
+	roles []ReserveRoleInput,
+	profiles []ReserveProfileInput,
+	powerRanking *PowerRankingSnapshot,
+	demandBuckets []store.HourlyRoleDemandBucket,
+	censoredHours map[ProfilePoolKey]map[int64]bool,
+	empiricalBudgets map[EmpiricalBudgetKey]float64,
+	pinnedSessions map[string]PinnedSession,
+	fallbackMeanTurnUsd float64,
+	nowSeconds int64,
+) CrossRoleReservePlan {
+	resolution := ResolvePhysicalPools(profiles, nowSeconds)
+	pools := resolution.Pools
+	poolByIdentity := map[PoolIdentity]int{}
+	for index, pool := range pools {
+		poolByIdentity[pool.Identity] = index
+	}
+	budgets := make([]*float64, len(pools))
+	for index := range pools {
+		budgets[index] = poolWeeklyBudgetUsd(&pools[index], empiricalBudgets, powerRanking)
+	}
+	harnessByProfile := map[string]core.HarnessKind{}
+	for _, profile := range profiles {
+		harnessByProfile[profile.ProfileID] = profile.Harness
+	}
+
+	// Role classification. `reviewer` splits by configured leg model; every
+	// leg is resolved as a single-choice role so one cooled peer cannot drop
+	// a protected leg to Flexible at draw time.
+	roleMembership := map[string]RoleReserveMembership{}
+	reviewerLegMembership := map[string]RoleReserveMembership{}
+	var resolutions []roleResolution
+	for _, input := range roles {
+		if input.Role == "reviewer" {
+			legs := make([]roleResolution, 0, len(input.Choices))
+			for index := range input.Choices {
+				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], pools, profiles))
+			}
+			for index := range legs {
+				choice := input.Choices[index]
+				model := choice.Model
+				legs[index].targetModel = &model
+				reviewerLegMembership[choice.Model] = legs[index].membership
+			}
+			// With one leg (or identical legs) the role-level membership is
+			// that leg's; otherwise draws look legs up by configured model.
+			var identical []RoleReserveMembership
+			for _, leg := range legs {
+				if !slices.ContainsFunc(identical, leg.membership.Equal) {
+					identical = append(identical, leg.membership)
+				}
+			}
+			if len(identical) == 1 && len(legs) > 0 {
+				roleMembership["reviewer"] = legs[0].membership
+			}
+			resolutions = append(resolutions, legs...)
+		} else {
+			resolved := resolveRole(input.Role, input.Choices, pools, profiles)
+			if input.Role == "primary" {
+				// `orchestrator` uses `[subagents].primary` (config.rs).
+				roleMembership["orchestrator"] = resolved.membership
+			}
+			roleMembership[input.Role] = resolved.membership
+			resolutions = append(resolutions, resolved)
+		}
+	}
+	primaryMembership, ok := roleMembership["primary"]
+	if !ok {
+		primaryMembership = RoleReserveFlexible
+	}
+	var primaryPools ProtectedGroupKey
+	if primaryMembership.Protected {
+		primaryPools = primaryMembership.Group
+	}
+
+	// Synthetic pinned groups: an active primary/orchestrator session on a
+	// subscription profile outside P(primary) reserves across its
+	// same-provider Move peer set (every enabled subscription pool of that
+	// harness offering the session's model).
+	pinnedGroups := map[string]reservePinnedGroup{}
+	for _, sessionID := range slices.Sorted(maps.Keys(pinnedSessions)) {
+		pinned := pinnedSessions[sessionID]
+		profileIndex := slices.IndexFunc(profiles, func(profile ReserveProfileInput) bool { return profile.ProfileID == pinned.ProfileID })
+		if profileIndex < 0 {
+			continue
+		}
+		profile := &profiles[profileIndex]
+		model := pinned.Model
+		if model == nil && len(profile.Models) > 0 {
+			first := profile.Models[0]
+			model = &first
+		}
+		if model == nil {
+			continue
+		}
+		sessionModel := *model
+		profilePools := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
+			return slices.Contains(pool.MemberProfiles, pinned.ProfileID)
+		})
+		if len(profilePools) == 0 || !reserveDisjoint(profilePools, primaryPools) {
+			continue
+		}
+		choice := ReserveRoleChoice{Harness: profile.Harness, Model: sessionModel}
+		peerSet := reserveCollectGroup(pools, func(pool *PhysicalPool) bool { return poolMatchesChoice(pool, &choice) })
+		if len(peerSet) == 0 {
+			peerSet = profilePools
+		}
+		pinnedGroups[sessionID] = reservePinnedGroup{
+			key:    peerSet,
+			target: &reserveTarget{model: sessionModel, harness: profile.Harness},
+		}
+	}
+
+	findResolution := func(role string) *roleResolution {
+		for index := range resolutions {
+			if resolutions[index].role == role {
+				return &resolutions[index]
+			}
+		}
+		return nil
+	}
+	resolutionTarget := func(role string) *reserveTarget {
+		if resolution := findResolution(role); resolution != nil {
+			return resolution.target()
+		}
+		return nil
+	}
+
+	// Attribute hourly demand to protected groups, scaling each turn's
+	// API-USD to the role's configured model.
+	var groupBuckets GroupMap[[]store.HourlyRoleDemandBucket]
+	for _, bucket := range demandBuckets {
+		var sourceHarness *core.HarnessKind
+		if bucket.ProfileID != nil {
+			if harness, ok := harnessByProfile[*bucket.ProfileID]; ok {
+				sourceHarness = &harness
+			}
+		}
+		attribute := func(key ProtectedGroupKey, target *reserveTarget, bucket store.HourlyRoleDemandBucket) {
+			harness := core.HarnessKindCodex
+			if sourceHarness != nil {
+				harness = *sourceHarness
+			} else if target != nil {
+				harness = target.harness
+			}
+			scale := benchmarkScale(powerRanking, target, bucket.Model, harness)
+			scaled := bucket
+			scaled.PricedUsd *= scale
+			entry := groupBuckets.Entry(key)
+			*entry = append(*entry, scaled)
+		}
+		switch bucket.Role {
+		case "primary", "orchestrator":
+			if bucket.PinnedSessionID != nil {
+				if pinned, ok := pinnedGroups[*bucket.PinnedSessionID]; ok {
+					attribute(pinned.key, pinned.target, bucket)
+					continue
+				}
+			}
+			if primaryMembership.Protected {
+				attribute(primaryMembership.Group, resolutionTarget("primary"), bucket)
+			}
+		case "reviewer":
+			var legKeys []ProtectedGroupKey
+			for _, membership := range reviewerLegMembership {
+				if membership.Protected && !slices.ContainsFunc(legKeys, func(key ProtectedGroupKey) bool { return key.Compare(membership.Group) == 0 }) {
+					legKeys = append(legKeys, membership.Group)
+				}
+			}
+			slices.SortFunc(legKeys, ProtectedGroupKey.Compare)
+			if len(legKeys) <= 1 {
+				if len(legKeys) == 1 {
+					attribute(legKeys[0], resolutionTarget("reviewer"), bucket)
+				}
+			} else {
+				// Split legs: attribute by the model provider the turn ran
+				// on; a turn that matches no leg's provider is counted
+				// against every leg (conservative).
+				var bucketProvider core.QuotaProvider
+				if bucket.Model != nil {
+					bucketProvider = core.ModelProvider(*bucket.Model)
+				}
+				matched := false
+				for index := range resolutions {
+					leg := &resolutions[index]
+					if leg.role != "reviewer" || !leg.membership.Protected {
+						continue
+					}
+					var legProvider core.QuotaProvider
+					if leg.targetModel != nil {
+						legProvider = core.ModelProvider(*leg.targetModel)
+					}
+					if legProvider != nil && legProvider == bucketProvider {
+						attribute(leg.membership.Group, leg.target(), bucket)
+						matched = true
+					}
+				}
+				if !matched {
+					for index := range resolutions {
+						leg := &resolutions[index]
+						if leg.role != "reviewer" || !leg.membership.Protected {
+							continue
+						}
+						attribute(leg.membership.Group, leg.target(), bucket)
+					}
+				}
+			}
+		default:
+			if membership, ok := roleMembership[bucket.Role]; ok && membership.Protected {
+				attribute(membership.Group, resolutionTarget(bucket.Role), bucket)
+			}
+		}
+	}
+	// Pinned groups with no historical turns still reserve nothing, but a
+	// pinned group must exist in the LP when its session has demand.
+	for _, pinned := range pinnedGroups {
+		groupBuckets.Entry(pinned.key)
+	}
+
+	// Per-pool censored hours: any member profile reading 0% that hour means
+	// the physical account was exhausted.
+	poolCensored := map[PoolIdentity]map[int64]bool{}
+	for _, pool := range pools {
+		hours := map[int64]bool{}
+		for _, profileID := range pool.MemberProfiles {
+			for hour := range censoredHours[NewProfilePoolKey(profileID, pool.Identity.Scope())] {
+				hours[hour] = true
+			}
+		}
+		poolCensored[pool.Identity] = hours
+	}
+
+	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
+	var lpPools []ReserveLpPool
+	lpIndexOf := map[int]int{}
+	for index, pool := range pools {
+		budget := budgets[index]
+		if budget == nil {
+			continue
+		}
+		lpIndexOf[index] = len(lpPools)
+		nextCap := 0.0
+		if pool.HasKnownFutureReset {
+			nextCap = (100.0 - ReserveFloorPct) * (schedulerMax(HorizonHours-pool.ResetHours, 0.0) / HorizonHours)
+		}
+		lpPools = append(lpPools, ReserveLpPool{
+			Identity:   pool.Identity,
+			ResetHours: pool.ResetHours,
+			CurrentCap: schedulerMax(pool.RemainingPct-ReserveFloorPct, 0.0),
+			NextCap:    nextCap,
+			PctPerUsd:  100.0 / *budget,
+		})
+	}
+
+	var lpGroups []ReserveLpGroup
+	var rates []float64
+	for _, entry := range groupBuckets {
+		key, buckets := entry.Key, entry.Value
+		// An hour is censored for the group when every pool was exhausted.
+		censored := map[int64]bool{}
+		if len(key) > 0 {
+			censored = maps.Clone(poolCensored[key[0]])
+			if censored == nil {
+				censored = map[int64]bool{}
+			}
+			for _, pool := range key[1:] {
+				censored = reserveIntersection(censored, poolCensored[pool])
+			}
+		}
+		groupRates := ComputeUncensoredGroupRates(buckets, censored, nowMs, fallbackMeanTurnUsd)
+		uninflated := schedulerMax(groupRates.Rate24h, groupRates.Rate7d)
+		if !reserveFinite(uninflated) || uninflated <= 0.0 {
+			continue
+		}
+		totalBudget := 0.0
+		providers := map[string]bool{}
+		var poolIndices []int
+		for _, identity := range key {
+			index, ok := poolByIdentity[identity]
+			if !ok {
+				continue
+			}
+			if budgets[index] != nil {
+				totalBudget += *budgets[index]
+			}
+			if provider, ok := providerNameForHarness(pools[index].Harness); ok {
+				providers[provider] = true
+			}
+			if lpIndex, ok := lpIndexOf[index]; ok {
+				poolIndices = append(poolIndices, lpIndex)
+			}
+		}
+		share := 0.0
+		if totalBudget > 0.0 {
+			share = (uninflated * HorizonHours) / totalBudget
+		}
+		kEff := DefaultSafetyFactorK
+		switch {
+		case share >= 1.0:
+			kEff = 1.0
+		case share > 0.0:
+			kEff = schedulerMax(schedulerMin(DefaultSafetyFactorK, 0.95/share), 1.0)
+		}
+		priorityWeight := 1.0
+		if len(providers) > 1 {
+			priorityWeight = 0.95
+		}
+		lpGroups = append(lpGroups, ReserveLpGroup{Key: key, PriorityWeight: priorityWeight, PoolIndices: poolIndices})
+		rates = append(rates, uninflated*kEff)
+	}
+
+	plan := CrossRoleReservePlan{
+		ComputedAtEpochSeconds: nowSeconds,
+		SafetyFactorK:          DefaultSafetyFactorK,
+		Status:                 ReserveSolveStatus{Kind: ReserveSolveSkippedNoProtectedDemand},
+		ProfileToPool:          maps.Clone(resolution.ProfileToPool),
+		RoleMembership:         roleMembership,
+		ReviewerLegMembership:  reviewerLegMembership,
+		Pools:                  map[PoolIdentity]PoolReserveAllocation{},
+		EmpiricalBudgets:       maps.Clone(empiricalBudgets),
+	}
+	if len(lpGroups) == 0 {
+		return plan
+	}
+	outcome := SolveWeeklyReserveLp(lpPools, lpGroups, func(group int, tStart, tEnd float64) float64 {
+		return rates[group] * (tEnd - tStart)
+	})
+	plan.Status = outcome.Status
+	if outcome.Status.Kind == ReserveSolveSolved {
+		plan.Pools = outcome.Allocations
+		plan.ConnectedShortfallsUsd = outcome.ConnectedShortfallsUsd
+	}
+	return plan
 }

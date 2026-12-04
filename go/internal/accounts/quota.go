@@ -832,6 +832,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 				report.PaidCredits = codex.PaidCredits
 				report.MonthlyPriceUsd = codex.MonthlyPriceUsd
 				report.BankedResets = codex.BankedResets
+				report.AccountIdentityHash = codex.AccountIdentityHash
 			}
 		}
 	case core.HarnessKindClaude:
@@ -884,6 +885,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 		report.PaidCredits = claude.PaidCredits
 		report.MonthlyPriceUsd = claude.MonthlyPriceUsd
 		report.BankedResets = claude.BankedResets
+		report.AccountIdentityHash = claude.AccountIdentityHash
 	case core.HarnessKindKimi:
 		var windows []client.QuotaWindow
 		var extra *string

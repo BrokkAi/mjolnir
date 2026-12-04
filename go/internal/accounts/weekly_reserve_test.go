@@ -3,9 +3,12 @@
 package accounts
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -211,5 +214,643 @@ func TestReserveAgainstSplitsCallerOwnership(t *testing.T) {
 	}
 	if got := plan.ReserveAgainst(poolB, RoleReserveFlexible); got != 0.0 {
 		t.Fatalf("unreserved pool = %v", got)
+	}
+}
+
+// The tests of Rust's `reserve_lp_tests` module.
+
+func lpIdentity(name string) PoolIdentity {
+	return PoolIdentity{AccountKey: name}
+}
+
+func lpPool(name string, resetHours, remainingPct, budgetUsd float64) ReserveLpPool {
+	return ReserveLpPool{
+		Identity:   lpIdentity(name),
+		ResetHours: resetHours,
+		CurrentCap: math.Max(remainingPct-ReserveFloorPct, 0.0),
+		NextCap:    (100.0 - ReserveFloorPct) * (math.Max(HorizonHours-resetHours, 0.0) / HorizonHours),
+		PctPerUsd:  100.0 / budgetUsd,
+	}
+}
+
+func lpGroup(t testing.TB, names []string, pools []ReserveLpPool, priorityWeight float64) ReserveLpGroup {
+	t.Helper()
+	var poolIndices []int
+	var identities []PoolIdentity
+	for _, name := range names {
+		index := slices.IndexFunc(pools, func(pool ReserveLpPool) bool { return pool.Identity.AccountKey == name })
+		if index < 0 {
+			t.Fatalf("pool %s exists", name)
+		}
+		poolIndices = append(poolIndices, index)
+		identities = append(identities, lpIdentity(name))
+	}
+	return ReserveLpGroup{Key: NewProtectedGroupKey(identities...), PriorityWeight: priorityWeight, PoolIndices: poolIndices}
+}
+
+func constantDemand(rates []float64) ReserveDemand {
+	return func(group int, tStart, tEnd float64) float64 { return rates[group] * (tEnd - tStart) }
+}
+
+func TestStaggeredResetParityWithReferencePrototype(t *testing.T) {
+	// The certified reference fixture from weekly_lp.py: A = 2% @ 12h,
+	// B = 80% @ 100h, demand 1 USD/hour for the first 100 hours.
+	poolA := lpPool("A", 12.0, 2.0, 100.0)
+	poolA.CurrentCap, poolA.NextCap = 1.0, 99.0*88.0/168.0
+	poolB := lpPool("B", 100.0, 80.0, 100.0)
+	poolB.CurrentCap, poolB.NextCap = 79.0, 0.0
+	pools := []ReserveLpPool{poolA, poolB}
+	groups := []ReserveLpGroup{lpGroup(t, []string{"A", "B"}, pools, 1.0)}
+	demand := func(_ int, tStart, tEnd float64) float64 {
+		return schedulerMax(schedulerMin(100.0, tEnd)-schedulerMin(100.0, tStart), 0.0)
+	}
+	outcome := SolveWeeklyReserveLp(pools, groups, demand)
+	if outcome.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("%+v", outcome.Status)
+	}
+	if outcome.CertificateResiduals == nil {
+		t.Fatal("certificates")
+	}
+	stage1, stage2 := outcome.CertificateResiduals[0], outcome.CertificateResiduals[1]
+	if stage1 >= 1e-7 {
+		t.Fatalf("stage-1 residual %e", stage1)
+	}
+	if stage2 >= 1e-7 {
+		t.Fatalf("stage-2 residual %e", stage2)
+	}
+	reservedA := outcome.Allocations[lpIdentity("A")].TotalReservedPct
+	reservedB := outcome.Allocations[lpIdentity("B")].TotalReservedPct
+	if math.Abs(reservedA-0.601786) >= 1e-5 {
+		t.Fatalf("A reserves %v", reservedA)
+	}
+	if math.Abs(reservedB-47.541071) >= 1e-5 {
+		t.Fatalf("B reserves %v", reservedB)
+	}
+}
+
+func TestSeventeenPoolRealTopologyBenchmark(t *testing.T) {
+	// The production shape from the plan: 6 Codex + 7 Claude + 2 Gemini +
+	// 1 Grok + 1 Kimi pools with staggered resets and 4 overlapping groups.
+	// Measured on this host (debug profile): see test output.
+	var pools []ReserveLpPool
+	codex := []float64{12.0, 36.0, 60.0, 84.0, 108.0, 132.0}
+	claude := []float64{18.0, 36.0, 54.0, 72.0, 90.0, 120.0, 150.0}
+	remaining := []float64{0.0, 10.0, 25.0, 51.0, 0.0, 80.0}
+	for i := range codex {
+		pools = append(pools, lpPool(fmt.Sprintf("codex%d", i), codex[i], remaining[i], 1545.7))
+	}
+	for i, reset := range claude {
+		pools = append(pools, lpPool(fmt.Sprintf("claude%d", i), reset, 5.0+12.0*float64(i), 2145.2))
+	}
+	pools = append(pools,
+		lpPool("gemini", 30.0, 62.0, 1097.8),
+		lpPool("gemini2", 90.0, 41.0, 1097.8),
+		lpPool("grok", 60.0, 94.0, 472.2),
+		lpPool("kimi", 100.0, 67.0, 96.9))
+	groups := []ReserveLpGroup{
+		lpGroup(t, []string{"codex0", "codex1", "codex2", "codex3", "codex4", "codex5"}, pools, 1.0),
+		lpGroup(t, []string{"claude0", "claude1", "claude2", "claude3", "claude4", "claude5", "claude6"}, pools, 1.0),
+		lpGroup(t, []string{"gemini", "gemini2"}, pools, 1.0),
+		lpGroup(t, []string{"codex0", "codex1", "grok", "kimi"}, pools, 0.95),
+	}
+	rates := []float64{12.0, 25.0, 8.0, 2.0}
+	outcome := SolveWeeklyReserveLp(pools, groups, constantDemand(rates))
+	if outcome.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("solve failed: %+v", outcome.Status)
+	}
+	if outcome.CertificateResiduals == nil {
+		t.Fatal("certificates")
+	}
+	stage1, stage2 := outcome.CertificateResiduals[0], outcome.CertificateResiduals[1]
+	if !(stage1 < 1e-7 && stage2 < 1e-7) {
+		t.Fatalf("residuals %e/%e", stage1, stage2)
+	}
+	t.Logf("17-pool topology: pivots=%d solve_micros=%d residuals=%s/%s",
+		outcome.Status.Pivots, outcome.Status.SolveMicros, reserveLowerExp(stage1), reserveLowerExp(stage2))
+}
+
+// reserveRng is a deterministic xorshift64* so the stress run is
+// reproducible.
+type reserveRng struct{ state uint64 }
+
+func (r *reserveRng) next() uint64 {
+	x := r.state
+	x ^= x >> 12
+	x ^= x << 25
+	x ^= x >> 27
+	r.state = x
+	return x * 0x2545_F491_4F6C_DD1D
+}
+
+func (r *reserveRng) f64() float64 {
+	return float64(r.next()>>11) / float64(uint64(1)<<53)
+}
+
+func (r *reserveRng) rangeOf(low, high int) int {
+	return low + int(r.next()%uint64(high-low+1))
+}
+
+func TestRandomizedStressBenchmark(t *testing.T) {
+	rng := reserveRng{state: 0x5eed_5eed_5eed_5eed}
+	maxPivots := 0
+	maxMicros := uint64(0)
+	maxResidual := 0.0
+	for instance := 0; instance < 1000; instance++ {
+		poolCount := rng.rangeOf(5, 17)
+		pools := make([]ReserveLpPool, 0, poolCount)
+		for p := 0; p < poolCount; p++ {
+			reset := rng.f64() * HorizonHours
+			remaining := rng.f64() * 100.0
+			budget := 100.0 + rng.f64()*2900.0
+			pools = append(pools, lpPool(fmt.Sprintf("p%d", p), reset, remaining, budget))
+		}
+		groupCount := rng.rangeOf(1, 5)
+		groups := make([]ReserveLpGroup, 0, groupCount)
+		for g := 0; g < groupCount; g++ {
+			// A nonempty random subset of pools.
+			var names []string
+			for p := 0; p < poolCount; p++ {
+				if rng.f64() < 0.55 {
+					names = append(names, fmt.Sprintf("p%d", p))
+				}
+			}
+			if len(names) == 0 {
+				names = append(names, fmt.Sprintf("p%d", rng.rangeOf(0, poolCount-1)))
+			}
+			weight := 1.0
+			if g == groupCount-1 && rng.f64() < 0.4 {
+				weight = 0.95
+			}
+			groups = append(groups, lpGroup(t, names, pools, weight))
+		}
+		rates := make([]float64, 0, groupCount)
+		for g := 0; g < groupCount; g++ {
+			rates = append(rates, rng.f64()*50.0)
+		}
+		outcome := SolveWeeklyReserveLp(pools, groups, constantDemand(rates))
+		if outcome.Status.Kind != ReserveSolveSolved {
+			t.Fatalf("instance %d failed to solve: %+v", instance, outcome.Status)
+		}
+		if outcome.CertificateResiduals == nil {
+			t.Fatal("certificates")
+		}
+		residual := schedulerMax(outcome.CertificateResiduals[0], outcome.CertificateResiduals[1])
+		if residual >= 1e-7 {
+			t.Fatalf("instance %d residual %e", instance, residual)
+		}
+		maxPivots = max(maxPivots, outcome.Status.Pivots)
+		maxMicros = max(maxMicros, outcome.Status.SolveMicros)
+		maxResidual = schedulerMax(maxResidual, residual)
+	}
+	t.Logf("randomized stress (1000 instances): max_pivots=%d max_micros=%d max_residual=%s MAX_SIMPLEX_PIVOTS=%d",
+		maxPivots, maxMicros, reserveLowerExp(maxResidual), MaxSimplexPivots)
+	if maxPivots >= MaxSimplexPivots {
+		t.Fatalf("max pivots %d", maxPivots)
+	}
+}
+
+func TestAFailedCertificatePublishesEmptyReserves(t *testing.T) {
+	pools := []ReserveLpPool{lpPool("a", 24.0, 80.0, 1000.0)}
+	groups := []ReserveLpGroup{lpGroup(t, []string{"a"}, pools, 1.0)}
+	outcome := solveWeeklyReserveLpInner(pools, groups, func(_ int, t0, t1 float64) float64 { return 10.0 * (t1 - t0) }, true)
+	if outcome.Status.Kind != ReserveSolveFailed {
+		t.Fatalf("%+v", outcome.Status)
+	}
+	if len(outcome.Allocations) != 0 {
+		t.Fatalf("allocations = %+v", outcome.Allocations)
+	}
+	if len(outcome.ConnectedShortfallsUsd) != 0 {
+		t.Fatalf("shortfalls = %+v", outcome.ConnectedShortfallsUsd)
+	}
+}
+
+func reserveU8(value uint8) *uint8 { return &value }
+
+func reserveI64(value int64) *int64 { return &value }
+
+func reserveWeekWindow(remaining *uint8, resetsAt *int64, scope *string) client.QuotaWindow {
+	return client.QuotaWindow{
+		Label:                "Week",
+		RemainingPercent:     remaining,
+		DurationSeconds:      reserveI64(7 * 86_400),
+		ModelScope:           scope,
+		ResetsAtEpochSeconds: resetsAt,
+	}
+}
+
+func reserveMeasuredWindow(used, limit, resetsAt int64) client.QuotaWindow {
+	window := reserveWeekWindow(nil, &resetsAt, nil)
+	window.Used, window.Limit = &used, &limit
+	return window
+}
+
+func reserveReport(profileID string, harness core.HarnessKind, windows []client.QuotaWindow, identityHash *string, price *uint32) client.ProfileQuota {
+	return client.ProfileQuota{
+		MonthlyPriceUsd:         price,
+		ProfileID:               profileID,
+		Harness:                 harness,
+		Windows:                 windows,
+		RefreshedAtEpochSeconds: 9_999_000,
+		AccountIdentityHash:     identityHash,
+	}
+}
+
+func subProfile(profileID string, harness core.HarnessKind, models []string, windows []client.QuotaWindow, identityHash *string, price *uint32) ReserveProfileInput {
+	report := reserveReport(profileID, harness, windows, identityHash, price)
+	return ReserveProfileInput{
+		ProfileID: profileID,
+		Harness:   harness,
+		Models:    slices.Clone(models),
+		Report:    &report,
+	}
+}
+
+func apiProfile(profileID string, harness core.HarnessKind, models []string) ReserveProfileInput {
+	priced := subProfile(profileID, harness, models, nil, nil, nil)
+	label := client.APILabel
+	priced.Report.Extra = &label
+	return priced
+}
+
+type reserveChoiceSpec struct {
+	model   string
+	harness core.HarnessKind
+}
+
+func reserveRole(name string, choices ...reserveChoiceSpec) ReserveRoleInput {
+	input := ReserveRoleInput{Role: name}
+	for _, choice := range choices {
+		input.Choices = append(input.Choices, ReserveRoleChoice{Harness: choice.harness, Model: choice.model})
+	}
+	return input
+}
+
+func TestSharedLoginReportsCoalesceIntoOnePhysicalPool(t *testing.T) {
+	now := int64(10_000_000)
+	reset := now + 3*86_400
+	var profiles []ReserveProfileInput
+	for _, id := range []string{"codex", "codex-review_arms_rql", "codex-review_arms_rql-2"} {
+		profiles = append(profiles, subProfile(id, core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(0), &reset, nil)}, schedulerText("deadbeef"), reservePrice(200)))
+	}
+	resolution := ResolvePhysicalPools(profiles, now)
+	if len(resolution.Pools) != 1 {
+		t.Fatalf("pools = %+v", resolution.Pools)
+	}
+	pool := resolution.Pools[0]
+	if pool.Identity.AccountKey != "acct:deadbeef" {
+		t.Fatalf("account key = %s", pool.Identity.AccountKey)
+	}
+	if len(pool.MemberProfiles) != 3 {
+		t.Fatalf("members = %v", pool.MemberProfiles)
+	}
+	// One pool means the account's refill is credited exactly once.
+	for _, id := range []string{"codex", "codex-review_arms_rql", "codex-review_arms_rql-2"} {
+		if got := resolution.ProfileToPool[NewProfilePoolKey(id, nil)]; got != pool.Identity {
+			t.Fatalf("%s maps to %+v", id, got)
+		}
+	}
+}
+
+func TestSameResetAndReadingCoalesceWithoutAnAccountID(t *testing.T) {
+	now := int64(10_000_000)
+	reset := now + 86_400
+	profiles := []ReserveProfileInput{
+		subProfile("codex-a", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveMeasuredWindow(597, 1000, reset)}, nil, reservePrice(200)),
+		// 40.0% remaining within 0.5 points and 60s of codex-a.
+		subProfile("codex-b", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(40), reserveI64(reset+60), nil)}, nil, reservePrice(200)),
+		// Same harness but a reset hours away: a different account.
+		subProfile("codex-c", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(40), reserveI64(reset+3600), nil)}, nil, reservePrice(200)),
+		// A different harness never coalesces with a Codex reading.
+		subProfile("claude-a", core.HarnessKindClaude, []string{"claude-opus-5-5"},
+			[]client.QuotaWindow{reserveMeasuredWindow(597, 1000, reset)}, nil, reservePrice(200)),
+	}
+	resolution := ResolvePhysicalPools(profiles, now)
+	if len(resolution.Pools) != 3 {
+		t.Fatalf("pools = %+v", resolution.Pools)
+	}
+	index := slices.IndexFunc(resolution.Pools, func(pool PhysicalPool) bool {
+		return pool.Identity.AccountKey == "coalesced:Codex:codex-a"
+	})
+	if index < 0 {
+		t.Fatalf("coalesced pool missing: %+v", resolution.Pools)
+	}
+	if got := resolution.Pools[index].MemberProfiles; !slices.Equal(got, []string{"codex-a", "codex-b"}) {
+		t.Fatalf("members = %v", got)
+	}
+	for _, c := range []struct{ id, key string }{{"codex-c", "profile:codex-c"}, {"claude-a", "profile:claude-a"}} {
+		if got := resolution.ProfileToPool[NewProfilePoolKey(c.id, nil)].AccountKey; got != c.key {
+			t.Fatalf("%s maps to %s", c.id, got)
+		}
+	}
+}
+
+const reserveTestNow int64 = 86_400 * 100_000
+
+func planDemandBucket(role, profile, model string, hourStart int64, usd float64, pinned *string) store.HourlyRoleDemandBucket {
+	return store.HourlyRoleDemandBucket{
+		HourStartMs:     hourStart,
+		ProfileID:       &profile,
+		Role:            role,
+		Model:           &model,
+		PinnedSessionID: pinned,
+		PricedUsd:       usd,
+		PricedTurns:     1,
+		UnpricedTurns:   0,
+	}
+}
+
+// spreadBuckets is hourly buckets of usdPerHour spread over the trailing
+// hours.
+func spreadBuckets(role, profile, model string, usdPerHour float64, hours int64, pinned *string) []store.HourlyRoleDemandBucket {
+	currentHour := reserveTestNow * 1000
+	buckets := make([]store.HourlyRoleDemandBucket, 0, hours)
+	for n := int64(0); n < hours; n++ {
+		buckets = append(buckets, planDemandBucket(role, profile, model, currentHour-n*core.HourMs, usdPerHour, pinned))
+	}
+	return buckets
+}
+
+type reserveBudgetSpec struct {
+	provider string
+	price    *uint32
+	budget   float64
+}
+
+func reserveBudgets(entries ...reserveBudgetSpec) map[EmpiricalBudgetKey]float64 {
+	budgets := map[EmpiricalBudgetKey]float64{}
+	for _, entry := range entries {
+		budgets[NewEmpiricalBudgetKey(entry.provider, entry.price)] = entry.budget
+	}
+	return budgets
+}
+
+func mustPoolOf(t testing.TB, plan *CrossRoleReservePlan, id string, scope *string) PoolIdentity {
+	t.Helper()
+	identity, ok := plan.PoolIdentityForProfile(id, scope)
+	if !ok {
+		t.Fatalf("%s has no pool", id)
+	}
+	return identity
+}
+
+func mustReserved(t testing.TB, plan *CrossRoleReservePlan, pool PoolIdentity) float64 {
+	t.Helper()
+	allocation, ok := plan.Pools[pool]
+	if !ok {
+		t.Fatalf("no allocation for %+v", pool)
+	}
+	return allocation.TotalReservedPct
+}
+
+func TestShortageWeekReservesOpenaiFullyForSubscriptionOnlyRoles(t *testing.T) {
+	codex := []string{"codex", "codex2", "codex3", "codex4", "codex5", "codex6"}
+	resets := []int64{12, 24, 48, 72, 144, 96}
+	remaining := []uint8{0, 10, 0, 0, 51, 0}
+	var profiles []ReserveProfileInput
+	for i, id := range codex {
+		profiles = append(profiles, subProfile(id, core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(remaining[i]), reserveI64(reserveTestNow+resets[i]*3600), nil)},
+			schedulerText("hash-"+id), reservePrice(200)))
+	}
+	profiles = append(profiles,
+		subProfile("kimi", core.HarnessKindKimi, []string{"kimi-k3.1-pro"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil),
+		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}),
+		subProfile("grok", core.HarnessKindGrok, []string{"grok-4.7"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, nil, nil))
+	roles := []ReserveRoleInput{
+		reserveRole("primary", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
+		reserveRole("reviewer", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
+		reserveRole("straightforward",
+			reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex},
+			reserveChoiceSpec{"grok-4.7", core.HarnessKindGrok}),
+		reserveRole("subtle",
+			reserveChoiceSpec{"kimi-k3.1-pro", core.HarnessKindKimi},
+			reserveChoiceSpec{"deepseek-flash", core.HarnessKindDsh},
+			reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
+	}
+	// Reviewer demand of $50/hour over the whole week: the pre-refill demand
+	// (12h * $50 = $600) exceeds the $590 the two live accounts hold, so the
+	// current cycles reserve fully.
+	buckets := spreadBuckets("reviewer", "codex5", "gpt-6.1-terra", 50.0, 168, nil)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{},
+		reserveBudgets(reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}, reserveBudgetSpec{"xAI", nil, 500.0}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if plan.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("%+v", plan.Status)
+	}
+	var codexPools []PoolIdentity
+	for _, id := range codex {
+		codexPools = append(codexPools, PoolIdentity{AccountKey: "acct:hash-" + id})
+	}
+	codexGroup := NewProtectedGroupKey(codexPools...)
+	if !plan.RoleMembership["subtle"].Equal(RoleReserveFlexible) {
+		t.Fatalf("subtle = %+v", plan.RoleMembership["subtle"])
+	}
+	for _, role := range []string{"primary", "orchestrator", "reviewer"} {
+		if !plan.RoleMembership[role].Equal(RoleReserveProtected(codexGroup)) {
+			t.Fatalf("%s = %+v", role, plan.RoleMembership[role])
+		}
+	}
+	sfGroup := plan.RoleMembership["straightforward"]
+	if !sfGroup.Protected {
+		t.Fatal("straightforward must be protected")
+	}
+	for _, pool := range codexGroup {
+		if !sfGroup.Group.Contains(pool) {
+			t.Fatalf("straightforward lacks %+v", pool)
+		}
+	}
+	if !sfGroup.Group.Contains(PoolIdentity{AccountKey: "profile:grok"}) {
+		t.Fatal("straightforward lacks grok")
+	}
+
+	codex5 := mustPoolOf(t, &plan, "codex5", nil)
+	codex2 := mustPoolOf(t, &plan, "codex2", nil)
+	grok := mustPoolOf(t, &plan, "grok", nil)
+	// The two live accounts reserve their full current cycles.
+	reserved5 := mustReserved(t, &plan, codex5)
+	reserved2 := mustReserved(t, &plan, codex2)
+	if math.Abs(reserved5-50.0) >= 1e-6 {
+		t.Fatalf("codex5 reserve %v", reserved5)
+	}
+	if math.Abs(reserved2-9.0) >= 1e-6 {
+		t.Fatalf("codex2 reserve %v", reserved2)
+	}
+	// Flexible subtle sees every point of the OpenAI reserve; the protected
+	// group sees none of its own.
+	if got := plan.ReserveAgainst(codex5, RoleReserveFlexible); got != reserved5 {
+		t.Fatalf("flexible codex5 = %v", got)
+	}
+	if got := plan.ReserveAgainst(codex2, RoleReserveFlexible); got != reserved2 {
+		t.Fatalf("flexible codex2 = %v", got)
+	}
+	if got := plan.ReserveAgainst(codex5, RoleReserveProtected(codexGroup)); got != 0.0 {
+		t.Fatalf("own group codex5 = %v", got)
+	}
+	// straightforward steers onto grok: no reserve there against its own
+	// group, and the whole OpenAI reserve against it on codex pools.
+	if got := plan.ReserveAgainst(grok, sfGroup); got != 0.0 {
+		t.Fatalf("straightforward on grok = %v", got)
+	}
+	if got := plan.ReserveAgainst(codex5, sfGroup); got != reserved5 {
+		t.Fatalf("straightforward on codex5 = %v", got)
+	}
+	// A shortage this deep reports a connected-component shortfall.
+	if len(plan.ConnectedShortfallsUsd) == 0 {
+		t.Fatal("no shortfall")
+	}
+}
+
+func TestHealthyWeekReservesOnlyTheInflatedReviewerShare(t *testing.T) {
+	codex := []string{"codex", "codex2", "codex3", "codex4", "codex5"}
+	var profiles []ReserveProfileInput
+	for _, id := range codex {
+		profiles = append(profiles, subProfile(id, core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)},
+			schedulerText("hash-"+id), reservePrice(200)))
+	}
+	profiles = append(profiles,
+		subProfile("kimi", core.HarnessKindKimi, []string{"kimi-k3.1-pro"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(67), reserveI64(reserveTestNow+120*3600), nil)}, nil, nil),
+		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}))
+	roles := []ReserveRoleInput{
+		reserveRole("primary", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
+		reserveRole("reviewer", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex}),
+		reserveRole("subtle",
+			reserveChoiceSpec{"kimi-k3.1-pro", core.HarnessKindKimi},
+			reserveChoiceSpec{"deepseek-flash", core.HarnessKindDsh}),
+	}
+	// Reviewer at ~11% of the 5-account $5,000 pool: $550/week evenly.
+	usdPerHour := 550.0 / 168.0
+	buckets := spreadBuckets("reviewer", "codex5", "gpt-6.1-terra", usdPerHour, 168, nil)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{},
+		reserveBudgets(reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if plan.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("%+v", plan.Status)
+	}
+	if len(plan.ConnectedShortfallsUsd) != 0 {
+		t.Fatalf("shortfalls = %+v", plan.ConnectedShortfallsUsd)
+	}
+	// k_eff = 1.5 at an 11% share: the pool reserves ~16.5% spread evenly
+	// across the five equal accounts, leaving >60% surplus for subtle.
+	for _, id := range codex {
+		pool := mustPoolOf(t, &plan, id, nil)
+		reserved := mustReserved(t, &plan, pool)
+		if reserved < 13.0 || reserved > 17.0 {
+			t.Fatalf("%s reserves %v%%", id, reserved)
+		}
+		if !(80.0-1.0-reserved > 60.0) {
+			t.Fatalf("%s surplus", id)
+		}
+		if got := plan.ReserveAgainst(pool, RoleReserveFlexible); got != reserved {
+			t.Fatalf("%s flexible = %v", id, got)
+		}
+	}
+}
+
+func TestPinnedLegacySessionReservesItsMovePeerSet(t *testing.T) {
+	gemini := "gemini"
+	profiles := []ReserveProfileInput{
+		subProfile("gemini", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &gemini)}, schedulerText("hash-gemini"), nil),
+		subProfile("gemini2", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &gemini)}, schedulerText("hash-gemini2"), nil),
+		subProfile("codex5", core.HarnessKindCodex, []string{"gpt-6.1-sol"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex5"), reservePrice(200)),
+	}
+	roles := []ReserveRoleInput{
+		reserveRole("primary", reserveChoiceSpec{"gpt-6.1-sol", core.HarnessKindCodex}),
+		reserveRole("reviewer", reserveChoiceSpec{"gpt-6.1-sol", core.HarnessKindCodex}),
+	}
+	// The legacy orchestrator's turns stay out of Configured(primary): $200
+	// pinned to gemini, $100 of ordinary primary demand on codex.
+	buckets := spreadBuckets("orchestrator", "gemini", "gemini-4-neon", 200.0/168.0, 168, schedulerText("session-legacy"))
+	buckets = append(buckets, spreadBuckets("primary", "codex5", "gpt-6.1-sol", 100.0/168.0, 168, nil)...)
+	pinned := map[string]PinnedSession{"session-legacy": {ProfileID: "gemini", Model: schedulerText("gemini-4-neon")}}
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{},
+		reserveBudgets(reserveBudgetSpec{"Google", nil, 1000.0}, reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}),
+		pinned, 0.5, reserveTestNow)
+	if plan.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("%+v", plan.Status)
+	}
+	// The pinned group covers the same-provider Move peer set.
+	geminiPool := NewPoolIdentity("acct:hash-gemini", &gemini)
+	gemini2Pool := NewPoolIdentity("acct:hash-gemini2", &gemini)
+	pinnedGroup := NewProtectedGroupKey(geminiPool, gemini2Pool)
+	// k_eff = 1.5 at a 10% share: $300 of demand, of which the pre-reset
+	// 144/168 share ($257.14) reserves against the current cycles, split
+	// evenly over the two equal Gemini accounts (12.857 points each).
+	for _, pool := range []PoolIdentity{geminiPool, gemini2Pool} {
+		reserved := mustReserved(t, &plan, pool)
+		if math.Abs(reserved-12.857) >= 0.05 {
+			t.Fatalf("%+v reserves %v", pool, reserved)
+		}
+		if got := plan.ReserveAgainst(pool, RoleReserveProtected(pinnedGroup)); got != 0.0 {
+			t.Fatalf("%+v pinned = %v", pool, got)
+		}
+	}
+	// Configured(primary) keeps only its own $100 -> $150 -> 12.857% of the
+	// single codex pool's current cycle, unpolluted by the legacy session's
+	// $200.
+	codexPool := mustPoolOf(t, &plan, "codex5", nil)
+	if reserved := mustReserved(t, &plan, codexPool); math.Abs(reserved-12.857) >= 0.05 {
+		t.Fatalf("codex5 reserves %v", reserved)
+	}
+}
+
+func TestAntigravityScopedPoolsAreIsolatedAndUnknownSupplyAddsNoCapacity(t *testing.T) {
+	geminiScope, argonScope := "gemini,!argon", "argon"
+	profiles := []ReserveProfileInput{
+		subProfile("agy", core.HarnessKindAntigravity, []string{"gemini-4-neon", "argon-1"},
+			[]client.QuotaWindow{
+				reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), &geminiScope),
+				reserveWeekWindow(reserveU8(50), reserveI64(reserveTestNow+144*3600), &argonScope),
+			}, schedulerText("hash-agy"), nil),
+		// A weekly reading with unknown remaining contributes no LP capacity
+		// but still resolves to an identity.
+		subProfile("kimi2", core.HarnessKindKimi, []string{"kimi-k3.1-pro"},
+			[]client.QuotaWindow{reserveWeekWindow(nil, nil, nil)}, nil, nil),
+	}
+	roles := []ReserveRoleInput{
+		reserveRole("primary", reserveChoiceSpec{"argon-1", core.HarnessKindAntigravity}),
+		reserveRole("reviewer", reserveChoiceSpec{"gemini-4-neon", core.HarnessKindAntigravity}),
+	}
+	buckets := spreadBuckets("primary", "agy", "argon-1", 100.0/168.0, 168, nil)
+	buckets = append(buckets, spreadBuckets("reviewer", "agy", "gemini-4-neon", 200.0/168.0, 168, nil)...)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{},
+		reserveBudgets(reserveBudgetSpec{"Google", nil, 1000.0}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if plan.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("%+v", plan.Status)
+	}
+	geminiPool := NewPoolIdentity("acct:hash-agy", &geminiScope)
+	argonPool := NewPoolIdentity("acct:hash-agy", &argonScope)
+	// The reviewer reserves only on the gemini scope (k=1.5, $300 of weekly
+	// demand, of which the pre-reset 144/168 share reserves 25.7 points),
+	// the primary only on the argon scope ($150 -> 12.86 points of the
+	// 49-point cap).
+	if reserved := mustReserved(t, &plan, geminiPool); math.Abs(reserved-25.714) >= 0.05 {
+		t.Fatalf("gemini scope reserves %v", reserved)
+	}
+	if reserved := mustReserved(t, &plan, argonPool); math.Abs(reserved-12.857) >= 0.05 {
+		t.Fatalf("argon scope reserves %v", reserved)
+	}
+	// The unknown kimi weekly window adds no LP pool and no reserve.
+	kimiPool := mustPoolOf(t, &plan, "kimi2", nil)
+	if _, ok := plan.Pools[kimiPool]; ok {
+		t.Fatal("the unknown kimi window got an allocation")
+	}
+	if got := plan.ReserveAgainst(kimiPool, RoleReserveFlexible); got != 0.0 {
+		t.Fatalf("kimi reserve = %v", got)
 	}
 }
