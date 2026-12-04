@@ -275,8 +275,19 @@ func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
 		inherited := clone()
 		inherited[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
 		inherited[0]["HostConfig"].(map[string]any)[map[bool]string{true: "DeviceRequests", false: "Devices"}[docker]] = []any{}
+		if !docker {
+			inherited[0]["Config"].(map[string]any)["CreateCommand"] = []any{"podman", "run", "--detach", "image"}
+		}
 		if retained, err := inspect(inherited); err != nil || retained.gpus != nil {
 			t.Fatalf("docker=%t: an inherited label granted GPUs: %+v, %v", docker, retained.gpus, err)
+		}
+		if !docker {
+			omittedNodes := clone()
+			omittedNodes[0]["HostConfig"].(map[string]any)["Devices"] = []any{}
+			retained, err := inspect(omittedNodes)
+			if err != nil || retained.gpus == nil || retained.gpus.AsConfigValue() != "0,2" {
+				t.Fatalf("a request recorded only in the create command was dropped: %+v, %v", retained.gpus, err)
+			}
 		}
 		mismatch := clone()
 		mismatch[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"

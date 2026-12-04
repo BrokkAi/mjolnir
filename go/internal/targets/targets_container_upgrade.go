@@ -603,20 +603,42 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 		if nonempty(requests) {
 			return RetainedContainer{}, invalidGpu()
 		}
-		if nonempty(devices) {
+		// The recorded create command is checked even when the engine lists
+		// no devices (the nodes may be unresolved just now), so an upgrade
+		// never drops a GPU request silently.
+		var createDevices []string
+		arguments := record.Config.CreateCommand
+		for index := 0; index < len(arguments); index++ {
+			argument := arguments[index]
+			if argument == "--" {
+				break
+			}
+			if argument == "--device" {
+				index++
+				if index >= len(arguments) {
+					return RetainedContainer{}, invalidGpu()
+				}
+				createDevices = append(createDevices, arguments[index])
+			} else if value, found := strings.CutPrefix(argument, "--device="); found {
+				createDevices = append(createDevices, value)
+			}
+		}
+		if nonempty(devices) || len(createDevices) != 0 {
 			labelled, err := label()
 			if err != nil {
 				return RetainedContainer{}, err
 			}
-			entries, isArray := devices.([]any)
-			if !isArray || slices.IndexFunc(entries, func(entry any) bool {
-				path, isString := entry.(string)
-				if object, isObject := entry.(map[string]any); isObject {
-					path, isString = object["PathOnHost"].(string)
+			if nonempty(devices) {
+				entries, isArray := devices.([]any)
+				if !isArray || slices.IndexFunc(entries, func(entry any) bool {
+					path, isString := entry.(string)
+					if object, isObject := entry.(map[string]any); isObject {
+						path, isString = object["PathOnHost"].(string)
+					}
+					return !(isString && isNvidiaGpuDevicePath(path))
+				}) >= 0 {
+					return RetainedContainer{}, invalidGpu()
 				}
-				return !(isString && isNvidiaGpuDevicePath(path))
-			}) >= 0 {
-				return RetainedContainer{}, invalidGpu()
 			}
 			if len(record.Config.CreateCommand) != 0 {
 				var expected []string
@@ -627,24 +649,7 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 						expected = append(expected, "nvidia.com/gpu="+device)
 					}
 				}
-				var actual []string
-				arguments := record.Config.CreateCommand
-				for index := 0; index < len(arguments); index++ {
-					argument := arguments[index]
-					if argument == "--" {
-						break
-					}
-					if argument == "--device" {
-						index++
-						if index >= len(arguments) {
-							return RetainedContainer{}, invalidGpu()
-						}
-						actual = append(actual, arguments[index])
-					} else if value, found := strings.CutPrefix(argument, "--device="); found {
-						actual = append(actual, value)
-					}
-				}
-				if !slices.Equal(actual, expected) {
+				if !slices.Equal(createDevices, expected) {
 					return RetainedContainer{}, invalidGpu()
 				}
 			}
