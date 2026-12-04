@@ -1142,13 +1142,7 @@ impl ResumeCandidate {
             project: record.project_name(config),
             has_checkpoint: record.has_recovery_copy(),
             last_activity_ms: record
-                .published_mirror_at_ms
-                .or_else(|| {
-                    record
-                        .checkpoint
-                        .as_ref()
-                        .and_then(|checkpoint| timestamp_ms(&checkpoint.created_at))
-                })
+                .latest_recovery_copy_at_ms()
                 .or_else(|| timestamp_ms(&record.updated_at)),
             publication: record.publication_state(),
             checkpoint_archive: record

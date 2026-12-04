@@ -209,17 +209,34 @@ async fn run_live_sync_inner(
         prepare_id,
         files,
         worker_fields_ordinal,
-        git,
+        mut git,
     } = response
     else {
         bail!("unexpected live sync preparation response");
     };
+    // A protocol-104 worker from before native-only generations reads an empty
+    // repository list as "capture the working directory" and answers with one
+    // unnamed capture. Nothing was requested, so a worker kept across a daemon
+    // upgrade must not fail every sync of a plain-directory session.
+    if expected_ids.is_empty() && git.len() == 1 && git[0].id.is_empty() {
+        git.clear();
+    }
     ensure!(
         git.iter()
             .map(|capture| &capture.id)
             .eq(expected_ids.iter()),
         "worker returned an unexpected repository capture list"
     );
+    // A periodic sync inherits the previous Git part for a failed capture; a
+    // final sync authorizes teardown, so it must cover every repository now.
+    if projection.is_some()
+        && let Some((id, error)) = git.iter().find_map(|capture| match &capture.capture {
+            mj_core::relay::GitCapture::Failed { error } => Some((&capture.id, error)),
+            _ => None,
+        })
+    {
+        bail!("final live sync could not capture repository {id:?}: {error}");
+    }
     let checkpoint_time = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
         move || crate::database::load_session_checkpoint(&session_id)

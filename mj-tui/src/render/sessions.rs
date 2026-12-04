@@ -2088,7 +2088,7 @@ pub(crate) fn recovery_warning_name(
     if session.last_checkpoint_error.is_none() {
         return name;
     }
-    if let Some(time) = session.published_mirror_at_ms {
+    if let Some(time) = session.latest_recovery_copy_at_ms() {
         return format!(
             "{name}  {} Recovery copy {} old",
             theme::glyphs().warning,

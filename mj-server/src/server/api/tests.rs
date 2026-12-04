@@ -7458,14 +7458,14 @@ fn a_published_session_says_whether_it_has_a_checkpoint() {
         .sessions
         .get_mut("session-1")
         .unwrap()
-        .has_published_mirror = true;
+        .published_mirror_at_ms = Some(1_700_000_000_000);
     let snapshot = ViewerSnapshot::from_config_state(&config, &state, 1);
     assert!(snapshot.sessions[0].has_checkpoint);
     state
         .sessions
         .get_mut("session-1")
         .unwrap()
-        .has_published_mirror = false;
+        .published_mirror_at_ms = None;
 
     state.sessions.get_mut("session-1").unwrap().checkpoint =
         Some(Box::new(mj_core::state::CheckpointMetadata {

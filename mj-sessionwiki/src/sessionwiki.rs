@@ -3995,7 +3995,7 @@ mod tests {
         let legacy = "abcdef0123456789abcdef0123456789";
         let mirror_record = SessionRecord {
             id: mirror.into(),
-            has_published_mirror: true,
+            published_mirror_at_ms: Some(1_700_000_000_000),
             ..record_template()
         };
         let legacy_record = SessionRecord {

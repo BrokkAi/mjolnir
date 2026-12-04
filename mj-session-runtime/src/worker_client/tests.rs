@@ -7968,3 +7968,170 @@ while True:
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
 }
+
+#[cfg(unix)]
+fn live_sync_protocol_104_peer(failed: bool) -> crate::session_manager::RelaySessionTarget {
+    let script = r#"import json,sys
+failed = sys.argv[1] == 'failed'
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
+    elif method == 'prepare_sync':
+        repos = req['request']['params']['repositories']
+        if failed:
+            assert [r['id'] for r in repos] == ['primary', 'broken']
+            git = [{'id':'primary','capture':{'type':'borrowed'}},{'id':'broken','capture':{'type':'failed','error':'capture exploded'}}]
+        else:
+            assert repos == []
+            git = [{'id':'','capture':{'type':'borrowed'}}]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':[],'worker_fields_ordinal':1,'git':git}}
+    elif method == 'release_sync':
+        payload = {'type':'sync_released'}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({'request_id':req['request_id'],'protocol_version':104,'result':'ok','payload':payload}),flush=True)
+"#;
+    crate::session_manager::RelaySessionTarget {
+        session_id: SESSION_ID.into(),
+        spec: CommandSpec::new(
+            "python3",
+            [
+                "-u",
+                "-c",
+                script,
+                if failed { "failed" } else { "legacy" },
+                SESSION_ID,
+            ],
+        ),
+        worker_recovery: None,
+        project_memory: None,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_sync_protocol_104_legacy_empty_repository_capture() {
+    const CHILD: &str = "MJ_TEST_LIVE_SYNC_LEGACY_104";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "live_sync_protocol_104_legacy_empty_repository_capture",
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "live-sync-legacy-104")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    crate::database::save_session(&crate::database::test_fixtures::checkpoint_test_session(
+        SESSION_ID,
+    ))
+    .unwrap();
+    let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+    let guard = slot.checkpoint().await;
+    crate::session_manager::run_live_sync(
+        &live_sync_protocol_104_peer(false),
+        &guard,
+        "legacy".into(),
+        tokio_util::sync::CancellationToken::new(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert!(manifest.repositories_covered.is_empty());
+    assert!(manifest.git_ordinals.is_empty());
+    assert!(
+        manifest
+            .files
+            .iter()
+            .all(|file| !file.path.starts_with("git/"))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn final_live_sync_failed_repository_does_not_publish() {
+    const CHILD: &str = "MJ_TEST_FINAL_SYNC_FAILED_CAPTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "final_live_sync_failed_repository_does_not_publish",
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "final-sync-failed-capture")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    crate::database::save_session(&crate::database::test_fixtures::checkpoint_test_session(
+        SESSION_ID,
+    ))
+    .unwrap();
+    let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+    let guard = slot.checkpoint().await;
+    crate::session_manager::run_live_sync(
+        &live_sync_protocol_104_peer(false),
+        &guard,
+        "initial".into(),
+        tokio_util::sync::CancellationToken::new(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let before = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap()
+        .generation;
+    let repositories = ["primary", "broken"]
+        .into_iter()
+        .map(|id| mj_core::relay::SyncRepository {
+            id: id.into(),
+            checkout: id.into(),
+            primary: id == "primary",
+            origin_override: None,
+            cutoff: None,
+        })
+        .collect();
+    let (projection, mut requests) = tokio::sync::mpsc::unbounded_channel::<
+        crate::session_manager::live_sync_run::ProjectionRequest,
+    >();
+    let responder = mj_core::runtime::spawn(async move {
+        if let Some((_, reply)) = requests.recv().await {
+            let _ = reply.send(Ok(()));
+        }
+    });
+    let error = crate::session_manager::live_sync_run::run_final_live_sync(
+        &live_sync_protocol_104_peer(true),
+        &guard,
+        "final".into(),
+        tokio_util::sync::CancellationToken::new(),
+        repositories,
+        projection,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("broken"), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("capture exploded"),
+        "{error:#}"
+    );
+    assert_eq!(
+        crate::database::load_published_generation(SESSION_ID)
+            .unwrap()
+            .unwrap()
+            .generation,
+        before
+    );
+    responder.abort();
+}
