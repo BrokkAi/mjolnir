@@ -52,7 +52,7 @@ impl Controller {
         session_id: &str,
         executor: &impl CommandExecutor,
     ) -> Result<()> {
-        let checkout = self.state.checkout(session_id)?.effective();
+        let checkout = self.state.checkout(session_id)?;
         let check = || -> Result<Option<String>> {
             Ok(
                 if let Some(worktree) = checkout.managed_worktree()
