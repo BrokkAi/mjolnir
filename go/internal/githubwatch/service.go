@@ -178,6 +178,9 @@ func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, targ
 	if !clear.ok {
 		return GithubSubscribeResult{}, errors.New("session not found")
 	}
+	// Captured before hydration, so comments or state changes arriving while
+	// the GitHub API call is in flight stay eligible on the next poll.
+	requestedAt := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	control := newPollControl(host.GithubEventsEnabled)
 	// The requesting session's own credential authorizes the item: never the
 	// repository's. A session without GitHub credentials, or whose
@@ -207,10 +210,9 @@ func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, targ
 		}
 		return GithubSubscribeResult{}, err
 	}
-	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	subscribedAt := now
+	subscribedAt := requestedAt
 	// A clock behind the item's creation cannot subscribe before it exists.
-	nowMs, nowOK := timestampMillis(now)
+	nowMs, nowOK := timestampMillis(requestedAt)
 	createdMs, createdOK := timestampMillis(item.CreatedAt)
 	if createdOK && (!nowOK || nowMs < createdMs) {
 		subscribedAt = item.CreatedAt
