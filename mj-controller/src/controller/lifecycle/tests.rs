@@ -4355,12 +4355,11 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("fields.json"), &fields).unwrap();
         let mut manifest = manifest.clone();
-        manifest
-            .files
-            .extend(crate::controller::test_support::mirror_git_parts(
-                id,
-                &["project"],
-            ));
+        manifest.files.extend(
+            crate::controller::test_support::mirror_git_parts(id, &["project"])
+                .into_iter()
+                .filter(|file| file.path != "fields.json"),
+        );
         let manifest = serde_json::to_string(&manifest).unwrap();
         crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
             .unwrap();

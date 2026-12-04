@@ -97,12 +97,14 @@ impl Controller {
             .context("selected mirror was not verified")?;
         let manifest = verified.manifest();
         let layout = mj_core::config::DataLayout::current();
-        let session_dir = layout.session_mirror_build_dir(&record.id, "");
-        let prepared = crate::controller::resume::mirror_canonical::prepare_mirror_canonical(
-            &record.id,
-            &session_dir,
-            manifest,
-        )?;
+        let prepared =
+            crate::controller::resume::mirror_canonical::prepare_mirror_canonical_with_fields(
+                &record.id,
+                selection
+                    .mirror_fields
+                    .clone()
+                    .context("selected mirror fields were not verified")?,
+            )?;
         let (primary, repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
         let session = mj_core::archive::SessionManifest {
@@ -152,11 +154,28 @@ impl Controller {
         generation: &crate::database::SessionMirrorRecord,
         repository_only: bool,
     ) -> Result<mj_checkpoint::mirror::TransientArchive> {
+        self.mirror_repair_archive_selected(record, generation, repository_only, None)
+    }
+
+    pub(in crate::controller) fn mirror_repair_archive_selected(
+        &self,
+        record: &SessionRecord,
+        generation: &crate::database::SessionMirrorRecord,
+        repository_only: bool,
+        selection: Option<&crate::controller::resume::RestoreSelection>,
+    ) -> Result<mj_checkpoint::mirror::TransientArchive> {
         let session_id = &record.id;
         let layout = mj_core::config::DataLayout::current();
         let session_dir = layout.session_mirror_build_dir(session_id, "");
-        let mut manifest: mj_checkpoint::mirror::Manifest =
-            serde_json::from_str(&generation.manifest_json)?;
+        let mut manifest: mj_checkpoint::mirror::Manifest = match selection {
+            Some(selection) => selection
+                .mirror
+                .as_ref()
+                .context("selected mirror was not verified")?
+                .manifest()
+                .clone(),
+            None => serde_json::from_str(&generation.manifest_json)?,
+        };
         if repository_only {
             ensure!(
                 !matches!(manifest.git, mj_core::relay::GitCapture::Borrowed),
@@ -169,7 +188,11 @@ impl Controller {
                     .starts_with(mj_core::relay::LIVE_SYNC_NATIVE_PREFIX)
             });
         }
-        let (primary, repositories) = self.mirror_repository_templates(record, &manifest, &[])?;
+        let missing = selection
+            .map(|s| s.missing_repositories.as_slice())
+            .unwrap_or(&[]);
+        let (primary, repositories) =
+            self.mirror_repository_templates(record, &manifest, missing)?;
         let canonical = CanonicalSessionSnapshot {
             command_ledger: None,
             assessment_state: None,
@@ -212,6 +235,24 @@ impl Controller {
         };
         // The inert canonical is never imported or seeded by partial repair;
         // the worker consumes only the selected repository or native payload.
+        if let Some(selection) = selection {
+            return mj_checkpoint::mirror::synthesize_verified_mirror_archive(
+                selection
+                    .mirror
+                    .as_ref()
+                    .context("selected mirror was not verified")?,
+                canonical,
+                session,
+                target,
+                bundle,
+                if repository_only {
+                    repositories
+                } else {
+                    Vec::new()
+                },
+                &layout.mirror_archive_temp_dir(),
+            );
+        }
         mj_checkpoint::mirror::synthesize_mirror_archive(
             &session_dir,
             &manifest,

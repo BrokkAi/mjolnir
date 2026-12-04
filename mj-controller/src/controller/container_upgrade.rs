@@ -310,10 +310,13 @@ impl Controller {
                 "retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept"
             );
             match super::environment::classify_resume_environment(self, session_id, executor) {
-                super::environment::ResumeEnvironment::CheckoutMissing => self
-                    .recover_missing_checkout(session_id, discard_queue, executor)
-                    .await
-                    .map(|_| ()),
+                super::environment::ResumeEnvironment::CheckoutMissing => {
+                    let selection =
+                        super::resume::select_restore_source_scope(&record, &self.config, true)?;
+                    self.recover_missing_checkout(session_id, discard_queue, executor, &selection)
+                        .await
+                        .map(|_| ())
+                }
                 super::environment::ResumeEnvironment::WorkerMissing
                     if record.native_session_id.is_none() =>
                 {

@@ -308,9 +308,53 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         git_capture_times: None,
         git_notices: Vec::new(),
     };
+    // A checksum-valid mirror without seed fields must never outrank the archive
+    // or qualify as a complete recovery copy for checkout retirement.
+    let mut missing_fields = manifest.clone();
+    missing_fields.files =
+        crate::controller::test_support::mirror_git_parts(&session.id, &["project"]);
+    missing_fields
+        .files
+        .retain(|file| file.path != "fields.json");
+    crate::database::publish_generation(
+        &session.id,
+        1,
+        0,
+        "no-fields",
+        &serde_json::to_string(&missing_fields).unwrap(),
+    )
+    .unwrap();
+    let generation = crate::database::load_published_generation(&session.id)
+        .unwrap()
+        .unwrap();
+    assert!(verify_published_mirror(&session.id, &generation).is_err());
+    assert!(matches!(
+        select_restore_source(&session, &config).unwrap().source,
+        RestoreSource::LegacyArchive(_)
+    ));
+    let mut wrong_ordinal = missing_fields.clone();
+    wrong_ordinal.files =
+        crate::controller::test_support::mirror_git_parts(&session.id, &["project"]);
+    wrong_ordinal.worker_fields_ordinal = 1;
+    crate::database::publish_generation(
+        &session.id,
+        2,
+        0,
+        "wrong-ordinal",
+        &serde_json::to_string(&wrong_ordinal).unwrap(),
+    )
+    .unwrap();
+    let generation = crate::database::load_published_generation(&session.id)
+        .unwrap()
+        .unwrap();
+    assert!(verify_published_mirror(&session.id, &generation).is_err());
+    assert!(matches!(
+        select_restore_source(&session, &config).unwrap().source,
+        RestoreSource::LegacyArchive(_)
+    ));
     for (ordinal, json) in [
-        (1, serde_json::to_string(&manifest).unwrap()),
-        (2, "{".to_owned()),
+        (3, serde_json::to_string(&manifest).unwrap()),
+        (4, "{".to_owned()),
     ] {
         crate::database::publish_generation(&session.id, ordinal, 0, "bad", &json).unwrap();
         let selected = select_restore_source(&session, &config).unwrap();

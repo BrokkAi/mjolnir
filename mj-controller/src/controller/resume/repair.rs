@@ -96,7 +96,7 @@ mod mirror_tests {
         let mut controller = Controller { config, state };
         let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
         std::fs::create_dir_all(&root).unwrap();
-        let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        let mut snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
             &SystemGit,
             &source,
             &root.join("pack"),
@@ -107,6 +107,7 @@ mod mirror_tests {
         if let Some(pack) = &snapshot.pack {
             std::fs::copy(pack, root.join("pack")).unwrap();
         }
+        snapshot.metadata.origin_url = Some("https://example.com/repo.git".into());
         std::fs::write(
             root.join("metadata"),
             serde_json::to_vec(&snapshot.metadata).unwrap(),
@@ -318,6 +319,70 @@ mod mirror_tests {
         .unwrap();
         let selection = select_restore_source(&session, &controller.config).unwrap();
         assert_eq!(selection.missing_repositories, ["second"]);
+        controller.config.targets.insert(
+            "preflight-test".into(),
+            mj_core::config::TargetTemplate::LocalPodman {
+                container: mj_core::config::ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
+                    memory_hard_limit: None,
+                    build_cache: None,
+                    image: "example.invalid/test".into(),
+                    pull_policy: Default::default(),
+                    platform: None,
+                    cpus: None,
+                    memory: None,
+                    environment: Default::default(),
+                    workspace_storage: Default::default(),
+                },
+            },
+        );
+        controller
+            .preflight_repository_sources_with_source(
+                &session.id,
+                "preflight-test",
+                false,
+                None,
+                &crate::controller::test_support::RefusingExecutor("mirror preflight"),
+                Some(&selection),
+            )
+            .unwrap();
+        // Checkout repair preflights the Git-only selection even when native data is corrupt.
+        let mut corrupt_native = partial.clone();
+        corrupt_native.files.push(
+            manifest
+                .files
+                .iter()
+                .find(|file| file.path == "native/corrupt")
+                .unwrap()
+                .clone(),
+        );
+        crate::database::publish_generation(
+            &session.id,
+            3,
+            0,
+            "corrupt-native",
+            &serde_json::to_string(&corrupt_native).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            select_restore_source(&session, &controller.config)
+                .unwrap()
+                .into_source()
+                .is_err()
+        );
+        let checkout_selection =
+            select_restore_source_scope(&session, &controller.config, true).unwrap();
+        controller
+            .preflight_repository_sources_with_source(
+                &session.id,
+                "preflight-test",
+                false,
+                None,
+                &crate::controller::test_support::RefusingExecutor("checkout preflight"),
+                Some(&checkout_selection),
+            )
+            .unwrap();
         assert_eq!(
             mirror_missing_repositories_notice(&selection.missing_repositories).as_deref(),
             Some("The mirror did not restore these repositories: second.")
@@ -1574,27 +1639,41 @@ impl Controller {
         session_id: &str,
         discard_queue: bool,
         executor: &(impl CommandExecutor + Sync),
+        selection: &RestoreSelection,
     ) -> Result<MaterializedSession> {
         use mj_checkpoint::checkpoint::{CheckoutRecoveryPublication, CheckoutRecoverySpec};
         let record = self.state.sessions[session_id].clone();
-        let source = select_restore_source_scope(&record, &self.config, true)?.into_source()?;
+        if matches!(selection.source, RestoreSource::None) && !selection.failures.is_empty() {
+            bail!(
+                "no recovery copy verifies: {}",
+                selection.failures.join("; ")
+            );
+        }
+        let source = selection.source.clone();
         let source_id = source.id().context("The parent history was kept but its checkout is missing and no recovery copy holds the files.")?.receipt_key();
         let mut _transient = None;
+        let generated_archive;
         let archive = match &source {
-            RestoreSource::LegacyArchive(checkpoint) => {
-                verify_resume_checkpoint(session_id, checkpoint)?
-            }
+            RestoreSource::LegacyArchive(_) => selection
+                .archive
+                .as_ref()
+                .context("selected archive was not verified")?,
             RestoreSource::Mirror(generation) => {
-                let generated = self.mirror_repair_archive(&record, generation, true)?;
+                let generated = self.mirror_repair_archive_selected(
+                    &record,
+                    generation,
+                    true,
+                    Some(selection),
+                )?;
                 let checkpoint = mj_core::state::CheckpointMetadata {
                     archive_path: generated.path.clone(),
                     sha256: generated.sha256.clone(),
                     created_at: generation.published_at.clone(),
                     event_frontier: 0,
                 };
-                let verified = verify_resume_checkpoint(session_id, &checkpoint)?;
+                generated_archive = verify_resume_checkpoint(session_id, &checkpoint)?;
                 _transient = Some(generated);
-                verified
+                &generated_archive
             }
             RestoreSource::None => bail!(
                 "The parent history was kept but its checkout is missing and no recovery copy holds the files."
@@ -1612,12 +1691,13 @@ impl Controller {
             .github_token_for_repository_preflight(session_id)
             .await?;
         if let ResumeRepositorySourcePreflight::RepositoryMoved(_) = self
-            .preflight_repository_sources(
+            .preflight_repository_sources_with_source(
                 session_id,
                 &record.target_template_id,
                 false,
                 github_token.as_deref(),
                 executor,
+                Some(selection),
             )?
         {
             bail!(

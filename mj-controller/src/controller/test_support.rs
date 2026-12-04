@@ -131,6 +131,32 @@ pub fn mirror_git_parts(
             });
         }
     }
+    let fields = mj_core::relay::SyncWorkerFields {
+        ordinal: 0,
+        assessment_state: None,
+        notification_stack: None,
+        mailbox: mj_core::relay::CheckpointMailboxRead {
+            mailbox: Default::default(),
+            wake_prompts: Default::default(),
+        },
+        native_use_evidence: None,
+        pending_prompt_context: None,
+    };
+    let bytes = serde_json::to_vec(&fields).unwrap();
+    std::fs::write(root.join("fixture-fields"), &bytes).unwrap();
+    files.push(mj_checkpoint::mirror::ManifestFile {
+        path: "fields.json".into(),
+        sync_type: mj_core::relay::SyncType::WholeFile,
+        inode: None,
+        storage: "fixture-fields".into(),
+        len: bytes.len() as u64,
+        sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&bytes))),
+        chunk_hashes: vec![],
+        tail_sha256: None,
+        page_size: None,
+        page_hashes: vec![],
+        patches: vec![],
+    });
     files
 }
 
