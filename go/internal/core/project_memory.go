@@ -704,7 +704,15 @@ func writeCanonicalBeforeRename(root string, state *CanonicalMemory, beforeRenam
 		return err
 	}
 	persisted = true
-	return SyncDirectory(parent)
+	// The rename has made the new state visible to every reader, so the
+	// commit has happened. A failed directory sync only weakens durability
+	// across power loss; reporting it as a failed commit would make callers
+	// skip the worker step for a tree canonical already holds.
+	if err := SyncDirectory(parent); err != nil {
+		slog.Warn("could not sync the canonical project-memory directory after commit",
+			"path", path, "error", err.Error())
+	}
+	return nil
 }
 
 // ReadCanonicalState reads the durable state, following project-merge
