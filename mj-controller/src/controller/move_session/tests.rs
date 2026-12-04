@@ -2137,11 +2137,10 @@ mod staged_in_place_tests {
                             .unwrap();
                     }
                 }));
-            let hold =
-                mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
-                    .unwrap()
-                    .operational_state()
-                    .in_place_move_hold;
+            let hold = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
+                .unwrap()
+                .operational_state()
+                .in_place_move_hold;
             assert_eq!(hold.is_none(), settled, "{hold:?}");
         }
     }
@@ -2239,7 +2238,7 @@ mod staged_in_place_tests {
             .unwrap();
         assert_eq!(settled.phase, MovePhase::Failed);
         assert!(!settled.in_place_state.is_fenced());
-        let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+        let relay = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
             .unwrap()
             .operational_state();
         assert!(relay.in_place_move_hold.is_none());
@@ -2557,7 +2556,7 @@ mod staged_in_place_tests {
                 .is_none(),
             "no Move row was created by the cleanup"
         );
-        let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+        let relay = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
             .unwrap()
             .operational_state();
         assert!(
@@ -2715,7 +2714,7 @@ exit 0
         assert!(!settled.in_place_state.is_fenced());
         assert!(settled.in_place_state.handoff_complete());
         assert!(settled.is_resolved());
-        let relay = mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+        let relay = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
             .unwrap()
             .operational_state();
         assert!(relay.in_place_move_hold.is_none());
@@ -2899,12 +2898,11 @@ exit 0
                 assert!(format!("{error:#}").contains("handoff"), "{error:#}");
                 // The successor daemon decides: the hold and fence stay, and
                 // nothing was written to the session record.
-                let hold =
-                    mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
-                        .unwrap()
-                        .operational_state()
-                        .in_place_move_hold
-                        .unwrap();
+                let hold = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
+                    .unwrap()
+                    .operational_state()
+                    .in_place_move_hold
+                    .unwrap();
                 assert_eq!(hold.operation_id, operation.operation_id);
                 assert!(operation.in_place_state.is_fenced());
                 assert_eq!(
@@ -2991,12 +2989,11 @@ exit 0
                         .last_profile,
                     IN_PLACE_SOURCE_PROFILE
                 );
-                let hold =
-                    mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
-                        .unwrap()
-                        .operational_state()
-                        .in_place_move_hold
-                        .unwrap();
+                let hold = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
+                    .unwrap()
+                    .operational_state()
+                    .in_place_move_hold
+                    .unwrap();
                 assert!(hold.harness_restarted, "{hold:?}");
                 // The next daemon settles the Move from the hold.
                 fixture.controller.state = crate::database::load_state().unwrap();
@@ -3278,12 +3275,8 @@ exit 0
                             .unwrap();
                         assert_eq!(session.last_profile, IN_PLACE_SOURCE_PROFILE);
                         assert_eq!(session.state, SessionState::Running);
-                        let relay = mj_worker::relay::DurableRelay::open(
-                            &relay_root,
-                            LATCH_RELAY_SESSION,
-                            "1.0.0",
-                        )
-                        .unwrap();
+                        let relay =
+                            mj_worker::stand_in_relay::read_relay_snapshot(&relay_root).unwrap();
                         assert!(relay.operational_state().in_place_move_hold.is_none());
                     }
                     "success" | "live-native" | "subagent-same" | "subagent-cross" => {
@@ -3414,15 +3407,11 @@ exit 0
                             .insert(LATCH_RELAY_SESSION.into(), source_session);
                         operation.phase = MovePhase::Capturing;
                         operation.error = None;
-                        let store_id = mj_worker::relay::DurableRelay::open(
-                            &relay_root,
-                            LATCH_RELAY_SESSION,
-                            "1.0.0",
-                        )
-                        .unwrap()
-                        .operational_state()
-                        .store_id
-                        .unwrap();
+                        let store_id = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
+                            .unwrap()
+                            .operational_state()
+                            .store_id
+                            .unwrap();
                         operation.in_place_state.fence_dispatch(store_id);
                         crate::database::save_move_operation(&operation).unwrap();
                         let channels = start_source_relay_manager(&relay_root);
@@ -3785,7 +3774,7 @@ exit 0
             "a retried release must not suspend the source"
         );
         assert!(
-            mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+            mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
                 .unwrap()
                 .operational_state()
                 .in_place_move_hold

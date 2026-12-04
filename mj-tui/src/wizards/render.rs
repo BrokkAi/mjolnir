@@ -788,7 +788,7 @@ pub(crate) struct ReviewWizardView<'a> {
     submit_label: &'a str,
     moving: bool,
     preparing: bool,
-    preparation_error: Option<&'a str>,
+    preparation_error: Option<&'a PreparationIssue>,
     submit_enabled: bool,
     active_interruption: bool,
     /// True when the prepared move keeps the environment and replaces only the
@@ -971,10 +971,16 @@ pub(crate) fn render_review_wizard(
                 "Checking move destination…",
                 Style::default().fg(theme::palette().muted),
             ));
-        } else if let Some(error) = preparation_error {
+        } else if let Some(issue) = preparation_error {
             lines.push(Line::raw(""));
+            let message = match issue {
+                PreparationIssue::Failed(error) => {
+                    format!("Move preparation failed: {error}")
+                }
+                PreparationIssue::RecoveryHint(hint) => hint.clone(),
+            };
             lines.push(Line::styled(
-                error.to_owned(),
+                message,
                 Style::default().fg(theme::palette().error),
             ));
             lines.push(Line::raw(""));
@@ -1809,7 +1815,7 @@ pub(crate) fn render_resume_wizard(
                 },
                 moving: wizard.moving,
                 preparing: wizard.preparing,
-                preparation_error: wizard.preparation_error.as_deref(),
+                preparation_error: wizard.preparation_error.as_ref(),
                 submit_enabled: (wizard.subagent_change(dashboard).is_none()
                     || wizard.subagents.error().is_none())
                     && (!wizard.moving

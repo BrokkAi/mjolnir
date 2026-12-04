@@ -28,59 +28,73 @@ enum LatchFrameOutcome {
     StallAndExit,
 }
 
-struct LatchRelayState {
-    root: PathBuf,
-    resume_discarded: bool,
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct StandInPeerConfig {
     checkpoint_only: bool,
-    relay: Option<crate::relay::DurableRelay>,
-    ready_at: Instant,
+    max_protocol: Option<u32>,
+    startup_delay_ms: u64,
     reject_release: bool,
     #[cfg(unix)]
     late_write: Option<String>,
     #[cfg(unix)]
-    journals_before_close: bool,
-    #[cfg(unix)]
     running: bool,
     #[cfg(unix)]
     answer_prompts: bool,
+    fresh_native: Option<String>,
+    replaced_unused: Option<String>,
+    quota_barrier_race: bool,
+    record_subagent_admission: bool,
+    drop_admission_close_reply: bool,
+}
+
+impl StandInPeerConfig {
+    fn from_env() -> Self {
+        Self {
+            checkpoint_only: std::env::var_os(LATCH_CHECKPOINT_ONLY).is_some(),
+            max_protocol: latch_max_protocol(),
+            startup_delay_ms: std::env::var(LATCH_RELAY_STARTUP_DELAY_MS)
+                .ok()
+                .map(|v| v.parse().unwrap())
+                .unwrap_or(0),
+            reject_release: std::env::var_os(LATCH_RELAY_REJECT_RELEASE).is_some(),
+            #[cfg(unix)]
+            late_write: std::env::var(LATCH_RELAY_JOURNALS_BEFORE_CLOSE).ok(),
+            #[cfg(unix)]
+            running: std::env::var_os(LATCH_RELAY_RUNNING).is_some(),
+            #[cfg(unix)]
+            answer_prompts: std::env::var_os(LATCH_RELAY_ANSWER_PROMPTS).is_some(),
+            fresh_native: std::env::var(LATCH_RELAY_FRESH_NATIVE).ok(),
+            replaced_unused: std::env::var(LATCH_RELAY_REPLACED_UNUSED).ok(),
+            quota_barrier_race: std::env::var("MJ_TEST_QUOTA_BARRIER_RACE").as_deref() == Ok("1"),
+            record_subagent_admission: std::env::var_os(LATCH_RECORD_SUBAGENT_ADMISSION).is_some(),
+            drop_admission_close_reply: std::env::var_os(LATCH_DROP_ADMISSION_CLOSE_REPLY)
+                .is_some(),
+        }
+    }
+}
+
+struct LatchRelayState {
+    root: PathBuf,
+    resume_discarded: bool,
+    /// Open relay tagged with the `checkpoint_only` mode it was opened in.
+    relay: Option<(bool, crate::relay::DurableRelay)>,
     configured: bool,
 }
 
 impl Drop for LatchRelayState {
     fn drop(&mut self) {
-        if let Some(relay) = self.relay.as_mut() {
+        if let Some((_, relay)) = self.relay.as_mut() {
             let _ = relay.flush_for_clean_shutdown();
         }
     }
 }
 
 impl LatchRelayState {
-    fn from_env(root: PathBuf) -> Self {
-        #[cfg(unix)]
-        let late_write = std::env::var(LATCH_RELAY_JOURNALS_BEFORE_CLOSE).ok();
-        #[cfg(unix)]
-        let journals_before_close = late_write.is_some();
+    fn new(root: PathBuf) -> Self {
         Self {
             root,
             resume_discarded: false,
-            checkpoint_only: std::env::var_os(LATCH_CHECKPOINT_ONLY).is_some(),
             relay: None,
-            ready_at: Instant::now()
-                + Duration::from_millis(
-                    std::env::var(LATCH_RELAY_STARTUP_DELAY_MS)
-                        .ok()
-                        .map(|value| value.parse::<u64>().unwrap())
-                        .unwrap_or(0),
-                ),
-            reject_release: std::env::var_os(LATCH_RELAY_REJECT_RELEASE).is_some(),
-            #[cfg(unix)]
-            late_write,
-            #[cfg(unix)]
-            journals_before_close,
-            #[cfg(unix)]
-            running: std::env::var_os(LATCH_RELAY_RUNNING).is_some(),
-            #[cfg(unix)]
-            answer_prompts: std::env::var_os(LATCH_RELAY_ANSWER_PROMPTS).is_some(),
             configured: false,
         }
     }
@@ -88,28 +102,40 @@ impl LatchRelayState {
     fn handle_relay_request(
         &mut self,
         request: mj_core::relay::RelayRequestEnvelope,
-        max_protocol: Option<u32>,
+        cfg: &StandInPeerConfig,
+        ready_at: Instant,
         writer: &mut impl std::io::Write,
     ) -> LatchFrameOutcome {
         let root = self.root.clone();
-        let checkpoint_only = self.checkpoint_only;
-        let ready_at = self.ready_at;
-        let reject_release = self.reject_release;
+        let checkpoint_only = cfg.checkpoint_only;
+        let max_protocol = cfg.max_protocol;
+        let reject_release = cfg.reject_release;
         #[cfg(unix)]
-        let late_write = self.late_write.clone();
+        let late_write = cfg.late_write.clone();
         #[cfg(unix)]
-        let journals_before_close = self.journals_before_close;
+        let journals_before_close = cfg.late_write.is_some();
         #[cfg(unix)]
-        let running = self.running;
+        let running = cfg.running;
         #[cfg(unix)]
-        let answer_prompts = self.answer_prompts;
+        let answer_prompts = cfg.answer_prompts;
+        if self
+            .relay
+            .as_ref()
+            .is_some_and(|(open_checkpoint_only, _)| *open_checkpoint_only != checkpoint_only)
+            && let Some((_, mut relay)) = self.relay.take()
+        {
+            relay
+                .flush_for_clean_shutdown()
+                .expect("flush stand-in relay");
+            self.configured = false;
+        }
         if root.join("upgrade-goal-peer").exists()
             && max_protocol
                 .is_some_and(|version| version < mj_core::relay::RELAY_IDLE_GOAL_INTENT_PROTOCOL)
             && let mj_core::relay::RelayRequest::ReserveIdle { command_id } = &request.request
         {
             assert!(
-                self.relay.as_ref().is_some_and(|relay| relay
+                self.relay.as_ref().is_some_and(|(_, relay)| relay
                     .operational_state()
                     .checkpoint_barrier
                     .as_deref()
@@ -117,7 +143,7 @@ impl LatchRelayState {
                 "old worker's initial ReserveIdle rejects goal intent; only accepted-barrier confirmation is valid"
             );
         }
-        let relay = self.relay.get_or_insert_with(|| {
+        let (_, relay) = self.relay.get_or_insert_with(|| {
             let mut relay = if checkpoint_only {
                 crate::relay::DurableRelay::open_for_checkpoint(&root, LATCH_RELAY_SESSION, "1.0.0")
             } else {
@@ -134,7 +160,7 @@ impl LatchRelayState {
                         .native_session_id
                         .is_some()
                 };
-                let fresh = std::env::var(LATCH_RELAY_FRESH_NATIVE).ok();
+                let fresh = cfg.fresh_native.clone();
                 if let Some(fresh) = fresh.clone().filter(|_| !launch_names_native()) {
                     relay
                         .record_observation(mj_core::relay::RelayObservation::SessionOpened {
@@ -145,7 +171,7 @@ impl LatchRelayState {
                         })
                         .unwrap();
                 } else if let Some(fresh) = fresh {
-                    let replaced = std::env::var(LATCH_RELAY_REPLACED_UNUSED).ok();
+                    let replaced = cfg.replaced_unused.clone();
                     // What a worker restored from a checkpoint journals when the
                     // harness cannot reload the archived native session and this
                     // session never used it.
@@ -216,7 +242,7 @@ impl LatchRelayState {
                 assert_eq!(claimed.len(), 1);
                 assert_eq!(claimed[0].command_id, "seed-running-prompt");
             }
-            relay
+            (checkpoint_only, relay)
         });
         if matches!(&request.request, mj_core::relay::RelayRequest::Submit { command_id, command: RelayCommand::ClearQueuedPrompts } if command_id == "discard-before-ready")
         {
@@ -244,7 +270,7 @@ impl LatchRelayState {
                 "checkpoint submitted before current ACP startup finished"
             );
         }
-        if std::env::var("MJ_TEST_QUOTA_BARRIER_RACE").as_deref() == Ok("1") {
+        if cfg.quota_barrier_race {
             if matches!(
                 &request.request,
                 mj_core::relay::RelayRequest::Submit {
@@ -333,15 +359,12 @@ impl LatchRelayState {
                 None => {}
             }
         }
-        if std::env::var_os(LATCH_RECORD_SUBAGENT_ADMISSION).is_some()
+        if cfg.record_subagent_admission
             && let mj_core::relay::RelayRequest::SetSubagentAdmission { open } = &request.request
         {
             record_test_subagent_admission(Path::new(&root), *open);
             let marker = Path::new(&root).join("drop-admission-close-reply-once");
-            if !open
-                && std::env::var_os(LATCH_DROP_ADMISSION_CLOSE_REPLY).is_some()
-                && !marker.exists()
-            {
+            if !open && cfg.drop_admission_close_reply && !marker.exists() {
                 std::fs::write(marker, b"dropped").expect("record the dropped close reply");
                 return LatchFrameOutcome::Break;
             }
@@ -877,11 +900,13 @@ pub fn serve_latch_relay() {
     #[cfg(not(unix))]
     {
         let mut recorded_start = false;
-        let mut state = LatchRelayState::from_env(root.clone());
+        let cfg = StandInPeerConfig::from_env();
+        let ready_at = Instant::now() + Duration::from_millis(cfg.startup_delay_ms);
+        let mut state = LatchRelayState::new(root.clone());
         while let Some(request) =
             mj_core::relay::read_relay_frame(&mut reader).expect("read a relay request")
         {
-            let max_protocol = latch_max_protocol();
+            let max_protocol = cfg.max_protocol;
             if handle_pre_relay_request(&root, &request, max_protocol, &mut writer) {
                 continue;
             }
@@ -889,7 +914,7 @@ pub fn serve_latch_relay() {
                 recorded_start = true;
                 record_latch_relay_start();
             }
-            match state.handle_relay_request(request, max_protocol, &mut writer) {
+            match state.handle_relay_request(request, &cfg, ready_at, &mut writer) {
                 LatchFrameOutcome::Continue => {}
                 LatchFrameOutcome::Break => break,
                 LatchFrameOutcome::ExitAfterFlush => {
@@ -923,19 +948,24 @@ fn record_latch_relay_start() {
 
 #[cfg(unix)]
 fn run_latch_relay_daemon(root: PathBuf) {
-    use std::io::BufReader;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Condvar, Mutex};
 
+    struct DaemonPeers {
+        active: usize,
+        seen_any: bool,
+        shutting_down: bool,
+    }
     struct PeerGuard {
-        peers: Arc<(Mutex<(usize, bool)>, Condvar)>,
+        peers: Arc<(Mutex<DaemonPeers>, Condvar)>,
     }
     impl Drop for PeerGuard {
         fn drop(&mut self) {
             let (guard, cv) = &*self.peers;
             let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
-            status.0 = status.0.saturating_sub(1);
-            if status.0 == 0 {
+            status.active -= 1;
+            if status.active == 0 {
                 cv.notify_all();
             }
         }
@@ -968,8 +998,15 @@ fn run_latch_relay_daemon(root: PathBuf) {
     }
     let _ = std::fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path).expect("bind stand-in relay socket");
-    let state = Arc::new(Mutex::new(LatchRelayState::from_env(root)));
-    let peers = Arc::new((Mutex::new((0usize, false)), Condvar::new()));
+    let state = Arc::new(Mutex::new(LatchRelayState::new(root)));
+    let peers = Arc::new((
+        Mutex::new(DaemonPeers {
+            active: 0,
+            seen_any: false,
+            shutting_down: false,
+        }),
+        Condvar::new(),
+    ));
     let accept_state = Arc::clone(&state);
     let accept_peers = Arc::clone(&peers);
     std::thread::spawn(move || {
@@ -980,26 +1017,56 @@ fn run_latch_relay_daemon(root: PathBuf) {
             {
                 let (guard, _) = &*peers;
                 let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
-                status.0 += 1;
-                status.1 = true;
+                if status.shutting_down {
+                    drop(stream);
+                    break;
+                }
+                status.active += 1;
             }
             std::thread::spawn(move || {
-                let _peer_guard = PeerGuard { peers };
+                let peer_guard = PeerGuard { peers };
                 let Ok(mut peer_writer) = stream.try_clone() else {
                     return;
                 };
                 let mut peer_reader = BufReader::new(stream);
+                let mut line = String::new();
+                if peer_reader
+                    .read_line(&mut line)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .is_none()
+                {
+                    return;
+                }
+                let Ok(peer_cfg) = serde_json::from_str::<StandInPeerConfig>(&line) else {
+                    return;
+                };
+                {
+                    let (guard, _) = &*peer_guard.peers;
+                    let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
+                    if status.shutting_down {
+                        return;
+                    }
+                    status.seen_any = true;
+                }
+                let ready_at = Instant::now() + Duration::from_millis(peer_cfg.startup_delay_ms);
+                if peer_writer
+                    .write_all(b"OK\n")
+                    .and_then(|()| peer_writer.flush())
+                    .is_err()
+                {
+                    return;
+                }
                 while let Ok(Some(peer_req)) = mj_core::relay::read_relay_frame(&mut peer_reader) {
-                    let peer_max = latch_max_protocol();
                     let outcome = state
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .handle_relay_request(peer_req, peer_max, &mut peer_writer);
+                        .handle_relay_request(peer_req, &peer_cfg, ready_at, &mut peer_writer);
                     match outcome {
                         LatchFrameOutcome::Continue => {}
                         LatchFrameOutcome::Break => break,
                         LatchFrameOutcome::ExitAfterFlush => {
-                            if let Some(relay) = state
+                            if let Some((_, relay)) = state
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .relay
@@ -1010,7 +1077,7 @@ fn run_latch_relay_daemon(root: PathBuf) {
                             break;
                         }
                         LatchFrameOutcome::StallAndExit => {
-                            if let Some(relay) = state
+                            if let Some((_, relay)) = state
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .relay
@@ -1031,10 +1098,9 @@ fn run_latch_relay_daemon(root: PathBuf) {
     let started = Instant::now();
     let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if status.1 && status.0 == 0 {
-            break;
-        }
-        if !status.1 && started.elapsed() >= Duration::from_secs(10) {
+        if status.active == 0 && (status.seen_any || started.elapsed() >= Duration::from_secs(10)) {
+            status.shutting_down = true;
+            let _ = std::fs::remove_file(&sock_path);
             break;
         }
         let (next, _) = cv
@@ -1042,14 +1108,23 @@ fn run_latch_relay_daemon(root: PathBuf) {
             .unwrap_or_else(|e| e.into_inner());
         status = next;
     }
-    let _ = std::fs::remove_file(&sock_path);
-    state.lock().unwrap_or_else(|e| e.into_inner()).relay.take();
+    drop(status);
+    if let Some((_, mut relay)) = state.lock().unwrap_or_else(|e| e.into_inner()).relay.take() {
+        let _ = relay.flush_for_clean_shutdown();
+    }
     drop(lock);
     std::process::exit(0);
 }
 
 #[cfg(unix)]
-fn connect_latch_relay_daemon(root: &Path) -> std::os::unix::net::UnixStream {
+fn connect_latch_relay_daemon(
+    root: &Path,
+    config: &StandInPeerConfig,
+) -> (
+    std::io::BufReader<std::os::unix::net::UnixStream>,
+    std::os::unix::net::UnixStream,
+) {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
@@ -1059,7 +1134,18 @@ fn connect_latch_relay_daemon(root: &Path) -> std::os::unix::net::UnixStream {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if let Ok(stream) = UnixStream::connect(&sock_path) {
-            return stream;
+            let mut peer_writer = stream.try_clone().expect("clone stand-in proxy stream");
+            let mut peer_reader = BufReader::new(stream);
+            let mut line = String::new();
+            if serde_json::to_writer(&mut peer_writer, config).is_ok()
+                && peer_writer.write_all(b"\n").is_ok()
+                && peer_writer.flush().is_ok()
+                && peer_reader.read_line(&mut line).is_ok()
+                && line.trim_end() == "OK"
+            {
+                return (peer_reader, peer_writer);
+            }
+            spawned = false;
         }
         if !spawned {
             spawned = true;
@@ -1097,6 +1183,7 @@ fn serve_latch_relay_unix(
     use std::os::unix::net::UnixStream;
 
     let mut proxy: Option<(BufReader<UnixStream>, UnixStream)> = None;
+    let config = StandInPeerConfig::from_env();
     while let Some(request) =
         mj_core::relay::read_relay_frame(reader).expect("read a relay request")
     {
@@ -1110,9 +1197,7 @@ fn serve_latch_relay_unix(
 
         let (proxy_reader, proxy_writer) = proxy.get_or_insert_with(|| {
             record_latch_relay_start();
-            let stream = connect_latch_relay_daemon(&root);
-            let peer_writer = stream.try_clone().expect("clone stand-in proxy stream");
-            (BufReader::new(stream), peer_writer)
+            connect_latch_relay_daemon(&root, &config)
         });
         if serde_json::to_writer(&mut *proxy_writer, &request).is_err()
             || proxy_writer.write_all(b"\n").is_err()
