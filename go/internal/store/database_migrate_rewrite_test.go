@@ -795,7 +795,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 		if ssh.SSH.IdentityFile == nil || !core.PathEqual(*ssh.SSH.IdentityFile, filepath.Join(spec.NewHome, ".ssh/remote-key")) {
 			t.Fatalf("%s identity %v", what, ssh.SSH.IdentityFile)
 		}
-		if ssh.SSH.ExtraArgs[2] != filepath.Join(spec.NewHome, ".ssh/remote-extra") {
+		if ssh.SSH.ExtraArgs[2] != filepath.Join(spec.NewHome, ".ssh", "remote-extra") {
 			t.Fatalf("%s args %q", what, ssh.SSH.ExtraArgs)
 		}
 	}
@@ -815,7 +815,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if !strings.Contains(remoteSSH.SSH.ExtraArgs[0], spec.NewConfigRoot) {
 		t.Fatal(remoteSSH.SSH.ExtraArgs[0])
 	}
-	if remoteSSH.SSH.ExtraArgs[2] != filepath.Join(spec.NewHome, ".ssh/remote-extra") {
+	if remoteSSH.SSH.ExtraArgs[2] != filepath.Join(spec.NewHome, ".ssh", "remote-extra") {
 		t.Fatal(remoteSSH.SSH.ExtraArgs[2])
 	}
 	var ownerPid *int64
@@ -831,7 +831,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if key := rewrittenOp.GrantedKeys[0].PrivateKeyPath; key == nil || !core.PathEqual(*key, filepath.Join(spec.OldHome, ".ssh/grant")) {
 		t.Fatalf("%v", key)
 	}
-	if arg := rewrittenOp.GrantedKeys[0].SSHTarget.SSHArgs[0]; arg != "-i"+filepath.Join(spec.NewHome, ".ssh/grant-extra") {
+	if arg := rewrittenOp.GrantedKeys[0].SSHTarget.SSHArgs[0]; arg != "-i"+filepath.Join(spec.NewHome, ".ssh", "grant-extra") {
 		t.Fatal(arg)
 	}
 	newArchive := filepath.Join(spec.NewDataRoot, "sessions/archive.hel.zip")
@@ -869,7 +869,16 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if !core.PathEqual(retained.Checkpoint.ArchivePath, newArchive) {
 		t.Fatal(retained.Checkpoint.ArchivePath)
 	}
-	if cache := rewriteTestText(t, connection, "SELECT host FROM host_snapshot_cache"); !strings.Contains(cache, filepath.Join(spec.NewHome, ".ssh/cache-key")) {
+	// The key is JSON, which escapes a Windows path's separators, so the
+	// argument is compared after decoding rather than searched as text.
+	cache := rewriteTestText(t, connection, "SELECT host FROM host_snapshot_cache")
+	encodedTarget, ok := strings.CutPrefix(cache, "ssh:")
+	if !ok {
+		t.Fatal(cache)
+	}
+	var cached core.SshTarget
+	schemaTestMust(t, json.Unmarshal([]byte(encodedTarget), &cached))
+	if cached.SSHArgs[1] != filepath.Join(spec.NewHome, ".ssh", "cache-key") {
 		t.Fatal(cache)
 	}
 	rows, err := connection.Query("SELECT host,cpus FROM host_container_sizes ORDER BY host")
