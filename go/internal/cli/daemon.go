@@ -220,6 +220,18 @@ type sharedStartGuard struct {
 	lock *core.FileLock
 }
 
+// startLockHeld is proof that the startup lock is held for the duration of
+// an operation. Rust ties it to the guard's lifetime; Go cannot, so it is a
+// token every holder of the lock passes along.
+type startLockHeld struct{}
+
+// heldStartLock is the proof for a guard this process holds.
+func heldStartLock(*daemonStartGuard) startLockHeld { return startLockHeld{} }
+
+// startLockAlreadyHeld is the proof for the migration receiver, which owns
+// the real lock until its callback returns.
+func startLockAlreadyHeld() startLockHeld { return startLockHeld{} }
+
 // release is Rust's Drop of the guard: the lock is given up and its file
 // closed.
 func (g *daemonStartGuard) release() {
@@ -413,10 +425,17 @@ func connectOrStartLocal(ctx context.Context) (*client.DaemonClient, error) {
 // again. The guard is taken only so the requirement is visible at every call
 // site.
 func connectOrStartHolding(ctx context.Context, startup *daemonStartGuard) (*client.DaemonClient, error) {
-	return connectOrStartPrepared(ctx, startup, &preparedDaemonLaunch{})
+	return connectOrStartPrepared(ctx, heldStartLock(startup), &preparedDaemonLaunch{})
 }
 
-func connectOrStartPrepared(ctx context.Context, startup *daemonStartGuard, launch *preparedDaemonLaunch) (*client.DaemonClient, error) {
+// connectOrStartWithHeldStartLock is for the migration receiver, which holds
+// this instance's exclusive start lock across publication and this call. The
+// lock is owned by the receiver, not this guard.
+func connectOrStartWithHeldStartLock(ctx context.Context) (*client.DaemonClient, error) {
+	return connectOrStartPrepared(ctx, startLockAlreadyHeld(), &preparedDaemonLaunch{})
+}
+
+func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *preparedDaemonLaunch) (*client.DaemonClient, error) {
 	if err := maybeReplaceStaleDevelopmentDaemon(ctx, startup, launch); err != nil {
 		return nil, err
 	}
@@ -1501,7 +1520,7 @@ type preparedDaemon struct {
 // report that none is running yet. A recorded daemon that does not answer is
 // waited for until it answers or provably exits; starting another beside it
 // could leave two daemons serving one instance.
-func prepareExistingDaemon(ctx context.Context, startup *daemonStartGuard, prepared *preparedDaemonLaunch) (preparedDaemon, error) {
+func prepareExistingDaemon(ctx context.Context, startup startLockHeld, prepared *preparedDaemonLaunch) (preparedDaemon, error) {
 	asked := time.Now()
 	noticeAt := asked.Add(startNoticeDelay)
 	for {
@@ -1714,7 +1733,8 @@ func stopInstance(ctx context.Context, force bool) (bool, error) {
 
 // stopInstanceHolding is stopInstance for a caller that already holds the
 // startup lock and needs it held after the stop, as `mj daemon fence` does.
-func stopInstanceHolding(ctx context.Context, startup *daemonStartGuard, force bool) (bool, error) {
+func stopInstanceHolding(ctx context.Context, guard *daemonStartGuard, force bool) (bool, error) {
+	startup := heldStartLock(guard)
 	fallback := stopFallbackGraceful
 	if force {
 		fallback = stopFallbackForce
@@ -1765,7 +1785,7 @@ func clearUnreadableContainerOwner() error {
 	return nil
 }
 
-func stopPendingContainer(ctx context.Context, startup *daemonStartGuard, record *client.ContainerDaemonRecord, force bool) (bool, error) {
+func stopPendingContainer(ctx context.Context, startup startLockHeld, record *client.ContainerDaemonRecord, force bool) (bool, error) {
 	status := probeContainerDaemon(ctx, record.Runtime, record.ContainerID)
 	switch {
 	case status.kind == containerDaemonExited && !status.containerRunning:
@@ -1817,6 +1837,7 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 		return RestartedDaemon{}, err
 	}
 	defer startup.release()
+	held := heldStartLock(startup)
 	prepared := &preparedDaemonLaunch{}
 	for attempt := 1; attempt <= restartAttempts; attempt++ {
 		if err := prepared.resolve(ctx, hostDaemonLoginEnvironment); err != nil {
@@ -1848,17 +1869,17 @@ func RestartDaemon(ctx context.Context) (RestartedDaemon, error) {
 						"restart` from the daemon's build, or run `mj daemon stop` first to "+
 						"start this older build instead."))
 			}
-			if err := ensureContainerOwnerRecorded(ctx, startup, &metadata, &identity.Placement); err != nil {
+			if err := ensureContainerOwnerRecorded(ctx, held, &metadata, &identity.Placement); err != nil {
 				return RestartedDaemon{}, err
 			}
 			// Keep restart's ability to stop an unresponsive tracked daemon.
 			// Clearing an untracked container record requires explicit stop
 			// --force.
-			if _, err := stopDaemon(ctx, startup, &metadata, stopFallbackRestart); err != nil {
+			if _, err := stopDaemon(ctx, held, &metadata, stopFallbackRestart); err != nil {
 				return RestartedDaemon{}, err
 			}
 		}
-		daemon, err := connectOrStartPrepared(ctx, startup, prepared)
+		daemon, err := connectOrStartPrepared(ctx, held, prepared)
 		if err != nil {
 			return RestartedDaemon{}, err
 		}
@@ -2297,7 +2318,7 @@ func developmentWorkersChangedSince(
 	return false, nil
 }
 
-func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup *daemonStartGuard, prepared *preparedDaemonLaunch) error {
+func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup startLockHeld, prepared *preparedDaemonLaunch) error {
 	if _, set := os.LookupEnv(devRestartStaleDaemonEnv); !set {
 		return nil
 	}
@@ -2357,11 +2378,11 @@ func maybeReplaceStaleDevelopmentDaemon(ctx context.Context, startup *daemonStar
 // replaceDaemon hands the daemon off to this build. Automatic upgrades have
 // no authority to cancel work, even when a daemon is slow or temporarily
 // unreachable. Explicit restart uses stopDaemon.
-func replaceDaemon(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch) error {
+func replaceDaemon(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch) error {
 	return replaceDaemonWithResolver(ctx, startup, metadata, placement, prepared, hostDaemonLoginEnvironment)
 }
 
-func replaceDaemonWithResolver(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch, discover hostLoginDiscovery) error {
+func replaceDaemonWithResolver(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, placement *client.DaemonPlacement, prepared *preparedDaemonLaunch, discover hostLoginDiscovery) error {
 	if err := core.EnsureMayControlStore(core.CurrentDataLayout().Root(),
 		fmt.Sprintf("replace Mjolnir daemon %d (build %s)", metadata.Pid, metadata.BuildVersion)); err != nil {
 		return err
@@ -2737,7 +2758,7 @@ func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata) []str
 	return nil
 }
 
-func ensureContainerOwnerRecorded(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, placement *client.DaemonPlacement) error {
+func ensureContainerOwnerRecorded(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, placement *client.DaemonPlacement) error {
 	if metadata.Pid != 0 {
 		return nil
 	}
@@ -2891,7 +2912,7 @@ func unfenceStore(ctx context.Context) (*store.StoreFenceRecord, error) {
 	return store.UnfenceConfiguredStore()
 }
 
-func stopDaemon(ctx context.Context, startup *daemonStartGuard, metadata *client.DaemonMetadata, fallback stopFallback) (bool, error) {
+func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.DaemonMetadata, fallback stopFallback) (bool, error) {
 	answering := false
 	attempt := func() error {
 		daemon, err := client.DaemonClientConnect(ctx, *metadata)

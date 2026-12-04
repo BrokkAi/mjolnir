@@ -61,6 +61,17 @@ type commandDaemonRun struct{}
 // commandDaemonWaitExit is the hidden `mj daemon-wait-exit`.
 type commandDaemonWaitExit struct{ args daemonWaitExitArgs }
 
+// commandMigrate is `mj migrate`: move this Mjolnir store to another Unix
+// host.
+type commandMigrate struct{ args migrateArgs }
+
+// commandMigrateReceive is the hidden `mj migrate-receive`, the receiving
+// side of `mj migrate`.
+type commandMigrateReceive struct{ args migrateReceiveArgs }
+
+// commandMigratePin is the hidden `mj migrate-pin`.
+type commandMigratePin struct{ args migratePinArgs }
+
 // commandAcp is `mj acp`: serve the Agent Client Protocol on standard input
 // and output.
 type commandAcp struct{ args acpArgs }
@@ -228,6 +239,9 @@ func (commandWorkspaces) isCommand()       {}
 func (commandDaemon) isCommand()           {}
 func (commandDaemonRun) isCommand()        {}
 func (commandDaemonWaitExit) isCommand()   {}
+func (commandMigrate) isCommand()          {}
+func (commandMigrateReceive) isCommand()   {}
+func (commandMigratePin) isCommand()       {}
 func (commandAcp) isCommand()              {}
 func (commandDoctor) isCommand()           {}
 func (commandEc2) isCommand()              {}
@@ -387,6 +401,23 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	waitExitCmd.Hidden = true
 	add(waitExitCmd)
 	bindDaemonWaitExit(&waitExit, waitExitCmd, func() error { return done(commandDaemonWaitExit{waitExit})() })
+
+	var migrate migrateArgs
+	migrateCmd := subcommand("migrate", "Move this Mjolnir store to another Unix host")
+	add(migrateCmd)
+	migrate.bind(migrateCmd, func() error { return done(commandMigrate{migrate})() })
+
+	var migrateReceive migrateReceiveArgs
+	migrateReceiveCmd := subcommand("migrate-receive", "")
+	migrateReceiveCmd.Hidden = true
+	add(migrateReceiveCmd)
+	migrateReceive.bind(migrateReceiveCmd, func() error { return done(commandMigrateReceive{migrateReceive})() })
+
+	var migratePin migratePinArgs
+	migratePinCmd := subcommand("migrate-pin", "")
+	migratePinCmd.Hidden = true
+	add(migratePinCmd)
+	migratePin.bind(migratePinCmd, func() error { return done(commandMigratePin{migratePin})() })
 
 	var acp acpArgs
 	acpCmd := subcommand("acp", "Serve the Agent Client Protocol on standard input and output, running each session it creates through this daemon")

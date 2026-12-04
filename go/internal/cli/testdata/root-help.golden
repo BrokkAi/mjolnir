@@ -8,6 +8,7 @@ Commands:
   simple             Open a minimal local session with direct Ctrl-key commands
   workspaces         Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal
   daemon             Inspect or control the persistent per-user daemon
+  migrate            Move this Mjolnir store to another Unix host
   acp                Serve the Agent Client Protocol on standard input and output, running each session it creates through this daemon
   doctor             Diagnose platform and configuration prerequisites
   ec2                Create, list, or destroy persistent EC2 hosts with rootless Podman
