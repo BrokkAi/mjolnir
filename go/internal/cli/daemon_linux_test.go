@@ -310,7 +310,9 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	var wantEnvironment []string
+	// The OOM policy, which this launch asked for, comes right after the
+	// service type, as Rust adds it.
+	wantEnvironment := []string{"-p", "OOMPolicy=continue"}
 	for _, name := range names {
 		wantEnvironment = append(wantEnvironment, "--setenv="+name)
 	}

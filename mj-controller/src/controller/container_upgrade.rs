@@ -195,7 +195,12 @@ impl Controller {
             .get(session_id)
             .context("session missing")?
             .clone();
-        let source = super::resume::select_restore_source(&record, &self.config)?;
+        let source = super::resume::select_restore_source(
+            &record,
+            &self.config,
+            super::resume::RestoreScope::FullRestore,
+        )?
+        .into_source()?;
         if let super::resume::RestoreSource::LegacyArchive(checkpoint) = &source {
             super::resume::verify_resume_checkpoint(session_id, checkpoint)?;
         }
@@ -310,10 +315,16 @@ impl Controller {
                 "retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept"
             );
             match super::environment::classify_resume_environment(self, session_id, executor) {
-                super::environment::ResumeEnvironment::CheckoutMissing => self
-                    .recover_missing_checkout(session_id, discard_queue, executor)
-                    .await
-                    .map(|_| ()),
+                super::environment::ResumeEnvironment::CheckoutMissing => {
+                    let selection = super::resume::select_restore_source(
+                        &record,
+                        &self.config,
+                        super::resume::RestoreScope::GitOnly,
+                    )?;
+                    self.recover_missing_checkout(session_id, discard_queue, executor, &selection)
+                        .await
+                        .map(|_| ())
+                }
                 super::environment::ResumeEnvironment::WorkerMissing
                     if record.native_session_id.is_none() =>
                 {
