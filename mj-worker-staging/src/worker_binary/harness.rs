@@ -205,10 +205,9 @@ fn profile_configuration_entries(harness: HarnessKind) -> Vec<(&'static str, boo
             ("antigravity-cli/settings.json", false),
             ("config/projects/default-cli-project.json", false),
         ],
-        // DSH owns its native home, but a session starts with only the
-        // generated instructions and inert skills tree below. Its API key is
-        // resolved into the launch environment, not copied from DSH's store.
-        mj_core::config::HarnessKind::Dsh => &[],
+        // Stage only the SDK composition patch, never sessions or credentials.
+        // Mjolnir owns the separate home-level patch for subagent policy.
+        mj_core::config::HarnessKind::Dsh => &[("dsh-home/profiles/sdk/cordis.patch.yml", false)],
         mj_core::config::HarnessKind::Mcode => &[],
     };
     harness_files
