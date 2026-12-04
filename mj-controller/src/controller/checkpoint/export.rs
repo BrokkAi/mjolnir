@@ -1110,7 +1110,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let guard = runtime.block_on(slot.checkpoint());
         let prepared = controller
-            .prepare_mirror_archive(&record, &selected, &guard)
+            .prepare_mirror_archive(&record, &selected, false, &guard)
             .unwrap();
         let workspace = fixture.temp.path().join("partial-restore");
         std::fs::create_dir(&workspace).unwrap();

@@ -3089,7 +3089,9 @@ impl Controller {
                     selection.archive.take().context("selected archive was not verified")?
                 }
                 RestoreSource::Mirror(generation) => {
-                    let prepared = self.prepare_mirror_archive(&previous, &selection, &sync_exclusion)?;
+                    let converting_raw = matches!(self.state.checkout(session_id)?.effective(), mj_core::state::Checkout::Attached { .. })
+                        && self.config.targets.get(target_id).is_some_and(|target| !mj_core::config::is_bare_project_target(target));
+                    let prepared = self.prepare_mirror_archive(&previous, &selection, converting_raw, &sync_exclusion)?;
                     let metadata = mj_core::state::CheckpointMetadata { archive_path: prepared.archive.path.clone(), sha256: prepared.archive.sha256.clone(), created_at: generation.published_at.clone(), event_frontier: prepared.frontier };
                     let verified = verify_resume_checkpoint(session_id, &metadata)?;
                     mirror_mailbox = Some((prepared.mailbox, prepared.worker_fields_ordinal));

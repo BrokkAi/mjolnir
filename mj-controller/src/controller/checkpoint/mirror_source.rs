@@ -86,6 +86,7 @@ impl Controller {
         &self,
         record: &SessionRecord,
         selection: &crate::controller::resume::RestoreSelection,
+        converting_raw: bool,
         _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<PreparedMirrorArchive> {
         let crate::controller::resume::RestoreSource::Mirror(generation) = &selection.source else {
@@ -124,7 +125,8 @@ impl Controller {
             target_kind: "mirror".into(),
             details: Default::default(),
         };
-        let mapped_primary = if primary == super::HOST_CHECKOUT_REPOSITORY
+        let mapped_primary = if converting_raw
+            && primary == super::HOST_CHECKOUT_REPOSITORY
             && !super::layout::is_plain_project_directory(record)
         {
             record

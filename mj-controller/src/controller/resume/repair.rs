@@ -420,7 +420,7 @@ mod mirror_tests {
             .unwrap()
             .block_on(slot.checkpoint());
         let prepared = controller
-            .prepare_mirror_archive(&session, &selection, &guard)
+            .prepare_mirror_archive(&session, &selection, false, &guard)
             .unwrap();
         let workspace = temp.path().join("partial-workspace");
         std::fs::create_dir(&workspace).unwrap();

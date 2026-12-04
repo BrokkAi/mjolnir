@@ -5844,7 +5844,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
             let slot = gate.project_memory_sync_slot(&id);
             let guard = slot.checkpoint().await;
             controller
-                .prepare_mirror_archive(&controller.state.sessions[&id], &selection, &guard)
+                .prepare_mirror_archive(&controller.state.sessions[&id], &selection, true, &guard)
                 .unwrap()
         },
     ));
