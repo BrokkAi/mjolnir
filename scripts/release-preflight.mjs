@@ -133,6 +133,14 @@ const ghcrManifest = async (ref, token, accept = 'application/vnd.oci.image.inde
     headers: { authorization: `Bearer ${token}`, accept },
   });
 }
+const ghcrManifestDigest = async (imageTag) => {
+  const token = await ghcrToken();
+  const response = await ghcrManifest(imageTag, token);
+  assert.equal(response.status, 200, `GHCR image tag ${imageTag} is missing`);
+  const digest = response.headers.get('docker-content-digest');
+  assert.match(digest || '', /^sha256:[a-f0-9]{64}$/, `GHCR image tag ${imageTag} has no manifest digest`);
+  return digest;
+}
 const ghcrRevisions = async (imageTag) => {
   const token = await ghcrToken();
   const indexResponse = await ghcrManifest(imageTag, token);
@@ -372,10 +380,13 @@ const verifyVersion = async () => {
     console.log(`version: ${pkg}@${version} is unused on npm`);
   } else if (kind === 'container-image') {
     const token = await ghcrToken();
-    const imageResponse = await ghcrManifest(version, token);
-    assert.equal(imageResponse.status, 404, `ghcr.io/brokkai/mjolnir/daemon:${version} already exists`);
-    await imageResponse.body?.cancel();
-    console.log(`version: ghcr.io/brokkai/mjolnir/daemon:${version} is unused`);
+    const commitTag = `sha-${commit.slice(0, 7)}`;
+    for (const imageTag of [version, commitTag]) {
+      const imageResponse = await ghcrManifest(imageTag, token);
+      assert.equal(imageResponse.status, 404, `ghcr.io/brokkai/mjolnir/daemon:${imageTag} already exists`);
+      await imageResponse.body?.cancel();
+    }
+    console.log(`version: ghcr.io/brokkai/mjolnir/daemon:${version} and :${commitTag} are unused`);
   } else if (kind === 'homebrew') {
     assert.doesNotMatch(homebrewFormula(), new RegExp(`^  version "${version.replaceAll('.', '\\.')}"$`, 'm'), `Homebrew formula already contains ${version}`);
     console.log(`version: Homebrew formula does not contain ${version}`);
@@ -403,8 +414,10 @@ const verifyAuthorization = async () => {
     }
     assertGitHubJob(evidence.github_release_run_id, 'Publish daemon image / Build amd64');
     assertGitHubJob(evidence.github_release_run_id, 'Publish daemon image / Build arm64');
-    const revisions = await ghcrRevisions('2.81.1');
-    assert.ok(revisions.length >= 2 && revisions.every(revision => revision === plan.previous_release_commit), 'GHCR v2.81.1 was not published from the previous release commit');
+    for (const imageTag of ['2.81.1', `sha-${plan.previous_release_commit.slice(0, 7)}`]) {
+      const revisions = await ghcrRevisions(imageTag);
+      assert.ok(revisions.length >= 2 && revisions.every(revision => revision === plan.previous_release_commit), `GHCR ${imageTag} was not published from the previous release commit`);
+    }
     assert.match(publishImageWorkflow, /permissions:\n  contents: read\n  packages: write/);
     console.log('authorization: the configured GitHub token built and published both GHCR v2.81.1 architectures from the previous release commit, and the current image workflow has packages:write');
   } else if (kind === 'crates.io') {
@@ -535,6 +548,10 @@ const npmPublished = async () => {
 }
 
 const imagePublished = async () => {
+  const commitTag = `sha-${commit.slice(0, 7)}`;
+  const versionDigest = await ghcrManifestDigest(version);
+  const commitDigest = await ghcrManifestDigest(commitTag);
+  assert.equal(commitDigest, versionDigest, 'version and commit image tags resolve to different manifests');
   const revisions = await ghcrRevisions(version);
   assert.ok(revisions.length >= 2, 'release image has fewer than two architectures');
   assert.ok(revisions.every(revision => revision === commit), 'release image labels do not identify RELEASE_COMMIT');
