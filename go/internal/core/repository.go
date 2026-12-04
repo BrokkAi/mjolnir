@@ -47,7 +47,7 @@ func (s ProjectBundleSnapshot) MarshalJSON() ([]byte, error) {
 		slices.Sort(plain)
 		plain = slices.Compact(plain)
 	}
-	return marshalSerdeJSON(struct {
+	return SerdeJSON(struct {
 		Bundle           ProjectBundle                 `json:"bundle"`
 		Identities       map[string]RepositoryIdentity `json:"identities"`
 		NetworkSources   map[string]NetworkGitSource   `json:"network_sources"`
@@ -139,7 +139,7 @@ func (s *ProjectBundleSnapshot) Key() (string, error) {
 		}
 		return strings.Compare(a[1], b[1])
 	})
-	encoded, err := marshalSerdeJSON([]any{primary.Key(), members})
+	encoded, err := SerdeJSON([]any{primary.Key(), members})
 	if err != nil {
 		return "", err
 	}
@@ -202,20 +202,20 @@ func (RepositoryIdentityLocal) isRepositoryIdentity()           {}
 func (RepositoryIdentityRemoteDirectory) isRepositoryIdentity() {}
 
 func (i RepositoryIdentityGithub) MarshalJSON() ([]byte, error) {
-	return marshalSerdeJSON(map[string][2]string{"github": {i.Owner, i.Repository}})
+	return SerdeJSON(map[string][2]string{"github": {i.Owner, i.Repository}})
 }
 
 func (i RepositoryIdentityNetwork) MarshalJSON() ([]byte, error) {
-	return marshalSerdeJSON(map[string]string{"network": i.URL})
+	return SerdeJSON(map[string]string{"network": i.URL})
 }
 
 func (i RepositoryIdentityLocal) MarshalJSON() ([]byte, error) {
-	return marshalSerdeJSON(map[string]string{"local": i.Root})
+	return SerdeJSON(map[string]string{"local": i.Root})
 }
 
 func (i RepositoryIdentityRemoteDirectory) MarshalJSON() ([]byte, error) {
 	type wire RepositoryIdentityRemoteDirectory
-	return marshalSerdeJSON(map[string]wire{"remote_directory": wire(i)})
+	return SerdeJSON(map[string]wire{"remote_directory": wire(i)})
 }
 
 // UnmarshalRepositoryIdentity decodes a RepositoryIdentity for other
@@ -339,8 +339,8 @@ func repositoryIdentityAndLabel(source string, shorthand Shorthand) (RepositoryI
 	if remote := ParseGithubRemote(source, shorthand); remote != nil && remote.IsDefaultEndpoint() {
 		label := remote.Owner + "/" + remote.Repository
 		return RepositoryIdentityGithub{
-			Owner:      asciiLowercase(remote.Owner),
-			Repository: asciiLowercase(remote.Repository),
+			Owner:      ASCIILowercase(remote.Owner),
+			Repository: ASCIILowercase(remote.Repository),
 		}, label, true
 	}
 	if ValidateNetworkURL(source) != nil {

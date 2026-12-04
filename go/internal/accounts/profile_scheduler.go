@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -80,7 +81,7 @@ func CandidateQuotaFromReport(report *client.ProfileQuota) CandidateQuota {
 func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness core.HarnessKind, nowSeconds int64) CandidateQuota {
 	var report *client.ProfileQuota
 	if publication != nil {
-		report = schedulingReport(publication, nowSeconds)
+		report = SchedulingReport(publication, nowSeconds)
 	}
 	quota := CandidateQuotaFromReport(report)
 	if quota.Kind == CandidateQuotaUnknown && quota.Billing(harness) == client.QuotaBillingUsage {
@@ -89,7 +90,10 @@ func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness 
 	return quota
 }
 
-func schedulingReport(publication *QuotaReportPublication, nowSeconds int64) *client.ProfileQuota {
+// SchedulingReport is the report scheduling trusts for one publication: a
+// clean latest probe, else a schedulable `last_good` during a transient
+// failure.
+func SchedulingReport(publication *QuotaReportPublication, nowSeconds int64) *client.ProfileQuota {
 	if publication.Report != nil && publication.Report.Error == nil {
 		return publication.Report
 	}
@@ -335,6 +339,10 @@ type SchedulingContext struct {
 	Telemetry     *QuotaTelemetrySnapshot
 	PowerRanking  *PowerRankingSnapshot
 	NowSeconds    int64
+	// SessionID is the session this draw is for, when known. Pinned
+	// sessions resolve their own synthetic reserve group instead of their
+	// role's.
+	SessionID *string
 }
 
 // PlacementDecisionReasonKind is why a draw chose its first candidate.
@@ -353,6 +361,7 @@ type PlacementDecisionReason struct {
 	Kind                 PlacementDecisionReasonKind
 	Sub5hUnsafe          int
 	SubWeeklyUnsafe      int
+	SubCrossRoleReserved int
 	SubExhaustedOrAbsent int
 }
 
@@ -364,8 +373,8 @@ func (r PlacementDecisionReason) String() string {
 	case PlacementDecisionUnknownQuota:
 		return "UnknownQuota"
 	case PlacementDecisionPaidSpill:
-		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_exhausted_or_absent: %d }",
-			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubExhaustedOrAbsent)
+		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_cross_role_reserved: %d, sub_exhausted_or_absent: %d }",
+			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubCrossRoleReserved, r.SubExhaustedOrAbsent)
 	}
 	return "UnsafeSubscriptionFallback"
 }
@@ -426,13 +435,16 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 	}
 	scored := prepareScoredPools(*candidates, ctx)
 	sub5h, subWeekly, availableSubs := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	subCrossRoleReserved := map[string]bool{}
 	for _, pool := range scored {
 		candidate := pool.item.AsScheduledCandidate()
-		switch pool.tier {
-		case 3:
+		switch {
+		case pool.tier == 3:
 			sub5h[candidate.ProfileID] = true
-		case 4:
+		case pool.tier == 4 && !pool.crossRoleReserved:
 			subWeekly[candidate.ProfileID] = true
+		case pool.tier == 4:
+			subCrossRoleReserved[candidate.ProfileID] = true
 		}
 		if pool.tier != 2 && candidate.Quota.Kind == CandidateQuotaSubscription {
 			availableSubs[candidate.ProfileID] = true
@@ -444,6 +456,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			exhausted++
 		}
 	}
+	scored, standby := collapseGooglePools(scored, ctx)
 	// The failing window with the least margin among the unsafe
 	// subscriptions; the first minimum wins, as Iterator::min_by keeps it.
 	type profileFailure struct {
@@ -504,6 +517,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 				Kind:                 PlacementDecisionPaidSpill,
 				Sub5hUnsafe:          len(sub5h),
 				SubWeeklyUnsafe:      len(subWeekly),
+				SubCrossRoleReserved: len(subCrossRoleReserved),
 				SubExhaustedOrAbsent: exhausted,
 			}
 		}
@@ -527,10 +541,11 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			decision.BindingProfile, decision.BindingWindow, decision.BindingRemainingPct = &profile, &kind, &remaining
 		}
 	}
-	ordered := make([]T, 0, len(keyed))
+	ordered := make([]T, 0, len(keyed)+len(standby))
 	for _, entry := range keyed {
 		ordered = append(ordered, entry.pool.item)
 	}
+	ordered = append(ordered, standby...)
 	*candidates = ordered
 	return decision
 }
@@ -547,12 +562,13 @@ func paidCostOrInfinity(cost *float64) float64 {
 // orders surviving pools by tier, descending weight, `ranking_anchor`, and
 // `profile_id`.
 func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) {
-	scored := prepareScoredPools(*candidates, ctx)
-	slices.SortStableFunc(scored, compareScoredPools[T])
-	ordered := make([]T, 0, len(scored))
+	scored, standby := collapseGooglePools(prepareScoredPools(*candidates, ctx), ctx)
+	sortScoredPools(scored)
+	ordered := make([]T, 0, len(scored)+len(standby))
 	for _, pool := range scored {
 		ordered = append(ordered, pool.item)
 	}
+	ordered = append(ordered, standby...)
 	*candidates = ordered
 }
 
@@ -644,6 +660,10 @@ type scoredPool[T ScheduledCandidateRef] struct {
 	paidCostUsd      *float64
 	estimatedCostUsd *float64
 	bindingFailure   *bindingWindowFailure
+	// crossRoleReserved: Tier 4 because a cross-role reserve (not the
+	// role's own weekly runway) pushed this pool below Paid. Counted
+	// separately from weekly-unsafe.
+	crossRoleReserved bool
 }
 
 type windowEval struct {
@@ -939,6 +959,15 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	if !ok {
 		canonicalCategory = category
 	}
+	// Protection is decided once at refresh time and looked up by role,
+	// never inferred from the candidates that survived this draw.
+	candidateModels := make([]string, 0, len(rawCandidates))
+	for _, item := range rawCandidates {
+		candidateModels = append(candidateModels, item.AsScheduledCandidate().Model)
+	}
+	slices.Sort(candidateModels)
+	candidateModels = slices.Compact(candidateModels)
+	callerMembership := ctx.Telemetry.ResolveCallerMembership(canonicalCategory, candidateModels, ctx.SessionID)
 
 	// 1. Price every eligible candidate before pool-first deduplication so
 	//    live cost observations can beat benchmark throughput on paid pools.
@@ -1145,9 +1174,10 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 
 		var (
-			tier           uint8
-			weight         float64
-			bindingFailure *bindingWindowFailure
+			tier              uint8
+			weight            float64
+			bindingFailure    *bindingWindowFailure
+			crossRoleReserved bool
 		)
 		quota := &candidate.Quota
 		switch quota.Kind {
@@ -1199,8 +1229,9 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					priorScale:           priorScale,
 					catStats:             catStats,
 					canonicalCategory:    canonicalCategory,
+					callerMembership:     callerMembership,
 				}
-				tier, weight, bindingFailure = scoring.score(evals)
+				tier, weight, bindingFailure, crossRoleReserved = scoring.score(evals)
 			}
 		}
 
@@ -1215,20 +1246,303 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			estimatedCostUsd = &estimate
 		}
 		scored = append(scored, scoredPool[T]{
-			item:             item,
-			tier:             tier,
-			weight:           weight,
-			isAnchor:         isAnchor,
-			paidCostUsd:      paidCostUsd,
-			estimatedCostUsd: estimatedCostUsd,
-			bindingFailure:   bindingFailure,
+			item:              item,
+			tier:              tier,
+			weight:            weight,
+			isAnchor:          isAnchor,
+			paidCostUsd:       paidCostUsd,
+			estimatedCostUsd:  estimatedCostUsd,
+			bindingFailure:    bindingFailure,
+			crossRoleReserved: crossRoleReserved,
 		})
 	}
 
 	// Deterministic pre-draw order so `units[i]` binds to a stable pool
 	// order.
-	slices.SortStableFunc(scored, compareScoredPools[T])
+	sortScoredPools(scored)
 	return scored
+}
+
+// sortScoredPools is Rust's stable `sort_scored_pools`.
+func sortScoredPools[T ScheduledCandidateRef](scored []scoredPool[T]) {
+	slices.SortStableFunc(scored, compareScoredPools[T])
+}
+
+// googleAccountKey is the physical account key for one Google profile,
+// matching the reserve plan's account grouping when present and falling
+// back to `profile_id`.
+func googleAccountKey(profileID string, reserves *CrossRoleReservePlan) string {
+	// Rust's find_map over the BTreeMap takes the first match in
+	// `(profile_id, scope)` order: no scope first, then scopes ascending.
+	var found *ProfilePoolKey
+	for key := range reserves.ProfileToPool {
+		if key.ProfileID != profileID {
+			continue
+		}
+		if found == nil || cmp.Or(
+			telemetryCompareBool(key.HasModelScope, found.HasModelScope),
+			strings.Compare(key.ModelScope, found.ModelScope),
+		) < 0 {
+			candidate := key
+			found = &candidate
+		}
+	}
+	if found == nil {
+		return profileID
+	}
+	return reserves.ProfileToPool[*found].AccountKey
+}
+
+// googlePoolAtFloor is true when the subscription has no usable headroom
+// above ReserveFloorPct on its applying long window (or short window when no
+// long window applies).
+func googlePoolAtFloor(candidate *ScheduledCandidate, nowSeconds int64) bool {
+	if candidate.Quota.Kind != CandidateQuotaSubscription {
+		return false
+	}
+	evals := evaluateApplyingWindows(candidate.Quota.Windows, candidate.Model, nowSeconds)
+	hasLong := slices.ContainsFunc(evals, func(eval windowEval) bool { return eval.kind == WindowKindLong })
+	return slices.ContainsFunc(evals, func(eval windowEval) bool {
+		return eval.hW <= 0.0 && (!hasLong || eval.kind == WindowKindLong)
+	})
+}
+
+// googleColdStartKey is Rust's `(i64, bool, i64, String)` cold-start
+// drain key.
+type googleColdStartKey struct {
+	minRemMilli   int64
+	unknown       bool
+	earliestReset int64
+	profileID     string
+}
+
+func (k googleColdStartKey) compare(other googleColdStartKey) int {
+	return cmp.Or(
+		cmp.Compare(k.minRemMilli, other.minRemMilli),
+		telemetryCompareBool(k.unknown, other.unknown),
+		cmp.Compare(k.earliestReset, other.earliestReset),
+		strings.Compare(k.profileID, other.profileID),
+	)
+}
+
+// googleColdStartKeyFor is the cold-start drain key when
+// QuotaTelemetrySnapshot.ActiveGoogleProfile is unset (e.g. after daemon
+// restart): finish the most-drained subscription first, preferring known
+// quota over unknown, then earliest reset and `profile_id`.
+func googleColdStartKeyFor(candidate *ScheduledCandidate, nowSeconds int64) googleColdStartKey {
+	minRem := 100.0
+	earliestReset := int64(math.MaxInt64)
+	if candidate.Quota.Kind == CandidateQuotaSubscription {
+		for index := range candidate.Quota.Windows {
+			window := &candidate.Quota.Windows[index]
+			if WindowKindFromWindow(window) != WindowKindLong {
+				continue
+			}
+			elapsed := window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds
+			rem := 100.0
+			if !elapsed {
+				if value, ok := windowRemainingPct(window); ok {
+					rem = value
+				}
+			}
+			minRem = schedulerMin(minRem, rem)
+			if !elapsed && window.ResetsAtEpochSeconds != nil {
+				earliestReset = min(earliestReset, *window.ResetsAtEpochSeconds)
+			}
+		}
+	}
+	return googleColdStartKey{
+		// minRem lies in [0, 100], so the `as i64` cast cannot saturate.
+		minRemMilli:   int64(math.Round(minRem * 1000.0)),
+		unknown:       candidate.Quota.Kind == CandidateQuotaUnknown,
+		earliestReset: earliestReset,
+		profileID:     candidate.ProfileID,
+	}
+}
+
+// collapseGooglePools consumes one Google (Antigravity) subscription at a
+// time until it is gone, while folding the same-tier weight of standby
+// Google subscriptions onto the active one so Google keeps its total pool
+// priority against other providers.
+//
+// Cautious interpretation of Google's TOS against load balancing across
+// multiple subscriptions; hopefully temporary if Google's TOS clarifies.
+//
+// Returns `(active_scored, standby_items)` where active_scored holds at most
+// one Google profile and preserves the deterministic pre-draw order, and
+// standby_items are appended after active_scored only as launch-retry
+// fallbacks.
+func collapseGooglePools[T ScheduledCandidateRef](scored []scoredPool[T], ctx *SchedulingContext) ([]scoredPool[T], []T) {
+	other := make([]scoredPool[T], 0, len(scored))
+	var googleLive, googleSpent []scoredPool[T]
+	for _, pool := range scored {
+		isGoogleSub := pool.item.AsScheduledCandidate().Harness == core.HarnessKindAntigravity && pool.tier != 2
+		switch {
+		case !isGoogleSub:
+			other = append(other, pool)
+		case pool.tier == 4 && googlePoolAtFloor(pool.item.AsScheduledCandidate(), ctx.NowSeconds):
+			// At/below the 1% reserve floor: no usable headroom left, so
+			// another live Google sub can take over. Subscriptions demoted
+			// to Tier 4 only by weekly-runway pacing or cross-role reserves
+			// still have quota left and stay in `live` so we never open a
+			// second Google sub while the first is not gone.
+			googleSpent = append(googleSpent, pool)
+		default:
+			googleLive = append(googleLive, pool)
+		}
+	}
+
+	var standby []T
+	var activeGoogle []scoredPool[T]
+	if len(googleLive) > 0 {
+		activeGoogle = collapseGoogleGroup(googleLive, ctx, &standby)
+		sortScoredPools(googleSpent)
+		for _, pool := range googleSpent {
+			standby = append(standby, pool.item)
+		}
+	} else {
+		activeGoogle = collapseGoogleGroup(googleSpent, ctx, &standby)
+	}
+	other = append(other, activeGoogle...)
+	sortScoredPools(other)
+	return other, standby
+}
+
+func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *SchedulingContext, standby *[]T) []scoredPool[T] {
+	if len(group) <= 1 {
+		return group
+	}
+	reserves := ctx.Telemetry.weeklyReservePlan()
+	accounts := make([]string, len(group))
+	for index, pool := range group {
+		accounts[index] = googleAccountKey(pool.item.AsScheduledCandidate().ProfileID, reserves)
+	}
+
+	// 1. Follow the in-memory store-latched active Google account while it
+	//    remains in this group (resolving through the current reserve plan
+	//    so refreshes never drift keys).
+	// 2. Across a daemon restart (when ActiveGoogleProfile is unset),
+	//    reconstruct the active account from the most recent durable
+	//    placement in Telemetry.RecentPlacements (rebuilt from SQLite on
+	//    startup).
+	// 3. Otherwise fall back to the most-drained account.
+	activeAccount := ""
+	latched := false
+	if profileID := ctx.Telemetry.ActiveGoogleProfile; profileID != nil {
+		if active := googleAccountKey(*profileID, reserves); slices.Contains(accounts, active) {
+			activeAccount, latched = active, true
+		}
+	}
+	if !latched {
+		// Iterator::max_by keeps the last maximum: latest placement first,
+		// then the smallest account key.
+		var bestTs int64
+		for index, pool := range group {
+			placements := ctx.Telemetry.RecentPlacements[pool.item.AsScheduledCandidate().ProfileID]
+			if len(placements) == 0 {
+				continue
+			}
+			latest := placements[0].CreatedAtEpochSeconds
+			for _, placement := range placements[1:] {
+				latest = max(latest, placement.CreatedAtEpochSeconds)
+			}
+			if !latched || cmp.Or(cmp.Compare(latest, bestTs), strings.Compare(activeAccount, accounts[index])) >= 0 {
+				bestTs, activeAccount, latched = latest, accounts[index], true
+			}
+		}
+	}
+	if !latched {
+		// Iterator::min_by_key keeps the first minimum.
+		best := 0
+		bestKey := googleColdStartKeyFor(group[0].item.AsScheduledCandidate(), ctx.NowSeconds)
+		for index := 1; index < len(group); index++ {
+			if key := googleColdStartKeyFor(group[index].item.AsScheduledCandidate(), ctx.NowSeconds); key.compare(bestKey) < 0 {
+				best, bestKey = index, key
+			}
+		}
+		activeAccount = accounts[best]
+	}
+
+	// Within the active physical account, elect one canonical profile so
+	// shared-login aliases also draw from a single profile.
+	activeProfile := ""
+	found := false
+	for index, pool := range group {
+		if accounts[index] != activeAccount {
+			continue
+		}
+		if profileID := pool.item.AsScheduledCandidate().ProfileID; !found || profileID < activeProfile {
+			activeProfile, found = profileID, true
+		}
+	}
+
+	// Deduplicate standby weights per `(tier, binding_scope, account_key)`
+	// so shared-login aliases on the same standby account never
+	// double-count.
+	type standbyKey struct {
+		tier    uint8
+		scope   telemetryScope
+		account string
+	}
+	type standbyWeight struct {
+		weight float64
+		model  string
+	}
+	standbyWeights := map[standbyKey]standbyWeight{}
+	var activePools, standbyPools []scoredPool[T]
+	for index, pool := range group {
+		candidate := pool.item.AsScheduledCandidate()
+		if candidate.ProfileID == activeProfile {
+			activePools = append(activePools, pool)
+			continue
+		}
+		if account := accounts[index]; account != activeAccount {
+			key := standbyKey{pool.tier, telemetryScopeOf(bindingWindowScope(candidate)), account}
+			entry, ok := standbyWeights[key]
+			if !ok {
+				entry = standbyWeight{weight: 0.0, model: candidate.Model}
+			}
+			if pool.weight > entry.weight {
+				entry = standbyWeight{weight: pool.weight, model: candidate.Model}
+			}
+			standbyWeights[key] = entry
+		}
+		standbyPools = append(standbyPools, pool)
+	}
+
+	// Fold each standby account's same-tier weight onto the active
+	// profile's matching scope pool (or same-model pool when plans scope the
+	// same model differently), preserving exact Efraimidis–Spirakis
+	// equivalence: max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2). The folds
+	// run in Rust's BTreeMap key order.
+	keys := slices.SortedFunc(maps.Keys(standbyWeights), func(left, right standbyKey) int {
+		return cmp.Or(
+			cmp.Compare(left.tier, right.tier),
+			telemetryCompareBool(left.scope.present, right.scope.present),
+			strings.Compare(left.scope.scope, right.scope.scope),
+			strings.Compare(left.account, right.account),
+		)
+	})
+	for _, key := range keys {
+		entry := standbyWeights[key]
+		target := slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
+			return pool.tier == key.tier && telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate())) == key.scope
+		})
+		if target < 0 {
+			target = slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
+				return pool.tier == key.tier && pool.item.AsScheduledCandidate().Model == entry.model
+			})
+		}
+		if target >= 0 {
+			activePools[target].weight += entry.weight
+		}
+	}
+
+	sortScoredPools(standbyPools)
+	for _, pool := range standbyPools {
+		*standby = append(*standby, pool.item)
+	}
+	return activePools
 }
 
 // subscriptionScoring holds what scoring a subscription pool reads.
@@ -1242,6 +1556,7 @@ type subscriptionScoring struct {
 	priorScale           float64
 	catStats             CategoryBurnStats
 	canonicalCategory    string
+	callerMembership     RoleReserveMembership
 }
 
 // placementCost is the estimated USD cost of a recent placement: the
@@ -1277,8 +1592,8 @@ func (s *subscriptionScoring) placementCost(placement *RecentPlacement) float64 
 }
 
 // score is the tier and weight of a subscription pool with quota left on
-// every applying window.
-func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure) {
+// every applying window, and whether only a cross-role reserve demoted it.
+func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure, bool) {
 	ctx, candidate, pricing, catStats := s.ctx, s.candidate, s.pricing, s.catStats
 	var baseCapacity float64
 	switch {
@@ -1291,14 +1606,35 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	}
 
 	var uLong, u5h *float64
-	allAboveReserve, fiveHourSafe, weeklySafe := true, true, true
+	allAboveReserve, fiveHourSafe := true, true
+	// Kept apart so a pool demoted earlier for its own runway or floor
+	// never counts as a cross-role spill.
+	unreservedWeeklySafe, crossRoleReserveFailed := true, false
 	var failingTier3, failingTier4 *bindingWindowFailure
 	for _, eval := range evals {
+		isLong := eval.kind == WindowKindLong
+		crossRoleReserve := 0.0
+		if isLong {
+			crossRoleReserve = ctx.Telemetry.CrossRoleReservePct(candidate.ProfileID, eval.modelScope, s.callerMembership)
+		}
+		// Smooth reserve taper: `u_w = h_w / f_w`, so scaling by the
+		// effective headroom over the raw headroom keeps the same pace
+		// fraction while the quadratic weight collapses as unreserved
+		// surplus shrinks.
+		effHW := schedulerMax(eval.remainingPct-ReserveFloorPct-crossRoleReserve, 0.0) / 100.0
+		evUW := eval.uW
+		if crossRoleReserve > 0.0 {
+			if eval.hW > 0.0 {
+				evUW = eval.uW * (effHW / eval.hW)
+			} else {
+				evUW = 0.0
+			}
+		}
 		switch eval.kind {
 		case WindowKindLong:
-			value := eval.uW
+			value := evUW
 			if uLong != nil {
-				value = schedulerMin(*uLong, eval.uW)
+				value = schedulerMin(*uLong, evUW)
 			}
 			uLong = &value
 		case WindowKindShort5h:
@@ -1308,29 +1644,40 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 			}
 			u5h = &value
 		}
-		var runwayMargin *float64
-		if eval.tLeftHours > 0 {
-			telemetry := ctx.Telemetry.WindowTelemetry(candidate.ProfileID, candidate.CacheIdentity, eval.kind, eval.modelScope)
-			v60m := 0.0
-			var secondToLast *int64
-			var ratio *float64
-			if telemetry != nil && !eval.resetElapsed {
-				v60m = telemetry.Trailing60mPctPerHour
-			}
-			if telemetry != nil {
-				secondToLast = telemetry.SecondToLastCleanTs
-				ratio = telemetry.FiveHourToWeeklyRatio
-			}
-			burn := func(usd float64) float64 {
-				return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
-			}
-			reserved := 0.0
-			for _, placement := range ctx.Telemetry.QualifyingPlacements(candidate.ProfileID, secondToLast, eval.cycleStart, ctx.NowSeconds) {
+		telemetry := ctx.Telemetry.WindowTelemetry(candidate.ProfileID, candidate.CacheIdentity, eval.kind, eval.modelScope)
+		v60m := 0.0
+		var secondToLast *int64
+		var ratio *float64
+		if telemetry != nil && !eval.resetElapsed {
+			v60m = telemetry.Trailing60mPctPerHour
+		}
+		if telemetry != nil {
+			secondToLast = telemetry.SecondToLastCleanTs
+			ratio = telemetry.FiveHourToWeeklyRatio
+		}
+		burn := func(usd float64) float64 {
+			return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
+		}
+		// Placements are recorded per profile, but one physical account's
+		// members share a single allowance: a draw on a peer profile spends
+		// the same pool and must be charged to it here. A placement only
+		// spends a scoped window when its recorded model belongs to that
+		// window's scope; without a model it stays conservatively charged.
+		reserved := 0.0
+		for _, member := range ctx.Telemetry.weeklyReservePlan().PoolMemberProfiles(candidate.ProfileID, eval.modelScope) {
+			for _, placement := range ctx.Telemetry.QualifyingPlacements(member, secondToLast, eval.cycleStart, ctx.NowSeconds) {
+				if eval.modelScope != nil && placement.Model != nil && !core.ModelMatchesScope(*placement.Model, *eval.modelScope) {
+					continue
+				}
 				reserved += burn(s.placementCost(placement))
 			}
-			newBurn := burn(s.estimateUsd)
-			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
-			required := v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
+		}
+		newBurn := burn(s.estimateUsd)
+		remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
+		required := 0.0
+		var runwayMargin *float64
+		if eval.tLeftHours > 0 {
+			required = v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
 			margin := remEff - required
 			runwayMargin = &margin
 			if margin < 0 {
@@ -1340,9 +1687,17 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 					fiveHourSafe = false
 					recordBindingFailure(&failingTier3, failure)
 				case WindowKindLong:
-					weeklySafe = false
+					unreservedWeeklySafe = false
 					recordBindingFailure(&failingTier4, failure)
 				}
+			}
+		}
+		if isLong {
+			effAboveReserve := eval.remainingPct-ReserveFloorPct-crossRoleReserve > 0.0
+			margin := remEff - crossRoleReserve - required
+			if crossRoleReserve > 0.0 && (!effAboveReserve || margin < 0.0) {
+				crossRoleReserveFailed = true
+				recordBindingFailure(&failingTier4, bindingWindowFailure{kind: eval.kind, remainingPct: eval.remainingPct, marginPct: margin})
 			}
 		}
 		if eval.hW <= 0 {
@@ -1368,17 +1723,23 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	}
 	weight = schedulerMax(weight, schedulerMinPositive)
 
+	// A pool is a cross-role spill only when the reserve is what demoted
+	// it: it must sit above the floor and pass its own weekly runway
+	// unaided.
+	weeklySafe := unreservedWeeklySafe && !crossRoleReserveFailed
+	crossRoleReserved := allAboveReserve && unreservedWeeklySafe && crossRoleReserveFailed
 	// Tier 2 (unified paid) intentionally precedes tier 3/4 single-task
 	// runway-unsafe and 1%-floor subscriptions so bursts spill before
-	// stranding turns (distinct from any deferred multi-day cross-role
-	// reserve).
+	// stranding turns. A pool whose only failure is the cross-role reserve
+	// is demoted below Paid (Tier 4) so flexible roles route to unreserved
+	// subscriptions and paid API first.
 	switch {
 	case !allAboveReserve || !weeklySafe:
-		return 4, weight, failingTier4
+		return 4, weight, failingTier4, crossRoleReserved
 	case fiveHourSafe:
-		return 0, weight, nil
+		return 0, weight, nil, crossRoleReserved
 	}
-	return 3, weight, failingTier3
+	return 3, weight, failingTier3, crossRoleReserved
 }
 
 // schedulerCompareOptional orders optional strings as Rust's Option does:

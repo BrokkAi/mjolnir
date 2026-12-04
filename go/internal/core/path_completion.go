@@ -147,7 +147,7 @@ type PathCompletion struct {
 func (c PathCompletion) MarshalJSON() ([]byte, error) {
 	type wire PathCompletion
 	c.Candidates = nonNilStrings(c.Candidates)
-	return marshalSerdeJSON(wire(c))
+	return SerdeJSON(wire(c))
 }
 
 func (c *PathCompletion) UnmarshalJSON(data []byte) error {

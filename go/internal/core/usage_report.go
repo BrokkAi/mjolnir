@@ -171,6 +171,22 @@ func SaturatingAddInt64(a, b int64) int64 {
 	return sum
 }
 
+// SaturatingAddUint64 is Rust's u64::saturating_add.
+func SaturatingAddUint64(a, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+// SaturatingMulUint64 is Rust's u64::saturating_mul.
+func SaturatingMulUint64(a, b uint64) uint64 {
+	if a != 0 && b > math.MaxUint64/a {
+		return math.MaxUint64
+	}
+	return a * b
+}
+
 func (q *SessionUsageQuery) UnmarshalJSON(data []byte) error {
 	type plain SessionUsageQuery
 	return transcriptStrictDecode(data, (*plain)(q), false)
@@ -443,6 +459,11 @@ type ProfileQuotaProjection struct {
 	SustainablePctPerHour           *float64 `json:"sustainable_pct_per_hour"`
 	PaceRatio                       *float64 `json:"pace_ratio"`
 	ProjectedExhaustionEpochSeconds *int64   `json:"projected_exhaustion_epoch_seconds"`
+	// ReservedPercent is the weekly percentage points reserved for
+	// subscription-only roles on this profile's physical pool at the last
+	// telemetry refresh. Nil for short windows, unreserved pools, and older
+	// daemons (additive wire field).
+	ReservedPercent *uint8 `json:"reserved_percent,omitempty"`
 }
 
 // MarshalJSON writes the f64 members as serde_json does, always with a
@@ -472,14 +493,19 @@ func (p ProfileQuotaProjection) MarshalJSON() ([]byte, error) {
 	if p.IsWeeklyWindow != nil {
 		object = append(object, jsonvalue.Member{Key: "is_weekly_window", Value: *p.IsWeeklyWindow})
 	}
-	return jsonvalue.Marshal(append(object, jsonvalue.Object{
+	object = append(object, jsonvalue.Object{
 		{Key: "remaining_percent", Value: p.RemainingPercent},
 		{Key: "resets_at_epoch_seconds", Value: optionalInt(p.ResetsAtEpochSeconds)},
 		{Key: "observed_pct_per_hour", Value: optionalFloat(p.ObservedPctPerHour)},
 		{Key: "sustainable_pct_per_hour", Value: optionalFloat(p.SustainablePctPerHour)},
 		{Key: "pace_ratio", Value: optionalFloat(p.PaceRatio)},
 		{Key: "projected_exhaustion_epoch_seconds", Value: optionalInt(p.ProjectedExhaustionEpochSeconds)},
-	}...))
+	}...)
+	// skip_serializing_if = "Option::is_none"
+	if p.ReservedPercent != nil {
+		object = append(object, jsonvalue.Member{Key: "reserved_percent", Value: *p.ReservedPercent})
+	}
+	return jsonvalue.Marshal(object)
 }
 
 func (p *ProfileQuotaProjection) UnmarshalJSON(data []byte) error {

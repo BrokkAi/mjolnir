@@ -184,6 +184,7 @@ func TestReviewStateMigrationMovesTheOpenReviewAndFindingsIntoLists(t *testing.T
 
 	connection := dtMust(OpenConnection(database))
 	restorePre145ReviewColumns(t, connection)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dtExec(t, connection, `DELETE FROM schema_migrations WHERE version >= 145;
              UPDATE schema_compatibility SET minimum_compatible_version = 144 WHERE singleton = 1;

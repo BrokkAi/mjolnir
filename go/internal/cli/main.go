@@ -2475,6 +2475,11 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		}
 		fmt.Printf("Mjolnir daemon %s (version %s) started %s; %d attached client%s; web viewer %s\n",
 			location, version, status.StartedAt, status.AttachedClients, plural, status.PhoneStatus)
+		if identity.Placement.Kind == client.DaemonPlacementKindHost {
+			if worker, ok := core.FindWorkerAncestor(status.Pid); ok {
+				fmt.Println(core.DaemonAncestryWarning(&worker))
+			}
+		}
 		// Two builds can report the same version, so the version line
 		// cannot answer "is my rebuilt code running?". The build identity
 		// the daemon reports can, and it is the question a development
@@ -2783,7 +2788,9 @@ const catalogWait = 10 * time.Second
 // a daemon that is already running; doctor never starts one) returns
 // mj-setup's doctor::Catalogs and is declared when mj-setup is ported.
 
-// doctor runs `mj doctor`'s prerequisite checks, which are mj-setup's.
+// doctor runs `mj doctor`'s prerequisite checks, which are mj-setup's. Its
+// "daemon.ancestry" warning (core.DaemonAncestryWarning for a running host
+// daemon with a worker ancestor) lands with them.
 func doctor(ctx context.Context, args doctorArgs) error {
 	return fmt.Errorf("mj doctor: the prerequisite checks are mj-setup's: %w", errNotPorted)
 }

@@ -381,6 +381,32 @@ test('move prepares against a destination and confirms with the preparation', as
   }
 });
 
+test('move from a gone source shows the Resume command without confirmation', async ({ browser }) => {
+  server.setSnapshot(snapshot({
+    meta: { targets: [target('localhost'), target('pod', { kind: 'container' })] },
+    sessions: [liveSession('s1', { title: 'Movable session', compatible_resume_targets: ['localhost', 'pod'] })],
+  }));
+  server.handle('POST', '/api/v1/moves/prepare', ({ entry }) => ({ json: {
+    source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true },
+    recovery_hint: 'Source host is gone. Run `mj resume --session s1 --target pod`.',
+    selection: entry.body, source_profile_id: 'p1', source_target_template_id: 'localhost',
+    cross_harness: false, active: false, queued_commands: [], fingerprint: '', operation_id: '',
+  } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await openDashboard(page);
+    await page.getByTestId('session-card-s1').getByRole('button', { name: 'Actions for Movable session', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Move…' }).click();
+    await page.getByLabel('Target').selectOption('pod');
+    await page.getByRole('button', { name: 'Prepare move' }).click();
+    await expect(page.getByText(/mj resume --session s1 --target pod/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirm move' })).toHaveCount(0);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
 test('targets and quota render readings and post their refresh actions', async ({ browser }) => {
   const quota = {
     summary: 'fake subscription quota',

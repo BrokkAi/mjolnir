@@ -1400,6 +1400,7 @@ export interface MoveSelection {
 }
 
 export interface MovePreparation {
+  recovery_hint?: string | null;
   container_upgrade?: ContainerUpgradePreview;
   destination_checks?: DestinationChecks;
   route_preview?: RoutePreview;
@@ -1407,6 +1408,7 @@ export interface MovePreparation {
   /** `[path, bytes]` pairs. */
   skip_keep_sizes?: [string, number][];
   source_unavailable?: boolean;
+  source_recovery?: { created_at: string; live_checkpoint: boolean };
   in_place?: boolean;
   stops_subagents?: boolean;
   conversion?: RawConversionPreview;

@@ -1624,6 +1624,12 @@ async fn move_session(args: MoveArgs) -> Result<()> {
             return Err(with_clear_resources_hint(error, sized_by_flags)).context("prepare move");
         }
     };
+    if let Some(hint) = preparation.recovery_hint() {
+        if args.json {
+            print_move_json(&move_error_outcome(&preparation, hint.clone()))?;
+        }
+        anyhow::bail!("{hint}");
+    }
     if args.dry_run {
         if args.json {
             println!("{}", serde_json::to_string_pretty(&preparation)?);

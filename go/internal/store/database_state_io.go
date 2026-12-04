@@ -2610,3 +2610,21 @@ func updateContainerRequests(tx *sql.Tx, sessionID string, allocation *core.Sess
 	}
 	return nil
 }
+
+// sqlRowStorageClass names the storage class of a column value scanned into
+// an any, as rusqlite's Type does.
+func sqlRowStorageClass(value any) string {
+	switch value.(type) {
+	case nil:
+		return "Null"
+	case int64:
+		return "Integer"
+	case float64:
+		return "Real"
+	case string:
+		return "Text"
+	case []byte:
+		return "Blob"
+	}
+	return fmt.Sprintf("%T", value)
+}

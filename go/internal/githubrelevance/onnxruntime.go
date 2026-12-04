@@ -1,7 +1,7 @@
 // ONNX Runtime binding for this package, in place of Rust's ort crate.
 //
 // Rust uses ort 2.0.0-rc.15 with load-dynamic and api-23: the ONNX Runtime
-// 1.23.0 shared library that github_student_runtime.go downloads and
+// 1.23.0 shared library that onnx_runtime_runtime.go downloads and
 // verifies is loaded at run time from its cache path. The established Go
 // binding for that API version, github.com/yalue/onnxruntime_go v1.25.0,
 // cannot enable or end session profiling or register external

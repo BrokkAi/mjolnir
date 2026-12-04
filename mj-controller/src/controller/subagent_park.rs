@@ -1119,7 +1119,6 @@ pub(in crate::controller) mod tests {
     }
 
     fn waking_controller(root: &std::path::Path, startup_delay_ms: u64) -> Controller {
-        use std::os::unix::fs::PermissionsExt;
         register_child(root);
         let mut parent = crate::database::read_durable_session_record("parent-1")
             .unwrap()
@@ -1156,8 +1155,11 @@ pub(in crate::controller) mod tests {
             ),
         ));
         let worker = worker_root.join("hel");
-        std::fs::write(&worker, script).unwrap();
-        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        mj_core::test_hooks::install_script_only_fake(
+            worker.parent().unwrap(),
+            worker.file_name().unwrap().to_str().unwrap(),
+            &script,
+        );
         let mut controller = loaded_controller();
         controller.config = crate::controller::test_support::resume_compatibility_config();
         let home = root.join("profile");

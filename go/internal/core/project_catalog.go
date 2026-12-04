@@ -140,7 +140,7 @@ func (v ProjectCatalogView) MarshalJSON() ([]byte, error) {
 	if v.Locations == nil {
 		v.Locations = []ProjectLocation{}
 	}
-	return marshalSerdeJSON(wire(v))
+	return SerdeJSON(wire(v))
 }
 
 func (v *ProjectCatalogView) UnmarshalJSON(data []byte) error {

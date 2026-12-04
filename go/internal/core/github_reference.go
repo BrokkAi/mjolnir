@@ -7,6 +7,7 @@ package core
 import (
 	"regexp"
 	"strconv"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -20,7 +21,7 @@ type GithubReference struct {
 	Start int
 }
 
-var githubReferencePattern = regexp.MustCompile(`(?i)https://github\.com/([a-z0-9_-]+)/([a-z0-9_.-]+)/(?:issues|pull)/([0-9]+)|(?:([a-z0-9_-]+)/([a-z0-9_.-]+))?#([0-9]+)`)
+var githubReferencePattern = regexp.MustCompile(`(?i)https://(?:github\.com/|api\.github\.com/repos/)([a-z0-9_-]+)/([a-z0-9_.-]+)/(?:issues|pulls?)/([0-9]+)|(?:([a-z0-9_-]+)/([a-z0-9_.-]+))?#([0-9]+)`)
 
 func GithubReferences(text string) []GithubReference {
 	var references []GithubReference
@@ -63,6 +64,66 @@ func GithubReferences(text string) []GithubReference {
 		})
 	}
 	return references
+}
+
+// GithubURLAnchor is the comment or review a GitHub URL's fragment names.
+type GithubURLAnchor interface{ isGithubURLAnchor() }
+
+type GithubURLAnchorIssueComment struct{ ID int64 }
+type GithubURLAnchorPullRequestReview struct{ ID int64 }
+type GithubURLAnchorReviewComment struct{ ID int64 }
+
+func (GithubURLAnchorIssueComment) isGithubURLAnchor()      {}
+func (GithubURLAnchorPullRequestReview) isGithubURLAnchor() {}
+func (GithubURLAnchorReviewComment) isGithubURLAnchor()     {}
+
+// GithubURLAnchorReference is one `https://` reference of text and the
+// anchor its fragment names, nil when it names none.
+type GithubURLAnchorReference struct {
+	Reference GithubReference
+	Anchor    GithubURLAnchor
+}
+
+// githubURLAnchorPattern is Rust's
+// `(?i)^#(issuecomment-|pullrequestreview-|discussion_r)([0-9]+)(?:\b|$)`
+// without the boundary, which GithubURLAnchors checks with Unicode word
+// characters as Rust's regex does (RE2's \b is ASCII only).
+var githubURLAnchorPattern = regexp.MustCompile(`(?i)^#(issuecomment-|pullrequestreview-|discussion_r)([0-9]+)`)
+
+// GithubURLAnchors is each `https://` GitHub reference of text with the
+// comment or review its fragment names.
+func GithubURLAnchors(text string) []GithubURLAnchorReference {
+	var anchors []GithubURLAnchorReference
+	for _, reference := range GithubReferences(text) {
+		if !strings.HasPrefix(ASCIILowercase(reference.Text), "https://") {
+			continue
+		}
+		suffix := text[reference.Start+len(reference.Text):]
+		var anchor GithubURLAnchor
+		if capture := githubURLAnchorPattern.FindStringSubmatch(suffix); capture != nil {
+			next, size := utf8.DecodeRuneInString(suffix[len(capture[0]):])
+			boundary := size == 0 || !rustIsWordCharacter(next)
+			if id, err := strconv.ParseInt(capture[2], 10, 64); boundary && err == nil {
+				switch ASCIILowercase(capture[1]) {
+				case "issuecomment-":
+					anchor = GithubURLAnchorIssueComment{ID: id}
+				case "pullrequestreview-":
+					anchor = GithubURLAnchorPullRequestReview{ID: id}
+				case "discussion_r":
+					anchor = GithubURLAnchorReviewComment{ID: id}
+				}
+			}
+		}
+		anchors = append(anchors, GithubURLAnchorReference{Reference: reference, Anchor: anchor})
+	}
+	return anchors
+}
+
+// rustIsWordCharacter is a word character of Rust's Unicode regex \b:
+// Alphabetic, a mark, a decimal digit, connector punctuation or a join
+// control.
+func rustIsWordCharacter(c rune) bool {
+	return unicode.In(c, unicode.L, unicode.Nl, unicode.Other_Alphabetic, unicode.M, unicode.Nd, unicode.Pc, unicode.Join_Control)
 }
 
 // rustIsAlphanumeric is Rust's `char::is_alphanumeric`: the Unicode

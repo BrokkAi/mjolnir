@@ -555,6 +555,7 @@ func TestPushCompatibleMigrationBaselinesFirstAuthoritativeMap(t *testing.T) {
 	if err := pushSubscribeWith(db, subscription); err != nil {
 		t.Fatal(err)
 	}
+	restoreGithubV166Schema(t, db)
 	restorePre153TranscriptLayout(t, db)
 	if _, err := db.Exec(`DROP TABLE push_entry_deliveries;
              DROP TABLE push_entries;

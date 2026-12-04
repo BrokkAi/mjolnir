@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 165
+const minimumCompatibleVersion int64 = 167
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -110,10 +110,48 @@ func dropSessionRowTriggers(t testing.TB, connection *Connection) {
 	}
 }
 
+// restoreGithubV166Schema rewinds revision 167 in a current-schema
+// database: creator and lifecycle columns on the watch, and the
+// classification tables in place of subscriptions, tool cursors and
+// self-actions.
+func restoreGithubV166Schema(t testing.TB, connection *Connection) {
+	t.Helper()
+	var exists bool
+	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='github_watch_subscriptions')").Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		return
+	}
+	if _, err := connection.Exec(`DROP TRIGGER IF EXISTS session_rows_deleted;
+        DROP TRIGGER IF EXISTS session_rows_destroyed;
+        DROP TRIGGER IF EXISTS github_watch_subscriptions_live_session;
+        DROP TRIGGER IF EXISTS github_watch_self_actions_live_session;
+        ALTER TABLE github_watch_items ADD COLUMN creator_session_id TEXT;
+        ALTER TABLE github_watch_items ADD COLUMN lifecycle_event_key TEXT;
+        ALTER TABLE github_watch_items ADD COLUMN lifecycle_event_json TEXT;
+        ALTER TABLE github_watch_items ADD COLUMN lifecycle_at TEXT;
+        UPDATE github_watch_items SET creator_session_id=(SELECT session_id FROM github_watch_subscriptions s WHERE s.owner=github_watch_items.owner AND s.repo=github_watch_items.repo AND s.number=github_watch_items.number AND s.role='creator' LIMIT 1);
+        DROP TABLE github_watch_subscriptions;
+        DROP TABLE github_watch_self_actions;
+        DROP TABLE github_watch_tool_cursors;
+        CREATE TABLE github_watch_classifications(owner TEXT NOT NULL,repo TEXT NOT NULL,number INTEGER NOT NULL,session_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,interested INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(owner,repo,number,session_id)) STRICT;
+        CREATE TABLE github_watch_classification_failures(owner TEXT NOT NULL,repo TEXT NOT NULL,number INTEGER NOT NULL,session_id TEXT NOT NULL,attempts INTEGER NOT NULL,last_attempt_at_ms INTEGER NOT NULL,next_attempt_at_ms INTEGER NOT NULL,PRIMARY KEY(owner,repo,number,session_id)) STRICT;`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func restoreGithubV84Schema(t testing.TB, connection *Connection) {
 	t.Helper()
+	restoreGithubV166Schema(t, connection)
 	dropSessionRowTriggers(t, connection)
-	schemaTestExecWhenColumn(t, connection, "github_watch_items", "timeline_at", `DROP TABLE IF EXISTS github_watch_classification_failures;
+	schemaTestExecWhenColumn(t, connection, "github_watch_items", "timeline_at", `DROP TRIGGER IF EXISTS github_watch_subscriptions_live_session;
+             DROP TRIGGER IF EXISTS github_watch_self_actions_live_session;
+             DROP TABLE IF EXISTS github_watch_subscriptions;
+             DROP TABLE IF EXISTS github_watch_self_actions;
+             DROP TABLE IF EXISTS github_watch_tool_cursors;
+             CREATE TABLE IF NOT EXISTS github_watch_classifications(owner TEXT NOT NULL,repo TEXT NOT NULL,number INTEGER NOT NULL,session_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,interested INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(owner,repo,number,session_id)) STRICT;
+             DROP TABLE IF EXISTS github_watch_classification_failures;
              DROP TABLE IF EXISTS github_seen_items;
              ALTER TABLE github_watch_cursors RENAME TO github_watch_cursors_new;
              CREATE TABLE github_watch_cursors (owner TEXT NOT NULL, repo TEXT NOT NULL,
@@ -405,6 +443,15 @@ func schemaTestIncompatible(t testing.TB, err error, floor int64) {
 	}
 }
 
+// schemaTestExpectFixtureBoundary expects the migration a fixture trigger
+// stopped.
+func schemaTestExpectFixtureBoundary(t testing.TB, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "fixture boundary") {
+		t.Fatalf("migration error %v, want the fixture boundary", err)
+	}
+}
+
 func schemaTestMustFail(t testing.TB, err error, what string) {
 	t.Helper()
 	if err == nil {
@@ -675,10 +722,17 @@ func TestRoleAssignmentMigration166Preserves165Compatibility(t *testing.T) {
 	stampSchemaVersion(t, path, 165)
 	connection := schemaTestOpen(t, path)
 	schemaTestExec(t, connection, "DROP TABLE role_assignment_state; DROP TABLE role_assignment_changes;")
-	schemaTestMust(t, migrateSchema(connection, nil))
+	schemaTestExec(t, connection, "CREATE TRIGGER stop_before_167 BEFORE INSERT ON schema_migrations WHEN NEW.version=167 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;")
+	schemaTestExpectFixtureBoundary(t, migrateSchema(connection, nil))
+	schemaTestExec(t, connection, "DROP TRIGGER stop_before_167;")
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, 166, 165)
 	schemaTestMust(t, state.ensureSupportedBy(165))
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state = schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMustFail(t, state.ensureSupportedBy(164), "a 164 build")
+	schemaTestMust(t, state.ensureSupportedBy(schemaVersion))
 	schemaTestExec(t, connection, "INSERT INTO role_assignment_state VALUES (1, '{}', 1)")
 	if count := schemaTestInt(t, connection, "SELECT count(*) FROM sessions WHERE session_id='kept'"); count != 1 {
 		t.Fatalf("count = %d", count)
@@ -1225,6 +1279,7 @@ func TestMoveOwnershipUpgradeRetainsSourcesAndRefusesPreviousDaemons(t *testing.
 	directory := t.TempDir()
 	path := filepath.Join(directory, "move.sqlite")
 	connection := schemaTestWriter(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
@@ -1395,40 +1450,66 @@ func TestGithubTimelineMigrationResetsProgressAndKeepsWatches(t *testing.T) {
 	if parsed.UnixMilli() < before {
 		t.Fatalf("cursor %s predates the migration", cursor)
 	}
-	var title, creator, timeline, processed string
+	var title, timeline, processed string
 	var id int64
-	schemaTestRow(t, writer, `SELECT title,creator_session_id,timeline_at,processed_at,timeline_id FROM github_watch_items`, nil, &title, &creator, &timeline, &processed, &id)
-	if title != "keep title" || creator != "creator" {
-		t.Fatalf("watch (%q, %q)", title, creator)
-	}
-	var commentsAt string
-	var commentsID int64
-	schemaTestRow(t, writer, `SELECT review_comments_at, review_comments_id FROM github_watch_items`, nil, &commentsAt, &commentsID)
-	if commentsAt != start || commentsID != 0 {
-		t.Fatalf("comments (%q, %d)", commentsAt, commentsID)
-	}
-	if count := schemaTestInt(t, writer, `SELECT count(*) FROM github_watch_classification_failures`); count != 0 {
-		t.Fatalf("classification failures %d", count)
+	schemaTestRow(t, writer, `SELECT title,timeline_at,processed_at,timeline_id FROM github_watch_items`, nil, &title, &timeline, &processed, &id)
+	if title != "keep title" {
+		t.Fatalf("title %q", title)
 	}
 	if timeline != start || processed != start || id != 0 {
 		t.Fatalf("timeline (%q, %q, %d)", timeline, processed, id)
 	}
-	if count := schemaTestInt(t, writer, `SELECT count(*) FROM github_watch_classifications WHERE created=1 AND interested=1`); count != 1 {
-		t.Fatalf("classifications %d", count)
-	}
-	if count := schemaTestInt(t, writer, "SELECT count(*) FROM github_seen_items"); count != 0 {
-		t.Fatalf("seen items %d", count)
+	if subscriber := schemaTestText(t, writer, "SELECT session_id FROM github_watch_subscriptions"); subscriber != "creator" {
+		t.Fatalf("subscriber %q", subscriber)
 	}
 	state := schemaTestState(t, writer)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestMustFail(t, state.ensureSupportedBy(84), "a revision-84 build")
-	// Revision 130 rebuilt the table: the watch kept its creator and
-	// cursors, and the recorded lifecycle event starts empty.
-	var key, eventJSON, at sql.NullString
-	schemaTestRow(t, writer, `SELECT lifecycle_event_key, lifecycle_event_json, lifecycle_at
-                 FROM github_watch_items`, nil, &key, &eventJSON, &at)
-	if key.Valid || eventJSON.Valid || at.Valid {
-		t.Fatalf("lifecycle (%v, %v, %v)", key, eventJSON, at)
+}
+
+func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "github-167.sqlite3")
+	schemaTestSaveSession(t, path, session("creator", "project"))
+	schemaTestSaveSession(t, path, session("follower", "project"))
+	c := schemaTestOpen(t, path)
+	restoreGithubV166Schema(t, c)
+	schemaTestExec(t, c, `INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,creator_session_id) VALUES ('a','b',1,'issue','title','url','2026','creator'),('a','b',2,'pull_request','title','url','2026',NULL);
+            INSERT INTO github_watch_classifications VALUES ('a','b',2,'follower','pull_request','title','url','2026',1,0);
+            INSERT INTO materialized_sessions(session_id,applied_event_ordinal) VALUES ('creator',42) ON CONFLICT(session_id) DO UPDATE SET applied_event_ordinal=42;
+            INSERT INTO mailbox_reset_frontiers VALUES ('creator',12) ON CONFLICT(session_id) DO UPDATE SET through_ordinal=12;
+            DELETE FROM schema_migrations WHERE version=167;
+            UPDATE schema_compatibility SET minimum_compatible_version=165;
+            PRAGMA user_version=166;`)
+	schemaTestMust(t, migrateSchema(c, nil))
+	if count := schemaTestInt(t, c, "SELECT count(*) FROM github_watch_items"); count != 1 {
+		t.Fatalf("watches %d", count)
+	}
+	if subscriber := schemaTestText(t, c, "SELECT session_id FROM github_watch_subscriptions"); subscriber != "creator" {
+		t.Fatalf("subscriber %q", subscriber)
+	}
+	var scanned, cleared int64
+	schemaTestRow(t, c, "SELECT scanned_update_ordinal,clear_ordinal FROM github_watch_tool_cursors WHERE session_id='creator'", nil, &scanned, &cleared)
+	if scanned != 42 || cleared != 12 {
+		t.Fatalf("tool cursor (%d, %d)", scanned, cleared)
+	}
+	for _, name := range []string{"github_watch_classifications", "github_watch_classification_failures"} {
+		if count := schemaTestInt(t, c, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1", name); count != 0 {
+			t.Fatalf("%s still exists", name)
+		}
+	}
+	for _, insert := range []string{
+		"INSERT INTO github_watch_subscriptions VALUES ('a','b',3,'missing','participant','2026')",
+		"INSERT INTO github_watch_self_actions VALUES ('a','b',3,'missing','tool',NULL,NULL,1,2)",
+	} {
+		result, err := c.Exec(insert)
+		schemaTestMust(t, err)
+		if changed, err := result.RowsAffected(); err != nil || changed != 0 {
+			t.Fatalf("%s: %d rows, %v", insert, changed, err)
+		}
+	}
+	if floor := schemaTestFloor(schemaTestState(t, c)); floor != 167 {
+		t.Fatalf("floor %d", floor)
 	}
 }
 
@@ -1468,11 +1549,12 @@ func TestWatchFollowersMigrationKeepsRowsAndRefusesOlderBuilds(t *testing.T) {
 	// there are no lifecycle columns. Rewinding the ledger makes the next
 	// open apply revision 130.
 	connection := schemaTestOpen(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	schemaTestMust(t, ensureSessionContainerOverrideColumns(connection))
-	schemaTestExec(t, connection, `DROP TRIGGER session_rows_deleted;
-                 DROP TRIGGER session_rows_destroyed;
-                 DROP TRIGGER github_watch_items_live_creator;
+	schemaTestExec(t, connection, `DROP TRIGGER IF EXISTS session_rows_deleted;
+                 DROP TRIGGER IF EXISTS session_rows_destroyed;
+                 DROP TRIGGER IF EXISTS github_watch_items_live_creator;
                  DROP TABLE github_watch_items;
                  CREATE TABLE github_watch_items (
                      owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
@@ -1520,9 +1602,12 @@ func TestWatchFollowersMigrationKeepsRowsAndRefusesOlderBuilds(t *testing.T) {
 	schemaTestMust(t, connection.Close())
 	forgetVerifiedSchema(path)
 
-	writer := schemaTestWriter(t, path)
+	writer := schemaTestOpen(t, path)
+	schemaTestExec(t, writer, "CREATE TRIGGER stop_before_167 BEFORE INSERT ON schema_migrations WHEN NEW.version=167 BEGIN SELECT RAISE(ABORT,'fixture boundary'); END;")
+	schemaTestExpectFixtureBoundary(t, migrateSchema(writer, nil))
+	schemaTestExec(t, writer, "DROP TRIGGER stop_before_167;")
 	state := schemaTestState(t, writer)
-	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestExpectState(t, state, 166, 165)
 	// A revision-129 build must refuse to read or write the store.
 	schemaTestMustFail(t, state.ensureSupportedBy(129), "a revision-129 build")
 	var creator, timelineAt, reviewCommentsAt, processedAt string
@@ -1588,6 +1673,9 @@ func TestWatchFollowersMigrationKeepsRowsAndRefusesOlderBuilds(t *testing.T) {
 	if count := schemaTestInt(t, writer, "SELECT count(*) FROM mailbox_outbox"); count != 0 {
 		t.Fatalf("mail addressed to the deleted creator goes with it: %d", count)
 	}
+	schemaTestMust(t, migrateSchema(writer, nil))
+	state = schemaTestState(t, writer)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 }
 
 func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
@@ -1716,6 +1804,7 @@ func TestRevision77MakesPromptOrdinalsNullableAndPreservesHistory(t *testing.T) 
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 76)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	// Restore the previous table definition and migration ledger, retaining
 	// a real row so the forward migration proves it copies existing data.
@@ -2541,6 +2630,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version >= 85 && version < 167 {
+		restoreGithubV166Schema(t, connection)
+	}
 	// A pre-165 store mirrors report directories with these triggers.
 	if version < 165 {
 		handbacks, err := tableHasColumn(connection, "subagent_handbacks", "report_dir")
@@ -2591,6 +2683,7 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		}
 	}
 	if version < 153 {
+		restoreGithubV166Schema(t, connection)
 		restorePre153TranscriptLayout(t, connection)
 	}
 	if version < 146 {
@@ -2821,6 +2914,7 @@ func TestOracleMigrationEnablesExistingSessionsAndPersistsOverride(t *testing.T)
 	record := session("existing", "project")
 	schemaTestSaveSession(t, path, record)
 	connection := schemaTestOpen(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dropEnvironmentSchema(t, connection)
 	restorePre145ReviewColumns(t, connection)
@@ -2860,6 +2954,7 @@ func TestSubagentPolicyMigrationPreservesLegacyChoicesAndRefusesOldWriters(t *te
 		schemaTestSaveSession(t, path, session(id, "project"))
 	}
 	connection := schemaTestOpen(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
@@ -3022,6 +3117,7 @@ func TestSteeringMigrationRefusesBuildsThatCannotReadReturnedSteers(t *testing.T
 	record := session("steered-session", "project")
 	schemaTestSaveSession(t, path, record)
 	connection := schemaTestOpen(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
@@ -3050,6 +3146,7 @@ func TestDurableTargetMigrationPreservesSessionsAndRefusesPreviousBuilds(t *test
 	record := session("preserved-session", "project")
 	schemaTestSaveSession(t, path, record)
 	connection := schemaTestOpen(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
@@ -3076,6 +3173,7 @@ func TestNativeAgentsAndUnstructuredInputRaiseTheStoreCompatibilityFloor(t *test
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
 	connection := schemaTestWriter(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
@@ -3637,6 +3735,7 @@ func TestPromptHistoryKeepsTopLevelPromptsAndItsIndexFollowsPreviousWriters(t *t
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
 	connection := schemaTestWriter(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dropEnvironmentSchema(t, connection)
 	// Rewind to revision 115, then store what a revision-115 build kept:
@@ -3749,6 +3848,7 @@ func TestStoppedTargetlessSessionsLoseTheirWorkerRestartIntentsAndOthersKeepThem
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
 	connection := schemaTestWriter(t, path)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dropEnvironmentSchema(t, connection)
 	// Rewind to revision 116 and store what a revision-116 build left:
@@ -4191,6 +4291,7 @@ func TestClosingConsentMigrationPersistsConsentAndRefusesRevision146(t *testing.
 	func() {
 		connection := schemaTestWriter(t, path)
 		defer connection.Close()
+		restoreGithubV166Schema(t, connection)
 		restorePre153TranscriptLayout(t, connection)
 		schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN closing_consent;
                      UPDATE schema_compatibility SET minimum_compatible_version = 146 WHERE singleton = 1;
@@ -4213,6 +4314,7 @@ func TestHostSnapshotCacheMigration148CreatesTable(t *testing.T) {
 	func() {
 		connection := schemaTestWriter(t, path)
 		defer connection.Close()
+		restoreGithubV166Schema(t, connection)
 		restorePre153TranscriptLayout(t, connection)
 		schemaTestExec(t, connection, `DROP TABLE host_snapshot_cache;
                      UPDATE schema_compatibility SET minimum_compatible_version = 147 WHERE singleton = 1;
@@ -4234,6 +4336,7 @@ func TestMoveOriginDeltaMigration149AddsGrantsAndRefusesRevision148(t *testing.T
 	func() {
 		connection := schemaTestWriter(t, path)
 		defer connection.Close()
+		restoreGithubV166Schema(t, connection)
 		restorePre153TranscriptLayout(t, connection)
 		schemaTestExec(t, connection, `DROP TABLE ec2_move_grants;
                      DROP TABLE daemon_instance_metadata;
@@ -4276,7 +4379,8 @@ func TestMigrationTuningGuardRestoresPragmasOnSuccessAndAbortedMigration(t *test
 		t.Fatalf("open_writer starts with synchronous=%d, want FULL", expectedSync)
 	}
 
-	// Rewind by one revision and abort inside its transaction; the release
+	restoreGithubV166Schema(t, connection)
+	// Rewind to revision 154 and abort inside its transaction; the release
 	// must restore cache/mmap/threads while in-transaction.
 	schemaTestExec(t, connection, `ALTER TABLE sessions DROP COLUMN staged_aws_profile;
              ALTER TABLE worker_restart_intents DROP COLUMN staged_aws_profile;

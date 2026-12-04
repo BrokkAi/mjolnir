@@ -189,6 +189,32 @@ func LoadSessionTurnProfileModel(session, command string) (string, *string, bool
 	return profile, model, true, nil
 }
 
+// LoadSubagentCategory is the accounting category recorded for a child
+// session at registration (`subtle`, `straightforward`, `oracle`, ...). A
+// child registered by an older writer has no accounting category, so its
+// latest recorded turn selection answers instead; nil when neither exists.
+func LoadSubagentCategory(childSessionID string) (*string, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	var category *string
+	err = connection.QueryRow(`SELECT COALESCE(
+                 (SELECT category FROM subagent_accounting WHERE child_session_id=?1),
+                 (SELECT category FROM session_turn_selections
+                  WHERE session_id=?1 AND category IS NOT NULL
+                  ORDER BY rowid DESC LIMIT 1)
+             )`, childSessionID).Scan(&category)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return category, nil
+}
+
 // LoadSessionTurnProfileCurrent is the recorded turn profile and the
 // session's current profile from one snapshot. False when the session is
 // unknown.
@@ -978,6 +1004,233 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
 	return placements, nil
 }
 
+// HourlyRoleDemandBucket is one hour of completed-turn demand for one role on
+// one profile and model, aggregated from `session_turn_usage` for weekly
+// cross-role reserve planning.
+type HourlyRoleDemandBucket struct {
+	HourStartMs int64
+	// ProfileID is the turn's profile: `COALESCE(s.profile,
+	// sess.last_profile)`, so a turn whose selection predates the profile
+	// column still attributes to the session's last profile. Nil when both
+	// are missing.
+	ProfileID *string
+	Role      string
+	Model     *string
+	// PinnedSessionID is populated only for `primary` and `orchestrator`
+	// turns so active legacy-pinned sessions can be partitioned at solve time
+	// without inflating ephemeral child bucket cardinality.
+	PinnedSessionID *string
+	PricedUsd       float64
+	PricedTurns     uint64
+	UnpricedTurns   uint64
+}
+
+// hourlyRoleDemandSQL matches the expression indexed by
+// `session_turn_usage_completed_time` (migration 125) exactly so the time
+// window reads as an index range scan.
+const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.effort,
+            COALESCE(s.profile, sess.last_profile), COALESCE(s.category, a.category),
+            a.kind, a.child_session_id IS NOT NULL
+    FROM session_turn_usage u
+    LEFT JOIN session_turn_selections s USING(session_id, command_id)
+    LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
+    LEFT JOIN sessions sess ON sess.session_id=u.session_id
+    WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
+    AND json_extract(u.body, '$.completed_at_ms') <= ?2`
+
+// hourlyDemandRole is the canonical demand role of one completed turn,
+// mirroring the usage report's category-first precedence and
+// CanonicalObservedCategory's spelling. A child with no known category or
+// kind is a `subagent`; a root session's turn is `primary`.
+func hourlyDemandRole(isChild bool, category, kind *string) string {
+	if category != nil {
+		if role, ok := CanonicalObservedCategory(*category); ok {
+			return role
+		}
+	}
+	if !isChild {
+		return "primary"
+	}
+	if kind != nil {
+		switch *kind {
+		case "oracle":
+			return "oracle"
+		case "reviewer":
+			return "reviewer"
+		}
+	}
+	return "subagent"
+}
+
+// LoadHourlyRoleDemandBuckets loads every completed turn in [sinceMs,
+// untilMs], aggregated into hourly role demand buckets by (hour, profile,
+// role, model, pinned session id).
+func LoadHourlyRoleDemandBuckets(sinceMs, untilMs int64, catalogs core.ModelCatalogs) ([]HourlyRoleDemandBucket, error) {
+	return LoadHourlyRoleDemandBucketsFrom(DatabasePath(), sinceMs, untilMs, catalogs)
+}
+
+func LoadHourlyRoleDemandBucketsFrom(path string, sinceMs, untilMs int64, catalogs core.ModelCatalogs) ([]HourlyRoleDemandBucket, error) {
+	connection, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return hourlyRoleDemandBuckets(connection, sinceMs, untilMs, catalogs)
+}
+
+// hourlyDemandKey is Rust's (hour, profile, role, model, pinned session)
+// tuple key; the Has fields false are Rust's `None`.
+type hourlyDemandKey struct {
+	hourStartMs int64
+	profileID   string
+	hasProfile  bool
+	role        string
+	model       string
+	hasModel    bool
+	pinned      string
+	hasPinned   bool
+}
+
+func usageOptionalKey(value *string) (string, bool) {
+	if value == nil {
+		return "", false
+	}
+	return *value, true
+}
+
+func usageOptionalValue(value string, present bool) *string {
+	if !present {
+		return nil
+	}
+	return &value
+}
+
+// compare orders keys as Rust's tuple Ord does (`None` first).
+func (k hourlyDemandKey) compare(other hourlyDemandKey) int {
+	return cmp.Or(
+		cmp.Compare(k.hourStartMs, other.hourStartMs),
+		usageCompareBool(k.hasProfile, other.hasProfile),
+		cmp.Compare(k.profileID, other.profileID),
+		cmp.Compare(k.role, other.role),
+		usageCompareBool(k.hasModel, other.hasModel),
+		cmp.Compare(k.model, other.model),
+		usageCompareBool(k.hasPinned, other.hasPinned),
+		cmp.Compare(k.pinned, other.pinned),
+	)
+}
+
+func hourlyRoleDemandBuckets(connection Queryer, sinceMs, untilMs int64, catalogs core.ModelCatalogs) ([]HourlyRoleDemandBucket, error) {
+	type accum struct {
+		pricedTicks   uint64
+		pricedTurns   uint64
+		unpricedTurns uint64
+	}
+	type demandRow struct {
+		sessionID, body string
+		selection       core.UsageSelection
+		profileID       *string
+		category, kind  *string
+		isChild         bool
+	}
+	var demandRows []demandRow
+	err := func() error {
+		rows, err := connection.Query(hourlyRoleDemandSQL, sinceMs, untilMs)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row demandRow
+			if err := rows.Scan(&row.sessionID, &row.body, &row.selection.Model, &row.selection.Effort,
+				&row.profileID, &row.category, &row.kind, &row.isChild); err != nil {
+				return err
+			}
+			demandRows = append(demandRows, row)
+		}
+		return rows.Err()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	buckets := map[hourlyDemandKey]*accum{}
+	pricedModel := func(profileID *string, model *string) *string {
+		if model == nil {
+			return nil
+		}
+		priced := catalogs.PricedModel(profileID, *model)
+		return &priced
+	}
+	for _, row := range demandRows {
+		turn, err := deserializeTurnOutcome(row.body)
+		if err != nil {
+			return nil, err
+		}
+		role := hourlyDemandRole(row.isChild, row.category, row.kind)
+		key := hourlyDemandKey{hourStartMs: core.HourStartMs(turn.CompletedAtMs), role: role}
+		key.profileID, key.hasProfile = usageOptionalKey(row.profileID)
+		key.model, key.hasModel = usageOptionalKey(pricedModel(row.profileID, row.selection.Model))
+		if role == "primary" || role == "orchestrator" {
+			key.pinned, key.hasPinned = row.sessionID, true
+		}
+		bucket, ok := buckets[key]
+		if !ok {
+			bucket = &accum{}
+			buckets[key] = bucket
+		}
+		var priced *uint64
+		if usage := turn.Usage; usage != nil && usage.Scope == core.UsageScopeTurn {
+			var attributed usageGroups
+			if err := attribute(usage, row.selection, &attributed); err != nil {
+				return nil, err
+			}
+			var sum uint64
+			known := len(attributed) > 0
+			for _, group := range attributed {
+				part, err := estimateModelCost(usage, pricedModel(row.profileID, group.selection.Model), group.totals)
+				if err != nil {
+					return nil, err
+				}
+				if part == nil {
+					known = false
+					continue
+				}
+				if sum > math.MaxUint64-*part {
+					return nil, errors.New("hourly demand cost overflow")
+				}
+				sum += *part
+			}
+			if known {
+				priced = &sum
+			}
+		}
+		if priced != nil {
+			if bucket.pricedTicks > math.MaxUint64-*priced {
+				return nil, errors.New("hourly demand cost overflow")
+			}
+			bucket.pricedTicks += *priced
+			bucket.pricedTurns++
+		} else {
+			bucket.unpricedTurns++
+		}
+	}
+	keys := slices.SortedFunc(maps.Keys(buckets), hourlyDemandKey.compare)
+	result := make([]HourlyRoleDemandBucket, 0, len(keys))
+	for _, key := range keys {
+		bucket := buckets[key]
+		result = append(result, HourlyRoleDemandBucket{
+			HourStartMs:     key.hourStartMs,
+			ProfileID:       usageOptionalValue(key.profileID, key.hasProfile),
+			Role:            key.role,
+			Model:           usageOptionalValue(key.model, key.hasModel),
+			PinnedSessionID: usageOptionalValue(key.pinned, key.hasPinned),
+			PricedUsd:       float64(bucket.pricedTicks) / float64(core.UsdTicksPerDollar),
+			PricedTurns:     bucket.pricedTurns,
+			UnpricedTurns:   bucket.unpricedTurns,
+		})
+	}
+	return result, nil
+}
+
 // LoadCategoryBurnObservations is the bounded query for local category burn
 // switchover (N >= minSamples). Intended for lazy startup / hourly background
 // refresh, never hot paths.
@@ -992,18 +1245,6 @@ func LoadCategoryBurnObservationsFrom(path string, minSamples, maxPerCategory in
 	}
 	defer connection.Close()
 	return categoryBurnObservations(connection, minSamples, maxPerCategory)
-}
-
-// saturatingSub is i64::saturating_sub.
-func saturatingSub(a, b int64) int64 {
-	difference := a - b
-	if (b > 0 && difference > a) || (b < 0 && difference < a) {
-		if b > 0 {
-			return math.MinInt64
-		}
-		return math.MaxInt64
-	}
-	return difference
 }
 
 func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int) (map[string]CategoryBurnObservation, error) {
@@ -1034,7 +1275,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 			start, startOK := core.ParseChronoRFC3339(createdAt)
 			end, endOK := core.ParseChronoRFC3339(updatedAt)
 			if startOK && endOK {
-				seconds := max(saturatingSub(end.Unix(), start.Unix()), 60)
+				seconds := max(core.SaturatingSubInt64(end.Unix(), start.Unix()), 60)
 				durationHours = append(durationHours, float64(seconds)/3600.0)
 			}
 			type turnRow struct {

@@ -447,7 +447,7 @@ export const getSubagentOptions = (
   });
 
 export const prepareMove = (selection: MoveSelection, signal?: AbortSignal) =>
-  apiFetch<MovePreparation>('/api/v1/moves/prepare', { method: 'POST', json: selection, signal });
+  apiFetch<MovePreparation>('/api/v1/moves/prepare', { method: 'POST', json: selection, signal, query: { include_recovery_hint: true } });
 
 export const suspendPreflight = (
   id: string,

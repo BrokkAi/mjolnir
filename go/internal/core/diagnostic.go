@@ -301,7 +301,7 @@ func (d *TurnDiagnostic) IsRateLimit() bool {
 		}
 	}
 	if d.HTTPStatus == nil && !d.IsUsageLimit() {
-		message := asciiLowercase(d.Message)
+		message := ASCIILowercase(d.Message)
 		for _, phrase := range []string{
 			"too many requests", "rate limit", "rate-limit", "ratelimit",
 			"http 429", "status 429", "status: 429", "error 429", "code 429", "(429)",
@@ -338,7 +338,7 @@ func (d *TurnDiagnostic) IsOverload() bool {
 		}
 	}
 	// Any status left here is 5xx.
-	message := asciiLowercase(d.Message)
+	message := ASCIILowercase(d.Message)
 	for _, phrase := range []string{
 		"overloaded", "at capacity", "server is busy", "service unavailable",
 		"http 529", "status 529", "status: 529", "http 503", "status 503", "status: 503",

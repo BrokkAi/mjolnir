@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# End-to-end test for .agents/plans/live-delta-checkpoints.md (Milestones 1-3.5)
+# End-to-end test for .agents/plans/live-delta-checkpoints.md (Milestones 1-4)
 """Live Podman loss and relocation with a real Codex profile.
 
 Run outside the sandbox. Copies the live-ckpt configuration when the selected instance has none and uses the
@@ -221,6 +221,48 @@ class Test:
         notice = p.stdout + p.stderr + self.system_notices(sid)
         assert 'container' in notice.lower() and ('drop' in notice.lower() or 'remov' in notice.lower()), notice
 
+    def suspend(self):
+        for target in ('podman', 'local'):
+            sid = self.new()
+            container, = self.resources(sid, 'container')
+            checkout = f'/workspace/{sid}/origin'
+            git = ['podman', 'exec', container, 'git', '-C', checkout]
+            commit = self.run([*git, 'rev-parse', 'HEAD']).stdout.strip()
+            assert commit != self.run([*git, 'rev-parse', 'origin/main']).stdout.strip()
+            tree = self.run([*git, 'rev-parse', 'HEAD^{tree}']).stdout.strip()
+            ref = f'refs/mj/reviewed/{tree}'
+            self.run([*git, 'update-ref', ref, commit])
+            self.mj('suspend', '--session', sid, timeout=240)
+            self.wait(lambda: self.detail(sid).get('state') == 'suspended', 'suspend completion', 180)
+            detail = self.detail(sid)
+            assert not detail.get('checkpoint'), detail
+            assert not self.query('SELECT session_id FROM session_checkpoints WHERE session_id=?', sid)
+            archives = list((self.data / 'sessions').glob(f'{sid}-*-archive-*'))
+            assert not archives, archives
+            seal = self.query('SELECT m.generation, s.generation FROM session_mirrors m '
+                              'JOIN session_mirror_seals s ON s.session_id=m.session_id '
+                              'WHERE m.session_id=?', sid)
+            (self.output / f'{sid}-suspend-{target}.json').write_text(
+                json.dumps({'detail': detail, 'seal': seal, 'archives': list(map(str, archives)),
+                            'commit': commit, 'review_ref': ref}, indent=2))
+            assert seal and seal[0] == seal[1], seal
+            self.resumed(sid, target)
+            if target == 'podman':
+                container, = self.resources(sid, 'container')
+                git = ['podman', 'exec', container, 'git', '-C', checkout]
+            else:
+                row = self.query('SELECT e.placement_json FROM environments e JOIN environment_bindings b '
+                                 'ON b.environment_id=e.environment_id WHERE b.session_id=?', sid)
+                checkout = json.loads(row[0])['managed_worktree']['worktree_root']
+                git = ['git', '-C', checkout]
+            assert self.run([*git, 'rev-parse', 'HEAD']).stdout.strip() == commit
+            assert 'uncommitted checkpoint marker' in self.run([*git, 'diff']).stdout
+            assert self.run([*git, 'rev-parse', ref]).stdout.strip() == commit
+            self.recall(sid)
+            notices = self.system_notices(sid)
+            assert 'Restored from the live checkpoint taken at' not in notices, notices
+            print(f'PASS suspend -> {target}', flush=True)
+
     def cleanup(self):
         errors = []
         for sid in self.sessions:
@@ -272,7 +314,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--instance', default='live-ckpt')
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move'], action='append')
+    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move', 'suspend'], action='append')
     args = parser.parse_args()
     test = Test(args.output, args.instance)
     def interrupted(signum, _frame):
@@ -281,9 +323,11 @@ def main():
     signal.signal(signal.SIGHUP, interrupted)
     try:
         test.setup()
-        for name, run in [('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
+        for name, run in [('suspend', test.suspend), ('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
             if not args.scenario or name in args.scenario:
                 test.scenario(name, run)
+                if test.failures:
+                    break
         print('SKIP multi-repository and mid-turn: optional scenarios not implemented', flush=True)
     finally:
         test.cleanup()

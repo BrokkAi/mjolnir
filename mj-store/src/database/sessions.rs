@@ -1699,6 +1699,29 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
             }
             _ => None,
         };
+        if session.state == SessionState::Stopped {
+            let generation: Option<i64> = tx
+                .query_row(
+                    "SELECT generation FROM session_suspend_generations WHERE session_id=?1",
+                    [&session.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(generation) = generation {
+                ensure!(
+                    generation != super::session_mirrors::PENDING_SUSPEND_GENERATION,
+                    "final suspend sync did not publish"
+                );
+                ensure!(
+                    super::session_mirrors::seal_published_generation(
+                        &tx,
+                        &session.id,
+                        generation
+                    )?,
+                    "suspend generation is no longer published"
+                );
+            }
+        }
         update_lifecycle_fields(&tx, &session)?;
         if let Some(operation) = ready_move {
             super::session_move::resolve_cancelled_move_for_close_with(
@@ -2042,12 +2065,54 @@ pub fn mark_session_target_missing_if_current(
     })
 }
 
+/// Reconfirm an Error placement for an explicit Resume while its caller holds
+/// the configuration lock. Background observations never use this entry point.
+pub fn reconfirm_session_target_missing_if_current(
+    session_id: &str,
+    detail: &str,
+    updated_at: &str,
+    observed_updated_at: &str,
+) -> Result<Option<SessionState>> {
+    let session_id = session_id.to_owned();
+    let detail = detail.to_owned();
+    let updated_at = updated_at.to_owned();
+    let observed_updated_at = observed_updated_at.to_owned();
+    submit_database_write("reconfirm_session_target_missing_if_current", move |_| {
+        mark_session_target_missing_if_current_with_error_to(
+            &database_path(),
+            &session_id,
+            &detail,
+            &updated_at,
+            Some(&observed_updated_at),
+            true,
+        )
+    })
+}
+
 pub(super) fn mark_session_target_missing_if_current_to(
     path: &Path,
     session_id: &str,
     detail: &str,
     updated_at: &str,
     observed_updated_at: Option<&str>,
+) -> Result<Option<SessionState>> {
+    mark_session_target_missing_if_current_with_error_to(
+        path,
+        session_id,
+        detail,
+        updated_at,
+        observed_updated_at,
+        false,
+    )
+}
+
+pub(super) fn mark_session_target_missing_if_current_with_error_to(
+    path: &Path,
+    session_id: &str,
+    detail: &str,
+    updated_at: &str,
+    observed_updated_at: Option<&str>,
+    include_error: bool,
 ) -> Result<Option<SessionState>> {
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2063,13 +2128,14 @@ pub(super) fn mark_session_target_missing_if_current_to(
              updated_at = ?3
          WHERE session_id = ?1
            AND (?4 IS NULL OR updated_at = ?4)
-           AND state IN ('running', 'disconnected')",
+           AND (state IN ('running', 'disconnected') OR (?6 AND state = 'error'))",
         params![
             session_id,
             detail,
             updated_at,
             observed_updated_at,
-            has_checkpoint
+            has_checkpoint,
+            include_error
         ],
     )?;
     ensure!(changed <= 1, "updated {changed} sessions for {session_id}");

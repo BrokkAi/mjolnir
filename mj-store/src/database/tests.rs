@@ -1561,6 +1561,31 @@ fn a_late_missing_workspace_report_cannot_invalidate_a_newer_session() {
         loaded.sessions[&live.id].last_error.as_deref(),
         Some("current working directory is missing")
     );
+    assert_eq!(
+        mark_session_target_missing_if_current_with_error_to(
+            &database,
+            &live.id,
+            "confirmed missing",
+            "2026-09-08T00:03:00Z",
+            Some(&live.updated_at),
+            true,
+        )
+        .unwrap(),
+        None,
+        "a stale retry cannot overwrite the Error revision"
+    );
+    assert_eq!(
+        mark_session_target_missing_if_current_with_error_to(
+            &database,
+            &live.id,
+            "confirmed missing",
+            "2026-09-08T00:03:00Z",
+            Some("2026-09-08T00:02:00Z"),
+            true,
+        )
+        .unwrap(),
+        Some(SessionState::Error)
+    );
 }
 
 // Hard-won: b91beebe: a stale checkpoint write erased newer mounts and container settings

@@ -95,6 +95,7 @@ func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T
 	// Reconstruct the previous revision, with a turn written before the
 	// index.
 	usageMust(t, ensureSessionContainerOverrideColumns(connection))
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	usageReportExec(t, connection, `DROP INDEX session_turn_usage_completed_time;
              DROP INDEX materialized_sessions_active_usage;
@@ -170,6 +171,7 @@ func TestUsageKindMigrationBackfillsLiveChildrenAndPreservesLegacyWrites(t *test
 	}
 	connection, err := open(path)
 	usageMust(t, err)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	usageReportExec(t, connection, `DROP TRIGGER subagent_accounting_kind_insert;
              DROP TRIGGER subagent_accounting_kind_update;

@@ -1001,9 +1001,10 @@ pub(super) async fn preflight_resume(
 /// before interrupting work.
 pub(super) async fn prepare_move(
     State(state): State<ServerState>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
     Json(selection): Json<MoveSelection>,
-) -> Result<Json<MovePreparation>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let direct = super::api::loopback_authenticated(&state, &headers);
     if !direct {
         validate_move_selection(&selection, &state.snapshot_rx.borrow())?;
@@ -1019,7 +1020,18 @@ pub(super) async fn prepare_move(
                 "move preparation was rejected; refresh and try again",
             ),
         })?;
-    Ok(Json(preparation))
+    let hint = preparation.recovery_hint();
+    let mut response = serde_json::to_value(preparation)
+        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    if query
+        .get("include_recovery_hint")
+        .is_some_and(|value| value == "true")
+        && hint.is_some()
+    {
+        response["recovery_hint"] = serde_json::to_value(hint)
+            .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    }
+    Ok(Json(response))
 }
 
 pub(super) fn viewer_backend(state: &ServerState) -> Result<&dyn SubagentBackend, ApiError> {

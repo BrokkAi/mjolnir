@@ -569,9 +569,10 @@ impl RuntimeState {
                                 state.clone(),
                                 session_id.clone(),
                             );
+                            let sync_exclusion = state.session_manager.hold_live_sync(&sid).await?;
                             blocking(move || {
                                 let controller = Controller::load()?;
-                                controller.ensure_without_checkpoint_allowed(&sid, false, &executor)
+                                controller.ensure_without_checkpoint_allowed(&sid, false, &executor, &sync_exclusion)
                             })
                             .await?;
                         }
@@ -1293,8 +1294,14 @@ impl RuntimeState {
                     Self::commit_close(control)?;
                 }
                 self.stop_borrowed_workers(session_id).await?;
-                let outcome =
-                    controller.stop_without_checkpoint(session_id, true, executor, settlement)?;
+                let sync_exclusion = self.session_manager.hold_live_sync(session_id).await?;
+                let outcome = controller.stop_without_checkpoint(
+                    session_id,
+                    true,
+                    executor,
+                    settlement,
+                    &sync_exclusion,
+                )?;
                 for warning in outcome.warnings {
                     tracing::warn!(session_id, %warning, "suspend without checkpoint warning");
                     self.push_public_notice(session_id, warning);
@@ -1331,12 +1338,17 @@ impl RuntimeState {
                 LifecycleKind::Cleanup,
                 |state, session_id, control, _session_admission| async move {
                     let mut controller = Controller::load()?;
+                    let sync_exclusion = state.session_manager.hold_live_sync(&session_id).await?;
                     let executor = DaemonStageReportingExecutor::new(
                         control.executor(),
                         state,
                         session_id.clone(),
                     );
-                    controller.cleanup_stopped_target_resumable(&session_id, &executor)?;
+                    controller.cleanup_stopped_target_resumable(
+                        &session_id,
+                        &executor,
+                        &sync_exclusion,
+                    )?;
                     Ok(DaemonLifecycleResult::Done)
                 },
             )

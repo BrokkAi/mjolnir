@@ -186,6 +186,14 @@ pub fn install_fake_command(directory: &std::path::Path, program: &str, script: 
     install_fake_with_dispatcher(fake_command_dispatcher(), directory, program, script);
 }
 
+/// Install a stand-in without the worker lifecycle shortcuts in the default
+/// dispatcher. The script itself is read by the shell, never executed.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn install_script_only_fake(directory: &std::path::Path, program: &str, script: &str) {
+    install_fake_with_dispatcher(script_only_fake_dispatcher(), directory, program, script);
+}
+
 /// Install a worker stand-in, like [`install_fake_command`], that carries a
 /// test binary's worker stamp, so controller code running in a test accepts it
 /// as a matching worker.

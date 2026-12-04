@@ -1108,7 +1108,7 @@ func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
 	if projection.IsShortWindow {
 		return false
 	}
-	switch strings.TrimSpace(strings.ToLower(projection.WindowLabel)) {
+	switch strings.TrimSpace(core.ASCIILowercase(projection.WindowLabel)) {
 	case "week", "weekly", "7d":
 		return true
 	}

@@ -5,6 +5,7 @@
 package client
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,7 +87,7 @@ func (w *QuotaWindow) HasWeeklyPeriodDuration() bool {
 			label = before
 		}
 	}
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "week", "weekly", "7d":
 		return true
 	}
@@ -128,6 +129,10 @@ type QuotaSnapshot struct {
 	// asked for a refresh remembers the value it saw and knows the refresh
 	// is over when this grows.
 	Cycles uint64 `json:"cycles"`
+	// ReserveSolverError is why the weekly cross-role reserve solver
+	// produced no protection, when it failed. Nil while reserves are healthy
+	// or skipped. Additive wire field: older clients ignore it.
+	ReserveSolverError *string `json:"reserve_solver_error,omitempty"`
 }
 
 func (s QuotaSnapshot) MarshalJSON() ([]byte, error) {
@@ -174,6 +179,20 @@ type ProfileQuota struct {
 	// the hold, whichever is later. Readers that predate it fall back to the
 	// hold's end.
 	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty"`
+	// AccountIdentityHash is the SHA-256 hex of `(harness,
+	// provider_account_id)` when the harness exposes a stable account
+	// identifier, used to deduplicate shared logins across multiple
+	// configured profiles without storing PII.
+	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
+}
+
+// HashAccountIdentity hashes a provider account identifier into the PII-free
+// key ProfileQuota.AccountIdentityHash carries. The raw identifier is
+// normalized (trimmed, lowercased) before hashing so two readings of the
+// same account always agree, and only the digest is ever stored.
+func HashAccountIdentity(harness core.HarnessKind, rawID string) string {
+	digest := sha256.Sum256([]byte(core.HarnessKindDebug(harness) + "\x00" + core.ASCIILowercase(strings.TrimSpace(rawID))))
+	return core.LowerHex(digest[:])
 }
 
 func (q ProfileQuota) MarshalJSON() ([]byte, error) {
@@ -299,7 +318,7 @@ func (q *ProfileQuota) PrimaryWeeklyWindow() *QuotaWindow {
 	if q.Harness == core.HarnessKindAntigravity {
 		for index := range q.Windows {
 			window := &q.Windows[index]
-			if pool, ok := AntigravityPoolOfWindow(window); window.HasWeeklyPeriodDuration() && ok && pool == AntigravityQuotaPoolGemini {
+			if pool, ok := AntigravityPoolOfWindow(window); window.HasWeeklyPeriodDuration() && ok && pool == core.AntigravityQuotaPoolGemini {
 				return window
 			}
 		}
@@ -603,7 +622,7 @@ func quotaErrorLabel(err string) string {
 // billed monthly rather than weekly belongs in the same column; the label
 // itself names the real period.
 func isWeeklyQuotaWindow(label string) bool {
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "week", "weekly", "7d", "month", "monthly":
 		return true
 	}
@@ -611,7 +630,7 @@ func isWeeklyQuotaWindow(label string) bool {
 }
 
 func isShortQuotaWindow(label string) bool {
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "5h", "5-hour", "5 hour":
 		return true
 	}
@@ -828,18 +847,6 @@ func isASCIIEqualFold(a, b string) bool {
 		}
 	}
 	return true
-}
-
-// asciiLowercase is Rust's str::to_ascii_lowercase: only ASCII letters
-// change.
-func asciiLowercase(text string) string {
-	lowered := []byte(text)
-	for i, c := range lowered {
-		if 'A' <= c && c <= 'Z' {
-			lowered[i] = c + 'a' - 'A'
-		}
-	}
-	return string(lowered)
 }
 
 func quotaOptionalEqual[T comparable](a, b *T) bool {

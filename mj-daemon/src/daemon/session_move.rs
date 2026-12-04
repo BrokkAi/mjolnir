@@ -184,7 +184,7 @@ impl RuntimeState {
         selection: MoveSelection,
         quota: Option<&mj_core::continuation::QuotaRecovery>,
     ) -> Result<MovePreparation> {
-        let (source_harness, source_active, source_has_request_queue) = {
+        let (source_harness, source_active, source_has_request_queue, source_remote_recovery) = {
             let controller_owner = self.owner();
             let controller = controller_owner.controller();
             let source = controller
@@ -199,8 +199,68 @@ impl RuntimeState {
                     SessionState::Running | SessionState::Disconnected
                 ),
                 controller.source_has_request_queue(&source.id),
+                (source.state == SessionState::Error
+                    || matches!(
+                        source.state,
+                        SessionState::Running | SessionState::Disconnected
+                    ))
+                    && mj_controller::controller::environment::recorded_placement_is_remote(
+                        source.target.as_deref(),
+                    ),
             )
         };
+        let loss = if source_remote_recovery {
+            let session_id = selection.session_id.clone();
+            let source =
+                blocking(move || mj_controller::database::read_durable_session_record(&session_id))
+                    .await?
+                    .context("Move session is missing")?;
+            self.inspect_disconnected_target(&source, None).await?
+        } else {
+            None
+        };
+        if let Some(loss) = loss {
+            return blocking(move || {
+                let controller = Controller::load()?;
+                let source = controller
+                    .state
+                    .sessions
+                    .get(&selection.session_id)
+                    .context("Move session is missing")?;
+                ensure!(
+                    loss.still_matches(source, &controller.config),
+                    "source placement changed; prepare Move again"
+                );
+                let notice = mj_controller::controller::resume::move_recovery_source(
+                    &controller,
+                    &selection.session_id,
+                )?
+                .notice;
+                Ok(MovePreparation {
+                    container_upgrade: None,
+                    destination_checks: Default::default(),
+                    route_preview: None,
+                    suspend_preflight: None,
+                    skip_keep_sizes: Vec::new(),
+                    source_unavailable: true,
+                    source_recovery: Some(notice),
+                    in_place: false,
+                    stops_subagents: false,
+                    conversion: None,
+                    source_profile_id: source.last_profile.clone(),
+                    source_target_template_id: source.target_template_id.clone(),
+                    selection,
+                    sized_by_destination_default: false,
+                    cross_harness: false,
+                    active: false,
+                    queued_commands: Vec::new(),
+                    locked_queue: None,
+                    fingerprint: String::new(),
+                    operation_id: String::new(),
+                })
+            })
+            .await;
+        }
         let snapshot = if source_active {
             mj_controller::controller::move_session::refresh_move_source(
                 &self.session_manager,
@@ -221,9 +281,9 @@ impl RuntimeState {
                 &catalog,
                 selection,
                 &ProcessExecutor,
-            ))?
+            ))
         })
-        .await?;
+        .await??;
         if preparation.container_upgrade.is_some() {
             return Ok(preparation);
         }
@@ -405,6 +465,37 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, control, session_admission| async move {
                     let result = async {
+                        let source_id = session_id.clone();
+                        let source = blocking(move || {
+                            mj_controller::database::read_durable_session_record(&source_id)
+                        })
+                        .await?
+                        .context("Move session is missing")?;
+                        let loss = if quota_move.is_none()
+                            && matches!(
+                                source.state,
+                                SessionState::Running
+                                    | SessionState::Disconnected
+                                    | SessionState::Error
+                            )
+                            && mj_controller::controller::environment::recorded_placement_is_remote(
+                                source.target.as_deref(),
+                            ) {
+                            state
+                                .inspect_disconnected_target(&source, Some(&control))
+                                .await?
+                        } else {
+                            None
+                        };
+                        if loss.is_some() {
+                            let selection = request.preparation.selection.clone();
+                            let hint = state
+                                .prepare_move_session(selection)
+                                .await?
+                                .recovery_hint()
+                                .context("source placement changed; prepare Move again")?;
+                            anyhow::bail!("{hint}");
+                        }
                         let _capacity_lease =
                             state.reserve_container_capacity_for_move(&request).await?;
                         let catalog = state
@@ -412,7 +503,7 @@ impl RuntimeState {
                             .get()
                             .expect("catalog installed before serving")
                             .clone();
-                        state
+                        let outcome = state
                             .clone()
                             .run_move_controller_work(
                                 session_id.clone(),
@@ -433,7 +524,8 @@ impl RuntimeState {
                                         .await
                                 },
                             )
-                            .await
+                            .await?;
+                        Ok(outcome)
                     }
                     .await;
                     if result.is_err() {
@@ -1684,6 +1776,377 @@ mod admission_tests {
         assert!(validate_prepared_move_environment(false, true).is_err());
         assert!(validate_prepared_move_environment(true, true).is_ok());
         assert!(validate_prepared_move_environment(false, false).is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_remote_container_move_preparation_uses_unavailable_source_path() {
+        const CHILD: &str = "MJ_TEST_MISSING_CONTAINER_MOVE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            mj_core::test_hooks::install_fake_command(
+                &bin,
+                "ssh",
+                "case \" $* \" in *' -O check '*|*' ControlMaster=yes '*) exit 0 ;; esac\nexit 1\n",
+            );
+            let path = std::env::join_paths(
+                std::iter::once(bin)
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "missing_remote_container_move_preparation_uses_unavailable_source_path",
+            ))
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        use mj_core::config::{Config, HarnessKind, HarnessProfile, SshConnection, TargetTemplate};
+        use mj_core::state::TargetLocator;
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let root = mj_core::config::DataLayout::current().root().to_path_buf();
+        let repository = mj_controller::controller::test_support::committed_repository();
+        let mut config = Config::default();
+        for id in ["codex", "other"] {
+            let home = root.join(id);
+            std::fs::create_dir_all(&home).unwrap();
+            config
+                .profiles
+                .insert(id.into(), HarnessProfile::new(HarnessKind::Codex, home));
+        }
+        config.targets.insert(
+            "remote".into(),
+            TargetTemplate::SshPodman {
+                ssh: SshConnection {
+                    host: "builder.test".into(),
+                    user: None,
+                    identity_file: None,
+                    extra_args: vec![],
+                },
+                container: serde_json::from_value(serde_json::json!({})).unwrap(),
+            },
+        );
+        config
+            .targets
+            .insert("local".into(), TargetTemplate::LocalBare);
+        config.bundles.insert(
+            "project".into(),
+            mj_controller::controller::test_support::local_bundle(repository.path()),
+        );
+        config.save().unwrap();
+        let mut session = super::super::tests::runtime_test_session(
+            "0123456789abcdef0123456789abcdef",
+            mj_core::workspace::DEFAULT_WORKSPACE_ID,
+            SessionState::Running,
+        );
+        session.target_template_id = "remote".into();
+        session.target = Some(Box::new(TargetLocator::SshPodman {
+            host: "builder.test".into(),
+            container_id: mj_core::targets::resource_name(&session.id).unwrap(),
+            workspace_storage: Default::default(),
+            borrowed_from: None,
+        }));
+        mj_controller::database::save_session(&session).unwrap();
+        let remote = mj_controller::session_manager::spawn_remote_session_manager().unwrap();
+        let recovery = remote.control.session_gate.clone();
+        let mut upgrades = crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(
+            remote.control.clone(),
+            &recovery,
+        );
+        let state = Arc::new(RuntimeState::new_with_controller_loader(
+            remote.control.clone(),
+            Controller::load().unwrap(),
+            recovery,
+            upgrades.observer(),
+            Vec::new(),
+            Controller::load,
+        ));
+        let catalog = mj_controller::profile_catalog::ProfileCatalog::new(CancellationToken::new());
+        assert!(state.profile_catalog.set(catalog).is_ok());
+        let selection = MoveSelection {
+            session_id: session.id.clone(),
+            profile_id: Some("other".into()),
+            target_template_id: Some("local".into()),
+            oracle: Some(false),
+            oracle_choice: None,
+            subagents: Some(mj_core::subagent::SubagentPolicy::None),
+            consent: Default::default(),
+            skip_keep_paths: Vec::new(),
+            clear_resource_allocation: true,
+            additional_mounts: None,
+            resource_allocation: None,
+        };
+        let prepared = state.prepare_move_session(selection).await.unwrap();
+        assert!(prepared.source_unavailable);
+        assert!(prepared.active);
+        assert!(prepared.source_recovery.is_none());
+        upgrades.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gone_source_move_gives_resume_hint_without_transition() {
+        const CHILD: &str = "MJ_RECOVERY_MOVE_ADMISSION_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "gone_source_move_gives_resume_hint_without_transition",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        use mj_core::config::{Config, HarnessKind, HarnessProfile, TargetTemplate};
+        use mj_core::state::{MaterializedQueuedPrompt, SessionResourceAllocation, TargetLocator};
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let root = mj_core::config::DataLayout::current().root().to_path_buf();
+        let repository = mj_controller::controller::test_support::committed_repository();
+        let mut config = Config::default();
+        for id in ["codex", "other"] {
+            let home = root.join(id);
+            std::fs::create_dir_all(&home).unwrap();
+            config
+                .profiles
+                .insert(id.into(), HarnessProfile::new(HarnessKind::Codex, home));
+        }
+        config
+            .targets
+            .insert("local".into(), TargetTemplate::LocalBare);
+        config.bundles.insert(
+            "project".into(),
+            mj_controller::controller::test_support::local_bundle(&root.join("missing-repository")),
+        );
+        config.save().unwrap();
+        let mut session = super::super::tests::runtime_test_session(
+            "recovery-move",
+            mj_core::workspace::DEFAULT_WORKSPACE_ID,
+            SessionState::Running,
+        );
+        session.project_directory = Some(repository.path().to_path_buf());
+        session.machine_id = Some(mj_core::config::MachineId::new("removed").unwrap());
+        session.target_template_id = "removed".into();
+        session.target = Some(Box::new(TargetLocator::SshBare {
+            host: "removed.example.test".into(),
+            workspace: "/missing/recovery-move".into(),
+            worker_id: None,
+        }));
+        session.resource_allocation = Some(SessionResourceAllocation::Container {
+            cpus: 2,
+            memory_bytes: 4 * 1024 * 1024 * 1024,
+        });
+        mj_controller::database::save_session(&session).unwrap();
+        let fields = mj_core::relay::SyncWorkerFields {
+            ordinal: 0,
+            assessment_state: None,
+            notification_stack: None,
+            mailbox: mj_core::relay::CheckpointMailboxRead {
+                mailbox: Default::default(),
+                wake_prompts: Default::default(),
+            },
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let bytes = serde_json::to_vec(&fields).unwrap();
+        let dir = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fields.json"), &bytes).unwrap();
+        let manifest = mj_checkpoint::mirror::Manifest {
+            files: vec![mj_checkpoint::mirror::ManifestFile {
+                path: "fields.json".into(),
+                sync_type: mj_core::relay::SyncType::WholeFile,
+                inode: None,
+                storage: "fields.json".into(),
+                len: bytes.len() as u64,
+                sha256: None,
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            }],
+            repositories_covered: vec!["project".into()],
+            primary_repository: None,
+            worker_fields_ordinal: 0,
+            trigger: "test".into(),
+            git: mj_core::relay::GitCapture::Borrowed,
+            git_ordinal: None,
+            git_ordinals: Default::default(),
+            git_capture_times: None,
+            git_notices: Vec::new(),
+        };
+        mj_controller::database::publish_generation(
+            &session.id,
+            1,
+            0,
+            "missing",
+            &serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        mj_controller::database::replace_materialized_queued_prompts(
+            &session.id,
+            &[MaterializedQueuedPrompt {
+                accepted_ordinal: None,
+                command_id: "queued".into(),
+                kind: Default::default(),
+                content: vec![serde_json::json!({"type":"text", "text":"work"})],
+                queued_at_ms: 1,
+            }],
+        )
+        .unwrap();
+        let remote = mj_controller::session_manager::spawn_remote_session_manager().unwrap();
+        let recovery = remote.control.session_gate.clone();
+        let upgrades = crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(
+            remote.control.clone(),
+            &recovery,
+        );
+        let state = Arc::new(RuntimeState::new_with_controller_loader(
+            remote.control.clone(),
+            Controller::load().unwrap(),
+            recovery,
+            upgrades.observer(),
+            Vec::new(),
+            Controller::load,
+        ));
+        let catalog = mj_controller::profile_catalog::ProfileCatalog::new(CancellationToken::new());
+        assert!(state.profile_catalog.set(catalog).is_ok());
+        let selection = MoveSelection {
+            session_id: session.id.clone(),
+            profile_id: Some("other".into()),
+            target_template_id: Some("local".into()),
+            oracle: Some(false),
+            oracle_choice: None,
+            subagents: Some(mj_core::subagent::SubagentPolicy::None),
+            consent: Default::default(),
+            skip_keep_paths: Vec::new(),
+            clear_resource_allocation: true,
+            additional_mounts: None,
+            resource_allocation: None,
+        };
+        let prepared = state.prepare_move_session(selection.clone()).await.unwrap();
+        let hint = prepared.recovery_hint().unwrap();
+        let mut profile_only = prepared.clone();
+        profile_only.selection.target_template_id = None;
+        let profile_hint = profile_only.recovery_hint().unwrap();
+        assert!(profile_hint.contains("--target <target>"), "{profile_hint}");
+        assert!(
+            profile_hint.contains(&format!(
+                "other than {}",
+                profile_only.source_target_template_id
+            )),
+            "{profile_hint}"
+        );
+        assert!(hint.contains("live checkpoint"), "{hint}");
+        assert!(
+            hint.contains("mj resume --session recovery-move --target local"),
+            "{hint}"
+        );
+        let error = state
+            .move_session(MoveSessionRequest {
+                preparation: prepared,
+                queue: None,
+                acknowledge_interruption: false,
+            })
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains(&hint));
+        let retained = mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.state, SessionState::Running);
+        assert!(
+            mj_controller::database::load_move_operation(&session.id)
+                .unwrap()
+                .is_none()
+        );
+        let archive_dir = root.join("archive");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        let mut archive = mj_controller::controller::test_support::write_checkpoint_gate_archive(
+            &archive_dir,
+            &session.id,
+            0,
+        );
+        archive.created_at = "9999-01-01T00:00:00Z".into();
+        let mut source = mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap();
+        source.checkpoint = Some(Box::new(archive));
+        mj_controller::database::save_session(&source).unwrap();
+        let prepared = state.prepare_move_session(selection).await.unwrap();
+        assert!(!prepared.source_recovery.as_ref().unwrap().live_checkpoint);
+        assert!(
+            prepared.queued_commands.is_empty(),
+            "legacy archive queue must replace current queued work"
+        );
+        let operation = mj_core::state::MoveOperation {
+            quota_stop_reason: None,
+            quota_continuation: None,
+            prepared_destination: None,
+            accepted_preparation: None,
+            acknowledge_interruption: false,
+            transfer_route: None,
+            consent: Default::default(),
+            skip_keep_paths: Vec::new(),
+            granted_keys: Vec::new(),
+            granted_ec2_rules: Vec::new(),
+            in_place_continuation_command_id: None,
+            in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
+            deferred_environment_changes: Vec::new(),
+            source_snapshot: None,
+            source_checkpoint_only: false,
+            in_place: true,
+            operation_id: "lost-move".into(),
+            selection: prepared.selection.clone(),
+            source_profile_id: source.last_profile.clone(),
+            source_target_template_id: source.target_template_id.clone(),
+            source_target: source.target.clone().map(|target| *target),
+            source_native_session_id: None,
+            inherited_resource_allocation: None,
+            inherited_additional_mounts: Vec::new(),
+            source_additional_mounts: Vec::new(),
+            source_resource_allocation: None,
+            destination_target: None,
+            destination_native_session_id: None,
+            destination_store_id: None,
+            configuration_fingerprint: String::new(),
+            checkpoint: source.checkpoint.as_deref().cloned(),
+            recovery_session: Some(source.clone()),
+            queue: mj_core::state::ResumeQueueDisposition::Discard,
+            phase: mj_core::state::MovePhase::Failed,
+            queue_admission_started: false,
+            queue_admission_finished: false,
+            cancellation_requested: false,
+            created_at: source.created_at.clone(),
+            updated_at: source.updated_at.clone(),
+            error: None,
+        };
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        assert!(operation.holds_source_environment());
+        // The missing repository can make provisioning fail, but Resume must
+        // get past the retained Move guard and release the dead worker fence.
+        let result = state
+            .resume_session(mj_client::daemon::ResumeSessionRequest {
+                session_id: session.id.clone(),
+                workspace_id: session.workspace_id.clone(),
+                profile_id: "other".into(),
+                target_template_id: "local".into(),
+                additional_mounts: None,
+                resource_allocation: None,
+                discard_queue: false,
+                repository_preflight: None,
+            })
+            .await;
+        let resolved = mj_controller::database::load_move_operation(&session.id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !resolved.holds_source_environment(),
+            "Resume did not settle Move: {result:?}"
+        );
     }
 
     /// A command that records its process id and waits for `release`.

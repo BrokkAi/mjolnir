@@ -285,7 +285,10 @@ pub(super) fn validate_move_request(
 ) -> Result<(), ApiError> {
     let preparation = &request.preparation;
     validate_move_selection(&preparation.selection, snapshot)?;
-    let session = require_session_record(snapshot, &preparation.selection.session_id)?;
+    require_session_record(snapshot, &preparation.selection.session_id)?;
+    if let Some(hint) = preparation.recovery_hint() {
+        return Err(ApiError::new(StatusCode::CONFLICT, hint));
+    }
     if preparation.operation_id.trim().is_empty() || preparation.fingerprint.trim().is_empty() {
         return Err(ApiError::bad_request(
             "move confirmation is missing its preparation identity",
@@ -296,23 +299,8 @@ pub(super) fn validate_move_request(
             "move queue is too large; prepare again",
         ));
     }
-    let active_now = preparation.active
-        || session.chat_phase == ViewerChatPhase::Running
-        || !session.active_user_shells.is_empty();
-    if active_now && !request.acknowledge_interruption {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "confirm that the active turn may be interrupted",
-        ));
-    }
-    let queue_locked = session.move_recovery.as_ref().is_some_and(|recovery| {
-        recovery.queue_admission_started && !recovery.queue_admission_finished
-    }) || preparation.locked_queue.is_some();
-    if !preparation.queued_commands.is_empty() && request.queue.is_none() && !queue_locked {
-        return Err(ApiError::bad_request(
-            "choose whether queued work is discarded or started after the move",
-        ));
-    }
+    // The controller checks interruption and queued work against its source
+    // lease after the daemon has classified a potentially lost source.
     Ok(())
 }
 

@@ -12,6 +12,31 @@ pub(super) struct BackgroundPolicyState {
 }
 
 impl RuntimeState {
+    pub(super) fn removed_host_observations(&self) -> Vec<(String, String)> {
+        let owner = self.owner();
+        let controller = owner.controller();
+        controller
+            .state
+            .sessions
+            .values()
+            .filter(|session| {
+                matches!(
+                    session.state,
+                    SessionState::Running | SessionState::Disconnected
+                ) && !owner.lifecycle.get(&session.id).is_some_and(|active| {
+                    active.is_running()
+                        || (active.kind == LifecycleKind::UpgradeContainer
+                            && active.restart_intent.is_some())
+                }) && mj_controller::controller::environment::placement_no_longer_configured(
+                    session.target.as_deref(),
+                    &session.target_template_id,
+                    session.machine_id.as_ref(),
+                    &controller.config,
+                )
+            })
+            .map(|session| (session.id.clone(), session.updated_at.clone()))
+            .collect::<Vec<_>>()
+    }
     fn observe_background_policy(
         &self,
         session: &SessionRecord,
@@ -126,6 +151,47 @@ impl RuntimeState {
         detail: String,
         observed_updated_at: String,
     ) {
+        self.persist_missing_target_inner(session_id, detail, observed_updated_at, false)
+            .await;
+    }
+
+    pub(super) async fn persist_removed_host(
+        self: &Arc<Self>,
+        session_id: &str,
+        detail: String,
+        observed_updated_at: String,
+    ) {
+        self.persist_missing_target_inner(session_id, detail, observed_updated_at, true)
+            .await;
+    }
+
+    async fn persist_missing_target_inner(
+        self: &Arc<Self>,
+        session_id: &str,
+        detail: String,
+        observed_updated_at: String,
+        check_removed: bool,
+    ) {
+        let admission = if check_removed {
+            let Ok(admission) = self.session_gate.try_enter_foreground(
+                session_id,
+                "removed host observation",
+                mj_controller::recovery_gate::LifecycleOrigin::Automatic,
+            ) else {
+                return;
+            };
+            match self.loss_affected_worker_is_attached(session_id).await {
+                Ok(true) => return,
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "could not inspect worker attachment");
+                    return;
+                }
+                Ok(false) => {}
+            }
+            Some(admission)
+        } else {
+            None
+        };
         let mut failure_reported = false;
         let (changed, committed_at) = loop {
             // This timestamp is the optimistic revision of this exact write.
@@ -136,23 +202,44 @@ impl RuntimeState {
                 let observed_updated_at = observed_updated_at.clone();
                 let updated_at = updated_at.clone();
                 move || {
-                    mj_controller::database::mark_session_target_missing_if_current(
+                    let _guard = if check_removed {
+                        let (config, guard) = Config::load_locked()?;
+                        let session =
+                            mj_controller::database::read_durable_session_record(&session_id)?;
+                        let Some(_loss) = session.as_ref().and_then(|session| {
+                            mj_controller::controller::environment::removed_placement_loss(
+                                session, &config,
+                            )
+                        }) else {
+                            return Ok(None);
+                        };
+                        Some(guard)
+                    } else {
+                        None
+                    };
+                    let changed = mj_controller::database::mark_session_target_missing_if_current(
                         &session_id,
                         &detail,
                         &updated_at,
                         &observed_updated_at,
-                    )
+                    )?;
+                    Ok(changed)
                 }
             })
             .await;
             match result {
                 Ok(changed) => break (changed, updated_at),
                 Err(error) => {
+                    if check_removed {
+                        tracing::warn!(%session_id, %error, "removed-host observation deferred until configuration refresh");
+                        return;
+                    }
                     self.report_missing_target_retry(session_id, &error, &mut failure_reported);
                     tokio::time::sleep(Duration::from_secs(10)).await;
                 }
             }
         };
+        drop(admission);
         // Keep the committed outcome through reload retries. Rewriting would
         // now return None and lose the one-time notice or Lost cleanup.
         loop {
@@ -176,10 +263,9 @@ impl RuntimeState {
                 })
         };
         if let Some(state) = changed.filter(|_| still_current) {
-            // A lost session has no checkpoint and no target, so its record
-            // offers nothing but Destroy. Report it once and discard it
-            // instead of leaving a tombstone behind.
-            if state == SessionState::Lost {
+            // Only physical missing-target evidence permits automatic discard.
+            // A removed configuration entry leaves the worker's fate unknown.
+            if state == SessionState::Lost && !check_removed {
                 self.discard_lost_session(session_id.to_owned()).await;
             } else {
                 self.push_notice(session_id, detail);

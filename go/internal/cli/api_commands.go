@@ -4347,17 +4347,21 @@ func quotaRow(id string, profile *core.HarnessProfile, snapshot *client.QuotaSna
 			parts := make([]string, 0, len(report.Windows))
 			for index := range report.Windows {
 				window := &report.Windows[index]
+				label := report.WindowLabel(window)
 				var usage string
 				switch {
 				case window.RemainingPercent != nil:
-					usage = fmt.Sprintf("%d%% left", *window.RemainingPercent)
+					if reserved, ok := reservedPercentFor(snapshot, id, label); ok {
+						usage = fmt.Sprintf("%d%% left (%d%% reserved)", *window.RemainingPercent, reserved)
+					} else {
+						usage = fmt.Sprintf("%d%% left", *window.RemainingPercent)
+					}
 				case window.Used != nil && window.Limit != nil:
 					usage = fmt.Sprintf("%d/%d used", *window.Used, *window.Limit)
 				default:
 					usage = "available"
 				}
 				reset := window.ResetDisplay(now, report.BankedResetsForWindow(window))
-				label := report.WindowLabel(window)
 				if reset == "" {
 					parts = append(parts, fmt.Sprintf("%s %s", label, usage))
 				} else {
@@ -4412,6 +4416,20 @@ func rustNumber(value any) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// reservedPercentFor is the weekly reserve percentage the daemon published
+// for one window, when it is nonzero. Short windows never carry one.
+func reservedPercentFor(snapshot *client.QuotaSnapshot, profileID, windowLabel string) (uint8, bool) {
+	for _, projection := range snapshot.QuotaProjections {
+		if projection.ProfileID == profileID && !projection.IsShortWindow && projection.WindowLabel == windowLabel {
+			if projection.ReservedPercent != nil && *projection.ReservedPercent > 0 {
+				return *projection.ReservedPercent, true
+			}
+			return 0, false
+		}
+	}
+	return 0, false
 }
 
 // quotaAge is a compact age for a reading: `45s`, `4m`, `2h`, `3d`.
@@ -4477,6 +4495,9 @@ func renderQuotaAt(metadata *client.RuntimeMetadata, only *string, withDisabled,
 		if len(projections) > 0 {
 			value = append(value, jsonvalue.Member{Key: "quota_projections", Value: projections})
 		}
+		if reason := snapshot.ReserveSolverError; reason != nil {
+			value = append(value, jsonvalue.Member{Key: "reserve_solver_error", Value: *reason})
+		}
 		encoded, err := core.SerdeJSONPretty(value)
 		if err != nil {
 			return "", fmt.Errorf("serialize quota reports: %w", err)
@@ -4515,7 +4536,11 @@ func renderQuotaAt(metadata *client.RuntimeMetadata, only *string, withDisabled,
 			texts = append(texts, fmt.Sprintf("%s (%s)", row.text, strings.Join(notes, "; ")))
 		}
 	}
-	return strings.Join(texts, "\n"), nil
+	rendered := strings.Join(texts, "\n")
+	if reason := snapshot.ReserveSolverError; reason != nil {
+		rendered += "\nWarning: weekly cross-role reserve inactive: " + *reason
+	}
+	return rendered, nil
 }
 
 // quotaForecastDuration writes the seconds until a forecast quota

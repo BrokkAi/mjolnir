@@ -3157,3 +3157,13 @@ func loadContinuationEvidenceFrom(path string, sessionID string, ordinal uint64,
 	})
 	return transcript.EvidenceFromItems(items)
 }
+
+// derefTranscriptItems copies shared transcript items into the value slice
+// the core joins read (Rust's iterator of references).
+func derefTranscriptItems(items []*core.TranscriptItem) []core.TranscriptItem {
+	values := make([]core.TranscriptItem, len(items))
+	for i, item := range items {
+		values[i] = *item
+	}
+	return values
+}

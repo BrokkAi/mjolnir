@@ -104,7 +104,8 @@ func init() {
 
 // runSpawnDetachedIntermediate is the intermediate: it starts the real
 // program in a session of its own, reports its PID, and leaves at once, so
-// the program is reparented to init.
+// the program is reparented to the nearest child subreaper, or to init if
+// there is none.
 func runSpawnDetachedIntermediate() {
 	report := os.NewFile(spawnDetachedReportFD, "detached spawn report")
 	spec := os.NewFile(spawnDetachedSpecFD, "detached spawn spec")
@@ -152,8 +153,9 @@ func runSpawnDetachedIntermediate() {
 // the real program in a session of its own, reports the program's PID down a
 // pipe, and exits at once. The intermediate is waited for here, which
 // returns immediately, so this process has nothing left to reap and the
-// grandchild is reparented to init. The program's exec error, if any, comes
-// back through the same pipe before this returns.
+// grandchild is reparented to the nearest child subreaper, or to init if
+// there is none. The program's exec error, if any, comes back through the
+// same pipe before this returns.
 func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 	if command.Err != nil {
 		return 0, fmt.Errorf("spawn detached child process: %w", command.Err)

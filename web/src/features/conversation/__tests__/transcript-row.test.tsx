@@ -149,6 +149,24 @@ describe('TranscriptRow', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
+  it('gives every plan step its own row and keeps its status', () => {
+    const plan = entry(1, {
+      role: 'plan',
+      tone: 'plan',
+      lines: ['✓ added the package', '● running the tests', '○ updating the docs'],
+    });
+    render(<TranscriptRow entry={plan} sessionId="s1" isStreaming={false} onBeforeExpand={() => {}} />);
+
+    const steps = screen.getAllByRole('listitem');
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toHaveTextContent('Completed: added the package');
+    expect(steps[1]).toHaveTextContent('In progress: running the tests');
+    expect(steps[2]).toHaveTextContent('Pending: updating the docs');
+    expect(steps[0].querySelector('.text-ok')).toHaveTextContent('✓');
+    expect(steps[1].querySelector('.text-warn')).toHaveTextContent('●');
+    expect(steps[2].querySelector('.text-muted')).toHaveTextContent('○');
+  });
+
   it('does not re-render an unchanged row when another row streams', () => {
     const first = entry(1, { lines: ['first message'] });
     const second = entry(2, { lines: ['second message'] });

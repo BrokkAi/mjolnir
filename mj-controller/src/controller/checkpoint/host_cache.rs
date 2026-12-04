@@ -1330,12 +1330,14 @@ mod tests {
 
     #[cfg(unix)]
     fn write_shim(home: &Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let directory = home.join("shims");
         fs::create_dir_all(&directory).unwrap();
         let shim = directory.join(name);
-        fs::write(&shim, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+        mj_core::test_hooks::install_script_only_fake(
+            shim.parent().unwrap(),
+            shim.file_name().unwrap().to_str().unwrap(),
+            &format!("#!/bin/sh\n{body}\n"),
+        );
     }
 
     /// Re-run `test` alone in a child with its own store; true in the child.

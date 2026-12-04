@@ -55,3 +55,24 @@ impl Drop for FileLock {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    // A fork keeps the same open file description alive after its owner exits.
+    #[test]
+    fn drop_unlocks_even_when_an_inherited_descriptor_remains_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lock");
+        let file = File::create(&path).unwrap();
+        file.try_lock().unwrap();
+        let inherited = file.try_clone().unwrap();
+        let lock = FileLock::new(file);
+        drop(lock);
+        let other = File::open(&path).unwrap();
+        other.try_lock().unwrap();
+        other.unlock().unwrap();
+        drop(inherited);
+    }
+}

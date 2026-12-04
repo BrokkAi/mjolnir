@@ -589,6 +589,14 @@ func Capture(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
 	}
 }
 
+// DeadlineOutput is the output of RunWithDeadline. Status is nil when the
+// command outlived its deadline and was killed.
+type DeadlineOutput struct {
+	Status *os.ProcessState
+	Stdout []byte
+	Stderr []byte
+}
+
 // CaptureWithInput is Capture for a child that reads input on stdin. The
 // input is written while stdout and stderr drain, so a child that answers
 // before it has read everything cannot deadlock against a full pipe. Stdin

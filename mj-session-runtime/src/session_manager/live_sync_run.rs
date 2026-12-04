@@ -64,6 +64,7 @@ pub(crate) struct LiveSyncMeasurement {
     pub payload_bytes: u64,
     pub base64_bytes: u64,
     pub worker_read_bytes: u64,
+    #[cfg(unix)]
     pub materializer_written_by_type: std::collections::BTreeMap<String, u64>,
 }
 
@@ -113,7 +114,8 @@ pub(crate) async fn run_final_live_sync(
     .await
 }
 
-#[cfg(test)]
+// The measurement test drives a real Unix worker.
+#[cfg(all(test, unix))]
 pub(crate) async fn run_live_sync_measured(
     target: &RelaySessionTarget,
     guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,

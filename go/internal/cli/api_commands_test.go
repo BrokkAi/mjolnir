@@ -2300,6 +2300,87 @@ func TestAPIQuotaMatchesCLIGolden(t *testing.T) {
 	core.AssertGolden(t, "testdata", "api-quota", output)
 }
 
+func TestQuotaRenderShowsWeeklyReserveAndSolverWarning(t *testing.T) {
+	now := uint64(1_800_000_000)
+	config := core.DefaultConfig()
+	if config.Profiles == nil {
+		config.Profiles = map[string]core.HarnessProfile{}
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, "/home/codex")
+	profile.Enabled = true
+	config.Profiles["codex"] = profile
+	price := uint32(200)
+	remaining := uint8(38)
+	duration := int64(7 * 86_400)
+	resets := int64(now) + 54*3600
+	report := client.ProfileQuota{
+		MonthlyPriceUsd: &price,
+		ProfileID:       "codex",
+		Harness:         core.HarnessKindCodex,
+		Windows: []client.QuotaWindow{{
+			Label:                "Week",
+			RemainingPercent:     &remaining,
+			DurationSeconds:      &duration,
+			ResetsAtEpochSeconds: &resets,
+		}},
+		RefreshedAtEpochSeconds: now - 60,
+	}
+	metadata := func(reservedPercent *uint8, failure *string) *client.RuntimeMetadata {
+		weekly := true
+		snapshot := client.QuotaSnapshot{
+			Reports: map[string]client.ProfileQuota{"codex": report},
+			QuotaProjections: []core.ProfileQuotaProjection{{
+				ProfileID:            "codex",
+				WindowLabel:          "Week",
+				IsWeeklyWindow:       &weekly,
+				RemainingPercent:     38,
+				ResetsAtEpochSeconds: &resets,
+				ReservedPercent:      reservedPercent,
+			}},
+			ReserveSolverError: failure,
+		}
+		return &client.RuntimeMetadata{
+			Config: core.NewSharedSnapshot(config),
+			Quotas: core.NewSharedSnapshot(snapshot),
+		}
+	}
+	render := func(metadata *client.RuntimeMetadata, json bool) string {
+		t.Helper()
+		rendered, err := renderQuotaAt(metadata, nil, false, json, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rendered
+	}
+	reserved := uint8(23)
+	text := render(metadata(&reserved, nil), false)
+	if !strings.Contains(text, "Week 38% left (23% reserved)") {
+		t.Fatalf("weekly reserve is visible: %s", text)
+	}
+	if strings.Contains(text, "Warning:") {
+		t.Fatalf("a healthy plan warned: %s", text)
+	}
+	failure := "the simplex certificate failed"
+	text = render(metadata(&reserved, &failure), false)
+	if !strings.HasSuffix(text, "Warning: weekly cross-role reserve inactive: the simplex certificate failed") {
+		t.Fatalf("solver failure is visible: %s", text)
+	}
+	var value struct {
+		QuotaProjections []map[string]json.RawMessage `json:"quota_projections"`
+	}
+	if err := json.Unmarshal([]byte(render(metadata(&reserved, nil), true)), &value); err != nil {
+		t.Fatal(err)
+	}
+	if len(value.QuotaProjections) == 0 || string(value.QuotaProjections[0]["reserved_percent"]) != "23" {
+		t.Fatalf("projections = %v", value.QuotaProjections)
+	}
+	// An unreserved, healthy plan leaves the output unchanged.
+	plain := render(metadata(nil, nil), false)
+	if strings.Contains(plain, "reserved") || strings.Contains(plain, "Warning:") {
+		t.Fatalf("plain = %s", plain)
+	}
+}
+
 func TestAPIHostsMatchesCLIGolden(t *testing.T) {
 	const gib = uint64(1 << 30)
 	now := uint64(1_700_000_000)

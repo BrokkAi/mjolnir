@@ -229,6 +229,9 @@ impl ControllerStoreGuard {
                     .with_context(|| format!("lock controller store {}", directory.display()));
             }
         }
+        // Own the lock before any fallible work, so an inherited descriptor
+        // cannot retain it if identity validation fails.
+        let file = mj_core::file_lock::FileLock::new(file);
         // Resolved once, under the lock that serializes every writer of the
         // file. A corrupt identity fails the acquisition, naming the file.
         let instance_identity = mj_core::config::ensure_instance_identity_at(
@@ -236,7 +239,7 @@ impl ControllerStoreGuard {
             directory,
         )?;
         Ok(Some(Self {
-            _file: mj_core::file_lock::FileLock::new(file),
+            _file: file,
             instance_identity,
         }))
     }

@@ -2077,8 +2077,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn same_host_and_daemon_stream_transfer_keep_dir_with_skip() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("tempdir");
         // Tiny POSIX fake worker script that implements `export-move-stream`
         // and `receive-move-stream` via a tar of archive + keep_dir (excluding `--skip`).
@@ -2123,8 +2121,13 @@ elif [ "$subcmd" = "receive-move-stream" ]; then
   fi
 fi
 "#;
-        fs::write(&fake_worker, script).expect("write fake worker");
-        fs::set_permissions(&fake_worker, fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::write(dir.path().join("worker.bash"), script).expect("write fake worker");
+        mj_core::test_hooks::install_script_only_fake(
+            dir.path(),
+            "fake-mj-worker.sh",
+            r#"exec /bin/bash "${0%/*}/worker.bash" "$@"
+"#,
+        );
 
         let src_archive = dir.path().join("src.hel.zip");
         fs::write(&src_archive, b"archive-payload").expect("write src archive");

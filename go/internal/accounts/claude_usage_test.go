@@ -477,6 +477,16 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if !reflect.DeepEqual(report.PaidCredits, expected) {
 			t.Fatalf("%+v: paid credits = %#v", paid, report.PaidCredits)
 		}
+		// The profile answer carries the organization, so the identity hash
+		// is present exactly when the wallet read happened.
+		var expectedHash *string
+		if paid.enabled {
+			hash := client.HashAccountIdentity(core.HarnessKindClaude, "test-org")
+			expectedHash = &hash
+		}
+		if !reflect.DeepEqual(report.AccountIdentityHash, expectedHash) {
+			t.Fatalf("%+v: account identity hash = %v", paid, report.AccountIdentityHash)
+		}
 		reads := int64(0)
 		if paid.enabled {
 			reads = 1
@@ -484,6 +494,44 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 		if got := walletReads.Load(); got != reads {
 			t.Fatalf("%+v: wallet reads = %d", paid, got)
 		}
+	}
+}
+
+func TestAccountIdentityPrefersTheAccountUUIDAndNeverStoresItRaw(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /usage", func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "application/json")
+		io.WriteString(response, `{
+			"five_hour": {"utilization": 50},
+			"extra_usage": {"is_enabled": true, "monthly_limit": 2000, "used_credits": 0, "currency": "USD"}
+		}`)
+	})
+	mux.HandleFunc("GET /api/oauth/profile", func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "application/json")
+		io.WriteString(response, `{
+			"account": {"uuid": "acct-uuid-1", "email": "owner@example.com"},
+			"organization": {"uuid": "org-uuid-1"}
+		}`)
+	})
+	mux.HandleFunc("GET /api/oauth/organizations/org-uuid-1/prepaid/credits", func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Content-Type", "application/json")
+		io.WriteString(response, `{"amount": 500, "currency": "USD"}`)
+	})
+	server := httptest.NewServer(mux)
+	report, err := queryAPI(t.Context(), slog.Default(), &http.Client{}, server.URL+"/usage", "test-token", jsonvalue.Object{})
+	server.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.AccountIdentityHash == nil {
+		t.Fatal("the profile answer identifies the account")
+	}
+	hash := *report.AccountIdentityHash
+	if want := client.HashAccountIdentity(core.HarnessKindClaude, "acct-uuid-1"); hash != want {
+		t.Fatalf("hash = %s, want %s", hash, want)
+	}
+	if strings.Contains(hash, "acct-uuid-1") || strings.Contains(hash, "owner@example.com") {
+		t.Fatalf("hash %q keeps the raw identifier", hash)
 	}
 }
 

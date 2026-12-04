@@ -229,7 +229,11 @@ type PaidSpillCounters struct {
 	UnsafeSubFallbackByCategory map[string]uint64
 	PaidSpill5hUnsafe           uint64
 	PaidSpillWeeklyUnsafe       uint64
-	PaidSpillExhaustedOrAbsent  uint64
+	// SubCrossRoleReserved counts paid spills whose binding reason was a
+	// cross-role reserve holding a subscription pool below Tier 2, not the
+	// role's own weekly runway.
+	SubCrossRoleReserved       uint64
+	PaidSpillExhaustedOrAbsent uint64
 }
 
 // clone is Rust's derived Clone: the maps are copied, not shared.
@@ -246,6 +250,96 @@ type QuotaTelemetrySnapshot struct {
 	RecentPlacements  map[string][]RecentPlacement
 	CategoryStats     map[string]CategoryBurnStats
 	CellCosts         map[store.CellCostKey]store.CellCostObservation
+	// WeeklyReserves is the refresh-time cross-role weekly reserve plan,
+	// shared like Rust's Arc. Nil (an empty plan) until the first refresh,
+	// which leaves every draw with zero reserve.
+	WeeklyReserves *CrossRoleReservePlan
+	// ActiveGoogleProfile is the currently active Google (Antigravity)
+	// subscription profile ID.
+	//
+	// Cautious interpretation of Google's TOS against load balancing across
+	// multiple subscriptions: pool Google's total weight against other
+	// providers, but draw from only one Google subscription until it is
+	// gone. Hopefully temporary if Google's TOS clarifies.
+	ActiveGoogleProfile *string
+}
+
+// weeklyReservePlan is the snapshot's plan, an empty one before the first
+// refresh (Rust's default Arc).
+func (s *QuotaTelemetrySnapshot) weeklyReservePlan() *CrossRoleReservePlan {
+	if s.WeeklyReserves == nil {
+		return &CrossRoleReservePlan{}
+	}
+	return s.WeeklyReserves
+}
+
+// ResolveCallerMembership is the caller role's protection status, decided
+// at refresh time and looked up by pinned session, then role (and
+// configured model for split reviewer legs). Never derived from the
+// candidates that survived this draw: a cooled peer must not make a
+// flexible role look protected or a protected reviewer look flexible.
+func (s *QuotaTelemetrySnapshot) ResolveCallerMembership(category string, candidateModels []string, sessionID *string) RoleReserveMembership {
+	plan := s.weeklyReservePlan()
+	if sessionID != nil {
+		if membership, ok := plan.PinnedSessionMembership[*sessionID]; ok {
+			return membership
+		}
+	}
+	canonical, ok := store.CanonicalObservedCategory(category)
+	if !ok {
+		canonical = category
+	}
+	if canonical == "reviewer" {
+		legs := slices.Sorted(maps.Keys(plan.ReviewerLegMembership))
+		lookup := func(model string) (RoleReserveMembership, bool) {
+			if membership, ok := plan.ReviewerLegMembership[model]; ok {
+				return membership, true
+			}
+			wanted := core.NormalizeModel(model)
+			for _, leg := range legs {
+				if core.NormalizeModel(leg) == wanted {
+					return plan.ReviewerLegMembership[leg], true
+				}
+			}
+			return RoleReserveMembership{}, false
+		}
+		for _, model := range candidateModels {
+			if membership, ok := lookup(model); ok {
+				return membership
+			}
+		}
+		if membership, ok := plan.RoleMembership["reviewer"]; ok {
+			return membership
+		}
+		return RoleReserveFlexible
+	}
+	if membership, ok := plan.RoleMembership[canonical]; ok {
+		return membership
+	}
+	return RoleReserveFlexible
+}
+
+// CrossRoleReservePct is the weekly percentage points the caller must leave
+// untouched on the physical pool behind `(profile_id, model_scope)`. Zero
+// when the plan does not map the profile or reserves nothing there.
+func (s *QuotaTelemetrySnapshot) CrossRoleReservePct(profileID string, modelScope *string, caller RoleReserveMembership) float64 {
+	plan := s.weeklyReservePlan()
+	pool, ok := plan.ProfileToPool[NewProfilePoolKey(profileID, modelScope)]
+	if !ok {
+		return 0.0
+	}
+	return plan.ReserveAgainst(pool, caller)
+}
+
+// ReserveSolverError is why the cross-role reserve solver produced no
+// protection, when it failed. Surfaced by `mj quota` so a solver failure is
+// never silent.
+func (s *QuotaTelemetrySnapshot) ReserveSolverError() *string {
+	if status := s.weeklyReservePlan().Status; status.Kind == ReserveSolveFailed {
+		reason := status.Reason
+		return &reason
+	}
+	return nil
 }
 
 // CategoryStatsFor is the category's local statistics, else its defaults
@@ -882,14 +976,56 @@ func weeklyConsumptionWithCoverage(history []client.ProfileQuota, spans [][2]int
 
 // consumptionWithCoverage is weeklyConsumptionInSpans over the readings
 // reading takes from each probe, with the seconds of the spans it measured.
-func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
-	duration := int64(0)
-	for _, span := range spans {
-		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
+// weeklyIntervalCoverage is `(consumed percentage points, covered seconds,
+// measured intervals)`, where each interval is in epoch seconds.
+type weeklyIntervalCoverage struct {
+	consumedPct float64
+	covered     int64
+	intervals   [][2]int64
+}
+
+// weeklyConsumptionWithIntervals is the 7-day weekly percentage points
+// consumed over spans, with the intervals whose probes actually measured
+// them. Each interval is the probe pair's `(from, to)` clipped to the span,
+// so a caller can pair demand booked in an hour with the time the account
+// was observed.
+func weeklyConsumptionWithIntervals(history []client.ProfileQuota, scope *string, spans [][2]int64) (weeklyIntervalCoverage, bool) {
+	intervals := measuredIntervals(history, spans, func(report *client.ProfileQuota) (samplePoint, bool) {
+		window := weeklyWindowForScope(report, scope)
+		if window == nil {
+			return samplePoint{}, false
+		}
+		return sampleForWindow(report, window)
+	})
+	coverage := weeklyIntervalCoverage{}
+	for _, interval := range intervals {
+		coverage.covered += interval.end - interval.start
 	}
-	if duration == 0 {
-		return WeeklyConsumption{}, 0, false
+	if coverage.covered <= 0 {
+		return weeklyIntervalCoverage{}, false
 	}
+	for _, interval := range intervals {
+		coverage.consumedPct += interval.usedPct
+		coverage.intervals = append(coverage.intervals, [2]int64{interval.start, interval.end})
+	}
+	return coverage, true
+}
+
+// measuredInterval is one probe pair's measured interval, clipped to the
+// measured spans, and the share of that pair's use falling inside it.
+type measuredInterval struct {
+	start   int64
+	end     int64
+	usedPct float64
+}
+
+// measuredIntervals is every interval between consecutive probes whose use
+// can be measured, clipped to spans. This is the only implementation of the
+// interval validation both the weekly measurement and the empirical
+// calibration use: a deadline that moved without elapsing, a fall in use
+// with no reset, probes more than one weekly period apart, and an
+// unreadable reset split all reject an interval here.
+func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) []measuredInterval {
 	var readings []samplePoint
 	for index := range history {
 		if point, ok := reading(&history[index]); ok {
@@ -897,16 +1033,7 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		}
 	}
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
-	// Seconds of from..to inside the spans.
-	inside := func(from, to int64) int64 {
-		total := int64(0)
-		for _, span := range spans {
-			total += max(min(to, span[1])-max(from, span[0]), 0)
-		}
-		return total
-	}
-	covered := int64(0)
-	consumedPct := 0.0
+	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
 		if cur.ts <= prev.ts || cur.ts-prev.ts > client.WeeklyPeriodSeconds {
@@ -933,9 +1060,38 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		if cur.ts <= from {
 			continue
 		}
-		overlap := inside(from, cur.ts)
-		covered += overlap
-		consumedPct += used * float64(overlap) / float64(cur.ts-from)
+		for _, span := range spans {
+			start := max(from, span[0])
+			end := min(cur.ts, span[1])
+			if end <= start {
+				continue
+			}
+			intervals = append(intervals, measuredInterval{
+				start:   start,
+				end:     end,
+				usedPct: used * float64(end-start) / float64(cur.ts-from),
+			})
+		}
+	}
+	return intervals
+}
+
+func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
+	duration := int64(0)
+	for _, span := range spans {
+		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
+	}
+	if duration == 0 {
+		return WeeklyConsumption{}, 0, false
+	}
+	intervals := measuredIntervals(history, spans, reading)
+	covered := int64(0)
+	for _, interval := range intervals {
+		covered += interval.end - interval.start
+	}
+	consumedPct := 0.0
+	for _, interval := range intervals {
+		consumedPct += interval.usedPct
 	}
 	if covered <= 0 {
 		return WeeklyConsumption{}, 0, false
@@ -944,6 +1100,41 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		BasisPoints: uint64(math.Round(consumedPct * 100)),
 		Partial:     covered < duration,
 	}, covered, true
+}
+
+// measuredOverlapSeconds is the seconds of `[start, end)` covered by
+// intervals, which measuredIntervals emits in ascending start order.
+// Overlaps are merged defensively and the result is clamped to the
+// requested span.
+func measuredOverlapSeconds(intervals [][2]int64, start, end int64) int64 {
+	covered := int64(0)
+	cursor := start
+	for _, interval := range intervals {
+		from := max(interval[0], cursor)
+		until := min(interval[1], end)
+		if until > from {
+			covered += until - from
+			cursor = until
+		}
+	}
+	return min(max(covered, 0), max(core.SaturatingSubInt64(end, start), 0))
+}
+
+// catalogFingerprint is the advertised catalog shapes that decide how a
+// turn prices, keyed by profile: each choice's launch value and resolved
+// identity, sorted and deduplicated. A change to any of them can reprice
+// demand already cached.
+func catalogFingerprint(catalogs core.ModelCatalogs) map[string][][2]string {
+	fingerprint := make(map[string][][2]string, len(catalogs))
+	for profileID, choices := range catalogs {
+		pairs := make([][2]string, 0, len(choices))
+		for index := range choices {
+			pairs = append(pairs, [2]string{choices[index].Value, core.ChoiceModelID(&choices[index])})
+		}
+		slices.SortFunc(pairs, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+		fingerprint[profileID] = slices.Compact(pairs)
+	}
+	return fingerprint
 }
 
 // profilePlacement is a placement on a profile: Rust's `(String,
@@ -957,6 +1148,46 @@ type profilePlacement struct {
 type committedPlacementKey struct {
 	sessionID string
 	profileID string
+}
+
+// RoleDemandCache is the rolling 168-hour in-memory cache of hourly
+// role-demand buckets, refreshed incrementally off the telemetry write lock.
+// The first refresh loads the trailing seven days; later refreshes reload
+// from the previous clock hour through now, which also backfills any missed
+// refresh gap, and replace those hour keys.
+type RoleDemandCache struct {
+	Hours                    map[int64][]store.HourlyRoleDemandBucket
+	LastFullLoadEpochSeconds *int64
+	// LastRefreshEpochSeconds is when the last successful refresh finished;
+	// nil until the first one.
+	LastRefreshEpochSeconds *int64
+	// LastCatalogFingerprint is the catalog fingerprint the cached hours
+	// were priced with. A different fingerprint relights aliases, so the
+	// whole window must be reloaded.
+	LastCatalogFingerprint map[string][][2]string
+}
+
+// clone is Rust's derived Clone: no slice or map is shared.
+func (c *RoleDemandCache) clone() RoleDemandCache {
+	cloned := RoleDemandCache{Hours: make(map[int64][]store.HourlyRoleDemandBucket, len(c.Hours))}
+	for hour, buckets := range c.Hours {
+		cloned.Hours[hour] = slices.Clone(buckets)
+	}
+	if c.LastFullLoadEpochSeconds != nil {
+		loaded := *c.LastFullLoadEpochSeconds
+		cloned.LastFullLoadEpochSeconds = &loaded
+	}
+	if c.LastRefreshEpochSeconds != nil {
+		refreshed := *c.LastRefreshEpochSeconds
+		cloned.LastRefreshEpochSeconds = &refreshed
+	}
+	if c.LastCatalogFingerprint != nil {
+		cloned.LastCatalogFingerprint = make(map[string][][2]string, len(c.LastCatalogFingerprint))
+		for profileID, pairs := range c.LastCatalogFingerprint {
+			cloned.LastCatalogFingerprint[profileID] = slices.Clone(pairs)
+		}
+	}
+	return cloned
 }
 
 type ratioLedger struct {
@@ -985,6 +1216,338 @@ func (l *ratioLedger) clone() ratioLedger {
 	return ratioLedger{sumsByScope: maps.Clone(l.sumsByScope), lastCleanTs: l.lastCleanTs, hydratedAt: l.hydratedAt}
 }
 
+// ReserveRefreshInputs are the daemon inputs the off-lock cross-role
+// reserve refresh needs besides the per-profile `quota_history` it loads
+// itself.
+type ReserveRefreshInputs struct {
+	Config *core.Config
+	// AdvertisedModels is each profile's newest advertised model list.
+	AdvertisedModels map[string][]core.SessionConfigChoice
+	// AdvertisedEfforts is the known effort values per profile and model
+	// launch value; an absent model or profile means efforts are unknown, an
+	// empty list that none exist.
+	AdvertisedEfforts map[string]map[string][]string
+	PowerRanking      *PowerRankingSnapshot
+	// PinnedSessions maps active top-level and orchestrator sessions to
+	// `(profile_id, current model)`.
+	PinnedSessions map[string]PinnedSession
+	// ReserveReports are the reports used for reserve planning. Unlike the
+	// projection reports, these keep a schedulable `last_good` during a
+	// transient probe error and keep profiles whose windows are empty
+	// (API-billed), so neither disappears from the plan while the scheduler
+	// can still draw it.
+	ReserveReports []QuotaProjectionInput
+}
+
+// maxCensoredReadingAgeSeconds: a weekly reading older than this no longer
+// describes a censored hour: the account may have reset in the gap, so the
+// hour stays uncensored.
+const maxCensoredReadingAgeSeconds int64 = 6 * 3600
+
+// loadReportHistories loads each profile's 7-day `quota_history` exactly
+// once, shared by the projection forecast and the empirical weekly-budget
+// calibration. Reserve reports can name profiles the projections have no
+// report for, so the union of both report sets is loaded.
+func loadReportHistories(reports, reserveReports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) (map[string][]client.ProfileQuota, error) {
+	nowSeconds := uint64(0)
+	if now > 0 {
+		nowSeconds = uint64(now)
+	}
+	since := quotaSaturatingSubUint64(nowSeconds, RatioLookbackSeconds)
+	histories := map[string][]client.ProfileQuota{}
+	for _, input := range slices.Concat(reports, reserveReports) {
+		if _, ok := histories[input.ProfileID]; ok {
+			continue
+		}
+		history, err := loadHistory(input.Identity, input.ProfileID, since)
+		if err != nil {
+			return nil, err
+		}
+		histories[input.ProfileID] = history
+	}
+	return histories, nil
+}
+
+// weeklyWindowForScope is the weekly window a `(profile, model_scope)` pool
+// reads its balance from.
+func weeklyWindowForScope(report *client.ProfileQuota, scope *string) *client.QuotaWindow {
+	for index := range report.Windows {
+		window := &report.Windows[index]
+		if WindowKindFromWindow(window) == WindowKindLong && reserveOptionalEqual(window.ModelScope, scope) && window.IsWeeklyOrLonger() {
+			return window
+		}
+	}
+	return nil
+}
+
+// checkCensoredHours is the hours in the trailing week whose end had a
+// fresh weekly reading at 0% remaining, keyed by `(profile_id,
+// model_scope)`.
+func checkCensoredHours(resolution *PhysicalPoolResolution, histories map[string][]client.ProfileQuota, now int64) map[ProfilePoolKey]map[int64]bool {
+	currentHour := core.HourStartMs(quotaSaturatingMulInt64(now, 1000))
+	censored := map[ProfilePoolKey]map[int64]bool{}
+	for key := range resolution.ProfileToPool {
+		history, ok := histories[key.ProfileID]
+		if !ok {
+			continue
+		}
+		type reading struct {
+			ts        int64
+			remaining float64
+			reset     *int64
+		}
+		var readings []reading
+		for index := range history {
+			probe := &history[index]
+			window := weeklyWindowForScope(probe, reserveScopeOf(key))
+			if window == nil {
+				continue
+			}
+			sample, ok := sampleForWindow(probe, window)
+			if !ok {
+				continue
+			}
+			readings = append(readings, reading{sample.ts, schedulerClamp(100.0-sample.usedPct, 0.0, 100.0), sample.resetsAt})
+		}
+		slices.SortStableFunc(readings, func(left, right reading) int { return cmp.Compare(left.ts, right.ts) })
+		if len(readings) == 0 {
+			continue
+		}
+		hours := map[int64]bool{}
+		for back := int64(0); back < 168; back++ {
+			hour := core.SaturatingSubInt64(currentHour, back*core.HourMs)
+			hourEnd := (hour + core.HourMs - 1) / 1000
+			for index := len(readings) - 1; index >= 0; index-- {
+				latest := readings[index]
+				if latest.ts <= hourEnd && hourEnd-latest.ts <= maxCensoredReadingAgeSeconds &&
+					(latest.reset == nil || *latest.reset > hourEnd) {
+					if latest.remaining <= 0.0 {
+						hours[hour] = true
+					}
+					break
+				}
+			}
+		}
+		if len(hours) > 0 {
+			censored[key] = hours
+		}
+	}
+	return censored
+}
+
+// reserveScopeOf is the key's model scope, nil when it has none.
+func reserveScopeOf(key ProfilePoolKey) *string {
+	if !key.HasModelScope {
+		return nil
+	}
+	scope := key.ModelScope
+	return &scope
+}
+
+// reserveRoles is the configured roles the reserve planner classifies. A
+// configured model choice carries no harness: every harness offering that
+// model participates, so classification sees all eligible pools and paid
+// fallbacks.
+func reserveRoles(config *core.Config) []ReserveRoleInput {
+	var roles []ReserveRoleInput
+	push := func(role string, choices []core.SubagentChoice) {
+		var resolved []ReserveRoleChoice
+		for _, choice := range choices {
+			model := strings.TrimSpace(choice.Model)
+			if model == "" {
+				continue
+			}
+			var effort *string
+			if choice.Effort != nil {
+				if trimmed := strings.TrimSpace(*choice.Effort); trimmed != "" {
+					effort = &trimmed
+				}
+			}
+			resolved = append(resolved, ReserveRoleChoice{Model: model, Effort: effort})
+		}
+		if len(resolved) > 0 {
+			roles = append(roles, ReserveRoleInput{Role: role, Choices: resolved})
+		}
+	}
+	push("primary", config.Subagents.Primary)
+	push("straightforward", config.Subagents.Straightforward)
+	push("subtle", config.Subagents.Subtle)
+	push("oracle", config.Subagents.Oracle)
+	push("reviewer", config.Review.Reviewers)
+	if writer := config.Review.BriefWriter; writer != nil {
+		if choice := writer.Choice(); choice != nil {
+			push("brief_writer", []core.SubagentChoice{*choice})
+		}
+	}
+	return roles
+}
+
+// reserveProfiles is the enabled profiles with the model lists and live
+// reports the planner reads.
+func reserveProfiles(config *core.Config, advertisedModels map[string][]core.SessionConfigChoice, advertisedEfforts map[string]map[string][]string, reports []QuotaProjectionInput) []ReserveProfileInput {
+	reportByProfile := map[string]*client.ProfileQuota{}
+	for index := range reports {
+		reportByProfile[reports[index].ProfileID] = &reports[index].Report
+	}
+	var profiles []ReserveProfileInput
+	for _, profileID := range slices.Sorted(maps.Keys(config.Profiles)) {
+		profile := config.Profiles[profileID]
+		if !profile.Enabled {
+			continue
+		}
+		// Discovery is authoritative once it exists; before that the
+		// profile's configured allow-list stands in. Both honor the
+		// profile's own offer restrictions (Antigravity's third-party
+		// toggle and model scope exclusions). Preserve the advertised choice
+		// so aliases resolve through the shared model catalog.
+		offer := profile.ModelOffer()
+		var models []core.SessionConfigChoice
+		if choices, ok := advertisedModels[profileID]; ok {
+			for _, choice := range choices {
+				if offer.Allows(choice.Value) {
+					models = append(models, choice)
+				}
+			}
+		} else {
+			for _, model := range profile.Models {
+				if offer.Allows(model) {
+					models = append(models, core.SessionConfigChoice{Value: model, Name: model})
+				}
+			}
+		}
+		slices.SortStableFunc(models, func(a, b core.SessionConfigChoice) int {
+			return cmp.Or(cmp.Compare(a.Value, b.Value), cmp.Compare(a.Name, b.Name))
+		})
+		models = slices.CompactFunc(models, func(a, b core.SessionConfigChoice) bool {
+			return a.Value == b.Value && a.Name == b.Name
+		})
+		input := ReserveProfileInput{
+			ProfileID:         profileID,
+			Harness:           profile.Kind,
+			MayConsumeCredits: profile.LoadBalancingMayConsumeCredits,
+			Models:            models,
+			ModelEfforts:      map[string][]string{},
+		}
+		for model, efforts := range advertisedEfforts[profileID] {
+			input.ModelEfforts[model] = slices.Clone(efforts)
+		}
+		if report, ok := reportByProfile[profileID]; ok {
+			cloned := *report
+			input.Report = &cloned
+		}
+		profiles = append(profiles, input)
+	}
+	return profiles
+}
+
+// empiricalBudgetInputs is one EmpiricalBudgetInput per physical pool: the
+// account's measured 7-day consumption (deduplicated across the profiles
+// sharing the login) and the API-USD of the turns booked while those probes
+// were measuring it.
+func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[string][]client.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, now int64) []EmpiricalBudgetInput {
+	span := [][2]int64{{core.SaturatingSubInt64(now, 7*24*3600), now}}
+	var inputs []EmpiricalBudgetInput
+	for index := range resolution.Pools {
+		pool := &resolution.Pools[index]
+		providerName, ok := providerNameForHarness(pool.Harness)
+		if !ok {
+			continue
+		}
+		// Members of one physical account report the same allowance, so the
+		// best-covered member measures it once instead of double counting.
+		// That member's measured intervals also decide which hours of demand
+		// priced against it: a late-starting profile's earlier turns were
+		// never observed by its probes.
+		var best *weeklyIntervalCoverage
+		for _, profileID := range pool.MemberProfiles {
+			history, ok := histories[profileID]
+			if !ok {
+				continue
+			}
+			coverage, ok := weeklyConsumptionWithIntervals(history, pool.Identity.Scope(), span)
+			if !ok {
+				continue
+			}
+			// Iterator::max_by keeps the last of equal maxima.
+			if best == nil || cmp.Or(cmp.Compare(coverage.covered, best.covered), schedulerTotalCmp(coverage.consumedPct, best.consumedPct)) >= 0 {
+				best = &coverage
+			}
+		}
+		if best == nil {
+			continue
+		}
+		consumedPct, intervals := best.consumedPct, best.intervals
+		// Attribute each turn to at most the one scoped pool its model
+		// belongs to. Summing by profile alone would count one Antigravity
+		// profile's USD on every scoped pool. Partial hours at a measured
+		// edge count pro rata, and turn ratios stay fractional until the
+		// pool is summed so a partial hour never rounds to zero.
+		pricedUsd, pricedTurns, unpricedTurns := 0.0, 0.0, 0.0
+		for _, bucket := range demandBuckets {
+			if bucket.ProfileID == nil || !slices.Contains(pool.MemberProfiles, *bucket.ProfileID) {
+				continue
+			}
+			if pool.Identity.HasModelScope && (bucket.Model == nil || !core.ModelMatchesScope(*bucket.Model, pool.Identity.ModelScope)) {
+				continue
+			}
+			hourStart := telemetryDivEuclid(bucket.HourStartMs, 1000)
+			overlap := measuredOverlapSeconds(intervals, hourStart, core.SaturatingAddInt64(hourStart, 3600))
+			if overlap == 0 {
+				continue
+			}
+			fraction := float64(overlap) / 3600.0
+			pricedUsd += bucket.PricedUsd * fraction
+			pricedTurns += float64(bucket.PricedTurns) * fraction
+			unpricedTurns += float64(bucket.UnpricedTurns) * fraction
+		}
+		inputs = append(inputs, EmpiricalBudgetInput{
+			ProviderName:    providerName,
+			MonthlyPriceUsd: pool.MonthlyPriceUsd,
+			ConsumedPct:     consumedPct,
+			PricedUsd:       pricedUsd,
+			PricedTurns:     core.RustF64ToU64(math.Round(pricedTurns)),
+			UnpricedTurns:   core.RustF64ToU64(math.Round(unpricedTurns)),
+		})
+	}
+	return inputs
+}
+
+// fallbackMeanTurnUsd is a category fallback for turns the catalog cannot
+// price: the mean of the observed category means, else the primary
+// default.
+func fallbackMeanTurnUsd(snapshot *QuotaTelemetrySnapshot) float64 {
+	sum := 0.0
+	count := 0
+	for _, category := range slices.Sorted(maps.Keys(snapshot.CategoryStats)) {
+		stats := snapshot.CategoryStats[category]
+		if reserveFinite(stats.MeanAPIUsd) && stats.MeanAPIUsd > 0.0 {
+			sum += stats.MeanAPIUsd
+			count++
+		}
+	}
+	if count > 0 {
+		return sum / float64(count)
+	}
+	return DefaultCategoryBurnStats("primary").MeanAPIUsd
+}
+
+// computeCrossRoleReservePlan solves the cross-role reserve plan from the
+// histories and demand buckets the caller already loaded. Purely functional
+// and entirely off the write lock.
+func computeCrossRoleReservePlan(reserveReports []QuotaProjectionInput, histories map[string][]client.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, request ReserveRefreshInputs, snapshot *QuotaTelemetrySnapshot, now int64) CrossRoleReservePlan {
+	profiles := reserveProfiles(request.Config, request.AdvertisedModels, request.AdvertisedEfforts, reserveReports)
+	resolution := ResolvePhysicalPools(profiles, now)
+	empiricalInputs := empiricalBudgetInputs(&resolution, histories, demandBuckets, now)
+	empiricalBudgets := map[EmpiricalBudgetKey]float64{}
+	for key, calibration := range CalibrateEmpiricalWeeklyBudgets(empiricalInputs) {
+		empiricalBudgets[key] = calibration.EmpiricalWeeklyBudgetUsd
+	}
+	censoredHours := checkCensoredHours(&resolution, histories, now)
+	roles := reserveRoles(request.Config)
+	return BuildCrossRoleReservePlan(roles, profiles, request.PowerRanking, demandBuckets, censoredHours,
+		empiricalBudgets, request.PinnedSessions, fallbackMeanTurnUsd(snapshot), now)
+}
+
 // stampedQuotaProjection is a projection with the balance reading it was
 // computed from.
 type stampedQuotaProjection struct {
@@ -999,6 +1562,11 @@ type pendingReservation struct {
 	profileID string
 	placement RecentPlacement
 	decision  *PlacementDecision
+	// googleProfile is the provisional Google subscription profile claimed
+	// by this in-flight draw. Concurrent draws see it immediately;
+	// abandoning the reservation without Commit rolls back automatically to
+	// committedGoogleProfile.
+	googleProfile *string
 }
 
 type quotaTelemetryStoreInner struct {
@@ -1009,9 +1577,39 @@ type quotaTelemetryStoreInner struct {
 	durablePlacements map[string][]RecentPlacement
 	categoryStats     map[string]CategoryBurnStats
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
-	nextReservationID uint64
-	inFlight          map[uint64]pendingReservation
-	committedPending  map[committedPlacementKey]profilePlacement
+	roleDemand        RoleDemandCache
+	weeklyReserves    *CrossRoleReservePlan
+	// committedGoogleProfile is the last committed Google subscription
+	// `(reservation_id, profile_id)`. Storing the monotonic reservation ID
+	// prevents an older in-flight reservation from eclipsing or
+	// overwriting a newer committed rollover.
+	committedGoogleProfile *committedGoogleProfile
+	nextReservationID      uint64
+	inFlight               map[uint64]pendingReservation
+	committedPending       map[committedPlacementKey]profilePlacement
+}
+
+// committedGoogleProfile is Rust's `(u64, String)` committed latch.
+type committedGoogleProfile struct {
+	reservationID uint64
+	profileID     string
+}
+
+// activeGoogleProfile is the newest in-flight reservation's provisional
+// Google profile that is newer than the committed latch, else the
+// committed one.
+func (i *quotaTelemetryStoreInner) activeGoogleProfile() *string {
+	ids := slices.Sorted(maps.Keys(i.inFlight))
+	for index := len(ids) - 1; index >= 0; index-- {
+		profile := i.inFlight[ids[index]].googleProfile
+		if profile != nil && (i.committedGoogleProfile == nil || ids[index] > i.committedGoogleProfile.reservationID) {
+			return cloneOptionalString(profile)
+		}
+	}
+	if i.committedGoogleProfile == nil {
+		return nil
+	}
+	return cloneOptionalString(&i.committedGoogleProfile.profileID)
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
@@ -1054,12 +1652,14 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		categoryStats[key] = value
 	}
 	return QuotaTelemetrySnapshot{
-		Projections:       projections,
-		PaidSpillCounters: i.paidSpillCounters.clone(),
-		Windows:           windows,
-		RecentPlacements:  recentPlacements,
-		CategoryStats:     categoryStats,
-		CellCosts:         maps.Clone(i.cellCosts),
+		Projections:         projections,
+		PaidSpillCounters:   i.paidSpillCounters.clone(),
+		Windows:             windows,
+		RecentPlacements:    recentPlacements,
+		CategoryStats:       categoryStats,
+		CellCosts:           maps.Clone(i.cellCosts),
+		WeeklyReserves:      i.weeklyReserves,
+		ActiveGoogleProfile: i.activeGoogleProfile(),
 	}
 }
 
@@ -1106,7 +1706,10 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 			if reason.SubWeeklyUnsafe > 0 {
 				counters.PaidSpillWeeklyUnsafe++
 			}
-			if reason.SubExhaustedOrAbsent > 0 || (reason.Sub5hUnsafe == 0 && reason.SubWeeklyUnsafe == 0) {
+			if reason.SubCrossRoleReserved > 0 {
+				counters.SubCrossRoleReserved++
+			}
+			if reason.SubExhaustedOrAbsent > 0 || (reason.Sub5hUnsafe == 0 && reason.SubWeeklyUnsafe == 0 && reason.SubCrossRoleReserved == 0) {
 				counters.PaidSpillExhaustedOrAbsent++
 			}
 		case PlacementDecisionUnsafeSubscriptionFallback:
@@ -1116,6 +1719,9 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 			}
 			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
 		}
+	}
+	if pending.googleProfile != nil && (r.store.inner.committedGoogleProfile == nil || r.reservationID > r.store.inner.committedGoogleProfile.reservationID) {
+		r.store.inner.committedGoogleProfile = &committedGoogleProfile{reservationID: r.reservationID, profileID: *pending.googleProfile}
 	}
 	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}
 	key := committedPlacementKey{profileID: entry.profileID}
@@ -1156,6 +1762,7 @@ func NewQuotaTelemetryStore() *QuotaTelemetryStore {
 		cellCosts:         map[store.CellCostKey]store.CellCostObservation{},
 		inFlight:          map[uint64]pendingReservation{},
 		committedPending:  map[committedPlacementKey]profilePlacement{},
+		weeklyReserves:    &CrossRoleReservePlan{},
 	}}
 }
 
@@ -1163,6 +1770,19 @@ func (s *QuotaTelemetryStore) Snapshot() QuotaTelemetrySnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.inner.buildSnapshot()
+}
+
+// ReserveSolverError is the current weekly cross-role reserve solver
+// failure, when protection is inactive. A cheap read for the quota status
+// feed.
+func (s *QuotaTelemetryStore) ReserveSolverError() *string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if plan := s.inner.weeklyReserves; plan != nil && plan.Status.Kind == ReserveSolveFailed {
+		reason := plan.Status.Reason
+		return &reason
+	}
+	return nil
 }
 
 // ProjectionStamp is the balance reading a profile's published quota
@@ -1194,6 +1814,16 @@ func (s *QuotaTelemetryStore) ProjectionsMatching(stamps map[string]ProjectionSt
 // Go methods cannot take type parameters. A nil reservation means no
 // candidate survived.
 func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, nil)
+}
+
+// DrawAndReserveForSession draws and reserves for a known session, so a
+// pinned session's own synthetic reserve group applies to its quota Move.
+func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID string) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, &sessionID)
+}
+
+func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.inner.buildSnapshot()
@@ -1204,6 +1834,7 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 		Telemetry:     &snapshot,
 		PowerRanking:  powerRanking,
 		NowSeconds:    nowSeconds,
+		SessionID:     sessionID,
 	}
 	decision, err := DrawScheduledCandidatesWithDecision(candidates, &ctx)
 	if err != nil {
@@ -1245,6 +1876,15 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 		return nil, nil
 	}
 	first := (*candidates)[0].AsScheduledCandidate()
+	// Tentatively bind the chosen Google subscription to this in-flight
+	// reservation so concurrent draws share it, an abandoned reservation
+	// rolls back on release, and Commit updates committedGoogleProfile
+	// monotonically by reservation ID.
+	var googleProfile *string
+	if first.Harness == core.HarnessKindAntigravity && (decision == nil || decision.ChosenTier != 2) {
+		chosenID := first.ProfileID
+		googleProfile = &chosenID
+	}
 	reservationID := s.inner.nextReservationID
 	if s.inner.nextReservationID != math.MaxUint64 {
 		s.inner.nextReservationID++
@@ -1260,7 +1900,8 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 			Effort:                cloneOptionalString(first.Effort),
 			CreatedAtEpochSeconds: nowSeconds,
 		},
-		decision: decision,
+		decision:      decision,
+		googleProfile: googleProfile,
 	}
 	return &PlacementReservation{store: s, reservationID: reservationID}, nil
 }
@@ -1336,17 +1977,25 @@ type QuotaProjectionInput struct {
 // profile's quota history through loadHistory.
 func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) error {
 	snapshot := s.Snapshot()
+	histories, err := loadReportHistories(reports, nil, now, loadHistory)
+	if err != nil {
+		return err
+	}
+	projections := buildStampedProjections(&snapshot, reports, histories, now, nil)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inner.projections = projections
+	return nil
+}
+
+// buildStampedProjections rebuilds the stamped projections from
+// already-loaded histories, attaching the plan's per-pool weekly reserve
+// when a pool has one.
+func buildStampedProjections(snapshot *QuotaTelemetrySnapshot, reports []QuotaProjectionInput, histories map[string][]client.ProfileQuota, now int64, reserves *CrossRoleReservePlan) []stampedQuotaProjection {
 	projections := []stampedQuotaProjection{}
 	for index := range reports {
 		profileID, identity, report := reports[index].ProfileID, reports[index].Identity, &reports[index].Report
-		since := uint64(0)
-		if now > 0 {
-			since = uint64(now)
-		}
-		history, err := loadHistory(identity, profileID, quotaSaturatingSubUint64(since, RatioLookbackSeconds))
-		if err != nil {
-			return err
-		}
+		history := histories[profileID]
 		primaryWeekly := report.PrimaryWeeklyWindow()
 		for windowIndex := range report.Windows {
 			window := &report.Windows[windowIndex]
@@ -1429,6 +2078,16 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			if exhaustion != nil && *exhaustion <= now {
 				pace, exhaustion = nil, nil
 			}
+			var reservedPercent *uint8
+			if kind == WindowKindLong && window.IsWeeklyOrLonger() && reserves != nil {
+				if pool, ok := reserves.ProfileToPool[NewProfilePoolKey(profileID, window.ModelScope)]; ok {
+					if allocation, ok := reserves.Pools[pool]; ok {
+						if percent := saturatingU8(schedulerClamp(math.Round(allocation.TotalReservedPct), 0.0, 100.0)); percent > 0 {
+							reservedPercent = &percent
+						}
+					}
+				}
+			}
 			// Rust's std::ptr::eq(primary, window).
 			weeklyWindow := primaryWeekly == window
 			projections = append(projections, stampedQuotaProjection{
@@ -1445,14 +2104,110 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 					SustainablePctPerHour:           sustainable,
 					PaceRatio:                       pace,
 					ProjectedExhaustionEpochSeconds: exhaustion,
+					ReservedPercent:                 reservedPercent,
 				},
 			})
 		}
 	}
+	return projections
+}
+
+// RefreshProjectionsAndReserves refreshes quota projections and the
+// cross-role weekly reserve plan from one 7-day `quota_history` load per
+// profile. The SQLite reads, empirical calibration, censored-hour
+// detection, and LP solve all run before the write lock; only the final
+// pointer swap of both results takes it.
+//
+// reports drives the published projections (the same input
+// RefreshProjections takes). request.ReserveReports drives pool/reserve
+// planning and may include schedulable `last_good` readings and API-billed
+// profiles with empty windows.
+func (s *QuotaTelemetryStore) RefreshProjectionsAndReserves(reports []QuotaProjectionInput, now int64, request ReserveRefreshInputs) error {
+	return s.refreshProjectionsAndReservesWithLoaders(reports, now, request, store.LoadQuotaHistorySince, store.LoadHourlyRoleDemandBuckets)
+}
+
+func (s *QuotaTelemetryStore) refreshProjectionsAndReservesWithLoaders(
+	reports []QuotaProjectionInput,
+	now int64,
+	request ReserveRefreshInputs,
+	loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error),
+	loadDemand func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error),
+) error {
+	s.mu.RLock()
+	previous := s.inner.weeklyReserves
+	s.mu.RUnlock()
+	if previous == nil {
+		previous = &CrossRoleReservePlan{}
+	}
+	snapshot := s.Snapshot()
+	histories, err := loadReportHistories(reports, request.ReserveReports, now, loadHistory)
+	if err != nil {
+		return err
+	}
+
+	// Hourly role demand: an incremental 2-hour tail reload after the first
+	// full 168-hour load. A failed read keeps the cached buckets.
+	catalogs := core.ModelCatalogs(maps.Clone(request.AdvertisedModels))
+	if err := s.RefreshRoleDemandBucketsWithLoader(catalogs, now, loadDemand); err != nil {
+		slog.Warn("role demand refresh failed; keeping the cached hourly buckets", "error", err.Error())
+	}
+	cache := s.RoleDemandCache()
+	var demandBuckets []store.HourlyRoleDemandBucket
+	for _, hour := range slices.Sorted(maps.Keys(cache.Hours)) {
+		demandBuckets = append(demandBuckets, cache.Hours[hour]...)
+	}
+
+	plan := computeCrossRoleReservePlan(request.ReserveReports, histories, demandBuckets, request, &snapshot, now)
+	projections := buildStampedProjections(&snapshot, reports, histories, now, &plan)
+
+	if plan.Status.Kind == ReserveSolveFailed {
+		slog.Warn("weekly cross-role reserve solver failed; no weekly reserve is enforced (fail-open)", "reason", plan.Status.Reason)
+	}
+	// The union of both plans: a reserve that drops to zero or disappears
+	// entirely is a change worth logging too.
+	maxDelta := 0.0
+	reservedPct := func(pools map[PoolIdentity]PoolReserveAllocation, pool PoolIdentity) float64 {
+		if allocation, ok := pools[pool]; ok {
+			return allocation.TotalReservedPct
+		}
+		return 0.0
+	}
+	for _, pools := range []map[PoolIdentity]PoolReserveAllocation{plan.Pools, previous.Pools} {
+		for _, pool := range slices.SortedFunc(maps.Keys(pools), PoolIdentity.Compare) {
+			maxDelta = schedulerMax(maxDelta, math.Abs(reservedPct(plan.Pools, pool)-reservedPct(previous.Pools, pool)))
+		}
+	}
+	if maxDelta >= 2.0 || len(plan.ConnectedShortfallsUsd) > 0 {
+		var reserved []string
+		for _, pool := range slices.SortedFunc(maps.Keys(plan.Pools), PoolIdentity.Compare) {
+			if allocation := plan.Pools[pool]; allocation.TotalReservedPct > 0.0 {
+				reserved = append(reserved, fmt.Sprintf("(%q, %v, %v)", pool.AccountKey, reserveScopeDebug(pool.Scope()), allocation.TotalReservedPct))
+			}
+		}
+		slog.Info("weekly cross-role reserve refreshed",
+			"status", fmt.Sprintf("%+v", plan.Status),
+			"safety_factor_k", plan.SafetyFactorK,
+			"changed_by_pct", maxDelta,
+			"pools_with_reserve", len(reserved),
+			"reserved", "["+strings.Join(reserved, ", ")+"]",
+			"connected_shortfalls_usd", fmt.Sprintf("%+v", plan.ConnectedShortfallsUsd),
+			"empirical_budgets", fmt.Sprintf("%+v", plan.EmpiricalBudgets),
+			"paid_spill_counters", fmt.Sprintf("%+v", snapshot.PaidSpillCounters))
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inner.projections = projections
+	s.inner.weeklyReserves = &plan
 	return nil
+}
+
+// reserveScopeDebug is Rust's Debug of an Option<String> scope.
+func reserveScopeDebug(scope *string) string {
+	if scope == nil {
+		return "None"
+	}
+	return "Some(" + core.RustDebugString(*scope) + ")"
 }
 
 // RefreshFromStore recomputes `windows` and `durable_placements` from
@@ -1623,6 +2378,94 @@ func (s *QuotaTelemetryStore) RefreshCategoryStatsFromStore() error {
 	defer s.mu.Unlock()
 	s.inner.categoryStats = stats
 	s.inner.cellCosts = cellCosts
+	return nil
+}
+
+// RoleDemandCache is a snapshot of the rolling hourly role-demand cache.
+func (s *QuotaTelemetryStore) RoleDemandCache() RoleDemandCache {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.inner.roleDemand.clone()
+}
+
+// RefreshRoleDemandBuckets refreshes the rolling 168-hour role-demand cache
+// from SQLite. The SQLite load runs outside the telemetry write lock; only
+// the hour-key swap takes it. The first refresh loads `[now - 168h, now]`;
+// later refreshes reload from the previous successful refresh's clock hour
+// through now, replacing those hour keys and so backfilling a failed-refresh
+// gap.
+func (s *QuotaTelemetryStore) RefreshRoleDemandBuckets(catalogs core.ModelCatalogs, nowSeconds int64) error {
+	return s.RefreshRoleDemandBucketsWithLoader(catalogs, nowSeconds, store.LoadHourlyRoleDemandBuckets)
+}
+
+func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.ModelCatalogs, nowSeconds int64, load func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error)) error {
+	s.mu.RLock()
+	lastRefresh := s.inner.roleDemand.LastRefreshEpochSeconds
+	lastFingerprint := s.inner.roleDemand.LastCatalogFingerprint
+	s.mu.RUnlock()
+	fingerprint := catalogFingerprint(catalogs)
+	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
+	currentHour := core.HourStartMs(nowMs)
+	horizonStart := core.SaturatingSubInt64(currentHour, 168*core.HourMs)
+	// A missing clock (first run), a clock that stepped backwards, a gap
+	// reaching the 168-hour horizon, or a changed catalog cannot be repaired
+	// by a tail reload; reload the whole window instead. A relit alias
+	// reprices turns cached hours earlier.
+	fullLoad := lastFingerprint == nil || !maps.EqualFunc(lastFingerprint, fingerprint, slices.Equal[[][2]string]) ||
+		lastRefresh == nil || nowSeconds < *lastRefresh ||
+		core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs) <= horizonStart
+	var tailStart *int64
+	if lastRefresh != nil {
+		start := min(core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs),
+			core.SaturatingSubInt64(currentHour, core.HourMs))
+		tailStart = &start
+	}
+	tailOrPrevious := func() int64 {
+		if tailStart != nil {
+			return *tailStart
+		}
+		return core.SaturatingSubInt64(currentHour, core.HourMs)
+	}
+	sinceMs := tailOrPrevious()
+	if fullLoad {
+		sinceMs = core.SaturatingSubInt64(nowMs, 168*core.HourMs)
+	}
+	buckets, err := load(sinceMs, nowMs, catalogs)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cache := &s.inner.roleDemand
+	if cache.Hours == nil {
+		cache.Hours = map[int64][]store.HourlyRoleDemandBucket{}
+	}
+	if fullLoad {
+		clear(cache.Hours)
+		loaded := nowSeconds
+		cache.LastFullLoadEpochSeconds = &loaded
+	} else {
+		// Replace every reloaded hour wholesale so a retracted or repriced
+		// turn never lingers beside its correction, and insert the gap
+		// hours a failed refresh missed.
+		start := tailOrPrevious()
+		for hour := range cache.Hours {
+			if !(hour < start || hour > currentHour) {
+				delete(cache.Hours, hour)
+			}
+		}
+	}
+	for _, bucket := range buckets {
+		cache.Hours[bucket.HourStartMs] = append(cache.Hours[bucket.HourStartMs], bucket)
+	}
+	for hour := range cache.Hours {
+		if hour < horizonStart {
+			delete(cache.Hours, hour)
+		}
+	}
+	refreshed := nowSeconds
+	cache.LastRefreshEpochSeconds = &refreshed
+	cache.LastCatalogFingerprint = fingerprint
 	return nil
 }
 

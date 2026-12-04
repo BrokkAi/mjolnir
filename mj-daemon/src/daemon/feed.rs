@@ -1370,9 +1370,16 @@ mod tests {
         ));
     }
 
+    // Hard-won: 260a494d0: unrelated feed updates advanced the preview test's cursor.
     #[tokio::test]
     async fn browser_projection_publishes_a_preview_without_other_changes_and_rejects_stale_results()
      {
+        if super::super::tests::isolate_runtime_feed_test(
+            module_path!(),
+            "browser_projection_publishes_a_preview_without_other_changes_and_rejects_stale_results",
+        ) {
+            return;
+        }
         use crate::server::{BrowserTranscript, BrowserTranscriptEntry};
         use crate::server_runtime::ConversationProjectionKey;
 
@@ -1448,6 +1455,8 @@ mod tests {
         assert_eq!(previewed.current.sessions.0[id].last_message_at_ms, Some(2));
 
         revisions.borrow_and_update();
+        // An unrelated storage publication can advance the shared cursor.
+        mj_controller::target_storage::observe_no_space("concurrent-host", "disk full");
         for (ordinal, digest) in [(1, "older"), (2, "obsolete-digest")] {
             state.install_browser_conversation(
                 id.into(),
@@ -1456,7 +1465,12 @@ mod tests {
             );
         }
         assert!(!revisions.has_changed().unwrap());
-        assert_eq!(state.browser_views(None).unwrap().cursor, previewed.cursor);
+        let after_stale = state.browser_views(None).unwrap();
+        assert!(after_stale.cursor.sequence > previewed.cursor.sequence);
+        assert_eq!(
+            after_stale.current.sessions.0[id].preview,
+            ["Agent: newer-preview"]
+        );
 
         state.record_browser_action(
             Some(id),
@@ -1641,6 +1655,7 @@ mod tests {
     }
 
     // Hard-won: 70e0c821d: a fresh store converted to WAL while another connection migrated it failed with "database is locked".
+    // Hard-won: b39c0e69c: the settled capability feed read exceeded an arbitrary one-second deadline.
     #[tokio::test]
     async fn draft_hydration_publishes_shared_capabilities_without_adopting_the_draft() {
         if super::super::tests::isolate_runtime_feed_test(
@@ -1683,11 +1698,9 @@ mod tests {
                 .unwrap();
             catalog.options_for(&config, "draft", None).await.unwrap();
         }
-        let frame =
-            tokio::time::timeout(Duration::from_secs(1), state.runtime_changes(cursor, true))
-                .await
-                .unwrap()
-                .unwrap();
+        // The probe is settled above; this read need not long-poll, and its
+        // alert-ledger I/O is not required to complete within one second.
+        let frame = state.runtime_changes(cursor, false).await.unwrap();
         replica.apply(frame).unwrap();
         assert!(matches!(
             replica.projection.metadata.profile_capabilities.profiles[&key].choices,
