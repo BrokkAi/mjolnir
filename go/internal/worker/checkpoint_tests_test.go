@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -664,13 +665,22 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	rawRepo.ExcludeCommits = nil
 	rawRepo.KeepDir = nil
 	spec.DryRun = false
+	moduleSource := filepath.Join(temp, "module-source")
+	git("clone", ".", moduleSource)
+	git("-c", "protocol.file.allow=always", "submodule", "add", moduleSource, "module")
+	moduleFile := filepath.Join("module", "scratch.txt")
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(repo, moduleFile), []byte("untracked in submodule\n"), 0o666))
 	if runtime.GOOS == "linux" {
 		checkpointTestsMust(t, os.WriteFile(filepath.Join(repo, "untracked-\xff"), []byte("untracked\n"), 0o666))
 	}
-	result, err = RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	scratch := filepath.Join(repo, "scratch.txt")
+	result, err = RunSuspendPreflight(&spec, &removeAfterListing{path: scratch, runner: checkpoint.SystemGit{}})
 	checkpointTestsMust(t, err)
 	if !result.Raw {
 		t.Fatal("the preflight is not raw")
+	}
+	if _, err := os.Lstat(scratch); !os.IsNotExist(err) {
+		t.Fatalf("scratch.txt still exists: %v", err)
 	}
 	encoded, err := json.Marshal(result)
 	checkpointTestsMust(t, err)
@@ -680,17 +690,38 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 		} `json:"untracked"`
 	}
 	checkpointTestsMust(t, json.Unmarshal(encoded, &wire))
-	if len(wire.Untracked) == 0 || wire.Untracked[0].Path != "scratch.txt" {
+	if len(wire.Untracked) < 2 || wire.Untracked[0].Path != moduleFile || wire.Untracked[1].Path != "scratch.txt" {
 		t.Fatalf("untracked %+v", wire.Untracked)
 	}
-	if runtime.GOOS == "linux" && (len(wire.Untracked) < 2 || wire.Untracked[1].Path != `"untracked-\xFF"`) {
+	if runtime.GOOS == "linux" && (len(wire.Untracked) < 3 || wire.Untracked[2].Path != `"untracked-\xFF"`) {
 		t.Fatalf("untracked %+v", wire.Untracked)
 	}
-	want := 1
+	want := 2
 	if runtime.GOOS == "linux" {
 		want++
 	}
 	if len(wire.Untracked) != want {
 		t.Fatalf("untracked %+v, want %d", wire.Untracked, want)
 	}
+}
+
+// removeAfterListing runs Git and then removes path once Git has listed the
+// untracked files of the directory that holds it, so the file vanishes
+// between enumeration and any later inspection.
+type removeAfterListing struct {
+	path   string
+	runner checkpoint.GitCommandRunner
+}
+
+func (r *removeAfterListing) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	output, err := r.runner.Run(repository, command)
+	if err != nil {
+		return checkpoint.GitOutput{}, err
+	}
+	if filepath.Dir(r.path) == repository && slices.Contains(command.Arguments, "--others") {
+		if err := os.Remove(r.path); err != nil {
+			return checkpoint.GitOutput{}, err
+		}
+	}
+	return output, nil
 }

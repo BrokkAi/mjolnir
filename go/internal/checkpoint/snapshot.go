@@ -3820,19 +3820,20 @@ func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (m
 			return nil, err
 		}
 		if inventory.InPlaceOnly {
-			// Preflight shows what stays in the checkout. Capturing an in-place
-			// snapshot does not need to inspect those files.
-			paths, err := untrackedGitPaths(runner, repository.Checkout)
+			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout)
 			if err != nil {
 				return nil, err
 			}
 			inventory.Untracked = make([]UntrackedPath, 0, len(paths))
 			for _, path := range paths {
-				entry, err := inspectUntrackedPath(repository.Checkout, inventory.Checkout, path)
-				if err != nil {
-					return nil, err
-				}
-				inventory.Untracked = append(inventory.Untracked, entry)
+				inventory.Untracked = append(inventory.Untracked, UntrackedPath{
+					Checkout: inventory.Checkout,
+					Path:     path,
+					// Retained paths only need a display name. Never make
+					// them depend on a successful stat or use them for consent.
+					Bytes:    0,
+					Identity: core.NewFileIdentity(""),
+				})
 			}
 		}
 		if inventory.Raw {
@@ -4385,48 +4386,8 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
-// untrackedGitPaths lists the untracked files Git reports, in its order.
-func untrackedGitPaths(runner GitCommandRunner, checkout string) ([]string, error) {
-	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, raw := range snapshotNonEmptyFields(listed, 0) {
-		path, err := core.FromGitBytes(raw)
-		if err != nil {
-			return nil, err
-		}
-		paths = append(paths, path)
-	}
-	return paths, nil
-}
-
-// inspectUntrackedPath is the inventory entry of one untracked path.
-func inspectUntrackedPath(checkout string, key CheckoutKey, path string) (UntrackedPath, error) {
-	absolute := gitJoin(checkout, path)
-	metadata, err := os.Lstat(absolute)
-	if err != nil {
-		return UntrackedPath{}, fmt.Errorf("inspect %s: %w", path, err)
-	}
-	var size uint64
-	var identity core.FileIdentity
-	if metadata.IsDir() {
-		// Git collapses an embedded untracked repository to one path.
-		// Consent must cover its files, not just the directory inode.
-		size, identity, err = nestedRepositoryInventory(absolute)
-	} else {
-		size = uint64(metadata.Size())
-		identity, err = FileIdentityOf(metadata)
-	}
-	if err != nil {
-		return UntrackedPath{}, err
-	}
-	return UntrackedPath{Checkout: key, Identity: identity, Path: path, Bytes: size}, nil
-}
-
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
-	paths, err := untrackedGitPaths(runner, checkout)
+	paths, err := untrackedPaths(runner, checkout)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4496,11 +4457,24 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		}) {
 			continue
 		}
-		entry, err := inspectUntrackedPath(checkout, key, path)
+		metadata, err := os.Lstat(gitJoin(checkout, path))
+		if err != nil {
+			return WorkspaceInventory{}, fmt.Errorf("inspect %s: %w", path, err)
+		}
+		var size uint64
+		var identity core.FileIdentity
+		if metadata.IsDir() {
+			// Git collapses an embedded untracked repository to one path.
+			// Consent must cover its files, not just the directory inode.
+			size, identity, err = nestedRepositoryInventory(gitJoin(checkout, path))
+		} else {
+			size = uint64(metadata.Size())
+			identity, err = FileIdentityOf(metadata)
+		}
 		if err != nil {
 			return WorkspaceInventory{}, err
 		}
-		untracked = append(untracked, entry)
+		untracked = append(untracked, UntrackedPath{Checkout: key, Identity: identity, Path: path, Bytes: size})
 	}
 	registration := []Scoped[string]{}
 	for _, path := range submodules.untrackedRegistration {

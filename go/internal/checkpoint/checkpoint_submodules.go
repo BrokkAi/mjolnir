@@ -156,6 +156,33 @@ func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 	return slices.CompactFunc(links, checkpointPathEqual), nil
 }
 
+// untrackedPathsWithSubmodules lists names for a retained checkout without
+// inspecting the files or auditing the Git state of its submodules.
+func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+	paths, err := untrackedPaths(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	links, err := gitlinks(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	for _, link := range links {
+		directory := gitJoin(checkout, link)
+		if checkpointExists(gitJoin(directory, ".git")) {
+			nested, err := untrackedPathsWithSubmodules(runner, directory)
+			if err != nil {
+				return nil, err
+			}
+			for _, path := range nested {
+				paths = append(paths, gitJoin(link, path))
+			}
+		}
+	}
+	slices.SortStableFunc(paths, checkpointPathCompare)
+	return slices.CompactFunc(paths, checkpointPathEqual), nil
+}
+
 // registeredSubmodulePaths are the submodule paths that `.gitmodules`
 // registers, keyed by normalized path. Git's own submodule commands read the
 // file from the working tree, and so does this.
@@ -376,15 +403,11 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		}
 		head := strings.TrimSpace(headText)
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
-		untracked, err := submoduleGit(runner, directory, []string{"ls-files", "--others", "--exclude-standard", "-z"})
+		files, err := untrackedPaths(runner, directory)
 		if err != nil {
 			return err
 		}
-		for _, raw := range snapshotNonEmptyFields(untracked, 0) {
-			file, err := core.FromGitBytes(raw)
-			if err != nil {
-				return err
-			}
+		for _, file := range files {
 			inspection.untracked = append(inspection.untracked, gitJoin(named, file))
 		}
 		if managed {
