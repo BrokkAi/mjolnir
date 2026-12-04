@@ -15,6 +15,10 @@ const TARGETS = [
   'aarch64-apple-darwin',
   'x86_64-pc-windows-msvc',
 ];
+const releaseWorkflow = readFileSync('.github/workflows/release.yml', 'utf8');
+const publishImageWorkflow = readFileSync('.github/workflows/publish-daemon-image.yml', 'utf8');
+const cratesWorkflow = readFileSync('.github/workflows/publish.yml', 'utf8');
+const npmWorkflow = readFileSync('.github/workflows/publish-npm.yml', 'utf8');
 const CRATES = [
   'brokk-mj-voice-worker', 'brokk-mj-core', 'brokk-mj-harness-install',
   'brokk-mj-build-id', 'brokk-mj-review', 'brokk-mj-transcript',
@@ -153,8 +157,27 @@ const homebrewFormula = () => {
   const encoded = gh(['api', 'repos/BrokkAi/homebrew-tap/contents/Formula/mjolnir.rb', '--jq', '.content']).trim();
   return Buffer.from(encoded, 'base64').toString('utf8');
 }
-const destinationKind = () => {
-  return plan.destinations.find(item => item.name === destination).kind;
+const destinationItem = () => {
+  const item = plan.destinations.find(item => item.name === destination);
+  assert.ok(item, `destination is absent from plan: ${destination}`);
+  return item;
+}
+const destinationKind = () => destinationItem().kind;
+const destinationCrate = () => {
+  assert.equal(destinationKind(), 'crates.io');
+  const prefix = 'crates.io/';
+  assert.ok(destination.startsWith(prefix), `invalid crate destination: ${destination}`);
+  const crate = destination.slice(prefix.length);
+  assert.ok(CRATES.includes(crate), `unknown crate destination: ${destination}`);
+  return crate;
+}
+const destinationNpm = () => {
+  assert.equal(destinationKind(), 'npm');
+  const prefix = 'npm/';
+  assert.ok(destination.startsWith(prefix), `invalid npm destination: ${destination}`);
+  const pkg = destination.slice(prefix.length);
+  assert.ok(NPM.includes(pkg), `unknown npm destination: ${destination}`);
+  return pkg;
 }
 const assertGitHubJob = (runId, jobName, runRepo = REPO) => {
   const jobs = ghJson(`repos/${runRepo}/actions/runs/${runId}/jobs?per_page=100`).jobs;
@@ -329,23 +352,36 @@ const verifyBuild = async () => {
 
 const verifyVersion = async () => {
   assertPublishOrder();
-  assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
-  assert.equal(ghSucceeds(`repos/${REPO}/releases/tags/${tag}`), false, `GitHub release ${tag} already exists`);
-  for (const crate of CRATES) {
+  const kind = destinationKind();
+  if (kind === 'github-release') {
+    assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
+    assert.equal(ghSucceeds(`repos/${REPO}/releases/tags/${tag}`), false, `GitHub release ${tag} already exists`);
+    const latest = JSON.parse(gh(['api', `repos/${REPO}/releases/latest`]));
+    assert.equal(latest.tag_name, plan.previous_release_tag, 'GitHub latest-release feed is not the configured previous release');
+    console.log(`version: GitHub release/tag ${tag} is unused and the latest-release feed still names ${plan.previous_release_tag}`);
+  } else if (kind === 'crates.io') {
+    const crate = destinationCrate();
     const records = await cratesIndex(crate);
     assert.equal(records.some(record => record.vers === version), false, `${crate} ${version} already exists on crates.io`);
-  }
-  for (const pkg of NPM) {
+    console.log(`version: ${crate} ${version} is unused on crates.io`);
+  } else if (kind === 'npm') {
+    const pkg = destinationNpm();
     const response = await npmVersion(pkg);
     assert.equal(response.status, 404, `${pkg}@${version} already exists on npm`);
     await response.body?.cancel();
+    console.log(`version: ${pkg}@${version} is unused on npm`);
+  } else if (kind === 'container-image') {
+    const token = await ghcrToken();
+    const imageResponse = await ghcrManifest(version, token);
+    assert.equal(imageResponse.status, 404, `ghcr.io/brokkai/mjolnir/daemon:${version} already exists`);
+    await imageResponse.body?.cancel();
+    console.log(`version: ghcr.io/brokkai/mjolnir/daemon:${version} is unused`);
+  } else if (kind === 'homebrew') {
+    assert.doesNotMatch(homebrewFormula(), new RegExp(`^  version "${version.replaceAll('.', '\\.')}"$`, 'm'), `Homebrew formula already contains ${version}`);
+    console.log(`version: Homebrew formula does not contain ${version}`);
+  } else {
+    throw new Error(`unsupported destination kind: ${kind}`);
   }
-  const token = await ghcrToken();
-  const imageResponse = await ghcrManifest(version, token);
-  assert.equal(imageResponse.status, 404, `ghcr.io/brokkai/mjolnir/daemon:${version} already exists`);
-  await imageResponse.body?.cancel();
-  assert.doesNotMatch(homebrewFormula(), new RegExp(`^  version "${version.replaceAll('.', '\\.')}"$`, 'm'), `Homebrew formula already contains ${version}`);
-  console.log(`version: ${tag}, all ${CRATES.length} crates, all ${NPM.length} npm packages, GHCR daemon image, GitHub release/tag, and Homebrew formula are unused at this version`);
 }
 
 const verifyAuthorization = async () => {
@@ -353,47 +389,62 @@ const verifyAuthorization = async () => {
   assert.equal(plan.previous_release_tag, 'v2.81.1');
   const evidence = plan.publisher_evidence;
   assert.ok(evidence, 'plan is missing publisher_evidence');
-  assertRunContext(evidence.github_release_run_id, {
-    name: 'GitHub Release', event: 'push', head_branch: plan.previous_release_tag,
-    head_sha: plan.previous_release_commit, conclusion: 'success',
-  });
-  assertRunContext(evidence.crates_run_id, {
-    name: 'Publish to crates.io', event: 'workflow_dispatch', head_branch: plan.previous_release_tag,
-    head_sha: plan.previous_release_commit, conclusion: 'success',
-  });
-  assertRunContext(evidence.npm_run_id, {
-    name: 'Package and publish npm', event: 'workflow_run', head_branch: 'master', conclusion: 'success',
-  });
-  assertRunContext(evidence.homebrew_run_id, {
-    name: 'Update formulae', event: 'schedule', head_branch: 'main', conclusion: 'success',
-  }, 'BrokkAi/homebrew-tap');
-  assertGitHubJob(evidence.github_release_run_id, 'Create GitHub Release');
-  assertGitHubJob(evidence.crates_run_id, 'Publish crates');
-  assertGitHubJob(evidence.npm_run_id, 'Publish npm packages');
-  assertGitHubJob(evidence.homebrew_run_id, 'update', 'BrokkAi/homebrew-tap');
-  const deployments = ghJson(`repos/${REPO}/deployments?ref=v2.81.1&per_page=100`);
-  assert.ok(deployments.some(item => item.environment === 'crates-io' && item.sha === plan.previous_release_commit), 'no successful crates-io environment deployment is recorded for v2.81.1');
-  for (const crate of CRATES) {
-    const records = await cratesIndex(crate);
-    assert.ok(records.some(record => record.vers === '2.81.1' && !record.yanked), `${crate} v2.81.1 is not published by the configured crates.io identity`);
-  }
-  for (const pkg of NPM) {
+  const kind = destinationKind();
+  if (kind === 'github-release' || kind === 'container-image') {
+    assertRunContext(evidence.github_release_run_id, {
+      name: 'GitHub Release', event: 'push', head_branch: plan.previous_release_tag,
+      head_sha: plan.previous_release_commit, conclusion: 'success',
+    });
+    assertGitHubJob(evidence.github_release_run_id, 'Create GitHub Release');
+    assert.match(releaseWorkflow, /permissions:\n      actions: write\n      contents: write/);
+    if (kind === 'github-release') {
+      console.log('authorization: the configured GitHub token published v2.81.1 through Create GitHub Release, and the current release job has contents:write');
+      return;
+    }
+    assertGitHubJob(evidence.github_release_run_id, 'Publish daemon image / Build amd64');
+    assertGitHubJob(evidence.github_release_run_id, 'Publish daemon image / Build arm64');
+    const revisions = await ghcrRevisions('2.81.1');
+    assert.ok(revisions.length >= 2 && revisions.every(revision => revision === plan.previous_release_commit), 'GHCR v2.81.1 was not published from the previous release commit');
+    assert.match(publishImageWorkflow, /permissions:\n  contents: read\n  packages: write/);
+    console.log('authorization: the configured GitHub token built and published both GHCR v2.81.1 architectures from the previous release commit, and the current image workflow has packages:write');
+  } else if (kind === 'crates.io') {
+    assertRunContext(evidence.crates_run_id, {
+      name: 'Publish to crates.io', event: 'workflow_dispatch', head_branch: plan.previous_release_tag,
+      head_sha: plan.previous_release_commit, conclusion: 'success',
+    });
+    assertGitHubJob(evidence.crates_run_id, 'Publish crates');
+    const deployments = ghJson(`repos/${REPO}/deployments?ref=${plan.previous_release_tag}&per_page=100`);
+    assert.ok(deployments.some(item => item.environment === 'crates-io' && item.sha === plan.previous_release_commit), 'no successful crates-io environment deployment is recorded for v2.81.1');
+    const records = await cratesIndex(destinationCrate());
+    assert.ok(records.some(record => record.vers === '2.81.1' && !record.yanked), `${destinationCrate()} v2.81.1 is not published by the configured crates.io identity`);
+    assert.match(cratesWorkflow, /environment: crates-io\n[\s\S]*id-token: write/);
+    console.log('authorization: crates.io Trusted Publishing through the crates-io environment/OIDC published this configured destination at v2.81.1');
+  } else if (kind === 'npm') {
+    assertRunContext(evidence.npm_run_id, {
+      name: 'Package and publish npm', event: 'workflow_run', head_branch: 'master', conclusion: 'success',
+    });
+    assertGitHubJob(evidence.npm_run_id, 'Publish npm packages');
+    const pkg = destinationNpm();
     const response = await npmVersion(pkg, '2.81.1');
     assert.equal(response.status, 200, `npm proof missing for ${pkg}@2.81.1`);
     const data = await response.json();
     assert.equal(data._npmUser?.name, 'GitHub Actions', `${pkg}@2.81.1 was not published by npm trusted publishing`);
     assert.equal(data._npmUser?.trustedPublisher?.id, 'github', `${pkg}@2.81.1 has no GitHub trusted-publisher identity`);
     assert.ok(data.dist?.attestations?.url, `${pkg}@2.81.1 has no provenance attestation`);
+    assert.match(npmWorkflow, /environment: npm-publish\n[\s\S]*id-token: write/);
+    console.log(`authorization: npm Trusted Publishing with provenance published ${pkg}@2.81.1 through the npm-publish environment/OIDC`);
+  } else if (kind === 'homebrew') {
+    assertRunContext(evidence.homebrew_run_id, {
+      name: 'Update formulae', event: 'schedule', head_branch: 'main', conclusion: 'success',
+    }, 'BrokkAi/homebrew-tap');
+    assertGitHubJob(evidence.homebrew_run_id, 'update', 'BrokkAi/homebrew-tap');
+    const formula = homebrewFormula();
+    assert.match(formula, /^  version "2\.81\.1"$/m, 'Homebrew formula is not the previous successful release');
+    assert.match(formula, /releases\/download\/v2\.81\.1/, 'Homebrew formula does not consume GitHub release assets');
+    console.log('authorization: the configured tap workflow updated the Homebrew formula to consume v2.81.1');
+  } else {
+    throw new Error(`unsupported destination kind: ${kind}`);
   }
-  const revisions = await ghcrRevisions('2.81.1');
-  assert.ok(revisions.length >= 2 && revisions.every(revision => revision === plan.previous_release_commit), 'GHCR v2.81.1 was not published from the previous release commit');
-  const formula = homebrewFormula();
-  assert.match(formula, /^  version "2\.81\.1"$/m, 'Homebrew formula is not the previous successful release');
-  assert.match(formula, /releases\/download\/v2\.81\.1/, 'Homebrew formula does not consume GitHub release assets');
-  assert.match(run('sed', ['-n', '/permissions:/,/jobs:/p', '.github/workflows/publish-daemon-image.yml']), /packages: write/);
-  assert.match(readFileSync('.github/workflows/publish-npm.yml', 'utf8'), /environment: npm-publish\n[\s\S]*id-token: write/);
-  assert.match(readFileSync('.github/workflows/publish.yml', 'utf8'), /environment: crates-io\n[\s\S]*id-token: write/);
-  console.log('authorization: prior successful GitHub Release, crates.io environment/OIDC publication, npm trusted-publisher provenance, GHCR multi-arch publication, and Homebrew update job all exercise the configured publishing identities');
 }
 
 const githubReleasePublished = async () => {
