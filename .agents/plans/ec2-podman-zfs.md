@@ -16,6 +16,8 @@ New Podman hosts created by `mj ec2 create` should store data on LZ4-compressed 
 
 The local Optane inventory records `compression=lz4`, `xattr=sa`, `dnodesize=auto`, and `relatime=on`. The existing EC2 instance-store pool already uses LZ4 and the EC2 Podman bootstrap already supports rootless Podman with fuse-overlayfs on ZFS.
 
+Review found that a file sync can return before ZFS commits the transaction group. The first-boot reflink probe now syncs the EBS pool before cloning the probe file.
+
 ## Decision Log
 
 Use a separate persistent ZFS pool on the secondary EBS volume and keep the existing local instance-storage pool for Podman and mbx where available. This gives each storage tier its existing lifetime. Scope the change to new hosts because converting a populated XFS volume requires copying its data elsewhere before cutover. Decision recorded 2026-12-04.
@@ -52,4 +54,4 @@ Ubuntu supplies ZFS tools and its pool import units through zfsutils-linux. Use 
 
 New EBS-backed Podman provisioning creates the compressed pool on the stable volume-ID device link. The existing launch fixture confirms that the local SSD layout is still selected for hosts that have one. Validation used launch fixtures and generated mount units. A live EC2 reboot was outside this validation.
 
-Revision on 2026-12-04 recorded the persistent volume-ID link and validation results.
+Revision on 2026-12-04 recorded the persistent volume-ID link, validation results, and first-boot reflink ordering.

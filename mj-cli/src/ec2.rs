@@ -2668,6 +2668,7 @@ elif op == 'run-instances':
         assert 'compression=lz4' in bootstrap
         assert 'mj-ec2-create-pool -m legacy mjebs "$ebs_disk"' in bootstrap
         assert 'mjebs /mnt/ebs zfs defaults,x-systemd.requires=zfs-import.target 0 0' in bootstrap
+        assert 'zpool sync mjebs\ncp --reflink=always' in bootstrap
         assert '/mnt/ebs/tmp /tmp none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0' in bootstrap
         assert '/mnt/ebs/ubuntu /home/ubuntu none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0' in bootstrap
         assert 'RequiresMountsFor=/mnt/ebs /home/ubuntu /tmp' in bootstrap
