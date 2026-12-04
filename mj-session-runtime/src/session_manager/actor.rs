@@ -3,6 +3,12 @@ use super::*;
 
 const DEFERRED_SUBMIT_CAPACITY: usize = 32;
 
+struct PendingFinalSync {
+    trigger: &'static str,
+    repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+    replies: Vec<oneshot::Sender<Result<FinalSyncReceipt>>>,
+}
+
 fn schedule_memory_sync(
     target: &RelaySessionTarget,
     connection: Option<&StandaloneSession>,
@@ -442,7 +448,7 @@ async fn run_session_actor_inner(
     let mut memory_cancel = None;
     let mut memory_pending = false;
     let mut live_pending = None;
-    let mut final_pending: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
+    let mut final_pending: VecDeque<PendingFinalSync> = VecDeque::new();
     let mut final_active: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
     let mut live_result = None;
     let (projection_tx, mut projection_rx) = mpsc::unbounded_channel();
@@ -496,15 +502,23 @@ async fn run_session_actor_inner(
             .is_some_and(|c| c.protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL)
             && !final_pending.is_empty()
         {
-            for reply in final_pending.drain(..) {
-                let _ = reply.send(Err(anyhow::anyhow!(
-                    "worker does not support live sync (protocol too old)"
-                )));
+            for pending in final_pending.drain(..) {
+                for reply in pending.replies {
+                    let _ = reply.send(Err(anyhow::anyhow!(
+                        "worker does not support live sync (protocol too old)"
+                    )));
+                }
             }
             live_pending = None;
         }
+        if let Some(pending) = final_pending.front() {
+            live_pending = Some(pending.trigger);
+        }
         let (result_tx, result_rx) = oneshot::channel();
         let projection = (!final_pending.is_empty()).then(|| projection_tx.clone());
+        let selected_repositories = final_pending
+            .front()
+            .and_then(|pending| pending.repositories.clone());
         schedule_live_sync(
             (
                 &target,
@@ -518,10 +532,13 @@ async fn run_session_actor_inner(
             move |target, guard, trigger, cancel| async move {
                 let result = async {
                     let id = target.session_id.clone();
-                    let provider = repository_provider
-                        .context("live sync repository provider is unavailable")?;
-                    let repositories =
-                        mj_core::runtime::spawn_blocking(move || provider(&id)).await??;
+                    let repositories = if let Some(repositories) = selected_repositories {
+                        repositories
+                    } else {
+                        let provider = repository_provider
+                            .context("live sync repository provider is unavailable")?;
+                        mj_core::runtime::spawn_blocking(move || provider(&id)).await??
+                    };
                     if let Some(projection) = projection {
                         super::live_sync_run::run_final_live_sync(
                             &target,
@@ -554,7 +571,10 @@ async fn run_session_actor_inner(
         );
         if was_idle && memory_task.is_some() {
             live_result = Some(result_rx);
-            final_active = std::mem::take(&mut final_pending);
+            final_active = final_pending
+                .pop_front()
+                .map(|pending| pending.replies)
+                .unwrap_or_default();
             cancel_on_drop = memory_cancel.clone().map(|cancel| cancel.drop_guard());
         }
         let usable = connection.is_some() && !lifecycle.is_leased();
@@ -1397,10 +1417,12 @@ async fn run_session_actor_inner(
                                         }
                                         _ => unreachable!(),
                                     };
-                                    for reply in final_pending.drain(..) {
-                                        let _ = reply.send(Err(anyhow::anyhow!(
-                                            "the session's target is missing; {detail}"
-                                        )));
+                                    for pending in final_pending.drain(..) {
+                                        for reply in pending.replies {
+                                            let _ = reply.send(Err(anyhow::anyhow!(
+                                                "the session's target is missing; {detail}"
+                                            )));
+                                        }
                                     }
                                     live_pending = None;
                                     let snapshot = view_tx.borrow().snapshot.clone();
@@ -1495,11 +1517,22 @@ async fn run_session_actor_inner(
                     continue;
                 }
                 match command {
-                    ActorCommand::FinalLiveSync { trigger, reply } => {
-                        if final_pending.is_empty() {
-                            live_pending = Some(trigger);
+                    ActorCommand::FinalLiveSync {
+                        trigger,
+                        repositories,
+                        reply,
+                    } => {
+                        if let Some(pending) = final_pending.back_mut()
+                            && pending.repositories == repositories
+                        {
+                            pending.replies.push(reply);
+                        } else {
+                            final_pending.push_back(PendingFinalSync {
+                                trigger,
+                                repositories,
+                                replies: vec![reply],
+                            });
                         }
-                        final_pending.push(reply);
                     }
                     ActorCommand::Submit {
                         queued_at,

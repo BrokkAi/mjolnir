@@ -473,6 +473,8 @@ impl Controller {
         &mut self,
         admission: &crate::recovery_gate::SessionAdmission,
         session_id: &str,
+        operation: &'static str,
+        repositories: Option<Vec<mj_core::relay::SyncRepository>>,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
         origin_delta: &mut Option<OriginDeltaSuspend>,
@@ -544,7 +546,9 @@ impl Controller {
             relay.release();
         }
         executor.begin_resumable_work()?;
-        let sync = manager.final_live_sync(session_id, "suspend").await;
+        let sync = manager
+            .final_live_sync(session_id, operation, repositories)
+            .await;
         executor.end_resumable_work("record final suspend sync")?;
         let receipt = match sync {
             Ok(receipt) => receipt,
@@ -1824,7 +1828,7 @@ impl Controller {
         let close = async {
         if mirror_suspend {
             let checkpoint = match self.take_final_checkpoint(
-                admission, session_id, executor, manager, &mut origin_delta, &previous,
+                admission, session_id, "suspend", None, executor, manager, &mut origin_delta, &previous,
                 &mut held_relay, before_close, harness_failure, owning_suspend,
                 legacy_mirror_recovery, &mut relay_sealed,
             ).await? {

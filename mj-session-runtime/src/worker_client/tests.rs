@@ -7482,6 +7482,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "final-test",
+            repositories: None,
             reply,
         })
         .await
@@ -7562,6 +7563,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "after-periodic",
+            repositories: None,
             reply,
         })
         .await
@@ -7608,6 +7610,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "survives-attach",
+            repositories: None,
             reply,
         })
         .await
@@ -7647,6 +7650,51 @@ while True:
         .unwrap()
         .unwrap();
     assert!(projection.applied_event_ordinal >= receipt.worker_fields_ordinal);
+
+    // Distinct selections queued before either run must each get a later generation.
+    let hold = actor_slot.checkpoint().await;
+    let (first_reply, first_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "provider-selection",
+            repositories: None,
+            reply: first_reply,
+        })
+        .await
+        .unwrap();
+    let (second_reply, second_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "empty-selection",
+            repositories: Some(vec![]),
+            reply: second_reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    drop(hold);
+    let first = tokio::time::timeout(Duration::from_secs(10), first_response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(10), second_response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(second.generation > first.generation);
+    let current = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&current.manifest_json).unwrap();
+    assert_eq!(manifest.trigger, "empty-selection");
     retirement.send(true).unwrap();
     actor.await.unwrap();
     daemon.abort();
