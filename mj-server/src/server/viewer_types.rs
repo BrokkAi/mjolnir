@@ -378,7 +378,7 @@ impl ViewerSnapshot {
                     created_at: session.created_at.clone(),
                     updated_at: session.updated_at.clone(),
                     has_error: session.last_error.is_some() || configuration_issue.is_some(),
-                    has_checkpoint: session.checkpoint.is_some(),
+                    has_checkpoint: session.has_recovery_copy(),
                     failed_launch_retry,
                     retained_target: session.target.is_some(),
                     configuration_issue,

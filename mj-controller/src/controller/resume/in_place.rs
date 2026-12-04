@@ -28,6 +28,8 @@ use crate::targets::CommandExecutor;
 /// What an in-place swap verified before it changes the record.
 struct InPlaceRestorePlan {
     verified_archive: super::VerifiedResumeArchive,
+    _transient_archive: Option<mj_checkpoint::mirror::TransientArchive>,
+    mirror_mailbox: Option<(mj_core::archive::CanonicalMailbox, u64)>,
     profile: mj_core::config::HarnessProfile,
     native_continuity: bool,
     retain_native: bool,
@@ -188,6 +190,7 @@ impl Controller {
                 target_template_id,
                 executor,
                 mode,
+                &sync_exclusion,
             ) {
                 Ok(plan) => plan,
                 Err(error) => {
@@ -196,6 +199,8 @@ impl Controller {
             };
             let InPlaceRestorePlan {
                 verified_archive,
+                _transient_archive,
+                mirror_mailbox,
                 profile,
                 native_continuity,
                 retain_native,
@@ -287,6 +292,9 @@ impl Controller {
                 record.last_error = None;
             }
             crate::database::save_resumed_session(&self.state.sessions[session_id], None)?;
+            if let Some((mailbox, ordinal)) = &mirror_mailbox {
+                crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *ordinal)?;
+            }
 
             let result = async {
                 // A cross-harness swap has no provisioning to overlap with, so the
@@ -396,6 +404,7 @@ impl Controller {
         target_template_id: &str,
         executor: &(impl CommandExecutor + Sync),
         mode: InPlaceRestoreMode,
+        sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<InPlaceRestorePlan> {
         let session_id = previous.id.as_str();
         let locator = previous
@@ -407,12 +416,35 @@ impl Controller {
         } else {
             None
         };
-        let checkpoint = restart_intent
+        let mut transient_archive = None;
+        let mut mirror_mailbox = None;
+        let source = match restart_intent
             .as_ref()
             .and_then(|intent| intent.handoff.as_ref())
-            .or(previous.checkpoint.as_deref())
-            .context("session has no checkpoint")?;
-        let verified_archive = verify_resume_checkpoint(session_id, checkpoint)?;
+        {
+            Some(checkpoint) => super::RestoreSource::LegacyArchive(checkpoint.clone()),
+            None => super::select_restore_source(previous, &self.config)?,
+        };
+        let verified_archive = match source {
+            super::RestoreSource::LegacyArchive(checkpoint) => {
+                verify_resume_checkpoint(session_id, &checkpoint)?
+            }
+            super::RestoreSource::Mirror(generation) => {
+                let prepared =
+                    self.prepare_mirror_archive(previous, &generation, sync_exclusion)?;
+                let metadata = mj_core::state::CheckpointMetadata {
+                    archive_path: prepared.archive.path.clone(),
+                    sha256: prepared.archive.sha256.clone(),
+                    created_at: generation.published_at,
+                    event_frontier: prepared.frontier,
+                };
+                let verified = verify_resume_checkpoint(session_id, &metadata)?;
+                mirror_mailbox = Some((prepared.mailbox, prepared.worker_fields_ordinal));
+                transient_archive = Some(prepared.archive);
+                verified
+            }
+            super::RestoreSource::None => anyhow::bail!("session has no checkpoint"),
+        };
         let profile = self.config.named_profile(profile_id)?.clone();
         let target_template = self
             .config
@@ -517,6 +549,8 @@ impl Controller {
         let previous_profile_root = removable_profile_root(&backend, session_id, source_profile);
         Ok(InPlaceRestorePlan {
             verified_archive,
+            _transient_archive: transient_archive,
+            mirror_mailbox,
             profile,
             native_continuity,
             retain_native,
