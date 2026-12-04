@@ -703,6 +703,27 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	if len(wire.Untracked) != want {
 		t.Fatalf("untracked %+v, want %d", wire.Untracked, want)
 	}
+
+	checkpointTestsMust(t, os.WriteFile(scratch, []byte("untracked\n"), 0o666))
+	module := filepath.Join(repo, "module")
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(module, ".git"), []byte("gitdir: missing\n"), 0o666))
+	assertParentOnly := func() {
+		t.Helper()
+		result, err := RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+		checkpointTestsMust(t, err)
+		wantParent := 1
+		if runtime.GOOS == "linux" {
+			wantParent++
+		}
+		if len(result.Untracked) == 0 || result.Untracked[0].Path != "scratch.txt" || len(result.Untracked) != wantParent {
+			t.Fatalf("untracked %+v, want scratch.txt and %d in all", result.Untracked, wantParent)
+		}
+	}
+	assertParentOnly()
+
+	checkpointTestsMust(t, os.RemoveAll(module))
+	checkpointTestsMust(t, os.Symlink(repo, module))
+	assertParentOnly()
 }
 
 // removeAfterListing runs Git and then removes path once Git has listed the

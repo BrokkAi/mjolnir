@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -157,7 +158,9 @@ func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 }
 
 // untrackedPathsWithSubmodules lists names for a retained checkout without
-// inspecting the files or auditing the Git state of its submodules.
+// inspecting the files or auditing the Git state of its submodules. A
+// submodule that cannot be listed is logged and left out, so previewing the
+// retained files cannot block a suspend on a stale submodule Git directory.
 func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]string, error) {
 	paths, err := untrackedPaths(runner, checkout)
 	if err != nil {
@@ -168,15 +171,22 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]s
 		return nil, err
 	}
 	for _, link := range links {
+		gitDir := gitJoin(link, ".git")
+		if err := ensureNoSymlinkAncestors(checkout, gitDir); err != nil {
+			slog.Warn("could not list retained untracked files in submodule", "checkout", checkout, "submodule", link, "error", err)
+			continue
+		}
 		directory := gitJoin(checkout, link)
-		if checkpointExists(gitJoin(directory, ".git")) {
-			nested, err := untrackedPathsWithSubmodules(runner, directory)
-			if err != nil {
-				return nil, err
-			}
-			for _, path := range nested {
-				paths = append(paths, gitJoin(link, path))
-			}
+		if !checkpointExists(gitJoin(checkout, gitDir)) {
+			continue
+		}
+		names, err := untrackedPathsWithSubmodules(runner, directory)
+		if err != nil {
+			slog.Warn("could not list retained untracked files in submodule", "submodule", directory, "error", err)
+			continue
+		}
+		for _, path := range names {
+			paths = append(paths, gitJoin(link, path))
 		}
 	}
 	slices.SortStableFunc(paths, checkpointPathCompare)
