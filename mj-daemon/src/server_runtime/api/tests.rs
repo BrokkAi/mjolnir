@@ -5079,6 +5079,79 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
     manager.shutdown.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn peer_accepted_lost_ack_is_uncertain_across_startup_cleanup() {
+    if !isolated_parked_test("peer_accepted_lost_ack_is_uncertain_across_startup_cleanup") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let manager = mj_controller::session_manager::spawn_session_manager().unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let backend = ApiBackend::new(manager.control.client(), running_states(), exports.clone());
+
+    // The peer accepted but its reply was lost; the sender published the committed route.
+    let before = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "first".into(),
+            "peer-before".into(),
+            1,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        subagent_message_result(before.clone(), "peer-before")
+            .await
+            .unwrap()["status"],
+        "queued"
+    );
+    let mut failed = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    failed.state = SessionState::Error;
+    failed.last_error = Some("fixture startup failed".into());
+    mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::save_startup_cleanup_outcome(&failed, true)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    exports.set_child_state(SessionState::Error);
+    let uncertain = subagent_message_result(before, "peer-before")
+        .await
+        .unwrap();
+    assert_eq!(uncertain["status"], "uncertain");
+    assert!(
+        uncertain["note"]
+            .as_str()
+            .unwrap()
+            .contains("fixture startup failed")
+    );
+
+    // The same lost peer acknowledgement can catch up after cleanup committed.
+    let after = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "second".into(),
+            "peer-after".into(),
+            2,
+            true,
+        )
+        .await
+        .unwrap();
+    let uncertain = subagent_message_result(after, "peer-after").await.unwrap();
+    assert_eq!(uncertain["status"], "uncertain");
+    assert!(
+        uncertain["note"]
+            .as_str()
+            .unwrap()
+            .contains("fixture startup failed")
+    );
+    manager.shutdown.shutdown().await.unwrap();
+}
+
 // Hard-won: 9674cd6aa: a launch that failed before attachment left acknowledged parent messages pending.
 // Hard-won: 4e37c532c: recoverable Error lost queued work and terminal enqueue returned false success.
 // Hard-won: 7b9292ec6: delayed enqueue missed final failed-startup archival.

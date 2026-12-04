@@ -1373,6 +1373,18 @@ impl Default for QueueState {
     }
 }
 
+impl QueueState {
+    fn request_slot(&self, id: &str) -> mj_core::mailbox::delivery_machine::RequestSlot {
+        mj_core::mailbox::delivery_machine::RequestSlot {
+            queued: self.requests.contains_key(id),
+            peer_in_flight: self.peer_send_in_flight.contains(id),
+            peer_accepted: self.peer_accepted_requests.contains(id),
+            daemon_claimed: self.claimed_requests.contains(id),
+            peer_mailbox_routed: self.peer_mailbox_routed_requests.contains(id),
+        }
+    }
+}
+
 fn default_mutating_admission() -> bool {
     true
 }
@@ -2308,14 +2320,14 @@ impl SubagentEndpoint {
         request_id: &str,
         target_id: &str,
     ) -> Result<PeerSendClaim> {
-        if state.peer_accepted_requests.contains(request_id) {
-            return Ok(PeerSendClaim::AlreadyAccepted);
-        }
-        if state.claimed_requests.contains(request_id) {
-            return Ok(PeerSendClaim::DaemonClaimed);
-        }
-        if !state.peer_send_in_flight.insert(request_id.to_owned()) {
-            return Ok(PeerSendClaim::Busy);
+        use mj_core::mailbox::delivery_machine::{PeerClaim, claim_peer};
+        match claim_peer(state.request_slot(request_id)) {
+            PeerClaim::AlreadyAccepted => return Ok(PeerSendClaim::AlreadyAccepted),
+            PeerClaim::DaemonClaimed => return Ok(PeerSendClaim::DaemonClaimed),
+            PeerClaim::Busy => return Ok(PeerSendClaim::Busy),
+            PeerClaim::Acquire => {
+                state.peer_send_in_flight.insert(request_id.to_owned());
+            }
         }
         // The single newest predecessor. FIFO delivery means a target holding
         // it also holds every earlier entry, so one key is enough.
@@ -2347,7 +2359,9 @@ impl SubagentEndpoint {
             }
             // A sibling caller may have withdrawn this request while we waited
             // on the peer slot; never deliver a withdrawn send.
-            if !state.requests.contains_key(request_id) {
+            if !mj_core::mailbox::delivery_machine::reclaim_withdrawn_request(
+                state.requests.contains_key(request_id),
+            ) {
                 return Ok(PeerSendReclaim::Withdrawn);
             }
             self.claim_peer_send_locked(&mut state, request_id, &send.target.peer.session_id)?
@@ -2475,22 +2489,29 @@ impl SubagentEndpoint {
         let request_id = request.request_id.clone();
         // A repeated request ID stays bound to the original queued operation,
         // never to a different target or action carried by the incoming call.
-        let effective_peer_send = if let Some(existing) = state.requests.get(&request_id) {
-            if existing.action == request.action && existing.created_at_ms == request.created_at_ms
-            {
-                incoming_peer_send
-            } else if let Some((action, created_at_ms, prepared)) = existing_peer_send
-                && action == existing.action
-                && created_at_ms == existing.created_at_ms
-            {
-                prepared
-            } else {
+        let existing = state.requests.get(&request_id);
+        let incoming_matches = existing.is_some_and(|old| {
+            old.action == request.action && old.created_at_ms == request.created_at_ms
+        });
+        let prepared_matches = existing.zip(existing_peer_send.as_ref()).is_some_and(
+            |(old, (action, created_at_ms, _))| {
+                old.action == *action && old.created_at_ms == *created_at_ms
+            },
+        );
+        let effective_peer_send = match mj_core::mailbox::delivery_machine::bind_request(
+            existing.is_some(),
+            incoming_matches,
+            prepared_matches,
+        ) {
+            mj_core::mailbox::delivery_machine::RequestBinding::Incoming => incoming_peer_send,
+            mj_core::mailbox::delivery_machine::RequestBinding::PreparedOriginal => {
+                existing_peer_send.expect("matched preparation").2
+            }
+            mj_core::mailbox::delivery_machine::RequestBinding::PrepareOriginal => {
                 return Ok(EnqueueInnerOutcome::PrepareExistingPeerSend(
-                    existing.clone(),
+                    existing.expect("existing request").clone(),
                 ));
             }
-        } else {
-            incoming_peer_send
         };
         let mut next = state.clone();
         let mut changed = false;
@@ -2551,7 +2572,10 @@ impl SubagentEndpoint {
         }
         let mut acquired_peer_send = false;
         let peer_plan = if let Some(send) = effective_peer_send {
-            if next.peer_accepted_requests.contains(&request_id) {
+            if matches!(
+                mj_core::mailbox::delivery_machine::claim_peer(next.request_slot(&request_id)),
+                mj_core::mailbox::delivery_machine::PeerClaim::AlreadyAccepted
+            ) {
                 // A target already accepted this request. A retry returns that
                 // same answer and must not add a second ordering entry or send
                 // the event again. An outcome-unknown request is deliberately
@@ -2562,7 +2586,10 @@ impl SubagentEndpoint {
                     already_accepted: true,
                     guard: None,
                 })
-            } else if next.claimed_requests.contains(&request_id) {
+            } else if matches!(
+                mj_core::mailbox::delivery_machine::claim_peer(next.request_slot(&request_id)),
+                mj_core::mailbox::delivery_machine::PeerClaim::DaemonClaimed
+            ) {
                 // The daemon owns this request now; it must execute through
                 // the mailbox route the worker published, never beside a peer
                 // submission.
@@ -2643,9 +2670,10 @@ impl SubagentEndpoint {
         request_ids: &[String],
     ) -> std::result::Result<ClaimedSubagentRequests, ClaimRequestsError> {
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
+        use mj_core::mailbox::delivery_machine::{DaemonClaim, claim_daemon};
         let in_flight = request_ids
             .iter()
-            .filter(|id| state.peer_send_in_flight.contains(*id))
+            .filter(|id| claim_daemon(state.request_slot(id)) == DaemonClaim::Retry)
             .cloned()
             .collect::<Vec<_>>();
         if !in_flight.is_empty() {
@@ -2654,7 +2682,10 @@ impl SubagentEndpoint {
         let mut next = state.clone();
         let mut claimed = Vec::new();
         for id in request_ids {
-            if next.requests.contains_key(id) || next.claimed_requests.contains(id) {
+            if matches!(
+                claim_daemon(next.request_slot(id)),
+                DaemonClaim::Claim { .. }
+            ) {
                 next.claimed_requests.insert(id.clone());
                 claimed.push(id.clone());
             }
@@ -2662,8 +2693,10 @@ impl SubagentEndpoint {
         let peer_accepted_request_ids = claimed
             .iter()
             .filter(|id| {
-                next.peer_accepted_requests.contains(*id)
-                    || next.peer_mailbox_routed_requests.contains(*id)
+                matches!(
+                    claim_daemon(next.request_slot(id)),
+                    DaemonClaim::Claim { mailbox: true }
+                )
             })
             .cloned()
             .collect();
