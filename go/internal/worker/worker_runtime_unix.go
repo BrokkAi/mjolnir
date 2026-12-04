@@ -862,9 +862,10 @@ func preparationError(snapshot *preparationSnapshot, operation string) (string, 
 // the controller names, or until core.RelayChangeWaitBound passes. The state
 // is built as an attach builds it, preparation included, so its digest is
 // the one the controller holds.
-func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watch[preparationSnapshot], subagents *SubagentEndpoint, feed *subagentFeed, guardianGeneration *uint64, afterOrdinal uint64, stateDigest *string) (core.RelayResponseBody, error) {
+func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watch[preparationSnapshot], subagents *SubagentEndpoint, feed *subagentFeed, guardianGeneration *uint64, gitRefGeneration *uint64, supportsGitRefs bool, afterOrdinal uint64, stateDigest *string) (core.RelayResponseBody, error) {
 	releases := relay.Releases()
 	guardian := relay.guardian.Changes()
+	gitRefs := relay.gitRefChanges
 	jev := core.RateLimitChanges()
 	var generations *core.Watch[uint64]
 	if subagents != nil {
@@ -901,6 +902,12 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		// pass.
 		jevChanged, stopJev := jev.Subscribe()
 		guardianChanged := guardian.Changed()
+		// Only a controller that negotiated protocol 103 is told of ref
+		// changes; the others never wake for them.
+		var gitRefsChanged <-chan struct{}
+		if supportsGitRefs {
+			gitRefsChanged = gitRefs.Changed()
+		}
 		var harnessPreparation core.HarnessPreparation
 		if prepSnapshot != nil {
 			harnessPreparation = prepSnapshot.state
@@ -919,7 +926,11 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		generation := guardian.Borrow()
 		guardianQueueChanged := generation != *guardianGeneration
 		*guardianGeneration = generation
-		changed := guardianQueueChanged ||
+		gitGeneration := gitRefs.Borrow()
+		gitRefsChangedNow := supportsGitRefs && gitGeneration != *gitRefGeneration
+		*gitRefGeneration = gitGeneration
+		changed := gitRefsChangedNow ||
+			guardianQueueChanged ||
 			latestOrdinal != afterOrdinal ||
 			stateDigest == nil || *stateDigest != digest ||
 			subagentQueueChanged
@@ -928,7 +939,7 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 			StateDigest:          digest,
 			SubagentQueueChanged: subagentQueueChanged,
 			GuardianQueueChanged: guardianQueueChanged,
-			GitRefsChanged:       false,
+			GitRefsChanged:       gitRefsChangedNow,
 		}}
 		if changed {
 			stopJev()
@@ -947,6 +958,7 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		case <-preparationChanged:
 		case <-jevChanged:
 		case <-guardianChanged:
+		case <-gitRefsChanged:
 		case <-deadline.C:
 			timedOut = true
 		case <-ctx.Done():
@@ -1598,6 +1610,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	antigravityRefresh := newAntigravityRefreshChannel()
 	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
+	monitors.watchGitRefs(config.Cwd, relay)
 	monitorsProjectMemory := projectMemory
 	monitors.projectMemory = &monitorsProjectMemory
 	sharedCredentials := newSharedCredentials(credentials)
@@ -3493,6 +3506,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	checkpointBarriers := map[string]struct{}{}
 	var feed subagentFeed
 	var guardianGeneration uint64
+	var gitRefGeneration uint64
 	var transfer connectionProjectMemoryTransfer
 	var liveBaselineDownload *core.FrozenSnapshotDownload
 	servingResult := func() error {
@@ -3590,7 +3604,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				waitCtx, stopWait := context.WithCancel(ctx)
 				changed := make(chan waited, 1)
 				go func() {
-					body, err := waitForChange(waitCtx, relay, preparation, requestSubagents, &feed, &guardianGeneration, request.AfterOrdinal, request.StateDigest)
+					body, err := waitForChange(waitCtx, relay, preparation, requestSubagents, &feed, &guardianGeneration, &gitRefGeneration,
+						envelope.ProtocolVersion >= core.RelayLiveSyncProtocol, request.AfterOrdinal, request.StateDigest)
 					changed <- waited{body: body, err: err}
 				}()
 				var outcome waited

@@ -9064,16 +9064,17 @@ func TestAChangeWaitAnswersOnARelayChangeOrAtItsBound(t *testing.T) {
 		}
 		wait := func(ordinal uint64, digest string) *core.JoinHandle[runtimeRelayChangeWait] {
 			return core.Spawn(func() runtimeRelayChangeWait {
-				// Each wait owns its connection's guardian generation.
-				var guardianGeneration uint64
-				body, err := waitForChange(ctx, relay, nil, nil, &feed, &guardianGeneration, ordinal, &digest)
+				// Each wait owns its connection's guardian and Git ref
+				// generations.
+				var guardianGeneration, gitRefGeneration uint64
+				body, err := waitForChange(ctx, relay, nil, nil, &feed, &guardianGeneration, &gitRefGeneration, false, ordinal, &digest)
 				return runtimeRelayChangeWait{body: body, err: err}
 			})
 		}
 		ordinal, digest := current()
 
 		started := time.Now()
-		body, err := waitForChange(ctx, relay, nil, nil, &feed, new(uint64), ordinal, &digest)
+		body, err := waitForChange(ctx, relay, nil, nil, &feed, new(uint64), new(uint64), false, ordinal, &digest)
 		latest, observedDigest, queueChanged := observed(body, err)
 		if latest != ordinal || observedDigest != digest || queueChanged {
 			t.Fatalf("quiet wait observed %d %s %v", latest, observedDigest, queueChanged)
@@ -9103,7 +9104,7 @@ func TestAChangeWaitAnswersOnARelayChangeOrAtItsBound(t *testing.T) {
 			t.Fatalf("the change was answered after %v", elapsed)
 		}
 
-		body, err = waitForChange(ctx, relay, nil, nil, &feed, new(uint64), ordinal, &digest)
+		body, err = waitForChange(ctx, relay, nil, nil, &feed, new(uint64), new(uint64), false, ordinal, &digest)
 		if stale, _, _ := observed(body, err); stale != ordinal+1 {
 			t.Fatalf("a stale view is answered at once: %d", stale)
 		}
