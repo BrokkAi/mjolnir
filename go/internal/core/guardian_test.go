@@ -25,6 +25,14 @@ func guardianJSON(t *testing.T, text string) any {
 	return value
 }
 
+func TestGuardianParseNvidiaGpuCSV(t *testing.T) {
+	got := ParseNvidiaSmiGpus("0, A100\n2, GPU, extra\ninvalid\n3,\n")
+	want := []GuardianGpuDevice{{Index: 0, Name: "A100"}, {Index: 2, Name: "GPU, extra"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestGuardianRequestsRemainSupportedOnProtocol82Workers(t *testing.T) {
 	t.Skip("needs relay protocol 82 (RelayRequest::GuardianRequests) in core, which predates it (not yet synced)")
 }

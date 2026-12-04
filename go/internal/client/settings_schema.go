@@ -68,6 +68,8 @@ func Defaults(path []string, value any) any {
 			{Key: "enabled", Value: g.Enabled},
 			{Key: "local_classifier", Value: g.LocalClassifier},
 			{Key: "use_gpu", Value: g.UseGPU},
+			{Key: "gpu_device", Value: nil},
+			{Key: "container_permissions", Value: string(g.ContainerPermissions)},
 		}
 	case first == "phone":
 		return jsonvalue.Object{
@@ -323,6 +325,8 @@ func settingsPathIs(path []string, pattern ...string) bool {
 // the name).
 func WholeNumberOf(path []string) (WholeNumber, bool) {
 	switch {
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return WholeNumber{0, math.MaxInt32, "Enter a whole GPU index from 0 to 2147483647.", false}, true
 	case settingsPathIs(path, "notify", "delay_seconds"):
 		return WholeNumber{0, math.MaxUint64, "Enter a whole number of seconds.", true}, true
 	case settingsPathIs(path, "subagents", "max_concurrent"):
@@ -491,6 +495,10 @@ func FieldLabel(path []string) string {
 		return "GitHub events"
 	case settingsPathIs(path, "guardian", "use_gpu"):
 		return "Use GPU for local classifier"
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return "GPU device"
+	case settingsPathIs(path, "guardian", "container_permissions"):
+		return "Containerized sessions"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "cpus"):
 		return "Concurrent compile permits"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
@@ -518,6 +526,8 @@ func SubagentOptionsPath(path []string) (task, index string, ok bool) {
 // `automatic` argument instead, because only the dialog can measure it.
 func NullLabel(path []string, draft any) string {
 	switch {
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return "0 (default)"
 	case settingsPathIs(path, "subagents", "*", "*", "model"):
 		return "None"
 	case settingsPathIs(path, "machines", "*", "build_cache", "tools_directory"):
@@ -751,6 +761,9 @@ func namedEntries(value any) string {
 }
 
 func ChoiceLabel(path []string, value, draft any) string {
+	if settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
+		return OptionLabel(path, value, draft)
+	}
 	text, ok := settingsString(value)
 	if !ok {
 		if value == nil {
@@ -855,6 +868,34 @@ func ChoiceLabel(path []string, value, draft any) string {
 // choices. Unset says what it falls back to, and the build cache switch,
 // whose unset value means on, says so.
 func OptionLabel(path []string, value, draft any) string {
+	if settingsPathIs(path, "guardian", "gpu_device") {
+		if value == nil {
+			return "Default (GPU 0)"
+		}
+		index, _ := settingsU64(value)
+		if gpus, ok := settingsArray(settingsGet(draft, "__guardian_gpus")); ok {
+			for _, gpu := range gpus {
+				if !settingsEqual(settingsGet(gpu, "index"), value) {
+					continue
+				}
+				if name, ok := settingsString(settingsGet(gpu, "name")); ok {
+					return fmt.Sprintf("GPU %d: %s", index, name)
+				}
+				break
+			}
+		}
+		return fmt.Sprintf("GPU %d (not currently detected)", index)
+	}
+	if settingsPathIs(path, "guardian", "container_permissions") {
+		text, _ := settingsString(value)
+		switch text {
+		case "yolo":
+			return "YOLO (no approvals)"
+		case "guardian":
+			return "Guardian (native + Wolf)"
+		}
+		return "Unknown"
+	}
 	switch {
 	case IsBuildCacheField(path, "enabled"):
 		switch value {
@@ -900,6 +941,23 @@ func Choices(path []string, draft any) []any {
 	key := ""
 	if len(path) > 0 {
 		key = path[len(path)-1]
+	}
+	if settingsPathIs(path, "guardian", "gpu_device") {
+		gpus, _ := settingsArray(settingsGet(draft, "__guardian_gpus"))
+		if len(gpus) == 0 {
+			return []any{}
+		}
+		choices := []any{nil}
+		for _, gpu := range gpus {
+			if index, ok := settingsU64(settingsGet(gpu, "index")); ok {
+				choices = append(choices, index)
+			}
+		}
+		current := settingsPath(draft, "guardian", "gpu_device")
+		if _, isU64 := settingsU64(current); isU64 && !settingsContains(choices, current) {
+			choices = append(choices, current)
+		}
+		return choices
 	}
 	task, index, subagent := SubagentOptionsPath(path)
 	reviewer := len(path) == 4 && path[0] == "review" && path[1] == "reviewers"
@@ -953,6 +1011,8 @@ func Choices(path []string, draft any) []any {
 		// Use the canonical animation list below.
 	case key == "permissions":
 		values = []string{"guardian", "yolo"}
+	case key == "container_permissions" && slices.Equal(path, []string{"guardian", "container_permissions"}):
+		values = []string{"yolo", "guardian"}
 	case key == "claude_permission_mode":
 		values = []string{"auto", "accept-edits", "manual"}
 	case key == "pull_policy":
@@ -1078,6 +1138,10 @@ func SpecificHelp(path []string) (string, bool) {
 		return "Controls daemon reviews and new sessions immediately. When off, permission requests are sent to you.", true
 	case settingsPathIs(path, "guardian", "local_classifier"):
 		return "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.", true
+	case settingsPathIs(path, "guardian", "gpu_device"):
+		return "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.", true
+	case settingsPathIs(path, "guardian", "container_permissions"):
+		return "Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top).", true
 	case settingsPathIs(path, "guardian", "use_gpu"):
 		return "Use a GPU for the local classifier. This takes effect when the background server next starts.", true
 	case settingsPathIs(path, "github"), settingsPathIs(path, "github", "watch"):

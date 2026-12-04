@@ -328,8 +328,17 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 }
 
 // TargetRuntimeSettingsFromTemplate is From<&TargetTemplate> for
-// TargetRuntimeSettings (and, through its address, for the Arc form).
+// TargetRuntimeSettings (and, through its address, for the Arc form): the
+// settings with the default guardian configuration.
 func TargetRuntimeSettingsFromTemplate(template TargetTemplate) TargetRuntimeSettings {
+	return TargetRuntimeSettingsFromTemplateWithGuardian(template, DefaultGuardianConfig())
+}
+
+// TargetRuntimeSettingsFromTemplateWithGuardian is
+// TargetRuntimeSettings::from_template_with_guardian: the settings a template
+// records, with the approval policy `guardian.container_permissions` selects
+// for its containerized sessions.
+func TargetRuntimeSettingsFromTemplateWithGuardian(template TargetTemplate, guardian GuardianConfig) TargetRuntimeSettings {
 	var connection TargetConnection = TargetConnectionLocal{}
 	switch t := template.(type) {
 	case TargetTemplateSshBare:
@@ -372,7 +381,7 @@ func TargetRuntimeSettingsFromTemplate(template TargetTemplate) TargetRuntimeSet
 	return TargetRuntimeSettings{
 		Kind:                  template.KindName(),
 		Connection:            connection,
-		ExecutionPolicy:       template.ExecutionPolicy(),
+		ExecutionPolicy:       template.ExecutionPolicyWith(guardian.ContainerPermissions),
 		Environment:           environment,
 		EnvironmentReferences: environmentReferences,
 	}

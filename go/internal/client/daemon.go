@@ -2560,6 +2560,15 @@ func (c *DaemonClient) Identity(ctx context.Context) (DaemonIdentity, error) {
 	return matched.Identity, err
 }
 
+// GuardianStats is the daemon's recorded Guardian reviews and the host's GPUs.
+func (c *DaemonClient) GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error) {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return core.GuardianStatsResponse{}, err
+	}
+	return api.GuardianStats(ctx)
+}
+
 // Config is the configuration the daemon serves. Clients use this instead of
 // opening the daemon's `config.toml`.
 func (c *DaemonClient) Config(ctx context.Context) (core.Config, error) {

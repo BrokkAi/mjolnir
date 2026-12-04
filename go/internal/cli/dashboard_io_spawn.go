@@ -341,6 +341,10 @@ func spawnSetupDiscovery(
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_setup_discovery")
 }
 
+func spawnGuardianStats(generation uint64, updates *core.Unbounded[dashboardIoUpdate]) {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_guardian_stats")
+}
+
 func spawnSetupSave(
 	generation uint64,
 	original string,

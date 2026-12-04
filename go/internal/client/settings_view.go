@@ -430,7 +430,9 @@ func UnmarshalSettingsEditJSON(data []byte) (SettingsEdit, error) {
 			return nil, err
 		}
 		edit := SettingsEditSet{Path: value.Path, Text: value.Text}
-		if len(value.Choice) > 0 && string(bytes.TrimSpace(value.Choice)) != "null" {
+		// A present choice is Some even when it is null (present_choice): a
+		// null choice clears the setting.
+		if len(value.Choice) > 0 {
 			choice, err := jsonvalue.Parse(value.Choice)
 			if err != nil {
 				return nil, err

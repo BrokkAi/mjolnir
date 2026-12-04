@@ -4355,3 +4355,22 @@ func TestFailedTransitionSummaryDoesNotRenderControls(t *testing.T) {
 		t.Fatalf("the transition summary carries a control character: %q", text.String())
 	}
 }
+
+func TestContainerSessionBadgeUsesRecordedPolicyAfterSettingChanges(t *testing.T) {
+	testConfig := config()
+	session := stoppedSession()
+	session.TargetTemplateID = "podman"
+	runtime := core.TargetRuntimeSettingsFromTemplate(testConfig.Targets["podman"])
+	runtime.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	session.TargetRuntime = &runtime
+	if badge := sessionPermissionBadge(&session, nil, &testConfig); badge == nil || badge.Content != "[G]" {
+		t.Fatalf("badge = %+v", badge)
+	}
+	testConfig.Guardian.ContainerPermissions = core.PermissionModeGuardian
+	changed := *session.TargetRuntime
+	changed.ExecutionPolicy = core.ExecutionPolicyUnconstrained
+	session.TargetRuntime = &changed
+	if badge := sessionPermissionBadge(&session, nil, &testConfig); badge != nil {
+		t.Fatalf("badge = %+v", badge)
+	}
+}

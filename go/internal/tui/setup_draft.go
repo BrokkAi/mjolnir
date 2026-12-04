@@ -146,6 +146,9 @@ func (d *SetupDialog) focusPath(path []string) {
 }
 
 func (d *SetupDialog) openPage(path []string) {
+	if slices.Equal(path, []string{"guardian"}) && !slices.Equal(d.path, path) {
+		d.guardianStats = GuardianStatsStateIdle{}
+	}
 	d.reviewEditor = nil
 	d.path = slices.Clone(path)
 	d.combo = chat.ComboBoxState[SetupControl]{}
