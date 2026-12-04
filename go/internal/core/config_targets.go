@@ -501,14 +501,14 @@ func parseByteSizeValue(value string) (uint64, error) {
 			return count * factor, nil
 		}
 	}
-	return rustF64ToU64(float * float64(factor)), nil
+	return RustF64ToU64(float * float64(factor)), nil
 }
 
 // utf8RuneStart reports whether b begins a UTF-8 sequence.
 func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
-// rustF64ToU64 is Rust's saturating `f64 as u64`.
-func rustF64ToU64(value float64) uint64 {
+// RustF64ToU64 is Rust's saturating `f64 as u64`.
+func RustF64ToU64(value float64) uint64 {
 	switch {
 	case value != value || value <= 0:
 		return 0

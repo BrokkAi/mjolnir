@@ -995,3 +995,67 @@ func TestPinnedSessionScopesSelectOnlyItsOwnModelPools(t *testing.T) {
 			mustReserved(t, &plan, gptPool), mustReserved(t, &baseline, gptPool))
 	}
 }
+
+// reserveRoleWithEffort is a role whose single model choice may run on any
+// harness offering it.
+func reserveRoleWithEffort(name, model string, effort *string) ReserveRoleInput {
+	return ReserveRoleInput{Role: name, Choices: []ReserveRoleChoice{{Model: model, Effort: effort}}}
+}
+
+// Hard-won: a1d2df9: a paid fallback that cannot serve the configured
+// effort still made a subscription-only role Flexible.
+func TestAPaidFallbackWithoutTheConfiguredEffortKeepsTheRoleProtected(t *testing.T) {
+	reset := reserveTestNow + 5*86_400
+	dsh := apiProfile("dsh", core.HarnessKindDsh, []string{"gpt-6.1-terra"})
+	dsh.ModelEfforts = map[string][]string{"gpt-6.1-terra": {"low", "medium"}}
+	profiles := []ReserveProfileInput{
+		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(50), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
+		dsh,
+	}
+	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
+	planFor := func(effort *string) CrossRoleReservePlan {
+		return BuildCrossRoleReservePlan([]ReserveRoleInput{reserveRoleWithEffort("primary", "gpt-6.1-terra", effort)},
+			profiles, PowerRankingSnapshotBaseline(), nil, map[ProfilePoolKey]map[int64]bool{},
+			map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
+	}
+	if got := planFor(schedulerText("xhigh")).RoleMembership["primary"]; !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
+		t.Fatalf("a paid fallback with no xhigh effort is not a paid fallback: %+v", got)
+	}
+	for _, effort := range []*string{schedulerText("medium"), nil} {
+		if got := planFor(effort).RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+			t.Fatalf("%v is served by the paid fallback: %+v", effort, got)
+		}
+	}
+}
+
+// Hard-won: a1d2df9: a pool's first advertised model with API-only pricing
+// stopped the weekly-budget search, excluding the pool from LP supply.
+func TestAPoolFindsAWeeklyBudgetPastAModelWithOnlyAPIPricing(t *testing.T) {
+	reset := reserveTestNow + 5*86_400
+	// `muse-ember-1.0` sorts first and has an API rate but no weekly
+	// subscription budget; the `opus` alias sorts after it and resolves to a
+	// model that does have one.
+	report := reserveReport("claude", core.HarnessKindClaude,
+		[]client.QuotaWindow{reserveWeekWindow(reserveU8(100), &reset, nil)}, schedulerText("hash-claude"), reservePrice(200))
+	profiles := []ReserveProfileInput{{
+		ProfileID: "claude",
+		Harness:   core.HarnessKindClaude,
+		Models: []core.SessionConfigChoice{
+			reserveChoiceOf("muse-ember-1.0", "Muse Ember 1.0"),
+			reserveChoiceOf("opus", "Claude Opus 5.5"),
+		},
+		Report: &report,
+	}}
+	roles := []ReserveRoleInput{reserveRole("primary", reserveChoiceSpec{"Claude Opus 5.5", core.HarnessKindClaude})}
+	buckets := spreadBuckets("primary", "claude", "claude-opus-5-5", 20.0, 168, nil)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
+	if plan.Status.Kind != ReserveSolveSolved {
+		t.Fatalf("%+v", plan.Status)
+	}
+	pool := mustPoolOf(t, &plan, "claude", nil)
+	if !(mustReserved(t, &plan, pool) > 0.0) {
+		t.Fatal("the pool with a valid weekly budget must still be reserved")
+	}
+}

@@ -282,6 +282,24 @@ func (p *CrossRoleReservePlan) PoolIdentityForProfile(profileID string, modelSco
 	return identity, ok
 }
 
+// PoolMemberProfiles is every profile whose window belongs to the same
+// physical pool as profileID, sorted and deduplicated. A profile with no
+// mapped pool stands alone, so callers can always sum its placements.
+func (p *CrossRoleReservePlan) PoolMemberProfiles(profileID string, modelScope *string) []string {
+	pool, ok := p.ProfileToPool[NewProfilePoolKey(profileID, modelScope)]
+	if !ok {
+		return []string{profileID}
+	}
+	var members []string
+	for key, memberPool := range p.ProfileToPool {
+		if memberPool == pool {
+			members = append(members, key.ProfileID)
+		}
+	}
+	slices.Sort(members)
+	return slices.Compact(members)
+}
+
 // HorizonHours is the rolling reservation horizon: one weekly allowance
 // cycle.
 const HorizonHours = 168.0
@@ -321,10 +339,12 @@ const degenerateBlandThreshold = 16
 // ReserveRoleChoice is a configured model choice for one role. Harness is
 // nil when the choice may run on any harness that offers the model, so
 // every eligible pool participates in classification and paid-fallback
-// checks.
+// checks. Effort is the configured effort a profile must be known to serve,
+// when one is set.
 type ReserveRoleChoice struct {
 	Harness *core.HarnessKind
 	Model   string
+	Effort  *string
 }
 
 // ReserveRoleInput is one configured role and its ordered choices.
@@ -344,6 +364,10 @@ type ReserveProfileInput struct {
 	// preserving launch values and display names so aliases resolve through
 	// model_catalog.
 	Models []core.SessionConfigChoice
+	// ModelEfforts is the known effort values keyed by launch value. An
+	// absent value means the profile's efforts for that model are unknown;
+	// an empty slice means a completed discovery found none.
+	ModelEfforts map[string][]string
 	// Report is the latest quota report, when the daemon has one.
 	Report *client.ProfileQuota
 }
@@ -1527,12 +1551,25 @@ func poolMatchesChoice(pool *PhysicalPool, choice *ReserveRoleChoice, identity s
 }
 
 // profileOffersChoice: a profile is eligible for a role choice when it runs
-// an allowed harness and advertises the resolved model identity.
+// an allowed harness, advertises the resolved model identity, and is known
+// to serve the configured effort. Unknown efforts (no completed discovery
+// for the launch value) stay eligible, matching the server's subagent
+// selection; a known list, including an empty one meaning no efforts, must
+// contain the request.
 func profileOffersChoice(profile *ReserveProfileInput, choice *ReserveRoleChoice, identity string) (core.ModelCatalogModelOffer, bool) {
 	if !choiceMatchesHarness(profile.Harness, choice) {
 		return core.ModelCatalogModelOffer{}, false
 	}
-	return core.Offer(profile.Models, identity, choice.Model)
+	offer, ok := core.Offer(profile.Models, identity, choice.Model)
+	if !ok {
+		return core.ModelCatalogModelOffer{}, false
+	}
+	if choice.Effort != nil {
+		if known, ok := profile.ModelEfforts[offer.Value]; ok && !slices.Contains(known, *choice.Effort) {
+			return core.ModelCatalogModelOffer{}, false
+		}
+	}
+	return offer, true
 }
 
 // reservePositive is Rust's `v.is_finite() && v > 0.0` filter on an
@@ -1555,23 +1592,25 @@ func poolWeeklyBudgetUsd(pool *PhysicalPool, empiricalBudgets map[EmpiricalBudge
 		}
 	}
 	// A pool may advertise aliases whose launch values have no benchmark, so
-	// fall back across its choices to the first priced identity.
-	var lookup *PowerRankingLookup
+	// fall back across its choices to the first priced identity. A model
+	// with only API pricing has no weekly budget, which must not stop the
+	// search before a later model that has one.
 	for index := range pool.Models {
-		if lookup = powerRanking.Lookup(core.ChoiceModelID(&pool.Models[index]), nil, pool.Harness); lookup != nil {
-			break
+		lookup := powerRanking.Lookup(core.ChoiceModelID(&pool.Models[index]), nil, pool.Harness)
+		if lookup == nil {
+			continue
+		}
+		pEff := 200.0
+		if pool.MonthlyPriceUsd != nil && *pool.MonthlyPriceUsd > 0 {
+			pEff = float64(*pool.MonthlyPriceUsd)
+		} else if plan := reservePositive(lookup.PlanUsdPerMonth); plan != nil {
+			pEff = *plan
+		}
+		if budget := EffectiveWeeklyBudgetUsd(lookup.WeeklyBudgetUsd, pEff, lookup.PlanUsdPerMonth); budget != nil {
+			return budget
 		}
 	}
-	if lookup == nil {
-		return nil
-	}
-	pEff := 200.0
-	if pool.MonthlyPriceUsd != nil && *pool.MonthlyPriceUsd > 0 {
-		pEff = float64(*pool.MonthlyPriceUsd)
-	} else if plan := reservePositive(lookup.PlanUsdPerMonth); plan != nil {
-		pEff = *plan
-	}
-	return EffectiveWeeklyBudgetUsd(lookup.WeeklyBudgetUsd, pEff, lookup.PlanUsdPerMonth)
+	return nil
 }
 
 // roleResolution is a role's protection decision plus the model its
@@ -1622,10 +1661,25 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 	for index := range choices {
 		resolved = append(resolved, resolvedChoice{core.ModelID(allChoices, choices[index].Model), &choices[index]})
 	}
+	profileByID := map[string]*ReserveProfileInput{}
+	for index := range profiles {
+		profileByID[profiles[index].ProfileID] = &profiles[index]
+	}
+	// A pool is eligible only when at least one of its member profiles can
+	// actually serve the choice. Pools advertise the union of their
+	// members' models, so this keeps one effort (and harness) rule for
+	// subscription pools and paid fallbacks alike.
 	eligible := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
 		for _, entry := range resolved {
-			if poolMatchesChoice(pool, entry.choice, entry.identity) {
-				return true
+			if !poolMatchesChoice(pool, entry.choice, entry.identity) {
+				continue
+			}
+			for _, member := range pool.MemberProfiles {
+				if profile, ok := profileByID[member]; ok {
+					if _, offers := profileOffersChoice(profile, entry.choice, entry.identity); offers {
+						return true
+					}
+				}
 			}
 		}
 		return false

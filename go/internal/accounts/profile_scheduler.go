@@ -1358,28 +1358,34 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 			}
 			u5h = &value
 		}
-		reserved, newBurn, required := 0.0, 0.0, 0.0
-		var runwayMargin *float64
-		if eval.tLeftHours > 0 {
-			telemetry := ctx.Telemetry.WindowTelemetry(candidate.ProfileID, candidate.CacheIdentity, eval.kind, eval.modelScope)
-			v60m := 0.0
-			var secondToLast *int64
-			var ratio *float64
-			if telemetry != nil && !eval.resetElapsed {
-				v60m = telemetry.Trailing60mPctPerHour
-			}
-			if telemetry != nil {
-				secondToLast = telemetry.SecondToLastCleanTs
-				ratio = telemetry.FiveHourToWeeklyRatio
-			}
-			burn := func(usd float64) float64 {
-				return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
-			}
-			for _, placement := range ctx.Telemetry.QualifyingPlacements(candidate.ProfileID, secondToLast, eval.cycleStart, ctx.NowSeconds) {
+		telemetry := ctx.Telemetry.WindowTelemetry(candidate.ProfileID, candidate.CacheIdentity, eval.kind, eval.modelScope)
+		v60m := 0.0
+		var secondToLast *int64
+		var ratio *float64
+		if telemetry != nil && !eval.resetElapsed {
+			v60m = telemetry.Trailing60mPctPerHour
+		}
+		if telemetry != nil {
+			secondToLast = telemetry.SecondToLastCleanTs
+			ratio = telemetry.FiveHourToWeeklyRatio
+		}
+		burn := func(usd float64) float64 {
+			return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
+		}
+		// Placements are recorded per profile, but one physical account's
+		// members share a single allowance: a draw on a peer profile spends
+		// the same pool and must be charged to it here.
+		reserved := 0.0
+		for _, member := range ctx.Telemetry.weeklyReservePlan().PoolMemberProfiles(candidate.ProfileID, eval.modelScope) {
+			for _, placement := range ctx.Telemetry.QualifyingPlacements(member, secondToLast, eval.cycleStart, ctx.NowSeconds) {
 				reserved += burn(s.placementCost(placement))
 			}
-			newBurn = burn(s.estimateUsd)
-			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
+		}
+		newBurn := burn(s.estimateUsd)
+		remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
+		required := 0.0
+		var runwayMargin *float64
+		if eval.tLeftHours > 0 {
 			required = v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
 			margin := remEff - required
 			runwayMargin = &margin
@@ -1396,7 +1402,6 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 			}
 		}
 		if isLong {
-			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
 			effAboveReserve := eval.remainingPct-ReserveFloorPct-crossRoleReserve > 0.0
 			margin := remEff - crossRoleReserve - required
 			if crossRoleReserve > 0.0 && (!effAboveReserve || margin < 0.0) {

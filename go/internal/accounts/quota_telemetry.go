@@ -968,14 +968,56 @@ func weeklyConsumptionWithCoverage(history []client.ProfileQuota, spans [][2]int
 
 // consumptionWithCoverage is weeklyConsumptionInSpans over the readings
 // reading takes from each probe, with the seconds of the spans it measured.
-func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
-	duration := int64(0)
-	for _, span := range spans {
-		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
+// weeklyIntervalCoverage is `(consumed percentage points, covered seconds,
+// measured intervals)`, where each interval is in epoch seconds.
+type weeklyIntervalCoverage struct {
+	consumedPct float64
+	covered     int64
+	intervals   [][2]int64
+}
+
+// weeklyConsumptionWithIntervals is the 7-day weekly percentage points
+// consumed over spans, with the intervals whose probes actually measured
+// them. Each interval is the probe pair's `(from, to)` clipped to the span,
+// so a caller can pair demand booked in an hour with the time the account
+// was observed.
+func weeklyConsumptionWithIntervals(history []client.ProfileQuota, scope *string, spans [][2]int64) (weeklyIntervalCoverage, bool) {
+	intervals := measuredIntervals(history, spans, func(report *client.ProfileQuota) (samplePoint, bool) {
+		window := weeklyWindowForScope(report, scope)
+		if window == nil {
+			return samplePoint{}, false
+		}
+		return sampleForWindow(report, window)
+	})
+	coverage := weeklyIntervalCoverage{}
+	for _, interval := range intervals {
+		coverage.covered += interval.end - interval.start
 	}
-	if duration == 0 {
-		return WeeklyConsumption{}, 0, false
+	if coverage.covered <= 0 {
+		return weeklyIntervalCoverage{}, false
 	}
+	for _, interval := range intervals {
+		coverage.consumedPct += interval.usedPct
+		coverage.intervals = append(coverage.intervals, [2]int64{interval.start, interval.end})
+	}
+	return coverage, true
+}
+
+// measuredInterval is one probe pair's measured interval, clipped to the
+// measured spans, and the share of that pair's use falling inside it.
+type measuredInterval struct {
+	start   int64
+	end     int64
+	usedPct float64
+}
+
+// measuredIntervals is every interval between consecutive probes whose use
+// can be measured, clipped to spans. This is the only implementation of the
+// interval validation both the weekly measurement and the empirical
+// calibration use: a deadline that moved without elapsing, a fall in use
+// with no reset, probes more than one weekly period apart, and an
+// unreadable reset split all reject an interval here.
+func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) []measuredInterval {
 	var readings []samplePoint
 	for index := range history {
 		if point, ok := reading(&history[index]); ok {
@@ -983,16 +1025,7 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		}
 	}
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
-	// Seconds of from..to inside the spans.
-	inside := func(from, to int64) int64 {
-		total := int64(0)
-		for _, span := range spans {
-			total += max(min(to, span[1])-max(from, span[0]), 0)
-		}
-		return total
-	}
-	covered := int64(0)
-	consumedPct := 0.0
+	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
 		if cur.ts <= prev.ts || cur.ts-prev.ts > client.WeeklyPeriodSeconds {
@@ -1019,9 +1052,38 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		if cur.ts <= from {
 			continue
 		}
-		overlap := inside(from, cur.ts)
-		covered += overlap
-		consumedPct += used * float64(overlap) / float64(cur.ts-from)
+		for _, span := range spans {
+			start := max(from, span[0])
+			end := min(cur.ts, span[1])
+			if end <= start {
+				continue
+			}
+			intervals = append(intervals, measuredInterval{
+				start:   start,
+				end:     end,
+				usedPct: used * float64(end-start) / float64(cur.ts-from),
+			})
+		}
+	}
+	return intervals
+}
+
+func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
+	duration := int64(0)
+	for _, span := range spans {
+		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
+	}
+	if duration == 0 {
+		return WeeklyConsumption{}, 0, false
+	}
+	intervals := measuredIntervals(history, spans, reading)
+	covered := int64(0)
+	for _, interval := range intervals {
+		covered += interval.end - interval.start
+	}
+	consumedPct := 0.0
+	for _, interval := range intervals {
+		consumedPct += interval.usedPct
 	}
 	if covered <= 0 {
 		return WeeklyConsumption{}, 0, false
@@ -1030,6 +1092,41 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		BasisPoints: uint64(math.Round(consumedPct * 100)),
 		Partial:     covered < duration,
 	}, covered, true
+}
+
+// measuredOverlapSeconds is the seconds of `[start, end)` covered by
+// intervals, which measuredIntervals emits in ascending start order.
+// Overlaps are merged defensively and the result is clamped to the
+// requested span.
+func measuredOverlapSeconds(intervals [][2]int64, start, end int64) int64 {
+	covered := int64(0)
+	cursor := start
+	for _, interval := range intervals {
+		from := max(interval[0], cursor)
+		until := min(interval[1], end)
+		if until > from {
+			covered += until - from
+			cursor = until
+		}
+	}
+	return min(max(covered, 0), max(core.SaturatingSubInt64(end, start), 0))
+}
+
+// catalogFingerprint is the advertised catalog shapes that decide how a
+// turn prices, keyed by profile: each choice's launch value and resolved
+// identity, sorted and deduplicated. A change to any of them can reprice
+// demand already cached.
+func catalogFingerprint(catalogs core.ModelCatalogs) map[string][][2]string {
+	fingerprint := make(map[string][][2]string, len(catalogs))
+	for profileID, choices := range catalogs {
+		pairs := make([][2]string, 0, len(choices))
+		for index := range choices {
+			pairs = append(pairs, [2]string{choices[index].Value, core.ChoiceModelID(&choices[index])})
+		}
+		slices.SortFunc(pairs, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+		fingerprint[profileID] = slices.Compact(pairs)
+	}
+	return fingerprint
 }
 
 // profilePlacement is a placement on a profile: Rust's `(String,
@@ -1056,6 +1153,10 @@ type RoleDemandCache struct {
 	// LastRefreshEpochSeconds is when the last successful refresh finished;
 	// nil until the first one.
 	LastRefreshEpochSeconds *int64
+	// LastCatalogFingerprint is the catalog fingerprint the cached hours
+	// were priced with. A different fingerprint relights aliases, so the
+	// whole window must be reloaded.
+	LastCatalogFingerprint map[string][][2]string
 }
 
 // clone is Rust's derived Clone: no slice or map is shared.
@@ -1071,6 +1172,12 @@ func (c *RoleDemandCache) clone() RoleDemandCache {
 	if c.LastRefreshEpochSeconds != nil {
 		refreshed := *c.LastRefreshEpochSeconds
 		cloned.LastRefreshEpochSeconds = &refreshed
+	}
+	if c.LastCatalogFingerprint != nil {
+		cloned.LastCatalogFingerprint = make(map[string][][2]string, len(c.LastCatalogFingerprint))
+		for profileID, pairs := range c.LastCatalogFingerprint {
+			cloned.LastCatalogFingerprint[profileID] = slices.Clone(pairs)
+		}
 	}
 	return cloned
 }
@@ -1108,7 +1215,11 @@ type ReserveRefreshInputs struct {
 	Config *core.Config
 	// AdvertisedModels is each profile's newest advertised model list.
 	AdvertisedModels map[string][]core.SessionConfigChoice
-	PowerRanking     *PowerRankingSnapshot
+	// AdvertisedEfforts is the known effort values per profile and model
+	// launch value; an absent model or profile means efforts are unknown, an
+	// empty list that none exist.
+	AdvertisedEfforts map[string]map[string][]string
+	PowerRanking      *PowerRankingSnapshot
 	// PinnedSessions maps active top-level and orchestrator sessions to
 	// `(profile_id, current model)`.
 	PinnedSessions map[string]PinnedSession
@@ -1159,22 +1270,6 @@ func weeklyWindowForScope(report *client.ProfileQuota, scope *string) *client.Qu
 		}
 	}
 	return nil
-}
-
-// weeklyConsumedPct is the 7-day weekly percentage points consumed, with
-// resets split cleanly by consumptionWithCoverage.
-func weeklyConsumedPct(history []client.ProfileQuota, scope *string, spans [][2]int64) (float64, bool) {
-	consumption, _, ok := consumptionWithCoverage(history, spans, func(report *client.ProfileQuota) (samplePoint, bool) {
-		window := weeklyWindowForScope(report, scope)
-		if window == nil {
-			return samplePoint{}, false
-		}
-		return sampleForWindow(report, window)
-	})
-	if !ok {
-		return 0, false
-	}
-	return float64(consumption.BasisPoints) / 100.0, true
 }
 
 // checkCensoredHours is the hours in the trailing week whose end had a
@@ -1254,7 +1349,13 @@ func reserveRoles(config *core.Config) []ReserveRoleInput {
 			if model == "" {
 				continue
 			}
-			resolved = append(resolved, ReserveRoleChoice{Model: model})
+			var effort *string
+			if choice.Effort != nil {
+				if trimmed := strings.TrimSpace(*choice.Effort); trimmed != "" {
+					effort = &trimmed
+				}
+			}
+			resolved = append(resolved, ReserveRoleChoice{Model: model, Effort: effort})
 		}
 		if len(resolved) > 0 {
 			roles = append(roles, ReserveRoleInput{Role: role, Choices: resolved})
@@ -1275,7 +1376,7 @@ func reserveRoles(config *core.Config) []ReserveRoleInput {
 
 // reserveProfiles is the enabled profiles with the model lists and live
 // reports the planner reads.
-func reserveProfiles(config *core.Config, advertisedModels map[string][]core.SessionConfigChoice, reports []QuotaProjectionInput) []ReserveProfileInput {
+func reserveProfiles(config *core.Config, advertisedModels map[string][]core.SessionConfigChoice, advertisedEfforts map[string]map[string][]string, reports []QuotaProjectionInput) []ReserveProfileInput {
 	reportByProfile := map[string]*client.ProfileQuota{}
 	for index := range reports {
 		reportByProfile[reports[index].ProfileID] = &reports[index].Report
@@ -1317,6 +1418,10 @@ func reserveProfiles(config *core.Config, advertisedModels map[string][]core.Ses
 			Harness:           profile.Kind,
 			MayConsumeCredits: profile.LoadBalancingMayConsumeCredits,
 			Models:            models,
+			ModelEfforts:      map[string][]string{},
+		}
+		for model, efforts := range advertisedEfforts[profileID] {
+			input.ModelEfforts[model] = slices.Clone(efforts)
 		}
 		if report, ok := reportByProfile[profileID]; ok {
 			cloned := *report
@@ -1329,7 +1434,8 @@ func reserveProfiles(config *core.Config, advertisedModels map[string][]core.Ses
 
 // empiricalBudgetInputs is one EmpiricalBudgetInput per physical pool: the
 // account's measured 7-day consumption (deduplicated across the profiles
-// sharing the login) and the summed API-USD of every profile drawing on it.
+// sharing the login) and the API-USD of the turns booked while those probes
+// were measuring it.
 func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[string][]client.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, now int64) []EmpiricalBudgetInput {
 	span := [][2]int64{{core.SaturatingSubInt64(now, 7*24*3600), now}}
 	var inputs []EmpiricalBudgetInput
@@ -1339,29 +1445,36 @@ func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[str
 		if !ok {
 			continue
 		}
-		var consumedPct *float64
+		// Members of one physical account report the same allowance, so the
+		// best-covered member measures it once instead of double counting.
+		// That member's measured intervals also decide which hours of demand
+		// priced against it: a late-starting profile's earlier turns were
+		// never observed by its probes.
+		var best *weeklyIntervalCoverage
 		for _, profileID := range pool.MemberProfiles {
 			history, ok := histories[profileID]
 			if !ok {
 				continue
 			}
-			consumed, ok := weeklyConsumedPct(history, pool.Identity.Scope(), span)
+			coverage, ok := weeklyConsumptionWithIntervals(history, pool.Identity.Scope(), span)
 			if !ok {
 				continue
 			}
-			if consumedPct != nil {
-				consumed = schedulerMax(*consumedPct, consumed)
+			// Iterator::max_by keeps the last of equal maxima.
+			if best == nil || cmp.Or(cmp.Compare(coverage.covered, best.covered), schedulerTotalCmp(coverage.consumedPct, best.consumedPct)) >= 0 {
+				best = &coverage
 			}
-			consumedPct = &consumed
 		}
-		if consumedPct == nil {
+		if best == nil {
 			continue
 		}
+		consumedPct, intervals := best.consumedPct, best.intervals
 		// Attribute each turn to at most the one scoped pool its model
 		// belongs to. Summing by profile alone would count one Antigravity
-		// profile's USD on every scoped pool.
-		pricedUsd := 0.0
-		var pricedTurns, unpricedTurns uint64
+		// profile's USD on every scoped pool. Partial hours at a measured
+		// edge count pro rata, and turn ratios stay fractional until the
+		// pool is summed so a partial hour never rounds to zero.
+		pricedUsd, pricedTurns, unpricedTurns := 0.0, 0.0, 0.0
 		for _, bucket := range demandBuckets {
 			if bucket.ProfileID == nil || !slices.Contains(pool.MemberProfiles, *bucket.ProfileID) {
 				continue
@@ -1369,17 +1482,23 @@ func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[str
 			if pool.Identity.HasModelScope && (bucket.Model == nil || !core.ModelMatchesScope(*bucket.Model, pool.Identity.ModelScope)) {
 				continue
 			}
-			pricedUsd += bucket.PricedUsd
-			pricedTurns += bucket.PricedTurns
-			unpricedTurns += bucket.UnpricedTurns
+			hourStart := telemetryDivEuclid(bucket.HourStartMs, 1000)
+			overlap := measuredOverlapSeconds(intervals, hourStart, core.SaturatingAddInt64(hourStart, 3600))
+			if overlap == 0 {
+				continue
+			}
+			fraction := float64(overlap) / 3600.0
+			pricedUsd += bucket.PricedUsd * fraction
+			pricedTurns += float64(bucket.PricedTurns) * fraction
+			unpricedTurns += float64(bucket.UnpricedTurns) * fraction
 		}
 		inputs = append(inputs, EmpiricalBudgetInput{
 			ProviderName:    providerName,
 			MonthlyPriceUsd: pool.MonthlyPriceUsd,
-			ConsumedPct:     *consumedPct,
+			ConsumedPct:     consumedPct,
 			PricedUsd:       pricedUsd,
-			PricedTurns:     pricedTurns,
-			UnpricedTurns:   unpricedTurns,
+			PricedTurns:     core.RustF64ToU64(math.Round(pricedTurns)),
+			UnpricedTurns:   core.RustF64ToU64(math.Round(unpricedTurns)),
 		})
 	}
 	return inputs
@@ -1408,7 +1527,7 @@ func fallbackMeanTurnUsd(snapshot *QuotaTelemetrySnapshot) float64 {
 // histories and demand buckets the caller already loaded. Purely functional
 // and entirely off the write lock.
 func computeCrossRoleReservePlan(reserveReports []QuotaProjectionInput, histories map[string][]client.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, request ReserveRefreshInputs, snapshot *QuotaTelemetrySnapshot, now int64) CrossRoleReservePlan {
-	profiles := reserveProfiles(request.Config, request.AdvertisedModels, reserveReports)
+	profiles := reserveProfiles(request.Config, request.AdvertisedModels, request.AdvertisedEfforts, reserveReports)
 	resolution := ResolvePhysicalPools(profiles, now)
 	empiricalInputs := empiricalBudgetInputs(&resolution, histories, demandBuckets, now)
 	empiricalBudgets := map[EmpiricalBudgetKey]float64{}
@@ -2227,14 +2346,18 @@ func (s *QuotaTelemetryStore) RefreshRoleDemandBuckets(catalogs core.ModelCatalo
 func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.ModelCatalogs, nowSeconds int64, load func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error)) error {
 	s.mu.RLock()
 	lastRefresh := s.inner.roleDemand.LastRefreshEpochSeconds
+	lastFingerprint := s.inner.roleDemand.LastCatalogFingerprint
 	s.mu.RUnlock()
+	fingerprint := catalogFingerprint(catalogs)
 	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
 	currentHour := core.HourStartMs(nowMs)
 	horizonStart := core.SaturatingSubInt64(currentHour, 168*core.HourMs)
-	// A missing clock (first run), a clock that stepped backwards, or a gap
-	// reaching the 168-hour horizon cannot be repaired by a tail reload;
-	// reload the whole window instead.
-	fullLoad := lastRefresh == nil || nowSeconds < *lastRefresh ||
+	// A missing clock (first run), a clock that stepped backwards, a gap
+	// reaching the 168-hour horizon, or a changed catalog cannot be repaired
+	// by a tail reload; reload the whole window instead. A relit alias
+	// reprices turns cached hours earlier.
+	fullLoad := lastFingerprint == nil || !maps.EqualFunc(lastFingerprint, fingerprint, slices.Equal[[][2]string]) ||
+		lastRefresh == nil || nowSeconds < *lastRefresh ||
 		core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs) <= horizonStart
 	var tailStart *int64
 	if lastRefresh != nil {
@@ -2287,6 +2410,7 @@ func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.M
 	}
 	refreshed := nowSeconds
 	cache.LastRefreshEpochSeconds = &refreshed
+	cache.LastCatalogFingerprint = fingerprint
 	return nil
 }
 

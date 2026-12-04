@@ -1093,11 +1093,12 @@ func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(
 	kimiHistory := func() []client.ProfileQuota {
 		return []client.ProfileQuota{reserveProbe(now-7*86_400, 100, now+3*86_400), reserveProbe(now, 70, now+3*86_400)}
 	}
-	// $400 booked on `codex` and $200 on `codex-review` over 24 hours, all
-	// against one shared login: the summed USD pairs with ONE 40-point
-	// weekly consumption. 600 / 0.40 = 1500 USD per 100%.
+	// $400 booked on `codex` and $200 on `codex-review` over the 24
+	// completed hours, all against one shared login: the summed USD pairs
+	// with ONE 40-point weekly consumption. 600 / 0.40 = 1500 USD per 100%.
+	// The current, still-running hour is outside the measured interval.
 	var uniformDemand []store.HourlyRoleDemandBucket
-	for back := int64(0); back < 24; back++ {
+	for back := int64(1); back <= 24; back++ {
 		hour := currentHour - back*core.HourMs
 		uniformDemand = append(uniformDemand,
 			reserveDemandBucket(hour, "codex", 400.0/24.0, 1, 0),
@@ -1281,8 +1282,10 @@ func TestEmpiricalBudgetInputsAttributeUsdToExactlyOneScopedPool(t *testing.T) {
 	}
 	histories := map[string][]client.ProfileQuota{"agy": {combined(90, now-7*86_400), combined(50, now)}}
 	reports := []QuotaProjectionInput{{"agy", "identity-agy", combined(50, now)}}
+	// The 24 completed hours lie inside the measured week; the current hour
+	// is still running and was never measured.
 	var demandBuckets []store.HourlyRoleDemandBucket
-	for back := int64(0); back < 24; back++ {
+	for back := int64(1); back <= 24; back++ {
 		hour := core.HourStartMs(now*1000) - back*core.HourMs
 		neon := reserveDemandBucket(hour, "agy", 10.0, 1, 0)
 		neon.Model = schedulerText("gemini-4-neon")
@@ -1290,7 +1293,7 @@ func TestEmpiricalBudgetInputsAttributeUsdToExactlyOneScopedPool(t *testing.T) {
 		argon.Model = schedulerText("gemini-4-argon")
 		demandBuckets = append(demandBuckets, neon, argon)
 	}
-	profiles := reserveProfiles(&config, advertised, reports)
+	profiles := reserveProfiles(&config, advertised, map[string]map[string][]string{}, reports)
 	resolution := ResolvePhysicalPools(profiles, now)
 	if len(resolution.Pools) != 2 {
 		t.Fatalf("one pool per scoped window: %+v", resolution.Pools)
@@ -1493,5 +1496,247 @@ func TestRoleDemandCacheBackfillsAFailedRefreshGap(t *testing.T) {
 	}
 	if want := [2]int64{core.SaturatingSubInt64(recoveredHour, core.HourMs), steadySeconds * 1000}; calls[len(calls)-1] != want {
 		t.Fatalf("steady poll = %v, want %v", calls[len(calls)-1], want)
+	}
+}
+
+// Hard-won: a1d2df9: a refreshed catalog relit an alias, but cached hours
+// kept the unpriced demand they were priced with before discovery.
+func TestRoleDemandCacheReloadsFullyWhenTheCatalogChanges(t *testing.T) {
+	telemetry := NewQuotaTelemetryStore()
+	hour := core.HourMs * 500_000
+	firstSeconds := hour/1000 + 600
+	var calls [][2]int64
+	empty := core.ModelCatalogs{}
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(empty, firstSeconds, func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		calls = append(calls, [2]int64{since, until})
+		// The alias is unknown to the empty catalog, so the turn is cached
+		// with no price.
+		return []store.HourlyRoleDemandBucket{telemetryDemandBucket(hour-167*core.HourMs, "reviewer", 0.0, 1)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls[0][0] != firstSeconds*1000-168*core.HourMs {
+		t.Fatalf("first load = %v", calls[0])
+	}
+	if got := telemetry.RoleDemandCache().Hours[hour-167*core.HourMs][0].PricedUsd; got != 0.0 {
+		t.Fatalf("cached price = %v", got)
+	}
+
+	// Discovery now advertises `opus` -> "Claude Opus 5.5". The cached
+	// window must be reloaded whole, not just its trailing two hours.
+	populated := core.ModelCatalogs{"claude": {{Value: "opus", Name: "Claude Opus 5.5"}}}
+	laterSeconds := firstSeconds + 600
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(populated, laterSeconds, func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		calls = append(calls, [2]int64{since, until})
+		return []store.HourlyRoleDemandBucket{telemetryDemandBucket(hour-167*core.HourMs, "reviewer", 12.5, 1)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [2]int64{laterSeconds*1000 - 168*core.HourMs, laterSeconds * 1000}; calls[1] != want {
+		t.Fatalf("a catalog change reloads the full 168-hour window: %v, want %v", calls[1], want)
+	}
+	if got := telemetry.RoleDemandCache().Hours[hour-167*core.HourMs][0].PricedUsd; got != 12.5 {
+		t.Fatalf("the repriced hour replaces the cached one: %v", got)
+	}
+
+	// An unchanged catalog is an ordinary tail refresh again.
+	steadySeconds := laterSeconds + 600
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(populated, steadySeconds, func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		calls = append(calls, [2]int64{since, until})
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [2]int64{core.SaturatingSubInt64(core.HourStartMs(laterSeconds*1000), core.HourMs), steadySeconds * 1000}; calls[2] != want {
+		t.Fatalf("steady refresh = %v, want %v", calls[2], want)
+	}
+}
+
+func TestEmpiricalBudgetInputsPairDemandOnlyWithMeasuredIntervals(t *testing.T) {
+	now := core.HourStartMs(1_700_000_000_000) / 1000
+	reset := now + 5*86_400
+	config := reserveTestConfig(t)
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, "/home/late")
+	profile.Enabled = true
+	config.Profiles["late"] = profile
+	advertised := map[string][]core.SessionConfigChoice{"late": {reserveChoice("gpt-6.1-terra")}}
+	reports := []QuotaProjectionInput{
+		{"late", "identity-late", reserveRefreshReport("late", core.HarnessKindCodex, 75, reset, schedulerU32(200), nil, now)},
+	}
+	// The account's probes only start two days ago and measured 25 points
+	// of use there.
+	histories := map[string][]client.ProfileQuota{
+		"late": {reserveProbe(now-2*86_400, 100, reset), reserveProbe(now, 75, reset)},
+	}
+	// The 7 completed days: the newest 48 hourly buckets lie inside the
+	// measured intervals, the older 120 lie before the first probe.
+	var demandBuckets []store.HourlyRoleDemandBucket
+	for back := int64(1); back <= 48; back++ {
+		demandBuckets = append(demandBuckets, reserveDemandBucket(now*1000-back*core.HourMs, "late", 400.0/48.0, 1, 0))
+	}
+	for back := int64(49); back <= 168; back++ {
+		demandBuckets = append(demandBuckets, reserveDemandBucket(now*1000-back*core.HourMs, "late", 1000.0/120.0, 1, 0))
+	}
+	profiles := reserveProfiles(&config, advertised, map[string]map[string][]string{}, reports)
+	resolution := ResolvePhysicalPools(profiles, now)
+	if len(resolution.Pools) != 1 {
+		t.Fatalf("pools = %+v", resolution.Pools)
+	}
+	inputs := empiricalBudgetInputs(&resolution, histories, demandBuckets, now)
+	if len(inputs) != 1 {
+		t.Fatalf("inputs = %+v", inputs)
+	}
+	if math.Abs(inputs[0].ConsumedPct-25.0) >= 1e-9 {
+		t.Fatalf("measured consumption: %v", inputs[0].ConsumedPct)
+	}
+	if math.Abs(inputs[0].PricedUsd-400.0) >= 1e-6 {
+		t.Fatalf("only the demand inside the measured intervals pairs with the 25 points: %v", inputs[0].PricedUsd)
+	}
+	calibration := CalibrateEmpiricalWeeklyBudgets(inputs)
+	budget := calibration[NewEmpiricalBudgetKey("OpenAI", schedulerU32(200))].EmpiricalWeeklyBudgetUsd
+	if math.Abs(budget-1600.0) >= 1e-6 {
+		t.Fatalf("400 USD over 25 measured points buys 1600, never 5600: %v", budget)
+	}
+}
+
+// installReservePlan installs the refresh-time reserve plan the LP produces
+// in production.
+func installReservePlan(telemetry *QuotaTelemetryStore, plan CrossRoleReservePlan) {
+	telemetry.mu.Lock()
+	defer telemetry.mu.Unlock()
+	telemetry.inner.weeklyReserves = &plan
+}
+
+func reservePlanForSharedPool(profiles []string, pool PoolIdentity, reservedPct float64) CrossRoleReservePlan {
+	group := NewProtectedGroupKey(pool)
+	plan := CrossRoleReservePlan{
+		ProfileToPool:  map[ProfilePoolKey]PoolIdentity{},
+		RoleMembership: map[string]RoleReserveMembership{"subtle": RoleReserveFlexible},
+		Pools:          map[PoolIdentity]PoolReserveAllocation{},
+	}
+	for _, profile := range profiles {
+		plan.ProfileToPool[NewProfilePoolKey(profile, nil)] = pool
+	}
+	allocation := PoolReserveAllocation{TotalReservedPct: reservedPct}
+	allocation.ByGroupPct.Insert(group, reservedPct)
+	plan.Pools[pool] = allocation
+	return plan
+}
+
+func drawCandidate(profileID string, harness core.HarnessKind, model string, quota CandidateQuota) *ScheduledCandidate {
+	return &ScheduledCandidate{
+		ProfileID:     profileID,
+		Harness:       harness,
+		Model:         model,
+		Quota:         quota,
+		CacheIdentity: schedulerText("identity-" + profileID),
+	}
+}
+
+func subscriptionWeek(remaining uint8, resetsAt *int64) client.QuotaWindow {
+	return client.QuotaWindow{
+		Label:                "Week",
+		RemainingPercent:     schedulerU8(remaining),
+		DurationSeconds:      schedulerI64(7 * 86_400),
+		ResetsAtEpochSeconds: resetsAt,
+	}
+}
+
+// Hard-won: a1d2df9: profiles sharing one physical account kept separate
+// placement ledgers, so a peer's in-flight draw did not stop the next draw
+// from spending into the account's cross-role reserve.
+func TestAnInFlightDrawCountsAgainstAPeerProfilesSharedPoolReserve(t *testing.T) {
+	now := int64(1_700_000_000)
+	reset := now + 6*86_400
+	pool := PoolIdentity{AccountKey: "acct:codex"}
+	telemetry := NewQuotaTelemetryStore()
+	installReservePlan(telemetry, reservePlanForSharedPool([]string{"codex", "codex-alias"}, pool, 10.0))
+	ranking := PowerRankingSnapshotBaseline()
+	codexSubscription := func(profile string) *ScheduledCandidate {
+		return drawCandidate(profile, core.HarnessKindCodex, "gpt-6.1-terra", CandidateQuota{
+			Kind:                    CandidateQuotaSubscription,
+			MonthlyPriceUsd:         schedulerU32(100),
+			Windows:                 []client.QuotaWindow{subscriptionWeek(12, &reset)},
+			RefreshedAtEpochSeconds: uint64(now),
+		})
+	}
+	// OpenCode has no benchmark row for DeepSeek Flash, so it contributes
+	// no cell to the prior scale: one `subtle` turn stays a ~0.78% burn.
+	paid := drawCandidate("opencode", core.HarnessKindOpenCode, "deepseek-flash", CandidateQuota{Kind: CandidateQuotaUsagePriced})
+
+	// 12% remaining, a 10% reserve and the 1% floor leave 1% unreserved:
+	// the first draw fits at Tier 0 and is held in flight.
+	first := []*ScheduledCandidate{codexSubscription("codex")}
+	held, err := DrawAndReserve(telemetry, &first, PlacementChild, schedulerText("subtle"), nil, ranking, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held == nil {
+		t.Fatal("a reservable candidate")
+	}
+	defer held.Release()
+	if first[0].ProfileID != "codex" {
+		t.Fatalf("the shared pool is a safe subscription draw: %s", first[0].ProfileID)
+	}
+
+	// The held draw belongs to `codex` and spends the same physical
+	// account, so scoring `codex-alias` must charge it and leave the
+	// reserve short instead of drawing into it.
+	second := []*ScheduledCandidate{codexSubscription("codex-alias"), paid}
+	reservation, err := DrawAndReserve(telemetry, &second, PlacementChild, schedulerText("subtle"), nil, ranking, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reservation == nil {
+		t.Fatal("a reservable candidate")
+	}
+	if second[0].ProfileID != "opencode" {
+		t.Fatalf("the peer's in-flight draw blocks the reserve: %s", second[0].ProfileID)
+	}
+	reservation.Commit(nil)
+	if counters := telemetry.Snapshot().PaidSpillCounters; counters.SubCrossRoleReserved != 1 {
+		t.Fatalf("counters = %+v", counters)
+	}
+}
+
+// Hard-won: a1d2df9: an undated weekly window skipped the pending-burn
+// accounting entirely, so it enforced no cross-role reserve at all.
+func TestAnUndatedWeeklyWindowStillEnforcesTheReserveAfterPendingBurn(t *testing.T) {
+	now := int64(1_700_000_000)
+	pool := PoolIdentity{AccountKey: "acct:codex"}
+	telemetry := NewQuotaTelemetryStore()
+	installReservePlan(telemetry, reservePlanForSharedPool([]string{"codex"}, pool, 10.0))
+	// One `subtle` turn is estimated at ~5% of the weekly budget, above the
+	// 4% left unreserved by 15% remaining, a 10% reserve and the 1% floor.
+	telemetry.ReplaceCategoryStats(map[string]CategoryBurnStats{
+		"subtle": {MeanAPIUsd: 22.2, RunwayDurationHours: 1.0, LocalSampleCount: 200},
+	})
+	ranking := PowerRankingSnapshotBaseline()
+	candidates := []*ScheduledCandidate{
+		drawCandidate("codex", core.HarnessKindCodex, "gpt-6.1-terra", CandidateQuota{
+			Kind:                    CandidateQuotaSubscription,
+			MonthlyPriceUsd:         schedulerU32(100),
+			Windows:                 []client.QuotaWindow{subscriptionWeek(15, nil)},
+			RefreshedAtEpochSeconds: uint64(now),
+		}),
+		drawCandidate("opencode", core.HarnessKindOpenCode, "deepseek-flash", CandidateQuota{Kind: CandidateQuotaUsagePriced}),
+	}
+	reservation, err := DrawAndReserve(telemetry, &candidates, PlacementChild, schedulerText("subtle"), nil, ranking, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reservation == nil {
+		t.Fatal("a reservable candidate")
+	}
+	if candidates[0].ProfileID != "opencode" {
+		t.Fatalf("the incoming burn exceeds the unreserved surplus: %s", candidates[0].ProfileID)
+	}
+	reservation.Commit(nil)
+	counters := telemetry.Snapshot().PaidSpillCounters
+	if counters.SubCrossRoleReserved != 1 {
+		t.Fatalf("counters = %+v", counters)
+	}
+	if counters.PaidSpillWeeklyUnsafe != 0 {
+		t.Fatalf("the reserve, not the pool's own runway, blocks the draw: %+v", counters)
 	}
 }
