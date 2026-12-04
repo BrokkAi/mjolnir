@@ -1393,4 +1393,43 @@ func TestGoogleActiveAccountHoldsStandbyAcrossTiersWhenReserved(t *testing.T) {
 	if reviewerCandidates[0].ProfileID != "agy-1" {
 		t.Fatalf("reviewer %v", scheduledIDs(reviewerCandidates))
 	}
+
+	// When active agy-1 enters Tier 4 because of weekly runway velocity
+	// (still 25% remaining > 1% floor), it is NOT gone: agy-2 stays in
+	// standby and subtle spills to paid dsh rather than opening agy-2.
+	pacingTelemetry := QuotaTelemetrySnapshot{
+		ActiveGoogleProfile: schedulerText("agy-1"),
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("agy-1", "id-agy-1", WindowKindLong, schedulerText("gemini,!argon")): {
+				Trailing60mPctPerHour: 40.0,
+				HasTrailingInterval:   true,
+			},
+		},
+	}
+	pacingCtx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &pacingTelemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	agy1Hot := scheduledSub("agy-1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(25, reset, schedulerText("gemini,!argon"))}, nil, false)
+	agy1Hot.CacheIdentity = schedulerText("id-agy-1")
+	pacingCandidates := []*ScheduledCandidate{
+		agy1Hot,
+		scheduledSub("agy-2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(100, reset, schedulerText("gemini,!argon"))}, nil, false),
+		{
+			ProfileID:         "dsh",
+			Harness:           core.HarnessKindDsh,
+			Model:             "gemini-4-neon",
+			Quota:             CandidateQuota{Kind: CandidateQuotaUsagePriced},
+			MayConsumeCredits: true,
+		},
+	}
+	OrderScheduledCandidatesByDraw(&pacingCandidates, []float64{0.5, 0.5}, &pacingCtx)
+	if pacingCandidates[0].ProfileID != "dsh" {
+		t.Fatalf("weekly-runway Tier 4 on agy-1 (25%% left) must spill to paid instead of opening agy-2: %v", scheduledIDs(pacingCandidates))
+	}
 }

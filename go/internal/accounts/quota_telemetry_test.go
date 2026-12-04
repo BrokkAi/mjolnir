@@ -1851,8 +1851,54 @@ func TestDrawAndReserveLatchesActiveGoogleAccountAcrossScopesRolesAndRollover(t 
 	}
 	r3.Commit(nil)
 
-	// 4. Once agy-2 hits the 1% floor, draws roll over to agy-1 and latch
-	//    it.
+	// 3b. A candidate subset that omits active agy-2 while projections
+	//     still show agy-2 has usable quota serves from agy-1 without
+	//     overwriting the committed latch on agy-2.
+	store.mu.Lock()
+	store.inner.projections = append(store.inner.projections, stampedQuotaProjection{
+		cacheIdentity:           "id-agy-2",
+		refreshedAtEpochSeconds: uint64(now),
+		projection: core.ProfileQuotaProjection{
+			ProfileID:            "agy-2",
+			WindowLabel:          "Week",
+			IsWeeklyWindow:       func() *bool { weekly := true; return &weekly }(),
+			RemainingPercent:     80,
+			ResetsAtEpochSeconds: schedulerI64(now + 2*86_400),
+		},
+	})
+	store.mu.Unlock()
+	subsetDraw := []*ScheduledCandidate{
+		makeAgy("agy-1", "gemini-4-neon", 100, now+5*86_400, 100, now+5*86_400),
+	}
+	rSub := googleLatchDraw(t, store, &subsetDraw, "reviewer", ranking, now+2)
+	if subsetDraw[0].ProfileID != "agy-1" {
+		t.Fatalf("subset draw %s", subsetDraw[0].ProfileID)
+	}
+	rSub.Commit(nil)
+	if got := googleLatchActive(store); got != "agy-2" {
+		t.Fatalf("a subset draw omitting a still-live active Google account must preserve the latch: %s", got)
+	}
+
+	// 3c. An abandoned (released without commit) rollover reservation must
+	//     roll back the provisional latch to the last committed account.
+	abandonedDraw := []*ScheduledCandidate{
+		makeAgy("agy-1", "gemini-4-neon", 100, now+5*86_400, 100, now+5*86_400),
+		makeAgy("agy-2", "gemini-4-neon", 1, now+2*86_400, 100, now+6*86_400),
+	}
+	rAbandoned := googleLatchDraw(t, store, &abandonedDraw, "reviewer", ranking, now+3)
+	if abandonedDraw[0].ProfileID != "agy-1" {
+		t.Fatalf("abandoned draw %s", abandonedDraw[0].ProfileID)
+	}
+	if got := googleLatchActive(store); got != "agy-1" {
+		t.Fatalf("concurrent draws see the in-flight rollover while pending: %s", got)
+	}
+	rAbandoned.Release()
+	if got := googleLatchActive(store); got != "agy-2" {
+		t.Fatalf("dropping an uncommitted reservation must restore the last committed account: %s", got)
+	}
+
+	// 4. Once agy-2 hits the 1% floor and commits, draws roll over to agy-1
+	//    and latch it.
 	draw4 := []*ScheduledCandidate{
 		makeAgy("agy-1", "gemini-4-neon", 100, now+5*86_400, 100, now+5*86_400),
 		makeAgy("agy-2", "gemini-4-neon", 1, now+2*86_400, 100, now+6*86_400),

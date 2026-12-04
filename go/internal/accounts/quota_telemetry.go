@@ -1562,6 +1562,11 @@ type pendingReservation struct {
 	profileID string
 	placement RecentPlacement
 	decision  *PlacementDecision
+	// googleProfile is the provisional Google subscription profile claimed
+	// by this in-flight draw. Concurrent draws see it immediately;
+	// abandoning the reservation without Commit rolls back automatically to
+	// committedGoogleProfile.
+	googleProfile *string
 }
 
 type quotaTelemetryStoreInner struct {
@@ -1574,11 +1579,53 @@ type quotaTelemetryStoreInner struct {
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	roleDemand        RoleDemandCache
 	weeklyReserves    *CrossRoleReservePlan
-	// activeGoogleProfile is Rust's `active_google_profile`.
-	activeGoogleProfile *string
-	nextReservationID   uint64
-	inFlight            map[uint64]pendingReservation
-	committedPending    map[committedPlacementKey]profilePlacement
+	// committedGoogleProfile is Rust's `committed_google_profile`.
+	committedGoogleProfile *string
+	nextReservationID      uint64
+	inFlight               map[uint64]pendingReservation
+	committedPending       map[committedPlacementKey]profilePlacement
+}
+
+// activeGoogleProfile is the newest in-flight reservation's provisional
+// Google profile, else the committed one.
+func (i *quotaTelemetryStoreInner) activeGoogleProfile() *string {
+	ids := slices.Sorted(maps.Keys(i.inFlight))
+	for index := len(ids) - 1; index >= 0; index-- {
+		if profile := i.inFlight[ids[index]].googleProfile; profile != nil {
+			return cloneOptionalString(profile)
+		}
+	}
+	return cloneOptionalString(i.committedGoogleProfile)
+}
+
+func (i *quotaTelemetryStoreInner) googleProfileHasKnownRemainingQuota(profileID string) bool {
+	account := googleAccountKey(profileID, i.weeklyReservePlan())
+	sawLong, anyLongLive, anyShortLive := false, false, false
+	for _, entry := range i.projections {
+		if googleAccountKey(entry.projection.ProfileID, i.weeklyReservePlan()) != account {
+			continue
+		}
+		live := float64(entry.projection.RemainingPercent) > ReserveFloorPct
+		if entry.projection.IsShortWindow {
+			anyShortLive = anyShortLive || live
+		} else {
+			sawLong = true
+			anyLongLive = anyLongLive || live
+		}
+	}
+	if sawLong {
+		return anyLongLive
+	}
+	return anyShortLive
+}
+
+// weeklyReservePlan is the store's plan, an empty one when none is set
+// (Rust's default Arc).
+func (i *quotaTelemetryStoreInner) weeklyReservePlan() *CrossRoleReservePlan {
+	if i.weeklyReserves == nil {
+		return &CrossRoleReservePlan{}
+	}
+	return i.weeklyReserves
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
@@ -1628,7 +1675,7 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		CategoryStats:       categoryStats,
 		CellCosts:           maps.Clone(i.cellCosts),
 		WeeklyReserves:      i.weeklyReserves,
-		ActiveGoogleProfile: cloneOptionalString(i.activeGoogleProfile),
+		ActiveGoogleProfile: i.activeGoogleProfile(),
 	}
 }
 
@@ -1688,6 +1735,9 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 			}
 			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
 		}
+	}
+	if pending.googleProfile != nil {
+		r.store.inner.committedGoogleProfile = cloneOptionalString(pending.googleProfile)
 	}
 	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}
 	key := committedPlacementKey{profileID: entry.profileID}
@@ -1792,6 +1842,18 @@ func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, c
 func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	currentActiveGoogle := s.inner.activeGoogleProfile()
+	inputHadActiveGoogle := false
+	if currentActiveGoogle != nil {
+		activeAccount := googleAccountKey(*currentActiveGoogle, s.inner.weeklyReservePlan())
+		for _, item := range *candidates {
+			candidate := item.AsScheduledCandidate()
+			if candidate.Harness == core.HarnessKindAntigravity && googleAccountKey(candidate.ProfileID, s.inner.weeklyReservePlan()) == activeAccount {
+				inputHadActiveGoogle = true
+				break
+			}
+		}
+	}
 	snapshot := s.inner.buildSnapshot()
 	ctx := SchedulingContext{
 		Placement:     placement,
@@ -1842,13 +1904,22 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 		return nil, nil
 	}
 	first := (*candidates)[0].AsScheduledCandidate()
-	// Latch the active Google subscription under the store write lock so
-	// concurrent, cross-scope, and cross-role draws keep draining the same
-	// subscription until it is gone (cautious Google TOS interpretation;
-	// hopefully temporary if Google's TOS clarifies).
+	// Tentatively bind the chosen Google subscription to this in-flight
+	// reservation so concurrent draws share it and an abandoned reservation
+	// rolls back on release. When another Google account is already latched
+	// and was merely absent from this request's candidate subset while still
+	// holding known remaining quota, keep the existing latch instead of
+	// oscillating across disjoint subsets.
+	var googleProfile *string
 	if first.Harness == core.HarnessKindAntigravity && (decision == nil || decision.ChosenTier != 2) {
-		profileID := first.ProfileID
-		s.inner.activeGoogleProfile = &profileID
+		chosenID := first.ProfileID
+		preserveExisting := currentActiveGoogle != nil &&
+			googleAccountKey(*currentActiveGoogle, s.inner.weeklyReservePlan()) != googleAccountKey(chosenID, s.inner.weeklyReservePlan()) &&
+			!inputHadActiveGoogle &&
+			s.inner.googleProfileHasKnownRemainingQuota(*currentActiveGoogle)
+		if !preserveExisting {
+			googleProfile = &chosenID
+		}
 	}
 	reservationID := s.inner.nextReservationID
 	if s.inner.nextReservationID != math.MaxUint64 {
@@ -1865,7 +1936,8 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 			Effort:                cloneOptionalString(first.Effort),
 			CreatedAtEpochSeconds: nowSeconds,
 		},
-		decision: decision,
+		decision:      decision,
+		googleProfile: googleProfile,
 	}
 	return &PlacementReservation{store: s, reservationID: reservationID}, nil
 }

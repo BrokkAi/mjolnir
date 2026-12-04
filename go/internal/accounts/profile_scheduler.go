@@ -1293,6 +1293,20 @@ func googleAccountKey(profileID string, reserves *CrossRoleReservePlan) string {
 	return reserves.ProfileToPool[*found].AccountKey
 }
 
+// googlePoolAtFloor is true when the subscription has no usable headroom
+// above ReserveFloorPct on its applying long window (or short window when no
+// long window applies).
+func googlePoolAtFloor(candidate *ScheduledCandidate, nowSeconds int64) bool {
+	if candidate.Quota.Kind != CandidateQuotaSubscription {
+		return false
+	}
+	evals := evaluateApplyingWindows(candidate.Quota.Windows, candidate.Model, nowSeconds)
+	hasLong := slices.ContainsFunc(evals, func(eval windowEval) bool { return eval.kind == WindowKindLong })
+	return slices.ContainsFunc(evals, func(eval windowEval) bool {
+		return eval.hW <= 0.0 && (!hasLong || eval.kind == WindowKindLong)
+	})
+}
+
 // googleColdStartKey is Rust's `(i64, bool, i64, String)` cold-start
 // drain key.
 type googleColdStartKey struct {
@@ -1366,17 +1380,14 @@ func collapseGooglePools[T ScheduledCandidateRef](scored []scoredPool[T], ctx *S
 		switch {
 		case !isGoogleSub:
 			other = append(other, pool)
-		case pool.tier == 4 && !pool.crossRoleReserved:
-			// At/below the 1% reserve floor or failing its own weekly
-			// runway: spent for normal routing so another live Google sub
-			// can take over.
+		case pool.tier == 4 && googlePoolAtFloor(pool.item.AsScheduledCandidate(), ctx.NowSeconds):
+			// At/below the 1% reserve floor: no usable headroom left, so
+			// another live Google sub can take over. Subscriptions demoted
+			// to Tier 4 only by weekly-runway pacing or cross-role reserves
+			// still have quota left and stay in `live` so we never open a
+			// second Google sub while the first is not gone.
 			googleSpent = append(googleSpent, pool)
 		default:
-			// Live Google subscription (Tier 0, 1, 3, or Tier 4 only
-			// because another role reserved its weekly quota). Keeping
-			// cross-role-reserved accounts in `live` prevents a flexible
-			// role from opening a second Google sub while protected roles
-			// still draw from the active one.
 			googleLive = append(googleLive, pool)
 		}
 	}
@@ -1450,24 +1461,37 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 		scope   telemetryScope
 		account string
 	}
-	standbyWeights := map[standbyKey]float64{}
+	type standbyWeight struct {
+		weight float64
+		model  string
+	}
+	standbyWeights := map[standbyKey]standbyWeight{}
 	var activePools, standbyPools []scoredPool[T]
 	for index, pool := range group {
-		if pool.item.AsScheduledCandidate().ProfileID == activeProfile {
+		candidate := pool.item.AsScheduledCandidate()
+		if candidate.ProfileID == activeProfile {
 			activePools = append(activePools, pool)
 			continue
 		}
 		if account := accounts[index]; account != activeAccount {
-			key := standbyKey{pool.tier, telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate())), account}
-			standbyWeights[key] = schedulerMax(standbyWeights[key], pool.weight)
+			key := standbyKey{pool.tier, telemetryScopeOf(bindingWindowScope(candidate)), account}
+			entry, ok := standbyWeights[key]
+			if !ok {
+				entry = standbyWeight{weight: 0.0, model: candidate.Model}
+			}
+			if pool.weight > entry.weight {
+				entry = standbyWeight{weight: pool.weight, model: candidate.Model}
+			}
+			standbyWeights[key] = entry
 		}
 		standbyPools = append(standbyPools, pool)
 	}
 
-	// Fold standby accounts' same-tier, same-scope weights onto the active
-	// profile's matching pool (exact Efraimidis–Spirakis equivalence:
-	// max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2)). The sum runs in Rust's
-	// BTreeMap key order.
+	// Fold each standby account's same-tier weight onto the active
+	// profile's matching scope pool (or same-model pool when plans scope the
+	// same model differently), preserving exact Efraimidis–Spirakis
+	// equivalence: max(ln(u1)/w1, ln(u2)/w2) ==_d ln(u)/(w1+w2). The folds
+	// run in Rust's BTreeMap key order.
 	keys := slices.SortedFunc(maps.Keys(standbyWeights), func(left, right standbyKey) int {
 		return cmp.Or(
 			cmp.Compare(left.tier, right.tier),
@@ -1476,16 +1500,19 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 			strings.Compare(left.account, right.account),
 		)
 	})
-	for index := range activePools {
-		pool := &activePools[index]
-		scope := telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate()))
-		extra := 0.0
-		for _, key := range keys {
-			if key.tier == pool.tier && key.scope == scope {
-				extra += standbyWeights[key]
-			}
+	for _, key := range keys {
+		entry := standbyWeights[key]
+		target := slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
+			return pool.tier == key.tier && telemetryScopeOf(bindingWindowScope(pool.item.AsScheduledCandidate())) == key.scope
+		})
+		if target < 0 {
+			target = slices.IndexFunc(activePools, func(pool scoredPool[T]) bool {
+				return pool.tier == key.tier && pool.item.AsScheduledCandidate().Model == entry.model
+			})
 		}
-		pool.weight += extra
+		if target >= 0 {
+			activePools[target].weight += entry.weight
+		}
 	}
 
 	sortScoredPools(standbyPools)
