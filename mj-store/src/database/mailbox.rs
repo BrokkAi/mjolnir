@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub const MAILBOX_CLEARED_REASON: &str = "Discarded by /clear";
+pub const MAILBOX_CLEARED_REASON: &str = mj_core::mailbox::delivery_machine::CLEARED_REASON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MailboxDeliveryState {
@@ -53,13 +53,19 @@ pub(super) fn clear_mailbox_with(
     session_id: &str,
     ordinal: u64,
 ) -> Result<()> {
-    let changed = connection.execute(
-        "INSERT INTO mailbox_reset_frontiers(session_id, through_ordinal) VALUES (?1, ?2)
-         ON CONFLICT(session_id) DO UPDATE SET through_ordinal=excluded.through_ordinal
-         WHERE mailbox_reset_frontiers.through_ordinal < excluded.through_ordinal",
-        params![session_id, ordinal],
-    )?;
-    if changed > 0 {
+    let frontier: Option<u64> = connection
+        .query_row(
+            "SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if mj_core::mailbox::delivery_machine::advance_clear_frontier(frontier, ordinal) {
+        connection.execute(
+            "INSERT INTO mailbox_reset_frontiers(session_id, through_ordinal) VALUES (?1, ?2)
+         ON CONFLICT(session_id) DO UPDATE SET through_ordinal=excluded.through_ordinal",
+            params![session_id, ordinal],
+        )?;
         github_watch::clear_github_subscriptions_with(connection, session_id, ordinal)?;
         connection.execute(
             "UPDATE mailbox_delivery_state SET discarded_reason=?2
@@ -67,11 +73,13 @@ pub(super) fn clear_mailbox_with(
                AND explicitly_acknowledged=0 AND discarded_reason IS NULL",
             params![session_id, MAILBOX_CLEARED_REASON],
         )?;
-        connection.execute(
-            "UPDATE mailbox_outbox SET accepted_at=?2, failure=?3
-             WHERE target_session_id=?1 AND accepted_at IS NULL",
-            params![session_id, Utc::now().to_rfc3339(), MAILBOX_CLEARED_REASON],
-        )?;
+        for key in outbox_keys_for_session(connection, session_id)? {
+            apply_row_event(
+                connection,
+                &key,
+                mj_core::mailbox::delivery_machine::RowEvent::Clear,
+            )?;
+        }
     }
     Ok(())
 }
@@ -220,12 +228,14 @@ pub fn enqueue_mailbox_event_with(
         return Ok(Enqueued::TargetGone);
     };
     let original: mj_core::mailbox::MailboxEvent = serde_json::from_str(&existing.1)?;
-    if existing.0 != target_session_id
-        || original.key != event.key
-        || original.body != event.body
-        || original.wake != event.wake
-        || existing.2 != wake
-    {
+    if !mj_core::mailbox::delivery_machine::same_identity(
+        &existing.0,
+        &original,
+        existing.2,
+        target_session_id,
+        &event,
+        wake,
+    ) {
         return Err(anyhow::Error::new(mj_core::refusal::Refusal::precondition(
             format!(
                 "mailbox event key {event_key:?} already names a different session, body, or wake value"
@@ -299,22 +309,25 @@ fn reoffer_mirror_mailbox_events_with(
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let keys = {
         let mut statement = tx.prepare(
-            "SELECT event_key FROM mailbox_outbox AS o WHERE target_session_id=?1
-             AND accepted_at IS NOT NULL AND failure IS NULL AND accepted_ordinal > ?2
-             AND NOT EXISTS (SELECT 1 FROM mailbox_delivery_state AS d
-                 WHERE d.session_id=o.target_session_id AND d.event_key=o.event_key
-                   AND d.discarded_reason IS NOT NULL)",
+            "SELECT o.event_key, d.discarded_reason
+             FROM mailbox_outbox AS o LEFT JOIN mailbox_delivery_state AS d
+               ON d.session_id=o.target_session_id AND d.event_key=o.event_key
+             WHERE o.target_session_id=?1",
         )?;
-        let rows = statement.query_map(params![session_id, fields_ordinal], |row| {
-            row.get::<_, String>(0)
+        let rows = statement.query_map([session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for key in keys.iter().filter(|key| !retained.contains(*key)) {
-        tx.execute(
-            "UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL,
-             accepted_ordinal=NULL WHERE event_key=?1",
-            [key],
+    for (key, discarded) in keys {
+        apply_row_event(
+            &tx,
+            &key,
+            mj_core::mailbox::delivery_machine::RowEvent::Restore {
+                cut_ordinal: fields_ordinal as u64,
+                retained: retained.contains(&key),
+                discarded: discarded.is_some(),
+            },
         )?;
     }
     tx.commit()?;
@@ -418,9 +431,31 @@ pub(super) fn settle_failed_parent_messages_with(
     if let Some(reason) = SessionState::from_stored(&state)
         .and_then(|state| terminal_parent_message_failure(state, error.as_deref(), archived))
     {
-        connection.execute("UPDATE mailbox_outbox SET accepted_at=?2,failure=?3 WHERE target_session_id=?1 AND accepted_at IS NULL AND failure IS NULL AND accepted_command_id IS NULL AND accepted_ordinal IS NULL AND json_extract(event_json,'$.body.type')='parent_message'", params![session.id,Utc::now().to_rfc3339(),reason])?;
+        for (key, parent_message) in outbox_rows_for_session(connection, &session.id)? {
+            apply_row_event(
+                connection,
+                &key,
+                mj_core::mailbox::delivery_machine::RowEvent::StartupCleanup {
+                    reason: reason.clone(),
+                    parent_message,
+                },
+            )?;
+        }
     }
     Ok(())
+}
+
+fn outbox_rows_for_session(connection: &Connection, session: &str) -> Result<Vec<(String, bool)>> {
+    let mut statement = connection.prepare("SELECT event_key, COALESCE(json_extract(event_json,'$.body.type')='parent_message', 0) FROM mailbox_outbox WHERE target_session_id=?1")?;
+    let rows = statement.query_map([session], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn outbox_keys_for_session(connection: &Connection, session: &str) -> Result<Vec<String>> {
+    let mut statement =
+        connection.prepare("SELECT event_key FROM mailbox_outbox WHERE target_session_id=?1")?;
+    let rows = statement.query_map([session], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// Permanently stop retrying a mailbox event that the published worker
@@ -430,11 +465,13 @@ pub fn mark_mailbox_event_failed(event_key: &str, failure: &str) -> Result<()> {
     let event_key = event_key.to_owned();
     let failure = failure.to_owned();
     submit_database_write("mark_mailbox_event_failed", move |connection| {
-        connection.execute(
-            "UPDATE mailbox_outbox SET accepted_at=?2, failure=?3
-             WHERE event_key=?1 AND accepted_at IS NULL AND failure IS NULL",
-            params![event_key, Utc::now().to_rfc3339(), failure],
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        apply_row_event(
+            &tx,
+            &event_key,
+            mj_core::mailbox::delivery_machine::RowEvent::Failed { reason: failure },
         )?;
+        tx.commit()?;
         Ok(())
     })
 }
@@ -443,7 +480,10 @@ pub fn mark_mailbox_event_accepted(event_key: &str, command_id: &str, ordinal: u
     let event_key = event_key.to_owned();
     let command_id = command_id.to_owned();
     submit_database_write("mark_mailbox_event_accepted", move |connection| {
-        mark_mailbox_event_accepted_with(connection, &event_key, &command_id, ordinal)
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        mark_mailbox_event_accepted_with(&tx, &event_key, &command_id, ordinal)?;
+        tx.commit()?;
+        Ok(())
     })
 }
 
@@ -457,19 +497,57 @@ fn mark_mailbox_event_accepted_with(
     // only an inference while the acknowledgement is in flight. Both writers
     // serialize on the row's absence of a receipt, so the receipt wins either
     // ordering. An explicit /clear discard remains terminal.
-    connection.execute(
-        "UPDATE mailbox_outbox SET accepted_at=?2, accepted_command_id=?3,
-                    accepted_ordinal=?4, failure=NULL
-             WHERE event_key=?1 AND accepted_command_id IS NULL AND accepted_ordinal IS NULL
-               AND (accepted_at IS NULL OR (failure IS NOT NULL AND failure<>?5))",
-        params![
-            event_key,
-            Utc::now().to_rfc3339(),
+    apply_row_event(
+        connection,
+        event_key,
+        mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+            command_id: command_id.to_owned(),
+            ordinal,
+        },
+    )
+}
+
+fn apply_row_event(
+    connection: &Connection,
+    key: &str,
+    event: mj_core::mailbox::delivery_machine::RowEvent,
+) -> Result<()> {
+    use mj_core::mailbox::delivery_machine::{OutboxRow, RowDecision, apply_row};
+    let row = connection.query_row(
+        "SELECT accepted_at IS NOT NULL, failure, accepted_command_id, accepted_ordinal FROM mailbox_outbox WHERE event_key=?1",
+        [key],
+        |r| Ok(OutboxRow { accepted: r.get(0)?, failure: r.get(1)?, accepted_command_id: r.get(2)?, accepted_ordinal: r.get(3)? }),
+    ).optional()?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    match apply_row(&row, event) {
+        RowDecision::Unchanged => {}
+        RowDecision::Accepted {
             command_id,
-            ordinal.min(i64::MAX as u64) as i64,
-            MAILBOX_CLEARED_REASON
-        ],
-    )?;
+            ordinal,
+        } => {
+            connection.execute(
+            "UPDATE mailbox_outbox SET accepted_at=?2, accepted_command_id=?3, accepted_ordinal=?4, failure=NULL WHERE event_key=?1",
+            params![key, Utc::now().to_rfc3339(), command_id, ordinal.min(i64::MAX as u64) as i64],
+        )?;
+        }
+        RowDecision::Failed { reason } => {
+            connection.execute(
+                "UPDATE mailbox_outbox SET accepted_at=?2, failure=?3 WHERE event_key=?1",
+                params![key, Utc::now().to_rfc3339(), reason],
+            )?;
+        }
+        RowDecision::Discarded => {
+            connection.execute(
+                "UPDATE mailbox_outbox SET accepted_at=?2, failure=?3 WHERE event_key=?1",
+                params![key, Utc::now().to_rfc3339(), MAILBOX_CLEARED_REASON],
+            )?;
+        }
+        RowDecision::Reoffer => {
+            connection.execute("UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL, accepted_ordinal=NULL WHERE event_key=?1", [key])?;
+        }
+    }
     Ok(())
 }
 
