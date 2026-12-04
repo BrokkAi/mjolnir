@@ -819,7 +819,7 @@ impl RuntimeState {
     /// project paths and SSH hosts. A failure that said what the caller can do
     /// about it supplies that sentence; other failures use the trusted
     /// lifecycle boundary's cause and next action, followed by a log reference.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) async fn record_failed_close(
         self: &Arc<Self>,
         session_id: &str,

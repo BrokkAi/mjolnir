@@ -7798,6 +7798,7 @@ pub(crate) async fn start_test_dashboard_http_api_on(
     (http, shutdown, task)
 }
 
+#[cfg(unix)]
 async fn store_runtime_with_manager(
     ids: &[&str],
 ) -> (
