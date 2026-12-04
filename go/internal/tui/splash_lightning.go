@@ -54,11 +54,11 @@ func strikeAt(t float32, holding bool) (Strike, bool) {
 	// A strike flares, fades, and sometimes flares again as it re-forms.
 	var restrike float32
 	if rng.unit() > 0.5 {
-		restrike = 0.6 * max(1.0-splashAbs((within-0.55)/0.1), 0.0)
+		restrike = float32(0.6 * max(1.0-splashAbs((within-0.55)/0.1), 0.0))
 	}
 	return Strike{
 		seed:       seed,
-		brightness: level * (splashPow(1.0-within, 0.7) + restrike),
+		brightness: float32(level * (splashPow(1.0-within, 0.7) + restrike)),
 	}, true
 }
 
@@ -66,17 +66,17 @@ func strikeAt(t float32, holding bool) (Strike, bool) {
 // sideways, halve the nudge, repeat.
 func bolt(rng *Rng, from, to [2]float32, depth uint32, roughness float32) [][2]float32 {
 	points := [][2]float32{from, to}
-	amplitude := roughness * splashHypot(to[0]-from[0], to[1]-from[1])
+	amplitude := float32(roughness * splashHypot(to[0]-from[0], to[1]-from[1]))
 	for range depth {
 		next := make([][2]float32, 0, len(points)*2)
 		for index := 0; index+1 < len(points); index++ {
 			a, b := points[index], points[index+1]
 			dx, dy := b[0]-a[0], b[1]-a[1]
 			length := max(splashHypot(dx, dy), 1e-6)
-			offset := rng.between(-1.0, 1.0) * amplitude
+			offset := float32(rng.between(-1.0, 1.0) * amplitude)
 			next = append(next, a, [2]float32{
-				(a[0]+b[0])/2.0 - dy/length*offset,
-				(a[1]+b[1])/2.0 + dx/length*offset,
+				(a[0]+b[0])/2.0 - float32(dy/length*offset),
+				(a[1]+b[1])/2.0 + float32(dx/length*offset),
 			})
 		}
 		next = append(next, to)
@@ -87,7 +87,7 @@ func bolt(rng *Rng, from, to [2]float32, depth uint32, roughness float32) [][2]f
 }
 
 func stroke(field *Field, view *View, points [][2]float32, core, intensity float32) {
-	glow := max(view.scale*0.05, 1.6)
+	glow := max(float32(view.scale*0.05), 1.6)
 	for index := 0; index+1 < len(points); index++ {
 		field.segment(view.pixel(points[index]), view.pixel(points[index+1]), core, glow, intensity)
 	}
@@ -106,26 +106,26 @@ func lightningDraw(canvas *Canvas, view *View, strike *Strike, pose Pose) {
 	}
 	for range bolts {
 		from := [2]float32{
-			rng.between(-halfWidth, halfWidth) * 0.8,
+			float32(rng.between(-halfWidth, halfWidth) * 0.8),
 			-halfHeight - 0.05,
 		}
 		target := [2]float32{crown[0] + rng.between(-0.01, 0.01), crown[1]}
 		path := bolt(&rng, from, target, 6, 0.22)
 		stroke(&field, view, path, 0.7, 1.0)
-		branches := 2 + asUsize(rng.unit()*3.0)
+		branches := 2 + asUsize(float32(rng.unit()*3.0))
 		for range branches {
-			start := path[asUsize(rng.between(0.1, 0.75)*float32(len(path)))]
+			start := path[asUsize(float32(rng.between(0.1, 0.75)*float32(len(path))))]
 			heading := float32(math.Atan2(float64(target[1]-from[1]), float64(target[0]-from[0])))
 			turn := rng.between(0.4, 0.95)
 			if rng.unit() > 0.5 {
-				heading += turn * 1.0
+				heading += float32(turn * 1.0)
 			} else {
-				heading += turn * -1.0
+				heading += float32(turn * -1.0)
 			}
 			length := rng.between(0.25, 0.6)
 			end := [2]float32{
-				start[0] + splashCos(heading)*length,
-				start[1] + splashSin(heading)*length,
+				start[0] + float32(splashCos(heading)*length),
+				start[1] + float32(splashSin(heading)*length),
 			}
 			branch := bolt(&rng, start, end, 4, 0.25)
 			stroke(&field, view, branch, 0.35, 0.55)
@@ -140,9 +140,9 @@ func lightningDraw(canvas *Canvas, view *View, strike *Strike, pose Pose) {
 				side = 1.0
 			}
 			if rng.unit() > 0.4 {
-				return pose.toWorld([2]float32{along * hammerHead[0], side * hammerHead[1]})
+				return pose.toWorld([2]float32{float32(along * hammerHead[0]), float32(side * hammerHead[1])})
 			}
-			return pose.toWorld([2]float32{side * hammerHead[0], along * hammerHead[1]})
+			return pose.toWorld([2]float32{float32(side * hammerHead[0]), float32(along * hammerHead[1])})
 		}
 		a := edge(&rng)
 		b := edge(&rng)
@@ -152,10 +152,10 @@ func lightningDraw(canvas *Canvas, view *View, strike *Strike, pose Pose) {
 	brightness := min(strike.brightness, 1.4)
 	for y := range canvas.height {
 		for x := range canvas.width {
-			value := field.get(x, y) * brightness
+			value := float32(field.get(x, y) * brightness)
 			if value > 0.004 {
 				color := mix(lightningGlow, lightningCore, smoothstep(0.55, 1.0, value))
-				canvas.add(x, y, Rgb{color[0] * value * 1.3, color[1] * value * 1.3, color[2] * value * 1.3})
+				canvas.add(x, y, Rgb{float32(float32(color[0]*value) * 1.3), float32(float32(color[1]*value) * 1.3), float32(float32(color[2]*value) * 1.3)})
 			}
 		}
 	}

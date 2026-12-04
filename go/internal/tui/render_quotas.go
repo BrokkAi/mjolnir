@@ -416,7 +416,7 @@ func tint(accent chat.Color, strength float64) chat.Color {
 		br, bg, bb = 30, 30, 30
 	}
 	mix := func(a, b uint8) uint8 {
-		return uint8(math.Round(float64(b) + (float64(a)-float64(b))*strength))
+		return uint8(math.Round(float64(b) + float64((float64(a)-float64(b))*strength)))
 	}
 	return chat.ColorRGB(mix(r, br), mix(g, bg), mix(b, bb))
 }
@@ -441,7 +441,7 @@ func readableOn(background chat.Color) chat.Color {
 		}
 		return math.Pow((value+0.055)/1.055, 2.4)
 	}
-	luminance := 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+	luminance := float64(0.2126*linear(r)) + float64(0.7152*linear(g)) + float64(0.0722*linear(b))
 	// Black text beats white above this luminance (equal contrast ratios).
 	if luminance > 0.179 {
 		return chat.ColorRGB(16, 16, 16)
@@ -515,7 +515,7 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 	var refills []refill
 	for _, member := range pool.reportedMembers() {
 		if member.Remaining < 100 || isRefreshing(member.ID) {
-			refills = append(refills, refill{member, member.Weight * float64(100-int(member.Remaining))})
+			refills = append(refills, refill{member, float64(member.Weight * float64(100-int(member.Remaining)))})
 		}
 	}
 	available := pool.availableCapacity()
@@ -524,7 +524,7 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 		for i, refill := range refills {
 			capacities[i] = refill.capacity
 		}
-		return refillWidths(available, capacities, weight*100, width)
+		return refillWidths(available, capacities, float64(weight*100), width)
 	}
 	labelWidth := func(label string) int { return chat.RawSpan(label).Width() }
 	percentageWidth := labelWidth(percentage)

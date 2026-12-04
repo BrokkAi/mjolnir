@@ -439,9 +439,9 @@ func buildWave() frameSet {
 	for i := range n {
 		cells := make([]spinnerCell, 0, w)
 		for x := range w {
-			phase := 2*math.Pi*(float64(x)/float64(w)) - 2*math.Pi*(float64(i)/float64(n))
+			phase := float64(2*math.Pi*(float64(x)/float64(w))) - float64(2*math.Pi*(float64(i)/float64(n)))
 			v := math.Sin(phase)
-			level := min(max(int64(math.Round((1.0-(v+1.0)/2.0)*3.0)), 0), 3)
+			level := min(max(int64(math.Round(float64((1.0-(v+1.0)/2.0)*3.0))), 0), 3)
 			cells = append(cells, levels[level])
 		}
 		animated = append(animated, row(cells))
@@ -471,9 +471,9 @@ func buildBars() frameSet {
 	for i := range n {
 		cells := make([]spinnerCell, 0, w)
 		for x := range w {
-			phase := 2*math.Pi*(float64(x)/6.0) + 2*math.Pi*(float64(i)/float64(n))
-			v := (math.Sin(phase) + 1.0) / 2.0 // 0..1
-			h := 1 + int(math.Round(v*7.0))    // 1..8 (never blank)
+			phase := float64(2*math.Pi*(float64(x)/6.0)) + float64(2*math.Pi*(float64(i)/float64(n)))
+			v := (math.Sin(phase) + 1.0) / 2.0       // 0..1
+			h := 1 + int(math.Round(float64(v*7.0))) // 1..8 (never blank)
 			cells = append(cells, spinnerCell{glyph: bars[h], ink: ink(h)})
 		}
 		animated = append(animated, row(cells))

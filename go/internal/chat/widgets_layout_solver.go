@@ -90,7 +90,7 @@ func (e cassowaryExpression) times(factor float64) cassowaryExpression {
 	for i := range terms {
 		terms[i].coefficient *= factor
 	}
-	return cassowaryExpression{terms: terms, constant: e.constant * factor}
+	return cassowaryExpression{terms: terms, constant: float64(e.constant * factor)}
 }
 
 func (e cassowaryExpression) dividedBy(divisor float64) cassowaryExpression {
@@ -177,9 +177,9 @@ func (r *cassowaryRow) insertSymbol(symbol cassowarySymbol, coefficient float64)
 }
 
 func (r *cassowaryRow) insertRow(other *cassowaryRow, coefficient float64) {
-	r.constant += other.constant * coefficient
+	r.constant += float64(other.constant * coefficient)
 	for _, symbol := range other.symbols() {
-		r.insertSymbol(symbol, other.cells[symbol]*coefficient)
+		r.insertSymbol(symbol, float64(other.cells[symbol]*coefficient))
 	}
 }
 
@@ -195,7 +195,7 @@ func (r *cassowaryRow) solveForSymbol(symbol cassowarySymbol) {
 	delete(r.cells, symbol)
 	r.constant *= coefficient
 	for other, value := range r.cells {
-		r.cells[other] = value * coefficient
+		r.cells[other] = float64(value * coefficient)
 	}
 }
 
@@ -492,15 +492,15 @@ func (e layoutElement) size() cassowaryExpression {
 }
 
 func (e layoutElement) hasMaxSize(size int, strength float64) cassowaryConstraint {
-	return newCassowaryConstraint(e.size(), cassowaryLessOrEqual, strength, cassowaryConstant(float64(size)*layoutFloatPrecision))
+	return newCassowaryConstraint(e.size(), cassowaryLessOrEqual, strength, cassowaryConstant(float64(float64(size)*layoutFloatPrecision)))
 }
 
 func (e layoutElement) hasMinSize(size int, strength float64) cassowaryConstraint {
-	return newCassowaryConstraint(e.size(), cassowaryGreaterOrEqual, strength, cassowaryConstant(float64(size)*layoutFloatPrecision))
+	return newCassowaryConstraint(e.size(), cassowaryGreaterOrEqual, strength, cassowaryConstant(float64(float64(size)*layoutFloatPrecision)))
 }
 
 func (e layoutElement) hasIntSize(size int, strength float64) cassowaryConstraint {
-	return newCassowaryConstraint(e.size(), cassowaryEqual, strength, cassowaryConstant(float64(size)*layoutFloatPrecision))
+	return newCassowaryConstraint(e.size(), cassowaryEqual, strength, cassowaryConstant(float64(float64(size)*layoutFloatPrecision)))
 }
 
 func (e layoutElement) hasSize(size cassowaryExpression, strength float64) cassowaryConstraint {
@@ -521,11 +521,11 @@ func solveLayout(layout Layout, area uv.Rectangle) ([]uv.Rectangle, error) {
 	inner := RectInner(area, layout.Margin)
 	var areaStart, areaEnd float64
 	if layout.Direction == DirectionHorizontal {
-		areaStart = float64(inner.Min.X) * layoutFloatPrecision
-		areaEnd = float64(inner.Max.X) * layoutFloatPrecision
+		areaStart = float64(float64(inner.Min.X) * layoutFloatPrecision)
+		areaEnd = float64(float64(inner.Max.X) * layoutFloatPrecision)
 	} else {
-		areaStart = float64(inner.Min.Y) * layoutFloatPrecision
-		areaEnd = float64(inner.Max.Y) * layoutFloatPrecision
+		areaStart = float64(float64(inner.Min.Y) * layoutFloatPrecision)
+		areaEnd = float64(float64(inner.Max.Y) * layoutFloatPrecision)
 	}
 
 	constraints := layout.Constraints
@@ -652,7 +652,7 @@ func layoutFlexConstraints(area layoutElement, spacers []layoutElement, flex Fle
 	if len(spacers) >= 2 {
 		inner = spacers[1 : len(spacers)-1]
 	}
-	spacingF64 := float64(spacing) * layoutFloatPrecision
+	spacingF64 := float64(float64(spacing) * layoutFloatPrecision)
 	var all []cassowaryConstraint
 	pairs := func(elements []layoutElement, each func(left, right layoutElement)) {
 		for i := range elements {

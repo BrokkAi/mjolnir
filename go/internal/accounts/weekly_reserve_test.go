@@ -228,7 +228,7 @@ func lpPool(name string, resetHours, remainingPct, budgetUsd float64) ReserveLpP
 		Identity:   lpIdentity(name),
 		ResetHours: resetHours,
 		CurrentCap: math.Max(remainingPct-ReserveFloorPct, 0.0),
-		NextCap:    (100.0 - ReserveFloorPct) * (math.Max(HorizonHours-resetHours, 0.0) / HorizonHours),
+		NextCap:    float64((100.0 - ReserveFloorPct) * (math.Max(HorizonHours-resetHours, 0.0) / HorizonHours)),
 		PctPerUsd:  100.0 / budgetUsd,
 	}
 }
@@ -249,7 +249,7 @@ func lpGroup(t testing.TB, names []string, pools []ReserveLpPool, priorityWeight
 }
 
 func constantDemand(rates []float64) ReserveDemand {
-	return func(group int, tStart, tEnd float64) float64 { return rates[group] * (tEnd - tStart) }
+	return func(group int, tStart, tEnd float64) float64 { return float64(rates[group] * (tEnd - tStart)) }
 }
 
 func TestStaggeredResetParityWithReferencePrototype(t *testing.T) {
@@ -300,7 +300,7 @@ func TestSeventeenPoolRealTopologyBenchmark(t *testing.T) {
 		pools = append(pools, lpPool(fmt.Sprintf("codex%d", i), codex[i], remaining[i], 1545.7))
 	}
 	for i, reset := range claude {
-		pools = append(pools, lpPool(fmt.Sprintf("claude%d", i), reset, 5.0+12.0*float64(i), 2145.2))
+		pools = append(pools, lpPool(fmt.Sprintf("claude%d", i), reset, 5.0+float64(12.0*float64(i)), 2145.2))
 	}
 	pools = append(pools,
 		lpPool("gemini", 30.0, 62.0, 1097.8),
@@ -359,9 +359,9 @@ func TestRandomizedStressBenchmark(t *testing.T) {
 		poolCount := rng.rangeOf(5, 17)
 		pools := make([]ReserveLpPool, 0, poolCount)
 		for p := 0; p < poolCount; p++ {
-			reset := rng.f64() * HorizonHours
-			remaining := rng.f64() * 100.0
-			budget := 100.0 + rng.f64()*2900.0
+			reset := float64(rng.f64() * HorizonHours)
+			remaining := float64(rng.f64() * 100.0)
+			budget := 100.0 + float64(rng.f64()*2900.0)
 			pools = append(pools, lpPool(fmt.Sprintf("p%d", p), reset, remaining, budget))
 		}
 		groupCount := rng.rangeOf(1, 5)
@@ -385,7 +385,7 @@ func TestRandomizedStressBenchmark(t *testing.T) {
 		}
 		rates := make([]float64, 0, groupCount)
 		for g := 0; g < groupCount; g++ {
-			rates = append(rates, rng.f64()*50.0)
+			rates = append(rates, float64(rng.f64()*50.0))
 		}
 		outcome := SolveWeeklyReserveLp(pools, groups, constantDemand(rates))
 		if outcome.Status.Kind != ReserveSolveSolved {
@@ -412,7 +412,7 @@ func TestRandomizedStressBenchmark(t *testing.T) {
 func TestAFailedCertificatePublishesEmptyReserves(t *testing.T) {
 	pools := []ReserveLpPool{lpPool("a", 24.0, 80.0, 1000.0)}
 	groups := []ReserveLpGroup{lpGroup(t, []string{"a"}, pools, 1.0)}
-	outcome := solveWeeklyReserveLpInner(pools, groups, func(_ int, t0, t1 float64) float64 { return 10.0 * (t1 - t0) }, true)
+	outcome := solveWeeklyReserveLpInner(pools, groups, func(_ int, t0, t1 float64) float64 { return float64(10.0 * (t1 - t0)) }, true)
 	if outcome.Status.Kind != ReserveSolveFailed {
 		t.Fatalf("%+v", outcome.Status)
 	}

@@ -901,13 +901,13 @@ func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 			}
 		}
 		weight += w
-		sum += w * float64(used) / 10_000.0 * 604_800.0 / float64(elapsed)
+		sum += float64(float64(w*float64(used))/10_000.0*604_800.0) / float64(elapsed)
 		partial = partial || q.Partial || elapsed < duration
 	}
 	if !(weight > 0.0) {
 		return nil, partial
 	}
-	value := usageF64ToU64(math.Round(100.0 * sum / weight))
+	value := usageF64ToU64(math.Round(float64(100.0*sum) / weight))
 	return &value, partial
 }
 
@@ -958,7 +958,7 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 		if totalWeight > 0.0 {
 			tank := 0.0
 			for _, projection := range projections {
-				tank += projection.left * projection.weight
+				tank += float64(projection.left * projection.weight)
 			}
 			tank /= totalWeight
 			actualUnused := 0.0
@@ -970,7 +970,7 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 					reset = &value
 				}
 				accounts = append(accounts, usageForecastAccount{
-					left:   projection.left * projection.weight / totalWeight,
+					left:   float64(projection.left*projection.weight) / totalWeight,
 					reset:  reset,
 					weight: projection.weight / totalWeight,
 				})
@@ -986,7 +986,7 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 							actualUnused += account.left
 							account.refilled = true
 						}
-						account.left = 100.0 * account.weight
+						account.left = float64(100.0 * account.weight)
 						*account.reset += 604_800
 					}
 				}
@@ -1018,17 +1018,17 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 					depletion := math.Inf(1)
 					for _, account := range accounts {
 						if account.left > 1e-9 {
-							depletion = rustF64Min(depletion, account.left*activeWeight/(rate*account.weight))
+							depletion = rustF64Min(depletion, float64(account.left*activeWeight)/(float64(rate*account.weight)))
 						}
 					}
 					step := rustF64Min(hours, depletion)
 					for index := range accounts {
 						account := &accounts[index]
 						if account.left > 1e-9 {
-							account.left = rustF64Max(account.left-rate*account.weight/activeWeight*step, 0.0)
+							account.left = rustF64Max(account.left-float64(float64(rate*account.weight)/activeWeight*step), 0.0)
 						}
 					}
-					t += step * 3600.0
+					t += float64(step * 3600.0)
 					hours -= step
 				}
 				t = nextAt
@@ -1069,7 +1069,7 @@ func meridian(pct *uint64, width int, thin bool) string {
 		return strings.Repeat("┄", width)
 	}
 	mid := width / 2
-	filled := min(int(usageF64ToU64(math.Round(float64(min(*pct, 200))/100.0*float64(mid)))), width-1)
+	filled := min(int(usageF64ToU64(math.Round(float64(float64(min(*pct, 200))/100.0*float64(mid))))), width-1)
 	reach := filled
 	if filled >= mid {
 		reach++
@@ -1294,7 +1294,7 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		case weight > 0.0:
 			left := 0.0
 			for _, entry := range weekly {
-				left += float64(entry.projection.RemainingPercent) * entry.weight
+				left += float64(float64(entry.projection.RemainingPercent) * entry.weight)
 			}
 			tank = fmt.Sprintf("%.0f%% left", left/weight)
 		case len(provider.quota) == 0:
@@ -1877,11 +1877,11 @@ func axisTopDollars(maxTicks uint64) float64 {
 	}
 	magnitude := math.Pow(10, math.Floor(math.Log10(dollars)))
 	for _, step := range []float64{1.0, 2.0, 5.0, 10.0} {
-		if top := step * magnitude; top >= dollars*0.999_999 {
+		if top := float64(step * magnitude); top >= dollars*0.999_999 {
 			return top
 		}
 	}
-	return 10.0 * magnitude
+	return float64(10.0 * magnitude)
 }
 
 func axisLabel(dollars float64) string {
@@ -1951,8 +1951,8 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 			}
 			return 0
 		}
-		full := float64(barRows) * 8.0
-		scaled := float64(hour.KnownCostUsdTicks) / 10_000_000_000.0 / top * full
+		full := float64(float64(barRows) * 8.0)
+		scaled := float64(float64(hour.KnownCostUsdTicks) / 10_000_000_000.0 / top * full)
 		rounded := math.Round(scaled)
 		if math.IsNaN(rounded) {
 			rounded = 0

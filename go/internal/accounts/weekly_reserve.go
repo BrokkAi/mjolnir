@@ -410,7 +410,7 @@ type PhysicalPoolResolution struct {
 func reserveWindowRemainingPct(window *client.QuotaWindow) (float64, bool) {
 	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
 		remaining := core.SaturatingSubInt64(*window.Limit, *window.Used)
-		return schedulerClamp(100.0*float64(remaining)/float64(*window.Limit), 0.0, 100.0), true
+		return schedulerClamp(float64(100.0*float64(remaining))/float64(*window.Limit), 0.0, 100.0), true
 	}
 	if window.RemainingPercent != nil {
 		return float64(*window.RemainingPercent), true
@@ -729,7 +729,7 @@ func CalibrateEmpiricalWeeklyBudgets(inputs []EmpiricalBudgetInput) map[Empirica
 		if entry.consumedPct < EmpiricalMinConsumedPct || entry.pricedUsd <= 0.0 || entry.pricedTurns == 0 || !covered {
 			continue
 		}
-		adjustedUsd := entry.pricedUsd * (float64(totalTurns) / float64(entry.pricedTurns))
+		adjustedUsd := float64(entry.pricedUsd * (float64(totalTurns) / float64(entry.pricedTurns)))
 		budget := adjustedUsd / (entry.consumedPct / 100.0)
 		if !(reserveFinite(budget) && budget > 0.0) {
 			continue
@@ -779,9 +779,9 @@ func coverageAdjustedUsd(pricedUsd float64, pricedTurns, unpricedTurns uint64, f
 		return 0.0
 	}
 	if core.SaturatingMulUint64(pricedTurns, 10) >= core.SaturatingMulUint64(totalTurns, 9) {
-		return pricedUsd * (float64(totalTurns) / float64(pricedTurns))
+		return float64(pricedUsd * (float64(totalTurns) / float64(pricedTurns)))
 	}
-	return pricedUsd + fallbackMeanTurnUsd*float64(unpricedTurns)
+	return pricedUsd + float64(fallbackMeanTurnUsd*float64(unpricedTurns))
 }
 
 // ComputeUncensoredGroupRates computes a protected group's uncensored hourly
@@ -2155,7 +2155,7 @@ func BuildCrossRoleReservePlan(
 		lpIndexOf[index] = len(lpPools)
 		nextCap := 0.0
 		if pool.HasKnownFutureReset {
-			nextCap = (100.0 - ReserveFloorPct) * (schedulerMax(HorizonHours-pool.ResetHours, 0.0) / HorizonHours)
+			nextCap = float64((100.0 - ReserveFloorPct) * (schedulerMax(HorizonHours-pool.ResetHours, 0.0) / HorizonHours))
 		}
 		lpPools = append(lpPools, ReserveLpPool{
 			Identity:   pool.Identity,
@@ -2206,7 +2206,7 @@ func BuildCrossRoleReservePlan(
 		}
 		share := 0.0
 		if totalBudget > 0.0 {
-			share = (uninflated * HorizonHours) / totalBudget
+			share = (float64(uninflated * HorizonHours)) / totalBudget
 		}
 		kEff := DefaultSafetyFactorK
 		switch {
@@ -2220,7 +2220,7 @@ func BuildCrossRoleReservePlan(
 			priorityWeight = 0.95
 		}
 		lpGroups = append(lpGroups, ReserveLpGroup{Key: key, PriorityWeight: priorityWeight, PoolIndices: poolIndices})
-		rates = append(rates, uninflated*kEff)
+		rates = append(rates, float64(uninflated*kEff))
 	}
 
 	plan := CrossRoleReservePlan{
@@ -2241,7 +2241,7 @@ func BuildCrossRoleReservePlan(
 		return plan
 	}
 	outcome := SolveWeeklyReserveLp(lpPools, lpGroups, func(group int, tStart, tEnd float64) float64 {
-		return rates[group] * (tEnd - tStart)
+		return float64(rates[group] * (tEnd - tStart))
 	})
 	plan.Status = outcome.Status
 	if outcome.Status.Kind == ReserveSolveSolved {

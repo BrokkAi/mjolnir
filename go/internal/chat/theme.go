@@ -743,7 +743,7 @@ func luminance(c Color) float64 {
 		} else {
 			value = math.Pow((value+0.055)/1.055, 2.4)
 		}
-		sum += [3]float64{0.2126, 0.7152, 0.0722}[i] * value
+		sum += float64([3]float64{0.2126, 0.7152, 0.0722}[i] * value)
 	}
 	return sum
 }

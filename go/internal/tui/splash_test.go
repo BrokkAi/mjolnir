@@ -157,7 +157,7 @@ func TestGoldenSplashFrames(t *testing.T) {
 		return brightest
 	}
 	ground, rows, half := groundY, float32(40.0), float32(2.0)
-	headRow := 20 + asUsize(ground*rows/2.1/half) - 2
+	headRow := 20 + asUsize(float32(ground*rows)/2.1/half) - 2
 	lit := func(from, to int) int {
 		count := 0
 		for x := from; x < to; x++ {
