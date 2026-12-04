@@ -688,11 +688,15 @@ impl RuntimeState {
         }
         let selection = blocking(move || {
             let controller = Controller::load()?;
-            mj_controller::sessionwiki::select_sessions_to_archive_from_state(
+            let mut selection = mj_controller::sessionwiki::select_sessions_to_archive_from_state(
                 &controller.state,
                 chrono::Utc::now(),
                 older_than_days,
-            )
+            )?;
+            selection
+                .ready
+                .retain(|id| !controller.deferred_cleanup_failure_unchanged(id));
+            Ok(selection)
         })
         .await
         .context("select the stopped sessions old enough to archive")?;
