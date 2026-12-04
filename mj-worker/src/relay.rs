@@ -46,6 +46,7 @@ mod reviewer_admission;
 pub(crate) use reviewer_admission::ReviewerAdmission;
 mod serving;
 mod verdict;
+pub(crate) mod view;
 use background::{AirTaskEntry, KimiProvisionalTask, KimiTaskEntry, is_agent_output};
 use commands::validate_identifier;
 pub use replay::{DeferredRelayAttach, RelayReplayPlan};
@@ -288,7 +289,10 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
 /// and is not counted, so waits never wake one another.
 pub struct RelayCell {
     relay: std::sync::Mutex<DurableRelay>,
+    root: PathBuf,
+    session_id: String,
     released: tokio::sync::watch::Sender<u64>,
+    drain_gate: tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
     #[cfg(unix)]
     pub(crate) preparation_writer: std::sync::Arc<crate::worker_runtime::PreparationGate>,
     #[cfg(unix)]
@@ -297,7 +301,13 @@ pub struct RelayCell {
 
 impl RelayCell {
     pub fn new(relay: DurableRelay) -> Self {
+        let root = relay.root().to_path_buf();
+        let session_id = relay.operational_state().session_id;
+        let drain_gate = tokio::sync::watch::Sender::new(Arc::new(relay.drain_gate_snapshot()));
         Self {
+            root,
+            session_id,
+            drain_gate,
             relay: std::sync::Mutex::new(relay),
             released: tokio::sync::watch::Sender::new(0),
             #[cfg(unix)]
@@ -310,12 +320,29 @@ impl RelayCell {
     pub fn lock(&self) -> std::sync::LockResult<RelayGuard<'_>> {
         let released = &self.released;
         match self.relay.lock() {
-            Ok(guard) => Ok(RelayGuard { guard, released }),
+            Ok(guard) => Ok(RelayGuard {
+                guard,
+                released,
+                drain_gate: &self.drain_gate,
+            }),
             Err(poisoned) => Err(std::sync::PoisonError::new(RelayGuard {
                 guard: poisoned.into_inner(),
                 released,
+                drain_gate: &self.drain_gate,
             })),
         }
+    }
+
+    pub(crate) fn connection_identity(&self) -> (PathBuf, String) {
+        (self.root.clone(), self.session_id.clone())
+    }
+
+    pub(crate) fn drain_gate_is_antigravity(&self) -> bool {
+        self.drain_gate.borrow().harness_turns == HarnessTurnPolicy::Antigravity
+    }
+
+    pub(crate) fn drain_gate(&self) -> Arc<view::DrainGateSnapshot> {
+        self.drain_gate.borrow().clone()
     }
 
     /// Read the relay without counting as a possible change. The guard only
@@ -333,6 +360,7 @@ impl RelayCell {
 pub struct RelayGuard<'a> {
     guard: std::sync::MutexGuard<'a, DurableRelay>,
     released: &'a tokio::sync::watch::Sender<u64>,
+    drain_gate: &'a tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
 }
 
 impl std::ops::Deref for RelayGuard<'_> {
@@ -351,6 +379,15 @@ impl std::ops::DerefMut for RelayGuard<'_> {
 
 impl Drop for RelayGuard<'_> {
     fn drop(&mut self) {
+        let next = self.guard.drain_gate_snapshot();
+        self.drain_gate.send_if_modified(|current| {
+            if **current == next {
+                false
+            } else {
+                *current = Arc::new(next);
+                true
+            }
+        });
         // A woken waiter takes the lock to look, so it sees this holder's
         // writes once the mutex guard below is released.
         self.released

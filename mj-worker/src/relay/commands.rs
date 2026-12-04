@@ -2552,7 +2552,7 @@ impl DurableRelay {
         }
     }
 
-    fn acp_can_steer_mailbox_wake(&self) -> bool {
+    pub(super) fn acp_can_steer_mailbox_wake(&self) -> bool {
         self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
             && self.snapshot.in_place_move_hold.is_none()
             && self.snapshot.queued_prompts.is_empty()
@@ -3586,7 +3586,7 @@ impl DurableRelay {
         self.verdict_harness == Some(mj_core::config::HarnessKind::Codex)
     }
 
-    fn codex_parent_steering(&self) -> bool {
+    pub(super) fn codex_parent_steering(&self) -> bool {
         self.is_codex()
             && self.mailbox_delivery_mode
                 == Some(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary)
@@ -3602,7 +3602,7 @@ impl DurableRelay {
                 if events.iter().all(mj_core::mailbox::MailboxEvent::is_parent_message))
     }
 
-    fn unleased_pending_mailbox_events(
+    pub(super) fn unleased_pending_mailbox_events(
         &self,
     ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
         let leased_keys: std::collections::HashSet<&str> = self
@@ -3618,7 +3618,7 @@ impl DurableRelay {
             .filter(move |event| !leased_keys.contains(event.key.as_str()))
     }
 
-    fn pending_mailbox_partition(
+    pub(super) fn pending_mailbox_partition(
         &self,
         parent_partition: Option<bool>,
     ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
@@ -3652,7 +3652,10 @@ impl DurableRelay {
         Ok(())
     }
 
-    fn pending_hook_steering(&self, hook_event: &str) -> Option<(MailboxHookSteering, String)> {
+    pub(super) fn pending_hook_steering(
+        &self,
+        hook_event: &str,
+    ) -> Option<(MailboxHookSteering, String)> {
         if hook_event != "PostToolBatch"
             || self.steering_delivery_mode != SteeringDeliveryMode::HookPostToolBatch
             // A turn being interrupted discards its input; the prompt runs next.
@@ -3730,6 +3733,15 @@ impl DurableRelay {
             matches!(hook_event, "PostToolUse" | "PostToolBatch"),
             "unsupported mailbox hook event"
         );
+        if !super::view::drain_needs_lock(&self.drain_gate_snapshot(), hook_event, conversation_id)
+        {
+            return Ok(RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                text: None,
+                count: 0,
+                contexts: Vec::new(),
+            });
+        }
         if let (Some(incoming), Some(expected)) = (
             conversation_id.filter(|id| !id.is_empty()),
             self.snapshot.native_session_id.as_deref(),

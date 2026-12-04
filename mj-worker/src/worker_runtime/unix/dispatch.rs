@@ -2385,6 +2385,9 @@ pub(crate) fn release_checkpoint_barriers(
     dispatch_wake: &mpsc::Sender<()>,
     checkpoint_barriers: BTreeSet<String>,
 ) -> Result<()> {
+    if checkpoint_barriers.is_empty() {
+        return Ok(());
+    }
     let mut released = false;
     {
         let mut relay = relay.lock().expect("relay state lock poisoned");

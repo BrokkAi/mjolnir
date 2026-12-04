@@ -14030,3 +14030,62 @@ async fn submit_peer_mailbox_socket_acceptance_wakes_dispatch() {
     drop(writer);
     server_task.await.unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
+    use crate::relay::HarnessTurnPolicy;
+    for (policy, hook) in [
+        (HarnessTurnPolicy::ClaudeAdapter, "PostToolBatch"),
+        (HarnessTurnPolicy::CodexAdapter, "PostToolUse"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut durable = DurableRelay::open(temp.path(), SESSION_ID, "test").unwrap();
+        durable.set_harness_turn_policy(policy);
+        durable.set_mailbox_delivery_mode(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
+        let relay = Arc::new(RelayCell::new(durable));
+        let (server, client) = tokio::net::UnixStream::pair().unwrap();
+        let (wake, _rx) = mpsc::channel(1);
+        let task = mj_core::runtime::spawn(unix::serve_client_with_memory(
+            server,
+            relay.clone(),
+            wake,
+            test_credentials(),
+            unix::ConnectionRuntime::default(),
+            fatal_reports().0,
+        ));
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let relay_for_holder = relay.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = relay_for_holder.lock().unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        held_rx.recv().unwrap();
+        let (reader, mut writer) = client.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        let payload = delegation_exchange(
+            &mut lines,
+            &mut writer,
+            RelayRequest::DrainMailbox {
+                hook_event: hook.into(),
+                conversation_id: None,
+                initial_num_steps: None,
+            },
+        )
+        .await;
+        assert!(matches!(
+            payload,
+            RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                count: 0,
+                ..
+            }
+        ));
+        drop(writer);
+        drop(lines);
+        task.await.unwrap().unwrap();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+    }
+}

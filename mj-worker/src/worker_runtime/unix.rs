@@ -4453,16 +4453,7 @@ pub(super) async fn serve_client_with_shared_credentials(
         has_subagent_tools,
         presence,
     } = runtime;
-    let relay_root = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .root()
-        .to_path_buf();
-    let session_id = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .operational_state()
-        .session_id;
+    let (relay_root, session_id) = relay.connection_identity();
     // Dropping this guard is the one place a link becomes disconnected.
     let presence_connection = presence.as_ref().map(|presence| presence.connect());
     let connection_id = presence_connection
@@ -5163,10 +5154,11 @@ pub(super) async fn serve_client_with_shared_credentials(
             );
             let hook_activity_changed = matches!(
                 &envelope.request,
-                RelayRequest::DrainMailbox { .. }
-                    | RelayRequest::AckMailbox { .. }
+                RelayRequest::AckMailbox { .. }
                     | RelayRequest::AntigravityStop { .. }
             );
+            let drain_antigravity = matches!(&envelope.request, RelayRequest::DrainMailbox { .. }) && relay.drain_gate_is_antigravity();
+            let empty_drain = requests::is_empty_drain(&relay, &envelope);
             let checkpoint_change = checkpoint_change(&envelope.request);
             let operation = envelope.request.method_name();
             // An attach's state carries the preparation before the relay
@@ -5200,7 +5192,7 @@ pub(super) async fn serve_client_with_shared_credentials(
             else if matches!(envelope.request, RelayRequest::AntigravityStop { .. }) {
                 Ok(handle_antigravity_stop(&relay, envelope, &credentials).await)
             } else {
-                handle_request(&relay, envelope, attach_preparation).await
+                handle_request_with_gate(&relay, envelope, attach_preparation, empty_drain).await
             };
             let mut response = match result {
                 Ok(response) => response,
@@ -5230,22 +5222,12 @@ pub(super) async fn serve_client_with_shared_credentials(
             // handler completes checkpoint and Close commands itself, and a
             // Close that sealed the relay cancels preparation so no bridge
             // starts. Once Started is visible here, the coordinator owns them.
-            let current_preparation = {
+            let current_preparation = preparation.as_ref().map(|receiver| receiver.borrow().clone()).unwrap_or_default();
+            if preparation.is_some() && current_preparation.is_pending() && !empty_drain {
                 let mut state = relay.lock().expect("relay state lock poisoned");
-                let current = preparation
-                    .as_ref()
-                    .map(|receiver| receiver.borrow().clone())
-                    .unwrap_or_default();
-                if preparation.is_some() && current.is_pending() {
-                    state.dispatch_preparation_lifecycle()?;
-                    if state.sealed_by_close()
-                        && let Some(cancel) = &preparation_cancel
-                    {
-                        cancel.cancel();
-                    }
-                }
-                current
-            };
+                state.dispatch_preparation_lifecycle()?;
+                if state.sealed_by_close() && let Some(cancel) = &preparation_cancel { cancel.cancel(); }
+            }
             if worker_root_was_removed(&response.body, &relay_root) {
                 // One report is enough; the daemon is already winding down.
                 report_fatal(
@@ -5278,7 +5260,8 @@ pub(super) async fn serve_client_with_shared_credentials(
                     None => {}
                 }
             }
-            if (wakes_dispatch && accepted) || hook_activity_changed {
+            let drain_leased = matches!(&response.body, RelayResponseBody::Ok { payload: RelayResponsePayload::MailboxDrained { lease_id: Some(_), .. } });
+            if (wakes_dispatch && accepted) || hook_activity_changed || drain_leased || drain_antigravity {
                 wake_dispatch(&relay, &dispatch_wake)?;
             }
             overlay_preparation_state(&mut response, &current_preparation);
