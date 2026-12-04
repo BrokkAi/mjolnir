@@ -16,7 +16,7 @@ pub struct MirrorCanonical {
     pub dropped_mailbox_keys: Vec<String>,
 }
 
-pub(super) fn restore_queue(
+pub(in crate::controller) fn restore_queue(
     queued_prompts: &mut Vec<mj_core::archive::CanonicalQueuedPrompt>,
     wake_prompts: &std::collections::BTreeMap<String, Vec<serde_json::Value>>,
 ) -> std::collections::HashSet<String> {

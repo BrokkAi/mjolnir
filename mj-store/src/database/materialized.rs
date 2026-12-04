@@ -2380,6 +2380,11 @@ pub(super) fn read_materialized_queued_prompts(
         .collect()
 }
 
+pub fn load_session_queued_prompts(session_id: &str) -> Result<Vec<MaterializedQueuedPrompt>> {
+    let connection = open_reader(&database_path())?;
+    read_materialized_queued_prompts(&connection, session_id)
+}
+
 /// Replace a complete projection, primarily when seeding a restored
 /// checkpoint. Operational `SessionRecord` metadata and read receipts are not
 /// modified.
@@ -2388,6 +2393,61 @@ pub fn save_materialized_session(materialized: &MaterializedSession) -> Result<(
     submit_database_write("save_materialized_session", move |_| {
         save_materialized_session_to(&database_path(), &materialized)
     })
+}
+
+/// Rebuild a Move destination's projection without taking ownership of its queue.
+pub fn save_move_materialized_session(materialized: &MaterializedSession) -> Result<()> {
+    let materialized = materialized.clone();
+    submit_database_write("save Move projection", move |connection| {
+        save_move_materialized_session_with(connection, &materialized)
+    })
+}
+
+fn save_move_materialized_session_with(
+    connection: &mut Connection,
+    materialized: &MaterializedSession,
+) -> Result<()> {
+    materialized.validate()?;
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !session_exists(&tx, &materialized.session_id)? {
+        bail!("unknown session {}", materialized.session_id);
+    }
+    write_materialized_session(&tx, materialized, true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod move_projection_tests {
+    use super::*;
+
+    #[test]
+    fn projection_rebuild_preserves_move_owned_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("move-queue", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let original = MaterializedQueuedPrompt {
+            accepted_ordinal: Some(7),
+            command_id: "queued".into(),
+            kind: mj_core::state::QueuedCommandKind::Prompt,
+            content: vec![serde_json::json!({"type":"text","text":"preserved"})],
+            queued_at_ms: 12,
+        };
+        replace_materialized_queued_prompts_in(
+            &path,
+            "move-queue",
+            std::slice::from_ref(&original),
+        )
+        .unwrap();
+        let mut connection = open(&path).unwrap();
+        let projection = MaterializedSession::empty("move-queue");
+        save_move_materialized_session_with(&mut connection, &projection).unwrap();
+        assert_eq!(
+            read_materialized_queued_prompts(&connection, "move-queue").unwrap(),
+            vec![original]
+        );
+    }
 }
 
 /// Repair only the projection whose exact cursor the caller observed. A
@@ -2440,7 +2500,7 @@ pub(super) fn repair_materialized_session_if_current_to(
     if !session_exists(&tx, &materialized.session_id)? {
         bail!("unknown session {}", materialized.session_id);
     }
-    write_materialized_session(&tx, materialized)?;
+    write_materialized_session(&tx, materialized, false)?;
     tx.commit()?;
     Ok(true)
 }
@@ -2452,7 +2512,7 @@ pub fn save_materialized_session_to(path: &Path, materialized: &MaterializedSess
     if !session_exists(&tx, &materialized.session_id)? {
         bail!("unknown session {}", materialized.session_id);
     }
-    write_materialized_session(&tx, materialized)?;
+    write_materialized_session(&tx, materialized, false)?;
     tx.commit()?;
     Ok(())
 }
@@ -2533,7 +2593,7 @@ pub(super) fn install_live_session_baseline_with(
             1,
         )?;
     }
-    write_materialized_session(tx, materialized)?;
+    write_materialized_session(tx, materialized, false)?;
     // The baseline carries the worker's full operational state at this cut, so
     // its steering is known even when no steering event was projected yet.
     tx.execute(

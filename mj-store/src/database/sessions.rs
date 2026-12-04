@@ -18,7 +18,7 @@ pub fn save_imported_session(
             "imported session already exists"
         );
         insert_session(&tx, &session, &super::state_io::configured_sessions_root())?;
-        write_materialized_session(&tx, &materialized)?;
+        write_materialized_session(&tx, &materialized, false)?;
         tx.commit()?;
         Ok(())
     })

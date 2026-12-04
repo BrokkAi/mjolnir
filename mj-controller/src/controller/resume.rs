@@ -2271,14 +2271,18 @@ impl Controller {
                         .await
                         .context("rebuild the restored projection")?
                         .context("rebuild the restored projection")?;
-                    if discard_queued_prompts {
+                    if discard_queued_prompts && suppress_move_queue.is_none() {
                         restored_projection.queued_prompts.clear();
                     }
-                    crate::database::save_materialized_session(&restored_projection)?;
+                    if suppress_move_queue.is_some() {
+                        crate::database::save_move_materialized_session(&restored_projection)?;
+                    } else {
+                        crate::database::save_materialized_session(&restored_projection)?;
+                    }
                 }
                 // The stored projection already is the archived one. Only the
                 // queue can still need changing.
-                None if discard_queued_prompts => {
+                None if discard_queued_prompts && suppress_move_queue.is_none() => {
                     crate::database::replace_materialized_queued_prompts(session_id, &[])?;
                 }
                 None => {}

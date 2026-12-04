@@ -412,6 +412,7 @@ pub(super) fn session_exists(tx: &Transaction<'_>, session_id: &str) -> Result<b
 pub(super) fn write_materialized_session(
     tx: &Transaction<'_>,
     materialized: &MaterializedSession,
+    preserve_queue: bool,
 ) -> Result<()> {
     let (execution, running_started_at_ms) = materialized_execution_columns(materialized.execution);
     tx.execute(
@@ -510,7 +511,9 @@ pub(super) fn write_materialized_session(
             upsert_transcript_item(tx, session_id, item)?;
         }
     }
-    replace_materialized_queue(tx, &materialized.session_id, &materialized.queued_prompts)?;
+    if !preserve_queue {
+        replace_materialized_queue(tx, &materialized.session_id, &materialized.queued_prompts)?;
+    }
     Ok(())
 }
 

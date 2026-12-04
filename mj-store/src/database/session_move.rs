@@ -96,15 +96,25 @@ pub fn finish_move_queue_admission(operation: &MoveOperation) -> Result<()> {
     );
     let operation = operation.clone();
     submit_database_write("finish Move queue admission", move |connection| {
-        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        save_move_operation_with(&tx, &operation)?;
-        tx.execute(
-            "DELETE FROM session_suspend_generations WHERE session_id=?1",
-            [&operation.selection.session_id],
-        )?;
-        tx.commit()?;
-        Ok(())
+        finish_move_queue_admission_with(connection, &operation)
     })
+}
+
+fn finish_move_queue_admission_with(
+    connection: &mut Connection,
+    operation: &MoveOperation,
+) -> Result<()> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    save_move_operation_with(&tx, operation)?;
+    if operation.queue == mj_core::state::ResumeQueueDisposition::Discard {
+        super::state_io::replace_materialized_queue(&tx, &operation.selection.session_id, &[])?;
+    }
+    tx.execute(
+        "DELETE FROM session_suspend_generations WHERE session_id=?1",
+        [&operation.selection.session_id],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Record the person's requests atomically with acceptance of the Move intent.
@@ -1097,6 +1107,54 @@ pub(in crate::database) mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(without_snapshot.selection, restored.selection);
+    }
+
+    #[test]
+    fn move_queue_admission_releases_generation_with_discard() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("queue-boundary", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let mut connection = open(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, 1)",
+                [&session.id],
+            )
+            .unwrap();
+        let queued = MaterializedQueuedPrompt {
+            command_id: "queued".into(),
+            kind: mj_core::state::QueuedCommandKind::Prompt,
+            content: vec![serde_json::json!({"type":"text","text":"hello"})],
+            queued_at_ms: 1,
+            accepted_ordinal: None,
+        };
+        let tx = connection.transaction().unwrap();
+        super::super::state_io::replace_materialized_queue(&tx, &session.id, &[queued]).unwrap();
+        tx.commit().unwrap();
+        let mut intent = operation(&session);
+        intent.queue = mj_core::state::ResumeQueueDisposition::Discard;
+        intent.queue_admission_finished = true;
+        finish_move_queue_admission_with(&mut connection, &intent).unwrap();
+        assert!(
+            super::super::materialized::read_materialized_queued_prompts(&connection, &session.id)
+                .unwrap()
+                .is_empty()
+        );
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)",
+                [&session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!exists);
+        assert!(
+            load_move_operation_with(&connection, &session.id)
+                .unwrap()
+                .unwrap()
+                .queue_admission_finished
+        );
     }
 
     pub(in crate::database) fn operation(session: &SessionRecord) -> MoveOperation {

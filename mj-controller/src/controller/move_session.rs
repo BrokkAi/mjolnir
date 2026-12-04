@@ -1718,10 +1718,7 @@ impl Controller {
             );
             let captured_prompts = if let Some(snapshot) = operation.source_snapshot.as_deref() {
                 snapshot.queued_prompts.clone()
-            } else {
-                let checkpoint = operation
-                    .restore_artifact()
-                    .context("retained queue checkpoint is missing")?;
+            } else if let Some(checkpoint) = operation.restore_artifact() {
                 let verified = verify_archive_streaming(&checkpoint.archive_path)?;
                 ensure!(
                     verified.archive_sha256 == checkpoint.sha256
@@ -1729,6 +1726,8 @@ impl Controller {
                     "retained move checkpoint verification failed"
                 );
                 verified.canonical_session.queued_prompts
+            } else {
+                self.move_mirror_queue(&operation)?.0
             };
             queued = captured_prompts
                 .into_iter()
@@ -5273,6 +5272,8 @@ impl Controller {
                 verified.canonical_session.queued_prompts,
                 verified.canonical_session.mailbox,
             ))
+        } else if crate::database::load_suspend_generation(id)?.is_some() {
+            Some(self.move_mirror_queue(operation)?)
         } else if operation.queue == ResumeQueueDisposition::Discard {
             Some((Vec::new(), None))
         } else {
@@ -5404,6 +5405,37 @@ impl Controller {
                 %error, "Move completed; receipt-pin cleanup will retry on attachment");
         }
         Ok(())
+    }
+
+    fn move_mirror_queue(
+        &self,
+        operation: &MoveOperation,
+    ) -> Result<(
+        Vec<mj_core::archive::CanonicalQueuedPrompt>,
+        Option<mj_core::archive::CanonicalMailbox>,
+    )> {
+        let id = &operation.selection.session_id;
+        let crate::database::SuspendGeneration::Published { generation, .. } =
+            crate::database::load_suspend_generation(id)?
+                .context("Move generation intent is missing")?;
+        let source = operation
+            .recovery_session
+            .as_ref()
+            .context("Move source session is missing")?;
+        let selection = super::resume::select_restore_source(
+            source,
+            &self.config,
+            super::resume::RestoreScope::FullRestore,
+            Some(generation),
+        )?;
+        let fields = selection
+            .mirror_fields
+            .context("Move generation has no worker fields")?;
+        let mut queued = mj_transcript::projection::canonical_queued_prompts_from_materialized(
+            crate::database::load_session_queued_prompts(id)?,
+        );
+        super::resume::mirror_canonical::restore_queue(&mut queued, &fields.mailbox.wake_prompts);
+        Ok((queued, Some(fields.mailbox.mailbox)))
     }
 
     /// A captured Move still clones the recorded origin before unpacking the
