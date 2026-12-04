@@ -7635,6 +7635,10 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "survives-attach");
+    let (projection, _) = crate::database::load_materialized_actor_projection(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert!(projection.applied_event_ordinal >= receipt.worker_fields_ordinal);
     retirement.send(true).unwrap();
     actor.await.unwrap();
     daemon.abort();
