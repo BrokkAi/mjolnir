@@ -750,10 +750,10 @@ fn the_active_tab_is_highlighted_without_focus() {
     let lines = buffer_lines(buffer);
     let row = lines
         .iter()
-        .position(|line| line.contains(" Mjolnir ") && line.contains(" Import "))
+        .position(|line| line.contains(" Suspended ") && line.contains(" Import "))
         .expect("tab strip");
     let y = buffer.area.y + row as u16;
-    let active = buffer.area.x + cell_column(&lines[row], "Mjolnir");
+    let active = buffer.area.x + cell_column(&lines[row], "Suspended");
     let inactive = buffer.area.x + cell_column(&lines[row], "Import");
     assert_eq!(Some(buffer[(active, y)].bg), theme::focus_control().bg);
     assert_eq!(buffer[(inactive, y)].bg, theme::palette().selection);

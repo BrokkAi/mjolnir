@@ -345,7 +345,7 @@ that command as a background task, so `mj stop-task` cannot stop it either
 ## Resume on a fresh target
 
 `prefix+g` and the **Open** button open the session dialog on the running
-sessions. Press `→` once for the **Mjolnir** tab, which lists every non-live
+sessions. Press `→` once for the **Suspended** tab, which lists every non-live
 Mjolnir session, including records that were previously archived by a provider.
 Provider archive metadata is shown read-only. Pressing Enter on a row opens the
 resume wizard, which lets you:
