@@ -681,7 +681,7 @@ for line in sys.stdin:
             durable.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::CodexAdapter);
             let relay = Arc::new(crate::relay::RelayCell::new(durable));
             let spec = LaunchSpec {
-                operator_away: relay.observe().unwrap().operator_away.clone(),
+                operator_away: relay.read(|relay| relay.operator_away.clone()).await,
                 imported_logins: None,
                 login_identity: Default::default(),
                 bridge_spec_path: None,
@@ -775,24 +775,29 @@ for line in sys.stdin:
                 assert_eq!(request.id, RECOVERY_ID);
                 assert!(!root.path().join("resumes").exists());
                 {
-                    let mut state = relay.lock().unwrap();
-                    state.operator_away.set(mj_core::state::OperatorPresence {
-                        away: true,
-                        revision: 1,
-                    });
-                    state
-                        .record_observation(
-                            mj_core::relay::RelayObservation::ElicitationRequested {
-                                request: request.clone(),
-                            },
-                        )
-                        .unwrap();
-                    let cut = state.live_session_baseline().unwrap();
-                    assert_eq!(cut.questions, vec![request.clone()]);
-                    let adopted =
-                        mj_transcript::projection::materialized_session_from_live_baseline(&cut)
-                            .unwrap();
-                    assert_eq!(adopted.pending_elicitations, vec![request]);
+                    relay
+                        .write(move |state| {
+                            state.operator_away.set(mj_core::state::OperatorPresence {
+                                away: true,
+                                revision: 1,
+                            });
+                            state
+                                .record_observation(
+                                    mj_core::relay::RelayObservation::ElicitationRequested {
+                                        request: request.clone(),
+                                    },
+                                )
+                                .unwrap();
+                            let cut = state.live_session_baseline().unwrap();
+                            assert_eq!(cut.questions, vec![request.clone()]);
+                            let adopted =
+                                mj_transcript::projection::materialized_session_from_live_baseline(
+                                    &cut,
+                                )
+                                .unwrap();
+                            assert_eq!(adopted.pending_elicitations, vec![request]);
+                        })
+                        .await;
                 }
                 if let Some(accept) = answer {
                     let response = if accept {
@@ -844,13 +849,12 @@ for line in sys.stdin:
                             reservation,
                         )
                         .unwrap();
-                        let mut cut = relay.lock().unwrap().reserve_live_baseline();
+                        let mut cut = relay.write(|relay| relay.reserve_live_baseline()).await;
                         assert!(cut.try_recv().is_err());
                         assert!(
                             relay
-                                .observe()
-                                .unwrap()
-                                .adoption_blockers()
+                                .read(|relay| relay.adoption_blockers())
+                                .await
                                 .iter()
                                 .any(|blocker| blocker.contains("goal resume"))
                         );
@@ -927,7 +931,7 @@ for line in sys.stdin:
                         } else {
                             result.unwrap();
                             tokio::time::timeout(Duration::from_secs(10), async {
-                                while !relay.observe().unwrap().turn_in_progress() {
+                                while !relay.read(|relay| relay.turn_in_progress()).await {
                                     let event = receive.recv().await.unwrap();
                                     crate::worker_runtime::record_runtime_event(
                                         &relay,
@@ -941,15 +945,16 @@ for line in sys.stdin:
                             .unwrap();
                             assert!(cut.try_recv().is_err());
                             relay
-                                .lock()
-                                .unwrap()
-                                .record_observation(
-                                    mj_core::relay::RelayObservation::HarnessTurnSettled {
-                                        autonomous: None,
-                                        origin: None,
-                                        prompt_in_flight: false,
-                                    },
-                                )
+                                .write(|relay| {
+                                    relay.record_observation(
+                                        mj_core::relay::RelayObservation::HarnessTurnSettled {
+                                            autonomous: None,
+                                            origin: None,
+                                            prompt_in_flight: false,
+                                        },
+                                    )
+                                })
+                                .await
                                 .unwrap();
                             assert!(cut.try_recv().unwrap().is_ok());
                         }
@@ -1020,11 +1025,8 @@ for line in sys.stdin:
                 .unwrap();
             assert!(
                 relay
-                    .observe()
-                    .unwrap()
-                    .operator_away
-                    .live_questions()
-                    .is_empty()
+                    .read(|relay| relay.operator_away.live_questions().is_empty())
+                    .await
             );
             let count = std::fs::read_to_string(root.path().join("resumes"))
                 .unwrap_or_default()

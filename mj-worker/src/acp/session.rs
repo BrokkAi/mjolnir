@@ -2164,16 +2164,20 @@ pub(super) async fn serve_session(
                 .await?;
             }
             CommandRequest::CancelUnpromptedTurn { request_id, target } => {
-                let outcome = spec.terminal_owner.as_ref().and_then(|owner| {
-                    let relay = owner.upgrade()?;
-                    let relay = relay.lock().expect("relay state lock poisoned");
-                    // Keep the relay's turn identity pinned until the ACP
-                    // notification is sent. The coordinator may settle this
-                    // turn while the request is waiting in the ACP inbox.
-                    relay.owns_unprompted_interrupt(&target).then(|| {
+                let outcome = if let Some(relay) = spec
+                    .terminal_owner
+                    .as_ref()
+                    .and_then(|owner| owner.upgrade())
+                {
+                    let pause = relay
+                        .pause_if(move |relay| relay.owns_unprompted_interrupt(&target))
+                        .await;
+                    pause.map(|_pause| {
                         cancel_prompt_turn(connection, &session_id, terminals, pending_elicitations)
                     })
-                });
+                } else {
+                    None
+                };
                 if let Some(outcome) = outcome {
                     pending_elicitations.end_withdrawal();
                     report_cancel(events, request_id, outcome).await?;

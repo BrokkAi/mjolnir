@@ -15,9 +15,8 @@ pub(crate) struct ReviewerAdmission {
 }
 
 impl ReviewerAdmission {
-    pub(crate) fn acquire(relay: Arc<RelayCell>, label: String) -> Result<Self> {
-        let id = {
-            let mut owner = relay.lock().expect("relay admission lock poisoned");
+    pub(crate) async fn acquire(relay: Arc<RelayCell>, label: String) -> Result<Self> {
+        let id = relay.write(move |owner| -> Result<u64> {
             anyhow::ensure!(
                 !owner.checkpoint_only
                     && owner.snapshot.execution != RelayExecutionState::Closed
@@ -31,21 +30,17 @@ impl ReviewerAdmission {
                 .context("reviewer admission IDs exhausted")?;
             owner.next_reviewer_admission = id;
             owner.reviewer_admissions.insert(id, label);
-            id
-        };
+            Ok(id)
+        }).await?;
         Ok(Self { relay, id })
     }
 }
 
 impl Drop for ReviewerAdmission {
     fn drop(&mut self) {
-        match self.relay.lock() {
-            Ok(mut owner) => {
-                owner.reviewer_admissions.remove(&self.id);
-            }
-            Err(error) => {
-                tracing::error!(%error, "could not release reviewer admission after relay failure")
-            }
-        }
+        let id = self.id;
+        self.relay.write_detached(move |owner| {
+            owner.reviewer_admissions.remove(&id);
+        });
     }
 }

@@ -1799,22 +1799,26 @@ impl SubagentEndpoint {
         let Some(relay) = &self.relay else {
             return Ok(None);
         };
-        let prepared = {
-            let mut owner = relay.lock().expect("relay lock poisoned");
-            if owner.uses_claude_harness_turns() {
-                owner.open_harness_turn_if_allowed()?;
-            }
-            if request.originating_command_id.is_none() {
-                request.originating_command_id = owner.originating_command_id();
-            }
-            let client = owner.handback_verdict_client.clone();
-            match client {
-                Some(client) => owner
-                    .prepare_handback_check(message)?
-                    .map(|(session, generation, evidence)| (client, session, generation, evidence)),
-                None => None,
-            }
-        };
+        let message = message.clone();
+        let (prepared, origin) = relay
+            .write(move |owner| -> Result<_> {
+                if owner.uses_claude_harness_turns() {
+                    owner.open_harness_turn_if_allowed()?;
+                }
+                let origin = owner.originating_command_id();
+                let client = owner.handback_verdict_client.clone();
+                let prepared = match client {
+                    Some(client) => owner.prepare_handback_check(&message)?.map(
+                        |(session, generation, evidence)| (client, session, generation, evidence),
+                    ),
+                    None => None,
+                };
+                Ok((prepared, origin))
+            })
+            .await?;
+        if request.originating_command_id.is_none() {
+            request.originating_command_id = origin;
+        }
         let Some((client, session, generation, evidence)) = prepared else {
             return Ok(None);
         };
@@ -1934,13 +1938,14 @@ impl SubagentEndpoint {
         // Capture the turn before the classifier check. The check may take a
         // while, and a turn that ends meanwhile must still receive this
         // report rather than whichever turn is active afterwards.
-        let originating = {
-            let mut owner = relay.lock().expect("relay lock poisoned");
-            if owner.uses_claude_harness_turns() {
-                owner.open_harness_turn_if_allowed()?;
-            }
-            owner.originating_command_id()
-        };
+        let originating = relay
+            .write(|owner| -> Result<_> {
+                if owner.uses_claude_harness_turns() {
+                    owner.open_harness_turn_if_allowed()?;
+                }
+                Ok(owner.originating_command_id())
+            })
+            .await?;
         let Some(originating_command_id) = originating else {
             return Ok(LocalHandbackOutcome::Handled(local_handback_result(
                 &request.request_id,
@@ -1977,7 +1982,7 @@ impl SubagentEndpoint {
                 message: message.clone(),
                 recorded_at_ms: mj_core::clock::epoch_millis(),
             },
-            || {
+            move || {
                 !queue
                     .lock()
                     .expect("sub-agent queue lock poisoned")
@@ -2351,16 +2356,34 @@ impl SubagentEndpoint {
     /// request nor leave an accelerated send without its ordering record.
     fn enqueue_marked_at_origin_with(
         &self,
+        request: SubagentToolRequest,
+        captured_origin: Option<String>,
+        peer_send: Option<super::peer_client::PreparedPeerSend>,
+    ) -> Result<(bool, Option<SubagentToolResult>, u64, Option<PeerSendPlan>)> {
+        if let Some(relay) = self.relay.clone() {
+            let this = self.clone();
+            relay.write_blocking(move |relay| {
+                this.enqueue_marked_at_origin_inner(
+                    Some(relay),
+                    request,
+                    captured_origin,
+                    peer_send,
+                )
+            })
+        } else {
+            self.enqueue_marked_at_origin_inner(None, request, captured_origin, peer_send)
+        }
+    }
+
+    fn enqueue_marked_at_origin_inner(
+        &self,
+        mut relay: Option<&mut crate::relay::DurableRelay>,
         mut request: SubagentToolRequest,
         captured_origin: Option<String>,
         peer_send: Option<super::peer_client::PreparedPeerSend>,
     ) -> Result<(bool, Option<SubagentToolResult>, u64, Option<PeerSendPlan>)> {
-        // One owner selects the originating turn and keeps it selected until
-        // the request is durable; a later daemon never reconstructs this fact.
-        let mut relay = self
-            .relay
-            .as_ref()
-            .map(|relay| relay.lock().expect("relay lock poisoned"));
+        // RelayWriter owns admission before the queue lock; the relay commit
+        // precedes the durable subagents.json write.
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         let mark = state.collections.count;
         if let Some(result) = self.read_result(&state, &request.request_id)? {
@@ -5241,16 +5264,15 @@ enabled = false
         let relay = Arc::new(crate::relay::RelayCell::new(
             crate::relay::DurableRelay::open(root.path(), "session-123", "test").unwrap(),
         ));
-        {
-            let mut owner = relay.lock().unwrap();
+        relay.write_blocking(move |owner| {
             owner
                 .record_observation(mj_core::relay::RelayObservation::SessionConfigured {
                     config_options: vec![],
                 })
                 .unwrap();
-            submit_relay(&mut owner, "original-turn", prompt("first"));
+            submit_relay(owner, "original-turn", prompt("first"));
             owner.claim_pending_commands(true).unwrap();
-        }
+        });
         let mut endpoint = SubagentEndpoint::open(root.path()).unwrap();
         endpoint.relay = Some(relay.clone());
         let mut report = request("handback-request");
@@ -5259,8 +5281,7 @@ enabled = false
         };
         report.originating_command_id = Some("untrusted-forged-turn".into());
         endpoint.enqueue(report.clone()).unwrap();
-        {
-            let mut owner = relay.lock().unwrap();
+        relay.write_blocking(move |owner| {
             owner
                 .record_command_completed(
                     "original-turn",
@@ -5272,9 +5293,9 @@ enabled = false
                     },
                 )
                 .unwrap();
-            submit_relay(&mut owner, "replacement-turn", prompt("second"));
+            submit_relay(owner, "replacement-turn", prompt("second"));
             owner.claim_pending_commands(true).unwrap();
-        }
+        });
         endpoint.enqueue(report).unwrap();
         let pending = SubagentEndpoint::open(root.path()).unwrap().snapshot().0;
         assert_eq!(pending.len(), 1);
@@ -5292,8 +5313,7 @@ enabled = false
             let relay = Arc::new(crate::relay::RelayCell::new(
                 crate::relay::DurableRelay::open(root.path(), "session-123", "test").unwrap(),
             ));
-            {
-                let mut owner = relay.lock().unwrap();
+            relay.write_blocking(move |owner| {
                 owner.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::ClaudeAdapter);
                 owner
                     .record_observation(mj_core::relay::RelayObservation::SessionConfigured {
@@ -5303,7 +5323,7 @@ enabled = false
                 if opened {
                     owner.open_harness_turn_if_allowed().unwrap();
                 }
-            }
+            });
             let mut endpoint = SubagentEndpoint::open(root.path()).unwrap();
             endpoint.relay = Some(relay.clone());
             let mut report = request("harness-handback");
@@ -5311,8 +5331,7 @@ enabled = false
                 message: "report".into(),
             };
             endpoint.enqueue(report).unwrap();
-            let owner = relay.lock().unwrap();
-            let expected = owner.originating_command_id().unwrap();
+            let expected = relay.read_blocking(|owner| owner.originating_command_id().unwrap());
             assert!(expected.starts_with("harness-turn-"));
             assert_eq!(
                 endpoint.snapshot().0[0].originating_command_id.as_deref(),
@@ -5771,7 +5790,8 @@ enabled = false
             true,
             &relay,
             &wake,
-        );
+        )
+        .await;
         endpoint.complete(done("upgrading")).unwrap();
         let reply = read_reply(read).await;
         served.await.unwrap().unwrap();
@@ -5786,8 +5806,11 @@ enabled = false
             "a transparent upgrade must not journal a return wake"
         );
         assert!(!directory.path().join(DAEMON_RETURN_NOTICE_FILE).exists());
-        let owner = relay.lock().unwrap();
-        assert!(owner.pending_mailbox_events().is_empty());
+        assert!(
+            relay
+                .read(|owner| owner.pending_mailbox_events().is_empty())
+                .await
+        );
     }
 
     /// A controller connection that stays open but sends nothing (a half-open
@@ -5875,18 +5898,20 @@ enabled = false
             true,
             &relay,
             &wake,
-        );
+        )
+        .await;
         assert!(!notice_file.exists(), "the flushed incident is removed");
         assert!(wake_events.try_recv().is_ok(), "the dispatcher was poked");
-        let returned = {
-            let owner = relay.lock().unwrap();
-            owner
-                .pending_mailbox_events()
-                .iter()
-                .filter(|event| event.key.starts_with("daemon-returned-"))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let returned = relay
+            .read(|owner| {
+                owner
+                    .pending_mailbox_events()
+                    .iter()
+                    .filter(|event| event.key.starts_with("daemon-returned-"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .await;
         assert_eq!(returned.len(), 1);
         let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body else {
             panic!("the return wake is plain text");
@@ -5904,15 +5929,17 @@ enabled = false
             true,
             &relay,
             &wake,
-        );
+        )
+        .await;
         assert!(wake_events.try_recv().is_err());
-        let owner = relay.lock().unwrap();
         assert_eq!(
-            owner
-                .pending_mailbox_events()
-                .iter()
-                .filter(|event| event.key.starts_with("daemon-returned-"))
-                .count(),
+            relay
+                .read(|owner| owner
+                    .pending_mailbox_events()
+                    .iter()
+                    .filter(|event| event.key.starts_with("daemon-returned-"))
+                    .count())
+                .await,
             1
         );
     }
@@ -6101,30 +6128,34 @@ enabled = false
             true,
             &relay,
             &wake,
-        );
+        )
+        .await;
         assert!(!notice_file.exists());
         assert!(wake_events.try_recv().is_ok());
-        {
-            let owner = relay.lock().unwrap();
-            let returned = owner
-                .pending_mailbox_events()
-                .iter()
-                .filter(|event| event.key.starts_with("daemon-returned-"))
-                .collect::<Vec<_>>();
-            assert_eq!(returned.len(), 1);
-            let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body else {
-                panic!("the return wake is plain text");
-            };
-            assert!(text.contains("list_agents"), "{text}");
-            assert!(text.contains("outcome is unknown"), "{text}");
-        }
+        relay
+            .read(move |owner| {
+                let returned = owner
+                    .pending_mailbox_events()
+                    .iter()
+                    .filter(|event| event.key.starts_with("daemon-returned-"))
+                    .collect::<Vec<_>>();
+                assert_eq!(returned.len(), 1);
+                let mj_core::mailbox::MailboxEventBody::PlainText { text } = &returned[0].body
+                else {
+                    panic!("the return wake is plain text");
+                };
+                assert!(text.contains("list_agents"), "{text}");
+                assert!(text.contains("outcome is unknown"), "{text}");
+            })
+            .await;
         super::super::unix::daemon_queue_resumed(
             &Some(presence.clone()),
             Some(reconnected.connection_id()),
             true,
             &relay,
             &wake,
-        );
+        )
+        .await;
         assert!(wake_events.try_recv().is_err());
     }
 
@@ -6198,20 +6229,21 @@ enabled = false
         }
 
         fn set_checkpoint_barrier(peer: &TestPeer) {
-            let mut relay = peer.relay.lock().unwrap();
-            crate::relay::test_support::submit_relay(
-                &mut relay,
-                "barrier-command-1",
-                mj_core::relay::RelayCommand::BeginCheckpoint {
-                    reason: Some("test barrier".into()),
-                    preserves_uncertain_steering: false,
-                },
-            );
-            relay.claim_pending_commands(true).unwrap();
-            assert_eq!(
-                relay.operational_state().checkpoint_barrier.as_deref(),
-                Some("barrier-command-1")
-            );
+            peer.relay.write_blocking(|relay| {
+                crate::relay::test_support::submit_relay(
+                    relay,
+                    "barrier-command-1",
+                    mj_core::relay::RelayCommand::BeginCheckpoint {
+                        reason: Some("test barrier".into()),
+                        preserves_uncertain_steering: false,
+                    },
+                );
+                relay.claim_pending_commands(true).unwrap();
+                assert_eq!(
+                    relay.operational_state().checkpoint_barrier.as_deref(),
+                    Some("barrier-command-1")
+                );
+            });
         }
 
         /// Parent -> own borrowed child over the sibling's real `control.sock`
@@ -6254,9 +6286,8 @@ enabled = false
             assert!(attempt.after_event_keys.is_empty());
             assert_eq!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys,
                 vec!["subagent-message-request-1"],
                 "the target is woken exactly once"
@@ -6362,9 +6393,8 @@ enabled = false
             );
             assert_eq!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys,
                 vec![first.event_key],
                 "the accepted first attempt is not delivered twice"
@@ -6431,9 +6461,8 @@ enabled = false
             assert_eq!(first.command_id, second.command_id);
             assert_eq!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys,
                 vec![first.event_key]
             );
@@ -6476,9 +6505,8 @@ enabled = false
             let attempt = peer.next_attempt().await;
             assert_eq!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys,
                 vec![attempt.event_key],
                 "the first attempt was accepted exactly once"
@@ -6561,15 +6589,13 @@ enabled = false
             }
 
             peer.relay
-                .lock()
-                .unwrap()
-                .cancel_checkpoint_barrier_on_disconnect("barrier-command-1")
+                .write(|relay| relay.cancel_checkpoint_barrier_on_disconnect("barrier-command-1"))
+                .await
                 .unwrap();
             assert!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .checkpoint_barrier
                     .is_none()
             );
@@ -6660,9 +6686,8 @@ enabled = false
             }
 
             peer.relay
-                .lock()
-                .unwrap()
-                .cancel_checkpoint_barrier_on_disconnect("barrier-command-1")
+                .write(|relay| relay.cancel_checkpoint_barrier_on_disconnect("barrier-command-1"))
+                .await
                 .unwrap();
             // The daemon's catch-up reaches the 20th event; by FIFO the target
             // holds everything before it.
@@ -6890,9 +6915,8 @@ enabled = false
                 }
                 assert_eq!(
                     peer.relay
-                        .lock()
-                        .unwrap()
-                        .operational_state()
+                        .read(|relay| relay.operational_state())
+                        .await
                         .undelivered_mailbox_event_keys,
                     vec!["subagent-message-recovered-retry"],
                     "the idempotent retry confirms the accepted event exactly once"
@@ -7338,9 +7362,8 @@ enabled = false
             deliver_event_to_target(&endpoint, &mut peer, "request-8", "keep going").await;
             assert_eq!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys,
                 vec!["subagent-message-request-8"]
             );
@@ -7354,9 +7377,8 @@ enabled = false
             let pair = WorkerPair::new(INSTANCE);
             let peer = TestPeer::spawn(pair.child_root.clone(), CHILD_ID, Vec::new()).await;
             peer.relay
-                .lock()
-                .unwrap()
-                .set_mailbox_delivery_mode(MailboxDeliveryMode::TurnBoundary);
+                .write(|relay| relay.set_mailbox_delivery_mode(MailboxDeliveryMode::TurnBoundary))
+                .await;
             let endpoint = SubagentEndpoint::open(&pair.parent_root).unwrap();
 
             let (served, read, _write) =
@@ -7413,18 +7435,16 @@ enabled = false
             assert_eq!(
                 peer_a
                     .relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys,
                 vec!["subagent-message-shared-id"]
             );
             assert!(
                 peer_b
                     .relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys
                     .is_empty(),
                 "child B must never receive an event for a request ID bound to child A"
@@ -7454,9 +7474,8 @@ enabled = false
             assert!(
                 peer_b
                     .relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys
                     .is_empty(),
                 "child B must never receive an event for a request ID bound to ListAgents"
@@ -7517,9 +7536,8 @@ enabled = false
             );
             assert!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .undelivered_mailbox_event_keys
                     .is_empty(),
                 "a withdrawn send must never be delivered after a caller was told it was safe to retry"
@@ -8327,30 +8345,34 @@ mod local_report_tests {
     }
 
     fn start_turn(relay: &Arc<RelayCell>, command_id: &str, text: &str) {
-        let mut owner = relay.lock().unwrap();
-        submit_relay(&mut owner, command_id, prompt(text));
-        owner.claim_pending_commands(true).unwrap();
-        assert_eq!(
-            owner.originating_command_id().as_deref(),
-            Some(command_id),
-            "{command_id} must be the running turn"
-        );
+        let command_id = command_id.to_owned();
+        let text = text.to_owned();
+        relay.write_blocking(move |owner| {
+            submit_relay(owner, &command_id, prompt(&text));
+            owner.claim_pending_commands(true).unwrap();
+            assert_eq!(
+                owner.originating_command_id().as_deref(),
+                Some(command_id.as_str()),
+                "{command_id} must be the running turn"
+            );
+        });
     }
 
     fn finish_turn(relay: &Arc<RelayCell>, command_id: &str) {
-        relay
-            .lock()
-            .unwrap()
-            .record_command_completed(
-                command_id,
-                mj_core::relay::RelayCommandOutcome::Prompt {
-                    stop_reason: "end_turn".into(),
-                    usage: None,
-                    diagnostic: None,
-                    work_facts: None,
-                },
-            )
-            .unwrap();
+        let command_id = command_id.to_owned();
+        relay.write_blocking(move |relay| {
+            relay
+                .record_command_completed(
+                    &command_id,
+                    mj_core::relay::RelayCommandOutcome::Prompt {
+                        stop_reason: "end_turn".into(),
+                        usage: None,
+                        diagnostic: None,
+                        work_facts: None,
+                    },
+                )
+                .unwrap()
+        });
     }
 
     async fn start_call(
@@ -8412,12 +8434,13 @@ mod local_report_tests {
                 "message": "Report delivered to the session that started you.",
             })
         );
-        {
-            let owner = relay.lock().unwrap();
-            assert_eq!(owner.recorded_handbacks().len(), 1);
-            assert_eq!(owner.recorded_handbacks()[0].command_id, "turn-1-prompt");
-            assert_eq!(owner.recorded_handbacks()[0].message, "done");
-        }
+        relay
+            .read(move |owner| {
+                assert_eq!(owner.recorded_handbacks().len(), 1);
+                assert_eq!(owner.recorded_handbacks()[0].command_id, "turn-1-prompt");
+                assert_eq!(owner.recorded_handbacks()[0].message, "done");
+            })
+            .await;
         let (queued, _) = endpoint.snapshot();
         assert!(
             queued.is_empty(),
@@ -8437,7 +8460,10 @@ mod local_report_tests {
                 "message": "Nothing was sent: your report for this turn was already delivered. Stop now.",
             })
         );
-        assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+        assert_eq!(
+            relay.read(|relay| relay.recorded_handbacks().len()).await,
+            1
+        );
     }
 
     #[tokio::test]
@@ -8456,13 +8482,14 @@ mod local_report_tests {
             start_call(&endpoint, handback_request("report-2", "two")).await;
         read_reply(read).await;
         served.await.unwrap().unwrap();
-        let owner = relay.lock().unwrap();
         assert_eq!(
-            owner
-                .recorded_handbacks()
-                .iter()
-                .map(|handback| handback.command_id.as_str())
-                .collect::<Vec<_>>(),
+            relay
+                .read(|owner| owner
+                    .recorded_handbacks()
+                    .iter()
+                    .map(|handback| handback.command_id.clone())
+                    .collect::<Vec<_>>())
+                .await,
             ["turn-1-prompt", "turn-2-prompt"],
             "Turn 2 must not clobber Turn 1"
         );
@@ -8481,7 +8508,11 @@ mod local_report_tests {
             reply["result"]["message"],
             "no turn is running, so there is nothing to report on; hand back your report during the turn that did the work"
         );
-        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+        assert!(
+            relay
+                .read(|relay| relay.recorded_handbacks().is_empty())
+                .await
+        );
         assert!(endpoint.snapshot().0.is_empty());
     }
 
@@ -8501,7 +8532,11 @@ mod local_report_tests {
                 .is_some_and(|message| message.contains("a report cannot be empty")),
             "{reply}"
         );
-        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+        assert!(
+            relay
+                .read(|relay| relay.recorded_handbacks().is_empty())
+                .await
+        );
         assert!(endpoint.snapshot().0.is_empty());
     }
 
@@ -8510,14 +8545,15 @@ mod local_report_tests {
         let pair = WorkerPair::new(INSTANCE);
         let (endpoint, relay) = child_endpoint(&pair);
         start_turn(&relay, "turn-1-prompt", "do the work");
-        {
-            let mut owner = relay.lock().unwrap();
-            submit_relay(
-                &mut owner,
-                "review-open-turn",
-                crate::relay::RelayCommand::SetReviewOpen { open: true },
-            );
-        }
+        relay
+            .write(move |owner| {
+                submit_relay(
+                    owner,
+                    "review-open-turn",
+                    crate::relay::RelayCommand::SetReviewOpen { open: true },
+                );
+            })
+            .await;
         let (served, _read, _write) =
             start_call(&endpoint, handback_request("report-1", "done")).await;
         wait_for_queued(&endpoint, "report-1").await;
@@ -8525,14 +8561,15 @@ mod local_report_tests {
 
         // Closing the review is not enough while a `RequestReview` of this
         // worker is still unfinished.
-        {
-            let mut owner = relay.lock().unwrap();
-            submit_relay(
-                &mut owner,
-                "review-closed-turn",
-                crate::relay::RelayCommand::SetReviewOpen { open: false },
-            );
-        }
+        relay
+            .write(move |owner| {
+                submit_relay(
+                    owner,
+                    "review-closed-turn",
+                    crate::relay::RelayCommand::SetReviewOpen { open: false },
+                );
+            })
+            .await;
         endpoint
             .enqueue(SubagentToolRequest {
                 originating_command_id: None,
@@ -8617,12 +8654,12 @@ mod local_report_tests {
     async fn wait_for_receipt(endpoint: &SubagentEndpoint, ordinal: u64) {
         for _ in 0..200 {
             let recorded = endpoint.relay.as_ref().is_some_and(|relay| {
-                relay
-                    .lock()
-                    .unwrap()
-                    .locally_reported_finishes()
-                    .iter()
-                    .any(|receipt| receipt.completed_ordinal == ordinal)
+                relay.read_blocking(move |relay| {
+                    relay
+                        .locally_reported_finishes()
+                        .iter()
+                        .any(|receipt| receipt.completed_ordinal == ordinal)
+                })
             });
             if recorded {
                 return;
@@ -8665,12 +8702,8 @@ mod local_report_tests {
             .relay
             .as_ref()
             .unwrap()
-            .lock()
-            .unwrap()
-            .locally_reported_finishes()
-            .last()
-            .cloned()
-            .unwrap();
+            .read(|relay| relay.locally_reported_finishes().last().cloned().unwrap())
+            .await;
         assert_eq!(
             receipt.parent_accepted_ordinal,
             Some(1),
@@ -8728,19 +8761,21 @@ mod local_report_tests {
                 text: "earlier".into(),
             },
         };
+        let predecessor_for_command = predecessor.clone();
         parent
             .relay
-            .lock()
-            .unwrap()
-            .handle(mj_core::relay::RelayRequestEnvelope {
-                request_id: "earlier".into(),
-                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-                request: mj_core::relay::RelayRequest::SubmitPeerMailbox {
-                    command_id: mj_core::mailbox::mailbox_command_id(&predecessor),
-                    event: earlier,
-                    after_event_keys: Vec::new(),
-                },
-            });
+            .write(move |relay| {
+                relay.handle(mj_core::relay::RelayRequestEnvelope {
+                    request_id: "earlier".into(),
+                    protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                    request: mj_core::relay::RelayRequest::SubmitPeerMailbox {
+                        command_id: mj_core::mailbox::mailbox_command_id(&predecessor_for_command),
+                        event: earlier,
+                        after_event_keys: Vec::new(),
+                    },
+                })
+            })
+            .await;
         endpoint.spawn_local_finish(reportable());
         let attempt = parent.next_attempt().await;
         assert_eq!(
@@ -8825,26 +8860,29 @@ mod local_handback_retry_tests {
     }
 
     fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
-        let mut owner = relay.lock().unwrap();
-        submit_relay(&mut owner, command_id, prompt("do the work"));
-        owner.claim_pending_commands(true).unwrap();
-        assert!(owner.originating_command_id().is_some());
+        let command_id = command_id.to_owned();
+        relay.write_blocking(move |owner| {
+            submit_relay(owner, &command_id, prompt("do the work"));
+            owner.claim_pending_commands(true).unwrap();
+            assert!(owner.originating_command_id().is_some());
+        });
     }
 
     fn finish_turn(relay: &Arc<RelayCell>, command_id: &str) {
-        relay
-            .lock()
-            .unwrap()
-            .record_command_completed(
-                command_id,
-                mj_core::relay::RelayCommandOutcome::Prompt {
-                    stop_reason: "end_turn".into(),
-                    usage: None,
-                    diagnostic: None,
-                    work_facts: None,
-                },
-            )
-            .unwrap();
+        let command_id = command_id.to_owned();
+        relay.write_blocking(move |relay| {
+            relay
+                .record_command_completed(
+                    &command_id,
+                    mj_core::relay::RelayCommandOutcome::Prompt {
+                        stop_reason: "end_turn".into(),
+                        usage: None,
+                        diagnostic: None,
+                        work_facts: None,
+                    },
+                )
+                .unwrap()
+        });
     }
 
     async fn call(endpoint: &SubagentEndpoint, request: SubagentToolRequest) -> serde_json::Value {
@@ -8890,7 +8928,10 @@ mod local_handback_retry_tests {
         finish_turn(&relay, "turn-1-prompt");
         let retried = call(&endpoint, handback_request("report-1", "done")).await;
         assert_eq!(reply_json(&retried), reply_json(&first));
-        assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+        assert_eq!(
+            relay.read(|relay| relay.recorded_handbacks().len()).await,
+            1
+        );
     }
 
     /// A handback that already fell through to the daemon queue keeps that
@@ -8900,14 +8941,15 @@ mod local_handback_retry_tests {
         let pair = WorkerPair::new(INSTANCE);
         let (endpoint, relay) = child_endpoint(&pair);
         start_turn(&relay, "turn-1-prompt");
-        {
-            let mut owner = relay.lock().unwrap();
-            submit_relay(
-                &mut owner,
-                "review-open-turn",
-                crate::relay::RelayCommand::SetReviewOpen { open: true },
-            );
-        }
+        relay
+            .write(move |owner| {
+                submit_relay(
+                    owner,
+                    "review-open-turn",
+                    crate::relay::RelayCommand::SetReviewOpen { open: true },
+                );
+            })
+            .await;
         {
             use tokio::io::AsyncWriteExt;
             let (client, server) = UnixStream::pair().unwrap();
@@ -8929,14 +8971,15 @@ mod local_handback_retry_tests {
             }
             served.abort();
         }
-        {
-            let mut owner = relay.lock().unwrap();
-            submit_relay(
-                &mut owner,
-                "review-closed-turn",
-                crate::relay::RelayCommand::SetReviewOpen { open: false },
-            );
-        }
+        relay
+            .write(move |owner| {
+                submit_relay(
+                    owner,
+                    "review-closed-turn",
+                    crate::relay::RelayCommand::SetReviewOpen { open: false },
+                );
+            })
+            .await;
         // Retry the same request id while its queued copy waits for the daemon.
         use tokio::io::AsyncWriteExt;
         let (client, server) = UnixStream::pair().unwrap();
@@ -8962,7 +9005,11 @@ mod local_handback_retry_tests {
                 .any(|result| result.request_id == "report-1"),
             "a queued handback retry must not be answered locally"
         );
-        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
+        assert!(
+            relay
+                .read(|relay| relay.recorded_handbacks().is_empty())
+                .await
+        );
     }
 
     /// The review-open decision and the journal submit happen under one relay
@@ -8984,15 +9031,14 @@ mod local_handback_retry_tests {
             crate::relay::LocalHandbackRecord::ReviewOpen,
             "a pending review request prevents the record"
         );
-        assert!(relay.lock().unwrap().recorded_handbacks().is_empty());
-        {
-            let mut owner = relay.lock().unwrap();
+        assert!(relay.read_blocking(|relay| relay.recorded_handbacks().is_empty()));
+        relay.write_blocking(move |owner| {
             submit_relay(
-                &mut owner,
+                owner,
                 "review-open-turn",
                 crate::relay::RelayCommand::SetReviewOpen { open: true },
             );
-        }
+        });
         assert_eq!(
             relay
                 .record_local_handback("local-handback-review", handback(), || false)
@@ -9000,14 +9046,13 @@ mod local_handback_retry_tests {
             crate::relay::LocalHandbackRecord::ReviewOpen,
             "the relay's own review_open prevents the record"
         );
-        {
-            let mut owner = relay.lock().unwrap();
+        relay.write_blocking(move |owner| {
             submit_relay(
-                &mut owner,
+                owner,
                 "review-closed-turn",
                 crate::relay::RelayCommand::SetReviewOpen { open: false },
             );
-        }
+        });
         assert_eq!(
             relay
                 .record_local_handback("local-handback-review", handback(), || false)
@@ -9020,7 +9065,10 @@ mod local_handback_retry_tests {
                 .unwrap(),
             crate::relay::LocalHandbackRecord::AlreadyDelivered
         );
-        assert_eq!(relay.lock().unwrap().recorded_handbacks().len(), 1);
+        assert_eq!(
+            relay.read_blocking(|relay| relay.recorded_handbacks().len()),
+            1
+        );
     }
 }
 
@@ -9046,10 +9094,12 @@ mod local_handback_receipt_tests {
     }
 
     fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
-        let mut owner = relay.lock().unwrap();
-        submit_relay(&mut owner, command_id, prompt("do the work"));
-        owner.claim_pending_commands(true).unwrap();
-        assert!(owner.originating_command_id().is_some());
+        let command_id = command_id.to_owned();
+        relay.write_blocking(move |owner| {
+            submit_relay(owner, &command_id, prompt("do the work"));
+            owner.claim_pending_commands(true).unwrap();
+            assert!(owner.originating_command_id().is_some());
+        });
     }
 
     async fn request(
@@ -9242,53 +9292,61 @@ mod colocated_lifecycle_tests {
     }
 
     fn start_turn(relay: &Arc<RelayCell>, command_id: &str) {
-        let mut owner = relay.lock().unwrap();
-        submit_relay(&mut owner, command_id, prompt("do the work"));
-        owner.claim_pending_commands(true).unwrap();
-        assert_eq!(owner.originating_command_id().as_deref(), Some(command_id));
+        let command_id = command_id.to_owned();
+        relay.write_blocking(move |owner| {
+            submit_relay(owner, &command_id, prompt("do the work"));
+            owner.claim_pending_commands(true).unwrap();
+            assert_eq!(
+                owner.originating_command_id().as_deref(),
+                Some(command_id.as_str())
+            );
+        });
     }
 
     fn finish_turn(
         relay: &Arc<RelayCell>,
         command_id: &str,
     ) -> crate::relay::ReportableLocalFinish {
-        let mut owner = relay.lock().unwrap();
-        owner
-            .record_command_completed(
-                command_id,
-                RelayCommandOutcome::Prompt {
-                    stop_reason: "end_turn".into(),
-                    usage: None,
-                    diagnostic: None,
-                    work_facts: None,
-                },
-            )
-            .unwrap();
-        owner
-            .take_reportable_local_finish()
-            .expect("a clean handback turn reports locally")
+        let command_id = command_id.to_owned();
+        relay.write_blocking(move |owner| {
+            owner
+                .record_command_completed(
+                    &command_id,
+                    RelayCommandOutcome::Prompt {
+                        stop_reason: "end_turn".into(),
+                        usage: None,
+                        diagnostic: None,
+                        work_facts: None,
+                    },
+                )
+                .unwrap();
+            owner
+                .take_reportable_local_finish()
+                .expect("a clean handback turn reports locally")
+        })
     }
 
     fn finished_reports(relay: &Arc<RelayCell>) -> Vec<mj_core::mailbox::SubagentFinishedReport> {
-        relay
-            .lock()
-            .unwrap()
-            .pending_mailbox_events()
-            .iter()
-            .filter_map(|event| match &event.body {
-                MailboxEventBody::SubagentFinished { report } => Some(report.as_ref().clone()),
-                _ => None,
-            })
-            .collect()
+        relay.read_blocking(|relay| {
+            relay
+                .pending_mailbox_events()
+                .iter()
+                .filter_map(|event| match &event.body {
+                    MailboxEventBody::SubagentFinished { report } => Some(report.as_ref().clone()),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     fn pending_key(relay: &Arc<RelayCell>, key: &str) -> bool {
-        relay
-            .lock()
-            .unwrap()
-            .pending_mailbox_events()
-            .iter()
-            .any(|event| event.key == key)
+        let key = key.to_owned();
+        relay.read_blocking(move |relay| {
+            relay
+                .pending_mailbox_events()
+                .iter()
+                .any(|event| event.key == key)
+        })
     }
 
     async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -9459,12 +9517,12 @@ mod colocated_lifecycle_tests {
         assert_eq!(reports[0].output.as_deref(), Some("turn one done"));
         assert_eq!(reports[0].state, "completed");
         wait_until("the child records the parent's acceptance ordinal", || {
-            child_relay
-                .lock()
-                .unwrap()
-                .locally_reported_finishes()
-                .iter()
-                .any(|receipt| receipt.parent_accepted_ordinal.is_some())
+            child_relay.read_blocking(|relay| {
+                relay
+                    .locally_reported_finishes()
+                    .iter()
+                    .any(|receipt| receipt.parent_accepted_ordinal.is_some())
+            })
         })
         .await;
 
@@ -9574,25 +9632,28 @@ mod colocated_lifecycle_tests {
             true,
             &parent_relay,
             &wake,
-        );
+        )
+        .await;
         super::super::unix::daemon_queue_resumed(
             &Some(parent_presence.clone()),
             Some(connection.connection_id()),
             false,
             &parent_relay,
             &wake,
-        );
+        )
+        .await;
         assert!(!notice_file.exists());
         assert!(wake_events.try_recv().is_ok());
-        let returned = {
-            let owner = parent_relay.lock().unwrap();
-            owner
-                .pending_mailbox_events()
-                .iter()
-                .filter(|event| event.key.starts_with("daemon-returned-"))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let returned = parent_relay
+            .read(|owner| {
+                owner
+                    .pending_mailbox_events()
+                    .iter()
+                    .filter(|event| event.key.starts_with("daemon-returned-"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .await;
         assert_eq!(returned.len(), 1, "one coalesced wake");
         let MailboxEventBody::PlainText { text } = &returned[0].body else {
             panic!("the return wake is plain text");
@@ -9677,7 +9738,8 @@ mod colocated_lifecycle_tests {
             true,
             &relay,
             &wake,
-        );
+        )
+        .await;
         assert!(wake_events.try_recv().is_ok());
         assert!(!notice_file.exists());
 
@@ -9784,19 +9846,21 @@ mod colocated_lifecycle_tests {
         let payload = reply_payload(&reply);
         assert_eq!(payload["status"], "accepted", "{payload}");
         assert_eq!(payload["event_key"], "subagent-message-message-2");
-        let child = child_relay.lock().unwrap();
-        let keys = child
-            .pending_mailbox_events()
-            .iter()
-            .skip_while(|event| event.key != "subagent-message-message-1")
-            .map(|event| event.key.clone())
-            .collect::<Vec<_>>();
+        let keys = child_relay
+            .read(|child| {
+                child
+                    .pending_mailbox_events()
+                    .iter()
+                    .skip_while(|event| event.key != "subagent-message-message-1")
+                    .map(|event| event.key.clone())
+                    .collect::<Vec<_>>()
+            })
+            .await;
         assert_eq!(
             keys,
             ["subagent-message-message-1", "subagent-message-message-2"],
             "message-2 is accepted strictly after its predecessor"
         );
-        drop(child);
         child_server.abort();
     }
 }

@@ -906,9 +906,10 @@ where
                 let spawned = async {
                     if let Some(owner) = owner.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))? {
                         registered = true;
-                        owner.lock().expect("relay state lock poisoned").agent_terminal_started(mj_core::relay::ActiveAgentTerminal {
+                        let terminal = mj_core::relay::ActiveAgentTerminal {
                             terminal_id: terminal_id.clone(), command: command.clone(), started_at_ms,
-                        })?;
+                        };
+                        owner.write(move |relay| relay.agent_terminal_started(terminal)).await?;
                     }
                     create_events.send(RuntimeEvent::TerminalStarted {
                         terminal_id: terminal_id.clone(), command, started_at_ms,
@@ -931,7 +932,8 @@ where
                             create_events.send(RuntimeEvent::TerminalStartFailed { terminal_id: terminal_id.clone() }).await.is_ok()
                         } else { false };
                         let error = if registered && !failure_queued && let Ok(Some(owner)) = &owner {
-                            match owner.lock().expect("relay state lock poisoned").agent_terminal_closed(&terminal_id) {
+                            let cleanup_id = terminal_id.clone();
+                            match owner.write(move |relay| relay.agent_terminal_closed(&cleanup_id)).await {
                                 Ok(()) => error,
                                 Err(cleanup) => error.context(format!("could not withdraw failed terminal inventory: {cleanup:#}")),
                             }

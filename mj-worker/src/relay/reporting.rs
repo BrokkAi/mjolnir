@@ -427,8 +427,7 @@ impl RelayCell {
     /// Whether the worker's relay currently considers a review open.
     #[cfg(unix)]
     pub(crate) fn review_open(&self) -> bool {
-        self.observe()
-            .map(|relay| relay.review_open())
+        self.try_read_blocking(|relay| relay.review_open())
             .unwrap_or(true)
     }
 
@@ -445,26 +444,28 @@ impl RelayCell {
         &self,
         command_id: &str,
         handback: mj_core::subagent::SubagentHandback,
-        pending_review_requests: impl FnOnce() -> bool,
+        pending_review_requests: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<LocalHandbackRecord> {
-        let mut relay = self.lock().expect("relay state lock poisoned");
-        if relay.snapshot.review_open || pending_review_requests() {
-            return Ok(LocalHandbackRecord::ReviewOpen);
-        }
-        if relay.snapshot.recorded_handbacks.iter().any(|existing| {
-            mj_core::subagent::report_answers(&existing.command_id, &handback.command_id)
-        }) {
-            return Ok(LocalHandbackRecord::AlreadyDelivered);
-        }
-        relay
-            .submit_command(
-                command_id,
-                RelayCommand::RecordLocalHandback {
-                    handback: handback.clone(),
-                },
-            )?
-            .map_err(|error| anyhow!("record local handback: {error:?}"))?;
-        Ok(LocalHandbackRecord::Recorded)
+        let command_id = command_id.to_owned();
+        self.write_blocking(move |relay| {
+            if relay.snapshot.review_open || pending_review_requests() {
+                return Ok(LocalHandbackRecord::ReviewOpen);
+            }
+            if relay.snapshot.recorded_handbacks.iter().any(|existing| {
+                mj_core::subagent::report_answers(&existing.command_id, &handback.command_id)
+            }) {
+                return Ok(LocalHandbackRecord::AlreadyDelivered);
+            }
+            relay
+                .submit_command(
+                    &command_id,
+                    RelayCommand::RecordLocalHandback {
+                        handback: handback.clone(),
+                    },
+                )?
+                .map_err(|error| anyhow!("record local handback: {error:?}"))?;
+            Ok(LocalHandbackRecord::Recorded)
+        })
     }
 
     /// Durably record that this worker delivered a completed turn's report
@@ -475,19 +476,21 @@ impl RelayCell {
         command_id: &str,
         receipt: mj_core::subagent::LocalFinishReceipt,
     ) -> Result<()> {
-        let mut relay = self.lock().expect("relay state lock poisoned");
-        if relay
-            .snapshot
-            .locally_reported_finishes
-            .iter()
-            .any(|existing| existing.completed_ordinal == receipt.completed_ordinal)
-        {
-            return Ok(());
-        }
-        relay
-            .submit_command(command_id, RelayCommand::RecordLocalFinish { receipt })?
-            .map_err(|error| anyhow!("record local finish: {error:?}"))?;
-        Ok(())
+        let command_id = command_id.to_owned();
+        self.write_blocking(move |relay| {
+            if relay
+                .snapshot
+                .locally_reported_finishes
+                .iter()
+                .any(|existing| existing.completed_ordinal == receipt.completed_ordinal)
+            {
+                return Ok(());
+            }
+            relay
+                .submit_command(&command_id, RelayCommand::RecordLocalFinish { receipt })?
+                .map_err(|error| anyhow!("record local finish: {error:?}"))?;
+            Ok(())
+        })
     }
 }
 

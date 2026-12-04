@@ -390,14 +390,8 @@ impl Install {
              Until Mjolnir sends a second message saying the install finished, commands that need those tools may wait, fail, \
              or run a different version the image already has, so hold off on builds and tests that depend on them."
         );
-        relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .deliver_agent_message(
-                MESSAGE_SOURCE,
-                &format!("project-tools-{}-started", self.launch_ms),
-                text,
-            )
+        let key = format!("project-tools-{}-started", self.launch_ms);
+        relay.write_blocking(move |relay| relay.deliver_agent_message(MESSAGE_SOURCE, &key, text))
     }
 
     /// Run the installation with no deadline, then tell the agent the result.
@@ -428,20 +422,27 @@ impl Install {
                 log_path.display()
             )
         };
-        let mut relay = relay.lock().expect("relay state lock poisoned");
-        for message in notices {
-            if let Err(error) = relay.record_observation(RelayObservation::Notice { message }) {
-                tracing::warn!(%error, "record project tools failure notice");
-            }
-        }
-        if let Err(error) = relay.deliver_agent_message(MESSAGE_SOURCE, &key, text.clone()) {
-            // The agent cannot be told, so the user is.
-            tracing::warn!(%error, "queue project tools result for the agent");
-            if let Err(error) = relay.record_observation(RelayObservation::Notice { message: text })
-            {
-                tracing::warn!(%error, "record project tools result notice");
-            }
-        }
+        relay
+            .write(move |relay| {
+                for message in notices {
+                    if let Err(error) =
+                        relay.record_observation(RelayObservation::Notice { message })
+                    {
+                        tracing::warn!(%error, "record project tools failure notice");
+                    }
+                }
+                if let Err(error) = relay.deliver_agent_message(MESSAGE_SOURCE, &key, text.clone())
+                {
+                    // The agent cannot be told, so the user is.
+                    tracing::warn!(%error, "queue project tools result for the agent");
+                    if let Err(error) =
+                        relay.record_observation(RelayObservation::Notice { message: text })
+                    {
+                        tracing::warn!(%error, "record project tools result notice");
+                    }
+                }
+            })
+            .await;
     }
 
     async fn install(&mut self, worker_root: &Path) -> Result<(Vec<String>, Vec<String>)> {

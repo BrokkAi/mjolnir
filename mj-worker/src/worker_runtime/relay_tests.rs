@@ -1379,14 +1379,16 @@ async fn credential_exchange_stays_on_the_connection_and_out_of_relay_state() {
     assert!(!login_path.exists());
 
     {
-        let relay = relay.lock().unwrap();
-        assert_eq!(relay.latest_ordinal(), 0);
-        assert!(
-            relay
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .is_empty()
-        );
+        let (latest_ordinal, events) = relay
+            .read(|relay| {
+                (
+                    relay.latest_ordinal(),
+                    relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap(),
+                )
+            })
+            .await;
+        assert_eq!(latest_ordinal, 0);
+        assert!(events.is_empty());
         let persisted = std::fs::read_to_string(relay_root.join("relay-state.json")).unwrap();
         assert!(!persisted.contains(&request.request_id));
         assert!(!persisted.contains("aws-initial"));
@@ -1796,18 +1798,19 @@ fn elicitation_request() -> CommandRequest {
 /// parked on a command send stops draining runtime events, so this stays
 /// false forever once that happens.
 fn recorded_warning(relay: &Arc<RelayCell>, message: &str) -> bool {
-    relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap()
-        .iter()
-        .any(|event| {
-            matches!(
-                &event.observation,
-                RelayObservation::Warning { message: recorded } if recorded == message
-            )
-        })
+    let message = message.to_owned();
+    relay.read_blocking(move |relay| {
+        relay
+            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+            .unwrap()
+            .iter()
+            .any(|event| {
+                matches!(
+                    &event.observation,
+                    RelayObservation::Warning { message: recorded } if *recorded == message
+                )
+            })
+    })
 }
 
 async fn next_command(commands: &mut mpsc::Receiver<CommandRequest>) -> CommandRequest {
@@ -1896,16 +1899,18 @@ async fn authentication_recovery_handles_both_orders_of_install_and_failure() {
         };
         if !install_first {
             events.send(failed.clone()).await.unwrap();
-            wait_until(
-                || {
+            wait_until_async(
+                || async {
                     relay
-                        .lock()
-                        .unwrap()
-                        .operational_state()
-                        .continuation
-                        .completed_command_id
-                        .as_deref()
-                        == Some("user-request")
+                        .read(move |relay| {
+                            relay
+                                .operational_state()
+                                .continuation
+                                .completed_command_id
+                                .as_deref()
+                                == Some("user-request")
+                        })
+                        .await
                 },
                 "failure was not recorded",
             )
@@ -1943,10 +1948,14 @@ async fn authentication_recovery_handles_both_orders_of_install_and_failure() {
         if install_first {
             // A startup sample that predates the push cannot overwrite the
             // identity published with the successful install.
-            relay.lock().unwrap().login_identity.observe(
-                initial_revision,
-                Some(mj_core::credentials::credential_fingerprint(b"old-access")),
-            );
+            relay
+                .write(move |relay| {
+                    relay.login_identity.observe(
+                        initial_revision,
+                        Some(mj_core::credentials::credential_fingerprint(b"old-access")),
+                    )
+                })
+                .await;
             events.send(failed).await.unwrap();
         }
         let CommandRequest::Prompt {
@@ -1965,13 +1974,9 @@ async fn authentication_recovery_handles_both_orders_of_install_and_failure() {
         assert_eq!(retry, expected);
         assert_eq!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .continuation
-                .user_command_id
-                .as_deref(),
-            Some("user-request")
+                .read(move |relay| relay.operational_state().continuation.user_command_id)
+                .await,
+            Some("user-request".into())
         );
         // Repeated delivery cannot queue another recovery while the first runs.
         delegation_exchange(
@@ -2080,6 +2085,52 @@ async fn wait_until(mut condition: impl FnMut() -> bool, blocked: &str) {
     }
 }
 
+async fn wait_until_async<F, Fut>(mut condition: F, blocked: &str)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !condition().await {
+        assert!(std::time::Instant::now() < deadline, "{blocked}");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+}
+
+struct RelayTestSnapshot {
+    operational: mj_core::relay::RelayOperationalState,
+    turn_in_progress: bool,
+    events: Vec<mj_core::relay::RelayEvent>,
+}
+
+impl RelayTestSnapshot {
+    fn operational_state(&self) -> &mj_core::relay::RelayOperationalState {
+        &self.operational
+    }
+
+    fn turn_in_progress(&self) -> bool {
+        self.turn_in_progress
+    }
+
+    fn events_after<D>(
+        &self,
+        _ordinal: u64,
+        _digest: D,
+    ) -> Result<&Vec<mj_core::relay::RelayEvent>, ()> {
+        Ok(&self.events)
+    }
+}
+
+async fn relay_test_snapshot(relay: &Arc<RelayCell>) -> RelayTestSnapshot {
+    relay
+        .read(|relay| RelayTestSnapshot {
+            operational: relay.operational_state(),
+            turn_in_progress: relay.turn_in_progress(),
+            events: relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap(),
+        })
+        .await
+}
+
 fn assert_prompt(command: CommandRequest, expected_id: &str, expected_text: &str) {
     let CommandRequest::Prompt { request_id, prompt } = command else {
         panic!("expected ACP prompt command");
@@ -2159,7 +2210,11 @@ async fn kimi_diagnostic_is_enriched_before_durable_completion() {
         .await
         .unwrap();
     unix::record_runtime_event(&relay, &mut BTreeMap::new(), event).unwrap();
-    assert!(relay.lock().unwrap().capacity_retry_deadline().is_none());
+    assert!(
+        relay
+            .read(move |relay| relay.capacity_retry_deadline().is_none())
+            .await
+    );
     drop(relay);
     let reopened = DurableRelay::open(&root, SESSION_ID, "1.0.0").unwrap();
     let events = reopened
@@ -2460,12 +2515,10 @@ async fn kimi_native_task_level_blocks_replacement_until_termination() {
         SessionUpdate::ToolCall(call)
     };
     relay
-        .lock()
-        .unwrap()
-        .record_session_update(task_query())
-        .unwrap();
+        .write(move |relay| relay.record_session_update(task_query()).unwrap())
+        .await;
 
-    let running = relay.lock().unwrap().operational_state();
+    let running = relay.read(move |relay| relay.operational_state()).await;
     assert!(running.background_commands.is_empty());
     assert_eq!(running.native_agent_count, 1);
     assert!(!running.safe_to_replace(HarnessKind::Kimi));
@@ -2493,11 +2546,9 @@ async fn kimi_native_task_level_blocks_replacement_until_termination() {
 
     // A delayed query response must not resurrect a terminated native task.
     relay
-        .lock()
-        .unwrap()
-        .record_session_update(task_query())
-        .unwrap();
-    let finished = relay.lock().unwrap().operational_state();
+        .write(move |relay| relay.record_session_update(task_query()).unwrap())
+        .await;
+    let finished = relay.read(move |relay| relay.operational_state()).await;
     assert!(finished.background_commands.is_empty());
     assert_eq!(finished.native_agent_count, 0);
     assert!(finished.safe_to_replace(HarnessKind::Kimi));
@@ -2636,17 +2687,14 @@ async fn kimi_native_wire_turn_opens_and_settles_the_relay_turn() {
     let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .harness_turn
-            .is_none()
+            .read(move |relay| relay.operational_state().harness_turn.is_none())
+            .await
     );
 
     append_kimi_wire(&wire, &[kimi_wire_notification_turn(1, 1_000)]);
     monitor.refresh(&relay, true).await.unwrap();
     {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         assert!(
             state.operational_state().harness_turn.is_some(),
             "the driverless wire turn opens a harness turn"
@@ -2668,7 +2716,7 @@ async fn kimi_native_wire_turn_opens_and_settles_the_relay_turn() {
 
     append_kimi_wire(&wire, &[kimi_wire_turn_end(1, false, 1_100)]);
     monitor.refresh(&relay, true).await.unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(state.operational_state().harness_turn.is_none());
     assert_eq!(
         state.operational_state().execution,
@@ -2705,7 +2753,7 @@ async fn kimi_native_wire_failure_settles_with_the_error_stop_reason() {
     monitor.refresh(&relay, true).await.unwrap();
     append_kimi_wire(&wire, &[kimi_wire_turn_end(1, true, 1_100)]);
     monitor.refresh(&relay, true).await.unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(state.operational_state().harness_turn.is_none());
     let events = state.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
     assert!(events.iter().any(|event| matches!(
@@ -2731,7 +2779,7 @@ async fn kimi_native_wire_replacement_batch_settles_then_opens_in_order() {
     append_kimi_wire(&wire, &[kimi_wire_notification_turn(1, 1_000)]);
     monitor.refresh(&relay, true).await.unwrap();
     let first = {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         state
             .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
             .unwrap()
@@ -2746,11 +2794,9 @@ async fn kimi_native_wire_replacement_batch_settles_then_opens_in_order() {
             .next_back()
             .expect("the notification turn started")
     };
-    submit(
-        &mut relay.lock().unwrap(),
-        "queued-followup",
-        prompt("next"),
-    );
+    relay
+        .write(move |relay| submit(relay, "queued-followup", prompt("next")))
+        .await;
 
     // One append batch: Kimi's notification turn ends and the deferred
     // mailbox-wake input opens a normal turn of its own.
@@ -2762,7 +2808,7 @@ async fn kimi_native_wire_replacement_batch_settles_then_opens_in_order() {
         ],
     );
     monitor.refresh(&relay, true).await.unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     let events = state.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
     let settled_ordinal = events
         .iter()
@@ -2794,16 +2840,17 @@ async fn kimi_native_wire_replacement_batch_settles_then_opens_in_order() {
     assert!(state.turn_in_progress());
     drop(state);
     assert_eq!(
-        relay.lock().unwrap().operational_state().queued_prompts[0].command_id,
+        relay
+            .read(move |relay| relay.operational_state().queued_prompts[0]
+                .command_id
+                .clone())
+            .await,
         "queued-followup"
     );
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .claim_pending_commands(true)
-            .unwrap()
-            .is_empty(),
+            .write(move |relay| relay.claim_pending_commands(true).unwrap().is_empty())
+            .await,
         "queued work must wait for the deferred turn to settle"
     );
 }
@@ -2838,11 +2885,8 @@ async fn kimi_native_prompt_boundary_holds_the_wire_successor() {
         .unwrap();
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .harness_turn
-            .is_none()
+            .read(move |relay| relay.operational_state().harness_turn.is_none())
+            .await
     );
     // The prompt's turn ends and Kimi's successor opens before the ACP response.
     append_kimi_wire(
@@ -2862,7 +2906,7 @@ async fn kimi_native_prompt_boundary_holds_the_wire_successor() {
         .await
         .unwrap();
     {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         assert!(
             state.operational_state().harness_turn.is_none(),
             "the successor stays held until the prompt boundary"
@@ -2880,7 +2924,7 @@ async fn kimi_native_prompt_boundary_holds_the_wire_successor() {
         );
     }
     unix::record_runtime_event(&relay, &mut BTreeMap::new(), event).unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(
         state.operational_state().harness_turn.is_some(),
         "the held successor opens after Completion"
@@ -2969,7 +3013,7 @@ async fn kimi_native_wire_task_that_starts_and_ends_between_scans_arms_the_gap()
     );
     monitor.refresh(&relay, true).await.unwrap();
     {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         assert!(state.operational_state().background_commands.is_empty());
         assert!(
             state.operational_state().task_settled_at_ms.is_some(),
@@ -2983,7 +3027,7 @@ async fn kimi_native_wire_task_that_starts_and_ends_between_scans_arms_the_gap()
         &[kimi_wire_notification_turn_for("bash-one-scan", 1, 1_002)],
     );
     monitor.refresh(&relay, true).await.unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(
         state.operational_state().harness_turn.is_some(),
         "the matching notification turn opens"
@@ -3023,7 +3067,7 @@ async fn kimi_native_wire_split_started_then_origin_is_held() {
         .await
         .unwrap();
     {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         assert!(state.operational_state().harness_turn.is_none());
         assert!(
             !state
@@ -3046,7 +3090,7 @@ async fn kimi_native_wire_split_started_then_origin_is_held() {
         .await
         .unwrap();
     {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         assert!(state.operational_state().harness_turn.is_none());
         assert!(
             !state
@@ -3069,7 +3113,7 @@ async fn kimi_native_wire_split_started_then_origin_is_held() {
         .await
         .unwrap();
     unix::record_runtime_event(&relay, &mut BTreeMap::new(), event).unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(
         state.operational_state().harness_turn.is_some(),
         "the split notification turn opens after the boundary"
@@ -3126,7 +3170,7 @@ async fn kimi_native_first_scan_holds_an_already_open_notification_turn() {
         .await
         .unwrap();
     {
-        let state = relay.lock().unwrap();
+        let state = relay_test_snapshot(&relay).await;
         assert!(state.operational_state().harness_turn.is_none());
         assert!(
             !state
@@ -3149,7 +3193,7 @@ async fn kimi_native_first_scan_holds_an_already_open_notification_turn() {
         .await
         .unwrap();
     unix::record_runtime_event(&relay, &mut BTreeMap::new(), event).unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(
         state.operational_state().harness_turn.is_some(),
         "the first-scan baseline successor opens after the boundary"
@@ -3208,11 +3252,8 @@ async fn kimi_native_termination_and_opener_in_one_scan_leave_no_idle_gap() {
     let mut monitor = flush_kimi_startup_turns(monitor, &relay).await;
     assert_eq!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .background_commands
-            .len(),
+            .read(move |relay| relay.operational_state().background_commands.len())
+            .await,
         1
     );
 
@@ -3236,14 +3277,16 @@ async fn kimi_native_termination_and_opener_in_one_scan_leave_no_idle_gap() {
         ],
     );
     monitor.refresh(&relay, true).await.unwrap();
-    let state = relay.lock().unwrap();
+    let state = relay_test_snapshot(&relay).await;
     assert!(
         state.operational_state().harness_turn.is_some(),
         "the notification turn is open when the tasks report empty"
     );
     assert!(state.operational_state().background_commands.is_empty());
     assert!(
-        state.activity_facts().task_settled_at_ms.is_none(),
+        relay
+            .read(|state| state.activity_facts().task_settled_at_ms.is_none())
+            .await,
         "the open turn covers the terminated task, so no imminent window is needed"
     );
     assert_eq!(
@@ -3318,7 +3361,9 @@ async fn kimi_native_task_monitor_follows_newest_session_index_wire() {
     let mut monitor = unix::KimiTaskMonitor::new(Ok(home.clone()));
     monitor.attach(SESSION_ID.into(), &relay).await.unwrap();
     assert_eq!(
-        relay.lock().unwrap().operational_state().native_agent_count,
+        relay
+            .read(move |relay| relay.operational_state().native_agent_count)
+            .await,
         1
     );
 
@@ -3333,7 +3378,7 @@ async fn kimi_native_task_monitor_follows_newest_session_index_wire() {
     .unwrap();
     monitor.refresh(&relay, true).await.unwrap();
 
-    let state = relay.lock().unwrap().operational_state();
+    let state = relay.read(move |relay| relay.operational_state()).await;
     assert!(state.background_commands.is_empty());
     assert_eq!(state.native_agent_count, 2);
 }
@@ -3392,7 +3437,7 @@ async fn kimi_native_task_monitor_retains_tasks_and_deduplicates_failure_warning
     std::fs::remove_file(home.join("session_index.jsonl")).unwrap();
 
     monitor.refresh(&relay, true).await.unwrap();
-    let after_failure = relay.lock().unwrap().operational_state();
+    let after_failure = relay.read(move |relay| relay.operational_state()).await;
     assert!(after_failure.background_commands.is_empty());
     assert_eq!(after_failure.native_agent_count, 1);
     assert_eq!(after_failure.background_work_known, Some(false));
@@ -3400,19 +3445,21 @@ async fn kimi_native_task_monitor_retains_tasks_and_deduplicates_failure_warning
 
     monitor.refresh(&relay, true).await.unwrap();
     let warning_count = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap()
-        .iter()
-        .filter(|event| {
-            matches!(
-                &event.observation,
-                RelayObservation::Warning { message }
-                    if message.starts_with("Kimi background task tracking is unavailable;")
-            )
+        .read(move |relay| {
+            relay
+                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                .unwrap()
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        &event.observation,
+                        RelayObservation::Warning { message }
+                            if message.starts_with("Kimi background task tracking is unavailable;")
+                    )
+                })
+                .count()
         })
-        .count();
+        .await;
     assert_eq!(warning_count, 1);
 }
 
@@ -3458,13 +3505,13 @@ async fn offline_prompt_queue_runs_serially_without_a_controller() {
     assert_prompt(second, "prompt-2", "second");
     assert_eq!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .active_prompt
-            .as_ref()
-            .map(|prompt| prompt.command_id.as_str()),
-        Some("prompt-2")
+            .read(move |relay| relay
+                .operational_state()
+                .active_prompt
+                .as_ref()
+                .map(|prompt| prompt.command_id.clone()))
+            .await,
+        Some("prompt-2".into())
     );
 
     event_tx
@@ -3501,19 +3548,21 @@ async fn config_during_a_prompt_waits_but_cancel_dispatches_immediately() {
         .unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "active-prompt", "running");
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "config-while-running",
-        RelayCommand::SetConfig {
-            key: "model".into(),
-            value: "later".into(),
-        },
-    );
-    submit(
-        &mut relay.lock().unwrap(),
-        "cancel-while-running",
-        RelayCommand::Cancel,
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "config-while-running",
+                RelayCommand::SetConfig {
+                    key: "model".into(),
+                    value: "later".into(),
+                },
+            )
+        })
+        .await;
+    relay
+        .write(move |relay| submit(relay, "cancel-while-running", RelayCommand::Cancel))
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(matches!(
         tokio::time::timeout(std::time::Duration::from_secs(1), command_rx.recv())
@@ -3585,24 +3634,24 @@ async fn cancel_turn_interrupts_a_running_prompt_without_steering_or_cutting_a_c
         .unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "active-prompt", "running");
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "pending-checkpoint",
-        RelayCommand::BeginCheckpoint {
-            reason: None,
-            preserves_uncertain_steering: false,
-        },
-    );
-    submit(
-        &mut relay.lock().unwrap(),
-        "queued-prompt",
-        prompt("leave queued"),
-    );
-    submit(
-        &mut relay.lock().unwrap(),
-        "cancel-turn",
-        RelayCommand::CancelTurn,
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "pending-checkpoint",
+                RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false,
+                },
+            )
+        })
+        .await;
+    relay
+        .write(move |relay| submit(relay, "queued-prompt", prompt("leave queued")))
+        .await;
+    relay
+        .write(move |relay| submit(relay, "cancel-turn", RelayCommand::CancelTurn))
+        .await;
     wake_tx.try_send(()).unwrap();
 
     assert!(matches!(
@@ -3617,23 +3666,27 @@ async fn cancel_turn_interrupts_a_running_prompt_without_steering_or_cutting_a_c
             request_id: "cancel-turn".into(),
         })
         .unwrap();
-    wait_until(
-        || {
-            let relay = relay.lock().unwrap();
-            let state = relay.operational_state();
-            let cancel_completed = relay
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .iter()
-                .any(|event| {
-                    matches!(
-                        &event.observation,
-                        RelayObservation::CommandCompleted {
-                            command_id,
-                            outcome: mj_core::relay::RelayCommandOutcome::Cancelled,
-                         ..} if command_id == "cancel-turn"
-                    )
-                });
+    wait_until_async(
+        || async {
+            let (state, cancel_completed) = relay
+                .read(|relay| {
+                    let state = relay.operational_state();
+                    let cancel_completed = relay
+                        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                        .unwrap()
+                        .iter()
+                        .any(|event| {
+                            matches!(
+                                &event.observation,
+                                RelayObservation::CommandCompleted {
+                                    command_id,
+                                    outcome: mj_core::relay::RelayCommandOutcome::Cancelled,
+                                 ..} if command_id == "cancel-turn"
+                            )
+                        });
+                    (state, cancel_completed)
+                })
+                .await;
             cancel_completed
                 && state.active_prompt.is_some()
                 && state
@@ -3660,12 +3713,12 @@ async fn cancel_turn_interrupts_a_running_prompt_without_steering_or_cutting_a_c
     .await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .queued_prompts
-            .iter()
-            .any(|queued| queued.command_id == "queued-prompt")
+            .read(move |relay| relay
+                .operational_state()
+                .queued_prompts
+                .iter()
+                .any(|queued| queued.command_id == "queued-prompt"))
+            .await
     );
 
     event_tx.send(RuntimeEvent::Stopped).unwrap();
@@ -3965,14 +4018,15 @@ async fn out_of_band_sends_cannot_steal_reserved_dispatch_capacity() {
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let holder_relay = relay.clone();
     let holder = mj_core::runtime::spawn_blocking(move || {
-        let mut held = holder_relay.lock().expect("relay state lock poisoned");
-        submit(&mut held, "prompt-batched", prompt("second turn"));
-        submit(&mut held, "cancel-batched", RelayCommand::Cancel);
-        claiming_tx
-            .send(())
-            .expect("the test stopped waiting for the claim");
-        // Dropping the sender on a failed assertion also releases the lock.
-        let _ = release_rx.blocking_recv();
+        holder_relay.write_blocking(move |held| {
+            submit(held, "prompt-batched", prompt("second turn"));
+            submit(held, "cancel-batched", RelayCommand::Cancel);
+            claiming_tx
+                .send(())
+                .expect("the test stopped waiting for the claim");
+            // Dropping the sender on a failed assertion also releases the writer.
+            let _ = release_rx.blocking_recv();
+        });
     });
     claiming_rx.await.unwrap();
     let dispatch = mj_core::runtime::spawn_blocking(move || {
@@ -4117,13 +4171,15 @@ async fn a_selector_hel_applied_for_itself_is_durable_without_a_relay_command() 
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .config
-            .get("model")
-            .map(String::as_str)
-            != Some("recovered")
+            .read(move |relay| {
+                relay
+                    .operational_state()
+                    .config
+                    .get("model")
+                    .map(String::as_str)
+                    != Some("recovered")
+            })
+            .await
         {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -4235,10 +4291,8 @@ async fn rejected_prompt_is_durable_and_does_not_stall_the_queue() {
         .unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-2", "second");
     let observations = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap())
+        .await;
     assert!(observations.iter().any(|event| matches!(
         &event.observation,
         RelayObservation::CommandRejected {
@@ -4282,17 +4336,23 @@ async fn set_session_mode_waits_for_idle_then_records_a_durable_outcome() {
         })
         .unwrap();
 
-    submit(&mut relay.lock().unwrap(), "prompt-1", prompt("running"));
+    relay
+        .write(move |relay| submit(relay, "prompt-1", prompt("running")))
+        .await;
     wake_tx.try_send(()).unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-1", "running");
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "session-mode-1",
-        RelayCommand::SetSessionMode {
-            mode_id: "plan".into(),
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "session-mode-1",
+                RelayCommand::SetSessionMode {
+                    mode_id: "plan".into(),
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(25), command_rx.recv())
@@ -4357,13 +4417,17 @@ async fn a_rejected_session_mode_change_reports_the_failure_and_leaves_the_mode_
         })
         .unwrap();
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "session-mode-1",
-        RelayCommand::SetSessionMode {
-            mode_id: "plan".into(),
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "session-mode-1",
+                RelayCommand::SetSessionMode {
+                    mode_id: "plan".into(),
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(matches!(
         command_rx.recv().await.unwrap(),
@@ -4412,14 +4476,14 @@ async fn execution_mode_restoration_waits_for_idle_and_records_the_confirmed_mod
             config_options: Vec::new(),
         })
         .unwrap();
-    submit(&mut relay.lock().unwrap(), "prompt-1", prompt("running"));
+    relay
+        .write(move |relay| submit(relay, "prompt-1", prompt("running")))
+        .await;
     wake_tx.try_send(()).unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-1", "running");
-    submit(
-        &mut relay.lock().unwrap(),
-        "restore-mode",
-        RelayCommand::RestoreExecutionMode,
-    );
+    relay
+        .write(move |relay| submit(relay, "restore-mode", RelayCommand::RestoreExecutionMode))
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(25), command_rx.recv())
@@ -4451,10 +4515,8 @@ async fn execution_mode_restoration_waits_for_idle_and_records_the_confirmed_mod
     })
     .await;
     let events = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap())
+        .await;
     assert!(events.iter().any(|event| matches!(&event.observation,
         RelayObservation::CommandCompleted { command_id, outcome: mj_core::relay::RelayCommandOutcome::Configured, .. }
             if command_id == "restore-mode"
@@ -4496,14 +4558,18 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
         })
         .unwrap();
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "config-1",
-        RelayCommand::SetConfig {
-            key: "model".into(),
-            value: "test-model".into(),
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "config-1",
+                RelayCommand::SetConfig {
+                    key: "model".into(),
+                    value: "test-model".into(),
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(matches!(
         command_rx.recv().await.unwrap(),
@@ -4523,11 +4589,15 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
     })
     .await;
 
-    submit(&mut relay.lock().unwrap(), "prompt-1", prompt("running"));
+    relay
+        .write(move |relay| submit(relay, "prompt-1", prompt("running")))
+        .await;
     wake_tx.try_send(()).unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-1", "running");
-    submit(&mut relay.lock().unwrap(), "cancel-1", RelayCommand::Cancel);
-    wake_tx.try_send(()).unwrap();
+    relay
+        .write(move |relay| submit(relay, "cancel-1", RelayCommand::Cancel))
+        .await;
+    unix::wake_dispatch(&relay, &wake_tx).unwrap();
     assert!(matches!(
         command_rx.recv().await.unwrap(),
         CommandRequest::Cancel { request_id, .. } if request_id == "cancel-1"
@@ -4550,37 +4620,46 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
     })
     .await;
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "barrier-before-close",
-        RelayCommand::BeginCheckpoint {
-            reason: Some("close test".into()),
-            preserves_uncertain_steering: false,
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "barrier-before-close",
+                RelayCommand::BeginCheckpoint {
+                    reason: Some("close test".into()),
+                    preserves_uncertain_steering: false,
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     wait_for_relay_state(&relay, |state| state.checkpoint_ready.is_some()).await;
     let expected = relay
-        .lock()
-        .unwrap()
-        .operational_state()
-        .checkpoint_ready
-        .unwrap();
-    submit(
-        &mut relay.lock().unwrap(),
-        "close-01",
-        RelayCommand::Close {
-            barrier_command_id: "barrier-before-close".into(),
-            expected,
-        },
-    );
-    submit(
-        &mut relay.lock().unwrap(),
-        "complete-before-close",
-        RelayCommand::CompleteCheckpoint {
-            barrier_command_id: "barrier-before-close".into(),
-        },
-    );
+        .read(move |relay| relay.operational_state().checkpoint_ready.unwrap())
+        .await;
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "close-01",
+                RelayCommand::Close {
+                    barrier_command_id: "barrier-before-close".into(),
+                    expected,
+                },
+            )
+        })
+        .await;
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "complete-before-close",
+                RelayCommand::CompleteCheckpoint {
+                    barrier_command_id: "barrier-before-close".into(),
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(matches!(
         command_rx.recv().await.unwrap(),
@@ -4601,10 +4680,8 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
     drop(wake_tx);
     coordinator.await.unwrap().unwrap();
     let observations = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap())
+        .await;
     assert!(observations.iter().any(|event| matches!(
         &event.observation,
         RelayObservation::CommandCompleted {
@@ -4625,7 +4702,7 @@ async fn wait_for_relay_state(
 ) {
     wait_for("relay state to reach the expected condition", async {
         loop {
-            if predicate(&relay.lock().unwrap().operational_state()) {
+            if predicate(&relay.read(move |relay| relay.operational_state()).await) {
                 break;
             }
             tokio::task::yield_now().await;
@@ -4666,12 +4743,9 @@ fn typed_acp_observations_are_journaled() {
     )
     .unwrap();
 
-    relay.lock().unwrap().flush_for_clean_shutdown().unwrap();
+    relay.write_blocking(move |relay| relay.flush_for_clean_shutdown().unwrap());
     let events = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read_blocking(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap());
     assert!(
         events
             .iter()
@@ -4683,12 +4757,12 @@ fn typed_acp_observations_are_journaled() {
             .any(|event| matches!(event.observation, RelayObservation::SessionUpdate { .. }))
     );
     assert_eq!(
-        relay.lock().unwrap().operational_state().steering_supported,
+        relay.read_blocking(move |relay| relay.operational_state().steering_supported),
         Some(true)
     );
-    relay.lock().unwrap().clear_acp_readiness();
+    relay.write_blocking(move |relay| relay.clear_acp_readiness());
     assert_eq!(
-        relay.lock().unwrap().operational_state().steering_supported,
+        relay.read_blocking(move |relay| relay.operational_state().steering_supported),
         None
     );
     drop(relay);
@@ -4719,19 +4793,20 @@ fn advertised_steering_enables_automatic_steering() {
     )
     .unwrap();
 
-    let mut relay = relay.lock().unwrap();
-    submit(&mut relay, "prompt-first", prompt("first"));
-    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
-    submit(&mut relay, "prompt-second", prompt("second"));
-    let claimed = relay.claim_pending_commands(true).unwrap();
-    let [steer] = claimed.as_slice() else {
-        panic!("a steering bridge must auto-steer the queued prompt: {claimed:?}");
-    };
-    assert!(steer.command_id.starts_with("auto-steer-"));
-    assert!(matches!(
-        &steer.command,
-        RelayCommand::Steer { queued_prompt_id, .. } if queued_prompt_id == "prompt-second"
-    ));
+    relay.write_blocking(move |relay| {
+        submit(relay, "prompt-first", prompt("first"));
+        assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+        submit(relay, "prompt-second", prompt("second"));
+        let claimed = relay.claim_pending_commands(true).unwrap();
+        let [steer] = claimed.as_slice() else {
+            panic!("a steering bridge must auto-steer the queued prompt: {claimed:?}");
+        };
+        assert!(steer.command_id.starts_with("auto-steer-"));
+        assert!(matches!(
+            &steer.command,
+            RelayCommand::Steer { queued_prompt_id, .. } if queued_prompt_id == "prompt-second"
+        ));
+    });
 }
 
 // Hard-won: d2f26b4c6: recovery started before the bridge restart reached the transcript.
@@ -4793,8 +4868,12 @@ fn harness_restarting_interrupts_in_flight_commands() {
         )
         .unwrap();
         assert!(in_flight.is_empty());
-        let mut durable = relay.lock().unwrap();
-        let events = durable.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+        let (events, no_pending) = relay.write_blocking(move |durable| {
+            (
+                durable.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap(),
+                durable.claim_pending_commands(false).unwrap().is_empty(),
+            )
+        });
         let interrupted = events
             .iter()
             .position(|event| {
@@ -4813,8 +4892,7 @@ fn harness_restarting_interrupts_in_flight_commands() {
             |event| matches!(&event.observation, RelayObservation::CommandStarted { command_id, .. }
             if mj_core::continuation::is_restart_continuation(command_id))
         ));
-        assert!(durable.claim_pending_commands(false).unwrap().is_empty());
-        drop(durable);
+        assert!(no_pending);
         unix::record_runtime_event(
             &relay,
             &mut in_flight,
@@ -4823,44 +4901,46 @@ fn harness_restarting_interrupts_in_flight_commands() {
             },
         )
         .unwrap();
-        let mut durable = relay.lock().unwrap();
-        let claimed = durable.claim_pending_commands(true).unwrap();
-        if control == "cancel" {
-            assert!(
-                claimed.is_empty(),
-                "a pending cancel must survive restart ordering"
-            );
-        } else {
-            assert_eq!(claimed.len(), 1);
-            assert!(claimed[0].command_id.starts_with("auto-continue-restart-"));
-            let mut projection = mj_core::state::MaterializedSession::empty(SESSION_ID);
-            for event in durable.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap() {
-                let projected =
-                    mj_transcript::projection::project_relay_event(&projection, &event).unwrap();
-                mj_transcript::projection::apply_committed_projection_event(
-                    &mut projection,
-                    &event,
-                    projected.mutation,
-                )
-                .unwrap();
-            }
-            assert_eq!(
-                projection.active_turn.as_ref().unwrap().command_id,
-                claimed[0].command_id
-            );
-            assert!(matches!(
-                projection.execution,
-                mj_core::state::MaterializedExecutionState::Running { .. }
-            ));
-            if control == "steer" {
-                let state = durable.operational_state();
-                assert_eq!(state.queued_prompts[0].command_id, "queued-input");
-                assert_eq!(
-                    state.steering.unwrap().status,
-                    mj_core::relay::SteeringStatus::Unconfirmed
+        relay.write_blocking(move |durable| {
+            let claimed = durable.claim_pending_commands(true).unwrap();
+            if control == "cancel" {
+                assert!(
+                    claimed.is_empty(),
+                    "a pending cancel must survive restart ordering"
                 );
+            } else {
+                assert_eq!(claimed.len(), 1);
+                assert!(claimed[0].command_id.starts_with("auto-continue-restart-"));
+                let mut projection = mj_core::state::MaterializedSession::empty(SESSION_ID);
+                for event in durable.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap() {
+                    let projected =
+                        mj_transcript::projection::project_relay_event(&projection, &event)
+                            .unwrap();
+                    mj_transcript::projection::apply_committed_projection_event(
+                        &mut projection,
+                        &event,
+                        projected.mutation,
+                    )
+                    .unwrap();
+                }
+                assert_eq!(
+                    projection.active_turn.as_ref().unwrap().command_id,
+                    claimed[0].command_id
+                );
+                assert!(matches!(
+                    projection.execution,
+                    mj_core::state::MaterializedExecutionState::Running { .. }
+                ));
+                if control == "steer" {
+                    let state = durable.operational_state();
+                    assert_eq!(state.queued_prompts[0].command_id, "queued-input");
+                    assert_eq!(
+                        state.steering.unwrap().status,
+                        mj_core::relay::SteeringStatus::Unconfirmed
+                    );
+                }
             }
-        }
+        });
     }
 }
 
@@ -4877,14 +4957,13 @@ fn harness_restarting_retires_dead_questions_before_a_live_cut() {
     let question = mj_core::elicitation::ElicitationRequest::from_acp_params("dead-responder", serde_json::json!({
         "mode":"form", "sessionId":SESSION_ID, "message":"Approve?", "requestedSchema":{"type":"object","properties":{}}
     })).unwrap();
-    {
-        let mut owner = relay.lock().unwrap();
+    relay.write_blocking(move |owner| {
         owner.claim_pending_commands(true).unwrap();
         owner
             .record_observation(RelayObservation::ElicitationRequested { request: question })
             .unwrap();
-    }
-    let mut cut = relay.lock().unwrap().reserve_live_baseline();
+    });
+    let mut cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(cut.try_recv().is_err());
     unix::record_runtime_event(
         &relay,
@@ -4901,10 +4980,7 @@ fn harness_restarting_retires_dead_questions_before_a_live_cut() {
         "the in-flight prompt must be interrupted"
     );
     let events = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read_blocking(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap());
     assert!(events.iter().any(|event| matches!(
         &event.observation,
         RelayObservation::Warning { message } if message.contains("reloading the native session")
@@ -4941,7 +5017,8 @@ fn terminal_lifecycle_journals_a_fallback_tool_and_tail_capped_output() {
     ));
     let mut in_flight = BTreeMap::new();
 
-    let ordinal_before_start = relay.lock().unwrap().operational_state().latest_ordinal;
+    let ordinal_before_start =
+        relay.read_blocking(move |relay| relay.operational_state().latest_ordinal);
     unix::record_runtime_event(
         &relay,
         &mut in_flight,
@@ -4952,7 +5029,7 @@ fn terminal_lifecycle_journals_a_fallback_tool_and_tail_capped_output() {
         },
     )
     .unwrap();
-    let operational = relay.lock().unwrap().operational_state();
+    let operational = relay.read_blocking(move |relay| relay.operational_state());
     assert_eq!(operational.latest_ordinal, ordinal_before_start + 1);
     assert_eq!(
         operational.active_agent_terminals,
@@ -4964,10 +5041,7 @@ fn terminal_lifecycle_journals_a_fallback_tool_and_tail_capped_output() {
         "starting a terminal remains visible operationally"
     );
     let started_events = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read_blocking(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap());
     assert!(started_events.iter().any(|event| matches!(
         &event.observation,
         RelayObservation::SessionUpdate { update }
@@ -4985,7 +5059,7 @@ fn terminal_lifecycle_journals_a_fallback_tool_and_tail_capped_output() {
     output.push_str("error: the last line is the one that matters\n");
     let produced = output.len();
 
-    let mut cut = relay.lock().unwrap().reserve_live_baseline();
+    let mut cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(cut.try_recv().is_err());
     unix::record_runtime_event(
         &relay,
@@ -5001,7 +5075,7 @@ fn terminal_lifecycle_journals_a_fallback_tool_and_tail_capped_output() {
     .unwrap();
 
     let cut = cut.try_recv().unwrap().unwrap();
-    let completed_frontier = relay.lock().unwrap().latest_ordinal();
+    let completed_frontier = relay.read_blocking(move |relay| relay.latest_ordinal());
     assert_eq!(cut.state.latest_ordinal, completed_frontier);
     unix::record_runtime_event(
         &relay,
@@ -5013,23 +5087,21 @@ fn terminal_lifecycle_journals_a_fallback_tool_and_tail_capped_output() {
         },
     )
     .unwrap();
-    assert_eq!(relay.lock().unwrap().latest_ordinal(), completed_frontier);
-    assert!(relay.lock().unwrap().tools_in_flight().is_empty());
+    assert_eq!(
+        relay.read_blocking(move |relay| relay.latest_ordinal()),
+        completed_frontier
+    );
+    assert!(relay.read_blocking(move |relay| relay.tools_in_flight().is_empty()));
     assert!(
-        relay
-            .lock()
-            .unwrap()
+        relay.read_blocking(move |relay| relay
             .operational_state()
             .active_agent_terminals
-            .is_empty(),
+            .is_empty()),
         "the provisional activity disappears as soon as the child exits"
     );
 
     let events = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap();
+        .read_blocking(move |relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap());
     let event = events
         .iter()
         .find(|event| matches!(event.observation, RelayObservation::TerminalOutput { .. }))
@@ -5100,12 +5172,10 @@ fn a_fast_terminal_cannot_be_resurrected_by_a_late_start_event() {
     .unwrap();
 
     assert!(
-        relay
-            .lock()
-            .unwrap()
+        relay.read_blocking(move |relay| relay
             .operational_state()
             .active_agent_terminals
-            .is_empty()
+            .is_empty())
     );
 }
 
@@ -5131,12 +5201,7 @@ fn claude_result(origin: &str) -> mj_core::acp::ClaudeTurnResult {
 }
 
 fn harness_turn_open(relay: &Arc<RelayCell>) -> bool {
-    relay
-        .lock()
-        .unwrap()
-        .operational_state()
-        .harness_turn
-        .is_some()
+    relay.read_blocking(move |relay| relay.operational_state().harness_turn.is_some())
 }
 
 /// Claude Code re-invokes itself when a background task it started finishes.
@@ -5174,21 +5239,21 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
     )
     .await;
     assert_eq!(
-        relay.lock().unwrap().operational_state().execution,
+        relay
+            .read(move |relay| relay.operational_state().execution)
+            .await,
         RelayExecutionState::Running
     );
 
     // A prompt typed during that turn stays in the durable queue; it never
     // enters the adapter's queue, which cancellation may discard.
-    submit(
-        &mut relay.lock().unwrap(),
-        "prompt-mid-turn",
-        prompt("also look at this"),
-    );
+    relay
+        .write(move |relay| submit(relay, "prompt-mid-turn", prompt("also look at this")))
+        .await;
     wake_tx.try_send(()).unwrap();
-    wait_until(
-        || {
-            let state = relay.lock().unwrap().operational_state();
+    wait_until_async(
+        || async {
+            let state = relay.read(move |relay| relay.operational_state()).await;
             state.harness_turn.is_some()
                 && state.active_prompt.is_none()
                 && state
@@ -5230,14 +5295,11 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
             usage: None,
         })
         .unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .active_prompt
-                .is_none()
+                .read(move |relay| relay.operational_state().active_prompt.is_none())
+                .await
         },
         "the queued prompt did not finish",
     )
@@ -5252,25 +5314,26 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
     .await;
 
     // A checkpoint barrier waits for that turn instead of cutting through it.
-    submit(
-        &mut relay.lock().unwrap(),
-        "barrier-mid-turn",
-        RelayCommand::BeginCheckpoint {
-            reason: Some("recovery copy".into()),
-            preserves_uncertain_steering: false,
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "barrier-mid-turn",
+                RelayCommand::BeginCheckpoint {
+                    reason: Some("recovery copy".into()),
+                    preserves_uncertain_steering: false,
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     // Long enough for the coordinator to run a claim cycle on that wake, so a
     // barrier it would have admitted is admitted before this assertion.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .checkpoint_barrier
-            .is_none(),
+            .read(move |relay| relay.operational_state().checkpoint_barrier.is_none())
+            .await,
         "a checkpoint barrier was admitted while the harness was working"
     );
 
@@ -5279,20 +5342,19 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
             "task-notification",
         )))
         .unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .checkpoint_barrier
-                .as_deref()
-                == Some("barrier-mid-turn")
+                .read(move |relay| {
+                    relay.operational_state().checkpoint_barrier.as_deref()
+                        == Some("barrier-mid-turn")
+                })
+                .await
         },
         "the checkpoint barrier was not admitted once the harness turn settled",
     )
     .await;
-    let state = relay.lock().unwrap().operational_state();
+    let state = relay.read(move |relay| relay.operational_state()).await;
     assert!(state.harness_turn.is_none());
     assert_eq!(state.execution, RelayExecutionState::Idle);
     assert!(state.last_harness_turn_started_ordinal.is_some());
@@ -5334,21 +5396,21 @@ async fn a_bridge_restart_releases_a_held_prompt_after_session_readiness() {
     )
     .await;
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "prompt-after-restart",
-        prompt("continue after restart"),
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "prompt-after-restart",
+                prompt("continue after restart"),
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .queued_prompts
-                .len()
-                == 1
+                .read(move |relay| relay.operational_state().queued_prompts.len() == 1)
+                .await
         },
         "the prompt was not accepted into the relay queue",
     )
@@ -5361,9 +5423,9 @@ async fn a_bridge_restart_releases_a_held_prompt_after_session_readiness() {
             message: "test bridge restart".into(),
         })
         .unwrap();
-    wait_until(
-        || {
-            let state = relay.lock().unwrap().operational_state();
+    wait_until_async(
+        || async {
+            let state = relay.read(move |relay| relay.operational_state()).await;
             state.harness_turn.is_none() && state.acp_ready == Some(false)
         },
         "bridge restart did not close the old turn and readiness",
@@ -5425,21 +5487,27 @@ async fn harness_exit_during_a_turn_releases_held_prompt_after_worker_recovery()
     )
     .await;
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "prompt-after-exit",
-        prompt("continue after harness exit"),
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "prompt-after-exit",
+                prompt("continue after harness exit"),
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .queued_prompts
-                .iter()
-                .any(|queued| queued.command_id == "prompt-after-exit")
+                .read(move |relay| {
+                    relay
+                        .operational_state()
+                        .queued_prompts
+                        .iter()
+                        .any(|queued| queued.command_id == "prompt-after-exit")
+                })
+                .await
         },
         "the prompt did not stay in the durable queue",
     )
@@ -5523,47 +5591,40 @@ async fn cancel_turn_during_a_claude_harness_turn_dispatches_queued_prompt_once(
     )
     .await;
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "prompt-after-stop",
-        prompt("continue with this"),
-    );
+    relay
+        .write(move |relay| submit(relay, "prompt-after-stop", prompt("continue with this")))
+        .await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .claim_pending_commands(true)
-            .unwrap()
-            .is_empty()
+            .write(move |relay| relay.claim_pending_commands(true).unwrap().is_empty())
+            .await
     );
     assert_eq!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .queued_prompts
-            .len(),
+            .read(move |relay| relay.operational_state().queued_prompts.len())
+            .await,
         1,
         "Esc's prompt remains owned by the relay until cancellation settles"
     );
 
-    let start_ordinal = {
-        let mut state = relay.lock().unwrap();
-        let interrupt = state
-            .operational_state()
-            .turn_controls
-            .unwrap()
-            .interrupt
-            .unwrap();
-        let RelayCommand::CancelTurnTarget {
-            target: mj_core::relay::TurnInterruptTarget::Autonomous { start_ordinal },
-        } = interrupt
-        else {
-            panic!("Claude must publish its autonomous turn ordinal");
-        };
-        submit(&mut state, "stop-harness-turn", interrupt);
-        start_ordinal
-    };
+    let start_ordinal = relay
+        .write(move |state| {
+            let interrupt = state
+                .operational_state()
+                .turn_controls
+                .unwrap()
+                .interrupt
+                .unwrap();
+            let RelayCommand::CancelTurnTarget {
+                target: mj_core::relay::TurnInterruptTarget::Autonomous { start_ordinal },
+            } = interrupt
+            else {
+                panic!("Claude must publish its autonomous turn ordinal");
+            };
+            submit(state, "stop-harness-turn", interrupt);
+            start_ordinal
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     let CommandRequest::CancelUnpromptedTurn {
         request_id,
@@ -5598,7 +5659,7 @@ async fn cancel_turn_during_a_claude_harness_turn_dispatches_queued_prompt_once(
         "the interrupted cycle's result did not end the turn",
     )
     .await;
-    let state = relay.lock().unwrap().operational_state();
+    let state = relay.read(move |relay| relay.operational_state()).await;
     assert_eq!(state.execution, RelayExecutionState::Running);
     assert_eq!(
         state
@@ -5613,31 +5674,31 @@ async fn cancel_turn_during_a_claude_harness_turn_dispatches_queued_prompt_once(
         "the queued prompt must not be dispatched a second time"
     );
     let starts = relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap()
-        .iter()
-        .filter(|event| {
-            matches!(
-                &event.observation,
-                RelayObservation::CommandStarted { command_id, .. }
-                    if command_id == "prompt-after-stop"
-            )
+        .read(move |relay| {
+            relay
+                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                .unwrap()
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        &event.observation,
+                        RelayObservation::CommandStarted { command_id, .. }
+                            if command_id == "prompt-after-stop"
+                    )
+                })
+                .count()
         })
-        .count();
+        .await;
     assert_eq!(starts, 1, "the queued prompt starts exactly once");
     assert!(
-        relay
-            .lock()
-            .unwrap()
+        relay.read(move |relay| relay
             .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
             .unwrap()
             .iter()
             .any(|event| matches!(
                 &event.observation,
                 RelayObservation::CommandCompleted { command_id, .. } if command_id == "stop-harness-turn"
-            )),
+            ))).await,
         "the Stop command completed"
     );
 
@@ -5672,14 +5733,18 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
         })
         .unwrap();
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "model-haiku",
-        RelayCommand::SetConfig {
-            key: "model".into(),
-            value: "haiku".into(),
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "model-haiku",
+                RelayCommand::SetConfig {
+                    key: "model".into(),
+                    value: "haiku".into(),
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     let CommandRequest::SetConfig { request_id, .. } = next_command(&mut command_rx).await else {
         panic!("the model change must reach the prompt loop");
@@ -5703,7 +5768,7 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
         state.config.get("model").map(String::as_str) == Some("haiku")
     })
     .await;
-    let state = relay.lock().unwrap().operational_state();
+    let state = relay.read(move |relay| relay.operational_state()).await;
     assert!(
         state.harness_turn.is_none(),
         "the answer to a model change opened a turn"
@@ -5719,11 +5784,9 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
         "agent output at idle did not open a turn",
     )
     .await;
-    submit(
-        &mut relay.lock().unwrap(),
-        "interrupt-turn",
-        RelayCommand::CancelTurn,
-    );
+    relay
+        .write(move |relay| submit(relay, "interrupt-turn", RelayCommand::CancelTurn))
+        .await;
     wake_tx.try_send(()).unwrap();
     let CommandRequest::Cancel { request_id, .. } = next_command(&mut command_rx).await else {
         panic!("the interrupt must reach the prompt loop as a cancel");
@@ -5731,13 +5794,11 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
     event_tx
         .send(RuntimeEvent::CancelApplied { request_id })
         .unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .unanswered_harness_turn_stop()
-                .is_some()
+                .read(move |relay| relay.unanswered_harness_turn_stop().is_some())
+                .await
         },
         "the applied stop was not recorded",
     )
@@ -5753,7 +5814,9 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
     )
     .await;
     assert_eq!(
-        relay.lock().unwrap().operational_state().execution,
+        relay
+            .read(move |relay| relay.operational_state().execution)
+            .await,
         RelayExecutionState::Idle
     );
 
@@ -5785,7 +5848,7 @@ async fn checkpoint_waits_for_current_session_configuration_then_stays_local() {
         command_tx,
     ));
 
-    let before_connection = relay.lock().unwrap().latest_ordinal();
+    let before_connection = relay.read(move |relay| relay.latest_ordinal()).await;
     event_tx
         .send(RuntimeEvent::Connected {
             agent_name: Some("test-agent".into()),
@@ -5799,11 +5862,8 @@ async fn checkpoint_waits_for_current_session_configuration_then_stays_local() {
     wait_for_relay_state(&relay, |state| state.latest_ordinal > before_connection).await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .checkpoint_barrier
-            .is_none(),
+            .read(move |relay| relay.operational_state().checkpoint_barrier.is_none())
+            .await,
         "checkpoint became ready before the current ACP session was configured"
     );
     event_tx
@@ -5867,11 +5927,8 @@ async fn checkpoint_waits_for_an_in_flight_config_command() {
     ));
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .checkpoint_barrier
-            .is_none(),
+            .read(move |relay| relay.operational_state().checkpoint_barrier.is_none())
+            .await,
         "checkpoint became ready before the ACP config command completed"
     );
     event_tx
@@ -5887,26 +5944,30 @@ async fn checkpoint_waits_for_an_in_flight_config_command() {
     // observation before admitting the waiting checkpoint.
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
-            let (state, configured_events) = {
-                let relay = relay.lock().unwrap();
-                let state = relay.operational_state();
-                let configured_events = relay
-                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                    .unwrap()
-                    .iter()
-                    .filter(|event| {
-                        matches!(
-                            event.observation,
-                            RelayObservation::SessionConfigured { .. }
-                        )
-                    })
-                    .count();
-                (state, configured_events)
-            };
+            let (state, configured_events) = relay
+                .read(|relay| {
+                    let state = relay.operational_state();
+                    let configured_events = relay
+                        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                        .unwrap()
+                        .iter()
+                        .filter(|event| {
+                            matches!(
+                                event.observation,
+                                RelayObservation::SessionConfigured { .. }
+                            )
+                        })
+                        .count();
+                    (state, configured_events)
+                })
+                .await;
             if state.checkpoint_barrier.as_deref() == Some("barrier-after-config")
                 && configured_events == 2
             {
-                let ready = state.checkpoint_ready.expect("checkpoint is ready");
+                let ready = state
+                    .checkpoint_ready
+                    .as_ref()
+                    .expect("checkpoint is ready");
                 assert_eq!(ready.ordinal, state.latest_ordinal);
                 assert_eq!(ready.digest, state.latest_digest);
                 break;
@@ -5918,10 +5979,12 @@ async fn checkpoint_waits_for_an_in_flight_config_command() {
     .unwrap();
 
     relay
-        .lock()
-        .unwrap()
-        .cancel_checkpoint_barrier_on_disconnect("barrier-after-config")
-        .unwrap();
+        .write(|relay| {
+            relay
+                .cancel_checkpoint_barrier_on_disconnect("barrier-after-config")
+                .unwrap()
+        })
+        .await;
     event_tx.send(RuntimeEvent::Stopped).unwrap();
     drop(event_tx);
     drop(wake_tx);
@@ -6002,25 +6065,28 @@ async fn a_released_checkpoint_barrier_is_not_cancelled_when_its_connection_drop
     drop(client);
     served.await.unwrap().unwrap();
 
-    let mut relay = relay.lock().unwrap();
-    let state = relay.operational_state();
-    assert!(state.checkpoint_barrier.is_none());
-    assert_eq!(state.recovery_floor_ordinal, floor_before);
-    assert!(
-        !relay
-            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-            .unwrap()
-            .iter()
-            .any(|event| matches!(
-                &event.observation,
-                RelayObservation::CommandInterrupted { command_id, .. }
-                    if command_id == "released-barrier"
-            )),
-        "the dropped connection cancelled a barrier it had already released"
-    );
-    let next = relay.claim_pending_commands(true).unwrap();
-    assert_eq!(next.len(), 1);
-    assert_eq!(next[0].command_id, "queued-during-transfer");
+    relay
+        .write(move |relay| {
+            let state = relay.operational_state();
+            assert!(state.checkpoint_barrier.is_none());
+            assert_eq!(state.recovery_floor_ordinal, floor_before);
+            assert!(
+                !relay
+                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(
+                        &event.observation,
+                        RelayObservation::CommandInterrupted { command_id, .. }
+                            if command_id == "released-barrier"
+                    )),
+                "the dropped connection cancelled a barrier it had already released"
+            );
+            let next = relay.claim_pending_commands(true).unwrap();
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].command_id, "queued-during-transfer");
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -6050,21 +6116,28 @@ async fn checkpoint_wake_records_already_queued_runtime_events_first() {
             message: "queued before checkpoint wake".into(),
         })
         .unwrap();
-    submit(
-        &mut relay.lock().unwrap(),
-        "checkpoint-after-queued-event",
-        RelayCommand::BeginCheckpoint {
-            reason: Some("ordering test".into()),
-            preserves_uncertain_steering: false,
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "checkpoint-after-queued-event",
+                RelayCommand::BeginCheckpoint {
+                    reason: Some("ordering test".into()),
+                    preserves_uncertain_steering: false,
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     wait_for_relay_state(&relay, |state| state.checkpoint_ready.is_some()).await;
 
     {
-        let relay_state = relay.lock().unwrap();
+        let relay_state = relay_test_snapshot(&relay).await;
         let state = relay_state.operational_state();
-        let ready = state.checkpoint_ready.expect("checkpoint is ready");
+        let ready = state
+            .checkpoint_ready
+            .as_ref()
+            .expect("checkpoint is ready");
         assert_eq!(ready.ordinal, state.latest_ordinal);
         assert_eq!(ready.digest, state.latest_digest);
         let events = relay_state
@@ -6085,10 +6158,12 @@ async fn checkpoint_wake_records_already_queued_runtime_events_first() {
     }
 
     relay
-        .lock()
-        .unwrap()
-        .cancel_checkpoint_barrier_on_disconnect("checkpoint-after-queued-event")
-        .unwrap();
+        .write(move |relay| {
+            relay
+                .cancel_checkpoint_barrier_on_disconnect("checkpoint-after-queued-event")
+                .unwrap()
+        })
+        .await;
     event_tx.send(RuntimeEvent::Stopped).unwrap();
     drop(event_tx);
     drop(wake_tx);
@@ -6150,11 +6225,8 @@ async fn checkpoint_wake_is_not_starved_by_a_runtime_event_flood() {
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             if relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .checkpoint_ready
-                .is_some()
+                .read(move |relay| relay.operational_state().checkpoint_ready.is_some())
+                .await
             {
                 break;
             }
@@ -6167,10 +6239,12 @@ async fn checkpoint_wake_is_not_starved_by_a_runtime_event_flood() {
     flood.abort();
     let _ = flood.await;
     relay
-        .lock()
-        .unwrap()
-        .cancel_checkpoint_barrier_on_disconnect("checkpoint-during-event-flood")
-        .unwrap();
+        .write(move |relay| {
+            relay
+                .cancel_checkpoint_barrier_on_disconnect("checkpoint-during-event-flood")
+                .unwrap()
+        })
+        .await;
     event_tx.send(RuntimeEvent::Stopped).await.unwrap();
     drop(event_tx);
     drop(wake_tx);
@@ -6224,13 +6298,17 @@ async fn checkpoint_freezes_effectful_commands_submitted_after_the_barrier() {
         "a post-barrier ACP command was dispatched before checkpoint completion"
     );
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "complete-checkpoint",
-        RelayCommand::CompleteCheckpoint {
-            barrier_command_id: "barrier-before-config".into(),
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "complete-checkpoint",
+                RelayCommand::CompleteCheckpoint {
+                    barrier_command_id: "barrier-before-config".into(),
+                },
+            )
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     assert!(matches!(
         command_rx.recv().await.unwrap(),
@@ -6472,14 +6550,9 @@ async fn client_disconnect_during_memory_io_releases_checkpoint_and_runs_queued_
         assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
-                if relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
-                    .checkpoint_barrier
-                    .as_deref()
-                    == Some("checkpoint-1")
-                {
+                if relay.read_blocking(move |relay| {
+                    relay.operational_state().checkpoint_barrier.as_deref() == Some("checkpoint-1")
+                }) {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -6549,13 +6622,8 @@ async fn client_disconnect_during_memory_io_releases_checkpoint_and_runs_queued_
                 "disconnect detached an admitted write"
             );
             assert_eq!(
-                relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
-                    .checkpoint_barrier
-                    .as_deref(),
-                Some("checkpoint-1")
+                relay.read_blocking(move |relay| relay.operational_state().checkpoint_barrier),
+                Some("checkpoint-1".into())
             );
             assert!(matches!(
                 command_rx.try_recv(),
@@ -6590,11 +6658,7 @@ async fn client_disconnect_during_memory_io_releases_checkpoint_and_runs_queued_
 
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .checkpoint_barrier
-                .is_none()
+                .read_blocking(move |relay| relay.operational_state().checkpoint_barrier.is_none())
         );
         assert_prompt(
             tokio::time::timeout(std::time::Duration::from_secs(1), command_rx.recv())
@@ -6651,19 +6715,19 @@ async fn client_disconnect_during_memory_io_releases_checkpoint_and_runs_queued_
                 expected
             );
         }
-        assert!(
+        assert!(relay.read_blocking(move |relay| {
             relay
-                .lock()
-                .unwrap()
                 .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
                 .unwrap()
                 .iter()
-                .any(|event| matches!(
-                    &event.observation,
-                    RelayObservation::CommandInterrupted { command_id, .. }
-                        if command_id == "checkpoint-1"
-                ))
-        );
+                .any(|event| {
+                    matches!(
+                        &event.observation,
+                        RelayObservation::CommandInterrupted { command_id, .. }
+                            if command_id == "checkpoint-1"
+                    )
+                })
+        }));
 
         event_tx
             .send(RuntimeEvent::CommandRejected {
@@ -6852,11 +6916,8 @@ async fn disconnect_between_close_and_checkpoint_completion_dispatches_close() {
     assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
     wait_for_relay_state(&relay, |state| state.checkpoint_ready.is_some()).await;
     let expected = relay
-        .lock()
-        .unwrap()
-        .operational_state()
-        .checkpoint_ready
-        .unwrap();
+        .read(move |relay| relay.operational_state().checkpoint_ready.unwrap())
+        .await;
 
     let close = RelayRequestEnvelope {
         request_id: "queue-exact-close".into(),
@@ -8365,17 +8426,21 @@ impl LiveRecorder {
             let mut worst_wait = std::time::Duration::ZERO;
             while !recorder_stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let waiting = std::time::Instant::now();
-                let mut guard = relay.lock().expect("relay state lock poisoned");
-                worst_wait = worst_wait.max(waiting.elapsed());
-                if samples.is_multiple_of(SAMPLES_PER_RECORD) && recorded < RECORD_LIMIT {
-                    guard
-                        .record_observation(RelayObservation::Warning {
-                            message: format!("live-{recorded}"),
-                        })
-                        .unwrap();
-                    recorded += 1;
-                }
-                drop(guard);
+                let (next_worst_wait, next_recorded) = relay.write_blocking(move |guard| {
+                    let worst_wait = worst_wait.max(waiting.elapsed());
+                    let mut recorded = recorded;
+                    if samples.is_multiple_of(SAMPLES_PER_RECORD) && recorded < RECORD_LIMIT {
+                        guard
+                            .record_observation(RelayObservation::Warning {
+                                message: format!("live-{recorded}"),
+                            })
+                            .unwrap();
+                        recorded += 1;
+                    }
+                    (worst_wait, recorded)
+                });
+                worst_wait = next_worst_wait;
+                recorded = next_recorded;
                 samples += 1;
                 std::thread::sleep(std::time::Duration::from_micros(200));
             }
@@ -8500,13 +8565,13 @@ async fn a_catch_up_completes_while_the_journal_keeps_sealing_under_it() {
     let writer = mj_core::runtime::spawn_blocking(move || {
         let mut written = 0_u64;
         while !writer_stop.load(std::sync::atomic::Ordering::Relaxed) && written < 24 {
-            writer_relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .record_observation(RelayObservation::Warning {
-                    message: format!("{written:04}:{}", "y".repeat(256 * 1024)),
-                })
-                .unwrap();
+            writer_relay.write_blocking(move |relay| {
+                relay
+                    .record_observation(RelayObservation::Warning {
+                        message: format!("{written:04}:{}", "y".repeat(256 * 1024)),
+                    })
+                    .unwrap();
+            });
             written += 1;
         }
         written
@@ -8555,10 +8620,8 @@ async fn a_catch_up_completes_while_the_journal_keeps_sealing_under_it() {
 
     assert!(
         relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .journal_generation()
-            > generation,
+            .read(move |relay| relay.journal_generation() > generation)
+            .await,
         "the journal never sealed, so this run proved nothing"
     );
 }
@@ -8602,11 +8665,7 @@ async fn catch_up_recording_throughput() {
                     .body
             } else {
                 // The coupled policy: the whole read runs under the lock.
-                relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .handle(envelope)
-                    .body
+                relay.write(move |relay| relay.handle(envelope).body).await
             };
             let RelayResponseBody::Ok {
                 payload:
@@ -9692,7 +9751,7 @@ async fn large_photo_transfer_is_verified_without_journaling_image_bytes() {
             .unwrap(),
         bytes
     );
-    assert_eq!(relay.lock().unwrap().latest_ordinal(), 0);
+    assert_eq!(relay.read(move |relay| relay.latest_ordinal()).await, 0);
     assert_eq!(
         std::fs::metadata(relay_root.join("attachments").join(reference.sha256))
             .unwrap()
@@ -9767,7 +9826,10 @@ async fn capacity_retry_dispatches_without_a_controller_after_the_deadline() {
         })
         .unwrap();
     let configured_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while relay.lock().unwrap().latest_ordinal() <= configured_ordinal {
+    while relay
+        .read(move |relay| relay.latest_ordinal() <= configured_ordinal)
+        .await
+    {
         assert!(
             std::time::Instant::now() < configured_deadline,
             "the relay coordinator did not configure the resumed session"
@@ -10562,39 +10624,33 @@ async fn coordinator_behind_a_ready_barrier(
         })
         .await
         .unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .checkpoint_ready
-                .is_some()
+                .read(move |relay| relay.operational_state().checkpoint_ready.is_some())
+                .await
         },
         "the checkpoint barrier never became ready",
     )
     .await;
     let cut = relay
-        .lock()
-        .unwrap()
-        .operational_state()
-        .checkpoint_ready
-        .unwrap();
+        .read(move |relay| relay.operational_state().checkpoint_ready.unwrap())
+        .await;
     (relay, event_tx, wake_tx, coordinator, cut)
 }
 
 fn journaled_notices(relay: &Arc<RelayCell>) -> Vec<String> {
-    relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap()
-        .into_iter()
-        .filter_map(|event| match event.observation {
-            RelayObservation::Notice { message } => Some(message),
-            _ => None,
-        })
-        .collect()
+    relay.read_blocking(move |relay| {
+        relay
+            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.observation {
+                RelayObservation::Notice { message } => Some(message),
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// Holding the worker's writes behind a ready barrier must not stop the
@@ -10630,18 +10686,24 @@ async fn a_ready_barrier_keeps_draining_runtime_events_past_the_channel_capacity
     )
     .await;
     assert_eq!(
-        relay.lock().unwrap().operational_state().latest_ordinal,
+        relay
+            .read(move |relay| relay.operational_state().latest_ordinal)
+            .await,
         cut.ordinal
     );
     assert!(journaled_notices(&relay).is_empty());
 
-    submit(
-        &mut relay.lock().unwrap(),
-        "checkpoint-release",
-        RelayCommand::ReleaseCheckpoint {
-            barrier_command_id: "checkpoint-barrier".into(),
-        },
-    );
+    relay
+        .write(move |relay| {
+            submit(
+                relay,
+                "checkpoint-release",
+                RelayCommand::ReleaseCheckpoint {
+                    barrier_command_id: "checkpoint-barrier".into(),
+                },
+            )
+        })
+        .await;
     assert_eq!(journaled_notices(&relay), sent);
 
     drop(event_tx);
@@ -10677,30 +10739,32 @@ async fn a_question_during_a_ready_barrier_is_journaled_at_once() {
         })
         .await
         .unwrap();
-    let asked = || {
+    let asked = || async {
         relay
-            .lock()
-            .unwrap()
-            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-            .unwrap()
-            .into_iter()
-            .find_map(|event| match event.observation {
-                RelayObservation::ElicitationRequested { request }
-                    if request.id == "question-1" =>
-                {
-                    Some(event.ordinal)
-                }
-                _ => None,
+            .read(move |relay| {
+                relay
+                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                    .unwrap()
+                    .into_iter()
+                    .find_map(|event| match event.observation {
+                        RelayObservation::ElicitationRequested { request }
+                            if request.id == "question-1" =>
+                        {
+                            Some(event.ordinal)
+                        }
+                        _ => None,
+                    })
             })
+            .await
     };
-    wait_until(
-        || asked().is_some(),
+    wait_until_async(
+        || async { asked().await.is_some() },
         "the question never reached the journal",
     )
     .await;
-    assert!(asked().unwrap() > cut.ordinal);
+    assert!(asked().await.unwrap() > cut.ordinal);
     assert_eq!(journaled_notices(&relay), vec!["before the question"]);
-    assert!(!relay.lock().unwrap().worker_writes_held());
+    assert!(!relay.read(move |relay| relay.worker_writes_held()).await);
 
     drop(event_tx);
     drop(wake_tx);
@@ -10727,29 +10791,30 @@ async fn expired_mailbox_hook_lease_starts_idle_wake_without_another_request() {
             config_options: Vec::new(),
         })
         .unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .iter()
-                .any(|record| {
-                    matches!(
-                        record.observation,
-                        RelayObservation::SessionConfigured { .. }
-                    )
+                .read(|relay| {
+                    relay
+                        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                        .unwrap()
+                        .iter()
+                        .any(|record| {
+                            matches!(
+                                record.observation,
+                                RelayObservation::SessionConfigured { .. }
+                            )
+                        })
                 })
+                .await
         },
         "the relay coordinator did not configure its session",
     )
     .await;
 
-    {
-        let mut durable = relay.lock().unwrap();
-        submit(&mut durable, "lease-timer-active-prompt", prompt("active"));
-    }
+    relay
+        .write(|durable| submit(durable, "lease-timer-active-prompt", prompt("active")))
+        .await;
     unix::wake_dispatch(&relay, &wake_tx).unwrap();
     let active = next_command(&mut command_rx).await;
     assert_prompt(active, "lease-timer-active-prompt", "active");
@@ -10763,27 +10828,28 @@ async fn expired_mailbox_hook_lease_starts_idle_wake_without_another_request() {
             text: "Wake after the hook lease expires.".into(),
         },
     };
-    {
-        let mut durable = relay.lock().unwrap();
-        submit(
-            &mut durable,
-            "mailbox-lease-timer-event",
-            RelayCommand::DeliverMailboxEvent {
-                event: event.clone(),
-            },
-        );
-        durable
-            .record_observation(RelayObservation::MailboxHookLeaseCreated {
-                lease: mj_core::relay::MailboxHookLease {
-                    lease_id: "mailbox-hook-timer-test".into(),
-                    events: vec![event],
-                    hook_event: "PostToolUse".into(),
-                    expires_at_ms: mj_core::clock::epoch_millis().saturating_add(2_000),
-                    steering: None,
+    relay
+        .write(move |durable| {
+            submit(
+                durable,
+                "mailbox-lease-timer-event",
+                RelayCommand::DeliverMailboxEvent {
+                    event: event.clone(),
                 },
-            })
-            .unwrap();
-    }
+            );
+            durable
+                .record_observation(RelayObservation::MailboxHookLeaseCreated {
+                    lease: mj_core::relay::MailboxHookLease {
+                        lease_id: "mailbox-hook-timer-test".into(),
+                        events: vec![event],
+                        hook_event: "PostToolUse".into(),
+                        expires_at_ms: mj_core::clock::epoch_millis().saturating_add(2_000),
+                        steering: None,
+                    },
+                })
+                .unwrap();
+        })
+        .await;
     unix::wake_dispatch(&relay, &wake_tx).unwrap();
     event_tx
         .send(RuntimeEvent::PromptFinished {
@@ -10793,31 +10859,33 @@ async fn expired_mailbox_hook_lease_starts_idle_wake_without_another_request() {
             usage: None,
         })
         .unwrap();
-    wait_until(
-        || {
+    wait_until_async(
+        || async {
             relay
-                .lock()
-                .unwrap()
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .iter()
-                .any(|record| {
-                    matches!(
-                        &record.observation,
-                        RelayObservation::CommandCompleted { command_id, .. }
-                            if command_id == "lease-timer-active-prompt"
-                    )
+                .read(|relay| {
+                    relay
+                        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                        .unwrap()
+                        .iter()
+                        .any(|record| {
+                            matches!(
+                                &record.observation,
+                                RelayObservation::CommandCompleted { command_id, .. }
+                                    if command_id == "lease-timer-active-prompt"
+                            )
+                        })
                 })
+                .await
         },
         "the active turn did not finish before the mailbox lease expired",
     )
     .await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .mailbox_hook_lease_deadline()
-            .is_some_and(|deadline| deadline > mj_core::clock::epoch_millis()),
+            .read(|relay| relay
+                .mailbox_hook_lease_deadline()
+                .is_some_and(|deadline| deadline > mj_core::clock::epoch_millis()))
+            .await,
         "the turn must finish while the hook lease is still live"
     );
 
@@ -10900,7 +10968,7 @@ async fn cpu_usage_answers_from_the_sampler_without_journaling() {
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(relay.lock().unwrap().latest_ordinal(), 0);
+        assert_eq!(relay.read(move |relay| relay.latest_ordinal()).await, 0);
     }
     drop(client);
     task.await.unwrap().unwrap();
@@ -10936,19 +11004,19 @@ async fn run_capturing_coordinator(
 /// The facts a prompt's published outcome carries, once it is published:
 /// `Some(None)` is an outcome without any.
 fn prompt_outcome_facts(relay: &Arc<RelayCell>) -> Option<Option<mj_core::work_facts::WorkFacts>> {
-    relay
-        .lock()
-        .unwrap()
-        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-        .unwrap()
-        .into_iter()
-        .find_map(|event| match event.observation {
-            RelayObservation::CommandCompleted {
-                outcome: mj_core::relay::RelayCommandOutcome::Prompt { work_facts, .. },
-                ..
-            } => Some(work_facts.map(|facts| *facts)),
-            _ => None,
-        })
+    relay.read_blocking(move |relay| {
+        relay
+            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.observation {
+                RelayObservation::CommandCompleted {
+                    outcome: mj_core::relay::RelayCommandOutcome::Prompt { work_facts, .. },
+                    ..
+                } => Some(work_facts.map(|facts| *facts)),
+                _ => None,
+            })
+    })
 }
 
 /// A fake `git` whose `status` announces itself and then waits for a release
@@ -10993,7 +11061,7 @@ fn capture_observer(
         worker_pid: std::process::id(),
         directory: directory.to_path_buf(),
         git: git.into(),
-        harness_ready_ms: relay.lock().unwrap().harness_ready_clock(),
+        harness_ready_ms: relay.read_blocking(move |relay| relay.harness_ready_clock()),
         children: Default::default(),
     }
 }
@@ -11029,6 +11097,9 @@ async fn a_sub_agents_prompt_outcome_carries_its_facts_and_the_next_prompt_waits
         .unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-first", "first");
     event_tx
+        .send(agent_output("visible before capture", "capture-text"))
+        .unwrap();
+    event_tx
         .send(RuntimeEvent::PromptFinished {
             diagnostic: None,
             request_id: "prompt-first".into(),
@@ -11046,6 +11117,10 @@ async fn a_sub_agents_prompt_outcome_carries_its_facts_and_the_next_prompt_waits
     .await;
     assert!(command_rx.try_recv().is_err(), "the next turn started");
     assert_eq!(prompt_outcome_facts(&relay), None, "published early");
+    assert!(relay.read(|state| state.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap()
+        .iter().any(|event| matches!(&event.observation,
+            RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_))
+        ))).await, "pending text must be visible while facts capture is blocked");
 
     std::fs::write(work.path().join("release"), "").unwrap();
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-second", "second");
@@ -11167,7 +11242,9 @@ async fn a_cancellation_accepted_during_a_capture_ends_it() {
     .await;
     assert_eq!(prompt_outcome_facts(&relay), None, "published early");
 
-    submit(&mut relay.lock().unwrap(), "cancel-1", RelayCommand::Cancel);
+    relay
+        .write(move |relay| submit(relay, "cancel-1", RelayCommand::Cancel))
+        .await;
     wake_tx.send(()).await.unwrap();
     wait_for("the outcome to be published", async {
         while prompt_outcome_facts(&relay).is_none() {
@@ -11220,7 +11297,9 @@ async fn a_cancellation_accepted_before_a_capture_starts_ends_it() {
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-only", "only");
     // Accepted with no wake sent, then the turn finishes: the cancellation is
     // still undelivered when the capture starts.
-    submit(&mut relay.lock().unwrap(), "cancel-1", RelayCommand::Cancel);
+    relay
+        .write(move |relay| submit(relay, "cancel-1", RelayCommand::Cancel))
+        .await;
     event_tx
         .send(RuntimeEvent::PromptFinished {
             diagnostic: None,
@@ -11497,8 +11576,8 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
         DurableRelay::open(temp.path(), SESSION_ID, "test").unwrap(),
     ));
     let feed = super::subagents::SubagentFeed::default();
-    let current = || {
-        let mut state = relay.lock().unwrap().operational_state();
+    let current = || async {
+        let mut state = relay.read(move |relay| relay.operational_state()).await;
         state.harness_preparation = None;
         (
             state.latest_ordinal,
@@ -11518,7 +11597,7 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
         } => (latest_ordinal, state_digest, subagent_queue_changed),
         other => panic!("expected an observed change, got {other:?}"),
     };
-    let (ordinal, digest) = current();
+    let (ordinal, digest) = current().await;
 
     let started = tokio::time::Instant::now();
     let quiet = unix::wait_for_change(
@@ -11554,12 +11633,14 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     let record = async {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         relay
-            .lock()
-            .unwrap()
-            .record_observation(RelayObservation::Warning {
-                message: "something happened".into(),
+            .write(move |relay| {
+                relay
+                    .record_observation(RelayObservation::Warning {
+                        message: "something happened".into(),
+                    })
+                    .unwrap()
             })
-            .unwrap();
+            .await;
     };
     let (changed, ()) = tokio::join!(wait, record);
     let (latest, changed_digest, _) = observed(changed.unwrap());
@@ -11588,7 +11669,7 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
 
     // Waits only observe the relay, so two of them on an unchanged relay stay
     // idle until their bound instead of waking each other.
-    let (ordinal, digest) = current();
+    let (ordinal, digest) = current().await;
     let started = tokio::time::Instant::now();
     let mut second_guardian_generation = 0;
     let mut second_git_ref_generation = 0;
@@ -11627,11 +11708,10 @@ fn antigravity_connected_with_hook_publishes_steering_and_enables_automatic_stee
     let relay = Arc::new(RelayCell::new(
         DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap(),
     ));
-    {
-        let mut locked = relay.lock().unwrap();
+    relay.write_blocking(move |locked| {
         locked.set_turn_verdict_harness(mj_core::config::HarnessKind::Antigravity);
         locked.set_steering_delivery_mode(mj_core::config::HarnessKind::Antigravity, true);
-    }
+    });
     let mut in_flight = BTreeMap::new();
     unix::record_runtime_event(
         &relay,
@@ -11647,57 +11727,58 @@ fn antigravity_connected_with_hook_publishes_steering_and_enables_automatic_stee
     )
     .unwrap();
 
-    let mut locked = relay.lock().unwrap();
-    assert_eq!(locked.operational_state().steering_supported, Some(true));
-    // Verify automatic steering is enabled by starting a turn and queueing a follow-up prompt.
-    locked.set_acp_ready(true);
-    locked
-        .record_observation(RelayObservation::SessionOpened {
-            native_session_id: "agy-conv-connected".into(),
-            resumed: false,
-            native_continuity_lost: false,
-            replaced_unused_native_session_id: None,
-        })
-        .unwrap();
-    let submit = |relay: &mut DurableRelay, id: &str, text: &str| {
-        let resp = relay.handle(mj_core::relay::RelayRequestEnvelope {
-            request_id: id.into(),
-            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-            request: mj_core::relay::RelayRequest::Submit {
-                command_id: id.into(),
-                command: mj_core::relay::RelayCommand::Prompt {
-                    prompt: vec![ContentBlock::Text(TextContent::new(text))],
+    relay.write_blocking(move |locked| {
+        assert_eq!(locked.operational_state().steering_supported, Some(true));
+        // Verify automatic steering is enabled by starting a turn and queueing a follow-up prompt.
+        locked.set_acp_ready(true);
+        locked
+            .record_observation(RelayObservation::SessionOpened {
+                native_session_id: "agy-conv-connected".into(),
+                resumed: false,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            })
+            .unwrap();
+        let submit = |relay: &mut DurableRelay, id: &str, text: &str| {
+            let resp = relay.handle(mj_core::relay::RelayRequestEnvelope {
+                request_id: id.into(),
+                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                request: mj_core::relay::RelayRequest::Submit {
+                    command_id: id.into(),
+                    command: mj_core::relay::RelayCommand::Prompt {
+                        prompt: vec![ContentBlock::Text(TextContent::new(text))],
+                    },
                 },
-            },
-        });
-        assert!(
-            matches!(resp.body, mj_core::relay::RelayResponseBody::Ok { .. }),
-            "{resp:?}"
+            });
+            assert!(
+                matches!(resp.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+                "{resp:?}"
+            );
+        };
+        submit(locked, "agy-connected-first", "first");
+        let claimed = locked.claim_pending_commands(true).unwrap();
+        assert_eq!(claimed.len(), 1);
+        submit(locked, "agy-connected-steer", "steer me");
+        let claimed = locked.claim_pending_commands(true).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(
+            claimed[0]
+                .steering_prompt
+                .as_ref()
+                .unwrap()
+                .queued_command_id,
+            "agy-connected-steer"
         );
-    };
-    submit(&mut locked, "agy-connected-first", "first");
-    let claimed = locked.claim_pending_commands(true).unwrap();
-    assert_eq!(claimed.len(), 1);
-    submit(&mut locked, "agy-connected-steer", "steer me");
-    let claimed = locked.claim_pending_commands(true).unwrap();
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(
-        claimed[0]
-            .steering_prompt
-            .as_ref()
-            .unwrap()
-            .queued_command_id,
-        "agy-connected-steer"
-    );
-    let drained = locked.drain_mailbox("PostToolBatch", None).unwrap();
-    assert!(matches!(
-        drained,
-        mj_core::relay::RelayResponsePayload::MailboxDrained {
-            lease_id: None,
-            count: 0,
-            ..
-        }
-    ));
+        let drained = locked.drain_mailbox("PostToolBatch", None).unwrap();
+        assert!(matches!(
+            drained,
+            mj_core::relay::RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                count: 0,
+                ..
+            }
+        ));
+    });
 }
 
 #[tokio::test]
@@ -11768,8 +11849,9 @@ async fn checkpoint_native_use_protocol_transfers_large_pending_context_at_cut()
         context.push_str(&part);
     }
     assert!(context.len() > mj_core::relay::MAX_FRAME_BYTES);
-    let cut =
-        crate::relay::test_support::ready_checkpoint(&mut relay.lock().unwrap(), "context-barrier");
+    let cut = relay
+        .write(|relay| crate::relay::test_support::ready_checkpoint(relay, "context-barrier"))
+        .await;
     let read = |barrier: &str, offset| RelayRequest::ReadCheckpointNativeUse {
         barrier_command_id: barrier.into(),
         cut: cut.clone(),
@@ -11972,7 +12054,7 @@ async fn file_attachment_protocol_90_transfers_binary_and_dispatches_file_only_p
         panic!("expected downloaded file")
     };
     assert_eq!(STANDARD.decode(data).unwrap(), bytes);
-    assert_eq!(relay.lock().unwrap().latest_ordinal(), 0);
+    assert_eq!(relay.read(move |relay| relay.latest_ordinal()).await, 0);
     assert!(matches!(
         exchange(protocol, submit).await,
         RelayResponseBody::Ok {
@@ -12279,9 +12361,14 @@ fn parked_move_launch_waits_for_session_started_runtime_event() {
         },
     )
     .unwrap();
-    let mut ready = relay.lock().unwrap();
-    assert!(ready.operational_state().queued_prompts.is_empty());
-    assert!(ready.claim_pending_commands(true).unwrap().is_empty());
+    let (ready_state, no_pending) = relay.write_blocking(move |ready| {
+        (
+            ready.operational_state(),
+            ready.claim_pending_commands(true).unwrap().is_empty(),
+        )
+    });
+    assert!(ready_state.queued_prompts.is_empty());
+    assert!(no_pending);
     let stored: mj_core::relay::RelaySnapshot = serde_json::from_slice(
         &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
     )
@@ -12537,9 +12624,14 @@ fn parked_move_launch_started_receipt_failure_prevents_destination_identity() {
         )
         .is_err()
     );
-    let boot = relay.lock().unwrap();
-    assert_eq!(boot.latest_ordinal(), frontier);
-    assert_eq!(boot.operational_state().native_session_id, None);
+    let (latest_ordinal, native_session_id) = relay.read_blocking(move |boot| {
+        (
+            boot.latest_ordinal(),
+            boot.operational_state().native_session_id,
+        )
+    });
+    assert_eq!(latest_ordinal, frontier);
+    assert_eq!(native_session_id, None);
     std::fs::remove_dir(&path).unwrap();
     std::fs::rename(&backup, &path).unwrap();
 }
@@ -13809,7 +13901,7 @@ async fn turn_memory_protocol_gates_old_peers_reports_busy_and_pages_delivery() 
     let relay = Arc::new(RelayCell::new(
         DurableRelay::open(directory.path().join("relay"), SESSION_ID, "test").unwrap(),
     ));
-    let tools = relay.lock().unwrap().tools_in_flight();
+    let tools = relay.read(move |relay| relay.tools_in_flight()).await;
     let endpoint = unix::ProjectMemoryEndpoint::new(Some(memory.clone()));
     let (client, server) = project_memory_socket(relay, endpoint);
     let (reader, mut writer) = client.into_split();
@@ -13968,7 +14060,7 @@ async fn deliver_decodes_uploaded_tree_before_busy_check() {
     let relay = Arc::new(RelayCell::new(
         DurableRelay::open(directory.path().join("relay"), SESSION_ID, "test").unwrap(),
     ));
-    let tools = relay.lock().unwrap().tools_in_flight();
+    let tools = relay.read(move |relay| relay.tools_in_flight()).await;
     let call: SessionUpdate = serde_json::from_value(serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"live", "title":"write", "kind":"execute", "status":"in_progress"})).unwrap();
     tools.observe_for_owner(&call, 1, mj_core::activity::ForegroundOwner::Unowned);
     let endpoint = unix::ProjectMemoryEndpoint::new(Some(memory));
@@ -14078,7 +14170,7 @@ async fn submit_peer_mailbox_socket_acceptance_wakes_dispatch() {
     server_task.await.unwrap().unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "current_thread")]
 async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
     use crate::relay::HarnessTurnPolicy;
     for (policy, hook) in [
@@ -14100,15 +14192,18 @@ async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
             unix::ConnectionRuntime::default(),
             fatal_reports().0,
         ));
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let relay_for_holder = relay.clone();
-        let holder = std::thread::spawn(move || {
-            let _guard = relay_for_holder.lock().unwrap();
-            held_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
+        let holder = mj_core::runtime::spawn(async move {
+            relay_for_holder
+                .write(move |_| {
+                    held_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                })
+                .await;
         });
-        held_rx.recv().unwrap();
+        held_rx.await.unwrap();
         let (reader, mut writer) = client.into_split();
         let mut lines = BufReader::new(reader).lines();
         let payload = delegation_exchange(
@@ -14131,9 +14226,9 @@ async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
         ));
         drop(writer);
         drop(lines);
-        task.await.unwrap().unwrap();
         release_tx.send(()).unwrap();
-        holder.join().unwrap();
+        holder.await.unwrap();
+        task.await.unwrap().unwrap();
     }
 }
 
@@ -14160,7 +14255,21 @@ async fn coalescing_deadline_flushes_without_another_event() {
             .unwrap(),
         })
         .unwrap();
-    wait_until(|| relay.lock().unwrap().events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap().iter().any(|event| matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))), "coalesced chunk did not flush on its timer").await;
+    wait_until_async(
+        || async {
+            relay
+                .read(|relay| {
+                    relay
+                        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                        .unwrap()
+                        .iter()
+                        .any(|event| matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_))))
+                })
+                .await
+        },
+        "coalesced chunk did not flush on its timer",
+    )
+    .await;
     drop(event_tx);
     drop(wake_tx);
     coordinator.await.unwrap().unwrap();

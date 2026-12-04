@@ -136,6 +136,7 @@ impl SessionConfiguration {
 /// Only the coordinator accepts readiness or expiry. A ready bridge removes
 /// its timer; a restart arms a new one, and expiry ends the worker with a
 /// typed startup failure.
+#[derive(Clone)]
 pub(super) struct HarnessStartup {
     deadline: Option<tokio::time::Instant>,
     phase: StartupPhase,
@@ -311,27 +312,18 @@ fn run_relay_coordinator(
     // on the heap rather than embedding it in every startup/capture wrapper;
     // the added expiry drain otherwise overflowed cancellation-test stacks.
     Box::pin(async move {
-        let verdict = verdict.map(|client| {
-            client.with_log(
-                relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .turn_context()
-                    .decision_log(),
-            )
-        });
-        relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .handback_verdict_client = verdict.clone();
-        // Owned by this coordinator: dropping it cancels HTTP requests on every
-        // exit path, and joining reports panics instead of losing background errors.
-        let verdict = relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .classifies_turns()
-            .then_some(verdict)
-            .flatten();
+        let log = relay
+            .read(|state| state.turn_context().decision_log())
+            .await;
+        let verdict = verdict.map(|client| client.with_log(log));
+        let handback_client = verdict.clone();
+        let classifies = relay
+            .write(move |state| {
+                state.handback_verdict_client = handback_client;
+                state.classifies_turns()
+            })
+            .await;
+        let verdict = classifies.then_some(verdict).flatten();
         let mut verdict_tasks = tokio::task::JoinSet::new();
         let mut locator_tasks = tokio::task::JoinSet::new();
         let mut locator_completions = BTreeMap::new();
@@ -345,13 +337,14 @@ fn run_relay_coordinator(
         let mut antigravity_poll = tokio::time::interval(ANTIGRAVITY_TASK_POLL_INTERVAL);
         antigravity_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut login_reads = tokio::task::JoinSet::new();
-        let initial_login = {
-            let state = relay.lock().expect("relay state lock poisoned");
-            state
-                .authentication_login_path
-                .clone()
-                .map(|path| (state.login_identity.snapshot().0, path))
-        };
+        let initial_login = relay
+            .read(|state| {
+                state
+                    .authentication_login_path
+                    .clone()
+                    .map(|path| (state.login_identity.snapshot().0, path))
+            })
+            .await;
         if let Some((revision, path)) = initial_login {
             login_reads.spawn(
                 async move {
@@ -363,14 +356,17 @@ fn run_relay_coordinator(
                 .with_current_subscriber(),
             );
         }
-        recover_authentication(&relay)?;
-        dispatch_pending(
+        recover_authentication(&relay).await?;
+        dispatch_pending_async(
+            false,
+            &events,
             &relay,
             &commands,
             &mut in_flight,
             session_configuration.is_ready(),
             &mut user_shells,
-        )?;
+        )
+        .await?;
         let mut wakes_open = true;
         // A monotonic deadline keeps unrelated events and wall-clock changes from
         // restarting the wait. Only the persisted wall deadline crosses restarts.
@@ -389,19 +385,19 @@ fn run_relay_coordinator(
             // The open deadline waits only for a held cut: a pending Close is
             // claimed only once the session is configured, so waiting for it
             // would wait forever on a harness that never opens.
-            let (held, cut_held) = {
-                let relay = relay.lock().expect("relay state lock poisoned");
-                let cut_held = relay.worker_writes_held();
-                (cut_held || relay.close_pending(), cut_held)
-            };
+            let (held, cut_held) = relay
+                .read(|relay| {
+                    let cut_held = relay.worker_writes_held();
+                    (cut_held || relay.close_pending(), cut_held)
+                })
+                .await;
             if held && let Some(monitor) = task_monitors.antigravity.as_mut() {
                 monitor.fail_idle_waiters();
             }
             if !cut_held
                 && relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .has_pending_antigravity_turn_settle()
+                    .read(|relay| relay.has_pending_antigravity_turn_settle())
+                    .await
             {
                 let mut capturing = capture.as_ref().map(|observer| Capture {
                     observer,
@@ -423,59 +419,60 @@ fn run_relay_coordinator(
                     verdict_tasks.shutdown().await;
                     return Ok(());
                 }
-                recover_authentication(&relay)?;
-                dispatch_pending(
+                recover_authentication(&relay).await?;
+                dispatch_pending_async(
+                    false,
+                    &events,
                     &relay,
                     &commands,
                     &mut in_flight,
                     session_configuration.is_ready(),
                     &mut user_shells,
-                )?;
+                )
+                .await?;
                 continue;
             }
-            if !held
-                && relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .classifies_turns()
-            {
+            if !held {
                 relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .prepare_pending_assessment()?;
+                    .write(|state| {
+                        if state.classifies_turns() {
+                            state.prepare_pending_assessment()?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })
+                    .await?;
             }
-            let invalidated_generation = verdict_generation.filter(|generation| {
-                !relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .replied_verdict_is_current(*generation)
-            });
+            let invalidated_generation = if let Some(generation) = verdict_generation {
+                (!relay
+                    .read(move |state| state.replied_verdict_is_current(generation))
+                    .await)
+                    .then_some(generation)
+            } else {
+                None
+            };
             if let Some(generation) = invalidated_generation {
+                let session = relay.read(|state| state.turn_context().session_id()).await;
                 tracing::info!(target: "mj_jev", generation, phase = "replied",
-                session = %relay.lock().expect("relay state lock poisoned").turn_context().session_id(),
-                reason = "evidence_or_lifecycle_changed", outcome = "cancelled", "Jev request invalidated");
+                %session, reason = "evidence_or_lifecycle_changed", outcome = "cancelled", "Jev request invalidated");
                 verdict_tasks.abort_all();
                 verdict_generation = None;
             }
-            let pending = {
-                let mut state = relay.lock().expect("relay state lock poisoned");
-                if !held && state.classifies_turns() {
-                    state
-                        .pending_replied_verdict()
-                        .map(|pending| (pending, state.glide_runtime()))
-                } else {
-                    None
-                }
-            };
+            let pending = relay
+                .write(move |state| {
+                    if !held && state.classifies_turns() {
+                        state
+                            .pending_replied_verdict()
+                            .map(|pending| (pending, state.glide_runtime()))
+                    } else {
+                        None
+                    }
+                })
+                .await;
             if let Some(((generation, evidence, assessment), (facts, native))) = pending {
                 if let Some(client) = verdict.clone() {
                     verdict_tasks.abort_all();
                     verdict_generation = Some(generation);
-                    let session = relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .turn_context()
-                        .session_id();
+                    let session = relay.read(|state| state.turn_context().session_id()).await;
                     verdict_tasks.spawn(
                         async move {
                             let (attempt, answer) = client
@@ -486,17 +483,26 @@ fn run_relay_coordinator(
                         .with_current_subscriber(),
                     );
                 } else {
-                    let mut relay = relay.lock().expect("relay state lock poisoned");
-                    relay.fail_turn_assessment(generation, "classifier_unavailable")?;
+                    let session = relay
+                        .write(move |relay| {
+                            relay.fail_turn_assessment(generation, "classifier_unavailable")?;
+                            Ok::<_, anyhow::Error>(relay.turn_context().session_id())
+                        })
+                        .await?;
                     tracing::info!(target: "mj_jev", generation, phase = "replied", outcome = "skipped",
-                    session = %relay.turn_context().session_id(),
-                    reason = "classifier_unavailable", "Jev classification skipped");
+                    %session, reason = "classifier_unavailable", "Jev classification skipped");
                 }
             }
-            let capacity_deadline = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .capacity_retry_deadline();
+            let (capacity_deadline, mailbox_lease_deadline, text_deadline, unanswered_stop) = relay
+                .read(|relay| {
+                    (
+                        relay.capacity_retry_deadline(),
+                        relay.mailbox_hook_lease_deadline(),
+                        relay.pending_text_chunk_deadline(),
+                        relay.unanswered_harness_turn_stop(),
+                    )
+                })
+                .await;
             if capacity_timer.map(|(deadline, _)| deadline) != capacity_deadline {
                 capacity_timer = capacity_deadline.map(|deadline| {
                     let remaining = deadline
@@ -509,10 +515,6 @@ fn run_relay_coordinator(
                 });
             }
             let wake_at = capacity_timer.map_or_else(tokio::time::Instant::now, |(_, wake)| wake);
-            let mailbox_lease_deadline = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .mailbox_hook_lease_deadline();
             if mailbox_lease_timer.map(|(deadline, _)| deadline) != mailbox_lease_deadline {
                 mailbox_lease_timer = mailbox_lease_deadline.map(|deadline| {
                     let remaining = deadline
@@ -526,17 +528,9 @@ fn run_relay_coordinator(
             }
             let mailbox_lease_wake_at =
                 mailbox_lease_timer.map_or_else(tokio::time::Instant::now, |(_, wake)| wake);
-            let text_deadline = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .pending_text_chunk_deadline();
             let text_wake_at = text_deadline
                 .map(tokio::time::Instant::from_std)
                 .unwrap_or_else(tokio::time::Instant::now);
-            let unanswered_stop = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .unanswered_harness_turn_stop();
             if stop_timer.map(|(turn, _)| turn) != unanswered_stop {
                 stop_timer = unanswered_stop.map(|turn| {
                     (
@@ -568,36 +562,31 @@ fn run_relay_coordinator(
                     }
                     if startup.as_ref().and_then(|startup| startup.deadline)
                         .is_none_or(|deadline| tokio::time::Instant::now() < deadline) {
-                        recover_authentication(&relay)?;
-                        dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
+                        recover_authentication(&relay).await?;
+                        dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                         continue;
                     }
                     let cause = format!("the harness made no session startup progress for {}s; use Restart agent to retry in the existing environment", mj_core::relay::NATIVE_SESSION_STARTUP_TIMEOUT.as_secs());
-                    {
-                        let mut state = relay.lock().expect("relay state lock poisoned");
-                        // A control request may have acquired a cut since
-                        // `cut_held` was observed. Decide and journal under
-                        // its owner's lock.
-                        if state.worker_writes_held() {
-                            continue;
-                        }
-                        state.set_acp_ready(false);
-                        // A Close sealed the relay at its cut: nothing is
-                        // journaled behind the seal, and the next worker
-                        // settles what is left, as after any worker death.
-                        if !state.close_pending() {
-                            interrupt_in_flight_locked(&mut state, &mut in_flight, &cause)?;
-                            // As when the bridge faults before opening, clear any
-                            // question it asked while opening, so no invisible
-                            // question outlives this harness. Accepted lifecycle
-                            // work stays queued for the next worker.
-                            state.record_observation(RelayObservation::ElicitationsCleared)?;
-                        }
-                    }
+                    let mut flight = in_flight.clone();
+                    let failure_cause = cause.clone();
+                    let (result, flight_out) = relay.write(move |state| {
+                        let result = (|| -> Result<bool> {
+                            if state.worker_writes_held() { return Ok(false); }
+                            state.set_acp_ready(false);
+                            if !state.close_pending() {
+                                interrupt_in_flight_locked(state, &mut flight, &failure_cause)?;
+                                state.record_observation(RelayObservation::ElicitationsCleared)?;
+                            }
+                            Ok(true)
+                        })();
+                        (result, flight)
+                    }).await;
+                    in_flight = flight_out;
+                    if !result? { continue; }
                     // The worker ends here: the runtime owner stops ACP and the
                     // exit record carries the typed failure, so the daemon stops
                     // restarting this harness and reports why.
-                    reload_failure_resolution(&relay, cause.clone())?;
+                    reload_failure_resolution(&relay, cause.clone()).await?;
                     verdict_tasks.shutdown().await;
                     return Err(anyhow::Error::new(mj_core::relay::WorkerHarnessStartupFailure {
                         kind: None,
@@ -631,21 +620,20 @@ fn run_relay_coordinator(
                             verdict_tasks.shutdown().await;
                             return Ok(());
                         }
-                        recover_authentication(&relay)?;
-                        dispatch_pending(
+                        recover_authentication(&relay).await?;
+                        dispatch_pending_async(
+                            true,
+                            &events,
                             &relay,
                             &commands,
                             &mut in_flight,
                             session_configuration.is_ready(),
                             &mut user_shells,
-                        )?;
+                        ).await?;
                     }
                 }
                 _ = tokio::time::sleep_until(text_wake_at), if text_deadline.is_some() => {
-                    relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .flush_pending_text_chunk()?;
+                    relay.write(|relay| relay.flush_pending_text_chunk()).await?;
                 }
                 event = events.recv() => {
                     let Some(event) = event else {
@@ -653,7 +641,7 @@ fn run_relay_coordinator(
                             &relay,
                             &mut in_flight,
                             "ACP runtime stopped before the command completed",
-                        )?;
+                        ).await?;
                         verdict_tasks.shutdown().await;
                         return Ok(());
                     };
@@ -676,23 +664,22 @@ fn run_relay_coordinator(
                         verdict_tasks.shutdown().await;
                         return Ok(());
                     }
-                    recover_authentication(&relay)?;
-                    dispatch_pending(
+                    recover_authentication(&relay).await?;
+                    dispatch_pending_async(
+                        false,
+                        &events,
                         &relay,
                         &commands,
                         &mut in_flight,
                         session_configuration.is_ready(),
                         &mut user_shells,
-                    )?;
+                    ).await?;
                 }
                 _ = tokio::time::sleep_until(mailbox_lease_wake_at), if mailbox_lease_deadline.is_some() && !held => {
                     let deadline = mailbox_lease_deadline.expect("guarded mailbox lease timer");
-                    let expired = relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .expire_mailbox_hook_lease_and_promote(mj_core::clock::epoch_millis())?;
+                    let expired = relay.write(|relay| relay.expire_mailbox_hook_lease_and_promote(mj_core::clock::epoch_millis())).await?;
                     if expired {
-                        dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
+                        dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                     } else {
                         // A wall-clock adjustment can make a monotonic timer fire before
                         // the persisted deadline. Retry with a bounded delay, not a spin.
@@ -703,14 +690,14 @@ fn run_relay_coordinator(
                     }
                 }
                 _ = tokio::time::sleep_until(wake_at), if capacity_deadline.is_some() && !held => {
-                    let admitted = relay.lock().expect("relay state lock poisoned")
-                        .submit_due_capacity_retry(mj_core::clock::epoch_millis().max(capacity_deadline.expect("guarded retry timer")))?;
+                    let deadline = capacity_deadline.expect("guarded retry timer");
+                    let admitted = relay.write(move |relay| relay.submit_due_capacity_retry(mj_core::clock::epoch_millis().max(deadline))).await?;
                     if !admitted {
                         // Wait for readiness/control changes without spinning on an overdue timer.
                         capacity_timer = capacity_deadline.map(|deadline| (deadline,
                             tokio::time::Instant::now() + std::time::Duration::from_secs(1)));
                     }
-                    dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
+                    dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 _ = tokio::time::sleep_until(stop_at), if stop_timer.is_some() && !held => {
                     let (turn, _) = stop_timer.take().expect("guarded stop timer");
@@ -718,21 +705,23 @@ fn run_relay_coordinator(
                     // other: observe its work first, then replay what arrived.
                     let mut deferred = std::collections::VecDeque::new();
                     let facts = match capture.as_ref() {
-                        Some(observer) => Some(capture_while_open(
-                            &mut Capture { observer, wakes: &mut dispatch_wakes },
-                            &relay,
-                            &mut events,
-                            &mut deferred,
-                        ).await),
+                        Some(observer) => {
+                            relay.write(|relay| relay.flush_pending_text_chunk()).await?;
+                            Some(capture_while_open(
+                                &mut Capture { observer, wakes: &mut dispatch_wakes },
+                                &relay,
+                                &mut events,
+                                &mut deferred,
+                            ).await)
+                        },
                         None => None,
                     };
-                    {
-                        let mut state = relay.lock().expect("relay state lock poisoned");
+                    relay.write(move |state| {
                         state.offer_settle_facts(facts);
                         let ended = state.end_unanswered_harness_turn_stop(turn);
                         state.offer_settle_facts(None);
-                        ended?;
-                    }
+                        ended
+                    }).await?;
                     let mut capturing = capture.as_ref().map(|observer| Capture {
                         observer, wakes: &mut dispatch_wakes,
                     });
@@ -745,7 +734,7 @@ fn run_relay_coordinator(
                         return Ok(());
                     }
                     // A checkpoint barrier may have been waiting for this turn.
-                    dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
+                    dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 _ = kimi_poll.tick(), if task_monitors.kimi.is_some() && !held => {
                     task_monitors.kimi
@@ -756,30 +745,30 @@ fn run_relay_coordinator(
                     // A harness turn Kimi started or settled is visible only in
                     // its native journal; a driverless turn sends no ACP event
                     // that would otherwise run this after the refresh.
-                    dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
+                    dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 reply = async { antigravity_refresh.as_mut().expect("guarded refresh receiver").recv().await }, if antigravity_refresh.is_some() => {
                     if let Some(reply) = reply {
                         if held { let _ = reply.send(None); }
                         else if let Some(monitor) = task_monitors.antigravity.as_mut() {
-                            monitor.request_idle_reservation_refresh(&relay, reply)?;
+                            monitor.request_idle_reservation_refresh(&relay, reply).await?;
                         } else {
-                            let epoch = relay.lock().expect("relay state lock poisoned").antigravity_hook_epoch();
+                            let epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
                             let _ = reply.send(Some(epoch));
                         }
                     } else { antigravity_refresh = None; }
                 }
                 result = async { task_monitors.antigravity.as_mut().expect("guarded scan").finish_in_flight_scan(&relay).await }, if task_monitors.antigravity.as_ref().is_some_and(AntigravityTaskMonitor::has_in_flight_scan) && !held => { result?; }
                 _ = antigravity_poll.tick(), if task_monitors.antigravity.is_some() && !held => {
-                    task_monitors.antigravity.as_mut().expect("guarded poll").start_periodic_poll(&relay)?;
+                    task_monitors.antigravity.as_mut().expect("guarded poll").start_periodic_poll(&relay).await?;
                 }
                 _ = verdict_poll.tick(), if verdict.is_some() => {}
                 result = login_reads.join_next(), if !login_reads.is_empty() => {
                     match result {
                         Some(Ok((revision, Ok(login)))) => {
-                            relay.lock().expect("relay state lock poisoned").login_identity.observe(revision, login);
-                            recover_authentication(&relay)?;
-                            dispatch_pending(&relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells)?;
+                            relay.write(move |relay| relay.login_identity.observe(revision, login)).await;
+                            recover_authentication(&relay).await?;
+                            dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                         }
                         Some(Ok((_, Err(error)))) => tracing::warn!(%error, "could not initialize the Claude login identity"),
                         Some(Err(error)) => return Err(error).context("Claude login reader failed"),
@@ -792,58 +781,55 @@ fn run_relay_coordinator(
                             if verdict_generation == Some(generation) {
                                 verdict_generation = None;
                             }
-                            let mut relay = relay.lock().expect("relay state lock poisoned");
-                            if !relay.replied_verdict_is_current(generation) {
-                                attempt.finish("discarded", "activity_or_generation_changed");
-                                continue;
-                            }
-                            match answer {
-                                Ok(answer) => {
-                                    let reason = relay.apply_glide_assessment(generation, answer)?;
-                                    attempt.finish("applied", reason);
-                                    if reason == "user_input_required"
-                                        && let Some(completed) = relay.question_locator_completion(generation)
-                                    {
-                                        let request = relay.question_locator_request(generation);
-                                        match request {
-                                            Some(request) if request.message_ids.len() == 1 => {
-                                                let id = mj_core::activity::question_locator::transcript_stable_id(&request.message_ids[0]);
-                                                if let (Some(id), Some(client)) = (&id, &verdict) {
-                                                    client.log_single_question(&relay.turn_context().session_id(), &request, id);
+                            let locator_client = verdict.clone();
+                            let locator = relay.write(move |relay| {
+                                if !relay.replied_verdict_is_current(generation) {
+                                    attempt.finish("discarded", "activity_or_generation_changed");
+                                    return Ok::<_, anyhow::Error>(None);
+                                }
+                                match answer {
+                                    Ok(answer) => {
+                                        let reason = relay.apply_glide_assessment(generation, answer)?;
+                                        attempt.finish("applied", reason);
+                                        if reason == "user_input_required" && let Some(completed) = relay.question_locator_completion(generation) {
+                                            match relay.question_locator_request(generation) {
+                                                Some(request) if request.message_ids.len() == 1 => {
+                                                    let id = mj_core::activity::question_locator::transcript_stable_id(&request.message_ids[0]);
+                                                    if let (Some(id), Some(client)) = (&id, &locator_client) {
+                                                        client.log_single_question(&relay.turn_context().session_id(), &request, id);
+                                                    }
+                                                    relay.finish_question_locator(completed, id)?;
                                                 }
-                                                relay.finish_question_locator(completed, id)?;
-                                            }
-                                            Some(request) if verdict.is_some() => {
-                                                let client = verdict.clone().expect("verified classifier client");
-                                                let session = relay.turn_context().session_id();
-                                                let task = locator_tasks.spawn(async move {
-                                                    let result = client.locate_question(&session, &request).await;
-                                                    (request.message_ids, result)
-                                                }.with_current_subscriber());
-                                                locator_completions.insert(task.id(), completed);
-                                            }
-                                            _ => {
-                                                relay.finish_question_locator(completed, None)?;
+                                                Some(request) if locator_client.is_some() => return Ok(Some((completed, request, relay.turn_context().session_id()))),
+                                                _ => { relay.finish_question_locator(completed, None)?; },
                                             }
                                         }
                                     }
+                                    Err(_) => {
+                                        relay.fail_turn_assessment(generation, "request_failed")?;
+                                        attempt.finish("unchanged", "request_failed");
+                                    }
                                 }
-                                Err(_) => {
-                                    relay.fail_turn_assessment(generation, "request_failed")?;
-                                    attempt.finish("unchanged", "request_failed");
-                                }
+                                Ok(None)
+                            }).await?;
+                            if let Some((completed, request, session)) = locator {
+                                let client = verdict.clone().expect("verified classifier client");
+                                let task = locator_tasks.spawn(async move {
+                                    let result = client.locate_question(&session, &request).await;
+                                    (request.message_ids, result)
+                                }.with_current_subscriber());
+                                locator_completions.insert(task.id(), completed);
                             }
                         }
                         Some(Err(error)) if !error.is_cancelled() => {
                             tracing::warn!(target: "mj_jev", %error, "completed-turn classifier task failed");
                             if let Some(generation) = verdict_generation.take() {
-                                let mut relay = relay.lock().expect("relay state lock poisoned");
-                                relay.fail_turn_assessment(generation, "classifier_task_failed")?;
+                                relay.write(move |relay| relay.fail_turn_assessment(generation, "classifier_task_failed")).await?;
                             }
                         }
                         _ => {}
                     }
-                    recover_authentication(&relay)?;
+                    recover_authentication(&relay).await?;
                 }
                 result = locator_tasks.join_next_with_id(), if !locator_tasks.is_empty() && !held => {
                     if let Some(result) = result {
@@ -863,8 +849,7 @@ fn run_relay_coordinator(
                             }
                         };
                         if let Some(completed) = locator_completions.remove(&task_id) {
-                            relay.lock().expect("relay state lock poisoned")
-                                .finish_question_locator(completed, target)?;
+                            relay.write(move |relay| relay.finish_question_locator(completed, target)).await?;
                         }
                     }
                 }
@@ -875,14 +860,17 @@ fn run_relay_coordinator(
 
 /// Consult the same identity that credential installation publishes. This is
 /// supplemental evidence; neither dispatch nor recovery waits on filesystem I/O.
-fn recover_authentication(relay: &Arc<RelayCell>) -> Result<()> {
-    let mut state = relay.lock().expect("relay state lock poisoned");
-    if let Some((ordinal, _)) = state.authentication_retry_intent()
-        && let Some(login) = state.login_identity.snapshot().1
-    {
-        state.submit_authentication_retry(ordinal, &login)?;
-    }
-    Ok(())
+async fn recover_authentication(relay: &Arc<RelayCell>) -> Result<()> {
+    relay
+        .write(|state| {
+            if let Some((ordinal, _)) = state.authentication_retry_intent()
+                && let Some(login) = state.login_identity.snapshot().1
+            {
+                state.submit_authentication_retry(ordinal, &login)?;
+            }
+            Ok(())
+        })
+        .await
 }
 
 /// What observing a sub-agent's finishing prompt needs from its coordinator:
@@ -917,15 +905,12 @@ async fn capture_while_open(
     // The relay is asked on entry and on every wake, never only on a wake: the
     // wake of a command accepted just before this prompt's event was drained is
     // already consumed, and the command is still waiting for this task.
-    let ends_for_command = || {
-        relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .undelivered_cancellation_or_close_pending()
-    };
     const COMMAND_ACCEPTED: &str =
         "a cancellation or close was accepted while the turn's observation was being taken";
-    if ends_for_command() {
+    if relay
+        .read(|state| state.undelivered_cancellation_or_close_pending())
+        .await
+    {
         return mj_core::work_facts::WorkFacts::unavailable(COMMAND_ACCEPTED);
     }
     let observation = crate::work_facts::capture(capture.observer);
@@ -939,7 +924,7 @@ async fn capture_while_open(
                 // The coordinator finds the closed channel itself afterwards.
                 None => wakes_open = false,
                 Some(()) => {
-                    if ends_for_command() {
+                    if relay.read(|state| state.undelivered_cancellation_or_close_pending()).await {
                         return mj_core::work_facts::WorkFacts::unavailable(COMMAND_ACCEPTED);
                     }
                 }
@@ -998,9 +983,8 @@ async fn settle_antigravity_turn(
         return Ok(true);
     }
     if !relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .has_pending_antigravity_turn_settle()
+        .read(|relay| relay.has_pending_antigravity_turn_settle())
+        .await
     {
         return Ok(false);
     }
@@ -1010,19 +994,25 @@ async fn settle_antigravity_turn(
     }
     let mut deferred = std::collections::VecDeque::new();
     let facts = match capture.as_deref_mut() {
-        Some(capture) => Some(capture_while_open(capture, relay, events, &mut deferred).await),
+        Some(capture) => {
+            relay
+                .write(|relay| relay.flush_pending_text_chunk())
+                .await?;
+            Some(capture_while_open(capture, relay, events, &mut deferred).await)
+        }
         None => None,
     };
-    let reportable = {
-        let mut relay = relay.lock().expect("relay state lock poisoned");
-        relay.offer_settle_facts(facts);
-        let settled = relay.settle_pending_antigravity_harness_turn();
-        relay.offer_settle_facts(None);
-        settled?;
-        // This settlement does not pass through `record_runtime_event_with_facts`,
-        // so take its reportability here under the same lock and deliver it.
-        relay.take_reportable_local_finish()
-    };
+    let reportable = relay
+        .write(move |relay| {
+            relay.offer_settle_facts(facts);
+            let settled = relay.settle_pending_antigravity_harness_turn();
+            relay.offer_settle_facts(None);
+            settled?;
+            // This settlement does not pass through `record_runtime_event_with_facts`,
+            // so take its reportability here under the same lock and deliver it.
+            Ok::<_, anyhow::Error>(relay.take_reportable_local_finish())
+        })
+        .await?;
     deliver_local_finish(
         subagents,
         &RecordedRuntimeEvent {
@@ -1138,13 +1128,24 @@ async fn observe_and_record(
     }
     // One rule for "a managed child's turn ended": a prompt of ours finishing,
     // or the harness ending a turn it started on its own.
-    let finishing_prompt = matches!(event, RuntimeEvent::PromptFinished { .. })
-        || relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .event_settles_autonomous_turn(&event);
+    let finishing_prompt = if matches!(event, RuntimeEvent::PromptFinished { .. }) {
+        true
+    } else {
+        let (returned_event, settles) = relay
+            .read(move |relay| {
+                let settles = relay.event_settles_autonomous_turn(&event);
+                (event, settles)
+            })
+            .await;
+        event = returned_event;
+        settles
+    };
     let work_facts = match capture.filter(|_| finishing_prompt) {
         Some(capture) => {
+            // The coordinator cannot service its text timer while capturing facts.
+            relay
+                .write(|relay| relay.flush_pending_text_chunk())
+                .await?;
             let (prepared, facts) = tokio::join!(
                 task_monitors.prepare_event(relay, &mut event),
                 capture_while_open(capture, relay, events, deferred),
@@ -1164,14 +1165,15 @@ async fn observe_and_record(
         _ => None,
     };
     track_user_shell_completion(user_shells, &event);
-    let recorded = record_runtime_event_with_startup(
+    let recorded = record_runtime_event_with_startup_async(
         relay,
         in_flight,
         event,
         session_configuration,
         work_facts,
         startup.as_deref_mut(),
-    );
+    )
+    .await;
     if let Some((transition, applied)) = reload {
         let result = match recorded {
             Ok(recorded) => apply_harness_reload_transition(relay, task_monitors, transition)
@@ -1194,7 +1196,7 @@ async fn observe_and_record(
                 Ok(recorded.stopped)
             }
             Err(error) => {
-                let resolution = reload_failure_resolution(relay, format!("{error:#}"))?;
+                let resolution = reload_failure_resolution(relay, format!("{error:#}")).await?;
                 let committed = matches!(
                     resolution,
                     crate::acp::ReloadResolution::FailedAfterCommit(_)
@@ -1233,11 +1235,10 @@ fn startup_failure(message: String) -> anyhow::Error {
     })
 }
 
-pub(super) fn reload_failure_resolution(
-    relay: &Arc<RelayCell>,
+fn reload_failure_resolution_locked(
+    state: &mut DurableRelay,
     message: String,
 ) -> Result<crate::acp::ReloadResolution> {
-    let mut state = relay.lock().expect("relay state lock poisoned");
     if let Some(existing) = state.failed_after_commit_reload_message() {
         return Ok(crate::acp::ReloadResolution::FailedAfterCommit(existing));
     }
@@ -1264,6 +1265,21 @@ pub(super) fn reload_failure_resolution(
     } else {
         Ok(crate::acp::ReloadResolution::RefusedBeforeCommit(message))
     }
+}
+pub(super) async fn reload_failure_resolution(
+    relay: &Arc<RelayCell>,
+    message: String,
+) -> Result<crate::acp::ReloadResolution> {
+    relay
+        .write(move |state| reload_failure_resolution_locked(state, message))
+        .await
+}
+#[cfg(test)]
+fn reload_failure_resolution_blocking(
+    relay: &Arc<RelayCell>,
+    message: String,
+) -> Result<crate::acp::ReloadResolution> {
+    relay.write_blocking(move |state| reload_failure_resolution_locked(state, message))
 }
 
 pub(super) async fn apply_harness_reload_transition(
@@ -1299,13 +1315,13 @@ pub(super) async fn apply_harness_reload_transition(
                 super::super::reload_commit::commit_pending_reload(&commit_root, &commit_pending)
             })
             .await??;
+            let operation_id = pending.operation_id.clone();
+            let expected_store_id = pending.expected_store_id.clone();
             relay
-                .lock()
-                .expect("relay lock")
-                .mark_in_place_harness_committed(
-                    &pending.operation_id,
-                    &pending.expected_store_id,
-                )?;
+                .write(move |relay| {
+                    relay.mark_in_place_harness_committed(&operation_id, &expected_store_id)
+                })
+                .await?;
             apply_reload_with_project_memory(
                 task_monitors.project_memory.clone(),
                 root.clone(),
@@ -1356,10 +1372,10 @@ pub(super) async fn apply_harness_reload_transition(
         };
         // Both paths have committed the launch. A crash before this line is
         // settled when the next worker start adopts the same launch.
+        let adopted_launch = launch_config.clone();
         relay
-            .lock()
-            .expect("relay lock")
-            .adopt_launch(&launch_config)?;
+            .write(move |relay| relay.adopt_launch(&adopted_launch))
+            .await?;
         let supervisor_path = root.join("acp-supervisor.json");
         mj_core::runtime::spawn_blocking(move || {
             let bytes = serde_json::to_vec(&supervisor_spec)?;
@@ -1419,17 +1435,18 @@ pub(super) async fn apply_harness_reload_transition(
     // Stop holds the endpoint read guard until it applies its SQLite sample.
     // Drain those hooks before retiring state they may have just written.
     shared_credentials.set(credentials.clone()).await;
-    {
-        let mut state = relay.lock().expect("relay state lock poisoned");
-        state.set_turn_verdict_harness(harness);
-        state.authentication_login_path = claude_login_path;
-        state.set_steering_delivery_mode(harness, boundary_mailbox_hook_available);
-        state.update_mailbox_delivery_mode(mailbox_delivery_mode);
-        state.set_harness_turn_policy(harness_turn_policy_for(harness));
-        state.set_background_work_policy(background_work_policy_for(harness));
-        state.retire_harness_process_state()?;
-    }
-    let login_identity = relay.lock().expect("relay lock").login_identity.clone();
+    relay
+        .write(move |state| {
+            state.set_turn_verdict_harness(harness);
+            state.authentication_login_path = claude_login_path;
+            state.set_steering_delivery_mode(harness, boundary_mailbox_hook_available);
+            state.update_mailbox_delivery_mode(mailbox_delivery_mode);
+            state.set_harness_turn_policy(harness_turn_policy_for(harness));
+            state.set_background_work_policy(background_work_policy_for(harness));
+            state.retire_harness_process_state()
+        })
+        .await?;
+    let login_identity = relay.read(|state| state.login_identity.clone()).await;
     if let Ok(endpoint) = &credentials {
         if let Err(error) = requests::observe_initial_login(endpoint, &login_identity).await {
             tracing::warn!(%error, "could not read committed login before harness restart");
@@ -1475,8 +1492,8 @@ async fn apply_reload_with_project_memory(
     Ok(())
 }
 
-fn record_runtime_event_with_startup(
-    relay: &Arc<RelayCell>,
+fn record_runtime_event_with_startup_locked(
+    relay: &mut DurableRelay,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     event: RuntimeEvent,
     session_configuration: &mut SessionConfiguration,
@@ -1500,12 +1517,7 @@ fn record_runtime_event_with_startup(
     };
     let configured = matches!(event, RuntimeEvent::SessionConfigured { .. });
     if *session_configuration == SessionConfiguration::OpeningReload
-        || (!session_configuration.is_ready()
-            && relay
-                .lock()
-                .expect("relay lock")
-                .committed_reload_operation()
-                .is_some())
+        || (!session_configuration.is_ready() && relay.committed_reload_operation().is_some())
     {
         let failure = match &event {
             RuntimeEvent::SessionFault { message } => Some(message.clone()),
@@ -1515,7 +1527,7 @@ fn record_runtime_event_with_startup(
             _ => None,
         };
         if let Some(message) = failure {
-            reload_failure_resolution(relay, message.clone())?;
+            reload_failure_resolution_locked(relay, message.clone())?;
             return Err(startup_failure(message));
         }
     }
@@ -1540,23 +1552,17 @@ fn record_runtime_event_with_startup(
         }
         _ => None,
     };
-    let recorded = record_runtime_event_with_facts(relay, in_flight, event, work_facts)?;
+    let recorded = record_runtime_event_locked(relay, in_flight, event, work_facts)?;
     if let Some(failure) = failure {
         // The worker exits before the runtime's Stopped is recorded. Clear
         // any question the bridge asked while opening, as Stopped would, so
         // no invisible question outlives this harness. In-flight commands
         // are left for the next boot's recovery.
-        relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .record_observation(RelayObservation::ElicitationsCleared)?;
+        relay.record_observation(RelayObservation::ElicitationsCleared)?;
         return Err(failure);
     }
     if configured {
-        relay
-            .lock()
-            .expect("relay lock")
-            .finish_committed_reload()?;
+        relay.finish_committed_reload()?;
         *session_configuration = SessionConfiguration::Ready;
     } else if restarting && session_configuration.is_ready() {
         // Allow dispatch again only after the fresh bridge configures itself.
@@ -1567,15 +1573,72 @@ fn record_runtime_event_with_startup(
         startup.observe_event(
             restarting,
             milestone,
-            session_configuration.is_ready()
-                && relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .operational_state()
-                    .native_session_is_ready(),
+            session_configuration.is_ready() && relay.operational_state().native_session_is_ready(),
         );
     }
     Ok(recorded)
+}
+
+async fn record_runtime_event_with_startup_async(
+    relay: &Arc<RelayCell>,
+    in_flight: &mut BTreeMap<String, RelayCommand>,
+    event: RuntimeEvent,
+    configuration: &mut SessionConfiguration,
+    facts: Option<mj_core::work_facts::WorkFacts>,
+    startup: Option<&mut HarnessStartup>,
+) -> Result<RecordedRuntimeEvent> {
+    let mut flight = in_flight.clone();
+    let mut config = *configuration;
+    let mut start = startup.as_deref().cloned();
+    let (result, flight_out, config_out, start_out) = relay
+        .write(move |relay| {
+            let result = record_runtime_event_with_startup_locked(
+                relay,
+                &mut flight,
+                event,
+                &mut config,
+                facts,
+                start.as_mut(),
+            );
+            (result, flight, config, start)
+        })
+        .await;
+    *in_flight = flight_out;
+    *configuration = config_out;
+    if let (Some(target), Some(value)) = (startup, start_out) {
+        *target = value;
+    }
+    result
+}
+#[cfg(test)]
+fn record_runtime_event_with_startup(
+    relay: &Arc<RelayCell>,
+    in_flight: &mut BTreeMap<String, RelayCommand>,
+    event: RuntimeEvent,
+    configuration: &mut SessionConfiguration,
+    facts: Option<mj_core::work_facts::WorkFacts>,
+    startup: Option<&mut HarnessStartup>,
+) -> Result<RecordedRuntimeEvent> {
+    let mut flight = in_flight.clone();
+    let mut config = *configuration;
+    let mut start = startup.as_deref().cloned();
+    let (result, flight_out, config_out, start_out) = relay.write_blocking(move |relay| {
+        let result = record_runtime_event_with_startup_locked(
+            relay,
+            &mut flight,
+            event,
+            &mut config,
+            facts,
+            start.as_mut(),
+        );
+        (result, flight, config, start)
+    });
+    *in_flight = flight_out;
+    *configuration = config_out;
+    if let (Some(target), Some(value)) = (startup, start_out) {
+        *target = value;
+    }
+    result
 }
 
 /// Record the complete batch already emitted by the ACP runtime before
@@ -1669,7 +1732,8 @@ async fn record_queued_runtime_events(
                     relay,
                     in_flight,
                     "ACP runtime stopped before the command completed",
-                )?;
+                )
+                .await?;
                 return Ok(true);
             }
         }
@@ -1692,19 +1756,24 @@ pub(crate) fn record_runtime_event(
     in_flight: &mut BTreeMap<String, RelayCommand>,
     event: RuntimeEvent,
 ) -> Result<bool> {
-    record_runtime_event_with_facts(relay, in_flight, event, None).map(|recorded| recorded.stopped)
+    let mut flight = in_flight.clone();
+    let (result, flight_out) = relay.write_blocking(move |relay| {
+        let result = record_runtime_event_locked(relay, &mut flight, event, None);
+        (result, flight)
+    });
+    *in_flight = flight_out;
+    result.map(|recorded| recorded.stopped)
 }
 
 /// Record one runtime event. `work_facts` is what the worker observed of its
 /// agent's work for a finishing prompt, published with that prompt's outcome.
-pub(crate) fn record_runtime_event_with_facts(
-    relay: &Arc<RelayCell>,
+fn record_runtime_event_locked(
+    relay: &mut DurableRelay,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     event: RuntimeEvent,
     work_facts: Option<mj_core::work_facts::WorkFacts>,
 ) -> Result<RecordedRuntimeEvent> {
     let stopped = matches!(event, RuntimeEvent::Stopped);
-    let mut relay = relay.lock().expect("relay state lock poisoned");
     // A prompt's facts ride in its own outcome below; for any other event they
     // are what a settlement of an autonomous turn takes. Every event replaces
     // them, so none outlives the event it was observed for.
@@ -2091,13 +2160,21 @@ pub(crate) fn record_runtime_event_with_facts(
     })
 }
 
-pub(crate) fn interrupt_in_flight(
+async fn interrupt_in_flight(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     message: &str,
 ) -> Result<()> {
-    let mut relay = relay.lock().expect("relay state lock poisoned");
-    interrupt_in_flight_locked(&mut relay, in_flight, message)
+    let mut flight = in_flight.clone();
+    let message = message.to_owned();
+    let (result, flight_out) = relay
+        .write(move |state| {
+            let result = interrupt_in_flight_locked(state, &mut flight, &message);
+            (result, flight)
+        })
+        .await;
+    *in_flight = flight_out;
+    result
 }
 
 fn interrupt_in_flight_locked(
@@ -2127,12 +2204,13 @@ fn interrupt_in_flight_locked(
 /// draining ACP's bounded event channel, which stops the runtime that
 /// would have drained these commands: a cycle nothing breaks.
 ///
-/// This function deliberately holds no await point. A reserved permit
-/// carries no durable state, so reserve -> durable claim -> permit send
+/// A reserved permit carries no durable state, so reserve -> durable claim -> permit send
 /// keeps the claim-before-dispatch contract: a crash between the claim and
 /// the send leaves the command in flight for restart interruption, exactly
 /// as before.
-pub(crate) fn dispatch_pending(
+async fn dispatch_pending_async(
+    allow_when_events_queued: bool,
+    events: &mpsc::Receiver<RuntimeEvent>,
     relay: &Arc<RelayCell>,
     commands: &mpsc::Sender<CommandRequest>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
@@ -2140,55 +2218,46 @@ pub(crate) fn dispatch_pending(
     user_shells: &mut crate::user_shell::UserShellRegistry,
 ) -> Result<()> {
     let mut permits = Vec::new();
-    // `Full` means dispatch what fits now and reserve again on the next
-    // runtime event or wake. `Closed` means the ACP runtime is gone, so
-    // claim nothing: leaving the commands pending lets the next run
-    // dispatch them instead of interrupting work that never started, and
-    // the closing events channel is what ends this coordinator.
     while let Ok(permit) = commands.try_reserve() {
         permits.push(permit);
     }
-    dispatch_user_shells(relay, user_shells)?;
-    let mut pending = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .claim_pending_commands_up_to(session_configured, permits.len())?;
-    pending.sort_by_key(|claimed| claimed.accepted_ordinal);
-    // Hand back capacity the claim did not need before doing anything else.
+    dispatch_user_shells_async(relay, user_shells).await?;
+    if !allow_when_events_queued && !events.is_empty() {
+        return Ok(());
+    }
+    let count = permits.len();
+    let (pending, root) = relay
+        .write(move |state| {
+            let mut claimed = state.claim_pending_commands_up_to(session_configured, count)?;
+            claimed.sort_by_key(|item| item.accepted_ordinal);
+            let mut pending = Vec::new();
+            for item in claimed {
+                if matches!(&item.command, RelayCommand::BeginCheckpoint { .. }) {
+                    state.record_checkpoint_ready(&item.command_id)?;
+                } else if let Some(command) = acp_command(&item) {
+                    pending.push((item, command));
+                } else {
+                    state.record_command_rejected(
+                        &item.command_id,
+                        mj_core::event_outcome::OutcomeReason::AdmissionRejected,
+                        "relay-local command was unexpectedly claimed for ACP dispatch",
+                    )?;
+                }
+            }
+            Ok::<_, anyhow::Error>((pending, state.root().to_path_buf()))
+        })
+        .await?;
     permits.truncate(pending.len());
     let mut permits = permits.into_iter();
-    for claimed in pending {
-        if matches!(&claimed.command, RelayCommand::BeginCheckpoint { .. }) {
-            relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .record_checkpoint_ready(&claimed.command_id)?;
-            continue;
-        }
-        let Some(command) = acp_command(&claimed) else {
-            relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .record_command_rejected(
-                    &claimed.command_id,
-                    mj_core::event_outcome::OutcomeReason::AdmissionRejected,
-                    "relay-local command was unexpectedly claimed for ACP dispatch",
-                )?;
-            continue;
-        };
+    for (claimed, command) in pending {
         let command = match command {
             CommandRequest::Prompt { request_id, prompt }
                 if mj_core::attachment::has_references(&prompt) =>
             {
-                let root = relay
-                    .lock()
-                    .expect("relay state lock poisoned")
-                    .root()
-                    .to_path_buf();
                 CommandRequest::PromptAttachments {
                     request_id,
                     prompt,
-                    root,
+                    root: root.clone(),
                 }
             }
             CommandRequest::Steer {
@@ -2196,13 +2265,7 @@ pub(crate) fn dispatch_pending(
                 active_prompt_id,
                 mut steering_prompt,
             } => {
-                steering_prompt.attachment_root = Some(
-                    relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .root()
-                        .to_path_buf(),
-                );
+                steering_prompt.attachment_root = Some(root.clone());
                 CommandRequest::Steer {
                     request_id,
                     active_prompt_id,
@@ -2214,13 +2277,7 @@ pub(crate) fn dispatch_pending(
                 mut steering_prompt,
             } => {
                 if let Some(steering) = &mut steering_prompt {
-                    steering.attachment_root = Some(
-                        relay
-                            .lock()
-                            .expect("relay state lock poisoned")
-                            .root()
-                            .to_path_buf(),
-                    );
+                    steering.attachment_root = Some(root.clone());
                 }
                 CommandRequest::Cancel {
                     request_id,
@@ -2237,23 +2294,171 @@ pub(crate) fn dispatch_pending(
     }
     Ok(())
 }
-
-pub(crate) fn dispatch_user_shells(
+async fn dispatch_user_shells_async(
     relay: &Arc<RelayCell>,
     user_shells: &mut crate::user_shell::UserShellRegistry,
 ) -> Result<()> {
+    let slots = user_shells.available_slots();
     let claimed = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .claim_pending_user_shell_commands_up_to(user_shells.available_slots())?;
+        .write(move |state| state.claim_pending_user_shell_commands_up_to(slots))
+        .await?;
     for claimed in claimed {
         match claimed.command {
             RelayCommand::RunUserShell { command } => {
                 if let Err(error) = user_shells.start(claimed.command_id.clone(), command.clone()) {
+                    let error = format!("{error:#}");
                     relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .record_command_completed(
+                        .write(move |state| {
+                            state.record_command_completed(
+                                &claimed.command_id,
+                                RelayCommandOutcome::UserShell {
+                                    result: mj_core::relay::UserShellResult {
+                                        command,
+                                        stdout: String::new(),
+                                        stderr: String::new(),
+                                        stdout_truncated: false,
+                                        stderr_truncated: false,
+                                        exit_code: None,
+                                        signal: None,
+                                        duration_ms: 0,
+                                        status: mj_core::relay::UserShellStatus::Failed,
+                                        error: Some(error),
+                                    },
+                                },
+                            )
+                        })
+                        .await?;
+                }
+            }
+            RelayCommand::CancelUserShell { shell_command_id } => {
+                let cancellation = user_shells.cancel(&shell_command_id);
+                relay
+                    .write(move |state| {
+                        if cancellation == crate::user_shell::UserShellCancelOutcome::NotRunning
+                            && state
+                                .operational_state()
+                                .active_user_shells
+                                .iter()
+                                .any(|shell| shell.command_id == shell_command_id)
+                        {
+                            state.record_command_interrupted(
+                                &shell_command_id,
+                                mj_core::event_outcome::OutcomeReason::RequestedCancellation,
+                                "shell command was cancelled before it started",
+                            )?;
+                        }
+                        state.record_command_completed(
+                            &claimed.command_id,
+                            RelayCommandOutcome::UserShellCancelled,
+                        )
+                    })
+                    .await?;
+            }
+            _ => unreachable!("only user shell commands are claimed here"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn dispatch_pending(
+    relay: &Arc<RelayCell>,
+    commands: &mpsc::Sender<CommandRequest>,
+    in_flight: &mut BTreeMap<String, RelayCommand>,
+    session_configured: bool,
+    user_shells: &mut crate::user_shell::UserShellRegistry,
+) -> Result<()> {
+    let mut permits = Vec::new();
+    while let Ok(permit) = commands.try_reserve() {
+        permits.push(permit);
+    }
+    dispatch_user_shells_blocking(relay, user_shells)?;
+    let count = permits.len();
+    let (mut pending, root) = relay.write_blocking(move |state| {
+        Ok::<_, anyhow::Error>((
+            state.claim_pending_commands_up_to(session_configured, count)?,
+            state.root().to_path_buf(),
+        ))
+    })?;
+    pending.sort_by_key(|claimed| claimed.accepted_ordinal);
+    permits.truncate(pending.len());
+    let mut permits = permits.into_iter();
+    for claimed in pending {
+        if matches!(&claimed.command, RelayCommand::BeginCheckpoint { .. }) {
+            let id = claimed.command_id;
+            relay.write_blocking(move |state| state.record_checkpoint_ready(&id))?;
+            continue;
+        }
+        let Some(command) = acp_command(&claimed) else {
+            let id = claimed.command_id;
+            relay.write_blocking(move |state| {
+                state.record_command_rejected(
+                    &id,
+                    mj_core::event_outcome::OutcomeReason::AdmissionRejected,
+                    "relay-local command was unexpectedly claimed for ACP dispatch",
+                )
+            })?;
+            continue;
+        };
+        let command = match command {
+            CommandRequest::Prompt { request_id, prompt }
+                if mj_core::attachment::has_references(&prompt) =>
+            {
+                CommandRequest::PromptAttachments {
+                    request_id,
+                    prompt,
+                    root: root.clone(),
+                }
+            }
+            CommandRequest::Steer {
+                request_id,
+                active_prompt_id,
+                mut steering_prompt,
+            } => {
+                steering_prompt.attachment_root = Some(root.clone());
+                CommandRequest::Steer {
+                    request_id,
+                    active_prompt_id,
+                    steering_prompt,
+                }
+            }
+            CommandRequest::Cancel {
+                request_id,
+                mut steering_prompt,
+            } => {
+                if let Some(steering) = &mut steering_prompt {
+                    steering.attachment_root = Some(root.clone());
+                }
+                CommandRequest::Cancel {
+                    request_id,
+                    steering_prompt,
+                }
+            }
+            command => command,
+        };
+        permits
+            .next()
+            .expect("every claimed command holds a reserved ACP command permit")
+            .send(command);
+        in_flight.insert(claimed.command_id, claimed.command);
+    }
+    Ok(())
+}
+#[cfg(test)]
+fn dispatch_user_shells_blocking(
+    relay: &Arc<RelayCell>,
+    user_shells: &mut crate::user_shell::UserShellRegistry,
+) -> Result<()> {
+    let slots = user_shells.available_slots();
+    let claimed =
+        relay.write_blocking(move |state| state.claim_pending_user_shell_commands_up_to(slots))?;
+    for claimed in claimed {
+        match claimed.command {
+            RelayCommand::RunUserShell { command } => {
+                if let Err(error) = user_shells.start(claimed.command_id.clone(), command.clone()) {
+                    let error = format!("{error:#}");
+                    relay.write_blocking(move |state| {
+                        state.record_command_completed(
                             &claimed.command_id,
                             RelayCommandOutcome::UserShell {
                                 result: mj_core::relay::UserShellResult {
@@ -2266,32 +2471,34 @@ pub(crate) fn dispatch_user_shells(
                                     signal: None,
                                     duration_ms: 0,
                                     status: mj_core::relay::UserShellStatus::Failed,
-                                    error: Some(format!("{error:#}")),
+                                    error: Some(error),
                                 },
                             },
-                        )?;
+                        )
+                    })?;
                 }
             }
             RelayCommand::CancelUserShell { shell_command_id } => {
                 let cancellation = user_shells.cancel(&shell_command_id);
-                let mut relay = relay.lock().expect("relay state lock poisoned");
-                if cancellation == crate::user_shell::UserShellCancelOutcome::NotRunning
-                    && relay
-                        .operational_state()
-                        .active_user_shells
-                        .iter()
-                        .any(|shell| shell.command_id == shell_command_id)
-                {
-                    relay.record_command_interrupted(
-                        &shell_command_id,
-                        mj_core::event_outcome::OutcomeReason::RequestedCancellation,
-                        "shell command was cancelled before it started",
-                    )?;
-                }
-                relay.record_command_completed(
-                    &claimed.command_id,
-                    RelayCommandOutcome::UserShellCancelled,
-                )?;
+                relay.write_blocking(move |state| {
+                    if cancellation == crate::user_shell::UserShellCancelOutcome::NotRunning
+                        && state
+                            .operational_state()
+                            .active_user_shells
+                            .iter()
+                            .any(|shell| shell.command_id == shell_command_id)
+                    {
+                        state.record_command_interrupted(
+                            &shell_command_id,
+                            mj_core::event_outcome::OutcomeReason::RequestedCancellation,
+                            "shell command was cancelled before it started",
+                        )?;
+                    }
+                    state.record_command_completed(
+                        &claimed.command_id,
+                        RelayCommandOutcome::UserShellCancelled,
+                    )
+                })?;
             }
             _ => unreachable!("only user shell commands are claimed here"),
         }
@@ -2521,7 +2728,7 @@ pub(crate) fn report_fatal(
     }
 }
 
-pub(crate) fn release_checkpoint_barriers(
+pub(crate) async fn release_checkpoint_barriers(
     relay: &Arc<RelayCell>,
     dispatch_wake: &mpsc::Sender<()>,
     checkpoint_barriers: BTreeSet<String>,
@@ -2529,46 +2736,86 @@ pub(crate) fn release_checkpoint_barriers(
     if checkpoint_barriers.is_empty() {
         return Ok(());
     }
-    let mut released = false;
-    {
-        let mut relay = relay.lock().expect("relay state lock poisoned");
-        for command_id in checkpoint_barriers {
-            released |= relay
-                .cancel_checkpoint_barrier_on_disconnect(&command_id)
-                .with_context(|| format!("release disconnected checkpoint barrier {command_id}"))?
-                .is_some();
-        }
-    }
+    let released = relay
+        .write(move |relay| {
+            let mut released = false;
+            for command_id in checkpoint_barriers {
+                released |= relay
+                    .cancel_checkpoint_barrier_on_disconnect(&command_id)
+                    .with_context(|| {
+                        format!("release disconnected checkpoint barrier {command_id}")
+                    })?
+                    .is_some();
+            }
+            Ok::<_, anyhow::Error>(released)
+        })
+        .await?;
     if released {
-        wake_dispatch(relay, dispatch_wake)
+        wake_dispatch_async(relay, dispatch_wake)
+            .await
             .context("wake relay after releasing checkpoint barrier")?;
     }
     Ok(())
 }
-
+pub(super) async fn wake_dispatch_async(
+    relay: &Arc<RelayCell>,
+    dispatch_wake: &mpsc::Sender<()>,
+) -> Result<()> {
+    let checkpoint = relay
+        .write(|state| {
+            if state.operational_state().checkpoint_only {
+                Some(state.dispatch_checkpoint_only())
+            } else {
+                None
+            }
+        })
+        .await;
+    if let Some(result) = checkpoint {
+        return result;
+    }
+    match dispatch_wake.try_send(()) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(())) => Ok(()),
+        Err(mpsc::error::TrySendError::Closed(())) => {
+            if relay
+                .read(|state| {
+                    state.operational_state().execution
+                        == mj_core::relay::RelayExecutionState::Closed
+                })
+                .await
+            {
+                Ok(())
+            } else {
+                bail!("relay coordinator stopped")
+            }
+        }
+    }
+}
+#[cfg(test)]
 pub(crate) fn wake_dispatch(
     relay: &Arc<RelayCell>,
     dispatch_wake: &mpsc::Sender<()>,
 ) -> Result<()> {
-    {
-        let mut state = relay.lock().expect("relay state lock poisoned");
+    let checkpoint = relay.write_blocking(|state| {
         if state.operational_state().checkpoint_only {
-            return state.dispatch_checkpoint_only();
+            Some(state.dispatch_checkpoint_only())
+        } else {
+            None
         }
+    });
+    if let Some(result) = checkpoint {
+        return result;
     }
     match dispatch_wake.try_send(()) {
         Ok(()) | Err(mpsc::error::TrySendError::Full(())) => Ok(()),
-        Err(mpsc::error::TrySendError::Closed(()))
-            if relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .operational_state()
-                .execution
-                == mj_core::relay::RelayExecutionState::Closed =>
-        {
-            Ok(())
+        Err(mpsc::error::TrySendError::Closed(())) => {
+            if relay.read_blocking(|state| {
+                state.operational_state().execution == mj_core::relay::RelayExecutionState::Closed
+            }) {
+                Ok(())
+            } else {
+                bail!("relay coordinator stopped")
+            }
         }
-        Err(mpsc::error::TrySendError::Closed(())) => bail!("relay coordinator stopped"),
     }
 }
 
@@ -2580,17 +2827,17 @@ mod startup_tests {
     use super::*;
 
     fn submit(relay: &Arc<RelayCell>, command_id: &str, command: RelayCommand) {
-        let response = relay
-            .lock()
-            .unwrap()
-            .handle(mj_core::relay::RelayRequestEnvelope {
-                request_id: command_id.into(),
+        let command_id = command_id.to_owned();
+        let response = relay.write_blocking(move |state| {
+            state.handle(mj_core::relay::RelayRequestEnvelope {
+                request_id: command_id.clone(),
                 protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
                 request: mj_core::relay::RelayRequest::Submit {
-                    command_id: command_id.into(),
+                    command_id,
                     command,
                 },
-            });
+            })
+        });
         assert!(matches!(
             response.body,
             mj_core::relay::RelayResponseBody::Ok {
@@ -2659,9 +2906,8 @@ mod startup_tests {
                 DurableRelay::open(temp.path(), "startup-race", "1.0.0").unwrap(),
             ));
             relay
-                .lock()
-                .unwrap()
-                .set_turn_verdict_harness(HarnessKind::Codex);
+                .write(|state| state.set_turn_verdict_harness(HarnessKind::Codex))
+                .await;
             let checkpoint = if matches!(
                 arrival,
                 Arrival::CheckpointExpiry | Arrival::CheckpointReady | Arrival::CloseAtReleasedCut
@@ -2675,17 +2921,13 @@ mod startup_tests {
                     },
                 );
                 relay
-                    .lock()
-                    .unwrap()
-                    .dispatch_preparation_lifecycle()
+                    .write(|state| state.dispatch_preparation_lifecycle())
+                    .await
                     .unwrap();
                 Some(
                     relay
-                        .lock()
-                        .unwrap()
-                        .operational_state()
-                        .checkpoint_ready
-                        .unwrap(),
+                        .read(|state| state.operational_state().checkpoint_ready.unwrap())
+                        .await,
                 )
             } else {
                 None
@@ -2710,10 +2952,13 @@ mod startup_tests {
                         barrier_command_id: "startup-cut".into(),
                     },
                 );
-                let state = relay.lock().unwrap();
-                assert!(state.close_pending() && !state.worker_writes_held());
+                assert!(
+                    relay
+                        .read(|state| state.close_pending() && !state.worker_writes_held())
+                        .await
+                );
             }
-            let sealed_frontier = relay.lock().unwrap().latest_ordinal();
+            let sealed_frontier = relay.read(|state| state.latest_ordinal()).await;
             let startup = HarnessStartup::new();
             let (events, received) = mpsc::channel(16);
             let (wake, wakes) = mpsc::channel(1);
@@ -2776,7 +3021,7 @@ mod startup_tests {
                     },
                 );
             }
-            let coordinator = mj_core::runtime::spawn(run_relay_coordinator(
+            let mut coordinator = mj_core::runtime::spawn(run_relay_coordinator(
                 relay.clone(),
                 received,
                 wakes,
@@ -2789,6 +3034,7 @@ mod startup_tests {
                 None,
                 None,
             ));
+            let mut expiry_result = None;
             match arrival {
                 Arrival::AdvancesThenStalls => {
                     let initialized = || RuntimeEvent::Connected {
@@ -2820,12 +3066,10 @@ mod startup_tests {
                     events.send(opened()).await.unwrap();
                     consumed(&events, &coordinator).await;
                     tokio::time::advance(std::time::Duration::from_secs(1)).await;
-                    for _ in 0..8 {
-                        tokio::task::yield_now().await;
-                    }
-                    assert!(
-                        coordinator.is_finished(),
-                        "repeated milestones extended the deadline"
+                    expiry_result = Some(
+                        tokio::time::timeout(std::time::Duration::from_millis(1), &mut coordinator)
+                            .await
+                            .expect("repeated milestones extended the deadline"),
                     );
                 }
                 Arrival::CheckpointExpiry => {
@@ -2842,10 +3086,12 @@ mod startup_tests {
                         .unwrap();
                     consumed(&events, &coordinator).await;
                     {
-                        let state = relay.lock().unwrap();
                         // Hard-won: 8d32fbf09 review: expiry wrote faults through a held checkpoint cut.
-                        assert!(state.worker_writes_held());
-                        assert_eq!(state.latest_ordinal(), checkpoint.unwrap().ordinal);
+                        let (held, ordinal) = relay
+                            .read(|state| (state.worker_writes_held(), state.latest_ordinal()))
+                            .await;
+                        assert!(held);
+                        assert_eq!(ordinal, checkpoint.unwrap().ordinal);
                         assert!(!coordinator.is_finished());
                     }
                     submit(
@@ -2880,10 +3126,8 @@ mod startup_tests {
                 Arrival::ExpiryFirst | Arrival::CloseAtReleasedCut => {}
                 _ => {
                     while !relay
-                        .lock()
-                        .unwrap()
-                        .operational_state()
-                        .native_session_is_ready()
+                        .read(|state| state.operational_state().native_session_is_ready())
+                        .await
                     {
                         assert!(
                             !coordinator.is_finished(),
@@ -2892,8 +3136,10 @@ mod startup_tests {
                         tokio::task::yield_now().await;
                     }
                     if arrival == Arrival::ReadyQueuedAtExpiry {
-                        assert!(matches!(requests.try_recv().unwrap(),
-                            CommandRequest::Prompt { request_id, .. } if request_id == "initial-prompt"));
+                        assert!(
+                            matches!(tokio::time::timeout(std::time::Duration::from_secs(1), requests.recv()).await.expect("initial prompt dispatched after queued readiness").unwrap(),
+                            CommandRequest::Prompt { request_id, .. } if request_id == "initial-prompt")
+                        );
                     }
                     tokio::time::advance(allowance * 2).await;
                     tokio::task::yield_now().await;
@@ -2932,7 +3178,11 @@ mod startup_tests {
             }
             // Expiry ends the worker with the typed failure its exit record
             // carries; no relay stays served without a harness.
-            let error = coordinator.await.unwrap().unwrap_err();
+            let result = match expiry_result {
+                Some(result) => result,
+                None => coordinator.await,
+            };
+            let error = result.unwrap().unwrap_err();
             let failure = error
                 .downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>()
                 .unwrap_or_else(|| panic!("untyped startup expiry for {arrival:?}: {error:#}"));
@@ -2942,10 +3192,8 @@ mod startup_tests {
             );
             assert!(
                 !relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
-                    .native_session_is_ready()
+                    .read(|state| state.operational_state().native_session_is_ready())
+                    .await
             );
             assert!(
                 events
@@ -2956,11 +3204,12 @@ mod startup_tests {
                     .is_err()
             );
             if arrival == Arrival::CloseAtReleasedCut {
-                let state = relay.lock().unwrap();
-                // Nothing is journaled behind the seal; the next worker
-                // finishes the Close.
-                assert_eq!(state.latest_ordinal(), sealed_frontier);
-                assert!(state.close_pending());
+                // Nothing is journaled behind the seal; the next worker finishes the Close.
+                let (ordinal, close) = relay
+                    .read(|state| (state.latest_ordinal(), state.close_pending()))
+                    .await;
+                assert_eq!(ordinal, sealed_frontier);
+                assert!(close);
             }
             if arrival == Arrival::ReadyThenClear {
                 drop(relay);
@@ -3005,23 +3254,23 @@ mod staged_reload_tests {
         let relay = Arc::new(RelayCell::new(
             DurableRelay::open(root, "session-1", "1.0.0").unwrap(),
         ));
-        let mut state = relay.lock().unwrap();
-        state
-            .record_observation(RelayObservation::SessionOpened {
-                native_session_id: "native".into(),
-                native_continuity_lost: false,
-                resumed: false,
-                replaced_unused_native_session_id: None,
-            })
-            .unwrap();
-        state
-            .record_observation(RelayObservation::SessionConfigured {
-                config_options: Vec::new(),
-            })
-            .unwrap();
-        state.set_acp_ready(true);
-        let store = state.operational_state().store_id.clone().unwrap();
-        drop(state);
+        let store = relay.write_blocking(|state| {
+            state
+                .record_observation(RelayObservation::SessionOpened {
+                    native_session_id: "native".into(),
+                    native_continuity_lost: false,
+                    resumed: false,
+                    replaced_unused_native_session_id: None,
+                })
+                .unwrap();
+            state
+                .record_observation(RelayObservation::SessionConfigured {
+                    config_options: Vec::new(),
+                })
+                .unwrap();
+            state.set_acp_ready(true);
+            state.operational_state().store_id.clone().unwrap()
+        });
         let home = root.join("home");
         std::fs::create_dir(&home).unwrap();
         std::fs::write(home.join("config.toml"), "source profile").unwrap();
@@ -3075,14 +3324,13 @@ mod staged_reload_tests {
     }
 
     fn hold(relay: &Arc<RelayCell>, store: &str) {
-        let response =
-            relay
-                .lock()
-                .unwrap()
-                .handle(request(RelayRequest::HoldInPlaceMoveDispatch {
-                    operation_id: "move".into(),
-                    expected_store_id: store.into(),
-                }));
+        let store = store.to_owned();
+        let response = relay.write_blocking(move |state| {
+            state.handle(request(RelayRequest::HoldInPlaceMoveDispatch {
+                operation_id: "move".into(),
+                expected_store_id: store,
+            }))
+        });
         assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
     }
 
@@ -3187,13 +3435,13 @@ mod staged_reload_tests {
             git_setup_name: None,
         };
         super::super::super::reload_commit::commit_pending_reload(root, &pending).unwrap();
-        assert!(relay.lock().unwrap().committed_reload_operation().is_none());
+        assert!(relay.read_blocking(|state| state.committed_reload_operation().is_none()));
         // Simulate failure persisting Committed, before the WAL directory sync.
         let state_path = root.join(RELAY_STATE_FILE);
         std::fs::remove_file(&state_path).unwrap();
         std::fs::create_dir(&state_path).unwrap();
         let resolution =
-            reload_failure_resolution(&relay, "post-rename sync failure".into()).unwrap();
+            reload_failure_resolution_blocking(&relay, "post-rename sync failure".into()).unwrap();
         assert!(matches!(
             resolution,
             crate::acp::ReloadResolution::FailedAfterCommit(_)
@@ -3217,23 +3465,28 @@ mod staged_reload_tests {
             let dir = tempfile::tempdir().unwrap();
             let (relay, mut launch, store) = setup(dir.path());
             if reason == "busy" {
-                let submitted = relay.lock().unwrap().handle(request(RelayRequest::Submit {
-                    command_id: "cmd-active".into(),
-                    command: RelayCommand::Prompt {
-                        prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
-                            "active turn",
-                        )],
-                    },
-                }));
+                let submitted = relay
+                    .write(|state| {
+                        state.handle(request(RelayRequest::Submit {
+                            command_id: "cmd-active".into(),
+                            command: RelayCommand::Prompt {
+                                prompt: vec![
+                                    agent_client_protocol::v1::schema::ContentBlock::from(
+                                        "active turn",
+                                    ),
+                                ],
+                            },
+                        }))
+                    })
+                    .await;
                 assert!(
                     matches!(submitted.body, RelayResponseBody::Ok { .. }),
                     "{submitted:?}"
                 );
                 assert_eq!(
                     relay
-                        .lock()
-                        .unwrap()
-                        .claim_pending_commands(true)
+                        .write(|state| state.claim_pending_commands(true))
+                        .await
                         .unwrap()
                         .len(),
                     1
@@ -3282,10 +3535,10 @@ mod staged_reload_tests {
         let (relay, launch, store) = setup(root);
         hold(&relay, &store);
         stage(root, &launch, &store);
+        let store_copy = store.clone();
         relay
-            .lock()
-            .unwrap()
-            .admit_in_place_harness_restart("move", &store)
+            .write(move |state| state.admit_in_place_harness_restart("move", &store_copy))
+            .await
             .unwrap();
         let pending = mj_core::worker_launch::PendingInPlaceReload {
             operation_id: "move".into(),
@@ -3294,10 +3547,10 @@ mod staged_reload_tests {
             git_setup_name: None,
         };
         crate::worker_runtime::reload_commit::commit_pending_reload(root, &pending).unwrap();
+        let store_copy = store.clone();
         relay
-            .lock()
-            .unwrap()
-            .mark_in_place_harness_committed("move", &store)
+            .write(move |state| state.mark_in_place_harness_committed("move", &store_copy))
+            .await
             .unwrap();
         crate::worker_runtime::reload_commit::apply_committed_reload(root, &pending).unwrap();
         let _writer =
@@ -3399,7 +3652,9 @@ mod staged_reload_tests {
                     .is_some()
             );
             resolved
-                .send(reload_failure_resolution(&actor_relay, failure.to_string()).unwrap())
+                .send(
+                    reload_failure_resolution_blocking(&actor_relay, failure.to_string()).unwrap(),
+                )
                 .unwrap();
             assert_eq!(
                 std::fs::read(actor_root.join("home/config.toml")).unwrap(),
@@ -3431,12 +3686,12 @@ mod staged_reload_tests {
         );
         assert!(matches!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .in_place_move_hold
-                .unwrap()
-                .reload_phase,
+                .read(|state| state
+                    .operational_state()
+                    .in_place_move_hold
+                    .unwrap()
+                    .reload_phase)
+                .await,
             Some(InPlaceReloadPhase::FailedAfterCommit { .. })
         ));
     }
@@ -3447,8 +3702,8 @@ mod reload_boot_tests {
     use super::*;
 
     // Hard-won: in-place Move: boot configuration promoted a terminal reload failure.
-    #[test]
-    fn failed_after_commit_survives_boot_and_later_error_response() {
+    #[tokio::test]
+    async fn failed_after_commit_survives_boot_and_later_error_response() {
         let root = tempfile::tempdir().unwrap();
         let mut relay = DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
         let store = relay.operational_state().store_id.unwrap();
@@ -3479,17 +3734,14 @@ mod reload_boot_tests {
             Some(&mut HarnessStartup::new()),
         )
         .unwrap();
-        let hold = relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .in_place_move_hold
-            .unwrap();
+        let hold =
+            relay.read_blocking(|state| state.operational_state().in_place_move_hold.unwrap());
         assert!(!hold.harness_restarted);
         assert!(
             matches!(hold.reload_phase, Some(mj_core::relay::InPlaceReloadPhase::FailedAfterCommit { ref message }) if message == "original failure")
         );
-        let response = super::super::reload_error_response(&relay, "move", "later error".into());
+        let response =
+            super::super::reload_error_response(&relay, "move", "later error".into()).await;
         let mj_core::relay::RelayResponseBody::Error { error } = response else {
             panic!("expected error")
         };
@@ -3498,12 +3750,8 @@ mod reload_boot_tests {
             error.detail,
             Some(mj_core::relay::RelayErrorDetail::ReloadFailedAfterCommit { .. })
         ));
-        let hold = relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .in_place_move_hold
-            .unwrap();
+        let hold =
+            relay.read_blocking(|state| state.operational_state().in_place_move_hold.unwrap());
         assert!(
             matches!(hold.reload_phase, Some(mj_core::relay::InPlaceReloadPhase::FailedAfterCommit { ref message }) if message == "original failure")
         );
@@ -3541,12 +3789,8 @@ mod reload_boot_tests {
             Some(&mut HarnessStartup::new()),
         )
         .unwrap();
-        let hold = relay
-            .lock()
-            .unwrap()
-            .operational_state()
-            .in_place_move_hold
-            .unwrap();
+        let hold =
+            relay.read_blocking(|state| state.operational_state().in_place_move_hold.unwrap());
         assert!(hold.harness_restarted);
         assert!(matches!(
             hold.reload_phase,

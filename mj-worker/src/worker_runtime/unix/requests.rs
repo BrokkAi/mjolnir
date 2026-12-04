@@ -44,10 +44,10 @@ pub(super) async fn live_sync_response(
     } else {
         RelayErrorCode::InvalidRequest
     };
+    let request = envelope.clone();
     let rejection = relay
-        .observe()
-        .expect("relay state lock poisoned")
-        .envelope_rejection(&envelope);
+        .read(move |relay| relay.envelope_rejection(&request))
+        .await;
     let body = if let Some(body) = rejection {
         body
     } else {
@@ -58,16 +58,17 @@ pub(super) async fn live_sync_response(
             } => match relay.live_sync.clone().try_lock_owned() {
                 Err(_) => Err(anyhow::anyhow!("a live sync is already prepared")),
                 Ok(permit) => {
-                    let capture = {
-                        let guard = relay.observe().expect("relay state lock poisoned");
-                        guard.live_sync_fields().map(|fields| {
-                            (
-                                guard.root().to_owned(),
-                                guard.operational_state().native_session_id,
-                                fields,
-                            )
+                    let capture = relay
+                        .read(|guard| {
+                            guard.live_sync_fields().map(|fields| {
+                                (
+                                    guard.root().to_owned(),
+                                    guard.operational_state().native_session_id,
+                                    fields,
+                                )
+                            })
                         })
-                    };
+                        .await;
                     match capture {
                         Err(error) => Err(error),
                         Ok((root, native_id, fields)) => {
@@ -241,54 +242,57 @@ pub(crate) async fn handle_request_with_gate(
             }
         }};
     }
-    let mut deferred = {
-        let lock_started = std::time::Instant::now();
-        let mut guard = relay.lock().expect("relay state lock poisoned");
-        lock_wait_us += lock_started.elapsed().as_micros() as u64;
-        counters = guard.timing;
-        match guard.take_deferred_attach(&envelope) {
-            Some(deferred) => deferred,
-            None => {
-                let before = guard.timing;
-                let response = guard.handle(envelope);
-                let after = guard.timing;
-                drop(guard);
-                let total_us = started.elapsed().as_micros() as u64;
-                let error = matches!(response.body, RelayResponseBody::Error { .. });
-                macro_rules! log_timing {
-                    ($level:ident) => {
-                        tracing::$level!(
-                            method,
-                            total_us,
-                            lock_wait_us,
-                            stage_clone_us = (after.stage_clone_us - before.stage_clone_us) as u64,
-                            budget_serialize_us =
-                                (after.budget_serialize_us - before.budget_serialize_us) as u64,
-                            journal_sync_us =
-                                (after.journal_sync_us - before.journal_sync_us) as u64,
-                            snapshot_persist_us =
-                                (after.snapshot_persist_us - before.snapshot_persist_us) as u64,
-                            journal_appends = after.journal_appends,
-                            snapshot_persists = after.snapshot_persists,
-                            segment_seals = after.segment_seals,
-                            acknowledge_snapshot_persists = after.acknowledge_snapshot_persists,
-                            drain_mailbox_persists = after.drain_mailbox_persists,
-                            ack_mailbox_persists = after.ack_mailbox_persists,
-                            agent_message_chunk_appends = after.agent_message_chunk_appends,
-                            error,
-                            "relay request timing"
-                        );
-                    };
+    let lock_started = std::time::Instant::now();
+    let request = envelope.clone();
+    let (deferred, response, before, after) = relay
+        .write(move |guard| {
+            let before = guard.timing;
+            match guard.take_deferred_attach(&request) {
+                Some(deferred) => (Some(deferred), None, before, guard.timing),
+                None => {
+                    let response = guard.handle(request);
+                    (None, Some(response), before, guard.timing)
                 }
-                if total_us >= 100_000 || error {
-                    log_timing!(info);
-                } else {
-                    log_timing!(debug);
-                }
-                return Ok(response);
             }
+        })
+        .await;
+    lock_wait_us += lock_started.elapsed().as_micros() as u64;
+    counters = after;
+    if let Some(response) = response {
+        let total_us = started.elapsed().as_micros() as u64;
+        let error = matches!(response.body, RelayResponseBody::Error { .. });
+        macro_rules! log_timing {
+            ($level:ident) => {
+                tracing::$level!(
+                    method,
+                    total_us,
+                    lock_wait_us,
+                    stage_clone_us = (after.stage_clone_us - before.stage_clone_us) as u64,
+                    budget_serialize_us =
+                        (after.budget_serialize_us - before.budget_serialize_us) as u64,
+                    journal_sync_us = (after.journal_sync_us - before.journal_sync_us) as u64,
+                    snapshot_persist_us =
+                        (after.snapshot_persist_us - before.snapshot_persist_us) as u64,
+                    journal_appends = after.journal_appends,
+                    snapshot_persists = after.snapshot_persists,
+                    segment_seals = after.segment_seals,
+                    acknowledge_snapshot_persists = after.acknowledge_snapshot_persists,
+                    drain_mailbox_persists = after.drain_mailbox_persists,
+                    ack_mailbox_persists = after.ack_mailbox_persists,
+                    agent_message_chunk_appends = after.agent_message_chunk_appends,
+                    error,
+                    "relay request timing"
+                );
+            };
         }
-    };
+        if total_us >= 100_000 || error {
+            log_timing!(info);
+        } else {
+            log_timing!(debug);
+        }
+        return Ok(response);
+    }
+    let mut deferred = deferred.expect("deferred attach or response");
     for _ in 0..REPLAN_ATTEMPTS {
         deferred.set_harness_preparation(harness_preparation.clone());
         let generation = deferred.journal_generation();
@@ -304,29 +308,41 @@ pub(crate) async fn handle_request_with_gate(
         };
         if !matches!(response.body, RelayResponseBody::Error { .. }) {
             let lock_started = std::time::Instant::now();
-            let mut guard = relay.lock().expect("relay state lock poisoned");
+            let reply = response.clone();
+            counters = relay
+                .write(move |guard| {
+                    if guard.journal_generation() == generation {
+                        guard.remember_replay_cursor(&reply);
+                    }
+                    guard.timing
+                })
+                .await;
             lock_wait_us += lock_started.elapsed().as_micros() as u64;
-            counters = guard.timing;
-            if guard.journal_generation() == generation {
-                guard.remember_replay_cursor(&response);
-            }
-            drop(guard);
             log_deferred!(false);
             return Ok(response);
         }
-        let replanned = {
-            let lock_started = std::time::Instant::now();
-            let guard = relay.lock().expect("relay state lock poisoned");
-            lock_wait_us += lock_started.elapsed().as_micros() as u64;
-            counters = guard.timing;
-            if guard.journal_generation() == generation {
-                // The journal never moved, so this really is the answer.
-                drop(guard);
-                log_deferred!(true);
-                return Ok(response);
-            }
-            guard.take_deferred_attach(&envelope)
-        };
+        let lock_started = std::time::Instant::now();
+        let request = envelope.clone();
+        let (unchanged, replanned, timing) = relay
+            .read(move |guard| {
+                let unchanged = guard.journal_generation() == generation;
+                (
+                    unchanged,
+                    if unchanged {
+                        None
+                    } else {
+                        guard.take_deferred_attach(&request)
+                    },
+                    guard.timing,
+                )
+            })
+            .await;
+        lock_wait_us += lock_started.elapsed().as_micros() as u64;
+        counters = timing;
+        if unchanged {
+            log_deferred!(true);
+            return Ok(response);
+        }
         match replanned {
             Some(next) => {
                 replans += 1;
@@ -441,10 +457,10 @@ pub(crate) async fn background_task_stop_response(
     let RelayRequest::StopBackgroundTask { background_task_id } = envelope.request else {
         unreachable!("background_task_stop_response only serves task stops")
     };
+    let task_id = background_task_id.clone();
     let target = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .background_task_stop_target(&background_task_id);
+        .write(move |relay| relay.background_task_stop_target(&task_id))
+        .await;
     let body = match (commands, target) {
         (None, _) => compaction_error(
             RelayErrorCode::InvalidState,
@@ -461,12 +477,11 @@ pub(crate) async fn background_task_stop_response(
                 } => Some((session_id.clone(), task_id.clone())),
                 _ => None,
             };
-            let stop_not_sent = || {
-                if let Some((session_id, task_id)) = &claude_task_id {
+            let stop_not_sent = || async {
+                if let Some((session_id, task_id)) = claude_task_id.clone() {
                     relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .claude_stop_not_sent(session_id, task_id);
+                        .write(move |relay| relay.claude_stop_not_sent(&session_id, &task_id))
+                        .await;
                 }
             };
             let (resolved, resolution) = tokio::sync::oneshot::channel();
@@ -481,11 +496,11 @@ pub(crate) async fn background_task_stop_response(
                         },
                     },
                     Ok(Err(message)) => {
-                        stop_not_sent();
+                        stop_not_sent().await;
                         compaction_error(RelayErrorCode::InvalidState, &message)
                     }
                     Err(_) => {
-                        stop_not_sent();
+                        stop_not_sent().await;
                         compaction_error(
                             RelayErrorCode::Internal,
                             "ACP runtime stopped before resolving the background task stop",
@@ -493,7 +508,7 @@ pub(crate) async fn background_task_stop_response(
                     }
                 },
                 Err(_) => {
-                    stop_not_sent();
+                    stop_not_sent().await;
                     compaction_error(
                         RelayErrorCode::Internal,
                         "ACP runtime stopped before accepting the background task stop",
