@@ -2091,6 +2091,7 @@ impl RuntimeState {
                 tracing::warn!(%session_id, error = format!("{error:#}"), "prompt history could not be stored");
             }
         }
+        self.review_host().record_supervisor_checkin(&session_id);
         let ordinal = handle
             .submit(command_id, RelayCommand::Prompt { prompt })
             .await?;

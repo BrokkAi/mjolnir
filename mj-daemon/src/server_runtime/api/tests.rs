@@ -3930,6 +3930,7 @@ fn a_wait_entry_bounds_its_output_and_names_the_report_directory() {
 /// it: the child's record, and a restart that either succeeds, making the
 /// record running, or fails with the given reason and leaves it parked.
 struct ParkingExports {
+    checkins: std::sync::Mutex<Vec<String>>,
     records: std::sync::Mutex<BTreeMap<String, SessionRecord>>,
     close_requests: std::sync::Mutex<Vec<(String, String, String)>>,
     unparks: std::sync::atomic::AtomicUsize,
@@ -3959,6 +3960,7 @@ impl ParkingExports {
             .map(|record| (record.id.clone(), record))
             .collect();
         Arc::new(Self {
+            checkins: Default::default(),
             records: std::sync::Mutex::new(records),
             close_requests: Default::default(),
             unparks: Default::default(),
@@ -3997,6 +3999,9 @@ impl ParkingExports {
 }
 
 impl ExportRuntime for ParkingExports {
+    fn record_supervisor_checkin(&self, session_id: &str) {
+        self.checkins.lock().unwrap().push(session_id.to_owned());
+    }
     fn child_review(&self, _: String) -> BoxFuture<'_, crate::daemon::ChildReview> {
         Box::pin(async {
             if self
@@ -4273,6 +4278,10 @@ impl SessionControlBackend for ScriptedControl {
 /// Store a parent and its child `child_id`, so the sub-agent tools accept
 /// the child as the parent's.
 fn store_parent_and_child(child_id: &str) {
+    store_parent_and_child_with_handback(child_id, true);
+}
+
+fn store_parent_and_child_with_handback(child_id: &str, handback_tool: bool) {
     mj_controller::database::save_session(&parent_record("parent-1", "parent")).unwrap();
     mj_controller::database::save_subagent_session(
         &parent_record(child_id, "helper"),
@@ -4292,7 +4301,7 @@ fn store_parent_and_child(child_id: &str) {
             created_at: "2026-09-24T00:00:00Z".into(),
             noticed_turn: None,
             reported_finish: None,
-            handback_tool: true,
+            handback_tool,
             orchestrator: false,
         },
     )
@@ -4860,7 +4869,7 @@ async fn send_message_to_peer_queues_typed_event_with_the_calling_session_as_sen
     let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
     let (backend, _) = message_backend_for_session(
         "peer-1",
-        exports,
+        exports.clone(),
         &[],
         Arc::new(|| {}),
         mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL,
@@ -4879,6 +4888,7 @@ async fn send_message_to_peer_queues_typed_event_with_the_calling_session_as_sen
         .execute_subagent_tool("parent-1".into(), request)
         .await;
     assert!(!answer.is_error, "{}", answer.message);
+    assert_eq!(*exports.checkins.lock().unwrap(), Vec::<String>::new());
     let result: serde_json::Value = serde_json::from_str(&answer.message).unwrap();
     assert_eq!(result["via"], "mailbox");
     assert_eq!(result["mailbox_delivery"], "turn_boundary");
@@ -6576,7 +6586,7 @@ async fn send_message_to_protocol_34_peer_queues_a_labeled_turn() {
     let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
     let (backend, mut delivered) = message_backend_for_session(
         "peer-1",
-        exports,
+        exports.clone(),
         &[],
         Arc::new(|| {}),
         mj_core::relay::RELAY_STRUCTURED_MAILBOX_PROTOCOL,
@@ -6595,6 +6605,7 @@ async fn send_message_to_protocol_34_peer_queues_a_labeled_turn() {
         .execute_subagent_tool("parent-1".into(), request)
         .await;
     assert!(!answer.is_error, "{}", answer.message);
+    assert_eq!(*exports.checkins.lock().unwrap(), Vec::<String>::new());
     let result: serde_json::Value = serde_json::from_str(&answer.message).unwrap();
     assert_eq!(result["via"], "turn");
     let (command_id, command) = delivered.try_recv().unwrap();
@@ -6668,7 +6679,7 @@ async fn send_message_uses_a_turn_for_a_protocol_33_child() {
     store_parent_and_child("child-1");
     let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
     let (backend, mut delivered) = parking_backend_with_protocol(
-        exports,
+        exports.clone(),
         &[],
         Arc::new(|| {}),
         mj_core::relay::RELAY_LEGACY_MAILBOX_PROTOCOL,
@@ -6687,6 +6698,10 @@ async fn send_message_uses_a_turn_for_a_protocol_33_child() {
         .execute_subagent_tool("parent-1".into(), request)
         .await;
     assert!(!answer.is_error, "{}", answer.message);
+    assert_eq!(
+        *exports.checkins.lock().unwrap(),
+        vec!["child-1".to_owned()]
+    );
     let result: serde_json::Value = serde_json::from_str(&answer.message).unwrap();
     assert_eq!(result["status"], "submitted");
     assert_eq!(result["via"], "turn");
@@ -7872,6 +7887,7 @@ async fn a_review_verdict_for_a_parked_sub_agent_starts_it_and_reaches_its_relay
     use crate::review_host::ReviewEnvironment;
     let _writer = mj_controller::database::install_isolated_test_writer();
     store_parent_and_child("child-1");
+    store_parent_and_child_with_handback("child-no-handback", false);
     let verdict = |key: &str| mj_core::mailbox::MailboxEvent {
         key: key.into(),
         source: "review".into(),
@@ -7883,7 +7899,14 @@ async fn a_review_verdict_for_a_parked_sub_agent_starts_it_and_reaches_its_relay
             base_commit: "aaaaaaa".into(),
             head_commit: "bbbbbbb".into(),
             tree: "ccccccc".into(),
-            verdict: mj_core::review::verdict::ReviewVerdict::Clean,
+            verdict: mj_core::review::verdict::ReviewVerdict::Findings {
+                synthesis: "a finding".into(),
+                evidence: mj_core::review::verdict::ReviewPassEvidence {
+                    chain_round: Some(3),
+                    checkin: Some(mj_core::review::verdict::ReviewCheckinTarget::User),
+                    ..Default::default()
+                },
+            },
         },
     };
     let environment = crate::review_host::ControllerEnvironment::default();
@@ -7893,7 +7916,38 @@ async fn a_review_verdict_for_a_parked_sub_agent_starts_it_and_reaches_its_relay
     environment
         .enqueue_verdict("child-1", &verdict("push-review:child"))
         .unwrap();
+    environment
+        .enqueue_verdict("child-no-handback", &verdict("push-review:no-handback"))
+        .unwrap();
     let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
+    for (target, expected) in [
+        (
+            "parent-1",
+            mj_core::review::verdict::ReviewCheckinTarget::User,
+        ),
+        (
+            "child-1",
+            mj_core::review::verdict::ReviewCheckinTarget::Parent,
+        ),
+        (
+            "child-no-handback",
+            mj_core::review::verdict::ReviewCheckinTarget::User,
+        ),
+    ] {
+        let row = pending
+            .iter()
+            .find(|row| row.target_session_id == target)
+            .unwrap();
+        let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(&row.event_json).unwrap();
+        let mj_core::mailbox::MailboxEventBody::ReviewVerdict {
+            verdict: mj_core::review::verdict::ReviewVerdict::Findings { evidence, .. },
+            ..
+        } = event.body
+        else {
+            panic!("expected findings")
+        };
+        assert_eq!(evidence.checkin, Some(expected));
+    }
     let unpark_of = |target: &str| {
         pending
             .iter()
@@ -7960,12 +8014,10 @@ async fn a_review_verdict_for_a_parked_sub_agent_starts_it_and_reaches_its_relay
         panic!("the verdict arrives as a mailbox event")
     };
     assert_eq!(event.key, "push-review:child");
-    assert_eq!(
-        event.body,
-        mj_core::mailbox::MailboxEventBody::PlainText {
-            text: "Review clean for commits aaaaaaa..bbbbbbb in /workspace/app. Tree ccccccc is recorded as reviewed.\nReview finished; this is the final result. No reviewers are still running.".into(),
-        }
-    );
+    let mj_core::mailbox::MailboxEventBody::PlainText { text } = event.body else {
+        panic!("expected rendered verdict")
+    };
+    assert!(text.contains("call `handback`"));
     reply.send(Ok(3)).unwrap();
     assert_eq!(
         delivery.await.unwrap().unwrap(),

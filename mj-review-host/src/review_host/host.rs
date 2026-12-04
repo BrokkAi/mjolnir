@@ -27,6 +27,12 @@ impl std::fmt::Debug for TurnReviewHost {
 }
 
 impl TurnReviewHost {
+    pub fn record_supervisor_checkin(&self, session_id: &str) {
+        let _ = self.events.send(HostEvent::RecordSupervisorCheckin {
+            session_id: session_id.to_owned(),
+        });
+    }
+
     /// The same, against a caller-supplied environment. `config` is read at
     /// each trigger decision.
     #[must_use]

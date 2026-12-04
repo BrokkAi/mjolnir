@@ -32,7 +32,7 @@ use mj_core::workspace::{
 };
 
 const MIRROR_SEAL_REVISION: i64 = 173;
-const SCHEMA_VERSION: i64 = 174;
+const SCHEMA_VERSION: i64 = 175;
 /// The schema revision this build reads and writes, for migration peers to compare.
 pub const STORE_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 

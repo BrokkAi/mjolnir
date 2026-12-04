@@ -398,6 +398,25 @@ pub enum FinishedReviewResolution {
     Cancelled,
 }
 
+/// Completed findings rounds between supervisor check-ins.
+pub const REVIEW_CHECKIN_INTERVAL: u32 = 3;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReviewChainState {
+    pub round: u32,
+    pub checked_in_round: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_counted_review_id: Option<String>,
+}
+
+impl ReviewChainState {
+    #[must_use]
+    pub const fn is_armed(&self) -> bool {
+        self.round.saturating_sub(self.checked_in_round) >= REVIEW_CHECKIN_INTERVAL
+    }
+}
+
 /// Durable review work, findings and declined findings for this session.
 ///
 /// One row per session. The review host's actor is its only writer: it keeps
@@ -405,6 +424,8 @@ pub enum FinishedReviewResolution {
 /// reviews it has open, and saves the whole row in the order it decides.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TurnReviewState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub review_chains: BTreeMap<std::path::PathBuf, ReviewChainState>,
     /// Findings the author declined to fix with `override_review`, newest last.
     /// Every before-push review of this session tells its reviewers not to
     /// report them again in those repositories. A baseline move removes that
@@ -470,6 +491,42 @@ impl OpenReview {
 pub const DECLINED_FINDINGS_BYTES: usize = 24 * 1024;
 
 impl TurnReviewState {
+    pub fn record_findings_round(&mut self, roots: &[std::path::PathBuf], review_id: &str) {
+        for root in roots {
+            let chain = self.review_chains.entry(root.clone()).or_default();
+            if chain.last_counted_review_id.as_deref() != Some(review_id) {
+                chain.round = chain.round.saturating_add(1);
+                chain.last_counted_review_id = Some(review_id.to_owned());
+            }
+        }
+    }
+
+    pub fn armed_roots<'a>(
+        &self,
+        roots: impl IntoIterator<Item = &'a std::path::PathBuf>,
+    ) -> Vec<(std::path::PathBuf, u32)> {
+        roots
+            .into_iter()
+            .filter_map(|root| {
+                self.review_chains
+                    .get(root)
+                    .filter(|chain| chain.is_armed())
+                    .map(|chain| (root.clone(), chain.round))
+            })
+            .collect()
+    }
+
+    pub fn record_supervisor_checkin(&mut self) -> bool {
+        let mut changed = false;
+        for chain in self.review_chains.values_mut() {
+            if chain.is_armed() {
+                chain.checked_in_round = chain.round;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Stores `record` as the outstanding verdict for its roots, replacing every
     /// record that shares a root with it: the latest verdict for a root is the
     /// one the author must answer.
@@ -495,6 +552,7 @@ impl TurnReviewState {
         if moved.is_empty() {
             return;
         }
+        self.review_chains.retain(|root, _| !moved.contains(root));
         self.declined_findings.retain_mut(|entry| {
             entry.repositories.retain(|root| !moved.contains(root));
             !entry.repositories.is_empty()
@@ -865,6 +923,27 @@ impl serde::Serialize for ActiveReviewGroup {
 mod declined_findings_tests {
     use super::*;
     use crate::subagent::ReviewOverride;
+
+    #[test]
+    fn review_chain_deduplicates_retries_and_rearms_after_checkin() {
+        let mut state = TurnReviewState::default();
+        let a = std::path::PathBuf::from("/a");
+        let b = std::path::PathBuf::from("/b");
+        for id in ["1", "1", "2", "3"] {
+            state.record_findings_round(std::slice::from_ref(&a), id);
+        }
+        state.record_findings_round(std::slice::from_ref(&b), "1");
+        assert_eq!(state.armed_roots([&a, &b]), vec![(a.clone(), 3)]);
+        assert!(state.record_supervisor_checkin());
+        assert!(!state.record_supervisor_checkin());
+        for id in ["4", "5", "6"] {
+            state.record_findings_round(std::slice::from_ref(&a), id);
+        }
+        assert_eq!(state.armed_roots([&a, &b]), vec![(a.clone(), 6)]);
+        state.advance_review_bases(std::slice::from_ref(&a));
+        assert!(state.armed_roots([&a, &b]).is_empty());
+        assert_eq!(state.review_chains[&b].round, 1);
+    }
 
     fn entry(finding: &str, reason: &str) -> ReviewOverride {
         ReviewOverride {

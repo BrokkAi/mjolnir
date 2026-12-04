@@ -70,6 +70,8 @@ pub type SessionStateSource = Arc<dyn Fn(&str) -> Option<SessionState> + Send + 
 /// built in a test without one. Startup admission and status also go through
 /// this runtime, keeping their durable owner shared by every control surface.
 pub trait ExportRuntime: Send + Sync {
+    fn record_supervisor_checkin(&self, _session_id: &str) {}
+
     fn submit_human_prompt<'a>(
         &'a self,
         handle: &'a SessionHandle,
@@ -500,6 +502,10 @@ pub trait ExportRuntime: Send + Sync {
 }
 
 impl ExportRuntime for RuntimeState {
+    fn record_supervisor_checkin(&self, session_id: &str) {
+        self.review_host().record_supervisor_checkin(session_id);
+    }
+
     fn submit_human_prompt<'a>(
         &'a self,
         handle: &'a SessionHandle,

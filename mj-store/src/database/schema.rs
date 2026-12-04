@@ -4113,6 +4113,27 @@ PRAGMA user_version=171;"#)?;
         )?;
         transaction.commit()?;
     }
+    // Revision 175 is compatible: old explicit-column writers preserve this column.
+    if version < 175 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        let add_column = if super::legacy_schema::table_has_column(
+            &transaction,
+            "turn_review_state",
+            "review_chains",
+        )? {
+            ""
+        } else {
+            "ALTER TABLE turn_review_state ADD COLUMN review_chains TEXT;"
+        };
+        transaction.execute_batch(&format!(
+            "{add_column}
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (175, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=175;"
+        ))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)

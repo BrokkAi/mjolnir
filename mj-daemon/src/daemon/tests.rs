@@ -6647,6 +6647,11 @@ async fn session_messages_while_starting_follow_the_first_prompt() {
     let mut manager = TestRemoteManager::new().await;
     let state = test_runtime_state_with_manager(&manager);
     insert_starting_session(&state, "");
+    let mut review = mj_core::storage::TurnReviewState::default();
+    for id in ["one", "two", "three"] {
+        review.record_findings_round(&["/workspace/app".into()], id);
+    }
+    mj_controller::database::save_turn_review_state("session-1", &review).unwrap();
     state
         .queue_api_followup(
             "session-1",
@@ -6716,6 +6721,12 @@ async fn session_messages_while_starting_follow_the_first_prompt() {
         })
         .collect::<Vec<_>>();
     assert_eq!(texts, ["first note", "second note"]);
+    assert!(
+        mj_controller::database::turn_review_state("session-1")
+            .unwrap()
+            .review_chains[&std::path::PathBuf::from("/workspace/app")]
+            .is_armed()
+    );
     assert!(
         tokio::time::timeout(Duration::from_millis(300), manager.requests.recv())
             .await
@@ -7228,6 +7239,11 @@ async fn withdrawing_a_queued_startup_prompt_before_delivery_cancels_it() {
     let mut manager = TestRemoteManager::new().await;
     let state = test_runtime_state_with_manager(&manager);
     insert_starting_session(&state, "");
+    let mut review = mj_core::storage::TurnReviewState::default();
+    for id in ["one", "two", "three"] {
+        review.record_findings_round(&["/workspace/app".into()], id);
+    }
+    mj_controller::database::save_turn_review_state("session-1", &review).unwrap();
     let cancellation = CancellationToken::new();
 
     TerminalOperations::terminal_queue_startup_prompt(
@@ -7259,6 +7275,12 @@ async fn withdrawing_a_queued_startup_prompt_before_delivery_cancels_it() {
         "a withdrawn prompt was delivered"
     );
 
+    assert!(
+        mj_controller::database::turn_review_state("session-1")
+            .unwrap()
+            .review_chains[&std::path::PathBuf::from("/workspace/app")]
+            .is_armed()
+    );
     TerminalOperations::terminal_queue_startup_prompt(
         state.clone(),
         "session-1".into(),
@@ -7272,6 +7294,17 @@ async fn withdrawing_a_queued_startup_prompt_before_delivery_cancels_it() {
     reply
         .send(Ok(1))
         .expect("the drain awaits the submit reply");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while mj_controller::database::turn_review_state("session-1")
+            .unwrap()
+            .review_chains[&std::path::PathBuf::from("/workspace/app")]
+            .is_armed()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(
         notice_texts(&state).is_empty(),
         "withdrawal posted a notice"

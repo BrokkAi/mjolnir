@@ -5522,6 +5522,29 @@ fn review_partials_commit_with_outcomes_and_are_not_repeated_after_reload() {
     );
 }
 
+#[test]
+fn turn_review_state_old_writer_preserves_review_chains() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("hel.sqlite3");
+    save_session_to(&database, &session("session-chain", "project-1")).unwrap();
+    let mut state = TurnReviewState::default();
+    state.record_findings_round(&["/workspace".into()], "review-1");
+    save_turn_review_state_in(&database, "session-chain", &state).unwrap();
+    let connection = open(&database).unwrap();
+    connection.execute(
+        "INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal, open_reviews, pending_forward, child_session_id, push_findings, pending_followup, forward_attempts, declined_findings)
+         VALUES (?1, '{}', 0, '[]', NULL, NULL, NULL, 0, 0, NULL)
+         ON CONFLICT(session_id) DO UPDATE SET baselines=excluded.baselines, reviewed_through_ordinal=excluded.reviewed_through_ordinal, open_reviews=excluded.open_reviews, pending_forward=excluded.pending_forward, child_session_id=excluded.child_session_id, push_findings=excluded.push_findings, pending_followup=0, forward_attempts=excluded.forward_attempts, declined_findings=excluded.declined_findings",
+        ["session-chain"],
+    ).unwrap();
+    assert_eq!(
+        turn_review_state_in(&database, "session-chain")
+            .unwrap()
+            .review_chains,
+        state.review_chains
+    );
+}
+
 // Revision 145 moves a session's open review and findings record into lists.
 // A store an older build left with a restored review group, a findings record
 // and an interrupted marker must keep all three, with the marker still

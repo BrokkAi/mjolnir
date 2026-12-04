@@ -386,6 +386,7 @@ impl ApiBackend {
         created_at_ms: i64,
         peer_accepted: bool,
     ) -> Result<crate::server::api::SessionMessageResponse> {
+        self.exports.record_supervisor_checkin(&child_session_id);
         let request = SubagentToolRequest {
             originating_command_id: None,
             request_id,
