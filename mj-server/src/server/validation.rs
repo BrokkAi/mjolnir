@@ -297,8 +297,9 @@ pub(super) fn validate_move_request(
         ));
     }
     let active_now = preparation.active
-        || session.chat_phase == ViewerChatPhase::Running
-        || !session.active_user_shells.is_empty();
+        || (preparation.source_recovery.is_none()
+            && (session.chat_phase == ViewerChatPhase::Running
+                || !session.active_user_shells.is_empty()));
     if active_now && !request.acknowledge_interruption {
         return Err(ApiError::new(
             StatusCode::CONFLICT,

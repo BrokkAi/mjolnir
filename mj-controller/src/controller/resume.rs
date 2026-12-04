@@ -2352,6 +2352,34 @@ impl Controller {
             repository_preflight,
             None,
             loss,
+            None,
+            executor,
+            on_accepted,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resume_recovery_move(
+        &mut self,
+        session_id: &str,
+        profile_id: &str,
+        target_id: &str,
+        options: SessionResumeOptions,
+        loss: super::environment::ConfirmedTargetLoss,
+        selection: &mj_core::state::MoveSelection,
+        executor: &(impl CommandExecutor + Sync),
+        on_accepted: impl FnOnce() + Send,
+    ) -> Result<MaterializedSession> {
+        self.resume_session_with_origin(
+            session_id,
+            profile_id,
+            target_id,
+            options,
+            None,
+            None,
+            Some(loss),
+            Some(selection),
             executor,
             on_accepted,
         )
@@ -2385,6 +2413,7 @@ impl Controller {
             },
             None,
             Some(operation),
+            None,
             None,
             executor,
             || {},
@@ -2436,6 +2465,7 @@ impl Controller {
         repository_preflight: Option<ResumeRepositorySourceReceipt>,
         mut move_operation: Option<&mut mj_core::state::MoveOperation>,
         loss: Option<super::environment::ConfirmedTargetLoss>,
+        recovery_selection: Option<&mj_core::state::MoveSelection>,
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
@@ -2810,7 +2840,7 @@ impl Controller {
             SessionResumeOptions { additional_mounts: additional_mounts.clone(), resource_allocation: resource_allocation.clone(), discard_queue }
         } else { SessionResumeOptions { additional_mounts: None, resource_allocation: None, discard_queue } };
         let (resource_allocation, additional_mounts, destination_notice) = destination_settings(
-            &target_template, previous.resource_allocation.clone(), previous.additional_mounts.clone(),
+            &target_template, if recovery_selection.is_some_and(|s| s.clear_resource_allocation) { None } else { previous.resource_allocation.clone() }, previous.additional_mounts.clone(),
             resource_allocation, additional_mounts,
         );
         ensure!(
@@ -3060,6 +3090,11 @@ impl Controller {
                 }
             }
         }
+        if let Some(selection) = recovery_selection {
+            if let Some(policy) = &selection.subagents { record.subagents = Some(policy.clone()); }
+            if let Some(oracle) = selection.oracle { record.oracle = oracle; }
+            if let Some(choice) = &selection.oracle_choice { record.oracle_choice = Some(Box::new(choice.clone())); }
+        }
         let resumed_project_directory = record
             .checkout()
             .project_directory()
@@ -3071,10 +3106,11 @@ impl Controller {
         }
         // Resume changes target resources, while titles and drafts remain
         // owned by their independent writers throughout provisioning.
-        crate::database::accept_resumed_session(
+        crate::database::accept_resumed_session_with_move(
             &self.state.sessions[session_id],
             selected_container_size.as_ref().map(|(host, size)| (host.as_str(), *size)),
             &requests,
+            recovery_selection,
         )?;
         on_accepted();
         if let Some((host, size)) = selected_container_size.as_ref() {

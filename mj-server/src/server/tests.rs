@@ -3591,6 +3591,26 @@ fn move_confirmation_requires_interruption_ack_and_an_explicit_queue_choice() {
         &snapshot,
     )
     .unwrap();
+    // A disconnected worker retains its last observed running phase; recovery
+    // has already lost that turn and cannot interrupt it again.
+    snapshot.sessions[0].chat_phase = ViewerChatPhase::Running;
+    let mut recovery = preparation.clone();
+    recovery.active = false;
+    recovery.source_recovery = Some(mj_core::state::MoveRecoveryNotice {
+        created_at: "2026-01-01T00:00:00Z".into(),
+        live_checkpoint: true,
+    });
+    validate_action(
+        &ControllerAction::Move {
+            request: Box::new(MoveSessionRequest {
+                preparation: recovery,
+                queue: Some(ResumeQueueDisposition::Discard),
+                acknowledge_interruption: false,
+            }),
+        },
+        &snapshot,
+    )
+    .unwrap();
     let mut locked_preparation = preparation.clone();
     locked_preparation.locked_queue = Some(ResumeQueueDisposition::Start);
     validate_action(
