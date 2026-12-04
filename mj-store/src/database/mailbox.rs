@@ -269,13 +269,16 @@ pub fn pending_mailbox_events(limit: usize) -> Result<Vec<MailboxOutboxEntry>> {
         .collect()
 }
 
-/// Re-offer receipts absent from the mailbox captured in a mirror seed.
-/// Terminal failures are not receipts and must remain terminal.
+/// Re-offer post-cut receipts absent from the mailbox captured in the seed.
+/// NULL ordinals predate mirrors; terminal failures must remain terminal.
 pub fn reoffer_mirror_mailbox_events(
     session_id: &str,
     mailbox: &mj_core::archive::CanonicalMailbox,
+    fields_ordinal: u64,
 ) -> Result<()> {
     let session_id = session_id.to_owned();
+    let fields_ordinal =
+        i64::try_from(fields_ordinal).context("mirror fields ordinal exceeds SQLite range")?;
     let retained: std::collections::HashSet<String> = mailbox
         .pending_events
         .iter()
@@ -283,7 +286,7 @@ pub fn reoffer_mirror_mailbox_events(
         .chain(mailbox.delivered_event_keys.keys().cloned())
         .collect();
     submit_database_write("re-offer mirror mailbox", move |connection| {
-        reoffer_mirror_mailbox_events_with(connection, &session_id, &retained)
+        reoffer_mirror_mailbox_events_with(connection, &session_id, &retained, fields_ordinal)
     })
 }
 
@@ -291,14 +294,20 @@ fn reoffer_mirror_mailbox_events_with(
     connection: &mut Connection,
     session_id: &str,
     retained: &std::collections::HashSet<String>,
+    fields_ordinal: i64,
 ) -> Result<()> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let keys = {
         let mut statement = tx.prepare(
-            "SELECT event_key FROM mailbox_outbox WHERE target_session_id=?1
-             AND accepted_at IS NOT NULL AND failure IS NULL",
+            "SELECT event_key FROM mailbox_outbox AS o WHERE target_session_id=?1
+             AND accepted_at IS NOT NULL AND failure IS NULL AND accepted_ordinal > ?2
+             AND NOT EXISTS (SELECT 1 FROM mailbox_delivery_state AS d
+                 WHERE d.session_id=o.target_session_id AND d.event_key=o.event_key
+                   AND d.discarded_reason IS NOT NULL)",
         )?;
-        let rows = statement.query_map([session_id], |row| row.get::<_, String>(0))?;
+        let rows = statement.query_map(params![session_id, fields_ordinal], |row| {
+            row.get::<_, String>(0)
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
     for key in keys.iter().filter(|key| !retained.contains(*key)) {
@@ -624,6 +633,9 @@ mod tests {
             "pending-in-seed",
             "delivered-in-seed",
             "after-seed",
+            "aged-out-before-seed",
+            "legacy-null-ordinal",
+            "discarded",
             "failed",
         ] {
             enqueue(&connection, &session.id, key);
@@ -635,14 +647,19 @@ mod tests {
                 [],
             )
             .unwrap();
+        connection.execute("UPDATE mailbox_outbox SET accepted_ordinal=10 WHERE event_key='aged-out-before-seed'", []).unwrap();
+        connection.execute("UPDATE mailbox_outbox SET accepted_ordinal=NULL WHERE event_key='legacy-null-ordinal'", []).unwrap();
+        connection.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES (?1,'discarded',1,?2)", params![session.id, MAILBOX_CLEARED_REASON]).unwrap();
         let retained = ["pending-in-seed".to_owned(), "delivered-in-seed".to_owned()]
             .into_iter()
             .collect();
-        reoffer_mirror_mailbox_events_with(&mut connection, &session.id, &retained).unwrap();
+        reoffer_mirror_mailbox_events_with(&mut connection, &session.id, &retained, 20).unwrap();
         for (key, expected) in [
             ("pending-in-seed", true),
             ("delivered-in-seed", true),
             ("after-seed", false),
+            ("aged-out-before-seed", true),
+            ("discarded", true),
             ("failed", true),
         ] {
             let receipt: (Option<String>, Option<String>, Option<u64>) = connection.query_row(
@@ -653,6 +670,12 @@ mod tests {
             assert_eq!(receipt.1.is_some(), expected, "{key}");
             assert_eq!(receipt.2.is_some(), expected, "{key}");
         }
+        let (accepted, ordinal): (Option<String>, Option<i64>) = connection.query_row(
+            "SELECT accepted_at, accepted_ordinal FROM mailbox_outbox WHERE event_key='legacy-null-ordinal'",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert!(accepted.is_some());
+        assert!(ordinal.is_none());
         mark_mailbox_event_accepted_with(&connection, "after-seed", "new-receipt", 43).unwrap();
         assert_eq!(
             mailbox_delivery_state_with(&connection, &session.id, "after-seed").unwrap(),

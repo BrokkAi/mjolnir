@@ -2522,7 +2522,7 @@ impl Controller {
                     let archive = mj_checkpoint::mirror::synthesize_mirror_archive(&session_dir, &manifest, prepared.canonical, session_manifest, target, bundle, repository, &layout.mirror_archive_temp_dir())?;
                     let metadata = mj_core::state::CheckpointMetadata { archive_path: archive.path.clone(), sha256: archive.sha256.clone(), created_at: generation.published_at.clone(), event_frontier: frontier };
                     let verified = verify_resume_checkpoint(session_id, &metadata)?;
-                    mirror_mailbox = Some(prepared.seed_mailbox);
+                    mirror_mailbox = Some((prepared.seed_mailbox, manifest.worker_fields_ordinal));
                     transient_archive = Some(archive);
                     verified
                 }
@@ -2942,10 +2942,10 @@ impl Controller {
             selected_container_size.as_ref().map(|(host, size)| (host.as_str(), *size)),
             &requests,
         )?;
-        if let Some(mailbox) = &mirror_mailbox {
+        if let Some((mailbox, fields_ordinal)) = &mirror_mailbox {
             // The sync slot remains held and no destination worker exists yet:
             // re-offered events therefore cannot race installation of the seed.
-            crate::database::reoffer_mirror_mailbox_events(session_id, mailbox)?;
+            crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *fields_ordinal)?;
         }
         on_accepted();
         if let Some((host, size)) = selected_container_size.as_ref() {
