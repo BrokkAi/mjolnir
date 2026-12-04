@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ChevronLeft,
+  Copy,
   Eye,
   FileDiff,
   FolderInput,
@@ -16,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { ControllerAction, SessionRow } from '../../api/types';
+import { copySessionId } from '../../components/copySessionId';
 import { HeaderActions } from '../../components/shell/HeaderActions';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
@@ -125,7 +127,7 @@ function OverflowMenu({ items }: { items: MenuAction[] }) {
           <div
             role="menu"
             aria-label="Session actions"
-            className="fixed right-2 top-14 z-50 w-60 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-2xl"
+            className="fixed right-2 top-14 z-50 max-h-[calc(100dvh-4rem)] w-60 overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-2xl"
           >
             {items.map(item => (
               <div key={item.id}>
@@ -270,6 +272,13 @@ export function ConversationHeader({
       danger: true,
       onSelect: () => openModal('destroy'),
     },
+    {
+      id: 'copy-session-id',
+      label: 'Copy session ID',
+      icon: <Copy className="size-4" />,
+      separatorBefore: true,
+      onSelect: () => void copySessionId(sessionId),
+    },
   ];
 
   // Capability gates come from the server; the browser never re-derives them.
@@ -277,6 +286,7 @@ export function ConversationHeader({
     switch (item.id) {
       case 'refresh':
       case 'info':
+      case 'copy-session-id':
         return true;
       case 'review':
         return capabilities.open && !transitioning;

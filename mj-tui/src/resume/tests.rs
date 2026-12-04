@@ -49,8 +49,7 @@ fn codex_profile(sessions: Vec<crate::ImportSessionOption>) -> ImportProfileOpti
         profile_id: "codex-1".into(),
         harness_kind: HarnessKind::Codex,
         sessions,
-        scan_progress: Some((1, 1)),
-        error: None,
+        scan: ImportScan::Done { total: 1 },
     }
 }
 
@@ -2304,8 +2303,7 @@ fn a_failed_profile_scan_is_reported_in_the_dialog() {
             profile_id: "codex-1".into(),
             harness_kind: HarnessKind::Codex,
             sessions: Vec::new(),
-            scan_progress: None,
-            error: Some("permission denied".into()),
+            scan: ImportScan::Failed("permission denied".into()),
         }],
     );
     switch_to_import(&mut dashboard);

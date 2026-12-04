@@ -1,7 +1,7 @@
 //! Mjolnir shared contracts, formats, pure projections and reusable utilities.
 
-pub mod claude_mcp;
 pub mod clock;
+pub mod util_mcp;
 
 pub mod acp;
 pub mod activity;

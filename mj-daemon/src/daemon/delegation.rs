@@ -572,6 +572,8 @@ async fn run(
                                     | SubagentToolAction::CloseAgent { .. }
                                     // A temporary copy is safe to repeat after handoff.
                                     | SubagentToolAction::Fetch { .. }
+                                    // Hydration and registration are idempotent and safe to repeat after handoff.
+                                    | SubagentToolAction::SubscribeGithub { .. }
                             ) {
                                 None
                             } else {

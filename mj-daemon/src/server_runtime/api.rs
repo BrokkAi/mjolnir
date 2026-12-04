@@ -70,6 +70,14 @@ pub type SessionStateSource = Arc<dyn Fn(&str) -> Option<SessionState> + Send + 
 /// built in a test without one. Startup admission and status also go through
 /// this runtime, keeping their durable owner shared by every control surface.
 pub trait ExportRuntime: Send + Sync {
+    fn subscribe_github(
+        self: Arc<Self>,
+        _session: String,
+        _target: String,
+        _requested_at_ms: i64,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async { anyhow::bail!("GitHub Watch is unavailable") })
+    }
     /// Fetch `path` of `session` into `parent` entirely on one remote SSH host,
     /// when both sessions run there. `Ok(None)` means they do not, so the caller
     /// moves the payload through the daemon. On success: the destination
@@ -465,6 +473,24 @@ pub trait ExportRuntime: Send + Sync {
 }
 
 impl ExportRuntime for RuntimeState {
+    fn subscribe_github(
+        self: Arc<Self>,
+        session: String,
+        target: String,
+        requested_at_ms: i64,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move {
+            Ok(serde_json::to_value(
+                mj_github_watch::service::subscribe_session_at(
+                    &self,
+                    &session,
+                    &target,
+                    (requested_at_ms > 0).then_some(requested_at_ms),
+                )
+                .await?,
+            )?)
+        })
+    }
     fn try_fetch_same_host(
         &self,
         parent: String,
@@ -1685,6 +1711,16 @@ impl ApiBackend {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;
         match &request.action {
+            SubagentToolAction::SubscribeGithub { target } => {
+                self.exports
+                    .clone()
+                    .subscribe_github(
+                        parent_session_id.to_owned(),
+                        target.clone(),
+                        request_created_at_ms,
+                    )
+                    .await
+            }
             SubagentToolAction::Fetch {
                 session_id,
                 path,

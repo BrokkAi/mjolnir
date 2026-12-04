@@ -149,23 +149,26 @@ pub(crate) fn launch_extra_mcp_servers(
 }
 
 #[cfg(unix)]
-pub(crate) fn launch_claude_mcp_socket(
+pub(crate) fn launch_util_mcp_socket(
     root: &Path,
     harness: HarnessKind,
+    github_subscribe: bool,
     profile_registration: bool,
-) -> Option<ClaudeMcpSocket> {
-    if mj_core::claude_mcp::ClaudeMcpCapabilities::for_harness(harness).is_empty() {
+) -> Option<UtilMcpSocket> {
+    if mj_core::util_mcp::UtilMcpCapabilities::for_launch(harness, github_subscribe).is_empty() {
         return None;
     }
-    Some(ClaudeMcpSocket {
-        path: root.join(crate::worker_runtime::claude_mcp::CLAUDE_MCP_SOCKET),
+    Some(UtilMcpSocket {
+        path: root.join(crate::worker_runtime::util_mcp::UTIL_MCP_SOCKET),
+        github_subscribe,
         profile_registration,
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaudeMcpSocket {
+pub struct UtilMcpSocket {
     pub path: PathBuf,
+    pub github_subscribe: bool,
     pub profile_registration: bool,
 }
 
@@ -225,7 +228,7 @@ pub struct LaunchSpec {
     pub instruction_role: Option<InstructionRole>,
     /// Private Mjolnir socket: parent delegation or child handback.
     pub subagent_mcp_socket: Option<SubagentMcpSocket>,
-    pub claude_mcp_socket: Option<crate::acp::ClaudeMcpSocket>,
+    pub util_mcp_socket: Option<crate::acp::UtilMcpSocket>,
     /// The supervisor spec the bridge command reads, when this launch has
     /// one. It is rewritten from `accepted_config` before every bridge start,
     /// so a harness that can only take a selector before it opens a session
@@ -424,6 +427,17 @@ pub(super) fn session_request_meta(
                     .map(|tool| format!("mcp__{}__{tool}", mj_core::subagent::REVIEW_MCP_SERVER)),
             );
         }
+        if let Some(socket) = &spec.util_mcp_socket {
+            allowed.extend(
+                mj_core::util_mcp::UtilMcpCapabilities::for_launch(
+                    spec.harness,
+                    socket.github_subscribe,
+                )
+                .tool_names()
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", mj_core::util_mcp::UTIL_MCP_SERVER)),
+            );
+        }
         if !allowed.is_empty() {
             options.insert("allowedTools".to_owned(), serde_json::json!(allowed));
         }
@@ -436,16 +450,21 @@ pub(super) fn session_request_meta(
 }
 
 fn claude_acp_mcp(spec: &LaunchSpec) -> Option<McpServer> {
-    let socket = spec.claude_mcp_socket.as_ref()?;
-    let capabilities = mj_core::claude_mcp::ClaudeMcpCapabilities::for_harness(spec.harness);
+    let socket = spec.util_mcp_socket.as_ref()?;
+    let capabilities =
+        mj_core::util_mcp::UtilMcpCapabilities::for_launch(spec.harness, socket.github_subscribe);
     if socket.profile_registration || capabilities.is_empty() {
         return None;
     }
     let worker = std::env::current_exe().expect("locate worker for Claude MCP");
     Some(McpServer::Stdio(approve_owned_mcp(
         spec,
-        McpServerStdio::new(mj_core::claude_mcp::CLAUDE_MCP_SERVER, worker).args(
-            mj_core::claude_mcp::ClaudeMcpCapabilities::server_args(&socket.path, spec.harness),
+        McpServerStdio::new(mj_core::util_mcp::UTIL_MCP_SERVER, worker).args(
+            mj_core::util_mcp::UtilMcpCapabilities::server_args(
+                &socket.path,
+                spec.harness,
+                socket.github_subscribe,
+            ),
         ),
     )))
 }
@@ -577,7 +596,14 @@ pub(super) fn owned_acp_mcp_tools(spec: &LaunchSpec) -> Vec<(String, Vec<String>
         owned.push((
             server.name,
             names(
-                &mj_core::claude_mcp::ClaudeMcpCapabilities::for_harness(spec.harness).tool_names(),
+                &mj_core::util_mcp::UtilMcpCapabilities::for_launch(
+                    spec.harness,
+                    spec.util_mcp_socket
+                        .as_ref()
+                        .expect("registered utility socket")
+                        .github_subscribe,
+                )
+                .tool_names(),
             ),
         ));
     }
@@ -606,9 +632,10 @@ const ANTIGRAVITY_PROJECT_ID: &str = "default-cli-project";
 
 /// Every server name Mjolnir may register, so a grant left by an earlier
 /// launch for a server this launch no longer registers is removed.
-const OWNED_MCP_SERVERS: [&str; 4] = [
+const OWNED_MCP_SERVERS: [&str; 5] = [
     MEMORY_MCP_SERVER,
-    mj_core::claude_mcp::CLAUDE_MCP_SERVER,
+    mj_core::util_mcp::UTIL_MCP_SERVER,
+    mj_core::util_mcp::LEGACY_CLAUDE_MCP_SERVER,
     mj_core::subagent::SUBAGENT_MCP_SERVER,
     mj_core::subagent::REVIEW_MCP_SERVER,
 ];

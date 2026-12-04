@@ -1,23 +1,30 @@
 //! Stdio bridge for the worker's selective utility tools.
 use anyhow::{Context, Result};
-use mj_core::claude_mcp::{
-    CLAUDE_MCP_SERVER, ClaudeMcpCapabilities, ClaudeMcpRpcRequest, ClaudeMcpRpcResponse,
-};
 use mj_core::config::HarnessKind;
+use mj_core::util_mcp::{
+    UTIL_MCP_SERVER, UtilMcpCapabilities, UtilMcpRpcRequest, UtilMcpRpcResponse,
+};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
-pub fn serve_stdio(socket: &Path, harness: HarnessKind) -> Result<()> {
-    serve(socket, harness, io::stdin().lock(), io::stdout())
+pub fn serve_stdio(socket: &Path, harness: HarnessKind, github_subscribe: bool) -> Result<()> {
+    serve(
+        socket,
+        harness,
+        github_subscribe,
+        io::stdin().lock(),
+        io::stdout(),
+    )
 }
 
 fn serve<R: io::BufRead, W: io::Write + Send + Sync + 'static>(
     socket: &Path,
     harness: HarnessKind,
+    github_subscribe: bool,
     reader: R,
     writer: W,
 ) -> Result<()> {
-    let capabilities = ClaudeMcpCapabilities::for_harness(harness);
+    let capabilities = UtilMcpCapabilities::for_launch(harness, github_subscribe);
     let names = capabilities.tool_names();
     let instructions = format!(
         "Worker utility tools: {}. Background notifications are delivered to this session.",
@@ -28,7 +35,7 @@ fn serve<R: io::BufRead, W: io::Write + Send + Sync + 'static>(
         reader,
         writer,
         crate::mcp_stdio::McpServer {
-            name: CLAUDE_MCP_SERVER,
+            name: UTIL_MCP_SERVER,
             instructions: Some(instructions),
             tools: names.into_iter().map(definition).collect(),
             progress_interval: crate::mcp_stdio::PROGRESS_INTERVAL,
@@ -43,7 +50,7 @@ fn serve<R: io::BufRead, W: io::Write + Send + Sync + 'static>(
                     );
                     request(
                         &socket,
-                        &ClaudeMcpRpcRequest {
+                        &UtilMcpRpcRequest {
                             tool: name.into(),
                             arguments: params
                                 .get("arguments")
@@ -66,26 +73,31 @@ fn serve<R: io::BufRead, W: io::Write + Send + Sync + 'static>(
 }
 
 #[cfg(unix)]
-fn request(socket: &Path, request: &ClaudeMcpRpcRequest) -> Result<ClaudeMcpRpcResponse> {
-    // Web fetch has a 30s HTTP deadline; allow its response to arrive. Control
-    // calls should answer immediately and get a shorter stalled-peer deadline.
-    let seconds = if request.tool == "web_fetch" { 60 } else { 15 };
-    crate::mcp_stdio::socket_request(
-        socket,
-        request,
-        "mj-claude",
-        std::time::Duration::from_secs(seconds),
-    )?
-    .context("mj-claude worker reply timed out")
+fn request(socket: &Path, request: &UtilMcpRpcRequest) -> Result<UtilMcpRpcResponse> {
+    // Web fetch has a 30s HTTP deadline; gh_subscribe shares the sub-agent
+    // worker/daemon reply budget (120s) so the worker's own deadline fires
+    // first. Local control calls answer immediately.
+    let timeout = match request.tool.as_str() {
+        "gh_subscribe" => crate::subagent_mcp::REPLY_TIMEOUT,
+        "web_fetch" => std::time::Duration::from_secs(60),
+        _ => std::time::Duration::from_secs(15),
+    };
+    crate::mcp_stdio::socket_request(socket, request, "mj-util", timeout)?
+        .context("mj-util worker reply timed out")
 }
 
 #[cfg(not(unix))]
-fn request(_: &Path, _: &ClaudeMcpRpcRequest) -> Result<ClaudeMcpRpcResponse> {
-    anyhow::bail!("mj-claude worker sockets require Unix")
+fn request(_: &Path, _: &UtilMcpRpcRequest) -> Result<UtilMcpRpcResponse> {
+    anyhow::bail!("mj-util worker sockets require Unix")
 }
 
 fn definition(name: &str) -> Value {
     let (description, properties, required) = match name {
+        "gh_subscribe" => (
+            "Subscribe this session to future comments, reviews, and pull request state changes (merged, closed, reopened) on a GitHub issue or pull request — the same notifications delivered for items this session creates.",
+            json!({"target":{"type":"string","description":"GitHub issue or pull request URL (e.g. https://github.com/owner/repo/pull/123), owner/repo#123, or #123 when this session has a single GitHub repository."}}),
+            vec!["target"],
+        ),
         "web_fetch" => (
             "Fetch an HTTP(S) URL as Markdown, text, or raw content with character paging.",
             json!({
@@ -145,7 +157,12 @@ fn definition(name: &str) -> Value {
         _ => unreachable!("capability registry returned unknown tool"),
     };
     let schema = json!({"type":"object","properties":properties,"required":required});
-    json!({"name":name,"description":description,"inputSchema":schema})
+    let mut definition = json!({"name":name,"description":description,"inputSchema":schema});
+    if name == "gh_subscribe" {
+        definition["annotations"] =
+            json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true});
+    }
+    definition
 }
 
 #[cfg(all(test, unix))]
@@ -156,6 +173,16 @@ mod tests {
     use std::time::Duration;
 
     fn exchange(socket: &Path, harness: HarnessKind, method: &str, params: Value) -> Value {
+        exchange_with_github(socket, harness, false, method, params)
+    }
+
+    fn exchange_with_github(
+        socket: &Path,
+        harness: HarnessKind,
+        github_subscribe: bool,
+        method: &str,
+        params: Value,
+    ) -> Value {
         let (server, mut client) = UnixStream::pair().unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -165,6 +192,7 @@ mod tests {
             serve(
                 &socket,
                 harness,
+                github_subscribe,
                 BufReader::new(server.try_clone().unwrap()),
                 server,
             )
@@ -186,7 +214,52 @@ mod tests {
     }
 
     #[test]
-    fn claude_mcp_stdio_selectively_advertises_tools_and_instructions() {
+    fn subscribe_advertisement_and_forwarding_follow_launch_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("util.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let disabled =
+            exchange_with_github(&socket, HarnessKind::Claude, false, "tools/list", json!({}));
+        assert!(disabled["result"]["tools"].as_array().unwrap().is_empty());
+        let rejected = exchange_with_github(
+            &socket,
+            HarnessKind::Claude,
+            false,
+            "tools/call",
+            json!({"name":"gh_subscribe", "arguments":{"target":"#1"}}),
+        );
+        assert_eq!(rejected["result"]["isError"], true);
+        let enabled =
+            exchange_with_github(&socket, HarnessKind::Claude, true, "tools/list", json!({}));
+        assert_eq!(enabled["result"]["tools"][0]["name"], "gh_subscribe");
+        assert_eq!(
+            enabled["result"]["tools"][0]["annotations"],
+            json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true})
+        );
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["tool"], "gh_subscribe");
+            assert_eq!(req["arguments"]["target"], "#1");
+            writeln!(stream, "{}", json!({"ok":true,"result":{"number":1}})).unwrap();
+        });
+        let reply = exchange_with_github(
+            &socket,
+            HarnessKind::Claude,
+            true,
+            "tools/call",
+            json!({"name":"gh_subscribe", "arguments":{"target":"#1"}}),
+        );
+        assert_ne!(reply["result"]["isError"], true);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn util_mcp_stdio_selectively_advertises_tools_and_instructions() {
         use HarnessKind::*;
         for (harness, expected) in [
             (
@@ -263,7 +336,7 @@ mod tests {
                 "initialize",
                 json!({"protocolVersion":"2025-03-26"}),
             );
-            assert_eq!(init["result"]["serverInfo"]["name"], "mj-claude");
+            assert_eq!(init["result"]["serverInfo"]["name"], "mj-util");
             assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
             let instructions = init["result"]["instructions"].as_str().unwrap();
             for name in ["web_fetch", "monitor", "cron_create", "schedule_wakeup"] {
@@ -273,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_mcp_stdio_round_trips_worker_results_and_refuses_disabled_tools() {
+    fn util_mcp_stdio_round_trips_worker_results_and_refuses_disabled_tools() {
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("claude.sock");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -311,10 +384,10 @@ mod tests {
                 BufReader::new(stream.try_clone().unwrap())
                     .read_line(&mut line)
                     .unwrap();
-                let request: ClaudeMcpRpcRequest = serde_json::from_str(&line).unwrap();
+                let request: UtilMcpRpcRequest = serde_json::from_str(&line).unwrap();
                 assert_eq!(request.tool, "web_fetch");
                 assert_eq!(request.arguments, json!({"url":"https://example.com"}));
-                let response = ClaudeMcpRpcResponse {
+                let response = UtilMcpRpcResponse {
                     ok,
                     result: ok.then(|| json!({"content":"x".repeat(128*1024)})),
                     error: (!ok).then(|| "fetch failed".into()),

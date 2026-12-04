@@ -104,13 +104,22 @@ pub struct ImportSessionOption {
     pub natively_archived: bool,
 }
 
+/// Where one profile's native session scan stands. Completion is its own
+/// state, so a result that carries no counts cannot read as "not started".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportScan {
+    Pending,
+    Running { scanned: usize, total: usize },
+    Done { total: usize },
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportProfileOption {
     pub profile_id: String,
     pub harness_kind: HarnessKind,
     pub sessions: Vec<ImportSessionOption>,
-    pub scan_progress: Option<(usize, usize)>,
-    pub error: Option<String>,
+    pub scan: ImportScan,
 }
 
 /// The notice log: the last notices the footer showed, newest first, so a

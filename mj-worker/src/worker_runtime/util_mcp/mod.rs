@@ -4,10 +4,10 @@ mod monitor;
 mod web_fetch;
 use crate::relay::RelayCell;
 use anyhow::{Context, Result};
-use mj_core::claude_mcp::{
-    CLAUDE_MCP_SERVER, ClaudeMcpCapabilities, ClaudeMcpRpcRequest, ClaudeMcpRpcResponse,
-};
 use mj_core::config::HarnessKind;
+use mj_core::util_mcp::{
+    UTIL_MCP_SERVER, UtilMcpCapabilities, UtilMcpRpcRequest, UtilMcpRpcResponse,
+};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -24,7 +24,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
-pub const CLAUDE_MCP_SOCKET: &str = "claude-mcp.sock";
+pub const UTIL_MCP_SOCKET: &str = "util-mcp.sock";
 static IDS: AtomicU64 = AtomicU64::new(1);
 fn id() -> String {
     format!(
@@ -41,7 +41,7 @@ fn required(v: &Value, key: &str) -> Result<String> {
 struct Service {
     cwd: PathBuf,
     environment: Mutex<BTreeMap<String, String>>,
-    harness: Mutex<HarnessKind>,
+    capabilities: Mutex<RuntimeCapabilities>,
     relay: Arc<RelayCell>,
     dispatch: mpsc::Sender<()>,
     cancel: CancellationToken,
@@ -50,6 +50,12 @@ struct Service {
     wakeup: Mutex<Option<(u64, JoinHandle<()>)>>,
     fetch_cache: web_fetch::FetchCache,
 }
+struct RuntimeCapabilities {
+    harness: HarnessKind,
+    github_subscribe: bool,
+    subagents: Option<super::subagents::SubagentEndpoint>,
+}
+
 impl Service {
     fn deliver_wake(&self, key: &str, text: String) -> bool {
         self.deliver_wake_with_key(&format!("{key}-{}", id()), text)
@@ -59,7 +65,7 @@ impl Service {
             .relay
             .lock()
             .expect("relay state lock poisoned")
-            .deliver_agent_wake(CLAUDE_MCP_SERVER, key, text)
+            .deliver_agent_wake(UTIL_MCP_SERVER, key, text)
         {
             tracing::error!(%error,"utility wake delivery failed");
             return false;
@@ -67,9 +73,32 @@ impl Service {
         let _ = self.dispatch.try_send(());
         true
     }
-    async fn call(self: &Arc<Self>, req: ClaudeMcpRpcRequest) -> Result<Value> {
+    async fn call(self: &Arc<Self>, req: UtilMcpRpcRequest) -> Result<Value> {
+        let endpoint = {
+            let capabilities = self.capabilities.lock().unwrap();
+            anyhow::ensure!(
+                UtilMcpCapabilities::for_launch(
+                    capabilities.harness,
+                    capabilities.github_subscribe
+                )
+                .supports_tool(&req.tool),
+                "tool is not enabled for this launch"
+            );
+            capabilities.subagents.clone()
+        };
         let a = req.arguments;
         match req.tool.as_str() {
+            "gh_subscribe" => {
+                let target = required(&a, "target")?;
+                let endpoint = endpoint.context("GitHub subscription endpoint unavailable")?;
+                let result = endpoint
+                    .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub { target })
+                    .await?;
+                if result.is_error {
+                    anyhow::bail!("{}", result.message);
+                }
+                Ok(serde_json::from_str(&result.message).unwrap_or(Value::String(result.message)))
+            }
             "web_fetch" => web_fetch::fetch(&self.fetch_cache, a).await,
             "monitor" => monitor::start(self, a),
             "monitor_stop" => monitor::stop(self, &required(&a, "task_id")?).await,
@@ -123,7 +152,7 @@ impl Service {
                             {
                                 let mut slot = service.wakeup.lock().unwrap();
                                 if !slot.as_ref().is_some_and(|(current, _)| *current == generation) { break; }
-                                if service.deliver_wake("wakeup", format!("[mj-claude wakeup ({reason})]\n{prompt}")) {
+                                if service.deliver_wake("wakeup", format!("[mj-util wakeup ({reason})]\n{prompt}")) {
                                     slot.take();
                                     break;
                                 }
@@ -143,22 +172,22 @@ impl Service {
     }
 }
 #[derive(Clone)]
-pub struct ClaudeMcpController(Arc<ControllerState>);
+pub struct UtilMcpController(Arc<ControllerState>);
 struct ControllerState {
     root: PathBuf,
     cwd: PathBuf,
     relay: Arc<RelayCell>,
     dispatch: mpsc::Sender<()>,
     runtime: tokio::runtime::Handle,
-    service: Mutex<Option<ClaudeMcpShutdownGuard>>,
+    service: Mutex<Option<UtilMcpShutdownGuard>>,
 }
-pub struct ClaudeMcpControllerGuard(pub ClaudeMcpController);
-impl Drop for ClaudeMcpControllerGuard {
+pub struct UtilMcpControllerGuard(pub UtilMcpController);
+impl Drop for UtilMcpControllerGuard {
     fn drop(&mut self) {
         self.0.0.service.lock().unwrap().take();
     }
 }
-impl ClaudeMcpController {
+impl UtilMcpController {
     pub fn new(
         root: PathBuf,
         cwd: PathBuf,
@@ -179,20 +208,24 @@ impl ClaudeMcpController {
         &self,
         harness: HarnessKind,
         environment: BTreeMap<String, String>,
+        github_subscribe: bool,
+        subagents: Option<super::subagents::SubagentEndpoint>,
     ) -> Result<bool> {
         let mut slot = self.0.service.lock().unwrap();
-        if ClaudeMcpCapabilities::for_harness(harness).is_empty() {
+        if UtilMcpCapabilities::for_launch(harness, github_subscribe).is_empty() {
             slot.take();
             return Ok(false);
         }
         if let Some(guard) = slot.as_ref() {
-            guard.update_runtime(harness, environment);
+            guard.update_runtime(harness, environment, github_subscribe, subagents);
         } else {
             *slot = Some(start_service(
                 &self.0.root,
                 self.0.cwd.clone(),
                 environment,
                 harness,
+                github_subscribe,
+                subagents,
                 self.0.relay.clone(),
                 self.0.dispatch.clone(),
                 &self.0.runtime,
@@ -202,15 +235,25 @@ impl ClaudeMcpController {
     }
 }
 
-pub struct ClaudeMcpShutdownGuard {
+pub struct UtilMcpShutdownGuard {
     service: Arc<Service>,
     listener: JoinHandle<()>,
     path: PathBuf,
 }
-impl ClaudeMcpShutdownGuard {
-    pub fn update_runtime(&self, harness: HarnessKind, environment: BTreeMap<String, String>) {
+impl UtilMcpShutdownGuard {
+    pub fn update_runtime(
+        &self,
+        harness: HarnessKind,
+        environment: BTreeMap<String, String>,
+        github_subscribe: bool,
+        subagents: Option<super::subagents::SubagentEndpoint>,
+    ) {
         *self.service.environment.lock().unwrap() = environment;
-        *self.service.harness.lock().unwrap() = harness;
+        *self.service.capabilities.lock().unwrap() = RuntimeCapabilities {
+            harness,
+            github_subscribe,
+            subagents,
+        };
     }
     pub fn shutdown(&self) {
         self.service.cancel.cancel();
@@ -228,13 +271,13 @@ impl ClaudeMcpShutdownGuard {
         }
     }
 }
-impl Drop for ClaudeMcpShutdownGuard {
+impl Drop for UtilMcpShutdownGuard {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 #[cfg(test)]
-pub fn start_claude_mcp_service(
+pub fn start_util_mcp_service(
     worker_root: &Path,
     cwd: PathBuf,
     environment: BTreeMap<String, String>,
@@ -242,12 +285,14 @@ pub fn start_claude_mcp_service(
     relay: Arc<RelayCell>,
     dispatch_wake: mpsc::Sender<()>,
     runtime: &tokio::runtime::Handle,
-) -> Result<ClaudeMcpShutdownGuard> {
+) -> Result<UtilMcpShutdownGuard> {
     start_service(
         worker_root,
         cwd,
         environment,
         harness,
+        false,
+        None,
         relay,
         dispatch_wake,
         runtime,
@@ -259,12 +304,14 @@ fn start_service(
     cwd: PathBuf,
     environment: BTreeMap<String, String>,
     harness: HarnessKind,
+    github_subscribe: bool,
+    subagents: Option<super::subagents::SubagentEndpoint>,
     relay: Arc<RelayCell>,
     dispatch_wake: mpsc::Sender<()>,
     runtime: &tokio::runtime::Handle,
-) -> Result<ClaudeMcpShutdownGuard> {
+) -> Result<UtilMcpShutdownGuard> {
     use std::os::unix::fs::PermissionsExt;
-    let path = worker_root.join(CLAUDE_MCP_SOCKET);
+    let path = worker_root.join(UTIL_MCP_SOCKET);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -278,7 +325,11 @@ fn start_service(
     let service = Arc::new(Service {
         cwd,
         environment: Mutex::new(environment),
-        harness: Mutex::new(harness),
+        capabilities: Mutex::new(RuntimeCapabilities {
+            harness,
+            github_subscribe,
+            subagents,
+        }),
         relay,
         dispatch: dispatch_wake,
         cancel: CancellationToken::new(),
@@ -298,10 +349,9 @@ fn start_service(
                     let result=async {
                         let (read,mut write)=stream.into_split();let mut line=String::new();
                         BufReader::new(read).read_line(&mut line).await?;
-                        let req:ClaudeMcpRpcRequest=serde_json::from_str(&line)?;
-                        let enabled = ClaudeMcpCapabilities::for_harness(*s.harness.lock().unwrap()).supports_tool(&req.tool);
-                        let result=if enabled {s.call(req).await} else {Err(anyhow::anyhow!("tool is not enabled for this harness"))};
-                        let response=match result {Ok(v)=>ClaudeMcpRpcResponse{ok:true,result:Some(v),error:None},Err(e)=>ClaudeMcpRpcResponse{ok:false,result:None,error:Some(format!("{e:#}"))}};
+                        let req:UtilMcpRpcRequest=serde_json::from_str(&line)?;
+                        let result=s.call(req).await;
+                        let response=match result {Ok(v)=>UtilMcpRpcResponse{ok:true,result:Some(v),error:None},Err(e)=>UtilMcpRpcResponse{ok:false,result:None,error:Some(format!("{e:#}"))}};
                         let mut bytes=serde_json::to_vec(&response)?;bytes.push(b'\n');write.write_all(&bytes).await?;
                         Ok::<_,anyhow::Error>(())
                     }.await;
@@ -311,7 +361,7 @@ fn start_service(
             }
         }}
     });
-    Ok(ClaudeMcpShutdownGuard {
+    Ok(UtilMcpShutdownGuard {
         service,
         listener: task,
         path,
@@ -324,7 +374,7 @@ mod tests {
     async fn rpc(path: &Path, tool: &str, arguments: Value) -> Value {
         let stream = tokio::net::UnixStream::connect(path).await.unwrap();
         let (r, mut w) = stream.into_split();
-        let mut bytes = serde_json::to_vec(&ClaudeMcpRpcRequest {
+        let mut bytes = serde_json::to_vec(&UtilMcpRpcRequest {
             tool: tool.into(),
             arguments,
         })
@@ -338,44 +388,66 @@ mod tests {
         v["result"].clone()
     }
     #[tokio::test]
-    async fn claude_mcp_controller_reconciles_harness_and_environment() {
+    async fn util_mcp_controller_reconciles_harness_and_environment() {
         let root = tempfile::tempdir().unwrap();
         let relay = Arc::new(RelayCell::new(
             crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
         ));
         let (tx, _rx) = mpsc::channel(100);
-        let controller = ClaudeMcpController::new(
+        let controller = UtilMcpController::new(
             root.path().into(),
             root.path().into(),
             relay,
             tx,
             tokio::runtime::Handle::current(),
         );
-        let guard = ClaudeMcpControllerGuard(controller.clone());
+        let guard = UtilMcpControllerGuard(controller.clone());
         assert!(
             !controller
-                .reconcile(HarnessKind::Claude, BTreeMap::new())
+                .reconcile(HarnessKind::Claude, BTreeMap::new(), false, None)
                 .unwrap()
         );
         assert!(
             controller
-                .reconcile(HarnessKind::Codex, std::env::vars().collect())
+                .reconcile(HarnessKind::Codex, std::env::vars().collect(), false, None)
                 .unwrap()
         );
-        let path = root.path().join(CLAUDE_MCP_SOCKET);
+        let service = controller
+            .0
+            .service
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .service
+            .clone();
+        let error = service
+            .call(UtilMcpRpcRequest {
+                tool: "gh_subscribe".into(),
+                arguments: json!({"target":"#42"}),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not enabled"));
+        let path = root.path().join(UTIL_MCP_SOCKET);
         rpc(&path, "monitor_list", json!({})).await;
         assert!(
             controller
                 .reconcile(
                     HarnessKind::Muse,
-                    BTreeMap::from([("MARKER".into(), "updated".into())])
+                    BTreeMap::from([("MARKER".into(), "updated".into())]),
+                    false,
+                    None
                 )
                 .unwrap()
         );
         {
             let active = controller.0.service.lock().unwrap();
             let service = &active.as_ref().unwrap().service;
-            assert_eq!(*service.harness.lock().unwrap(), HarnessKind::Muse);
+            assert_eq!(
+                service.capabilities.lock().unwrap().harness,
+                HarnessKind::Muse
+            );
             assert_eq!(
                 service.environment.lock().unwrap().get("MARKER").unwrap(),
                 "updated"
@@ -383,13 +455,13 @@ mod tests {
         }
         assert!(
             !controller
-                .reconcile(HarnessKind::Claude, BTreeMap::new())
+                .reconcile(HarnessKind::Claude, BTreeMap::new(), false, None)
                 .unwrap()
         );
         assert!(!path.exists());
         assert!(
             controller
-                .reconcile(HarnessKind::Codex, std::env::vars().collect())
+                .reconcile(HarnessKind::Codex, std::env::vars().collect(), false, None)
                 .unwrap()
         );
         drop(guard);
@@ -397,14 +469,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_socket_timers_session_cron_and_monitor_pipes() {
+    async fn util_mcp_socket_timers_session_cron_and_monitor_pipes() {
         let root = tempfile::tempdir().unwrap();
         let relay = Arc::new(RelayCell::new(
             crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
         ));
         let (tx, mut rx) = mpsc::channel(100);
         let start = || {
-            start_claude_mcp_service(
+            start_util_mcp_service(
                 root.path(),
                 root.path().into(),
                 std::env::vars().collect(),
@@ -416,7 +488,7 @@ mod tests {
             .unwrap()
         };
         let guard = start();
-        let path = root.path().join(CLAUDE_MCP_SOCKET);
+        let path = root.path().join(UTIL_MCP_SOCKET);
         let _job = rpc(
             &path,
             "cron_create",

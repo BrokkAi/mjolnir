@@ -16,10 +16,12 @@ use crate::worker_launch::ReviewMcpServer;
 
 /// Names Mjolnir's own servers use. A configured server may not take one,
 /// because two servers with the same name would collide in every harness.
-pub const RESERVED_MCP_SERVER_NAMES: [&str; 4] = [
+/// `LEGACY_CLAUDE_MCP_SERVER` stays reserved while launches clean up old entries.
+pub const RESERVED_MCP_SERVER_NAMES: [&str; 5] = [
     crate::subagent::SUBAGENT_MCP_SERVER,
     crate::subagent::REVIEW_MCP_SERVER,
-    crate::claude_mcp::CLAUDE_MCP_SERVER,
+    crate::util_mcp::UTIL_MCP_SERVER,
+    crate::util_mcp::LEGACY_CLAUDE_MCP_SERVER,
     crate::worker_launch::MEMORY_MCP_SERVER,
 ];
 

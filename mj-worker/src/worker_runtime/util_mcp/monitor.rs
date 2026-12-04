@@ -103,7 +103,7 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
                 if (end || batch.len() >= 16384 || flush)
                     && let Some(chunk) = take_utf8_chunk(&mut batch, end)
                 {
-                    let text = format!("[mj-claude monitor {out_id}: {description}]\n{chunk}");
+                    let text = format!("[mj-util monitor {out_id}: {description}]\n{chunk}");
                     while !out_s.deliver_wake(&out_id, text.clone()) {
                         tokio::select! {
                             _ = out_cancel.cancelled() => return,
@@ -200,7 +200,7 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
         let _ = done_tx.send(true);
         if !stopped && !cancel.is_cancelled() {
             let message = format!(
-                "[mj-claude monitor {task_id}] {}{}",
+                "[mj-util monitor {task_id}] {}{}",
                 if timed_out {
                     "timed out".into()
                 } else {
@@ -243,7 +243,7 @@ pub(super) async fn stop(s: &Service, id: &str) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
-    fn claude_mcp_monitor_utf8_chunks_preserve_incomplete_tail() {
+    fn util_mcp_monitor_utf8_chunks_preserve_incomplete_tail() {
         let mut batch = b"prefix ".to_vec();
         batch.extend_from_slice(&"😀".as_bytes()[..2]);
         let first = take_utf8_chunk(&mut batch, false).unwrap();
@@ -261,13 +261,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_monitor_stop_drains_escaped_descendant_pipes() {
+    async fn util_mcp_monitor_stop_drains_escaped_descendant_pipes() {
         let root = tempfile::tempdir().unwrap();
         let relay = Arc::new(RelayCell::new(
             crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
         ));
         let (tx, _rx) = mpsc::channel(100);
-        let guard = start_claude_mcp_service(
+        let guard = start_util_mcp_service(
             root.path(),
             root.path().into(),
             std::env::vars().collect(),
@@ -303,14 +303,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_mcp_monitor_stop_and_drop_kill_descendants() {
+    async fn util_mcp_monitor_stop_and_drop_kill_descendants() {
         for mode in 0..3 {
             let root = tempfile::tempdir().unwrap();
             let relay = Arc::new(RelayCell::new(
                 crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
             ));
             let (tx, _rx) = mpsc::channel(100);
-            let guard = start_claude_mcp_service(
+            let guard = start_util_mcp_service(
                 root.path(),
                 root.path().into(),
                 std::env::vars().collect(),

@@ -129,7 +129,7 @@ pub use crate::combined::{
     render_combined, render_combined_with_chat_access, render_combined_with_theme,
 };
 pub use crate::dashboard_conversation::SPLIT_REFUSED_NOTICE;
-pub use crate::dialogs::{ImportProfileOption, ImportSessionOption};
+pub use crate::dialogs::{ImportProfileOption, ImportScan, ImportSessionOption};
 pub use crate::go::GoMode;
 pub use crate::ingest::{
     MaterializedProjectionCache, PreparedMaterializedSessionDetail,
@@ -903,15 +903,15 @@ impl Focus {
     }
 }
 
-/// Tab order starts with Workspaces, then Sessions, the composer, and the
-/// remaining support panes. Shift-Tab walks it backwards.
+/// Tab visits Workspaces, Sessions, Notifications, the composer, Targets and
+/// Profiles. Shift-Tab reverses it.
 pub(crate) const FOCUS_ORDER: [Focus; 6] = [
     Focus::Workspaces,
     Focus::Sessions,
+    Focus::Notifications,
     Focus::Prompt,
     Focus::Targets,
     Focus::Quota,
-    Focus::Notifications,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

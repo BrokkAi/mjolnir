@@ -60,7 +60,7 @@ fn arm(s: Arc<Service>, id: String) -> tokio::task::AbortHandle {
                 let expired = job.expires_at_ms.is_some_and(|e| now >= e);
                 if !expired && !s.deliver_wake_with_key(
                     &format!("claude-cron-{}-{}", job.id, job.next_fire_at_ms),
-                    format!("[mj-claude cron {} ({})]\n{}", job.id, job.cron, job.prompt),
+                    format!("[mj-util cron {} ({})]\n{}", job.id, job.cron, job.prompt),
                 ) { true } else {
                     let next = if !expired && job.recurring {
                         parse(&job.cron).and_then(|c| Ok(c.find_next_occurrence(&Local::now(), false)?)).ok()
@@ -119,13 +119,13 @@ mod tests {
     use super::*;
     use chrono::{Datelike, NaiveDate};
     #[tokio::test]
-    async fn claude_mcp_cron_firing_and_deletion() {
+    async fn util_mcp_cron_firing_and_deletion() {
         let root = tempfile::tempdir().unwrap();
         let relay = Arc::new(RelayCell::new(
             crate::relay::DurableRelay::open(root.path(), "cron-test", "test").unwrap(),
         ));
         let (tx, mut rx) = mpsc::channel(10);
-        let guard = start_claude_mcp_service(
+        let guard = start_util_mcp_service(
             root.path(),
             root.path().into(),
             BTreeMap::new(),
