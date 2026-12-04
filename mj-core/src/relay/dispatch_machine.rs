@@ -34,6 +34,23 @@ pub struct SteerValidation {
     pub interrupt: Option<RelayCommand>,
 }
 
+/// Select the current active turn and queue head for the advertised action.
+pub fn queued_turn_target(snapshot: &RelaySnapshot, steer: bool) -> Option<RelayCommand> {
+    let active = snapshot.active_prompt.as_ref()?.command_id.clone();
+    let queued = snapshot.queued_prompts.first()?.command_id.clone();
+    Some(if steer {
+        RelayCommand::Steer {
+            active_prompt_id: active,
+            queued_prompt_id: queued,
+        }
+    } else {
+        RelayCommand::ApplyQueuedFor {
+            active_prompt_id: active,
+            queued_command_id: queued,
+        }
+    })
+}
+
 /// Whether an automatic retry may enter the queue at this instant.
 fn may_retry_dispatch_now(
     snapshot: &RelaySnapshot,
@@ -309,8 +326,16 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 primary,
                 interrupt,
             } = *validation;
+            let current = match &command {
+                RelayCommand::Steer { .. } => queued_turn_target(machine.snapshot(), true),
+                RelayCommand::ApplyQueuedFor { .. } => {
+                    queued_turn_target(machine.snapshot(), false)
+                }
+                _ => interrupt.clone(),
+            };
             vec![DispatchEffect::SteerValid(
-                primary.as_ref() == Some(&command) || interrupt.as_ref() == Some(&command),
+                current.as_ref() == Some(&command)
+                    && (primary.as_ref() == Some(&command) || interrupt.as_ref() == Some(&command)),
             )]
         }
         DispatchEvent::ResolveSteer { steering_id } => {

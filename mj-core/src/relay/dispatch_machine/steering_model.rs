@@ -365,7 +365,8 @@ impl Model for SteeringModel {
         let mut s = old.clone();
         match action {
             Action::AdmitSteer => {
-                let command = steer();
+                let command =
+                    queued_turn_target(&s.snapshot, true).expect("active turn and queue head");
                 let automatic = step(
                     &mut machine(&s.snapshot),
                     DispatchEvent::AutomaticSteer(AutomaticSteerContext {
@@ -387,7 +388,7 @@ impl Model for SteeringModel {
                     &mut machine(&s.snapshot),
                     DispatchEvent::ValidateSteer(Box::new(SteerValidation {
                         command: command.clone(),
-                        primary: Some(command.clone()),
+                        primary: queued_turn_target(&s.snapshot, true),
                         interrupt: None,
                     })),
                 )
@@ -402,7 +403,7 @@ impl Model for SteeringModel {
                         &mut machine(&s.snapshot),
                         DispatchEvent::ValidateSteer(Box::new(SteerValidation {
                             command: stale_target,
-                            primary: Some(command.clone()),
+                            primary: queued_turn_target(&s.snapshot, true),
                             interrupt: None,
                         }))
                     )
@@ -746,6 +747,210 @@ fn old_retry_queue_count_mutants_are_caught() {
             "old {retry:?} retry gate: {:?}",
             checker
                 .assert_any_discovery("retry_respects_hold")
+                .into_actions()
+        );
+    }
+}
+
+// Target selection is checked separately with independently changing active
+// and queued IDs. The surrounding lifecycle is abstracted; selection and
+// admission themselves call the production machine.
+#[derive(Clone, Debug)]
+struct TargetState {
+    snapshot: RelaySnapshot,
+    advertised: Option<RelayCommand>,
+    original: RelayCommand,
+    active_changed: bool,
+    queue_changed: bool,
+    advertised_once: bool,
+    refreshed: bool,
+    admitted: bool,
+    bad_advertisement: bool,
+    bad_admission: bool,
+    stale_rejected: bool,
+}
+impl PartialEq for TargetState {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+impl Eq for TargetState {}
+impl Hash for TargetState {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.key().hash(h);
+    }
+}
+impl TargetState {
+    fn key(&self) -> String {
+        serde_json::json!([
+            image(&self.snapshot),
+            self.advertised,
+            self.original,
+            self.active_changed,
+            self.queue_changed,
+            self.advertised_once,
+            self.refreshed,
+            self.admitted,
+            self.bad_advertisement,
+            self.bad_admission,
+            self.stale_rejected
+        ])
+        .to_string()
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+enum TargetAction {
+    Advertise,
+    ChangeActive,
+    ChangeQueue,
+    Admit,
+}
+#[derive(Clone)]
+struct TargetModel {
+    stale_mutant: Option<bool>,
+}
+fn expected_target(snapshot: &RelaySnapshot) -> RelayCommand {
+    RelayCommand::Steer {
+        active_prompt_id: snapshot.active_prompt.as_ref().unwrap().command_id.clone(),
+        queued_prompt_id: snapshot.queued_prompts.first().unwrap().command_id.clone(),
+    }
+}
+impl Model for TargetModel {
+    type State = TargetState;
+    type Action = TargetAction;
+    fn init_states(&self) -> Vec<TargetState> {
+        let snapshot = SteeringModel { old_gate: None }
+            .init_states()
+            .remove(0)
+            .snapshot;
+        let original = queued_turn_target(&snapshot, true).unwrap();
+        vec![TargetState {
+            snapshot,
+            advertised: None,
+            original,
+            active_changed: false,
+            queue_changed: false,
+            advertised_once: false,
+            refreshed: false,
+            admitted: false,
+            bad_advertisement: false,
+            bad_admission: false,
+            stale_rejected: false,
+        }]
+    }
+    fn actions(&self, s: &TargetState, out: &mut Vec<TargetAction>) {
+        if s.admitted {
+            return;
+        }
+        if !s.advertised_once || (!s.refreshed && (s.active_changed || s.queue_changed)) {
+            out.push(TargetAction::Advertise);
+        }
+        if s.advertised_once && !s.active_changed {
+            out.push(TargetAction::ChangeActive);
+        }
+        if s.advertised_once && !s.queue_changed {
+            out.push(TargetAction::ChangeQueue);
+        }
+        if s.advertised.is_some() && !s.admitted {
+            out.push(TargetAction::Admit);
+        }
+    }
+    fn next_state(&self, old: &TargetState, action: TargetAction) -> Option<TargetState> {
+        let mut s = old.clone();
+        match action {
+            TargetAction::Advertise => {
+                let current = queued_turn_target(&s.snapshot, true).unwrap();
+                let mut advertised = current.clone();
+                if let (
+                    Some(stale_active),
+                    true,
+                    RelayCommand::Steer {
+                        active_prompt_id,
+                        queued_prompt_id,
+                    },
+                    RelayCommand::Steer {
+                        active_prompt_id: original_active,
+                        queued_prompt_id: original_queued,
+                    },
+                ) = (
+                    self.stale_mutant,
+                    s.advertised_once,
+                    &mut advertised,
+                    &s.original,
+                ) {
+                    if stale_active {
+                        *active_prompt_id = original_active.clone();
+                    } else {
+                        *queued_prompt_id = original_queued.clone();
+                    }
+                }
+                s.bad_advertisement |= advertised != expected_target(&s.snapshot);
+                s.refreshed |= s.advertised_once;
+                s.advertised_once = true;
+                s.advertised = Some(advertised);
+            }
+            TargetAction::ChangeActive => {
+                s.snapshot.active_prompt.as_mut().unwrap().command_id = "next-active".into();
+                s.active_changed = true;
+            }
+            TargetAction::ChangeQueue => {
+                s.snapshot.queued_prompts.first_mut().unwrap().command_id = "next-queued".into();
+                s.queue_changed = true;
+            }
+            TargetAction::Admit => {
+                let command = s.advertised.clone().unwrap();
+                let current = queued_turn_target(&s.snapshot, true);
+                let valid = matches!(
+                    step(
+                        &mut machine(&s.snapshot),
+                        DispatchEvent::ValidateSteer(Box::new(SteerValidation {
+                            command: command.clone(),
+                            primary: current.clone(),
+                            interrupt: None
+                        }))
+                    )
+                    .pop(),
+                    Some(DispatchEffect::SteerValid(true))
+                );
+                s.bad_admission |= valid != (expected_target(&s.snapshot) == command);
+                s.stale_rejected |= !valid && (s.active_changed || s.queue_changed);
+                s.admitted = true;
+            }
+        }
+        Some(s)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::<Self>::always("advertises_current_target", |_, s| !s.bad_advertisement),
+            Property::<Self>::always("admission_rechecks_target", |_, s| !s.bad_admission),
+            Property::<Self>::sometimes("stale_active_and_queue_rejected", |_, s| {
+                s.stale_rejected && s.active_changed && s.queue_changed
+            }),
+        ]
+    }
+}
+#[test]
+fn target_advertisement_and_admission_follow_changing_ids() {
+    TargetModel { stale_mutant: None }
+        .checker()
+        .spawn_bfs()
+        .join()
+        .assert_properties();
+}
+#[test]
+fn stale_target_advertisement_mutant_is_caught() {
+    for stale_active in [true, false] {
+        let checker = TargetModel {
+            stale_mutant: Some(stale_active),
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        println!(
+            "stale {} advertisement: {:?}",
+            if stale_active { "active" } else { "queue" },
+            checker
+                .assert_any_discovery("advertises_current_target")
                 .into_actions()
         );
     }

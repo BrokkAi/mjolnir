@@ -427,7 +427,7 @@ impl DurableRelay {
             });
             return controls;
         }
-        let Some(active) = self.snapshot.active_prompt.as_ref() else {
+        let Some(_) = self.snapshot.active_prompt.as_ref() else {
             controls.status = TurnControlStatus::Ready;
             controls.primary = Some(TurnControlAction {
                 kind: TurnControlKind::Interrupt,
@@ -467,10 +467,11 @@ impl DurableRelay {
             primary = if can_steer {
                 TurnControlAction {
                     kind: TurnControlKind::Steer,
-                    command: RelayCommand::Steer {
-                        active_prompt_id: active.command_id.clone(),
-                        queued_prompt_id: head.command_id.clone(),
-                    },
+                    command: mj_core::relay::dispatch_machine::queued_turn_target(
+                        &self.snapshot,
+                        true,
+                    )
+                    .expect("active prompt and queue head selected above"),
                 }
             } else {
                 controls.message = Some(match dispatch.map(|dispatch| &dispatch.command) {
@@ -497,10 +498,11 @@ impl DurableRelay {
                 });
                 TurnControlAction {
                     kind: TurnControlKind::ApplyQueued,
-                    command: RelayCommand::ApplyQueuedFor {
-                        active_prompt_id: active.command_id.clone(),
-                        queued_command_id: head.command_id.clone(),
-                    },
+                    command: mj_core::relay::dispatch_machine::queued_turn_target(
+                        &self.snapshot,
+                        false,
+                    )
+                    .expect("active prompt and queue head selected above"),
                 }
             };
         }
