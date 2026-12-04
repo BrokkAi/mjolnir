@@ -7,10 +7,12 @@ import argparse
 import base64
 import contextlib
 import http.cookiejar
+import hashlib
 import json
 import os
 import pathlib
 import pty
+import random
 import re
 import select
 import shutil
@@ -1334,6 +1336,147 @@ pull_policy = "never"
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
 
+    def run_live_checkpoints(self) -> None:
+        """Exercise live mirror publication and recovery with a replayable order."""
+        from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish
+
+        port = self.prepare()
+        origin = self.runtime_root / "origin.git"
+        self.git_output(["init", "--bare", "--initial-branch=main", str(origin)])
+        self.git_output(["remote", "add", "origin", str(origin)], self.project)
+        self.git_output(["push", "-u", "origin", "main"], self.project)
+        git_port = self.free_port()
+        self.git_daemon = subprocess.Popen(
+            ["git", "daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1",
+             f"--port={git_port}", f"--base-path={self.runtime_root}", str(self.runtime_root)],
+            env=self.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        origin_url = f"git://127.0.0.1:{git_port}/origin.git"
+        deadline = time.monotonic() + TIMEOUT
+        while subprocess.run(["git", "ls-remote", origin_url], env=self.environment(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            if self.git_daemon.poll() is not None or time.monotonic() >= deadline:
+                raise ScenarioFailure("fixture git daemon did not start")
+            time.sleep(0.05)
+        self.git_output(["remote", "set-url", "origin", origin_url], self.project)
+        start_dashboard(self, "initial", create_workspace=True)
+        login_web(self, port)
+        workspace = one_workspace(self)
+        title = f"live-checkpoints-{self.seed}"
+        status, body = self.request("POST", "/api/v1/actions", {
+            "action": "new", "workspace_id": workspace["id"], "profile_id": "fake",
+            "bundle_id": "fixture", "target_id": "localhost", "title": title,
+            "project_directory": str(self.project),
+        })
+        if status != 202:
+            raise ScenarioFailure(f"new returned {status}: {body!r}")
+        session_id = str(wait_session(self, title, {"running"})["id"])
+        checkout = self.project / ".mj" / "clones" / session_id
+        raw = self.project / "raw-sentinel"
+        raw.write_text("untouched\n")
+        expected = "initial\n"
+        (checkout / "campaign.txt").write_text(expected)
+        self.git_output(["add", "campaign.txt"], checkout)
+
+        def verify() -> None:
+            if raw.read_text() != "untouched\n":
+                raise ScenarioFailure("raw project was changed")
+            if (checkout / "campaign.txt").read_text() != expected:
+                raise ScenarioFailure("session work changed or was not restored")
+            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                row = db.execute("SELECT build_dir, manifest_json FROM session_mirrors WHERE session_id=?", (session_id,)).fetchone()
+            if row:
+                build, manifest_json = row
+                directory = self.data / "session-mirrors" / session_id
+                manifest = json.loads(manifest_json)
+                if json.loads((directory / build / "manifest.json").read_text()) != manifest:
+                    raise ScenarioFailure("published manifest differs from build")
+                for item in manifest["files"]:
+                    data = (directory / item["storage"]).read_bytes()[:item["len"]]
+                    if len(data) != item["len"] or (item["sha256"] and hashlib.sha256(data).hexdigest() != item["sha256"]):
+                        raise ScenarioFailure(f"invalid published file {item['path']}")
+                    if item["chunk_hashes"] and [hashlib.sha256(data[i:i+1048576]).hexdigest() for i in range(0, len(data), 1048576)] != item["chunk_hashes"]:
+                        raise ScenarioFailure(f"invalid published chunks {item['path']}")
+
+        def suspend_resume() -> None:
+            status, result = self.request("POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False})
+            if status != 202:
+                raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+            wait_session(self, title, {"suspended"})
+            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+            if not seal or seal[0] != seal[1]:
+                raise ScenarioFailure(f"suspended without matching seal: {seal!r}")
+            deadline = time.monotonic() + TIMEOUT
+            while True:
+                status, result = self.request("POST", "/api/v1/actions", {"action": "resume", "session_id": session_id, "workspace_id": workspace["id"], "profile_id": "fake", "target_id": "localhost", "queue": "start"})
+                if status == 202:
+                    break
+                if status != 409 or "another operation is already running" not in repr(result) or time.monotonic() >= deadline:
+                    raise ScenarioFailure(f"resume returned {status}: {result!r}")
+                time.sleep(0.1)
+            wait_session(self, title, {"running"})
+
+        operations = ["turn", "commit", "suspend", "restart", "turn", "suspend"]
+        random.Random(self.seed).shuffle(operations)
+        for index, action in enumerate(operations):
+            if action == "turn":
+                prompt = f"campaign {self.seed} {index}"
+                self.submit_prompt(session_id, prompt)
+                deadline = time.monotonic() + TIMEOUT
+                while time.monotonic() < deadline:
+                    status, conversation = self.request("GET", f"/api/v1/conversations/{session_id}")
+                    if status == 200 and isinstance(conversation, dict):
+                        lines = [line for entry in conversation.get("entries", []) for line in entry.get("lines", [])]
+                        if f"reliability reply: {prompt}" in lines:
+                            break
+                    time.sleep(0.1)
+                else:
+                    raise ScenarioFailure(f"turn did not complete: {prompt}")
+                self.wait_snapshot(lambda value: (self.session(value, session_id) or {}).get("chat_phase") == "idle", "campaign turn idle")
+            elif action == "commit":
+                expected = f"commit {self.seed} {index}\n"
+                (checkout / "campaign.txt").write_text(expected)
+                self.git_output(["add", "campaign.txt"], checkout)
+                self.git_output(["-c", "user.name=Reliability Lab", "-c", "user.email=lab@example.invalid", "commit", "-m", "campaign"], checkout)
+            elif action == "suspend":
+                suspend_resume()
+            else:
+                self.stop_daemon()
+                self.daemon_pid = None
+                start_dashboard(self, f"restart-{index}", create_workspace=False)
+                login_web(self, port)
+                wait_session(self, title, {"running"})
+            verify()
+            self.record_action("campaign-step", step=action, index=index)
+        worker_root = str(self.data / "workers" / session_id)
+        workers = [pid for pid, description in self.owned_processes()
+                   if worker_root in description and " worker run " in description]
+        if len(workers) != 1:
+            raise ScenarioFailure(f"expected one running worker: {workers!r}")
+        os.kill(workers[0], signal.SIGKILL)
+        self.record_action("kill-worker", pid=workers[0])
+        self.stop_daemon()
+        self.daemon_pid = None
+        start_dashboard(self, "worker-restart", create_workspace=False)
+        login_web(self, port)
+        wait_session(self, title, {"running"})
+        recovery_prompt = f"worker recovery {self.seed}"
+        self.submit_prompt(session_id, recovery_prompt)
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            status, conversation = self.request("GET", f"/api/v1/conversations/{session_id}")
+            if status == 200 and isinstance(conversation, dict):
+                lines = [line for entry in conversation.get("entries", []) for line in entry.get("lines", [])]
+                if f"reliability reply: {recovery_prompt}" in lines:
+                    break
+            time.sleep(0.1)
+        else:
+            raise ScenarioFailure("worker did not respond after recovery")
+        verify()
+        self.record_action("move-unavailable", reason="fixture has one local target")
+        finish(self)
+
     def run(self) -> None:
         """Run the scenario against a freshly prepared isolated instance."""
         port = self.prepare()
@@ -1964,7 +2107,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--scenario",
-        choices=["multi-client-happy-path", "active-stop", "unanswered-prompt", "uncertain-steer"],
+        choices=["multi-client-happy-path", "active-stop", "unanswered-prompt", "uncertain-steer", "live-checkpoints"],
         required=True,
     )
     parser.add_argument("--seed", required=True, type=int)
@@ -2025,7 +2168,9 @@ def main() -> int:
     lab = Lab(args.hel, args.scenario, args.seed)
     print(f"reliability: artifacts={lab.root}", flush=True)
     try:
-        if args.scenario == "active-stop":
+        if args.scenario == "live-checkpoints":
+            lab.run_live_checkpoints()
+        elif args.scenario == "active-stop":
             lab.run_active_stop()
         elif args.scenario == "unanswered-prompt":
             lab.run_unanswered_prompt()
