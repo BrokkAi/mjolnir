@@ -387,6 +387,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: P2 edge cases after six review rounds (AGENTS.md).
   Date/Author: 2026-12-04, plan author.
 
+- Decision (user rulings 2026-12-04, supersedes the suspend-switchover scope that kept raw attached checkouts, history-only and archive-reuse on the latched capture): (1) restoring an existing raw-checkout session (the user's own repository, not a managed clone) from its legacy archive after its host is lost stays a non-goal; (2) live checkpoints of raw-checkout sessions should support restore after host loss unless that is a massive scope increase, which a reconnaissance slice measures before implementation; (3) history-only sessions are history only, so they publish native-only generations like plain directories and switch to the final sync; (4) sessions whose worker can't be upgraded to a live-sync worker are not supported for checkpointing: suspend refuses clearly and offers `--without-checkpoint` instead of keeping an archive path for them. Archive reuse is an optimization inside archive capture and disappears with it. With these, every caller can leave the latched capture, so it is removed.
+  Rationale: user ("restoring old raw session after host is lost is indeed a non goal; but new checkpoint code should support this unless it's a massive scope creep; history only sessions are by definition history only; ... i think i'm fine if the answer is like 1a (sorry, not supported)").
+  Date/Author: 2026-12-04, user.
+
 ## Outcomes & Retrospective
 
 Not started.
