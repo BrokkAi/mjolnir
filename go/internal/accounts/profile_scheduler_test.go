@@ -4,6 +4,7 @@ package accounts
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -456,6 +457,44 @@ func TestPreferredGoogleAccountAndAliasOverrideLatchedProfile(t *testing.T) {
 	if candidates[0].ProfileID != "pin" {
 		t.Fatalf("%v", scheduledIDs(candidates))
 	}
+
+	// A tier-1 (unknown quota) or tier-3 (5h-unsafe) preferred Google
+	// account must not displace a healthy tier-0 Google account.
+	healthy := scheduledSub("healthy", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(80, now+6*86_400, scope)}, nil, false)
+	unknownPin := cloneScheduled(healthy)
+	unknownPin.ProfileID = "pin"
+	unknownPin.Quota = CandidateQuota{Kind: CandidateQuotaUnknown}
+	drawn := []*ScheduledCandidate{cloneScheduled(healthy), unknownPin}
+	OrderScheduledCandidatesByDraw(&drawn, []float64{0.5, 0.5}, &ctx)
+	if drawn[0].ProfileID != "healthy" {
+		t.Fatalf("%v", scheduledIDs(drawn))
+	}
+
+	fiveHourUnsafePin := scheduledSub("pin", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{
+			scopedWeekWindow(80, now+6*86_400, scope),
+			shortWindow(5, now+3_600),
+		}, nil, false)
+	velocityTelemetry := *telemetry
+	velocityTelemetry.ActiveGoogleProfile = schedulerText("healthy")
+	velocityTelemetry.Windows = maps.Clone(telemetry.Windows)
+	if velocityTelemetry.Windows == nil {
+		velocityTelemetry.Windows = map[WindowKey]WindowTelemetry{}
+	}
+	secondToLast := now - 600
+	velocityTelemetry.Windows[WindowKey{ProfileID: "pin", CacheIdentity: "id-pin", WindowKind: WindowKindShort5h}] = WindowTelemetry{
+		Trailing60mPctPerHour: 10.0,
+		HasTrailingInterval:   true,
+		SecondToLastCleanTs:   &secondToLast,
+	}
+	velocityCtx := ctx
+	velocityCtx.Telemetry = &velocityTelemetry
+	drawn = []*ScheduledCandidate{healthy, fiveHourUnsafePin}
+	OrderScheduledCandidatesByDraw(&drawn, []float64{0.5, 0.5}, &velocityCtx)
+	if drawn[0].ProfileID != "healthy" {
+		t.Fatalf("%v", scheduledIDs(drawn))
+	}
 }
 
 func TestPrimaryWeeklyFloorRespectsResetAndAntigravityPool(t *testing.T) {
@@ -481,16 +520,28 @@ func TestPrimaryWeeklyFloorRespectsResetAndAntigravityPool(t *testing.T) {
 		}
 	}
 	report.Harness = core.HarnessKindAntigravity
+	// Multi-pool Antigravity report stays above floor while another
+	// configured weekly pool still has quota.
 	report.Windows = []client.QuotaWindow{
 		scopedWeekWindow(90, now+1, schedulerText("claude,gpt")),
 		scopedWeekWindow(1, now+1, schedulerText("gemini,!argon")),
 	}
-	if !PrimaryWeeklyAtFloor(&report, now) {
-		t.Fatal("the Gemini pool is at its floor")
-	}
-	report.Windows = report.Windows[:1]
 	if PrimaryWeeklyAtFloor(&report, now) {
-		t.Fatal("only the Claude/GPT pool remains")
+		t.Fatal("the Claude/GPT pool still has quota")
+	}
+	// Expires once every configured weekly pool is at the floor.
+	report.Windows[0].RemainingPercent = schedulerU8(1)
+	if !PrimaryWeeklyAtFloor(&report, now) {
+		t.Fatal("every pool is at its floor")
+	}
+	// A Claude/GPT-only surfaced report expires on its own pool alone.
+	report.Windows = report.Windows[:1]
+	if !PrimaryWeeklyAtFloor(&report, now) {
+		t.Fatal("the Claude/GPT pool is at its floor")
+	}
+	report.Windows[0].RemainingPercent = schedulerU8(2)
+	if PrimaryWeeklyAtFloor(&report, now) {
+		t.Fatal("the Claude/GPT pool is above its floor")
 	}
 }
 

@@ -352,18 +352,41 @@ func (q *ProfileQuota) PrimaryWeeklyWindow() *QuotaWindow {
 	return nil
 }
 
-// PrimaryWeeklyAtFloor is true when the primary weekly allowance is at or
+// PrimaryWeeklyAtFloor is true when the profile's weekly allowance is at or
 // below ReserveFloorPct with its reset still ahead (or unknown).
+//
+// Uses the unscoped weekly window when present; for Antigravity (which
+// reports model-scoped pools, already filtered to the profile's configured
+// pools when surfaced), checks that at least one weekly window is present
+// and every weekly window is at or below the floor.
 func (q *ProfileQuota) PrimaryWeeklyAtFloor(nowSeconds int64) bool {
-	window := q.PrimaryWeeklyWindow()
-	if window == nil {
-		return false
+	windowAtFloor := func(window *QuotaWindow) bool {
+		if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds {
+			return false
+		}
+		remaining, ok := window.RemainingPct()
+		return ok && remaining <= ReserveFloorPct
 	}
-	if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds {
-		return false
+	for index := range q.Windows {
+		if window := &q.Windows[index]; window.IsWeeklyPeriod() {
+			return windowAtFloor(window)
+		}
 	}
-	remaining, ok := window.RemainingPct()
-	return ok && remaining <= ReserveFloorPct
+	if q.Harness == core.HarnessKindAntigravity {
+		weekly := 0
+		for index := range q.Windows {
+			window := &q.Windows[index]
+			if !window.HasWeeklyPeriodDuration() {
+				continue
+			}
+			weekly++
+			if !windowAtFloor(window) {
+				return false
+			}
+		}
+		return weekly > 0
+	}
+	return false
 }
 
 // RetainAntigravityPools is what people see of an Antigravity report: only

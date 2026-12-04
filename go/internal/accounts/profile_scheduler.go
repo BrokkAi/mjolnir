@@ -1418,7 +1418,9 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 		accounts[index] = googleAccountKey(pool.item.AsScheduledCandidate().ProfileID, reserves)
 	}
 
-	// 1. Prefer a pinned account, choosing its key deterministically.
+	// 1. Prefer a pinned account only when it shares the best available tier
+	//    in this group so an unknown-quota (tier 1) or 5h-limited (tier 3)
+	//    pin never displaces a healthy tier-0 Google subscription.
 	// 2. Follow the in-memory store-latched active Google account while it
 	//    remains in this group (resolving through the current reserve plan
 	//    so refreshes never drift keys).
@@ -1427,10 +1429,14 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 	//    placement in Telemetry.RecentPlacements (rebuilt from SQLite on
 	//    startup).
 	// 4. Otherwise fall back to the most-drained account.
+	bestTier := uint8(math.MaxUint8)
+	for _, pool := range group {
+		bestTier = min(bestTier, pool.tier)
+	}
 	activeAccount := ""
 	latched := false
 	for index, pool := range group {
-		if pool.isPreferred && (!latched || accounts[index] < activeAccount) {
+		if pool.isPreferred && pool.tier == bestTier && (!latched || accounts[index] < activeAccount) {
 			activeAccount, latched = accounts[index], true
 		}
 	}
@@ -1471,9 +1477,10 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 
 	// Within the active physical account, elect one canonical profile so
 	// shared-login aliases also draw from a single profile.
-	// Iterator::min_by_key over (!is_preferred, profile_id): a pinned
-	// profile first, then the smallest id.
+	// Iterator::min_by_key over (tier, !is_preferred, profile_id): the best
+	// tier, a pinned profile first, then the smallest id.
 	activeProfile := ""
+	activeTier := uint8(0)
 	activePreferred := false
 	found := false
 	for index, pool := range group {
@@ -1481,8 +1488,9 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 			continue
 		}
 		profileID := pool.item.AsScheduledCandidate().ProfileID
-		if !found || cmp.Or(telemetryCompareBool(!pool.isPreferred, !activePreferred), strings.Compare(profileID, activeProfile)) < 0 {
-			activeProfile, activePreferred, found = profileID, pool.isPreferred, true
+		if !found || cmp.Or(cmp.Compare(pool.tier, activeTier), telemetryCompareBool(!pool.isPreferred, !activePreferred),
+			strings.Compare(profileID, activeProfile)) < 0 {
+			activeProfile, activeTier, activePreferred, found = profileID, pool.tier, pool.isPreferred, true
 		}
 	}
 
