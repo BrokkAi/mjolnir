@@ -19,6 +19,8 @@ import urllib.request
 import uuid
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import relay_control
 import reliability_lab
 
 # Every polling wait below detects a hang, not a slow host. The test host's
@@ -1400,14 +1402,14 @@ def main():
                 except urllib.error.HTTPError as error:
                     return error.code, error.read().decode("utf-8", "replace")
 
+            child_relay_root = endpoint(child).parent
+
             def journal_spawn_commands():
+                exported = relay_control.inspect_relay(child_relay_root, args.worker.resolve())
                 found = []
-                for journal in lab.data.rglob("active.jsonl"):
-                    if child not in journal.parts:
-                        continue
-                    for line in journal.read_text().splitlines():
-                        if "command_queued" in line:
-                            found += re.findall(r"subagent-spawn-[0-9a-f]+-[a-z-]+", line)[:1]
+                for event in exported.get("events", []):
+                    if event.get("observation", {}).get("type") == "command_queued":
+                        found += re.findall(r"subagent-spawn-[0-9a-f]+-[a-z-]+", json.dumps(event))[:1]
                 return found
 
             # The first launch queued the brief once.

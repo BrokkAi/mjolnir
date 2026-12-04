@@ -84,6 +84,15 @@ enum AuthorizedKeysCommand {
 
 #[derive(Debug, Subcommand)]
 enum WorkerCommand {
+    /// Inspect a stopped worker root without modifying it.
+    InspectRoot {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        mode: String,
+        #[arg(long = "command-id")]
+        command_ids: Vec<String>,
+    },
     /// Locked `~/.ssh/authorized_keys` editor for direct Move transfers.
     #[command(hide = true)]
     AuthorizedKeys(AuthorizedKeysArgs),
@@ -647,6 +656,38 @@ fn main() -> Result<()> {
     install_stderr_logging()?;
     let cli = Cli::parse();
     let Command::Worker(args) = &cli.command;
+    if let WorkerCommand::InspectRoot {
+        root,
+        mode,
+        command_ids,
+    } = &args.command
+    {
+        use mj_worker::relay::inspect::{
+            INSPECT_ROOT_IN_USE_EXIT_CODE, InspectError, inspect_root,
+        };
+        match inspect_root(root, mode, command_ids) {
+            Ok(value) => println!("{value}"),
+            Err(InspectError::InUse) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"error": "root_in_use_by_live_worker"})
+                );
+                std::process::exit(INSPECT_ROOT_IN_USE_EXIT_CODE);
+            }
+            Err(InspectError::Unsupported(version)) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"error": "unsupported_schema_version", "format_version": version})
+                );
+                std::process::exit(1);
+            }
+            Err(InspectError::Other(error)) => {
+                println!("{}", serde_json::json!({"error": format!("{error:#}")}));
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     let root_owner = match &args.command {
         WorkerCommand::Run { root, .. } => {
             #[cfg(unix)]
@@ -755,6 +796,9 @@ fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner
 async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Result<()> {
     let Command::Worker(args) = command;
     match args.command {
+        WorkerCommand::InspectRoot { .. } => {
+            unreachable!("inspection is handled before runtime startup")
+        }
         WorkerCommand::Run { config, .. } => {
             lead_process_group();
             #[cfg(target_os = "linux")]

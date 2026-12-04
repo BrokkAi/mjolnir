@@ -339,6 +339,30 @@ pub const RELAY_JOURNAL_DIR: &str = "relay-journal";
 /// The seed a checkpoint restore leaves in a worker root for the relay that
 /// opens next. It carries only what a fresh relay cannot derive on its own.
 pub const RESTORED_RELAY_SEED_FILE: &str = "relay-seed.json";
+/// SQLite relay and its possible transaction sidecars.
+pub const RELAY_DB_FILE: &str = "relay.db";
+pub const RELAY_DB_WAL_FILE: &str = "relay.db-wal";
+pub const RELAY_DB_SHM_FILE: &str = "relay.db-shm";
+pub const RELAY_DB_JOURNAL_FILE: &str = "relay.db-journal";
+/// Durable relay files, excluding the seed which may be replaced on restore.
+pub const RELAY_ROOT_DURABLE_ARTIFACTS: &[&str] = &[
+    RELAY_STATE_FILE,
+    RELAY_JOURNAL_DIR,
+    RELAY_DB_FILE,
+    RELAY_DB_WAL_FILE,
+    RELAY_DB_SHM_FILE,
+    RELAY_DB_JOURNAL_FILE,
+];
+/// All relay-owned root artifacts, including the restore seed.
+pub const RELAY_ROOT_ARTIFACTS: &[&str] = &[
+    RELAY_STATE_FILE,
+    RELAY_JOURNAL_DIR,
+    RESTORED_RELAY_SEED_FILE,
+    RELAY_DB_FILE,
+    RELAY_DB_WAL_FILE,
+    RELAY_DB_SHM_FILE,
+    RELAY_DB_JOURNAL_FILE,
+];
 /// File in which a running worker daemon records its own PID, inside its
 /// worker root. Session teardown reads it to stop that daemon before the root
 /// it writes to is removed.

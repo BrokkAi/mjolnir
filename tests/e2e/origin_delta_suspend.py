@@ -16,6 +16,8 @@ import time
 from urllib.request import Request, urlopen
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import relay_control
 import reliability_lab
 
 WAIT = 120
@@ -460,7 +462,7 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                 capture_pid = worker_pid()
                 assert capture_pid != old_worker
                 assert json.loads((root / "launch.json").read_text())["run_mode"] == "checkpoint_only"
-                relay = json.loads((root / "relay-state.json").read_text())
+                relay = relay_control.inspect_relay(root, args.worker.resolve(), "summary")
                 assert relay["execution"] in {"closing", "closed"}, relay["execution"]
                 if dead_capture:
                     kill_owned(capture_pid)

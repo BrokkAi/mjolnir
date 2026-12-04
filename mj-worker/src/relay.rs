@@ -33,6 +33,7 @@ mod checkpoint_hold_tests;
 mod commands;
 #[cfg(test)]
 mod in_place_move_tests;
+pub mod inspect;
 mod journal;
 mod native_history;
 mod replay;

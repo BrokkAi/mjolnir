@@ -105,17 +105,13 @@ def main():
         return row[0] if row else None
 
     def journal(cid, worker_root):
-        # The agent's mailbox messages are journaled when the worker queues
-        # them; no prompt is sent, so none is delivered to the model.
-        return run(["podman", "exec", cid, "sh", "-c", f"cat {worker_root}/relay-journal/*.jsonl 2>/dev/null; true"])
+        helper = (Path(__file__).resolve().parents[2] / "scripts" / "relay_control.py").read_text()
+        exported = json.loads(run(["podman", "exec", cid, "python3", "-c", helper, worker_root]))
+        return exported["events"]
 
     def mailbox_messages(cid, worker_root):
-        """The agent-bound project-tools messages (their texts), in journal order."""
-        texts = []
-        for line in journal(cid, worker_root).splitlines():
-            if '"source":"project-tools"' in line:
-                texts.extend(find_texts(json.loads(line)))
-        return texts
+        """The agent-bound project-tools messages in retained event order."""
+        return find_texts(journal(cid, worker_root))
 
     def find_texts(value):
         if isinstance(value, dict):
@@ -208,7 +204,7 @@ destination = "fixture"
                     assert "finished installing" in messages[1], messages
             else:
                 assert not at_ready and not mailbox_messages(cid, worker_root), at_ready
-            (args.artifacts / f"{recipe}-journal.jsonl").write_text(journal(cid, worker_root))
+            (args.artifacts / f"{recipe}-journal.jsonl").write_text("".join(json.dumps(event) + "\n" for event in journal(cid, worker_root)))
             # Hard-won: #1493: generic images have no /home/hel before bootstrap writes Git config.
             run(["podman", "exec", cid, "sh", "-c", 'test -d "$HOME" && test "$(stat -c %u:%g "$HOME")" = "$(id -u):$(id -g)"'])
             run(["podman", "exec", cid, "python3", "-c",
