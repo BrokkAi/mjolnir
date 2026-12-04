@@ -22,7 +22,7 @@ import time
 import uuid
 
 
-BRIDGE = r'''import json, os, sys, time
+BRIDGE = r'''import json, os, queue, sys, threading, time
 
 base = os.environ['TORTURE_ROOT']
 with open(os.path.join(base, 'bridge-pids.jsonl'), 'a') as log:
@@ -40,12 +40,18 @@ def update(value):
     send({'jsonrpc':'2.0', 'method':'session/update',
           'params':{'sessionId':'relay-torture', 'update':value}})
 
+incoming = queue.Queue()
+def read_input():
+    for line in sys.stdin:
+        incoming.put(json.loads(line))
+    incoming.put(None)
+threading.Thread(target=read_input, daemon=True).start()
 turn = 0
-for line in sys.stdin:
-    request = json.loads(line)
+while (request := incoming.get()) is not None:
     method, ident = request.get('method'), request.get('id')
     if method == 'initialize':
-        result = {'protocolVersion':1, 'agentCapabilities':{}, 'authMethods':[]}
+        result = {'protocolVersion':1, 'agentCapabilities':{}, 'authMethods':[],
+                  '_meta':{'steering':{'supported':True}}}
     elif method in ('session/new', 'session/load'):
         result = {'sessionId':'relay-torture'}
     elif method == 'session/prompt':
@@ -67,10 +73,25 @@ for line in sys.stdin:
             update({'sessionUpdate':'tool_call_update', 'toolCallId':tool_id,
                     'status':'in_progress', 'content':[{'type':'content',
                     'content':{'type':'text', 'text': ('x' * 65536 if bulk else str(n))}}]})
+            try:
+                queued = incoming.get_nowait()
+            except queue.Empty:
+                queued = None
+            if queued and queued.get('method') == '_session/steering':
+                params = queued['params']
+                assert params['sessionId'] == 'relay-torture'
+                assert params['_meta']['steering']['idleBehavior'] == 'promptRequired'
+                with open(os.path.join(base, 'bridge-steers.jsonl'), 'a') as log:
+                    log.write(json.dumps(params['prompt']) + '\n')
+                send({'jsonrpc':'2.0', 'id':queued['id'], 'result':{'outcome':'injected'}})
+            elif queued:
+                raise RuntimeError('unexpected request during prompt: ' + repr(queued))
             n += 1
             time.sleep(0.002)
         update({'sessionUpdate':'tool_call_update', 'toolCallId':tool_id, 'status':'completed'})
         result = {'stopReason':'end_turn'}
+    elif method == '_session/steering':
+        result = {'outcome':'promptRequired'}
     elif ident is None:
         continue
     else:
@@ -343,7 +364,7 @@ def inspect(worker, floor):
                             capture_output=True, text=True, timeout=30, check=True)
     summary = json.loads(result.stdout)
     assert summary['present'] and summary['latest_ordinal'] >= floor, summary
-    return summary['latest_ordinal']
+    return summary
 
 
 def clean_turn_and_checkpoint(relay, name):
@@ -362,10 +383,14 @@ def sigkill_storm(worker, args):
     relay = worker.start()
     ready(relay)
     previous_ack = 0
+    verified_steers = set()
     for generation in range(args.kills):
         # Each generation runs independent clients until the selected kill point.
         stopping = threading.Event()
         errors = []
+        def record_error(error):
+            if not stopping.is_set() or not isinstance(error, (OSError, EOFError, json.JSONDecodeError)):
+                errors.append(error)
         commands = []
         lock = threading.Lock()
         def traffic():
@@ -387,8 +412,7 @@ def sigkill_storm(worker, args):
                     index += 1
                     time.sleep(0.04)
             except Exception as error:
-                if not stopping.is_set():
-                    errors.append(error)
+                record_error(error)
         def catch_up():
             local = Relay(worker.root / 'control.sock')
             try:
@@ -397,14 +421,13 @@ def sigkill_storm(worker, args):
                     cursor.poll(local)
                     time.sleep(0.01)
             except Exception as error:
-                if not stopping.is_set():
-                    errors.append(error)
+                record_error(error)
         def barriers():
             try:
                 with Relay(worker.root / 'control.sock') as local:
                     local.hello()
                     barrier = f'barrier-{generation}'
-                    local.submit(barrier, 'begin_checkpoint', {'reason': 'storm'})
+                    local.submit(barrier, 'begin_checkpoint', {'reason': 'storm', 'preserves_uncertain_steering': True})
                     while not stopping.wait(0.01):
                         current = state(local)
                         if current.get('checkpoint_barrier') == barrier and current.get('checkpoint_ready'):
@@ -412,8 +435,7 @@ def sigkill_storm(worker, args):
                                          {'barrier_command_id': barrier})
                             break
             except Exception as error:
-                if not stopping.is_set():
-                    errors.append(error)
+                record_error(error)
         def steering():
             local = Relay(worker.root / 'control.sock')
             try:
@@ -423,25 +445,27 @@ def sigkill_storm(worker, args):
                     active, queued = current.get('active_prompt'), current.get('queued_prompts')
                     if active and queued:
                         try:
-                            local.submit(f'steer-{generation}', 'steer',
+                            local.submit(f'steer-command-{generation}', 'steer',
                                          {'active_prompt_id': active['command_id'],
                                           'queued_prompt_id': queued[0]['command_id']})
                         except RuntimeError as error:
                             # The queued turn can change between status and submit.
-                            if 'invalid_state' not in str(error) and 'invalid_request' not in str(error):
+                            if 'Turn or queue changed; refresh the available controls' not in str(error):
                                 raise
                         break
             except Exception as error:
-                if not stopping.is_set():
-                    errors.append(error)
+                record_error(error)
         threads = [threading.Thread(target=traffic), threading.Thread(target=catch_up),
                    threading.Thread(target=barriers), threading.Thread(target=steering)]
         for thread in threads:
             thread.start()
         try:
             time.sleep(rng.uniform(0.1, 0.4))
+            worker.remember_children()
+            assert worker.process.poll() is None, f'worker exited before SIGKILL: {worker.process.returncode}'
             stopping.set()
-            worker.stop(signal.SIGKILL)
+            rc = worker.stop(signal.SIGKILL)
+            assert rc == -signal.SIGKILL, f'expected SIGKILL exit, got {rc}'
         finally:
             stopping.set()
             for thread in threads:
@@ -450,17 +474,54 @@ def sigkill_storm(worker, args):
         assert not errors, errors
         retained.extend(commands)
         retained = retained[-16:]
-        floor = inspect(worker, floor)
+        summary = inspect(worker, floor)
+        floor = summary['latest_ordinal']
+        receipts = summary['handled_commands']
+        new_steers = {}
+        for ident, receipt in receipts.items():
+            outcome = receipt.get('outcome') or {}
+            if outcome.get('type') == 'steered' and ident not in verified_steers:
+                queued_id = outcome['data']['queued_command_id']
+                if queued_id.startswith('prompt-') and queued_id in receipts:
+                    _, gen, index = queued_id.split('-')
+                    expected = f'burst {gen} {index}'
+                    bridge_log = worker.base / 'bridge-steers.jsonl'
+                    delivered = [json.loads(line) for line in bridge_log.read_text().splitlines()]
+                    assert any(expected in [block.get('text') for block in blocks] for blocks in delivered), queued_id
+                    new_steers[ident] = (queued_id, expected, receipts[queued_id]['accepted_ordinal'])
         relay = worker.start()
         ready(relay)
+        steering_state = state(relay).get('steering') or {}
+        if steering_state.get('status') == 'unconfirmed':
+            # Crash recovery deliberately holds a possibly delivered steer.
+            # The recorded bridge tells us whether it received this prompt.
+            eventually('interrupted turn settled', lambda: not state(relay).get('active_prompt'), 60)
+            queued_id = steering_state['queued_prompt_id']
+            _, gen, index = queued_id.split('-')
+            expected = f'burst {gen} {index}'
+            bridge_log = worker.base / 'bridge-steers.jsonl'
+            delivered = ([json.loads(line) for line in bridge_log.read_text().splitlines()]
+                         if bridge_log.exists() else [])
+            if any(expected in [block.get('text') for block in blocks] for blocks in delivered):
+                relay.submit(f'remove-uncertain-{generation}', 'remove_queued_prompt',
+                             {'queued_command_id': queued_id})
+            else:
+                relay.submit(f'resolve-uncertain-{generation}', 'resolve_steering',
+                             {'steering_id': steering_state['command_id']})
         for ident, command, accepted in retained:
             assert relay.submit(ident, 'prompt', command) == accepted, ident
+        for steer_id, (queued_id, expected, ordinal) in new_steers.items():
+            retry, _ = prompt(relay, queued_id, expected)
+            assert retry['data']['ordinal'] == ordinal, (steer_id, retry, ordinal)
+            verified_steers.add(steer_id)
         cursor.poll(relay)
         assert cursor.acknowledged >= previous_ack
         if generation:
             assert cursor.acknowledged > previous_ack, (generation, previous_ack)
         previous_ack = cursor.acknowledged
         print(f'sigkill-storm: generation {generation + 1}, committed={floor}, acknowledged={previous_ack}, retried={len(retained)}', flush=True)
+    assert verified_steers, 'no successfully delivered steer survived a restart'
+    print(f'sigkill-storm: verified {len(verified_steers)} successful steers across restart and {args.kills} SIGKILL exit codes', flush=True)
     wait_idle(relay)
     recorded = (worker.base / 'bridge-prompts.jsonl').read_text().splitlines()
     for ident, command, _accepted in retained:
@@ -638,7 +699,8 @@ def main():
                                    worker.root / 'worker.log', worker.root / 'worker-startup.json',
                                    worker.root / 'worker-exit.json',
                                    worker.root / 'mailbox-hook-timing.jsonl',
-                                   worker.root / 'mailbox-hook-timing.jsonl.1', base / 'bridge-prompts.jsonl'):
+                                   worker.root / 'mailbox-hook-timing.jsonl.1', base / 'bridge-prompts.jsonl',
+                                   base / 'bridge-steers.jsonl'):
                         if source.is_file():
                             shutil.copy2(source, destination / source.name)
 
