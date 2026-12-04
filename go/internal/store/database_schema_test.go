@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 167
+const minimumCompatibleVersion int64 = 168
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1467,6 +1467,25 @@ func TestGithubTimelineMigrationResetsProgressAndKeepsWatches(t *testing.T) {
 	schemaTestMustFail(t, state.ensureSupportedBy(84), "a revision-84 build")
 }
 
+func TestMigration168PreservesSessionsAndRefusesRevision167(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "168.sqlite3")
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DELETE FROM schema_migrations WHERE version=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, 168, 168)
+	schemaTestMustFail(t, state.ensureSupportedBy(167), "a revision-167 build")
+	if count := schemaTestInt(t, connection, "SELECT count(*) FROM sessions WHERE session_id='kept'"); count != 1 {
+		t.Fatalf("sessions %d", count)
+	}
+	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON; INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms) VALUES ('kept','key',1); DELETE FROM sessions WHERE session_id='kept';")
+	if count := schemaTestInt(t, connection, "SELECT count(*) FROM mailbox_delivery_state"); count != 0 {
+		t.Fatalf("mailbox delivery rows %d", count)
+	}
+}
+
 func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "github-167.sqlite3")
@@ -1478,7 +1497,8 @@ func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
             INSERT INTO github_watch_classifications VALUES ('a','b',2,'follower','pull_request','title','url','2026',1,0);
             INSERT INTO materialized_sessions(session_id,applied_event_ordinal) VALUES ('creator',42) ON CONFLICT(session_id) DO UPDATE SET applied_event_ordinal=42;
             INSERT INTO mailbox_reset_frontiers VALUES ('creator',12) ON CONFLICT(session_id) DO UPDATE SET through_ordinal=12;
-            DELETE FROM schema_migrations WHERE version=167;
+            DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks;
+            DELETE FROM schema_migrations WHERE version>=167;
             UPDATE schema_compatibility SET minimum_compatible_version=165;
             PRAGMA user_version=166;`)
 	schemaTestMust(t, migrateSchema(c, nil))
@@ -1508,7 +1528,7 @@ func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
 			t.Fatalf("%s: %d rows, %v", insert, changed, err)
 		}
 	}
-	if floor := schemaTestFloor(schemaTestState(t, c)); floor != 167 {
+	if floor := schemaTestFloor(schemaTestState(t, c)); floor != 168 {
 		t.Fatalf("floor %d", floor)
 	}
 }
@@ -2630,6 +2650,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < 168 {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS mailbox_delivery_state; DROP TABLE IF EXISTS subagent_turn_handbacks;")
+	}
 	if version >= 85 && version < 167 {
 		restoreGithubV166Schema(t, connection)
 	}

@@ -18,148 +18,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
-// UnansweredWakeReport is the earlier report and message identities for an
-// unanswered mailbox wake.
-type UnansweredWakeReport struct {
-	Turn           *core.MaterializedTurnOutcome
-	Messages       []UnansweredMailboxMessage
-	FailureMessage *string
-}
-
-// UnansweredMailboxMessage is one message an unanswered wake carried, named
-// by its sender.
-type UnansweredMailboxMessage struct {
-	Key        string
-	Sender     string
-	FromParent bool
-}
-
-// WakeAnswered reports a wake answered by the harness or by its handback
-// tool. The store keeps only the newest handback, so one replaced by a later
-// handback is unknown here and an otherwise empty wake remains unanswered
-// (see #1717).
-func WakeAnswered(turn *core.MaterializedTurnOutcome, handback *core.SubagentHandback) bool {
-	completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
-	unanswered := ok && completed.StopReason == core.PromptUnansweredStopReason
-	return !unanswered || (handback != nil && handback.Answers(turn.CommandID))
-}
-
-// LoadUnansweredWakeReport resolves an unanswered wake from existing turn
-// and transcript records. Missing turn spans or message projections are
-// unknown, not empty history.
-func LoadUnansweredWakeReport(sessionID string, wake *core.MaterializedTurnOutcome, handback *core.SubagentHandback) (*UnansweredWakeReport, error) {
-	return loadUnansweredWakeReportFrom(DatabasePath(), sessionID, wake, handback)
-}
-
-func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.MaterializedTurnOutcome, handback *core.SubagentHandback) (*UnansweredWakeReport, error) {
-	if !core.CarriesMailboxWake(wake.CommandID) || WakeAnswered(wake, handback) {
-		return nil, nil
-	}
-	if wake.AcceptedOrdinal == nil {
-		return nil, nil
-	}
-	accepted := *wake.AcceptedOrdinal
-	reader, err := openReader(path)
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-	tx, err := reader.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	keysFor := func(ordinal uint64) ([]UnansweredMailboxMessage, error) {
-		bodies, err := valuesQueryMap(tx,
-			"SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
-			[]any{sessionID, int64(ordinal)}, func(rows *sql.Rows) (string, error) {
-				var body string
-				err := rows.Scan(&body)
-				return body, err
-			})
-		if err != nil {
-			return nil, err
-		}
-		messages := []UnansweredMailboxMessage{}
-		for _, text := range bodies {
-			body, err := core.DecodeTranscriptBody([]byte(text))
-			if err != nil {
-				return nil, err
-			}
-			message, ok := body.(core.TranscriptBodyMessage)
-			if !ok || message.Event == nil {
-				continue
-			}
-			fromParent := message.Event.IsParentMessage()
-			sender := "Message from parent"
-			if !fromParent {
-				sender = strings.TrimRight(core.DescribeMailboxEvent(message.Event).Header, ":")
-			}
-			messages = append(messages, UnansweredMailboxMessage{
-				FromParent: fromParent,
-				Key:        message.Event.Key,
-				Sender:     sender,
-			})
-		}
-		return messages, nil
-	}
-	first, err := keysFor(accepted)
-	if err != nil {
-		return nil, err
-	}
-	keyBatches := [][]UnansweredMailboxMessage{first}
-	turnBodies, err := valuesQueryMap(tx,
-		"SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal<?2 ORDER BY completed_ordinal DESC",
-		[]any{sessionID, int64(wake.CompletedOrdinal)}, func(rows *sql.Rows) (string, error) {
-			var body string
-			err := rows.Scan(&body)
-			return body, err
-		})
-	if err != nil {
-		return nil, err
-	}
-	for _, body := range turnBodies {
-		turn, err := deserializeTurnOutcome(body)
-		if err != nil {
-			return nil, err
-		}
-		if core.CarriesMailboxWake(turn.CommandID) && !WakeAnswered(&turn, handback) {
-			if turn.AcceptedOrdinal != nil {
-				keys, err := keysFor(*turn.AcceptedOrdinal)
-				if err != nil {
-					return nil, err
-				}
-				keyBatches = append(keyBatches, keys)
-			}
-			continue
-		}
-		var failureMessage *string
-		if turn.TurnStartPosition != nil {
-			if failureMessage, err = lastMaterializedAgentMessageWithin(tx, sessionID, *turn.TurnStartPosition, turn.CompletedOrdinal); err != nil {
-				return nil, err
-			}
-		}
-		return &UnansweredWakeReport{Turn: &turn, Messages: orderedMessages(keyBatches), FailureMessage: failureMessage}, nil
-	}
-	return &UnansweredWakeReport{Turn: nil, Messages: orderedMessages(keyBatches), FailureMessage: nil}, nil
-}
-
-// orderedMessages is the batches' messages, oldest batch first, each key
-// once.
-func orderedMessages(batches [][]UnansweredMailboxMessage) []UnansweredMailboxMessage {
-	seen := map[string]struct{}{}
-	messages := []UnansweredMailboxMessage{}
-	for index := len(batches) - 1; index >= 0; index-- {
-		for _, message := range batches[index] {
-			if _, ok := seen[message.Key]; !ok {
-				seen[message.Key] = struct{}{}
-				messages = append(messages, message)
-			}
-		}
-	}
-	return messages
-}
-
 // LoadMaterializedSession loads a session's whole projection, transcript and
 // all.
 //
@@ -2639,6 +2497,33 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			sessionID, eventOrdinal, p.appliedDigest, previousEventDigest)
 	}
 
+	for _, delivery := range mutation.MailboxDeliveries {
+		now := int64(0)
+		if mutation.LastActivityAtMs != nil {
+			now = *mutation.LastActivityAtMs
+		}
+		switch delivery := delivery.(type) {
+		case core.MaterializedMailboxDeliveryEventAccepted:
+			if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(excluded.sender_session_id,mailbox_delivery_state.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms",
+				sessionID, delivery.EventKey, delivery.SenderSessionID, delivery.FromParent, int64(delivery.Ordinal), now); err != nil {
+				return 0, err
+			}
+		case core.MaterializedMailboxDeliveryEventClaimedByCommand:
+			for _, key := range delivery.EventKeys {
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms",
+					sessionID, key, mailboxPath(delivery.Path), delivery.CarrierCommandID, int64(delivery.Ordinal), now); err != nil {
+					return 0, err
+				}
+			}
+		case core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged:
+			for _, key := range delivery.EventKeys {
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms",
+					sessionID, key, mailboxPath(delivery.Path), int64(delivery.Ordinal), now); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
 	if mutation.NativeAgent != nil {
 		if err := applyNativeAgentEvent(p.transaction, sessionID, mutation.NativeAgent); err != nil {
 			return 0, err
@@ -3166,4 +3051,420 @@ func derefTranscriptItems(items []*core.TranscriptItem) []core.TranscriptItem {
 		values[i] = *item
 	}
 	return values
+}
+
+func mailboxPath(path core.ProjectedMailboxPath) string {
+	switch path {
+	case core.ProjectedMailboxPathWake:
+		return "wake"
+	case core.ProjectedMailboxPathPrompt:
+		return "prompt"
+	case core.ProjectedMailboxPathToolHook:
+		return "tool_hook"
+	case core.ProjectedMailboxPathSteering:
+		return "steering"
+	}
+	panic(fmt.Sprintf("unknown mailbox delivery path %d", path))
+}
+
+// ProjectedMailboxDelivery is one mailbox event's delivery and response
+// state, as the projection and the outbox tell it.
+type ProjectedMailboxDelivery struct {
+	EventKey         string
+	SenderSessionID  *string
+	FromParent       bool
+	DeliveryPath     *core.ProjectedMailboxPath
+	Status           core.ProjectedMailboxStatus
+	CarrierCommandID *string
+	AcceptedOrdinal  *uint64
+	Reason           *string
+}
+
+// ChildReportView is the child turn a finish report describes.
+type ChildReportView struct {
+	Turn              core.MaterializedTurnOutcome
+	CommandID         string
+	Outcome           core.TurnOutcomeKind
+	TurnStartPosition uint64
+	CompletedOrdinal  uint64
+	FinalMessage      *string
+	Handback          *core.SubagentHandback
+}
+
+func projectedTurns(connection Queryer, sessionID string) ([]core.MaterializedTurnOutcome, error) {
+	bodies, err := valuesQueryMap(connection,
+		"SELECT body FROM session_turn_usage WHERE session_id=?1 ORDER BY completed_ordinal DESC",
+		[]any{sessionID}, func(rows *sql.Rows) (string, error) {
+			var body string
+			err := rows.Scan(&body)
+			return body, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	turns := make([]core.MaterializedTurnOutcome, 0, len(bodies))
+	for _, body := range bodies {
+		turn, err := deserializeTurnOutcome(body)
+		if err != nil {
+			return nil, err
+		}
+		turns = append(turns, turn)
+	}
+	// A restored or seeded projection may contain its latest turn without a
+	// usage row. Its own latest turn precedes retained historical usage.
+	var latest *string
+	err = connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&latest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if latest != nil {
+		turn, err := deserializeTurnOutcome(*latest)
+		if err != nil {
+			return nil, err
+		}
+		turns = slices.DeleteFunc(turns, func(existing core.MaterializedTurnOutcome) bool { return existing.CommandID == turn.CommandID })
+		turns = slices.Insert(turns, 0, turn)
+	}
+	return turns, nil
+}
+
+func turnHandbacks(connection Queryer, sessionID string) (map[string]core.SubagentHandback, error) {
+	reports := map[string]core.SubagentHandback{}
+	rows, err := connection.Query("SELECT root_command_id,message,recorded_at_ms FROM subagent_turn_handbacks WHERE session_id=?1", sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var handback core.SubagentHandback
+		if err := rows.Scan(&handback.CommandID, &handback.Message, &handback.RecordedAtMs); err != nil {
+			return nil, err
+		}
+		reports[handback.CommandID] = handback
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var old core.SubagentHandback
+	err = connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL", sessionID).
+		Scan(&old.CommandID, &old.Message, &old.RecordedAtMs)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return nil, err
+	default:
+		root := core.CarriedCommand(old.CommandID)
+		if _, ok := reports[root]; !ok {
+			reports[root] = old
+		}
+	}
+	return reports, nil
+}
+
+// LoadProjectedMailboxDeliveries reads the delivery facts and their current
+// turn outcomes in one store snapshot.
+func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]ProjectedMailboxDelivery, error) {
+	turns, err := projectedTurns(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	reports, err := turnHandbacks(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var activeJSON *string
+	err = connection.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&activeJSON)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var active *core.MaterializedTurn
+	if activeJSON != nil {
+		active = new(core.MaterializedTurn)
+		if err := json.Unmarshal([]byte(*activeJSON), active); err != nil {
+			return nil, err
+		}
+	}
+	queued, err := readMaterializedQueuedCommandIDs(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	type stateRow struct {
+		eventKey        string
+		senderSessionID *string
+		fromParent      bool
+		path            *string
+		carrier         *string
+		acknowledged    bool
+		acceptedOrdinal *uint64
+	}
+	stateRows, err := valuesQueryMap(connection,
+		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key",
+		[]any{sessionID}, func(rows *sql.Rows) (stateRow, error) {
+			var row stateRow
+			err := rows.Scan(&row.eventKey, &row.senderSessionID, &row.fromParent, &row.path, &row.carrier, &row.acknowledged, &row.acceptedOrdinal)
+			return row, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	unanswered := func(turn *core.MaterializedTurnOutcome) bool {
+		completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
+		return ok && completed.StopReason == core.PromptUnansweredStopReason
+	}
+	deliveries := map[string]ProjectedMailboxDelivery{}
+	for _, row := range stateRows {
+		var deliveryPath *core.ProjectedMailboxPath
+		if row.path != nil {
+			var path core.ProjectedMailboxPath
+			switch *row.path {
+			case "wake":
+				path = core.ProjectedMailboxPathWake
+			case "prompt":
+				path = core.ProjectedMailboxPathPrompt
+			case "tool_hook":
+				path = core.ProjectedMailboxPathToolHook
+			case "steering":
+				path = core.ProjectedMailboxPathSteering
+			default:
+				return nil, fmt.Errorf("unknown mailbox delivery path %s", *row.path)
+			}
+			deliveryPath = &path
+		}
+		var reason *string
+		var status core.ProjectedMailboxStatus
+		switch {
+		case row.acknowledged:
+			status = core.ProjectedMailboxStatusAcknowledged
+		case row.carrier != nil:
+			root := *row.carrier
+			_, reported := reports[root]
+			index := slices.IndexFunc(turns, func(turn core.MaterializedTurnOutcome) bool {
+				return core.CarriedCommand(turn.CommandID) == root
+			})
+			switch {
+			case reported:
+				status = core.ProjectedMailboxStatusAcknowledged
+			case (active != nil && core.CarriedCommand(active.CommandID) == root) ||
+				slices.ContainsFunc(queued, func(id string) bool { return core.CarriedCommand(id) == root }):
+				status = core.ProjectedMailboxStatusSent
+			case index >= 0:
+				turn := &turns[index]
+				if unanswered(turn) {
+					// An empty recovery cannot say what the interrupted
+					// attempt saw.
+					interrupted := core.IsRestartContinuation(turn.CommandID) &&
+						slices.ContainsFunc(turns[index+1:], func(earlier core.MaterializedTurnOutcome) bool {
+							if core.CarriedCommand(earlier.CommandID) != root {
+								return false
+							}
+							kind := earlier.Result().Kind
+							return kind == core.TurnResultKindInterrupted || kind == core.TurnResultKindCancelled
+						})
+					if interrupted {
+						status = core.ProjectedMailboxStatusUnknown
+					} else {
+						status = core.ProjectedMailboxStatusUnanswered
+					}
+				} else {
+					result := turn.Result()
+					switch result.Kind {
+					case core.TurnResultKindCompleted:
+						status = core.ProjectedMailboxStatusAcknowledged
+					case core.TurnResultKindFailed, core.TurnResultKindRejected:
+						reason = result.Message
+						status = core.ProjectedMailboxStatusFailed
+					case core.TurnResultKindCancelled, core.TurnResultKindInterrupted, core.TurnResultKindInputRequired:
+						status = core.ProjectedMailboxStatusUnknown
+					default:
+						panic(fmt.Sprintf("unknown turn result kind %s", result.Kind))
+					}
+				}
+			default:
+				status = core.ProjectedMailboxStatusSent
+			}
+		default:
+			status = core.ProjectedMailboxStatusAccepted
+		}
+		deliveries[row.eventKey] = ProjectedMailboxDelivery{
+			EventKey:         row.eventKey,
+			SenderSessionID:  row.senderSessionID,
+			FromParent:       row.fromParent,
+			DeliveryPath:     deliveryPath,
+			Status:           status,
+			CarrierCommandID: row.carrier,
+			AcceptedOrdinal:  row.acceptedOrdinal,
+			Reason:           reason,
+		}
+	}
+	type outboxRow struct {
+		eventKey        string
+		eventJSON       string
+		accepted        bool
+		failure         *string
+		acceptedOrdinal *uint64
+	}
+	outboxRows, err := valuesQueryMap(connection,
+		"SELECT event_key,event_json,accepted_at IS NOT NULL,failure,accepted_ordinal FROM mailbox_outbox WHERE target_session_id=?1 ORDER BY event_key",
+		[]any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
+			var row outboxRow
+			err := rows.Scan(&row.eventKey, &row.eventJSON, &row.accepted, &row.failure, &row.acceptedOrdinal)
+			return row, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range outboxRows {
+		if _, ok := deliveries[row.eventKey]; ok {
+			continue
+		}
+		var event core.MailboxEvent
+		if err := json.Unmarshal([]byte(row.eventJSON), &event); err != nil {
+			return nil, err
+		}
+		var senderSessionID *string
+		if body, ok := event.Body.(core.MailboxEventBodySessionMessage); ok && body.From.Type == core.SenderSession {
+			id := body.From.ID
+			senderSessionID = &id
+		}
+		status := core.ProjectedMailboxStatusQueued
+		switch {
+		case row.failure != nil:
+			status = core.ProjectedMailboxStatusFailed
+		case row.accepted:
+			status = core.ProjectedMailboxStatusUnknown
+		}
+		deliveries[row.eventKey] = ProjectedMailboxDelivery{
+			EventKey:         row.eventKey,
+			SenderSessionID:  senderSessionID,
+			FromParent:       event.IsParentMessage(),
+			DeliveryPath:     nil,
+			Status:           status,
+			CarrierCommandID: nil,
+			AcceptedOrdinal:  row.acceptedOrdinal,
+			Reason:           row.failure,
+		}
+	}
+	ordered := make([]ProjectedMailboxDelivery, 0, len(deliveries))
+	for _, key := range slices.Sorted(maps.Keys(deliveries)) {
+		ordered = append(ordered, deliveries[key])
+	}
+	return ordered, nil
+}
+
+func ProjectedMailboxDeliveries(sessionID string) ([]ProjectedMailboxDelivery, error) {
+	return ProjectedMailboxDeliveriesFrom(DatabasePath(), sessionID)
+}
+
+func ProjectedMailboxDeliveriesFrom(path, sessionID string) ([]ProjectedMailboxDelivery, error) {
+	reader, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return LoadProjectedMailboxDeliveries(tx, sessionID)
+}
+
+// LoadChildReportView selects the latest substantive child turn, including
+// pre-sidecar wakes.
+func LoadChildReportView(connection Queryer, sessionID string) (*ChildReportView, error) {
+	reports, err := turnHandbacks(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	turns, err := projectedTurns(connection, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for _, turn := range turns {
+		root := core.CarriedCommand(turn.CommandID)
+		var handback *core.SubagentHandback
+		if report, ok := reports[root]; ok {
+			handback = &report
+		}
+		start := turn.CompletedOrdinal
+		if turn.TurnStartPosition != nil {
+			start = *turn.TurnStartPosition
+		} else if turn.AcceptedOrdinal != nil {
+			start = *turn.AcceptedOrdinal
+		}
+		if core.CarriesMailboxWake(turn.CommandID) && handback == nil {
+			if completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted); ok && completed.StopReason == core.PromptUnansweredStopReason {
+				continue
+			}
+			if kind := turn.Outcome.Result().Kind; kind == core.TurnResultKindInterrupted || kind == core.TurnResultKindCancelled {
+				var output bool
+				if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>?2 AND position<=?3 AND item_kind IN ('agent','thought','tool'))",
+					sessionID, int64(start), int64(turn.CompletedOrdinal)).Scan(&output); err != nil {
+					return nil, err
+				}
+				if !output {
+					continue
+				}
+			}
+		}
+		var finalMessage *string
+		if handback != nil {
+			message := handback.Message
+			finalMessage = &message
+		} else if finalMessage, err = lastMaterializedAgentMessageWithin(connection, sessionID, start, turn.CompletedOrdinal); err != nil {
+			return nil, err
+		}
+		return &ChildReportView{
+			Turn:              turn,
+			CommandID:         turn.CommandID,
+			Outcome:           turn.Outcome,
+			TurnStartPosition: start,
+			CompletedOrdinal:  turn.CompletedOrdinal,
+			FinalMessage:      finalMessage,
+			Handback:          handback,
+		}, nil
+	}
+	return nil, nil
+}
+
+func ChildReportViewOf(sessionID string) (*ChildReportView, error) {
+	return ChildReportViewFrom(DatabasePath(), sessionID)
+}
+
+func ChildReportViewFrom(path, sessionID string) (*ChildReportView, error) {
+	reader, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return LoadChildReportView(tx, sessionID)
+}
+
+// ChildReportAndMailboxDeliveries reads a report and mailbox outcomes from
+// the same SQLite snapshot.
+func ChildReportAndMailboxDeliveries(sessionID string) (*ChildReportView, []ProjectedMailboxDelivery, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, nil, err
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	view, err := LoadChildReportView(tx, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	deliveries, err := LoadProjectedMailboxDeliveries(tx, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return view, deliveries, nil
 }

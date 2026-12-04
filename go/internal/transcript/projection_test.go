@@ -1108,6 +1108,13 @@ func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if want := []core.MaterializedMailboxDeliveryEvent{core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+		EventKeys: []string{},
+		Path:      core.ProjectedMailboxPathSteering,
+		Ordinal:   delivery.Ordinal,
+	}}; !reflect.DeepEqual(projected.Mutation.MailboxDeliveries, want) {
+		t.Fatalf("mailbox deliveries = %#v", projected.Mutation.MailboxDeliveries)
+	}
 	events := projected.Mutation.APIEvents
 	if len(events) < 2 {
 		t.Fatalf("api events = %#v", events)
@@ -3225,4 +3232,87 @@ func TestClearingContextSettlesAutonomousToolsAfterTheClearNotice(t *testing.T) 
 	if !projectionIsIdle(&session) {
 		t.Fatalf("execution = %#v", session.Execution)
 	}
+}
+
+func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
+	session := core.MaterializedSessionEmpty("mailbox")
+	message := core.MailboxEvent{
+		Key:         "key",
+		Source:      "peer",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "sender", Title: "peer"},
+			Text: "secret",
+		},
+	}
+	project := func(observation core.RelayObservation) []core.MaterializedMailboxDeliveryEvent {
+		t.Helper()
+		event := projectionEvent(t, &session, observation)
+		projected, err := ProjectRelayEvent(&session, &event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return projected.Mutation.MailboxDeliveries
+	}
+	sender := "sender"
+	accepted := core.MaterializedMailboxDeliveryEventAccepted{
+		EventKey:        "key",
+		SenderSessionID: &sender,
+		FromParent:      false,
+		Ordinal:         1,
+	}
+	expect := func(got, want []core.MaterializedMailboxDeliveryEvent) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("mailbox deliveries = %#v, want %#v", got, want)
+		}
+	}
+	expect(project(core.RelayObservationCommandQueued{
+		CommandID:     "delivery",
+		Command:       core.RelayCommandDeliverMailboxEvent{Event: message},
+		CreatedAtMs:   1,
+		InsertAtFront: false,
+	}), []core.MaterializedMailboxDeliveryEvent{accepted})
+	expect(project(core.RelayObservationCommandQueued{
+		CommandID:     "auto-continue-restart-1-mailbox-wake-12345678",
+		Command:       core.RelayCommandMailboxWake{Events: []core.MailboxEvent{message}},
+		CreatedAtMs:   1,
+		InsertAtFront: false,
+	}), []core.MaterializedMailboxDeliveryEvent{
+		accepted,
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"key"},
+			CarrierCommandID: "mailbox-wake-12345678",
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          1,
+		},
+	})
+	delivered := func(path core.MailboxDeliveryPath, promptCommandID *string) core.RelayObservation {
+		return core.RelayObservationMailboxEventsDelivered{
+			EventKeys:       []string{"key"},
+			Path:            path,
+			PromptCommandID: promptCommandID,
+			HookEvent:       nil,
+			Events:          []core.MailboxEvent{},
+			LeaseID:         nil,
+			Steering:        nil,
+		}
+	}
+	prompt := "auto-continue-restart-1-prompt-id"
+	expect(project(delivered(core.MailboxDeliveryPathPrompt, &prompt)), []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"key"},
+			CarrierCommandID: "prompt-id",
+			Path:             core.ProjectedMailboxPathPrompt,
+			Ordinal:          1,
+		},
+	})
+	expect(project(delivered(core.MailboxDeliveryPathToolHook, nil)), []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+			EventKeys: []string{"key"},
+			Path:      core.ProjectedMailboxPathToolHook,
+			Ordinal:   1,
+		},
+	})
 }

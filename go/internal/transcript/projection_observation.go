@@ -25,6 +25,21 @@ import (
 // identity.
 const externalEventsItemPrefix = "system:mailbox:delivered:"
 
+// acceptMailboxEvent records that the worker accepted a mailbox event.
+func acceptMailboxEvent(mutation *core.MaterializedSessionMutation, event *core.MailboxEvent, ordinal uint64) {
+	var senderSessionID *string
+	if body, ok := event.Body.(core.MailboxEventBodySessionMessage); ok && body.From.Type == core.SenderSession {
+		id := body.From.ID
+		senderSessionID = &id
+	}
+	mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventAccepted{
+		EventKey:        event.Key,
+		SenderSessionID: senderSessionID,
+		FromParent:      event.IsParentMessage(),
+		Ordinal:         ordinal,
+	})
+}
+
 // QueuedCommandContent is the queue presentation shared by ordinary replay,
 // current-state recovery and archive restore: ACP content blocks in their
 // JSON form. A mailbox wake keeps no payload here: its messages are rows of
@@ -483,6 +498,28 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			pushSystemWithID(mutation, event, stableID, observation.Message)
 		}
 	case core.RelayObservationMailboxEventsDelivered:
+		switch observation.Path {
+		case core.MailboxDeliveryPathPrompt:
+			if commandID := observation.PromptCommandID; commandID != nil {
+				mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventClaimedByCommand{
+					EventKeys:        append([]string{}, observation.EventKeys...),
+					CarrierCommandID: core.CarriedCommand(*commandID),
+					Path:             core.ProjectedMailboxPathPrompt,
+					Ordinal:          event.Ordinal,
+				})
+			}
+		case core.MailboxDeliveryPathToolHook:
+			path := core.ProjectedMailboxPathToolHook
+			if observation.Steering != nil {
+				path = core.ProjectedMailboxPathSteering
+			}
+			mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+				EventKeys: append([]string{}, observation.EventKeys...),
+				Path:      path,
+				Ordinal:   event.Ordinal,
+			})
+		case core.MailboxDeliveryPathWake:
+		}
 		deliveredMessages(index, event, observation.Events, mutation)
 		deliveredExternalEvents(index, event, observation.Events, mutation)
 		if steering := observation.Steering; steering != nil {
@@ -555,6 +592,17 @@ func projectCommandQueued(
 			pushSystem(mutation, event, fmt.Sprintf("Continuing requested work automatically · %d of 3", continued.Attempt))
 		}
 		if wake, ok := observation.Command.(core.RelayCommandMailboxWake); ok {
+			keys := make([]string, 0, len(wake.Events))
+			for i := range wake.Events {
+				acceptMailboxEvent(mutation, &wake.Events[i], event.Ordinal)
+				keys = append(keys, wake.Events[i].Key)
+			}
+			mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventClaimedByCommand{
+				EventKeys:        keys,
+				CarrierCommandID: core.CarriedCommand(commandID),
+				Path:             core.ProjectedMailboxPathWake,
+				Ordinal:          event.Ordinal,
+			})
 			deliveredMessages(index, event, wake.Events, mutation)
 			deliveredExternalEvents(index, event, wake.Events, mutation)
 		}
@@ -618,6 +666,7 @@ func projectCommandQueued(
 	// the transcript when a wake, prompt, or tool hook delivers it, next to
 	// the work it caused.
 	case core.RelayCommandDeliverMailboxEvent:
+		acceptMailboxEvent(mutation, &command.Event, event.Ordinal)
 	case core.RelayCommandRemoveQueuedPrompt, core.RelayCommandClearQueuedPrompts:
 	case core.RelayCommandClose:
 		closeStreams(index, mutation, event.RecordedAtMs)

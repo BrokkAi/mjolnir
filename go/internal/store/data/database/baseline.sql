@@ -1,6 +1,7 @@
 -- The controller store at schema revision 33, the revision Mjolnir 2.7.2
 -- shipped. schema.rs creates a new store from this file in one transaction and
--- applies later revisions as numbered migrations.
+-- applies later revisions as numbered migrations. Revision 168 adds the mailbox
+-- delivery and per-turn handback sidecars in schema.rs.
 
 CREATE TABLE schema_migrations (
     version INTEGER PRIMARY KEY CHECK(version > 0),

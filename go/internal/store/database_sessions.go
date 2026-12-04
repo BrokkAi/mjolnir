@@ -810,25 +810,100 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 		return false, err
 	}
 	defer tx.Rollback()
+	root := core.CarriedCommand(handback.CommandID)
 	var recordedFor *string
 	err = tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id = ?1", childSessionID).Scan(&recordedFor)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	// The first report for a turn wins, including when a restart
-	// continuation of that turn reports again under its own command ID.
-	if recordedFor != nil && core.ReportAnswers(*recordedFor, handback.CommandID) {
+	var exists bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id=?2)",
+		childSessionID, root).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists || (recordedFor != nil && core.CarriedCommand(*recordedFor) == root) {
 		return false, nil
 	}
-	if _, err := tx.Exec(`INSERT INTO subagent_handbacks(
-             child_session_id, handback_command_id, handback_message, handback_recorded_at_ms
-         ) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(child_session_id) DO UPDATE SET
-             handback_command_id = excluded.handback_command_id,
-             handback_message = excluded.handback_message,
-             handback_recorded_at_ms = excluded.handback_recorded_at_ms`,
-		childSessionID, handback.CommandID, handback.Message, handback.RecordedAtMs); err != nil {
+	if _, err := tx.Exec("INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,?2,?3,?4)",
+		childSessionID, root, handback.Message, handback.RecordedAtMs); err != nil {
 		return false, err
+	}
+	// The active turn is newer than all completed turns. Otherwise compare
+	// completed turn order, never the arrival time of a handback.
+	var active *string
+	err = tx.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1", childSessionID).Scan(&active)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	var activeRoot *string
+	if active != nil {
+		var turn core.MaterializedTurn
+		if err := json.Unmarshal([]byte(*active), &turn); err != nil {
+			return false, err
+		}
+		carried := core.CarriedCommand(turn.CommandID)
+		activeRoot = &carried
+	}
+	type completedTurn struct {
+		commandID string
+		ordinal   uint64
+	}
+	ordered, err := valuesQueryMap(tx,
+		"SELECT command_id, completed_ordinal FROM session_turn_usage WHERE session_id=?1 ORDER BY completed_ordinal DESC",
+		[]any{childSessionID}, func(rows *sql.Rows) (completedTurn, error) {
+			var turn completedTurn
+			err := rows.Scan(&turn.commandID, &turn.ordinal)
+			return turn, err
+		})
+	if err != nil {
+		return false, err
+	}
+	rank := func(id string) (uint64, bool) {
+		for _, turn := range ordered {
+			if core.CarriedCommand(turn.commandID) == id {
+				return turn.ordinal, true
+			}
+		}
+		return 0, false
+	}
+	updateLatest := true
+	if recordedFor != nil {
+		old := core.CarriedCommand(*recordedFor)
+		switch {
+		case activeRoot != nil && *activeRoot == root:
+			updateLatest = true
+		case activeRoot != nil && *activeRoot == old:
+			updateLatest = false
+		default:
+			newRank, newRanked := rank(root)
+			oldRank, oldRanked := rank(old)
+			switch {
+			case newRanked && oldRanked:
+				updateLatest = newRank >= oldRank
+			case !newRanked && oldRanked:
+				updateLatest = true
+			case newRanked && !oldRanked:
+				updateLatest = false
+			default:
+				updateLatest = true
+			}
+		}
+	}
+	if updateLatest {
+		// Preserve a pre-168 latest report before its only copy is replaced.
+		if recordedFor != nil {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) SELECT child_session_id,?2,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL",
+				childSessionID, core.CarriedCommand(*recordedFor)); err != nil {
+				return false, err
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO subagent_handbacks(child_session_id, handback_command_id, handback_message, handback_recorded_at_ms)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(child_session_id) DO UPDATE SET
+             handback_command_id=excluded.handback_command_id, handback_message=excluded.handback_message,
+             handback_recorded_at_ms=excluded.handback_recorded_at_ms`,
+			childSessionID, handback.CommandID, handback.Message, handback.RecordedAtMs); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

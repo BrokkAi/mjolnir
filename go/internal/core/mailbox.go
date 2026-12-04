@@ -226,14 +226,15 @@ type SubagentFinishedReport struct {
 	// child itself can still be given work: send_message runs it again.
 	// Absent in reports stored before the field existed, and for any other
 	// child.
-	Promptable        *bool             `json:"promptable,omitempty"`
-	Failure           json.RawMessage   `json:"failure,omitempty"`
-	PendingMessages   []string          `json:"pending_messages,omitempty"`
-	MessageDeliveries []json.RawMessage `json:"message_deliveries,omitempty"`
-	Output            *string           `json:"output"`
-	ReportDir         *string           `json:"report_dir"`
-	ReportSource      *string           `json:"report_source,omitempty"`
-	Truncated         bool              `json:"truncated,omitempty"`
+	Promptable          *bool             `json:"promptable,omitempty"`
+	Failure             json.RawMessage   `json:"failure,omitempty"`
+	PendingMessages     []string          `json:"pending_messages,omitempty"`
+	MessageDeliveries   []json.RawMessage `json:"message_deliveries,omitempty"`
+	UnansweredEventKeys []string          `json:"unanswered_event_keys,omitempty"`
+	Output              *string           `json:"output"`
+	ReportDir           *string           `json:"report_dir"`
+	ReportSource        *string           `json:"report_source,omitempty"`
+	Truncated           bool              `json:"truncated,omitempty"`
 	// Facts is what the child's worker observed when the report was built:
 	// the processes its agent left running and its working tree. Absent in
 	// reports stored before the field existed, in the oracle's answer, and
@@ -860,18 +861,35 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		}
 		for _, raw := range report.MessageDeliveries {
 			delivery := transcriptParse(raw)
-			if status, _ := transcriptGetStr(delivery, "status"); status != "failed" {
-				continue
+			status, isString := transcriptGetStr(delivery, "status")
+			switch {
+			case isString && status == "failed":
+				requestID, ok := transcriptGetStr(delivery, "request_id")
+				if !ok {
+					requestID = "(unknown)"
+				}
+				deliveryError, ok := transcriptGetStr(delivery, "error")
+				if !ok {
+					deliveryError = "delivery failed"
+				}
+				lines = append(lines, fmt.Sprintf("Message %s failed: %s", requestID, deliveryError))
+			case isString:
+				key, ok := transcriptGetStr(delivery, "event_key")
+				if !ok {
+					key, ok = transcriptGetStr(delivery, "request_id")
+				}
+				if !ok {
+					key = "(unknown)"
+				}
+				path := ""
+				if via, ok := transcriptGetStr(delivery, "delivery_path"); ok {
+					path = " via " + via
+				}
+				lines = append(lines, fmt.Sprintf("Message %s: %s%s", key, status, path))
 			}
-			requestID, ok := transcriptGetStr(delivery, "request_id")
-			if !ok {
-				requestID = "(unknown)"
-			}
-			deliveryError, ok := transcriptGetStr(delivery, "error")
-			if !ok {
-				deliveryError = "delivery failed"
-			}
-			lines = append(lines, fmt.Sprintf("Message %s failed: %s", requestID, deliveryError))
+		}
+		for _, key := range report.UnansweredEventKeys {
+			lines = append(lines, fmt.Sprintf("Message %s got no response; the child may not have acted on it. Resend your message if needed.", key))
 		}
 		// What Mjolnir saw comes before what the child says: the parent reads
 		// the claim against the observation.
