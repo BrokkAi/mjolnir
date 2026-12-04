@@ -90,6 +90,7 @@ impl BarrierBusyPolicy {
 
 /// Open the close barrier and check the same idle predicate on both sides.
 pub(in crate::controller) async fn begin_close_barrier(
+    admission: &crate::recovery_gate::SessionAdmission,
     relay: &mut ControllerRelayLease,
     session_id: &str,
     harness: HarnessKind,
@@ -97,11 +98,15 @@ pub(in crate::controller) async fn begin_close_barrier(
     timeout: Duration,
     operation_id: Option<&str>,
 ) -> Result<(ManagedSessionSnapshot, String)> {
+    let mut quota_recovery = None;
     if let Some(purpose) = exclusivity.close_purpose() {
         let snapshot = relay.connection_mut().sync().await?;
         if !snapshot.operational.safe_to_move(harness, purpose) {
             relay.end_latch();
             return Err(CheckpointDeferred::harness_busy().into());
+        }
+        if exclusivity == LatchExclusivity::Quota {
+            quota_recovery = Some(quota_move_recovery(&snapshot.operational)?.clone());
         }
     }
     let command_id = new_command_id("checkpoint")?;
@@ -136,7 +141,32 @@ pub(in crate::controller) async fn begin_close_barrier(
             return Err(CheckpointDeferred::harness_busy().into());
         }
     }
+    if let Some(expected) = &quota_recovery
+        && quota_move_recovery(&snapshot.operational).ok() != Some(expected)
+    {
+        relay.cancel_abandoned_barrier(admission).await?;
+        anyhow::bail!("quota Move recovery changed before source close");
+    }
     Ok((snapshot, command_id))
+}
+
+fn quota_move_recovery(
+    operational: &mj_core::relay::RelayOperationalState,
+) -> Result<&mj_core::continuation::QuotaRecovery> {
+    let continuation = &operational.continuation;
+    let recovery = continuation
+        .quota_recovery
+        .as_ref()
+        .context("quota Move recovery was superseded")?;
+    ensure!(
+        !continuation.quota_suppressed
+            && !recovery.submitted
+            && continuation.user_command_id.as_deref() == Some(recovery.user_command_id.as_str())
+            && continuation.completed_command_id.as_deref()
+                == Some(recovery.completed_command_id.as_str()),
+        "quota Move recovery was superseded"
+    );
+    Ok(recovery)
 }
 
 pub(in crate::controller) async fn wait_for_checkpoint_barrier(

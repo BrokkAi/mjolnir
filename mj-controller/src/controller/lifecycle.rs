@@ -303,7 +303,7 @@ impl Controller {
                         if let Some(relay) = held_relay.as_mut() {
                             if exclusivity.close_purpose().is_some() {
                                 super::checkpoint::begin_close_barrier(
-                                    relay, session_id, previous.harness_kind, exclusivity,
+                                    admission, relay, session_id, previous.harness_kind, exclusivity,
                                     super::checkpoint::CHECKPOINT_BARRIER_TIMEOUT, None,
                                 ).await?;
                             } else if relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running {
@@ -709,6 +709,7 @@ impl Controller {
                     .await);
             }
             let (snapshot, command_id) = match super::checkpoint::begin_close_barrier(
+                admission,
                 relay,
                 session_id,
                 previous.harness_kind,

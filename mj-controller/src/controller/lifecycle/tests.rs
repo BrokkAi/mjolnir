@@ -6838,6 +6838,7 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
         lease: Some(lease),
     };
     let (snapshot, barrier) = crate::controller::checkpoint::begin_close_barrier(
+        &admission,
         &mut relay,
         LATCH_RELAY_SESSION,
         mj_core::config::HarnessKind::Codex,
