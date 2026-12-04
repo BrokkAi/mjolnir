@@ -650,7 +650,7 @@ type CommandRequestReloadLaunchConfig struct {
 	// SubagentMCPSocket and ManagedSubagent are the sub-agent registration
 	// the new launch prepared, which replace the running bridge's.
 	SubagentMCPSocket     *SubagentMcpSocket
-	ClaudeMCPSocket       *ClaudeMcpSocket
+	UtilMCPSocket         *UtilMcpSocket
 	ManagedSubagent       bool
 	Environment           map[string]string
 	Command               *string
@@ -829,7 +829,7 @@ type SessionRestartReloadLogins struct {
 type SessionRestartReloadLaunchConfig struct {
 	LaunchConfig          *core.WorkerLaunchConfig
 	SubagentMCPSocket     *SubagentMcpSocket
-	ClaudeMCPSocket       *ClaudeMcpSocket
+	UtilMCPSocket         *UtilMcpSocket
 	ManagedSubagent       bool
 	Environment           map[string]string
 	Command               *string
@@ -876,7 +876,7 @@ func releaseSessionRestart(restart SessionRestart) {
 type launchConfigReload struct {
 	launchConfig          *core.WorkerLaunchConfig
 	subagentMCPSocket     *SubagentMcpSocket
-	claudeMCPSocket       *ClaudeMcpSocket
+	utilMCPSocket         *UtilMcpSocket
 	managedSubagent       bool
 	environment           map[string]string
 	command               *string
@@ -1029,7 +1029,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 						pendingSupervisorSpec = nil
 						spec.Environment = runtime.environment
 						spec.SubagentMCPSocket = runtime.subagentMCPSocket
-						spec.ClaudeMCPSocket = runtime.claudeMCPSocket
+						spec.UtilMCPSocket = runtime.utilMCPSocket
 						spec.ManagedSubagent = runtime.managedSubagent
 					}
 				}
@@ -1179,7 +1179,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests <-chan CommandReque
 			spec.InstructionRole = core.InstructionRoleFromLaunch(launchConfig)
 			spec.ProjectMemory = launchConfig.ProjectMemory
 			spec.SubagentMCPSocket = reload.subagentMCPSocket
-			spec.ClaudeMCPSocket = reload.claudeMCPSocket
+			spec.UtilMCPSocket = reload.utilMCPSocket
 			spec.ManagedSubagent = reload.managedSubagent
 			spec.SubagentPolicy = launchSubagentPolicy(launchConfig)
 			spec.ExtraMCPServers = launchExtraMcpServers(launchConfig)
@@ -1611,7 +1611,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 			reloadLaunchConfig: &launchConfigReload{
 				launchConfig:          restart.LaunchConfig,
 				subagentMCPSocket:     restart.SubagentMCPSocket,
-				claudeMCPSocket:       restart.ClaudeMCPSocket,
+				utilMCPSocket:         restart.UtilMCPSocket,
 				managedSubagent:       restart.ManagedSubagent,
 				environment:           restart.Environment,
 				command:               restart.Command,

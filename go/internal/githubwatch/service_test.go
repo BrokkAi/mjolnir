@@ -690,6 +690,134 @@ func TestWatcherReconciliationResumesFailedPassFromDurableCheckpoint(t *testing.
 	}
 }
 
+// subscribeHost is the daemon a subscription test runs against: one state, one
+// configuration, and a switch for GitHub events.
+type subscribeHost struct {
+	state   core.StateState
+	config  core.GithubWatchConfig
+	enabled bool
+}
+
+func (h *subscribeHost) GithubWatchSnapshot() GithubWatchSnapshot {
+	return GithubWatchSnapshot{Enabled: h.enabled, Config: h.config, State: h.state}
+}
+
+func (h *subscribeHost) GithubEventsEnabled() bool { return h.enabled }
+
+func (*subscribeHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
+	return ptr("test-token"), nil
+}
+
+func TestSubscribeHydratesAndRegistersWithoutDemotingCreator(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	ctx := context.Background()
+	session := store.TestSession("subscribe", "project")
+	withProjectRepo(&session, "acme", "repo")
+	mustNil(t, store.SaveSession(&session))
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.items = append(fake.items,
+		githubItem(42, 42, "PR", "2020-01-01T00:00:00Z", true),
+		githubItem(43, 43, "Issue", "2020-01-01T00:00:00Z", false))
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	host := &subscribeHost{state: state, config: config, enabled: true}
+	for _, target := range []string{
+		"https://github.com/Acme/Repo/pull/42",
+		"https://github.com/Acme/Repo/pull/42/files",
+		"https://github.com/Acme/Repo/pull/42#issuecomment-99",
+		"https://github.com/Acme/Repo/pull/42/",
+		"Acme/Repo#42",
+		"#42",
+		"42",
+	} {
+		result := must(SubscribeSession(ctx, host, session.ID, target))
+		assertTrue(t, result.Owner == "acme" && result.Repo == "repo" && result.Number == 42 && result.Kind == "pull_request",
+			"subscribed ", target, " as ", result)
+		assertTrue(t, result.SubscribedAt >= "2020-01-01T00:00:00Z", "subscribed at ", result.SubscribedAt)
+	}
+	_, err := SubscribeSession(ctx, host, session.ID, "https://github.com/Acme/Repo/pull/42 extra")
+	assertTrue(t, err != nil, "a reference with trailing words subscribed")
+	assertEqual(t, must(SubscribeSession(ctx, host, session.ID, "acme/repo#43")).Kind, "issue")
+	watches := must(store.LoadGithubWatches("acme", "repo"))
+	assertTrue(t, watches[0].RecordedUpdatedAt != nil, "the watch recorded no update time")
+	subscriptions := githubSubscriptions(t, 42)
+	assertEqual(t, subscriptions[0].Role, store.GithubSubscriptionRoleParticipant)
+	fake.mu.Lock()
+	fake.timelines[42] = []map[string]any{
+		{"event": "commented", "id": 1, "created_at": "2020-01-02T00:00:00Z", "user": map[string]any{"login": "other"}, "body": "old"},
+		{"event": "commented", "id": 2, "created_at": "2090-01-01T00:00:00Z", "user": map[string]any{"login": "other"}, "body": "new"},
+		{"event": "closed", "id": 3, "created_at": "2090-01-01T00:00:01Z", "actor": map[string]any{"login": "other"}},
+	}
+	fake.pulls[42] = map[string]any{"merged_at": "2090-01-01T00:00:01Z"}
+	fake.observedAt = ptr("2090-01-01T00:00:02Z")
+	fake.mu.Unlock()
+	seen, ok, err := store.LoadGithubSeenItem("acme", "repo", 42)
+	mustNil(t, err)
+	assertTrue(t, ok, "the subscribed item was not recorded")
+	seen.UpdatedAt = "2090-01-01T00:00:01Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", seen))
+	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api, map[string][]string{}))
+	events := pendingMailboxEvents(t, 100)
+	assertEqual(t, len(events), 2)
+	hasEvent := func(contains func(entry store.MailboxOutboxEntry) bool) bool {
+		return slices.ContainsFunc(events, contains)
+	}
+	assertTrue(t, hasEvent(func(entry store.MailboxOutboxEntry) bool { return strings.Contains(entry.EventKey, "comment:2") }), "no new comment")
+	assertTrue(t, hasEvent(func(entry store.MailboxOutboxEntry) bool { return strings.Contains(entry.EventJSON, "merged") }), "no merge")
+	assertTrue(t, !hasEvent(func(entry store.MailboxOutboxEntry) bool { return strings.Contains(entry.EventKey, "comment:1") }),
+		"a comment before the subscription was delivered")
+	clear, ok, err := store.LoadSessionClearState(session.ID)
+	mustNil(t, err)
+	assertTrue(t, ok, "no clear state")
+	item, ok, err := store.LoadGithubSeenItem("acme", "repo", 42)
+	mustNil(t, err)
+	assertTrue(t, ok, "no seen item")
+	committed := must(store.CommitGithubWatchRegistration(registration(
+		"acme", "repo", &session, clear.ClearOrdinal, item, store.GithubSubscriptionRoleCreator, "2020-01-01T00:00:00Z", nil)))
+	assertTrue(t, committed, "the creator subscription was not saved")
+	must(SubscribeSession(ctx, host, session.ID, "#42"))
+	assertEqual(t, githubSubscriptions(t, 42)[0].Role, store.GithubSubscriptionRoleCreator)
+	_, err = SubscribeSession(ctx, host, session.ID, "garbage #42 extra")
+	assertTrue(t, err != nil, "garbage subscribed")
+	_, err = SubscribeSession(ctx, host, session.ID, "acme/repo#999")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "not found or is not accessible"), "a missing item: ", err)
+	assertTrue(t, len(githubSubscriptions(t, 999)) == 0, "a missing item was subscribed")
+	ambiguousState := state
+	ambiguousSession := ambiguousState.Sessions.GetMut(session.ID)
+	ambiguousSession.Project = nil
+	ambiguous := &subscribeHost{state: ambiguousState, config: config, enabled: true}
+	_, err = SubscribeSession(ctx, ambiguous, session.ID, "#42")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "owner/repo#number"), "an ambiguous repository: ", err)
+	_, err = SubscribeSession(ctx, host, session.ID, "acme/repo#42 acme/repo#43")
+	assertTrue(t, err != nil, "two references subscribed")
+	var childMetadata core.SubagentMetadata
+	mustNil(t, json.Unmarshal([]byte(fmt.Sprintf(
+		`{"kind":"worker","child_session_id":%q,"parent_session_id":"parent","task_name":"task","profile_id":"profile","working_directory":"","request_key":"key","created_at":"2020-01-01T00:00:00Z"}`,
+		session.ID)), &childMetadata))
+	childState := state
+	childState.Subagents.Insert(session.ID, childMetadata)
+	child := &subscribeHost{state: childState, config: config, enabled: true}
+	_, err = SubscribeSession(ctx, child, session.ID, "42")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "subagents"), "a sub-agent: ", err)
+	disabled := &subscribeHost{state: state, config: config, enabled: false}
+	_, err = SubscribeSession(ctx, disabled, session.ID, "42")
+	assertTrue(t, err != nil, "a disabled watch subscribed")
+	optedOutState := state
+	optedOutState.Sessions.GetMut(session.ID).NoGithubEvents = true
+	optedOut := &subscribeHost{state: optedOutState, config: config, enabled: true}
+	_, err = SubscribeSession(ctx, optedOut, session.ID, "42")
+	assertTrue(t, err != nil, "a session without GitHub events subscribed")
+}
+
 // testHost is the daemon the scan and poll tests run against.
 type testHost struct{}
 

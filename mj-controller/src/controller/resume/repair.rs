@@ -2396,10 +2396,13 @@ fn mirror_restore_preflight_reads_repository_parts() {
         history_only: false,
         git_notices: vec![],
     };
-    validate_mirror_git_preflight(dir.path(), &manifest).unwrap();
+    validate_mirror_git_preflight(dir.path(), &manifest, None, None, &ProcessExecutor).unwrap();
     let mut incomplete = manifest.clone();
     incomplete
         .files
         .retain(|f| f.path != "git/second/checkout.json");
-    assert!(validate_mirror_git_preflight(dir.path(), &incomplete).is_err());
+    assert!(
+        validate_mirror_git_preflight(dir.path(), &incomplete, None, None, &ProcessExecutor)
+            .is_err()
+    );
 }

@@ -1,8 +1,8 @@
-// Port of the croner 4.0.3 parts mj-claude uses.
+// Port of the croner 4.0.3 parts mj-util uses.
 
 package worker
 
-// mj-worker/src/worker_runtime/claude_mcp/cron.rs parses with
+// mj-worker/src/worker_runtime/util_mcp/cron.rs parses with
 // `CronParser::builder().seconds(Seconds::Disallowed).year(Year::Disallowed)`
 // after checking for exactly five fields, and searches with
 // `find_next_occurrence(&Local::now(), false)`. This file is croner's
@@ -622,7 +622,7 @@ type cronResolution struct {
 }
 
 // cronResolve is chrono 0.4.45's `Local.from_local_datetime`, which croner
-// calls with mj-claude's `DateTime<Local>`, applied to loc's transitions
+// calls with mj-util's `DateTime<Local>`, applied to loc's transitions
 // (TimeZoneRef::find_local_time_type_from_local in chrono's tz_info). Its
 // rules differ from a plain reading of the zone, and croner's search follows
 // them:

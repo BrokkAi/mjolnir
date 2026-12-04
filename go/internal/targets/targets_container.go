@@ -13,6 +13,43 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// containerGpusLabel records the GPUs a container was given, so a
+// storage-preserving upgrade can give the replacement the same ones.
+const containerGpusLabel = "dev.mj.container-gpus"
+
+// containerGpuArgs is the engine arguments that give a container its GPUs,
+// with the label that records them. Podman takes CDI devices, Docker its
+// --gpus request.
+func containerGpuArgs(engine string, gpus core.ContainerGpus) ([]string, error) {
+	var args []string
+	switch {
+	case engine == "podman" && gpus.All:
+		args = append(args, "--device", "nvidia.com/gpu=all")
+	case engine == "podman":
+		for _, device := range gpus.Devices {
+			args = append(args, "--device", "nvidia.com/gpu="+device)
+		}
+	case engine == "docker" && gpus.All:
+		args = append(args, "--gpus", "all")
+	case engine == "docker":
+		args = append(args, "--gpus", "\"device="+strings.Join(gpus.Devices, ",")+"\"")
+	default:
+		return nil, fmt.Errorf("GPU passthrough is unsupported by container engine %s", core.RustDebugString(engine))
+	}
+	return append(args, "--label", containerGpusLabel+"="+gpus.AsConfigValue()), nil
+}
+
+// containerShmSizeArgs sizes /dev/shm.
+func containerShmSizeArgs(engine string, bytes int64) ([]string, error) {
+	if engine != "podman" && engine != "docker" {
+		return nil, fmt.Errorf("shm_size is unsupported by container engine %s", core.RustDebugString(engine))
+	}
+	if bytes <= 0 {
+		return nil, errors.New("container shm_size must be positive")
+	}
+	return []string{"--shm-size", strconv.FormatInt(bytes, 10)}, nil
+}
+
 func ContainerTemporaryVolumeName(container string) string {
 	return container + "-tmp"
 }
@@ -783,6 +820,28 @@ func containerRunArgs(
 		return nil, err
 	}
 	args := []string{"run"}
+	if template.Gpus != nil {
+		gpus, err := core.ParseContainerGpus(*template.Gpus)
+		if err != nil {
+			return nil, err
+		}
+		gpuArgs, err := containerGpuArgs(engine, gpus)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, gpuArgs...)
+	}
+	if template.ShmSize != nil {
+		size, err := core.ContainerShmSize(*template.ShmSize)
+		if err != nil {
+			return nil, err
+		}
+		shmArgs, err := containerShmSizeArgs(engine, size)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, shmArgs...)
+	}
 	switch engine {
 	case "podman":
 		if pull, ok := podmanPullArgument(template); ok {

@@ -123,6 +123,25 @@ func (f *fakeSSH) attempts(t *testing.T) uint32 {
 	return uint32(count)
 }
 
+func TestCheckedCommandOutputReportsCdiGpuRemediation(t *testing.T) {
+	command := NewCommandSpec("podman", nil).WithPurpose("start container")
+	for _, testCase := range []struct {
+		stderr   string
+		expected bool
+	}{
+		{"CDI nvidia.com/gpu missing", true},
+		{"unrelated failure", false},
+	} {
+		_, err := CheckedCommandOutput(&command, CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte(testCase.stderr)})
+		if err == nil {
+			t.Fatalf("%q: a failed command succeeded", testCase.stderr)
+		}
+		if got := strings.Contains(err.Error(), "sudo nvidia-ctk cdi generate"); got != testCase.expected {
+			t.Fatalf("%q: hint %t, want %t: %v", testCase.stderr, got, testCase.expected, err)
+		}
+	}
+}
+
 func TestStepScriptReportsPartialFailureAndRunsCleanup(t *testing.T) {
 	directory := t.TempDir()
 	cleaned := filepath.Join(directory, "cleanup 'with spaces")

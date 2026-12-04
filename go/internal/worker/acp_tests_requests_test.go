@@ -272,7 +272,8 @@ func TestAntigravityOwnedMcpServersAreGrantedInItsProjectFile(t *testing.T) {
       "allow": [
         "command(gh pr list)",
         "read_file(/personal-notes/)",
-        "mcp(mj-review/*)"
+        "mcp(mj-review/*)",
+        "mcp(mj-claude/*)"
       ],
       "deny": [
         "command(rm)"
@@ -616,12 +617,31 @@ func TestAntigravityAdditionalDirectoriesAreGrantedWritesAndReplacedEachLaunch(t
 	}
 }
 
-func TestClaudeMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
+func TestClaudeAllowedToolsIncludesSubscribeForUtilityLaunch(t *testing.T) {
+	spec := reloadFallbackSpec(core.HarnessKindClaude)
+	spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	spec.UtilMCPSocket = &UtilMcpSocket{Path: "/worker/util-mcp.sock", GithubSubscribe: true, ProfileRegistration: true}
+	allowed := func() []any {
+		meta := acpTestsPlain(t, sessionRequestMeta(&spec, false, false))
+		tools, _ := acpTestsPointer(meta, "/claudeCode/options/allowedTools")
+		list, _ := tools.([]any)
+		return list
+	}
+	if !slices.Contains(allowed(), any("mcp__mj-util__gh_subscribe")) {
+		t.Fatalf("allowed = %v", allowed())
+	}
+	spec.UtilMCPSocket.GithubSubscribe = false
+	if slices.Contains(allowed(), any("mcp__mj-util__gh_subscribe")) {
+		t.Fatalf("allowed = %v", allowed())
+	}
+}
+
+func TestUtilMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
 	claudeServer := func() *schema.McpServerStdio {
 		for _, server := range extraMCP(&spec) {
-			if server.Stdio != nil && server.Stdio.Name == core.ClaudeMCPServer {
+			if server.Stdio != nil && server.Stdio.Name == core.UtilMCPServer {
 				return server.Stdio
 			}
 		}
@@ -632,18 +652,18 @@ func TestClaudeMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 		core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindMuse,
 	} {
 		spec.Harness = harness
-		spec.ClaudeMCPSocket = &ClaudeMcpSocket{Path: "/worker/claude-mcp.sock"}
+		spec.UtilMCPSocket = &UtilMcpSocket{Path: "/worker/util-mcp.sock", GithubSubscribe: false, ProfileRegistration: false}
 		server := claudeServer()
-		capabilities := core.ClaudeMcpCapabilitiesForHarness(harness)
+		capabilities := core.UtilMcpCapabilitiesForHarness(harness)
 		if (server == nil) != capabilities.IsEmpty() {
 			t.Fatalf("%s: server %v", harness, server)
 		}
 		owned := ownedACPMCPTools(&spec)
 		if server != nil {
-			if !slices.Equal(server.Args, core.ClaudeMcpServerArgs("/worker/claude-mcp.sock", harness)) {
+			if !slices.Equal(server.Args, core.UtilMcpServerArgs("/worker/util-mcp.sock", harness, false)) {
 				t.Fatalf("%s: args %q", harness, server.Args)
 			}
-			index := slices.IndexFunc(owned, func(entry ownedMcpServerTools) bool { return entry.server == core.ClaudeMCPServer })
+			index := slices.IndexFunc(owned, func(entry ownedMcpServerTools) bool { return entry.server == core.UtilMCPServer })
 			if index < 0 || !slices.Equal(owned[index].tools, capabilities.ToolNames()) {
 				t.Fatalf("%s: owned %v", harness, owned)
 			}
@@ -675,17 +695,17 @@ func TestClaudeMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 				}
 				return string(body)
 			}
-			if !strings.Contains(read(), "mcp(mj-claude/*)") {
+			if !strings.Contains(read(), "mcp(mj-util/*)") {
 				t.Fatal(read())
 			}
-			spec.ClaudeMCPSocket.ProfileRegistration = true
+			spec.UtilMCPSocket.ProfileRegistration = true
 			if err := stageAntigravityGrants(&spec); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(read(), "mcp(mj-claude/*)") {
+			if strings.Contains(read(), "mcp(mj-util/*)") {
 				t.Fatal(read())
 			}
-			spec.ClaudeMCPSocket.ProfileRegistration = false
+			spec.UtilMCPSocket.ProfileRegistration = false
 		}
 		if harness == core.HarnessKindDsh {
 			approvals := ownedMcpApprovalsForLaunch(&spec)
@@ -695,9 +715,9 @@ func TestClaudeMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 			}
 			checks := []check{}
 			for _, tool := range capabilities.ToolNames() {
-				checks = append(checks, check{"mcp  mj-claude  " + strings.ReplaceAll(tool, "_", " "), true})
+				checks = append(checks, check{"mcp  mj-util  " + strings.ReplaceAll(tool, "_", " "), true})
 			}
-			checks = append(checks, check{"mcp  mj-claude  web fetch", false}, check{"mcp  foreign  monitor", false})
+			checks = append(checks, check{"mcp  mj-util  web fetch", false}, check{"mcp  foreign  monitor", false})
 			for _, c := range checks {
 				request := acpTestsPermissionRequest(t, "native",
 					map[string]any{"toolCallId": "call", "title": c.title, "kind": "other"},
@@ -707,9 +727,9 @@ func TestClaudeMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 				}
 			}
 		}
-		spec.ClaudeMCPSocket.ProfileRegistration = true
+		spec.UtilMCPSocket.ProfileRegistration = true
 		if claudeServer() != nil {
-			t.Fatalf("%s: a profile-registered mj-claude was also sent over ACP", harness)
+			t.Fatalf("%s: a profile-registered mj-util was also sent over ACP", harness)
 		}
 	}
 }

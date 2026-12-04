@@ -1,4 +1,4 @@
-// Port of the tests in mj-worker/src/worker_runtime/claude_mcp/mod.rs,
+// Port of the tests in mj-worker/src/worker_runtime/util_mcp/mod.rs,
 // cron.rs, monitor.rs and web_fetch.rs.
 
 //go:build unix
@@ -27,37 +27,37 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// startClaudeMCPService starts a service for a test (Rust's test-only
-// start_claude_mcp_service).
-func startClaudeMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
-	return claudeMCPStartService(workerRoot, cwd, environment, harness, relay, dispatchWake)
+// startUtilMCPService starts a service for a test (Rust's test-only
+// start_util_mcp_service).
+func startUtilMCPService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*UtilMCPShutdownGuard, error) {
+	return utilMCPStartService(workerRoot, cwd, environment, harness, false, nil, relay, dispatchWake)
 }
 
-func TestClaudeMcpMonitorUtf8ChunksPreserveIncompleteTail(t *testing.T) {
+func TestUtilMcpMonitorUtf8ChunksPreserveIncompleteTail(t *testing.T) {
 	emoji := []byte("😀")
 	batch := append([]byte("prefix "), emoji[:2]...)
-	first, ok := claudeMCPTakeUTF8Chunk(&batch, false)
+	first, ok := utilMCPTakeUTF8Chunk(&batch, false)
 	if !ok || first != "prefix " {
 		t.Fatalf("%q", first)
 	}
-	if _, ok := claudeMCPTakeUTF8Chunk(&batch, false); ok {
+	if _, ok := utilMCPTakeUTF8Chunk(&batch, false); ok {
 		t.Fatal("an incomplete tail was taken")
 	}
 	batch = append(batch, emoji[2:]...)
-	if rest, ok := claudeMCPTakeUTF8Chunk(&batch, false); !ok || first+rest != "prefix 😀" {
+	if rest, ok := utilMCPTakeUTF8Chunk(&batch, false); !ok || first+rest != "prefix 😀" {
 		t.Fatalf("%q", rest)
 	}
 	batch = append(batch, 0xff, 0xf0, 0x9f)
-	if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, false); !ok || chunk != "\uFFFD" {
+	if chunk, ok := utilMCPTakeUTF8Chunk(&batch, false); !ok || chunk != "\uFFFD" {
 		t.Fatalf("%q", chunk)
 	}
 	batch = append(batch, 0x98, 0x80)
-	if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, true); !ok || chunk != "😀" {
+	if chunk, ok := utilMCPTakeUTF8Chunk(&batch, true); !ok || chunk != "😀" {
 		t.Fatalf("%q", chunk)
 	}
 }
 
-func claudeMCPTestRPC(t *testing.T, path, tool string, arguments any) map[string]any {
+func utilMCPTestRPC(t *testing.T, path, tool string, arguments any) map[string]any {
 	t.Helper()
 	stream, err := net.Dial("unix", path)
 	if err != nil {
@@ -89,7 +89,7 @@ func claudeMCPTestRPC(t *testing.T, path, tool string, arguments any) map[string
 	return result
 }
 
-func claudeMCPTestEnvironment() map[string]string {
+func utilMCPTestEnvironment() map[string]string {
 	environment := map[string]string{}
 	for _, entry := range os.Environ() {
 		if key, value, ok := strings.Cut(entry, "="); ok {
@@ -99,16 +99,16 @@ func claudeMCPTestEnvironment() map[string]string {
 	return environment
 }
 
-func claudeMCPTestService(t *testing.T, root string, relay *RelayCell, wake *dispatchWakeChannel) *ClaudeMCPShutdownGuard {
+func utilMCPTestService(t *testing.T, root string, relay *RelayCell, wake *dispatchWakeChannel) *UtilMCPShutdownGuard {
 	t.Helper()
-	guard, err := startClaudeMCPService(root, root, claudeMCPTestEnvironment(), core.HarnessKindCodex, relay, wake)
+	guard, err := startUtilMCPService(root, root, utilMCPTestEnvironment(), core.HarnessKindCodex, relay, wake)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return guard
 }
 
-func claudeMCPTestRelay(t *testing.T, root string) *RelayCell {
+func utilMCPTestRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
 	relay, err := DurableRelayOpen(root, "test-session", "test")
 	if err != nil {
@@ -117,7 +117,7 @@ func claudeMCPTestRelay(t *testing.T, root string) *RelayCell {
 	return NewRelayCell(relay)
 }
 
-func claudeMCPTestWaitGone(t *testing.T, guard *ClaudeMCPShutdownGuard, id string, within time.Duration) {
+func utilMCPTestWaitGone(t *testing.T, guard *UtilMCPShutdownGuard, id string, within time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for {
@@ -134,13 +134,13 @@ func claudeMCPTestWaitGone(t *testing.T, guard *ClaudeMCPShutdownGuard, id strin
 	}
 }
 
-func TestClaudeMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
+func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	root := t.TempDir()
-	controller := newClaudeMCPController(root, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
-	guard := &claudeMCPControllerGuard{controller: controller}
+	controller := newUtilMCPController(root, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
+	guard := &utilMCPControllerGuard{controller: controller}
 	reconcile := func(harness core.HarnessKind, environment map[string]string) bool {
 		t.Helper()
-		active, err := controller.reconcile(harness, environment)
+		active, err := controller.reconcile(harness, environment, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,18 +149,30 @@ func TestClaudeMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	if reconcile(core.HarnessKindClaude, map[string]string{}) {
 		t.Fatal("Claude got the utility service")
 	}
-	if !reconcile(core.HarnessKindCodex, claudeMCPTestEnvironment()) {
+	if !reconcile(core.HarnessKindCodex, utilMCPTestEnvironment()) {
 		t.Fatal("Codex got no utility service")
 	}
-	path := filepath.Join(root, ClaudeMCPSocket)
-	claudeMCPTestRPC(t, path, "monitor_list", map[string]any{})
+	controller.mu.Lock()
+	running := controller.service.service
+	controller.mu.Unlock()
+	if _, err := running.call(context.Background(), core.UtilMcpRpcRequest{
+		Tool:      "gh_subscribe",
+		Arguments: json.RawMessage(`{"target":"#42"}`),
+	}); err == nil || !strings.Contains(err.Error(), "not enabled") {
+		t.Fatalf("a launch without the gate subscribed: %v", err)
+	}
+	path := filepath.Join(root, UtilMCPSocket)
+	utilMCPTestRPC(t, path, "monitor_list", map[string]any{})
 	if !reconcile(core.HarnessKindMuse, map[string]string{"MARKER": "updated"}) {
 		t.Fatal("Muse got no utility service")
 	}
 	controller.mu.Lock()
 	service := controller.service.service
 	controller.mu.Unlock()
-	if service.currentHarness() != core.HarnessKindMuse || service.environmentSnapshot()["MARKER"] != "updated" {
+	service.runtimeMu.Lock()
+	harness := service.capabilities.harness
+	service.runtimeMu.Unlock()
+	if harness != core.HarnessKindMuse || service.environmentSnapshot()["MARKER"] != "updated" {
 		t.Fatal("the running service was not updated")
 	}
 	if reconcile(core.HarnessKindClaude, map[string]string{}) {
@@ -169,7 +181,7 @@ func TestClaudeMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("the socket stayed: %v", err)
 	}
-	if !reconcile(core.HarnessKindCodex, claudeMCPTestEnvironment()) {
+	if !reconcile(core.HarnessKindCodex, utilMCPTestEnvironment()) {
 		t.Fatal("Codex got no utility service")
 	}
 	guard.Shutdown()
@@ -178,13 +190,13 @@ func TestClaudeMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
+func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	root := t.TempDir()
-	relay := claudeMCPTestRelay(t, root)
+	relay := utilMCPTestRelay(t, root)
 	wake := newDispatchWakeChannel()
-	guard := claudeMCPTestService(t, root, relay, wake)
-	path := filepath.Join(root, ClaudeMCPSocket)
-	claudeMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap"})
+	guard := utilMCPTestService(t, root, relay, wake)
+	path := filepath.Join(root, UtilMCPSocket)
+	utilMCPTestRPC(t, path, "cron_create", map[string]any{"cron": "0 0 29 2 *", "prompt": "leap"})
 	observed := relay.Lock()
 	ordinal, digest := observed.LatestOrdinal(), observed.LatestDigest()
 	observed.Unlock()
@@ -213,34 +225,34 @@ func TestClaudeMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	if !strings.Contains(text, "kept") || strings.Contains(text, "replaced") || !strings.Contains(text, `"wake":true`) {
 		t.Fatal(text)
 	}
-	claudeMCPTestRPC(t, path, "schedule_wakeup", map[string]any{"stop": true})
-	if jobs := claudeMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 1 {
+	utilMCPTestRPC(t, path, "schedule_wakeup", map[string]any{"stop": true})
+	if jobs := utilMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 1 {
 		t.Fatalf("%v", jobs)
 	}
-	monitor := claudeMCPTestRPC(t, path, "monitor", map[string]any{"description": "pipes", "command": "head -c 131072 /dev/zero & head -c 131072 /dev/zero >&2; wait"})
-	claudeMCPTestWaitGone(t, guard, monitor["task_id"].(string), 10*time.Second)
+	monitor := utilMCPTestRPC(t, path, "monitor", map[string]any{"description": "pipes", "command": "head -c 131072 /dev/zero & head -c 131072 /dev/zero >&2; wait"})
+	utilMCPTestWaitGone(t, guard, monitor["task_id"].(string), 10*time.Second)
 	guard.Shutdown()
 
-	guard = claudeMCPTestService(t, root, relay, wake)
+	guard = utilMCPTestService(t, root, relay, wake)
 	defer guard.Shutdown()
-	if jobs := claudeMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 0 {
+	if jobs := utilMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 0 {
 		t.Fatalf("session cron jobs outlived their service: %v", jobs)
 	}
-	timed := claudeMCPTestRPC(t, path, "monitor", map[string]any{"description": "timeout", "command": "sleep 30", "timeout_ms": 5})
-	claudeMCPTestWaitGone(t, guard, timed["task_id"].(string), 3*time.Second)
+	timed := utilMCPTestRPC(t, path, "monitor", map[string]any{"description": "timeout", "command": "sleep 30", "timeout_ms": 5})
+	utilMCPTestWaitGone(t, guard, timed["task_id"].(string), 3*time.Second)
 }
 
-func TestClaudeMcpCronFiringAndDeletion(t *testing.T) {
+func TestUtilMcpCronFiringAndDeletion(t *testing.T) {
 	root := t.TempDir()
 	relay, err := DurableRelayOpen(root, "cron-test", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	wake := newDispatchWakeChannel()
-	guard := claudeMCPTestService(t, root, NewRelayCell(relay), wake)
+	guard := utilMCPTestService(t, root, NewRelayCell(relay), wake)
 	defer guard.Shutdown()
 	for _, recurring := range []bool{false, true} {
-		view, err := claudeMCPCronCreate(guard.service, jsonvalue.Object{
+		view, err := utilMCPCronCreate(guard.service, jsonvalue.Object{
 			{Key: "cron", Value: "* * * * *"}, {Key: "prompt", Value: "fire"}, {Key: "recurring", Value: recurring},
 		})
 		if err != nil {
@@ -255,7 +267,7 @@ func TestClaudeMcpCronFiringAndDeletion(t *testing.T) {
 		}
 		job.task()
 		job.NextFireAtMs = time.Now().UnixMilli() - 1
-		job.task = claudeMCPCronArm(guard.service, id)
+		job.task = utilMCPCronArm(guard.service, id)
 		guard.service.jobsMu.Unlock()
 		select {
 		case <-wake.wakes:
@@ -269,7 +281,7 @@ func TestClaudeMcpCronFiringAndDeletion(t *testing.T) {
 			if !kept {
 				t.Fatal("a recurring job was dropped after firing")
 			}
-			if _, err := claudeMCPCronDelete(guard.service, id); err != nil {
+			if _, err := utilMCPCronDelete(guard.service, id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -287,11 +299,11 @@ func TestClaudeMcpCronFiringAndDeletion(t *testing.T) {
 func TestCronCalendarRules(t *testing.T) {
 	next := func(expression string, at time.Time) time.Time {
 		t.Helper()
-		schedule, err := claudeMCPCronParse(expression)
+		schedule, err := utilMCPCronParse(expression)
 		if err != nil {
 			t.Fatalf("%s: %v", expression, err)
 		}
-		next, err := claudeMCPCronNext(schedule, at)
+		next, err := utilMCPCronNext(schedule, at)
 		if err != nil {
 			t.Fatalf("%s: %v", expression, err)
 		}
@@ -308,7 +320,7 @@ func TestCronCalendarRules(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"* * *", "* * * * * *", "* * * * * * *", "*/0 * * * *", "60 * * * *", "* * 0 * *", "* * * * 8"} {
-		if _, err := claudeMCPCronParse(bad); err == nil {
+		if _, err := utilMCPCronParse(bad); err == nil {
 			t.Fatal(bad)
 		}
 	}
@@ -317,8 +329,8 @@ func TestCronCalendarRules(t *testing.T) {
 // Icon fonts put their glyphs at U+E000 and up. Page text holding those code
 // points comes through the Markdown conversion unchanged, beside real `<`,
 // `>` and `&` and the entity text `&amp;`.
-func TestClaudeMcpWebFetchMarkdownKeepsPrivateUseText(t *testing.T) {
-	got, err := claudeMCPHTMLToMarkdown("<p>&#xE001; icon glyph</p><p>\uE000a\uE002b\uE001\uE003 &lt;tag&gt; &amp;amp; x &gt; y</p>")
+func TestUtilMcpWebFetchMarkdownKeepsPrivateUseText(t *testing.T) {
+	got, err := utilMCPHTMLToMarkdown("<p>&#xE001; icon glyph</p><p>\uE000a\uE002b\uE001\uE003 &lt;tag&gt; &amp;amp; x &gt; y</p>")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,11 +339,11 @@ func TestClaudeMcpWebFetchMarkdownKeepsPrivateUseText(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
+func TestUtilMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	root := t.TempDir()
-	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 	defer guard.Shutdown()
-	result, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+	result, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
 		{Key: "description", Value: "escaped pipes"},
 		{Key: "command", Value: `python3 -c 'import os,time; os.setsid(); open("escaped.pid","w").write(str(os.getpid())); time.sleep(30)' & wait`},
 		{Key: "persistent", Value: true},
@@ -355,7 +367,7 @@ func TestClaudeMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	id, _ := result.(jsonvalue.Object).Get("task_id")
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := claudeMCPMonitorStop(context.Background(), guard.service, id.(string))
+		_, err := utilMCPMonitorStop(context.Background(), guard.service, id.(string))
 		stopped <- err
 	}()
 	var stopErr error
@@ -376,15 +388,15 @@ func TestClaudeMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
+func TestUtilMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 	for mode := range 3 {
 		root := t.TempDir()
-		guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+		guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 		command := "sleep 30 & echo $! > descendant.pid; wait"
 		if mode == 2 {
 			command = "sleep 30 & echo $! > descendant.pid"
 		}
-		result, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+		result, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
 			{Key: "description", Value: "descendant"},
 			{Key: "command", Value: command},
 			{Key: "persistent", Value: true},
@@ -408,13 +420,13 @@ func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 		}
 		id, _ := result.(jsonvalue.Object).Get("task_id")
 		if mode == 0 {
-			if _, err := claudeMCPMonitorStop(context.Background(), guard.service, id.(string)); err != nil {
+			if _, err := utilMCPMonitorStop(context.Background(), guard.service, id.(string)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if mode == 2 {
 			// The shell exits on its own; its group goes with it.
-			claudeMCPTestWaitGone(t, guard, id.(string), 3*time.Second)
+			utilMCPTestWaitGone(t, guard, id.(string), 3*time.Second)
 		}
 		guard.Shutdown()
 		for deadline := time.Now().Add(3 * time.Second); ; {
@@ -440,11 +452,11 @@ func TestClaudeMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 // Shutdown returns only after every monitor has killed and reaped its
 // process group, so a worker that exits right after leaves no persistent
 // monitor running (Rust kills the group when the runtime drops the task).
-func TestClaudeMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
+func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 	root := t.TempDir()
-	guard := claudeMCPTestService(t, root, claudeMCPTestRelay(t, root), newDispatchWakeChannel())
+	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 	defer guard.Shutdown()
-	if _, err := claudeMCPMonitorStart(guard.service, jsonvalue.Object{
+	if _, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
 		{Key: "description", Value: "persistent"},
 		{Key: "command", Value: "echo $$ > leader.pid; exec tail -f /dev/null"},
 		{Key: "persistent", Value: true},
@@ -471,7 +483,7 @@ func TestClaudeMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
+func TestUtilMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -503,8 +515,8 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 			return nil
 		}()
 	}()
-	cache := newClaudeMCPFetchCache()
-	result, err := claudeMCPWebFetch(context.Background(), cache, jsonvalue.Object{
+	cache := newUtilMCPFetchCache()
+	result, err := utilMCPWebFetch(context.Background(), cache, jsonvalue.Object{
 		{Key: "url", Value: "http://" + address + "/"}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(3)},
 	})
 	if err != nil {
@@ -520,7 +532,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 	if _, ok := object.Get("notice"); ok {
 		t.Fatalf("%v", object)
 	}
-	whole, err := claudeMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}})
+	whole, err := utilMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +546,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 		strings.Contains(text.(string), `b" href=`) {
 		t.Fatal(text)
 	}
-	plain, err := claudeMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}, {Key: "format", Value: "text"}})
+	plain, err := utilMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}, {Key: "format", Value: "text"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +555,7 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 		strings.Contains(p, "[Docs]") || strings.Contains(p, "console.log") {
 		t.Fatalf("%q", p)
 	}
-	raw, err := claudeMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}, {Key: "format", Value: "raw"}})
+	raw, err := utilMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "http://" + address + "/final"}, {Key: "format", Value: "raw"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,49 +565,49 @@ func TestClaudeMcpHttpRedirectHtmlUnicodePaging(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claudeMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "file:///etc/passwd"}}); err == nil {
+	if _, err := utilMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: "file:///etc/passwd"}}); err == nil {
 		t.Fatal("a file URL was fetched")
 	}
 }
 
-// claudeMCPTestResponse is one canned answer: the status line and headers
+// utilMCPTestResponse is one canned answer: the status line and headers
 // after "HTTP/1.1 ", and the body.
-type claudeMCPTestResponse struct {
+type utilMCPTestResponse struct {
 	headers string
 	body    []byte
 }
 
-// claudeMCPTestServed is what claudeMCPTestServe saw: the lowercased
+// utilMCPTestServed is what utilMCPTestServe saw: the lowercased
 // requests, in order, or the error that ended the server.
-type claudeMCPTestServed struct {
+type utilMCPTestServed struct {
 	requests []string
 	err      error
 }
 
-// claudeMCPTestServe answers one request per response, in order, each on its
+// utilMCPTestServe answers one request per response, in order, each on its
 // own connection, and returns the URL and the channel that yields the
 // requests it saw (Rust's test-only serve).
-func claudeMCPTestServe(t *testing.T, responses []claudeMCPTestResponse) (string, <-chan claudeMCPTestServed) {
+func utilMCPTestServe(t *testing.T, responses []utilMCPTestResponse) (string, <-chan utilMCPTestServed) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	served := make(chan claudeMCPTestServed, 1)
+	served := make(chan utilMCPTestServed, 1)
 	go func() {
 		var requests []string
 		for _, response := range responses {
 			stream, err := listener.Accept()
 			if err != nil {
-				served <- claudeMCPTestServed{err: err}
+				served <- utilMCPTestServed{err: err}
 				return
 			}
 			request := make([]byte, 4096)
 			n, err := stream.Read(request)
 			if err != nil {
 				stream.Close()
-				served <- claudeMCPTestServed{err: err}
+				served <- utilMCPTestServed{err: err}
 				return
 			}
 			requests = append(requests, strings.ToLower(string(request[:n])))
@@ -603,16 +615,16 @@ func claudeMCPTestServe(t *testing.T, responses []claudeMCPTestResponse) (string
 			_, err = stream.Write(append([]byte(head), response.body...))
 			stream.Close()
 			if err != nil {
-				served <- claudeMCPTestServed{err: err}
+				served <- utilMCPTestServed{err: err}
 				return
 			}
 		}
-		served <- claudeMCPTestServed{requests: requests}
+		served <- utilMCPTestServed{requests: requests}
 	}()
 	return "http://" + listener.Addr().String() + "/", served
 }
 
-func claudeMCPTestFinish(t *testing.T, served <-chan claudeMCPTestServed) []string {
+func utilMCPTestFinish(t *testing.T, served <-chan utilMCPTestServed) []string {
 	t.Helper()
 	result := <-served
 	if result.err != nil {
@@ -621,16 +633,16 @@ func claudeMCPTestFinish(t *testing.T, served <-chan claudeMCPTestServed) []stri
 	return result.requests
 }
 
-func claudeMCPTestFetch(t *testing.T, cache *claudeMCPFetchCache, arguments jsonvalue.Object) jsonvalue.Object {
+func utilMCPTestFetch(t *testing.T, cache *utilMCPFetchCache, arguments jsonvalue.Object) jsonvalue.Object {
 	t.Helper()
-	result, err := claudeMCPWebFetch(context.Background(), cache, arguments)
+	result, err := utilMCPWebFetch(context.Background(), cache, arguments)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return result.(jsonvalue.Object)
 }
 
-func claudeMCPTestField(t *testing.T, object jsonvalue.Object, key string) any {
+func utilMCPTestField(t *testing.T, object jsonvalue.Object, key string) any {
 	t.Helper()
 	value, ok := object.Get(key)
 	if !ok {
@@ -639,14 +651,14 @@ func claudeMCPTestField(t *testing.T, object jsonvalue.Object, key string) any {
 	return value
 }
 
-// claudeMCPTestCacheEntries is the number of keys the cache holds.
-func claudeMCPTestCacheEntries(cache *claudeMCPFetchCache) int {
+// utilMCPTestCacheEntries is the number of keys the cache holds.
+func utilMCPTestCacheEntries(cache *utilMCPFetchCache) int {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	return len(cache.state.entries)
 }
 
-func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
+func TestUtilMcpHttpNegotiationAndDecoding(t *testing.T) {
 	// Both compressed bodies decode to <html><h1>Compressed</h1></html>.
 	gzipBody := []byte{
 		31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 179, 201, 40, 201, 205, 177, 179, 201, 48, 180, 115,
@@ -669,7 +681,7 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 		return append(slices.Clone(body), trailer...)
 	}
 	markdown := []byte("<html Markdown remains unchanged")
-	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{
+	url, served := utilMCPTestServe(t, []utilMCPTestResponse{
 		{"200 OK\r\nContent-Type: text/markdown", markdown},
 		{"200 OK\r\nContent-Type: TEXT/HTML; charset=utf-8\r\nContent-Encoding: gzip", gzipBody},
 		{"200 OK\r\nContent-Type: text/html\r\nContent-Encoding: br", brotliBody},
@@ -678,22 +690,22 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 		{"200 OK\r\nContent-Type: TEXT/HTML; charset=utf-8\r\nContent-Encoding: gzip", withTrailer(gzipBody, secondMember.Bytes()...)},
 		{"200 OK\r\nContent-Type: text/plain", []byte("raw")},
 	})
-	cache := newClaudeMCPFetchCache()
-	first := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
-	if got := claudeMCPTestField(t, first, "content"); got != string(markdown) {
+	cache := newUtilMCPFetchCache()
+	first := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
+	if got := utilMCPTestField(t, first, "content"); got != string(markdown) {
 		t.Fatalf("%q", got)
 	}
 	for range 5 {
-		result := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
-		if content := claudeMCPTestField(t, result, "content").(string); !strings.Contains(content, "# Compressed") {
+		result := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
+		if content := utilMCPTestField(t, result, "content").(string); !strings.Contains(content, "# Compressed") {
 			t.Fatalf("%q", content)
 		}
-		if got := claudeMCPTestField(t, result, "bytes"); got != int64(32) {
+		if got := utilMCPTestField(t, result, "bytes"); got != int64(32) {
 			t.Fatalf("%v", got)
 		}
 	}
-	claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "format", Value: "raw"}})
-	requests := claudeMCPTestFinish(t, served)
+	utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "format", Value: "raw"}})
+	requests := utilMCPTestFinish(t, served)
 	if len(requests) != 7 {
 		t.Fatalf("%d requests", len(requests))
 	}
@@ -711,48 +723,48 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpHttpPaginationCacheRefreshAndEviction(t *testing.T) {
-	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
-	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{response, response, response})
-	cache := newClaudeMCPFetchCache()
-	first := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
-	if got := claudeMCPTestField(t, first, "cached"); got != false {
+func TestUtilMcpHttpPaginationCacheRefreshAndEviction(t *testing.T) {
+	response := utilMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	url, served := utilMCPTestServe(t, []utilMCPTestResponse{response, response, response})
+	cache := newUtilMCPFetchCache()
+	first := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
+	if got := utilMCPTestField(t, first, "cached"); got != false {
 		t.Fatalf("%v", got)
 	}
-	second := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(4)}, {Key: "max_chars", Value: int64(4)}})
-	if got := claudeMCPTestField(t, second, "content"); got != "efgh" {
+	second := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(4)}, {Key: "max_chars", Value: int64(4)}})
+	if got := utilMCPTestField(t, second, "content"); got != "efgh" {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, second, "cached"); got != true {
+	if got := utilMCPTestField(t, second, "cached"); got != true {
 		t.Fatalf("%v", got)
 	}
-	last := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(8)}, {Key: "max_chars", Value: int64(4)}})
-	if got := claudeMCPTestField(t, last, "cached"); got != true {
+	last := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(8)}, {Key: "max_chars", Value: int64(4)}})
+	if got := utilMCPTestField(t, last, "cached"); got != true {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, last, "truncated"); got != false {
+	if got := utilMCPTestField(t, last, "truncated"); got != false {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+	if got := utilMCPTestCacheEntries(cache); got != 0 {
 		t.Fatalf("%d entries", got)
 	}
-	fresh := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
-	if got := claudeMCPTestField(t, fresh, "cached"); got != false {
+	fresh := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
+	if got := utilMCPTestField(t, fresh, "cached"); got != false {
 		t.Fatalf("%v", got)
 	}
-	refresh := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
-	if got := claudeMCPTestField(t, refresh, "cached"); got != false {
+	refresh := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
+	if got := utilMCPTestField(t, refresh, "cached"); got != false {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+	if got := utilMCPTestCacheEntries(cache); got != 0 {
 		t.Fatalf("%d entries", got)
 	}
-	if got := len(claudeMCPTestFinish(t, served)); got != 3 {
+	if got := len(utilMCPTestFinish(t, served)); got != 3 {
 		t.Fatalf("%d requests", got)
 	}
 }
 
-func TestClaudeMcpHttpNoticesForStubsAndBlocks(t *testing.T) {
+func TestUtilMcpHttpNoticesForStubsAndBlocks(t *testing.T) {
 	cases := []struct{ status, body, expected string }{
 		{
 			"200 OK",
@@ -774,23 +786,23 @@ func TestClaudeMcpHttpNoticesForStubsAndBlocks(t *testing.T) {
 		{"429 Too Many Requests", "slow down", "rate-limited"},
 		{"503 Service Unavailable", "Just a moment", "challenge"},
 	}
-	responses := make([]claudeMCPTestResponse, 0, len(cases))
+	responses := make([]utilMCPTestResponse, 0, len(cases))
 	for _, c := range cases {
-		responses = append(responses, claudeMCPTestResponse{c.status + "\r\nContent-Type: text/html", []byte(c.body)})
+		responses = append(responses, utilMCPTestResponse{c.status + "\r\nContent-Type: text/html", []byte(c.body)})
 	}
-	url, served := claudeMCPTestServe(t, responses)
-	cache := newClaudeMCPFetchCache()
+	url, served := utilMCPTestServe(t, responses)
+	cache := newUtilMCPFetchCache()
 	for _, c := range cases {
-		result := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
+		result := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
 		notice, ok := result.Get("notice")
 		if !ok || !strings.Contains(notice.(string), c.expected) {
 			t.Fatalf("%v", result)
 		}
 	}
-	claudeMCPTestFinish(t, served)
+	utilMCPTestFinish(t, served)
 }
 
-func TestClaudeMcpHttpOlderFetchCannotReplaceNewerCache(t *testing.T) {
+func TestUtilMcpHttpOlderFetchCannotReplaceNewerCache(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -828,10 +840,10 @@ func TestClaudeMcpHttpOlderFetchCannotReplaceNewerCache(t *testing.T) {
 			return err
 		}()
 	}()
-	cache := newClaudeMCPFetchCache()
+	cache := newUtilMCPFetchCache()
 	oldResult := make(chan jsonvalue.Object, 1)
 	go func() {
-		result, err := claudeMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
+		result, err := utilMCPWebFetch(context.Background(), cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
 		if err != nil {
 			t.Error(err)
 			close(oldResult)
@@ -840,8 +852,8 @@ func TestClaudeMcpHttpOlderFetchCannotReplaceNewerCache(t *testing.T) {
 		oldResult <- result.(jsonvalue.Object)
 	}()
 	<-firstAccepted
-	newer := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
-	if got := claudeMCPTestField(t, newer, "content"); got != "new-" {
+	newer := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(4)}})
+	if got := utilMCPTestField(t, newer, "content"); got != "new-" {
 		t.Fatalf("%v", got)
 	}
 	close(releaseOld)
@@ -849,121 +861,121 @@ func TestClaudeMcpHttpOlderFetchCannotReplaceNewerCache(t *testing.T) {
 	if !ok {
 		t.FailNow()
 	}
-	if got := claudeMCPTestField(t, old, "content"); got != "old" {
+	if got := utilMCPTestField(t, old, "content"); got != "old" {
 		t.Fatalf("%v", got)
 	}
-	page := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(4)}, {Key: "max_chars", Value: int64(10)}})
-	if got := claudeMCPTestField(t, page, "cached"); got != true {
+	page := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(4)}, {Key: "max_chars", Value: int64(10)}})
+	if got := utilMCPTestField(t, page, "cached"); got != true {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, page, "content"); got != "content" {
+	if got := utilMCPTestField(t, page, "content"); got != "content" {
 		t.Fatalf("%v", got)
 	}
 	if err := <-server; err != nil {
 		t.Fatal(err)
 	}
-	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+	if got := utilMCPTestCacheEntries(cache); got != 0 {
 		t.Fatalf("%d entries", got)
 	}
 }
 
-func TestClaudeMcpHttpExpiredCacheRefetches(t *testing.T) {
-	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
-	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{response, response})
+func TestUtilMcpHttpExpiredCacheRefetches(t *testing.T) {
+	response := utilMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	url, served := utilMCPTestServe(t, []utilMCPTestResponse{response, response})
 	// Zero TTL expires entries immediately on the next access.
-	cache := newClaudeMCPFetchCache()
+	cache := newUtilMCPFetchCache()
 	cache.ttl = 0
-	claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
-	page := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
-	if got := claudeMCPTestField(t, page, "cached"); got != false {
+	utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
+	page := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
+	if got := utilMCPTestField(t, page, "cached"); got != false {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, page, "content"); got != "cd" {
+	if got := utilMCPTestField(t, page, "content"); got != "cd" {
 		t.Fatalf("%v", got)
 	}
-	if got := len(claudeMCPTestFinish(t, served)); got != 2 {
+	if got := len(utilMCPTestFinish(t, served)); got != 2 {
 		t.Fatalf("%d requests", got)
 	}
 }
 
-func TestClaudeMcpHttpCacheLruEntryAndByteLimits(t *testing.T) {
-	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
-	responses := make([]claudeMCPTestResponse, 6)
+func TestUtilMcpHttpCacheLruEntryAndByteLimits(t *testing.T) {
+	response := utilMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	responses := make([]utilMCPTestResponse, 6)
 	for i := range responses {
 		responses[i] = response
 	}
-	base, served := claudeMCPTestServe(t, responses)
-	cache := newClaudeMCPFetchCache()
+	base, served := utilMCPTestServe(t, responses)
+	cache := newUtilMCPFetchCache()
 	cache.maxEntries = 2
 	cache.maxBytes = 20
 	a, b, c := base+"a", base+"b", base+"c"
 	for _, url := range []string{a, b} {
-		claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
+		utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
 	}
-	hit := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
-	if got := claudeMCPTestField(t, hit, "cached"); got != true {
+	hit := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
+	if got := utilMCPTestField(t, hit, "cached"); got != true {
 		t.Fatalf("%v", got)
 	}
-	claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: c}, {Key: "max_chars", Value: int64(2)}})
+	utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: c}, {Key: "max_chars", Value: int64(2)}})
 	cache.mu.Lock()
 	if len(cache.state.entries) != 2 {
 		t.Fatalf("%d entries", len(cache.state.entries))
 	}
-	if _, ok := cache.state.entries[claudeMCPFetchKey{b, "markdown"}]; ok {
+	if _, ok := cache.state.entries[utilMCPFetchKey{b, "markdown"}]; ok {
 		t.Fatal("the least recently used entry was kept")
 	}
 	cache.mu.Unlock()
-	if got := claudeMCPTestField(t, claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}}), "cached"); got != true {
+	if got := utilMCPTestField(t, utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}}), "cached"); got != true {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: b}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}}), "cached"); got != false {
+	if got := utilMCPTestField(t, utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: b}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}}), "cached"); got != false {
 		t.Fatalf("%v", got)
 	}
 	// Byte pressure evicts older documents even when the entry limit allows more.
-	byteCache := newClaudeMCPFetchCache()
+	byteCache := newUtilMCPFetchCache()
 	byteCache.maxEntries = 4
 	byteCache.maxBytes = 15
-	claudeMCPTestFetch(t, byteCache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "max_chars", Value: int64(2)}})
-	claudeMCPTestFetch(t, byteCache, jsonvalue.Object{{Key: "url", Value: b}, {Key: "max_chars", Value: int64(2)}})
+	utilMCPTestFetch(t, byteCache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "max_chars", Value: int64(2)}})
+	utilMCPTestFetch(t, byteCache, jsonvalue.Object{{Key: "url", Value: b}, {Key: "max_chars", Value: int64(2)}})
 	byteCache.mu.Lock()
 	if len(byteCache.state.entries) != 1 {
 		t.Fatalf("%d entries", len(byteCache.state.entries))
 	}
-	if _, ok := byteCache.state.entries[claudeMCPFetchKey{b, "markdown"}]; !ok {
+	if _, ok := byteCache.state.entries[utilMCPFetchKey{b, "markdown"}]; !ok {
 		t.Fatal("the newest entry was evicted")
 	}
 	byteCache.mu.Unlock()
-	if got := len(claudeMCPTestFinish(t, served)); got != 6 {
+	if got := len(utilMCPTestFinish(t, served)); got != 6 {
 		t.Fatalf("%d requests", got)
 	}
 }
 
-func TestClaudeMcpHttpOversizedDocumentIsServedWithoutRetention(t *testing.T) {
-	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
-	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{response, response})
-	cache := newClaudeMCPFetchCache()
+func TestUtilMcpHttpOversizedDocumentIsServedWithoutRetention(t *testing.T) {
+	response := utilMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	url, served := utilMCPTestServe(t, []utilMCPTestResponse{response, response})
+	cache := newUtilMCPFetchCache()
 	cache.maxBytes = 5
-	page := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
-	if got := claudeMCPTestField(t, page, "content"); got != "ab" {
+	page := utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
+	if got := utilMCPTestField(t, page, "content"); got != "ab" {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, page, "truncated"); got != true {
+	if got := utilMCPTestField(t, page, "truncated"); got != true {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+	if got := utilMCPTestCacheEntries(cache); got != 0 {
 		t.Fatalf("%d entries", got)
 	}
-	page = claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
-	if got := claudeMCPTestField(t, page, "content"); got != "cd" {
+	page = utilMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
+	if got := utilMCPTestField(t, page, "content"); got != "cd" {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestField(t, page, "cached"); got != false {
+	if got := utilMCPTestField(t, page, "cached"); got != false {
 		t.Fatalf("%v", got)
 	}
-	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+	if got := utilMCPTestCacheEntries(cache); got != 0 {
 		t.Fatalf("%d entries", got)
 	}
-	if got := len(claudeMCPTestFinish(t, served)); got != 2 {
+	if got := len(utilMCPTestFinish(t, served)); got != 2 {
 		t.Fatalf("%d requests", got)
 	}
 }

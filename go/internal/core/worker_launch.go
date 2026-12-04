@@ -293,6 +293,8 @@ type WorkerLaunchConfig struct {
 	// NoGithubCredentials is the accepted session policy; do not seed or
 	// accept GitHub authentication.
 	NoGithubCredentials bool
+	// GithubSubscribe offers the session the gh_subscribe utility tool.
+	GithubSubscribe bool
 	// InitialCommands is ordered input journaled before this worker accepts
 	// external commands. Kept in the launch description so a crash during
 	// initialization can finish the same prefix under its original command
@@ -428,6 +430,7 @@ type workerLaunchConfigWireOut struct {
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id,omitempty"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting,omitempty"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials,omitempty"`
+	GithubSubscribe           bool                       `json:"github_subscribe,omitempty"`
 	InitialCommands           []InitialWorkerCommand     `json:"initial_commands,omitempty"`
 	ReviewerLaunch            *ReviewerLaunchConfig      `json:"reviewer_launch,omitempty"`
 	McpServers                []ReviewMcpServer          `json:"mcp_servers,omitempty"`
@@ -470,6 +473,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		ParkedMove:                c.ParkedMove,
 		AcceptedReloadOperationID: c.AcceptedReloadOperationID,
 		NoGithubCredentials:       c.NoGithubCredentials,
+		GithubSubscribe:           c.GithubSubscribe,
 		InitialCommands:           c.InitialCommands,
 		ReviewerLaunch:            c.ReviewerLaunch,
 		McpServers:                c.McpServers,
@@ -527,6 +531,7 @@ type workerLaunchConfigWireIn struct {
 	AcceptedReloadOperationID *string                    `json:"accepted_reload_operation_id"`
 	CPUAccounting             *CpuAccountingMode         `json:"cpu_accounting"`
 	NoGithubCredentials       bool                       `json:"no_github_credentials"`
+	GithubSubscribe           bool                       `json:"github_subscribe"`
 	InitialCommands           []InitialWorkerCommand     `json:"initial_commands"`
 	ReviewerLaunch            *ReviewerLaunchConfig      `json:"reviewer_launch"`
 	McpServers                []ReviewMcpServer          `json:"mcp_servers"`
@@ -656,6 +661,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		AcceptedReloadOperationID: in.AcceptedReloadOperationID,
 		CPUAccounting:             CpuAccountingModeProcessTree,
 		NoGithubCredentials:       in.NoGithubCredentials,
+		GithubSubscribe:           in.GithubSubscribe,
 		InitialCommands:           in.InitialCommands,
 		ReviewerLaunch:            in.ReviewerLaunch,
 		McpServers:                in.McpServers,

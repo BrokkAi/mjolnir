@@ -212,6 +212,12 @@ type NitroMbxRemote struct {
 // namespaces) and with options spelled the way the engine contract lists
 // them.
 func nitroRunArgs(template *core.TargetsContainerTemplate, name string, sessionID string, instance string, additionalMounts []core.AdditionalMount, workspaceRoot string, mbxRemote *NitroMbxRemote) ([]string, error) {
+	if template.Gpus != nil {
+		return nil, errors.New("Nitro sandboxes do not support GPU passthrough")
+	}
+	if template.ShmSize != nil {
+		return nil, errors.New("Nitro sandboxes do not support shm_size")
+	}
 	if len(additionalMounts) != 0 {
 		return nil, errors.New("Nitro sandboxes cannot attach host directories")
 	}

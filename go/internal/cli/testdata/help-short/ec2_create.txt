@@ -42,6 +42,10 @@ Options:
           EBS gp3 provisioned IOPS for the `--disk-gib` volume. Omitted uses the AWS default
       --zfs-cache
           Require local NVMe storage (used automatically when available). ZFS/lz4 holds Podman and mbx; stop/start clears this storage
+      --spot
+          Request a one-time Spot instance, terminated on interruption
+      --spot-max-price <SPOT_MAX_PRICE>
+          Maximum Spot price in USD per hour. Omitted caps at the On-Demand price
       --json
           Print the created host as JSON. Progress still goes to stderr
   -h, --help

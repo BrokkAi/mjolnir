@@ -1,4 +1,4 @@
-// Port of mj-worker/src/worker_runtime/claude_mcp/monitor.rs.
+// Port of mj-worker/src/worker_runtime/util_mcp/monitor.rs.
 
 //go:build unix
 
@@ -24,20 +24,20 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// claudeMCPMonitor is one running monitor: the cancellation that stops it,
+// utilMCPMonitor is one running monitor: the cancellation that stops it,
 // and done, closed once it has stopped. Only its supervisor signals its
 // process group.
-type claudeMCPMonitor struct {
+type utilMCPMonitor struct {
 	cancel context.CancelFunc
 	view   jsonvalue.Object
 	events *atomic.Uint64
 	done   chan struct{}
 }
 
-// claudeMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
+// utilMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
 // UTF-8 tail unless flushAll; invalid spans are taken (and replaced) too.
 // ok is false when there is nothing to take.
-func claudeMCPTakeUTF8Chunk(batch *[]byte, flushAll bool) (string, bool) {
+func utilMCPTakeUTF8Chunk(batch *[]byte, flushAll bool) (string, bool) {
 	if len(*batch) == 0 {
 		return "", false
 	}
@@ -63,7 +63,7 @@ func claudeMCPTakeUTF8Chunk(batch *[]byte, flushAll bool) (string, bool) {
 	return out, true
 }
 
-func claudeMCPMonitorList(s *claudeMCPService) any {
+func utilMCPMonitorList(s *utilMCPService) any {
 	s.monitorsMu.Lock()
 	defer s.monitorsMu.Unlock()
 	ids := make([]string, 0, len(s.monitors))
@@ -81,9 +81,9 @@ func claudeMCPMonitorList(s *claudeMCPService) any {
 	return jsonvalue.Object{{Key: "monitors", Value: views}}
 }
 
-// claudeMCPExitDebug is Rust's Debug of the `io::Result<ExitStatus>` a
+// utilMCPExitDebug is Rust's Debug of the `io::Result<ExitStatus>` a
 // child's wait returned.
-func claudeMCPExitDebug(state *exec.ExitError, err error) string {
+func utilMCPExitDebug(state *exec.ExitError, err error) string {
 	if state != nil {
 		if status, ok := state.Sys().(syscall.WaitStatus); ok {
 			return fmt.Sprintf("Ok(ExitStatus(unix_wait_status(%d)))", int(status))
@@ -95,23 +95,23 @@ func claudeMCPExitDebug(state *exec.ExitError, err error) string {
 	return "Ok(ExitStatus(unix_wait_status(0)))"
 }
 
-func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
-	description, err := claudeMCPRequired(arguments, "description")
+func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
+	description, err := utilMCPRequired(arguments, "description")
 	if err != nil {
 		return nil, err
 	}
-	command, err := claudeMCPRequired(arguments, "command")
+	command, err := utilMCPRequired(arguments, "command")
 	if err != nil {
 		return nil, err
 	}
 	var timeout uint64
-	if persistent, _ := claudeMCPBool(arguments, "persistent"); !persistent {
+	if persistent, _ := utilMCPBool(arguments, "persistent"); !persistent {
 		var ok bool
-		if timeout, ok = claudeMCPU64(arguments, "timeout_ms"); !ok {
+		if timeout, ok = utilMCPU64(arguments, "timeout_ms"); !ok {
 			timeout = 300_000
 		}
 	}
-	taskID := claudeMCPID()
+	taskID := utilMCPID()
 	s.monitorsMu.Lock()
 	if s.ctx.Err() != nil {
 		s.monitorsMu.Unlock()
@@ -160,7 +160,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 		{Key: "timeout_ms", Value: timeout},
 		{Key: "persistent", Value: timeout == 0},
 	}
-	s.monitors[taskID] = &claudeMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
+	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
 	s.supervisors.Add(1)
 	s.monitorsMu.Unlock()
 	go func() {
@@ -234,8 +234,8 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 					return
 				}
 				if end || len(batch) >= 16384 || flush {
-					if chunk, ok := claudeMCPTakeUTF8Chunk(&batch, end); ok {
-						text := fmt.Sprintf("[mj-claude monitor %s: %s]\n%s", taskID, description, chunk)
+					if chunk, ok := utilMCPTakeUTF8Chunk(&batch, end); ok {
+						text := fmt.Sprintf("[mj-util monitor %s: %s]\n%s", taskID, description, chunk)
 						for !s.deliverWake(taskID, text) {
 							backoff := time.NewTimer(time.Second)
 							select {
@@ -342,7 +342,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			}
 			status := "timed out"
 			if !timedOut {
-				status = "exited: " + claudeMCPExitDebug(exitErr, waitErr)
+				status = "exited: " + utilMCPExitDebug(exitErr, waitErr)
 			}
 			detail := ""
 			if waitErr != nil {
@@ -350,7 +350,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 			}
 			// Delivered under mailbox backpressure without holding up
 			// monitor_stop, which done has already released.
-			message := fmt.Sprintf("[mj-claude monitor %s] %s%s", taskID, status, detail)
+			message := fmt.Sprintf("[mj-util monitor %s] %s%s", taskID, status, detail)
 			for !s.deliverWake(taskID, message) {
 				backoff := time.NewTimer(time.Second)
 				select {
@@ -368,7 +368,7 @@ func claudeMCPMonitorStart(s *claudeMCPService, arguments any) (any, error) {
 	return view, nil
 }
 
-func claudeMCPMonitorStop(ctx context.Context, s *claudeMCPService, id string) (any, error) {
+func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any, error) {
 	s.monitorsMu.Lock()
 	monitor, ok := s.monitors[id]
 	if !ok {

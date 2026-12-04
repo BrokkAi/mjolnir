@@ -1327,6 +1327,27 @@ fn absolute_config_url(checkout: &Path, value: &str) -> Result<String> {
     }
     Ok(stored)
 }
+
+fn recorded_origin(checkout: &Path, value: &str) -> Result<String> {
+    let resolved = absolute_config_url(checkout, value)?;
+    let path = Path::new(&resolved);
+    if !value.is_empty()
+        && (Path::new(value).is_absolute() || relative_local_remote(value))
+        && path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
+        // `..` must resolve as Git resolves it, through symlinks, and must not
+        // route through the clone that teardown removes. Spellings without
+        // `..` stay as configured, which keeps pushInsteadOf prefixes intact.
+        // A path that doesn't exist here is not a local repository (Git may
+        // rewrite it with insteadOf), so it keeps its configured spelling.
+        if let Ok(path) = fs::canonicalize(path) {
+            return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
+        }
+    }
+    redact_snapshot_url(&resolved)
+}
 /// Resolve .gitmodules URLs against the only remote restore recreates: origin.
 pub(crate) fn resolve_submodule_url(
     runner: &dyn GitCommandRunner,
@@ -2740,7 +2761,10 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
     let pack = owned.as_ref().map(|path| path.to_path_buf());
     let metadata = WorkspaceSnapshotMetadata {
         object_format: git_text(runner, checkout, ["rev-parse", "--show-object-format"])?,
-        origin_url: origin.as_deref().map(redact_snapshot_url).transpose()?,
+        origin_url: origin
+            .as_deref()
+            .map(|origin| recorded_origin(checkout, origin))
+            .transpose()?,
         notices,
         head: cut.head.clone(),
         branch_tracking: if history_cutoff {
@@ -2864,7 +2888,7 @@ fn capture_prepared_workspace(
             } else {
                 absolute_config_url(checkout, &origin_url)?
             };
-            (Some(redact_snapshot_url(&origin_url)?), remote)
+            (Some(recorded_origin(checkout, &origin_url)?), remote)
         }
     };
     let cut = pin_workspace_cut(runner, checkout, ownership)?;
@@ -5441,6 +5465,25 @@ mod tests {
         )
         .unwrap();
         assert!(snap.notices.iter().any(|n| n.contains("stale")));
+        git(
+            &r.checkout,
+            &["remote", "set-url", "origin", "../origin.git"],
+        );
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("relative"),
+            None,
+            None,
+        )
+        .unwrap();
+        // `..` resolves through the filesystem, so compare canonical paths
+        // (a temporary directory can sit under a symlink, as on macOS).
+        let origin = fs::canonicalize(&r.origin).unwrap();
+        assert_eq!(snap.origin_url.as_deref(), origin.to_str());
+        fs::rename(&r.checkout, r.temp.path().join("retired")).unwrap();
+        let restored = r.provision("relative-restored");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
     }
     #[test]
     fn live_capture_writer_keeps_pinned_refs() {

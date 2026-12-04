@@ -49,9 +49,9 @@ matching paths: [["targets", "podman", "memory"]]
 │                     │ Memory limit                      Default                                                    │  ──────────── ▁   ▄ ╮
 │                     │   Environment variables           0 settings  ›                                              │                     │
 │                     │   Workspace storage               1 setting  ›                                               │                     │
-│                     │ ☐ Enforce host RAM budget                                                                    │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
+│                     │ GPUs                              Default                                                    │                     │
+│                     │ Shared memory (/dev/shm)          Default                                                    │                     │
+│                     │ ☐ Enforce host RAM budget                                                                    │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │

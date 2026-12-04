@@ -1553,6 +1553,21 @@ func TestTheLiveTabShowsEachSessionsLastActivity(t *testing.T) {
 	if rows[index].lastActivityMs != active {
 		t.Fatalf("last activity = %d, want %d", rows[index].lastActivityMs, active)
 	}
+
+	projection := materializedSessionFor(sessionID, nil)
+	later := active + 60_000
+	projection.LastActivityAtMs = &later
+	dashboard.ApplyPreparedMaterializedSession(
+		PreparedMaterializedSessionDetailFromMaterialized(projection, 0, MaterializedProjectionCache{}),
+	)
+	rows = resumeTestRows(t, dashboard)
+	index = slices.IndexFunc(rows, func(row ResumeRow) bool { return row.key == resumeRowKeyLive(sessionID) })
+	if index < 0 {
+		t.Fatal("the session remains listed")
+	}
+	if rows[index].lastActivityMs != later {
+		t.Fatalf("updated last activity = %d, want %d", rows[index].lastActivityMs, later)
+	}
 }
 
 // The arrows go on walking the strip after landing on a tab with nothing in
@@ -1812,6 +1827,48 @@ func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
 	}
 	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Newer", "Older"}) {
 		t.Fatalf("titles = %q", got)
+	}
+
+	resumeReplaceSearch(t, dashboard, "Newer")
+	dialog = resumeOpenDialog(t, dashboard)
+	for _, label := range resumeTabLabels(dashboard, dialog) {
+		if !strings.Contains(label, "· …") {
+			t.Fatalf("tab label %q does not show a pending count", label)
+		}
+	}
+	if title := resumeListTitle(dashboard, dialog, len(dashboard.resumeRowsField), 120).String(); !strings.Contains(title, "Updating…") {
+		t.Fatalf("list title %q", title)
+	}
+	hit := resumeWikiRow("new-hit", false)
+	hit.Tool = "codex"
+	nativeID := "new"
+	hit.NativeID = &nativeID
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{hit})
+	build := dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	dialog = resumeOpenDialog(t, dashboard)
+	if label := resumeTabLabels(dashboard, dialog)[ResumeTabImport.index()]; !strings.Contains(label, "· 1") {
+		t.Fatalf("import label %q", label)
+	}
+	dashboard.switchResumeTab(ResumeTabLive)
+	dialog = resumeOpenDialog(t, dashboard)
+	if label := resumeTabLabels(dashboard, dialog)[ResumeTabImport.index()]; !strings.Contains(label, "· 1") {
+		t.Fatalf("import label after a tab switch %q", label)
+	}
+	build = dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	if focus := resumeDialogFocus(t, dashboard); focus != ResumeFocusTabs {
+		t.Fatalf("focus after an empty answer = %d, want the tab strip", focus)
+	}
+	dashboard.switchResumeTab(ResumeTabImport)
+	build = dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	resumeFocusControl(t, dashboard, ResumeFocusSearch)
+	dashboard.switchResumeTab(ResumeTabLive)
+	build = dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	if focus := resumeDialogFocus(t, dashboard); focus != ResumeFocusSearch {
+		t.Fatalf("focus = %d, want the search box", focus)
 	}
 }
 
@@ -2173,6 +2230,18 @@ func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 	}
 	t.Logf("synchronous real-builder typed key %v", time.Since(started)/rounds)
 	dashboard.resumeBuildAuto = false
+	if dialog := resumeDialogMut(&dashboard.mode); dialog != nil {
+		dialog.search = chat.NewTextInput()
+	}
+	dashboard.RebuildResumeRows()
+	build := dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	previousRows := len(dashboard.resumeRowsField)
+	started = time.Now()
+	for range rounds {
+		dashboard.HandleKey(key('x'))
+	}
+	t.Logf("loop typed key with %d previous rows %v", previousRows, time.Since(started)/rounds)
 	dashboard.RebuildResumeRows()
 	_ = dashboard.state.Mut()
 	started = time.Now()
