@@ -219,6 +219,25 @@ async fn pending_handback_check_withholds_publication_and_repeat_is_forwarded_wi
 // Hard-won: 8ad2f6a1d: a slow optional handback check delayed delivery to the parent.
 #[tokio::test]
 async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
+    async fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+        // A wall-clock hang detector, not an assertion about production latency.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    tokio::time::pause();
+    // Keep Tokio from auto-advancing while the real socket and relay do I/O.
+    let clock_guard = mj_core::runtime::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
     let root = tempfile::tempdir().unwrap();
     let logs = tempfile::tempdir().unwrap();
     let mut owner = DurableRelay::open(root.path(), SESSION, "test").unwrap();
@@ -247,7 +266,7 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
     let mut endpoint = SubagentEndpoint::open(root.path()).unwrap();
     endpoint.relay = Some(Arc::new(RelayCell::new(owner)));
     endpoint.subagent_kind = Some(SubagentKind::Worker);
-    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let (seen_tx, mut seen_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let http = mj_core::runtime::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
@@ -270,14 +289,19 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
         release_rx.await.unwrap();
     });
     let first = mj_core::runtime::spawn(call(endpoint.clone(), report("slow")));
-    seen_rx.await.unwrap();
-    let mut changes = endpoint.generations();
-    loop {
-        if endpoint.state.lock().unwrap().requests.contains_key("slow") {
-            break;
-        }
-        changes.changed().await.unwrap();
-    }
+    wait_for("the HTTP request", || seen_rx.try_recv().is_ok()).await;
+    tokio::time::advance(Duration::from_millis(4_999)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !endpoint.state.lock().unwrap().requests.contains_key("slow"),
+        "the check must not time out before five seconds"
+    );
+    // Tokio's timer wheel fires on the tick after the deadline.
+    tokio::time::advance(Duration::from_millis(2)).await;
+    wait_for("the handback to be queued at five seconds", || {
+        endpoint.state.lock().unwrap().requests.contains_key("slow")
+    })
+    .await;
     assert!(
         !http.is_finished(),
         "the report was queued before the server replied"
@@ -290,17 +314,17 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
             message: "Report delivered".into(),
         })
         .unwrap();
+    wait_for("the handback reply", || first.is_finished()).await;
     assert_eq!(
         first.await.unwrap()["result"]["message"],
         "Report delivered"
     );
-    assert!(
-        endpoint
-            .check_handback(&mut report("repeat"))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let repeat_endpoint = endpoint.clone();
+    let repeat = mj_core::runtime::spawn(async move {
+        repeat_endpoint.check_handback(&mut report("repeat")).await
+    });
+    wait_for("the consumed check", || repeat.is_finished()).await;
+    assert!(repeat.await.unwrap().unwrap().is_none());
     let page = mj_core::jev::read(logs.path(), SESSION, None).unwrap();
     assert_eq!(
         page.decisions.len(),
@@ -312,5 +336,8 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
     assert_eq!(technical["outcome"], "delivered");
     assert_eq!(technical["reason"], "timeout");
     release_tx.send(()).unwrap();
+    wait_for("the HTTP server to exit", || http.is_finished()).await;
     http.await.unwrap();
+    clock_guard.abort();
+    tokio::time::resume();
 }
