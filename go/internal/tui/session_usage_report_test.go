@@ -4,6 +4,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -53,6 +54,20 @@ func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 		if got := forecast(entry.pace, entry.projections, 0); got != entry.want {
 			t.Fatalf("forecast(%d, %v) = %q, want %q", entry.pace, entry.projections, got, entry.want)
 		}
+	}
+}
+
+// A weekly pace inside the "safe" band still exhausts a nearly-empty tank
+// long before its reset; the forecast must say so.
+// Hard-won: review-group-e0d8539b: pace ≤ 105% short-circuited to "on pace · safe" without simulating exhaustion.
+func TestUsageForecastReportsExhaustionAtASafePace(t *testing.T) {
+	const now int64 = 1_700_000_000
+	note := forecast(100, []usageForecastAccount{{10.0, now + 3*86_400, 1.0}}, now)
+	if !strings.HasPrefix(note, "dry in") {
+		t.Fatalf("pace 100%% with 10%% left and a reset 3d away runs dry: %s", note)
+	}
+	if note := forecast(100, []usageForecastAccount{{0.0, now + 3*86_400, 1.0}}, now); note != "dry now" {
+		t.Fatalf("note = %q", note)
 	}
 }
 

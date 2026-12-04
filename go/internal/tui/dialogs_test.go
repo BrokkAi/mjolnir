@@ -2500,3 +2500,104 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	}
 	expectHours(query, starts(3, 9))
 }
+
+// A drag across the hour chart only previews its range; releasing outside
+// the chart discards the preview without touching the report query.
+// Hard-won: review-group-e0d8539b: the drag mutated the live query, and a release off the chart still committed it.
+func TestUsageHourDragReleasedOutsideTheChartKeepsTheQuery(t *testing.T) {
+	usage := dashboardWithSession(runningSession())
+	usage.beginSessionUsageReport(nil)
+	first, _, _ := usage.SessionUsageRequest()
+	hours := make([]core.HourlyUsage, 24)
+	for i := range hours {
+		hours[i] = core.HourlyUsage{
+			StartMs:           (490_000 + int64(i)) * core.HourMs,
+			KnownCostUsdTicks: 10_000_000_000,
+			HasUnknownCost:    false,
+		}
+	}
+	report := core.SessionUsageReport{
+		SinceMs:      hours[0].StartMs,
+		UntilMs:      hours[23].StartMs + core.HourMs,
+		Hours:        slices.Clone(hours),
+		CostUsdTicks: core.KnownCost(0),
+	}
+	usage.ApplySessionUsageResult(first, report, nil)
+	screen := drawn(usage, 120, 36)
+	barY := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, "$0 ") })
+	if barY < 0 {
+		t.Fatalf("no graph base row:\n%s", strings.Join(screen, "\n"))
+	}
+	barX := slices.Index([]rune(screen[barY]), '█')
+	if barX < 0 {
+		t.Fatalf("no bar on %q", screen[barY])
+	}
+	const pitch = 4
+	at := func(i int) uv.Position { return uv.Pos(barX+i*pitch, barY) }
+	usage.HandleMouse(mouseAt(dialogsLeftDown, at(2)))
+	usage.HandleMouse(mouseAt(dialogsLeftUp, at(2)))
+	generation, query, _ := usage.SessionUsageRequest()
+	if query.HourStartsMs == nil {
+		t.Fatal("no hour selected")
+	}
+	selected := slices.Clone(*query.HourStartsMs)
+	if want := core.NewUsageHours(hours[2].StartMs); !slices.Equal(selected, want) {
+		t.Fatalf("selected %v, want %v", selected, want)
+	}
+	usage.ApplySessionUsageResult(generation, report, nil)
+	drawn(usage, 120, 36)
+
+	usage.HandleMouse(mouseAt(dialogsLeftDown, at(3)))
+	usage.HandleMouse(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, at(9)))
+	during, query, _ := usage.SessionUsageRequest()
+	if during != generation {
+		t.Fatalf("a drag must not reload the report: %d, want %d", during, generation)
+	}
+	if query.HourStartsMs == nil || !slices.Equal(*query.HourStartsMs, selected) {
+		t.Fatalf("a drag previews its range without changing the query: %v", query.HourStartsMs)
+	}
+	usage.HandleMouse(mouseAt(dialogsLeftUp, uv.Pos(at(9).X, barY+5)))
+	after, query, _ := usage.SessionUsageRequest()
+	if after != generation {
+		t.Fatalf("a release outside the chart commits nothing: %d, want %d", after, generation)
+	}
+	if query.HourStartsMs == nil || !slices.Equal(*query.HourStartsMs, selected) {
+		t.Fatalf("hours %v, want %v", query.HourStartsMs, selected)
+	}
+}
+
+// Exhaustion ahead of the reset is a warning even at a "safe" weekly pace.
+// Hard-won: review-group-e0d8539b: "dry in ..." at pace ≤ 105% rendered like "on pace · safe".
+func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
+	usage := dashboardWithSession(runningSession())
+	usage.beginSessionUsageReport(nil)
+	first, _, _ := usage.SessionUsageRequest()
+	now := int64(core.EpochSeconds())
+	u64 := func(value uint64) *uint64 { return &value }
+	u32 := func(value uint32) *uint32 { return &value }
+	resets := now + 3*86_400
+	report := core.SessionUsageReport{
+		QuotaUsage: []core.ProfileQuotaUsage{
+			// Anthropic sorts ahead of OpenAI so OpenAI is not the selected
+			// row (row 0) whose selection highlight overrides cell
+			// foreground.
+			{Profile: "claude", ConsumedBasisPoints: u64(5_000), CoveredSeconds: u64(604_800), Partial: false, MonthlyPriceUsd: u32(100)},
+			{Profile: "codex", ConsumedBasisPoints: u64(10_000), CoveredSeconds: u64(604_800), Partial: false, MonthlyPriceUsd: u32(100)},
+		},
+		QuotaProjections: []core.ProfileQuotaProjection{{
+			ProfileID:            "codex",
+			WindowLabel:          "Week",
+			IsShortWindow:        false,
+			RemainingPercent:     10,
+			ResetsAtEpochSeconds: &resets,
+		}},
+		CostUsdTicks: core.KnownCost(0),
+	}
+	usage.ApplySessionUsageResult(first, report, nil)
+	terminal := newDialogsTerminal(120, 36)
+	terminal.draw(usage)
+	position := point(bufferLines(terminal.buffer), "dry in")
+	if got, want := chat.CellStyle(terminal.buffer.CellAt(position.X, position.Y)).Fg, chat.ThemePalette().Warning; got != want {
+		t.Fatalf("dry forecast foreground %v, want %v", got, want)
+	}
+}

@@ -89,6 +89,9 @@ type SessionUsageDialog struct {
 	// last hour selection went to.
 	hourAnchor *int64
 	hourCursor *int64
+	// hourDragPreview is the range a left-button drag covers right now,
+	// drawn but never queried until the button release commits it.
+	hourDragPreview *core.UsageHours
 	// hourGeometry and hourPitch are the bars' area and column pitch in the
 	// last frame.
 	hourGeometry uv.Rectangle
@@ -258,11 +261,17 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 				dialog.hourPress = &press
 				if press.moved {
 					hidden := dialog.hiddenHours
-					selected := usageHoursBetween(dialog.hours, press.index+hidden, index+hidden)
-					dialog.query.HourStartsMs = &selected
+					// A drag previews its range without touching the query:
+					// the report stays put until the release commits, and a
+					// release outside the chart commits nothing.
+					preview := usageHoursBetween(dialog.hours, press.index+hidden, index+hidden)
+					dialog.hourDragPreview = &preview
 				}
 			}
 		case tea.MouseReleaseMsg:
+			if pointer.Button == tea.MouseLeft {
+				dialog.hourDragPreview = nil
+			}
 			if pointer.Button == tea.MouseLeft && dialog.hourPress != nil {
 				press := *dialog.hourPress
 				dialog.hourPress = nil
@@ -676,75 +685,81 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 	if pace == 0 {
 		return "idle"
 	}
-	if pace < 80 {
+	if len(projections) > 0 {
+		totalWeight := 0.0
+		for _, projection := range projections {
+			totalWeight += projection.weight
+		}
+		if totalWeight > 0.0 {
+			accounts := make([]usageForecastAccount, 0, len(projections))
+			for _, projection := range projections {
+				accounts = append(accounts, usageForecastAccount{
+					left:   projection.left * projection.weight / totalWeight,
+					reset:  projection.reset,
+					weight: projection.weight / totalWeight,
+				})
+			}
+			rate := float64(pace) / 168.0
+			end := now + 604_800
+			t := float64(now)
+			for t < float64(end) {
+				for index := range accounts {
+					account := &accounts[index]
+					for float64(account.reset) <= t {
+						account.left = 100.0 * account.weight
+						account.reset += 604_800
+					}
+				}
+				next := end
+				for _, account := range accounts {
+					next = min(next, account.reset)
+				}
+				nextAt := float64(min(next, end))
+				hours := (nextAt - t) / 3600.0
+				for hours > 0.0 {
+					activeWeight := 0.0
+					for _, account := range accounts {
+						if account.left > 1e-9 {
+							activeWeight += account.weight
+						}
+					}
+					if activeWeight == 0.0 {
+						minutes := usageF64ToU64(math.Ceil((t - float64(now)) / 60.0))
+						switch {
+						case minutes == 0:
+							return "dry now"
+						case minutes >= 1440:
+							return fmt.Sprintf("dry in %dd %dh", minutes/1440, minutes%1440/60)
+						}
+						return fmt.Sprintf("dry in %dh %dm", minutes/60, minutes%60)
+					}
+					depletion := math.Inf(1)
+					for _, account := range accounts {
+						if account.left > 1e-9 {
+							depletion = rustF64Min(depletion, account.left*activeWeight/(rate*account.weight))
+						}
+					}
+					step := rustF64Min(hours, depletion)
+					for index := range accounts {
+						account := &accounts[index]
+						if account.left > 1e-9 {
+							account.left = rustF64Max(account.left-rate*account.weight/activeWeight*step, 0.0)
+						}
+					}
+					t += step * 3600.0
+					hours -= step
+				}
+				t = nextAt
+			}
+		}
+	}
+	switch {
+	case pace < 80:
 		return fmt.Sprintf("slack · ~%d%% unused", 100-pace)
-	}
-	if pace <= 105 {
+	case pace <= 105:
 		return "on pace · safe"
-	}
-	if len(projections) == 0 {
+	case len(projections) == 0:
 		return "over pace"
-	}
-	totalWeight := 0.0
-	for _, projection := range projections {
-		totalWeight += projection.weight
-	}
-	accounts := make([]usageForecastAccount, 0, len(projections))
-	for _, projection := range projections {
-		accounts = append(accounts, usageForecastAccount{
-			left:   projection.left * projection.weight / totalWeight,
-			reset:  projection.reset,
-			weight: projection.weight / totalWeight,
-		})
-	}
-	rate := float64(pace) / 168.0
-	end := now + 604_800
-	t := float64(now)
-	for t < float64(end) {
-		for index := range accounts {
-			account := &accounts[index]
-			for float64(account.reset) <= t {
-				account.left = 100.0 * account.weight
-				account.reset += 604_800
-			}
-		}
-		next := end
-		for _, account := range accounts {
-			next = min(next, account.reset)
-		}
-		nextAt := float64(min(next, end))
-		hours := (nextAt - t) / 3600.0
-		for hours > 0.0 {
-			activeWeight := 0.0
-			for _, account := range accounts {
-				if account.left > 1e-9 {
-					activeWeight += account.weight
-				}
-			}
-			if activeWeight == 0.0 {
-				minutes := usageF64ToU64(math.Ceil((t - float64(now)) / 60.0))
-				if minutes >= 1440 {
-					return fmt.Sprintf("dry in %dd %dh", minutes/1440, minutes%1440/60)
-				}
-				return fmt.Sprintf("dry in %dh %dm", minutes/60, minutes%60)
-			}
-			depletion := math.Inf(1)
-			for _, account := range accounts {
-				if account.left > 1e-9 {
-					depletion = rustF64Min(depletion, account.left*activeWeight/(rate*account.weight))
-				}
-			}
-			step := rustF64Min(hours, depletion)
-			for index := range accounts {
-				account := &accounts[index]
-				if account.left > 1e-9 {
-					account.left = rustF64Max(account.left-rate*account.weight/activeWeight*step, 0.0)
-				}
-			}
-			t += step * 3600.0
-			hours -= step
-		}
-		t = nextAt
 	}
 	return "tight · safe 7d"
 }
@@ -1016,10 +1031,22 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		default:
 			color = palette.Error
 		}
+		// A dry forecast overrides the pace band's "safe" reading:
+		// exhaustion is a warning below the error band and an error inside
+		// it.
+		noteStyle := chat.Actionable()
+		if strings.HasPrefix(note, "dry") {
+			noteColor := palette.Warning
+			if pct != nil && *pct > 130 {
+				noteColor = palette.Error
+			}
+			noteStyle = chat.Style{}.Foreground(noteColor)
+		}
 		lines = append(lines, chat.LineFrom(
 			chat.StyledSpan(fmt.Sprintf("%c %-23s ", arrow, truncateToCells(name, 23, TruncatePlain)), chat.Actionable()),
 			chat.StyledSpan(gauge, chat.Style{}.Foreground(color)),
-			chat.StyledSpan(fmt.Sprintf(" %6s %9s %8s  %s", paceText, tank, amount, note), chat.Actionable()),
+			chat.StyledSpan(fmt.Sprintf(" %6s %9s %8s  ", paceText, tank, amount), chat.Actionable()),
+			chat.StyledSpan(note, noteStyle),
 		))
 		providerIndex := index
 		rowMap = append(rowMap, &providerIndex)
@@ -1459,8 +1486,12 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 	hidden := len(dialog.hours) - shown
 	dialog.hiddenHours = hidden
 	hours := dialog.hours[hidden:]
+	highlighted := dialog.hourDragPreview
+	if highlighted == nil {
+		highlighted = dialog.query.HourStartsMs
+	}
 	selected := func(hour core.HourlyUsage) bool {
-		return dialog.query.HourStartsMs != nil && slices.Contains(*dialog.query.HourStartsMs, hour.StartMs)
+		return highlighted != nil && slices.Contains(*highlighted, hour.StartMs)
 	}
 	cursor := -1
 	if dialog.hourCursor != nil {
