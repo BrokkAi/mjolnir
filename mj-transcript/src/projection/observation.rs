@@ -906,13 +906,14 @@ pub(super) fn project_observation(
                 crate::transcript::SESSION_RESTART_TEXT,
             );
             if current.active_turn.is_none() {
-                let start = if matches!(current.execution, MaterializedExecutionState::Idle) {
-                    0
-                } else {
-                    index
-                        .running_turn_start(current)
-                        .unwrap_or_else(|| index.adopted_autonomous_start(current, event.ordinal))
-                };
+                let start = index
+                    .running_turn_start(current)
+                    .or_else(|| {
+                        index
+                            .open_autonomous_turn_before(current, event.ordinal)
+                            .map(|start| index.adopted_autonomous_start(current, start))
+                    })
+                    .unwrap_or_else(|| index.adopted_autonomous_start(current, event.ordinal));
                 settle_foreground_tools(index, mutation, Some(start), event);
                 // A crash can leave a stream open even after execution became idle.
                 close_streams(index, mutation, event.recorded_at_ms);

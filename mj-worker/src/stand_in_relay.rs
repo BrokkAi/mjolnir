@@ -176,11 +176,11 @@ pub fn serve_latch_relay() {
             .expect("answer a queue or hello request");
             continue;
         }
-        // A checkpoint carries project memory on a second connection while
-        // the first still owns the control journal.
-        if let Some(refusal) = project_memory_refusal(&request) {
+        // Connection-only requests must not open another journal owner while
+        // the control connection holds the relay.
+        if let Some(refusal) = connection_only_refusal(&request) {
             mj_core::relay::write_relay_frame(&mut writer, &refusal)
-                .expect("answer a project-memory request");
+                .expect("answer a connection-only request");
             continue;
         }
         let relay = relay.get_or_insert_with(|| {
@@ -854,12 +854,13 @@ fn record_test_subagent_admission(relay_root: &Path, open: bool) {
         .expect("persist fake worker sub-agent admission");
 }
 
-/// A project-memory connection runs beside the session's own, which owns the
-/// control journal. A worker serves memory at the connection layer, without
-/// the journal; these stand-ins have no memory endpoint, so they answer as
-/// `DurableRelay` does without opening a second journal writer. Opening one
-/// is not read-only: it saves the snapshot and settles interrupted work.
-fn project_memory_refusal(
+/// Project-memory and live-sync connections run beside the session's own,
+/// which owns the control journal. A worker serves them at the connection
+/// layer, without the journal; these stand-ins have no such endpoints, so they
+/// answer as `DurableRelay` does without opening a second journal writer.
+/// Opening one is not read-only: it saves the snapshot and settles interrupted
+/// work, so its journal diverges from the control connection's.
+fn connection_only_refusal(
     request: &mj_core::relay::RelayRequestEnvelope,
 ) -> Option<mj_core::relay::RelayResponseEnvelope> {
     use mj_core::relay::RelayRequest;
@@ -869,6 +870,9 @@ fn project_memory_refusal(
             | RelayRequest::ProjectMemoryTransfer { .. }
             | RelayRequest::InstallProjectMemorySnapshot { .. }
             | RelayRequest::ReplaceProjectMemoryTree { .. }
+            | RelayRequest::PrepareSync { .. }
+            | RelayRequest::ReadSyncRange { .. }
+            | RelayRequest::ReleaseSync { .. }
     )
     .then(|| mj_core::relay::RelayResponseEnvelope {
         request_id: request.request_id.clone(),
@@ -1385,7 +1389,7 @@ pub fn serve_leased_relay() {
                 .unwrap();
                 continue;
             }
-            if let Some(refusal) = project_memory_refusal(&request) {
+            if let Some(refusal) = connection_only_refusal(&request) {
                 mj_core::relay::write_relay_frame(&mut output, &refusal).unwrap();
                 continue;
             }

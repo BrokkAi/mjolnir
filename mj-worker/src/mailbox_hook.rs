@@ -107,6 +107,7 @@ impl Drop for HookTiming<'_> {
     }
 }
 
+#[cfg(unix)]
 fn remaining(deadline: Instant) -> Result<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     anyhow::ensure!(!remaining.is_zero(), "mailbox hook deadline timed out");

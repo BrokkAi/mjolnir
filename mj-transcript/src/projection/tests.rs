@@ -4728,6 +4728,7 @@ fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
 fn mirror_canonical_restart_closes_an_idle_orphaned_stream() {
     use agent_client_protocol::v1::schema::{ContentChunk, SessionUpdate};
     let mut session = MaterializedSession::empty("orphan");
+    seed_older_open_tool_in_completed_turn(&mut session, "historical");
     apply_observation(
         &mut session,
         RelayObservation::HarnessTurnStarted { started_at_ms: 100 },
@@ -4766,6 +4767,10 @@ fn mirror_canonical_restart_closes_an_idle_orphaned_stream() {
         panic!("missing tool")
     };
     assert_eq!(call.raw_status(), Some("failed"));
+    assert_eq!(
+        projected_tool_status(&session, "historical"),
+        ToolCallStatus::Pending
+    );
     canonical_session_from_materialized(&session)
         .unwrap()
         .validate()
