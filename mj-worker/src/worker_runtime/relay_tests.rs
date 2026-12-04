@@ -4476,6 +4476,7 @@ async fn a_rejected_session_mode_change_reports_the_failure_and_leaves_the_mode_
     coordinator.await.unwrap().unwrap();
 }
 
+// Wait for the event: the serialized writer and durable SQLite commit have no time bound.
 #[tokio::test]
 async fn execution_mode_restoration_waits_for_idle_and_records_the_confirmed_mode() {
     let request = RelayRequest::Submit {
@@ -4492,7 +4493,7 @@ async fn execution_mode_restoration_waits_for_idle_and_records_the_confirmed_mod
     let (event_tx, event_rx) = runtime_event_channel();
     let (wake_tx, wake_rx) = mpsc::channel(1);
     let (command_tx, mut command_rx) = mpsc::channel(4);
-    let coordinator = mj_core::runtime::spawn(run_relay_coordinator(
+    let mut coordinator = mj_core::runtime::spawn(run_relay_coordinator(
         relay.clone(),
         event_rx,
         wake_rx,
@@ -4525,10 +4526,13 @@ async fn execution_mode_restoration_waits_for_idle_and_records_the_confirmed_mod
             usage: None,
         })
         .unwrap();
-    assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), command_rx.recv()).await.unwrap().unwrap(),
-        CommandRequest::RestoreExecutionMode { request_id } if request_id == "restore-mode"
-    ));
+    let observed = tokio::select! {
+        command = command_rx.recv() => command,
+        result = &mut coordinator => panic!("relay coordinator exited before restoring execution mode: {result:?}"),
+    };
+    assert!(
+        matches!(observed, Some(CommandRequest::RestoreExecutionMode { request_id }) if request_id == "restore-mode")
+    );
     event_tx
         .send(RuntimeEvent::ConfigApplied {
             request_id: "restore-mode".into(),

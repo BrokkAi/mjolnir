@@ -29,6 +29,7 @@ pub mod public_refusal {
     }
 }
 pub mod capacity;
+pub mod dispatch_machine;
 #[doc(hidden)]
 pub mod legacy_apply;
 pub mod protocol;
