@@ -322,6 +322,7 @@ impl RuntimeState {
             let yields_to_drain = !start.holds_through_drain;
             let mut previous = String::new();
             let mut waited = false;
+            let mut mode = mode;
             loop {
                 if let Some(control) = &start.control {
                     ensure!(
@@ -344,15 +345,16 @@ impl RuntimeState {
                         .get_mut(&session_id)
                         .filter(|active| active.is_running())
                     {
-                        let identical = active
-                            .check_request(
-                                &session_id,
-                                kind,
-                                start.request_key.as_deref(),
-                                start.resume_workspace_id.as_deref(),
-                                child_close,
-                            )
-                            .is_ok();
+                        let identical = active.is_joinable()
+                            && active
+                                .check_request(
+                                    &session_id,
+                                    kind,
+                                    start.request_key.as_deref(),
+                                    start.resume_workspace_id.as_deref(),
+                                    child_close,
+                                )
+                                .is_ok();
                         if identical {
                             return self.admit_lifecycle_locked(
                                 &mut owner,
@@ -367,6 +369,11 @@ impl RuntimeState {
                                 work,
                             );
                         } else {
+                            // A cancelled attempt cannot satisfy this request, even
+                            // after its result is retained for durable replay.
+                            if active.control.cancel_accepted() {
+                                mode = AdmissionMode::FreshRequest;
+                            }
                             ensure!(
                                 start.origin == LifecycleOrigin::Person,
                                 "another lifecycle operation is already running for session {session_id}"

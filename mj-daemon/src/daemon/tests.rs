@@ -3051,6 +3051,48 @@ async fn management_client_talks_to_every_released_protocol_version() {
 }
 
 #[tokio::test]
+async fn lifecycle_retry_waits_for_cancelled_operation_then_starts() {
+    let state = test_runtime_state();
+    let control = LifecycleControl::default();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let first = state
+        .start_or_join_lifecycle_controlled(
+            "session-1".into(),
+            LifecycleKind::Suspend,
+            None,
+            None,
+            Some(control.clone()),
+            {
+                let release = release.clone();
+                move |_, _, _, _| async move {
+                    started.send(()).unwrap();
+                    release.notified().await;
+                    anyhow::bail!("original cancelled")
+                }
+            },
+        )
+        .await
+        .unwrap();
+    ready.await.unwrap();
+    assert!(control.request_cancel("test"));
+    let mut retry = Box::pin(state.start_or_join_lifecycle(
+        "session-1".into(),
+        LifecycleKind::Suspend,
+        |_, _, _, _| async { Ok(DaemonLifecycleResult::Done) },
+    ));
+    assert!(futures::poll!(&mut retry).is_pending());
+    release.notify_one();
+    assert!(RuntimeState::wait_lifecycle_result(first).await.is_err());
+    assert!(matches!(
+        RuntimeState::wait_lifecycle_result(retry.await.unwrap())
+            .await
+            .unwrap(),
+        DaemonLifecycleResult::Done
+    ));
+}
+
+#[tokio::test]
 async fn equivalent_lifecycle_requests_join_one_daemon_operation() {
     let state = test_runtime_state();
     let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
