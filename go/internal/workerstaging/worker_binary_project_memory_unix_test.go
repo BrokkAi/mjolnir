@@ -149,7 +149,7 @@ func TestSeedTransferPublishesOnlyAfterExtractionAndCleansCorruptTar(t *testing.
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".memory-seed-stage.") {
+		if strings.HasPrefix(entry.Name(), ".memory-seed-stage") {
 			t.Fatalf("a staging directory was left: %s", entry.Name())
 		}
 	}
