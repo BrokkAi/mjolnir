@@ -17,8 +17,9 @@ use stateright::Model;
 /// action that leaves the state unchanged. A cycle then means the protocol can
 /// loop forever without settling, or the model left a recurring action
 /// without a budget. Once this passes, every execution ends in a terminal
-/// state (one with no enabled action), so `always(!terminal || settled)`
-/// covers every execution.
+/// state (see [`is_terminal`]), so `always(!is_terminal || settled)` covers
+/// every execution. States are identified by 64-bit fingerprints, as
+/// Stateright's own checker identifies them.
 #[expect(
     dead_code,
     reason = "the relay and mailbox models call it; remove this when they land"
@@ -61,26 +62,19 @@ where
 
     let hasher = RandomState::new();
     let fingerprint = |state: &M::State| hasher.hash_one(state);
-    let successors = |state: &M::State| {
-        let mut actions = Vec::new();
-        model.actions(state, &mut actions);
-        actions
-            .into_iter()
-            .filter_map(|action| {
-                let next = model.next_state(state, action.clone())?;
-                model.within_boundary(&next).then_some((action, next))
-            })
-            .collect::<Vec<_>>()
-    };
 
     let mut marks: HashMap<u64, Mark> = HashMap::new();
-    for init in model.init_states() {
+    for init in model
+        .init_states()
+        .into_iter()
+        .filter(|state| model.within_boundary(state))
+    {
         let key = fingerprint(&init);
         let Entry::Vacant(slot) = marks.entry(key) else {
             continue;
         };
         slot.insert(Mark::OnPath);
-        let unexplored = successors(&init);
+        let unexplored = successors(model, &init);
         let mut path = vec![Frame {
             state: init,
             fingerprint: key,
@@ -121,7 +115,7 @@ where
                 }
                 Entry::Vacant(slot) => {
                     slot.insert(Mark::OnPath);
-                    let unexplored = successors(&next);
+                    let unexplored = successors(model, &next);
                     path.push(Frame {
                         state: next,
                         fingerprint: key,
@@ -133,4 +127,38 @@ where
         }
     }
     None
+}
+
+/// True when `state` has no successor in the graph [`find_cycle`] walks, so
+/// the cycle check and the settled properties judge the same graph. Use it in
+/// a property as `!is_terminal(model, state) || settled(state)`.
+#[expect(
+    dead_code,
+    reason = "the relay and mailbox models call it; remove this when they land"
+)]
+pub(crate) fn is_terminal<M>(model: &M, state: &M::State) -> bool
+where
+    M: Model,
+    M::Action: Clone,
+{
+    successors(model, state).is_empty()
+}
+
+/// The transitions the cycle search follows: each enabled action whose
+/// `next_state` is `Some` and whose result is within the model's boundary,
+/// the same filter Stateright's checker applies.
+fn successors<M>(model: &M, state: &M::State) -> Vec<(M::Action, M::State)>
+where
+    M: Model,
+    M::Action: Clone,
+{
+    let mut actions = Vec::new();
+    model.actions(state, &mut actions);
+    actions
+        .into_iter()
+        .filter_map(|action| {
+            let next = model.next_state(state, action.clone())?;
+            model.within_boundary(&next).then_some((action, next))
+        })
+        .collect()
 }
