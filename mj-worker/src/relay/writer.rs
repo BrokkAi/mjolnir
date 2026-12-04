@@ -9,11 +9,6 @@ pub(super) enum WriterCommand {
     Write(Box<dyn FnOnce(&mut DurableRelay) -> Reply + Send>),
     WriteDetached(Box<dyn FnOnce(&mut DurableRelay) + Send>),
     Read(Box<dyn FnOnce(&DurableRelay) + Send>),
-    PauseIf {
-        predicate: Box<dyn FnOnce(&DurableRelay) -> bool + Send>,
-        ack: oneshot::Sender<bool>,
-        resume: mpsc::Receiver<()>,
-    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,10 +42,6 @@ async fn await_reply<T>(rx: oneshot::Receiver<T>) -> Result<T, RelayWriterClosed
     }
 }
 
-pub struct RelayWriterPause {
-    _resume: mpsc::Sender<()>,
-}
-
 pub(super) fn spawn(
     mut relay: DurableRelay,
     released: watch::Sender<u64>,
@@ -77,16 +68,6 @@ pub(super) fn spawn(
                         released.send_modify(|count| *count = count.wrapping_add(1));
                     }
                     WriterCommand::Read(op) => op(&relay),
-                    WriterCommand::PauseIf {
-                        predicate,
-                        ack,
-                        resume,
-                    } => {
-                        let pause = predicate(&relay);
-                        if ack.send(pause).is_ok() && pause {
-                            let _ = resume.recv();
-                        }
-                    }
                 }
             }
         })
@@ -136,23 +117,6 @@ impl RelayCell {
         f: impl FnOnce(&DurableRelay) -> R + Send + 'static,
     ) -> R {
         self.try_read(f).await.expect("relay writer closed")
-    }
-    pub async fn pause_if(
-        &self,
-        predicate: impl FnOnce(&DurableRelay) -> bool + Send + 'static,
-    ) -> Option<RelayWriterPause> {
-        let (ack, rx) = oneshot::channel();
-        let (resume, wait) = mpsc::channel();
-        self.submit(WriterCommand::PauseIf {
-            predicate: Box::new(predicate),
-            ack,
-            resume: wait,
-        })
-        .expect("relay writer closed");
-        await_reply(rx)
-            .await
-            .expect("relay writer closed")
-            .then_some(RelayWriterPause { _resume: resume })
     }
     pub fn write_detached(&self, f: impl FnOnce(&mut DurableRelay) + Send + 'static) {
         if self
@@ -241,24 +205,6 @@ mod tests {
             relay.drain_gate().harness_turns,
             HarnessTurnPolicy::Antigravity
         );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn pause_orders_writes_and_false_predicate_does_not_pause() {
-        let (_dir, relay) = relay();
-        assert!(relay.pause_if(|_| false).await.is_none());
-        relay.write(|_| ()).await;
-        let pause = relay.pause_if(|_| true).await.unwrap();
-        let (tx, mut rx) = oneshot::channel();
-        relay.write_detached(move |_| {
-            let _ = tx.send(());
-        });
-        assert!(matches!(
-            rx.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        drop(pause);
-        rx.await.unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

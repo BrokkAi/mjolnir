@@ -2169,12 +2169,20 @@ pub(super) async fn serve_session(
                     .as_ref()
                     .and_then(|owner| owner.upgrade())
                 {
-                    let pause = relay
-                        .pause_if(move |relay| relay.owns_unprompted_interrupt(&target))
-                        .await;
-                    pause.map(|_pause| {
-                        cancel_prompt_turn(connection, &session_id, terminals, pending_elicitations)
-                    })
+                    let connection = connection.clone();
+                    let sid = session_id.clone();
+                    let terminals = terminals.clone();
+                    let pending = pending_elicitations.clone();
+                    relay
+                        .read(move |relay| {
+                            // Keep the relay's turn identity pinned until the
+                            // non-blocking ACP cancel notification is queued,
+                            // without pausing the relay writer on another task.
+                            relay.owns_unprompted_interrupt(&target).then(|| {
+                                cancel_prompt_turn(&connection, &sid, &terminals, &pending)
+                            })
+                        })
+                        .await
                 } else {
                     None
                 };

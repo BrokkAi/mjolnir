@@ -1877,9 +1877,12 @@ impl SubagentEndpoint {
 
     /// Whether this worker's relay or its own unfinished review requests hold
     /// a review open. Only then may a local handback or finish settle.
-    fn effective_review_open(&self) -> bool {
-        self.relay.as_ref().is_none_or(|relay| relay.review_open())
-            || self.has_pending_local_review_requests()
+    async fn effective_review_open(&self) -> bool {
+        let relay_open = match &self.relay {
+            Some(relay) => relay.review_open().await,
+            None => true,
+        };
+        relay_open || self.has_pending_local_review_requests()
     }
 
     /// A plain borrowed worker: it reports to a parent, is not an
@@ -1929,7 +1932,7 @@ impl SubagentEndpoint {
             return Ok(LocalHandbackOutcome::FallThrough { checked: true });
         }
         let message = message.clone();
-        if !self.plain_borrowed_worker() || self.effective_review_open() {
+        if !self.plain_borrowed_worker() || self.effective_review_open().await {
             return Ok(LocalHandbackOutcome::FallThrough { checked: false });
         }
         let Some(relay) = &self.relay else {
@@ -1968,28 +1971,31 @@ impl SubagentEndpoint {
         }
         // A review may have opened while the classifier ran. If so, the daemon
         // owns the report and its review gate.
-        if self.effective_review_open() {
+        if self.effective_review_open().await {
             return Ok(LocalHandbackOutcome::FallThrough { checked: true });
         }
         // The review-open decision and the journal submit happen under one
-        // relay lock, so a review cannot open between the check and the record.
+        // relay op, so a review cannot open between the check and the record.
         // The queue lock is taken second, matching the global order.
         let queue = self.state.clone();
-        let recorded = match relay.record_local_handback(
-            &format!("local-handback-{}", request.request_id),
-            mj_core::subagent::SubagentHandback {
-                command_id: originating_command_id,
-                message: message.clone(),
-                recorded_at_ms: mj_core::clock::epoch_millis(),
-            },
-            move || {
-                !queue
-                    .lock()
-                    .expect("sub-agent queue lock poisoned")
-                    .pending_local_review_requests
-                    .is_empty()
-            },
-        ) {
+        let recorded = match relay
+            .record_local_handback(
+                &format!("local-handback-{}", request.request_id),
+                mj_core::subagent::SubagentHandback {
+                    command_id: originating_command_id,
+                    message: message.clone(),
+                    recorded_at_ms: mj_core::clock::epoch_millis(),
+                },
+                move || {
+                    !queue
+                        .lock()
+                        .expect("sub-agent queue lock poisoned")
+                        .pending_local_review_requests
+                        .is_empty()
+                },
+            )
+            .await
+        {
             Ok(crate::relay::LocalHandbackRecord::Recorded) => true,
             Ok(crate::relay::LocalHandbackRecord::AlreadyDelivered) => false,
             Ok(crate::relay::LocalHandbackRecord::ReviewOpen) => {
@@ -2103,16 +2109,18 @@ impl SubagentEndpoint {
             };
             endpoint.confirm_parent_predecessors(&parent_id, &after_event_keys);
             if let Some(relay) = &endpoint.relay
-                && let Err(error) = relay.record_local_finish(
-                    &format!("local-finish-{}", reportable.completed_ordinal),
-                    mj_core::subagent::LocalFinishReceipt {
-                        completed_ordinal: reportable.completed_ordinal,
-                        command_id: reportable.command_id.clone(),
-                        event_key,
-                        identity,
-                        parent_accepted_ordinal: Some(ordinal),
-                    },
-                )
+                && let Err(error) = relay
+                    .record_local_finish(
+                        &format!("local-finish-{}", reportable.completed_ordinal),
+                        mj_core::subagent::LocalFinishReceipt {
+                            completed_ordinal: reportable.completed_ordinal,
+                            command_id: reportable.command_id.clone(),
+                            event_key,
+                            identity,
+                            parent_accepted_ordinal: Some(ordinal),
+                        },
+                    )
+                    .await
             {
                 tracing::warn!(
                     completed_ordinal = reportable.completed_ordinal,
@@ -9013,9 +9021,9 @@ mod local_handback_retry_tests {
     }
 
     /// The review-open decision and the journal submit happen under one relay
-    /// lock, so no review can open between them.
-    #[test]
-    fn the_local_handback_record_checks_review_open_under_the_relay_lock() {
+    /// op, so no review can open between them.
+    #[tokio::test]
+    async fn the_local_handback_record_checks_review_open_under_the_relay_lock() {
         let pair = WorkerPair::new(INSTANCE);
         let (_endpoint, relay) = child_endpoint(&pair);
         start_turn(&relay, "turn-1-prompt");
@@ -9027,46 +9035,58 @@ mod local_handback_retry_tests {
         assert_eq!(
             relay
                 .record_local_handback("local-handback-review", handback(), || true)
+                .await
                 .unwrap(),
             crate::relay::LocalHandbackRecord::ReviewOpen,
             "a pending review request prevents the record"
         );
-        assert!(relay.read_blocking(|relay| relay.recorded_handbacks().is_empty()));
-        relay.write_blocking(move |owner| {
-            submit_relay(
-                owner,
-                "review-open-turn",
-                crate::relay::RelayCommand::SetReviewOpen { open: true },
-            );
-        });
+        assert!(
+            relay
+                .read(|relay| relay.recorded_handbacks().is_empty())
+                .await
+        );
+        relay
+            .write(move |owner| {
+                submit_relay(
+                    owner,
+                    "review-open-turn",
+                    crate::relay::RelayCommand::SetReviewOpen { open: true },
+                );
+            })
+            .await;
         assert_eq!(
             relay
                 .record_local_handback("local-handback-review", handback(), || false)
+                .await
                 .unwrap(),
             crate::relay::LocalHandbackRecord::ReviewOpen,
             "the relay's own review_open prevents the record"
         );
-        relay.write_blocking(move |owner| {
-            submit_relay(
-                owner,
-                "review-closed-turn",
-                crate::relay::RelayCommand::SetReviewOpen { open: false },
-            );
-        });
+        relay
+            .write(move |owner| {
+                submit_relay(
+                    owner,
+                    "review-closed-turn",
+                    crate::relay::RelayCommand::SetReviewOpen { open: false },
+                );
+            })
+            .await;
         assert_eq!(
             relay
                 .record_local_handback("local-handback-review", handback(), || false)
+                .await
                 .unwrap(),
             crate::relay::LocalHandbackRecord::Recorded
         );
         assert_eq!(
             relay
                 .record_local_handback("local-handback-review-2", handback(), || false)
+                .await
                 .unwrap(),
             crate::relay::LocalHandbackRecord::AlreadyDelivered
         );
         assert_eq!(
-            relay.read_blocking(|relay| relay.recorded_handbacks().len()),
+            relay.read(|relay| relay.recorded_handbacks().len()).await,
             1
         );
     }

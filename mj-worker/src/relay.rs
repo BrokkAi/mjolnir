@@ -55,7 +55,7 @@ use background::{AirTaskEntry, KimiProvisionalTask, KimiTaskEntry, is_agent_outp
 use commands::validate_identifier;
 pub use replay::{DeferredRelayAttach, RelayReplayPlan};
 pub use serving::serve_relay_json_lines;
-pub use writer::{RelayWriterClosed, RelayWriterPause};
+pub use writer::RelayWriterClosed;
 #[cfg(test)]
 mod authentication_tests;
 #[cfg(test)]

@@ -758,7 +758,9 @@ fn run_relay_coordinator(
                         }
                     } else { antigravity_refresh = None; }
                 }
-                result = async { task_monitors.antigravity.as_mut().expect("guarded scan").finish_in_flight_scan(&relay).await }, if task_monitors.antigravity.as_ref().is_some_and(AntigravityTaskMonitor::has_in_flight_scan) && !held => { result?; }
+                outcome = async { task_monitors.antigravity.as_mut().expect("guarded scan").wait_in_flight_scan().await }, if task_monitors.antigravity.as_ref().is_some_and(AntigravityTaskMonitor::has_in_flight_scan) && !held => {
+                    task_monitors.antigravity.as_mut().expect("guarded scan").complete_in_flight_scan(&relay, outcome).await?;
+                }
                 _ = antigravity_poll.tick(), if task_monitors.antigravity.is_some() && !held => {
                     task_monitors.antigravity.as_mut().expect("guarded poll").start_periodic_poll(&relay).await?;
                 }

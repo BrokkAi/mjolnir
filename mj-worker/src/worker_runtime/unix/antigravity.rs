@@ -68,6 +68,14 @@ const ANTIGRAVITY_TASK_MAX_RETRY_DELAY: std::time::Duration = std::time::Duratio
 const ANTIGRAVITY_TASK_IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 const ANTIGRAVITY_BUSY_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
 
+pub(crate) type AntigravityScanTaskOutcome = std::result::Result<
+    (
+        AntigravityStateFollower,
+        Result<(AntigravitySnapshot, AntigravityRefreshCursor)>,
+    ),
+    tokio::task::JoinError,
+>;
+
 struct InFlightAntigravityScan {
     task: tokio::task::JoinHandle<(
         AntigravityStateFollower,
@@ -236,15 +244,16 @@ impl AntigravityTaskMonitor {
         waiters: Vec<oneshot::Sender<Option<u64>>>,
     ) -> Result<()> {
         debug_assert!(self.in_flight.is_none());
-        let Some(id) = &self.native_session_id else {
+        let Some(id) = self.native_session_id.clone() else {
             for reply in waiters {
                 let _ = reply.send(None);
             }
             return Ok(());
         };
+        let hook_epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
         let mut follower = match (self.follower.take(), &self.home) {
             (Some(follower), _) => follower,
-            (None, Ok(home)) => AntigravityStateFollower::new(home.clone(), id.clone()),
+            (None, Ok(home)) => AntigravityStateFollower::new(home.clone(), id),
             (None, Err(error)) => {
                 for reply in waiters {
                     let _ = reply.send(None);
@@ -257,7 +266,6 @@ impl AntigravityTaskMonitor {
                     .await;
             }
         };
-        let hook_epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
         let task = mj_core::runtime::spawn_blocking(move || {
             let result = follower.refresh_pending();
             (follower, result)
@@ -279,8 +287,27 @@ impl AntigravityTaskMonitor {
             .is_some_and(|scan| scan.task.is_finished())
     }
 
+    /// Cancel-safe wait for the blocking scan task to finish. Must be awaited in
+    /// `tokio::select!` without consuming `self.in_flight` so cancellation never
+    /// drops the follower or idle-reservation waiters before completion runs.
+    pub(crate) async fn wait_in_flight_scan(&mut self) -> AntigravityScanTaskOutcome {
+        (&mut self.in_flight.as_mut().expect("scan exists").task).await
+    }
+
+    /// Apply a completed scan outside `tokio::select!` after its branch has won.
+    pub(crate) async fn complete_in_flight_scan(
+        &mut self,
+        relay: &Arc<RelayCell>,
+        result: AntigravityScanTaskOutcome,
+    ) -> Result<()> {
+        self.complete_in_flight_scan_inner(relay, result, true)
+            .await
+    }
+
     pub(crate) async fn finish_in_flight_scan(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
-        self.finish_in_flight_scan_inner(relay, true).await
+        let result = self.wait_in_flight_scan().await;
+        self.complete_in_flight_scan_inner(relay, result, true)
+            .await
     }
 
     async fn finish_in_flight_scan_inner(
@@ -288,8 +315,17 @@ impl AntigravityTaskMonitor {
         relay: &Arc<RelayCell>,
         start_pending_waiters: bool,
     ) -> Result<()> {
-        // Poll by reference: select! cancellation must not lose the follower or waiters.
-        let result = (&mut self.in_flight.as_mut().expect("scan exists").task).await;
+        let result = self.wait_in_flight_scan().await;
+        self.complete_in_flight_scan_inner(relay, result, start_pending_waiters)
+            .await
+    }
+
+    async fn complete_in_flight_scan_inner(
+        &mut self,
+        relay: &Arc<RelayCell>,
+        result: AntigravityScanTaskOutcome,
+        start_pending_waiters: bool,
+    ) -> Result<()> {
         let scan = self.in_flight.take().expect("completed scan exists");
         let mut synced_epoch = None;
         match result {
