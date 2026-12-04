@@ -4765,7 +4765,22 @@ else:
             ("lsblk", "#!/bin/sh\nprintf 'nvme1n1\\n'\n"),
             (
                 "zpool",
-                "#!/bin/sh\ncase \"$1\" in\nlist) test -f \"$MJ_TEST_STATE/create-calls\" ;;\ncreate) printf '%s\\n' \"$*\" >> \"$MJ_TEST_STATE/create-calls\" ;;\n*) exit 2 ;;\nesac\n",
+                r#"#!/bin/sh
+set -eu
+case "$1" in
+    list) test -f "$MJ_TEST_STATE/imported" ;;
+    create)
+        printf '%s\n' "$*" >> "$MJ_TEST_STATE/create-calls"
+        touch "$MJ_TEST_STATE/imported"
+        ;;
+    import)
+        test -f "$MJ_TEST_STATE/exported"
+        printf '%s\n' "$*" > "$MJ_TEST_STATE/import-call"
+        touch "$MJ_TEST_STATE/imported"
+        ;;
+    *) exit 2 ;;
+esac
+"#,
             ),
             (
                 "wipefs",
@@ -4837,11 +4852,19 @@ else:
 
         // An imported pool is reused even when the disk has ZFS signatures.
         fs::write(state.join("signatures"), "gpt\n").unwrap();
-        let second = run_script();
-        assert!(
-            second.status.success(),
-            "{}",
-            String::from_utf8_lossy(&second.stderr)
+        let imported = run_script();
+        assert!(imported.status.success(), "{imported:?}");
+        assert!(!state.join("import-call").exists());
+
+        // An exported pool can be recovered through the same EBS volume link.
+        fs::remove_file(state.join("imported")).unwrap();
+        fs::write(state.join("exported"), "").unwrap();
+        let reimported = run_script();
+        assert!(reimported.status.success(), "{reimported:?}");
+        let volume = by_id.join("nvme-Amazon_Elastic_Block_Store_vol01");
+        assert_eq!(
+            fs::read_to_string(state.join("import-call")).unwrap(),
+            format!("import -N -d {0} -d {0}-part1 mjebs\n", volume.display())
         );
         assert_eq!(
             fs::read_to_string(state.join("create-calls"))

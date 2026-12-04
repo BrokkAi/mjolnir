@@ -40,7 +40,7 @@ The launch fixture should exercise Podman with and without local NVMe as well as
 
 ## Idempotence and Recovery
 
-A repeated bootstrap can reuse the imported pool. A foreign signature, missing or ambiguous secondary device, or failed mount must stop bootstrap without overwriting data. Existing hosts continue using the storage configured at their original launch.
+A repeated bootstrap can reuse the imported pool. If it was exported during recovery, the bootstrap imports the expected pool using only the selected disk and its first partition. A foreign signature, missing or ambiguous secondary device, or failed mount must stop bootstrap without overwriting data. Existing hosts continue using the storage configured at their original launch.
 
 ## Artifacts and Notes
 
@@ -54,4 +54,4 @@ Ubuntu supplies ZFS tools and its pool import units through zfsutils-linux. Use 
 
 New EBS-backed Podman provisioning creates the compressed pool on the stable volume-ID device link. The existing launch fixture confirms that the local SSD layout is still selected for hosts that have one. Validation used launch fixtures and generated mount units. A live EC2 reboot was outside this validation.
 
-Revision on 2026-12-04 recorded the persistent volume-ID link, validation results, and first-boot reflink ordering.
+Revision on 2026-12-04 recorded the persistent volume-ID link, validation results, first-boot reflink ordering, and recovery of an exported pool.
