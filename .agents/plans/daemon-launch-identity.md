@@ -22,7 +22,7 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 ## Progress
 
 - [x] (2026-12-05 00:30Z) Plan written after five review rounds on the earlier designs; the user chose this design (option 3, "per-launch identity").
-- [ ] Milestone 1: classify the outcome of starting the systemd waiter service as Accepted, Rejected or Unknown.
+- [x] (2026-12-04 23:45Z) Milestone 1: classify the outcome of starting the systemd waiter service as Accepted, Rejected or Unknown; systemd fixtures and prompt-failure regression pass.
 - [ ] Milestone 2: per-launch waiter lock replaces the instance-wide waiter lock; launch ID sidecar; stop waits for the stopped daemon's own waiter.
 - [ ] Milestone 3: exit records carry the launch ID, and the previous-daemon report attributes records by launch.
 - [ ] Validation, review, landing.

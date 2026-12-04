@@ -1032,15 +1032,29 @@ async fn launch_daemon(
                     &log_path,
                     oom_support.service,
                 )? {
-                    Some((pid, unit, environment)) => (
+                    WaiterServiceOutcome::Accepted {
+                        pid,
+                        unit,
+                        environment,
+                    } => (
                         pid.unwrap_or(0),
                         Some((unit, runtime_dir, environment)),
                         false,
                         pid.is_none(),
                     ),
-                    None => {
-                        // systemd may have accepted the unit before the reply was lost.
-                        // The waiter lock rejects the duplicate before it can spawn a daemon.
+                    WaiterServiceOutcome::Unknown {
+                        unit,
+                        manager_reachable: true,
+                        environment,
+                    } => (0, Some((unit, runtime_dir, environment)), false, true),
+                    outcome => {
+                        if let WaiterServiceOutcome::Rejected { reason } = &outcome {
+                            tracing::debug!(%reason, "using detached launch after rejection");
+                        }
+                        let racing_owner = outcome
+                            .detached_fallback_races()
+                            .expect("other service outcomes handled above");
+                        // Only an unreachable manager can hide an accepted service.
                         let fallback_scope = scope_with_live_manager(
                             login_environment.as_ref(),
                             daemon_scope_launcher(login_environment.as_ref()),
@@ -1064,7 +1078,7 @@ async fn launch_daemon(
                         (
                             mj_core::subprocess::spawn_detached(&mut fallback, &log_path)?,
                             None,
-                            true,
+                            racing_owner,
                             false,
                         )
                     }
@@ -1514,6 +1528,38 @@ fn prepare_daemon_log(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum WaiterServiceOutcome {
+    Accepted {
+        unit: String,
+        pid: Option<u32>,
+        environment: ServiceEnvironment,
+    },
+    Rejected {
+        reason: String,
+    },
+    Unknown {
+        unit: String,
+        manager_reachable: bool,
+        environment: ServiceEnvironment,
+    },
+}
+
+#[cfg(target_os = "linux")]
+impl WaiterServiceOutcome {
+    fn detached_fallback_races(&self) -> Option<bool> {
+        match self {
+            Self::Rejected { .. } => Some(false),
+            Self::Unknown {
+                manager_reachable: false,
+                ..
+            } => Some(true),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn launch_waiter_service(
     waiter: &std::process::Command,
     login_environment: Option<&mj_harness_install::login_environment::Environment>,
@@ -1521,7 +1567,7 @@ fn launch_waiter_service(
     runtime_dir: &Path,
     log_path: &Path,
     oom_policy: bool,
-) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
+) -> Result<WaiterServiceOutcome> {
     launch_waiter_service_with_timeouts(
         waiter,
         login_environment,
@@ -1542,7 +1588,7 @@ fn launch_waiter_service_with_timeouts(
     log_path: &Path,
     oom_policy: bool,
     timeouts: (Duration, Duration),
-) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
+) -> Result<WaiterServiceOutcome> {
     use std::ffi::OsString;
     use std::process::Command;
     let (start_timeout, query_timeout) = timeouts;
@@ -1637,21 +1683,26 @@ fn launch_waiter_service_with_timeouts(
             // A bus outage can hide a live accepted unit. The instance lock
             // selects one owner, and the daemon reports unsafe worker ancestry.
             tracing::warn!(%reason, stderr = %String::from_utf8_lossy(&result.stderr), "user manager could not be reached; trying detached launch");
-            return Ok(None);
+            return Ok(WaiterServiceOutcome::Unknown {
+                unit,
+                manager_reachable: false,
+                environment: service_control_environment(&environment),
+            });
         }
         if matches!(state, Ok(Some(false))) {
-            tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service was not accepted; trying detached launch");
-            return Ok(None);
+            let reason = String::from_utf8_lossy(&result.stderr).into_owned();
+            tracing::warn!(%reason, "daemon waiter service was not accepted; trying detached launch");
+            return Ok(WaiterServiceOutcome::Rejected { reason });
         }
         // A failed, timed-out, or ambiguous acknowledgement cannot prove that
         // systemd did not accept the launch. Keep waiting without racing an
         // adopted waiter.
         tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service start was ambiguous; waiting for the instance owner");
-        return Ok(Some((
-            None,
+        return Ok(WaiterServiceOutcome::Unknown {
             unit,
-            service_control_environment(&environment),
-        )));
+            manager_reachable: true,
+            environment: service_control_environment(&environment),
+        });
     }
     let mut query = Command::new("systemctl");
     query
@@ -1683,7 +1734,11 @@ fn launch_waiter_service_with_timeouts(
             None
         }
     };
-    Ok(Some((pid, unit, service_control_environment(&environment))))
+    Ok(WaiterServiceOutcome::Accepted {
+        pid,
+        unit,
+        environment: service_control_environment(&environment),
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -5659,6 +5714,33 @@ esac
         assert!(!launched.is_alive().await);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn rejected_service_with_failed_fallback_reports_exit_promptly() {
+        let outcome = WaiterServiceOutcome::Rejected {
+            reason: "rejected".into(),
+        };
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            racing_owner: outcome.detached_fallback_races().unwrap(),
+            service_pid_unknown: false,
+        };
+        let result: StartupOutcome<()> = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_for_ready_daemon(
+                || async { launched.is_alive().await || launched.racing_owner },
+                || async { Err(anyhow!("not ready")) },
+                |_| {},
+            ),
+        )
+        .await
+        .expect("a rejected service must not wait for the readiness deadline");
+        assert!(matches!(result, StartupOutcome::Exited));
+    }
+
     #[test]
     fn host_daemon_command_removes_session_environment_even_from_login() {
         let mut environment = mj_harness_install::login_environment::Environment::new();
@@ -5762,7 +5844,14 @@ esac
             true,
         )
         .unwrap();
-        let (pid, _, control_environment) = result.unwrap();
+        let WaiterServiceOutcome::Accepted {
+            pid,
+            environment: control_environment,
+            ..
+        } = result
+        else {
+            panic!("expected an accepted service")
+        };
         assert_eq!(pid, Some(123));
         assert_eq!(
             control_environment.get(std::ffi::OsStr::new("XDG_RUNTIME_DIR")),
@@ -5812,7 +5901,7 @@ esac
             assert!(args.lines().any(|arg| arg == format!("--setenv={name}")));
         }
         fs::write(&systemctl, "#!/bin/sh\nprintf '0\\n'\n").unwrap();
-        let (pid, _, _) = launch_waiter_service(
+        let WaiterServiceOutcome::Accepted { pid, .. } = launch_waiter_service(
             &waiter,
             Some(&environment),
             &systemd_run,
@@ -5820,8 +5909,9 @@ esac
             &log,
             false,
         )
-        .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected an accepted service")
+        };
         assert_eq!(pid, Some(0), "an exited service reports MainPID zero");
         let args = fs::read_to_string(&capture).unwrap();
         assert!(
@@ -5884,9 +5974,19 @@ esac
                 false,
             )
             .unwrap();
-            assert_eq!(result.is_some(), accepted, "{reply}");
-            if let Some((pid, _, _)) = result {
-                assert_eq!(pid, None);
+            assert_eq!(
+                matches!(
+                    result,
+                    WaiterServiceOutcome::Unknown {
+                        manager_reachable: true,
+                        ..
+                    }
+                ),
+                accepted,
+                "{reply}: {result:?}"
+            );
+            if !accepted {
+                assert!(matches!(result, WaiterServiceOutcome::Rejected { .. }));
             }
         }
         fs::write(
@@ -5895,58 +5995,78 @@ esac
         )
         .unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_some(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown {
+                    manager_reachable: true,
+                    ..
+                }
+            ),
             "query failure with reachable manager stays ambiguous"
         );
         fs::write(&ctl, "#!/bin/sh\ncase \"$*\" in *show-environment*) exit 0;; *) echo 'Failed to connect to user scope bus via local transport: No such file or directory' >&2; exit 1;; esac\n").unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_none(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown {
+                    manager_reachable: false,
+                    ..
+                }
+            ),
             "connection failure must fall back even if the bus recovers"
         );
         fs::write(&ctl, "#!/bin/sh\nexit 1\n").unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_none(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown {
+                    manager_reachable: false,
+                    ..
+                }
+            ),
             "unreachable manager must fall back"
         );
         fs::remove_file(&ctl).unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_some(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown {
+                    manager_reachable: true,
+                    ..
+                }
+            ),
             "query spawn failure must stay accepted"
         );
     }
@@ -6085,7 +6205,7 @@ esac
         .unwrap();
         let timeout = Duration::from_millis(300);
         let started = Instant::now();
-        let (pid, _, _) = launch_waiter_service_with_timeouts(
+        let outcome = launch_waiter_service_with_timeouts(
             &waiter,
             Some(&environment),
             &run,
@@ -6094,9 +6214,14 @@ esac
             false,
             (timeout, timeout),
         )
-        .unwrap()
-        .expect("a timed-out start must stay ambiguous");
-        assert_eq!(pid, None);
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            WaiterServiceOutcome::Unknown {
+                manager_reachable: true,
+                ..
+            }
+        ));
         assert!(started.elapsed() < Duration::from_secs(5));
 
         // A successful start whose MainPID query stalls has an unknown PID,
@@ -6104,7 +6229,7 @@ esac
         fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
         fs::write(&ctl, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
         let started = Instant::now();
-        let (pid, _, _) = launch_waiter_service_with_timeouts(
+        let outcome = launch_waiter_service_with_timeouts(
             &waiter,
             Some(&environment),
             &run,
@@ -6113,9 +6238,11 @@ esac
             false,
             (timeout, timeout),
         )
-        .unwrap()
-        .expect("an accepted start must still be followed");
-        assert_eq!(pid, None);
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            WaiterServiceOutcome::Accepted { pid: None, .. }
+        ));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -6233,7 +6360,11 @@ esac
             } else {
                 fs::remove_file(&ctl).unwrap();
             }
-            let (pid, unit, environment) = launch_waiter_service(
+            let WaiterServiceOutcome::Accepted {
+                pid,
+                unit,
+                environment,
+            } = launch_waiter_service(
                 &waiter,
                 Some(&env),
                 &run,
@@ -6242,7 +6373,9 @@ esac
                 false,
             )
             .unwrap()
-            .unwrap();
+            else {
+                panic!("expected an accepted service")
+            };
             assert_eq!(pid, None);
             let launched = LaunchedDaemon {
                 pid: 0,
