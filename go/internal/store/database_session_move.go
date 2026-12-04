@@ -208,8 +208,8 @@ func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, 
 	}
 	failedClosingSource := false
 	if failClosingSource {
-		result, err := tx.Exec("UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR (EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id) AND (?4=0 OR closing_consent IS NULL)))",
-			operation.Selection.SessionID, operation.InPlace, operation.OperationID, operation.IsResolved())
+		result, err := tx.Exec("UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
+			operation.Selection.SessionID, operation.InPlace, operation.OperationID)
 		if err != nil {
 			return false, err
 		}

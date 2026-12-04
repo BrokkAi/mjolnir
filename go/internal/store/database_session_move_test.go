@@ -478,7 +478,11 @@ func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
 		{true, false, 0, false, true},
 		{true, false, 2, false, true},
 		{true, true, 1, false, false},
-		{true, true, 0, true, false},
+		{true, true, 0, true, true},
+		{true, true, 2, true, true},
+		{true, true, 1, true, false},
+		{true, false, 1, true, false},
+		{true, false, 0, true, true},
 		{true, true, 0, false, true},
 	} {
 		label := fmt.Sprintf("in_place=%t resolved=%t marker=%d consent=%t", test.inPlace, test.resolved, test.marker, test.consent)
