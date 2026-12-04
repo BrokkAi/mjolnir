@@ -52,19 +52,42 @@ func (r RelayVersionRange) Negotiate(peer RelayVersionRange) (uint32, bool) {
 	return maximum, minimum <= maximum
 }
 
+// SyncType is how a file is synchronized: an append log, a compressed
+// append log, a whole file or the pages of a SQLite database.
+type SyncType string
+
+const (
+	SyncTypeAppendLog           SyncType = "append_log"
+	SyncTypeCompressedAppendLog SyncType = "compressed_append_log"
+	SyncTypeWholeFile           SyncType = "whole_file"
+	SyncTypeSqlitePages         SyncType = "sqlite_pages"
+)
+
+// UnmarshalJSON accepts only the snake_case variants, as serde does.
+func (t *SyncType) UnmarshalJSON(data []byte) error {
+	syncType, err := relayDecodeVariantName(data, SyncTypeAppendLog, SyncTypeCompressedAppendLog, SyncTypeWholeFile, SyncTypeSqlitePages)
+	if err == nil {
+		*t = syncType
+	}
+	return err
+}
+
 // KnownFile is a file already present in the daemon mirror. Identity detects
 // replacement even when the old prefix happens to be identical.
 type KnownFile struct {
 	Path     string         `json:"path"`
+	SyncType SyncType       `json:"sync_type"`
 	Identity *string        `json:"identity"`
 	State    KnownFileState `json:"state"`
 }
 
-// UnmarshalJSON decodes as serde's derive does: path and state are required
-// (identity is an Option) and the state goes through its variant decoder.
+// UnmarshalJSON decodes as serde's derive does: path, sync_type and state
+// are required (identity is an Option) and the state goes through its
+// variant decoder.
 func (f *KnownFile) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		Path     string          `json:"path"`
+		SyncType SyncType        `json:"sync_type"`
 		Identity *string         `json:"identity"`
 		State    json.RawMessage `json:"state"`
 	}
@@ -75,7 +98,7 @@ func (f *KnownFile) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*f = KnownFile{Path: decoded.Path, Identity: decoded.Identity, State: state}
+	*f = KnownFile{Path: decoded.Path, SyncType: decoded.SyncType, Identity: decoded.Identity, State: state}
 	return nil
 }
 
@@ -150,15 +173,18 @@ func UnmarshalKnownFileStateJSON(data []byte) (KnownFileState, error) {
 // bring its copy up to date.
 type SyncFile struct {
 	Path     string        `json:"path"`
+	SyncType SyncType      `json:"sync_type"`
 	Identity *string       `json:"identity"`
 	Delta    SyncFileDelta `json:"delta"`
 }
 
-// UnmarshalJSON decodes as serde's derive does: path and delta are required
-// (identity is an Option) and the delta goes through its variant decoder.
+// UnmarshalJSON decodes as serde's derive does: path, sync_type and delta
+// are required (identity is an Option) and the delta goes through its
+// variant decoder.
 func (f *SyncFile) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		Path     string          `json:"path"`
+		SyncType SyncType        `json:"sync_type"`
 		Identity *string         `json:"identity"`
 		Delta    json.RawMessage `json:"delta"`
 	}
@@ -169,7 +195,7 @@ func (f *SyncFile) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*f = SyncFile{Path: decoded.Path, Identity: decoded.Identity, Delta: delta}
+	*f = SyncFile{Path: decoded.Path, SyncType: decoded.SyncType, Identity: decoded.Identity, Delta: delta}
 	return nil
 }
 
