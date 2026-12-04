@@ -540,8 +540,9 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
         }
         RowEvent::StartupCleanup {
             reason,
-            parent_message: true,
-        } if !row.accepted
+            parent_message,
+        } if (parent_message || row.attempt_id.is_some())
+            && !row.accepted
             && row.failure.is_none()
             && row.accepted_command_id.is_none()
             && row.accepted_ordinal.is_none() =>
@@ -1440,7 +1441,7 @@ mod model {
                                         || failure.is_some()
                                         || command.is_some()
                                         || ordinal.is_some()
-                                        || !parent
+                                        || (!parent && !attempt)
                                     {
                                         assert_eq!(
                                             apply_row(
@@ -2629,6 +2630,7 @@ mod peer_catchup_model {
 
     #[derive(Clone, Debug, Hash, PartialEq, Eq)]
     struct State {
+        parent_message: bool,
         terminal: bool,
         inserted: bool,
         attempt: bool,
@@ -2652,6 +2654,7 @@ mod peer_catchup_model {
     }
     struct Catchup {
         drop_attempt: bool,
+        parent_only_cleanup: bool,
     }
     fn row(s: &State) -> OutboxRow {
         OutboxRow {
@@ -2689,20 +2692,24 @@ mod peer_catchup_model {
         type State = State;
         type Action = Action;
         fn init_states(&self) -> Vec<State> {
-            vec![State {
-                terminal: false,
-                inserted: false,
-                attempt: false,
-                settled: false,
-                failed: false,
-                uncertain: false,
-                accepted: false,
-                read: false,
-                told_failed: false,
-                cleanup_after_insert: false,
-                terminal_before_insert: false,
-                receipt_seen: false,
-            }]
+            [false, true]
+                .into_iter()
+                .map(|parent_message| State {
+                    parent_message,
+                    terminal: false,
+                    inserted: false,
+                    attempt: false,
+                    settled: false,
+                    failed: false,
+                    uncertain: false,
+                    accepted: false,
+                    read: false,
+                    told_failed: false,
+                    cleanup_after_insert: false,
+                    terminal_before_insert: false,
+                    receipt_seen: false,
+                })
+                .collect()
         }
         fn actions(&self, s: &State, actions: &mut Vec<Action>) {
             if !s.terminal {
@@ -2751,13 +2758,17 @@ mod peer_catchup_model {
                 }
                 Action::Cleanup => {
                     s.cleanup_after_insert = true;
-                    let decision = apply_row(
-                        &row(&s),
-                        RowEvent::StartupCleanup {
-                            reason: "failed".into(),
-                            parent_message: true,
-                        },
-                    );
+                    let decision = if self.parent_only_cleanup && !s.parent_message {
+                        RowDecision::Unchanged
+                    } else {
+                        apply_row(
+                            &row(&s),
+                            RowEvent::StartupCleanup {
+                                reason: "failed".into(),
+                                parent_message: s.parent_message,
+                            },
+                        )
+                    };
                     apply(&mut s, decision);
                 }
                 Action::Receipt => {
@@ -2788,6 +2799,12 @@ mod peer_catchup_model {
                 Property::always("pending_is_not_uncertain", |_, s: &State| {
                     s.settled || !s.uncertain
                 }),
+                Property::always(
+                    "cleanup_settles_outstanding_attempt",
+                    |m: &Self, s: &State| {
+                        m.drop_attempt || !s.cleanup_after_insert || s.uncertain || s.accepted
+                    },
+                ),
                 Property::sometimes("terminal_before_catchup_is_uncertain", |_, s: &State| {
                     s.terminal_before_insert && s.uncertain
                 }),
@@ -2804,15 +2821,41 @@ mod peer_catchup_model {
     fn peer_catchup_properties() {
         let model = Catchup {
             drop_attempt: false,
+            parent_only_cleanup: false,
         };
         crate::model_check::assert_acyclic(&model);
         model.checker().spawn_bfs().join().assert_properties();
     }
     #[test]
     fn peer_catchup_drops_attempt_mutant_is_caught() {
-        let checker = Catchup { drop_attempt: true }.checker().spawn_bfs().join();
+        let checker = Catchup {
+            drop_attempt: true,
+            parent_only_cleanup: false,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
         let path: Vec<_> = checker
             .assert_any_discovery("sender_never_told_failed_after_acceptance")
+            .into();
+        println!(
+            "{:?}",
+            path.into_iter()
+                .filter_map(|(_, action)| action)
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn parent_only_cleanup_mutant_is_caught() {
+        let checker = Catchup {
+            drop_attempt: false,
+            parent_only_cleanup: true,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        let path: Vec<_> = checker
+            .assert_any_discovery("cleanup_settles_outstanding_attempt")
             .into();
         println!(
             "{:?}",
