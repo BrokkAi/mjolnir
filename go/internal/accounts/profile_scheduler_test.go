@@ -1169,3 +1169,65 @@ func TestScopedAntigravityReserveDoesNotGateArgon(t *testing.T) {
 		t.Fatalf("the Argon scope carries no reserve: tier %d", got)
 	}
 }
+
+// Hard-won: d1711baa8: a peer profile's placement was charged against
+// every scoped window of the shared login, not only the window whose scope
+// its model belongs to.
+func TestPeerPlacementsOnlyChargeTheScopeTheirModelBelongsTo(t *testing.T) {
+	now := int64(1_000_000)
+	reset := now + 6*86_400
+	geminiScope, gptScope := "gemini,!argon", "claude,gpt"
+	geminiPool := reservePoolID("acct:agy", &geminiScope)
+	gptPool := reservePoolID("acct:agy", &gptScope)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"straightforward", RoleReserveFlexible}},
+		nil,
+		[]reserveProfilePool{
+			{"agy-a", &geminiScope, geminiPool},
+			{"agy-b", &geminiScope, geminiPool},
+			{"agy-a", &gptScope, gptPool},
+			{"agy-b", &gptScope, gptPool},
+		},
+		[]reservePoolAllocation{{geminiPool, PoolReserveAllocation{}}, {gptPool, PoolReserveAllocation{}}},
+	)
+	// A run-away observed Gemini cost makes the peer placement dominate each
+	// window's headroom when it is charged there.
+	telemetry.CellCosts = map[store.CellCostKey]store.CellCostObservation{
+		store.NewCellCostKey("subtle", "gemini-4-neon", nil): {TotalAPIUsd: 1_000_000.0, SampleCount: 1_000},
+	}
+	telemetry.RecentPlacements = map[string][]RecentPlacement{
+		"agy-a": {{Category: "subtle", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now}},
+	}
+	ranking := PowerRankingSnapshotBaseline()
+	candidates := []*ScheduledCandidate{
+		scheduledSub("agy-b", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(20, reset, &geminiScope)}, nil, false),
+		scheduledSub("agy-b", core.HarnessKindAntigravity, "gpt-6.1-sol", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(20, reset, &gptScope)}, nil, false),
+	}
+	straightforward := "straightforward"
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     &straightforward,
+		Telemetry:    telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	scores := prepareScoredPools(candidates, &ctx)
+	tier := func(model string) uint8 {
+		t.Helper()
+		for _, score := range scores {
+			if score.item.Model == model {
+				return score.tier
+			}
+		}
+		t.Fatalf("no score for %s", model)
+		return 0
+	}
+	if got := tier("gemini-4-neon"); got != 4 {
+		t.Fatalf("the peer's Gemini placement spends the shared Gemini window: tier %d", got)
+	}
+	if got := tier("gpt-6.1-sol"); got != 0 {
+		t.Fatalf("the Gemini placement must not charge the peer's GPT window: tier %d", got)
+	}
+}

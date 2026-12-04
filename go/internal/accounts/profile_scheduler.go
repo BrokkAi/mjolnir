@@ -1374,10 +1374,15 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 		}
 		// Placements are recorded per profile, but one physical account's
 		// members share a single allowance: a draw on a peer profile spends
-		// the same pool and must be charged to it here.
+		// the same pool and must be charged to it here. A placement only
+		// spends a scoped window when its recorded model belongs to that
+		// window's scope; without a model it stays conservatively charged.
 		reserved := 0.0
 		for _, member := range ctx.Telemetry.weeklyReservePlan().PoolMemberProfiles(candidate.ProfileID, eval.modelScope) {
 			for _, placement := range ctx.Telemetry.QualifyingPlacements(member, secondToLast, eval.cycleStart, ctx.NowSeconds) {
+				if eval.modelScope != nil && placement.Model != nil && !core.ModelMatchesScope(*placement.Model, *eval.modelScope) {
+					continue
+				}
 				reserved += burn(s.placementCost(placement))
 			}
 		}

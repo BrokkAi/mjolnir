@@ -1497,8 +1497,11 @@ func creditsPositive(credits *client.PaidCredits) bool {
 }
 
 // profileIsPaidFallback is whether the profile is a globally eligible paid
-// fallback: usage-priced by report or harness, or a subscription allowed to
-// spend usable credits.
+// fallback: usage-priced by report or harness, or a windowless subscription
+// allowed to spend usable credits. A subscription that still carries
+// included windows is a subscription pool, not a paid fallback: the
+// scheduler must drain the included balance before it may divert load onto
+// credits, so a subscription-only role keeps its protection.
 func profileIsPaidFallback(profile *ReserveProfileInput) bool {
 	billing := client.HarnessBilling(profile.Harness)
 	if profile.Report != nil {
@@ -1508,7 +1511,7 @@ func profileIsPaidFallback(profile *ReserveProfileInput) bool {
 	case client.QuotaBillingUsage:
 		return true
 	case client.QuotaBillingSubscription:
-		return profile.MayConsumeCredits && profile.Report != nil &&
+		return profile.MayConsumeCredits && profile.Report != nil && len(profile.Report.Windows) == 0 &&
 			profile.Report.PaidCredits != nil && creditsPositive(profile.Report.PaidCredits)
 	}
 	return false
@@ -1616,8 +1619,12 @@ func poolWeeklyBudgetUsd(pool *PhysicalPool, empiricalBudgets map[EmpiricalBudge
 // roleResolution is a role's protection decision plus the model its
 // historical demand is scaled to.
 type roleResolution struct {
-	role          string
-	membership    RoleReserveMembership
+	role       string
+	membership RoleReserveMembership
+	// eligiblePools is the role's eligible subscription pools, even when it
+	// is Flexible. Legacy pin detection uses them to tell a still-configured
+	// primary pool from one the current config no longer offers.
+	eligiblePools ProtectedGroupKey
 	targetHarness *core.HarnessKind
 	targetModel   *string
 }
@@ -1651,8 +1658,13 @@ func reserveCollectGroup(pools []PhysicalPool, keep func(*PhysicalPool) bool) Pr
 // resolveRole classifies one role's choices: Protected with the exact pool
 // set when at least one eligible subscription pool exists and no globally
 // eligible paid fallback does, else Flexible. Decided once here from global
-// config and live reports, never from a draw's surviving candidates.
-func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.SessionConfigChoice, pools []PhysicalPool, profiles []ReserveProfileInput) roleResolution {
+// config and live reports, never from a draw's surviving candidates. With
+// delegationOnly, only pools and profiles whose harness receives Mjolnir's
+// delegation tools can serve the role.
+func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.SessionConfigChoice, pools []PhysicalPool, profiles []ReserveProfileInput, delegationOnly bool) roleResolution {
+	harnessAllowed := func(harness core.HarnessKind) bool {
+		return !delegationOnly || harness.SupportsDelegationTools()
+	}
 	type resolvedChoice struct {
 		identity string
 		choice   *ReserveRoleChoice
@@ -1670,6 +1682,9 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 	// members' models, so this keeps one effort (and harness) rule for
 	// subscription pools and paid fallbacks alike.
 	eligible := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
+		if !harnessAllowed(pool.Harness) {
+			return false
+		}
 		for _, entry := range resolved {
 			if !poolMatchesChoice(pool, entry.choice, entry.identity) {
 				continue
@@ -1687,6 +1702,9 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 	hasPaidFallback := false
 	for index := range profiles {
 		profile := &profiles[index]
+		if !harnessAllowed(profile.Harness) {
+			continue
+		}
 		offers := false
 		for _, entry := range resolved {
 			if _, ok := profileOffersChoice(profile, entry.choice, entry.identity); ok {
@@ -1703,7 +1721,7 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 	if len(eligible) > 0 && !hasPaidFallback {
 		membership = RoleReserveProtected(eligible)
 	}
-	resolution := roleResolution{role: role, membership: membership}
+	resolution := roleResolution{role: role, membership: membership, eligiblePools: eligible}
 	if len(resolved) > 0 {
 		first := resolved[0]
 		identity := first.identity
@@ -1714,7 +1732,7 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 			resolution.targetHarness = &harness
 		default:
 			for index := range pools {
-				if poolMatchesChoice(&pools[index], first.choice, first.identity) {
+				if harnessAllowed(pools[index].Harness) && poolMatchesChoice(&pools[index], first.choice, first.identity) {
 					harness := pools[index].Harness
 					resolution.targetHarness = &harness
 					break
@@ -1722,6 +1740,9 @@ func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.Ses
 			}
 			if resolution.targetHarness == nil {
 				for index := range profiles {
+					if !harnessAllowed(profiles[index].Harness) {
+						continue
+					}
 					if _, ok := profileOffersChoice(&profiles[index], first.choice, first.identity); ok {
 						harness := profiles[index].Harness
 						resolution.targetHarness = &harness
@@ -1801,9 +1822,12 @@ func reserveIntersection(left, right map[int64]bool) map[int64]bool {
 // Roles (`primary` covering `primary` + `orchestrator`, `reviewer` split by
 // configured leg model, `brief_writer`, `oracle`, `straightforward`,
 // `subtle`) are classified once as Flexible or Protected(exact pool set).
-// Active `primary`/`orchestrator` sessions pinned to a subscription profile
-// outside `P(primary)` get a synthetic protected group over their
-// same-provider Move peer set, and their turns are excluded from
+// `orchestrator` shares `[subagents].primary`'s choices but resolves only
+// over harnesses that receive delegation tools, so a non-delegating paid
+// peer cannot strip protection from its subscription pools. Active
+// `primary`/`orchestrator` sessions pinned to a subscription profile
+// outside the eligible primary pools get a synthetic protected group over
+// their same-provider Move peer set, and their turns are excluded from
 // `Configured(primary)` demand. Each protected group's uncensored demand
 // rate (`max(rate_24h, rate_7d)` times `k_eff(G)`) feeds the certified
 // two-stage LP; groups with zero demand are skipped.
@@ -1850,7 +1874,7 @@ func BuildCrossRoleReservePlan(
 		if input.Role == "reviewer" {
 			legs := make([]roleResolution, 0, len(input.Choices))
 			for index := range input.Choices {
-				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], allChoices, pools, profiles))
+				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], allChoices, pools, profiles, false))
 			}
 			for index := range legs {
 				choice := &input.Choices[index]
@@ -1883,10 +1907,14 @@ func BuildCrossRoleReservePlan(
 			}
 			resolutions = append(resolutions, legs...)
 		} else {
-			resolved := resolveRole(input.Role, input.Choices, allChoices, pools, profiles)
+			resolved := resolveRole(input.Role, input.Choices, allChoices, pools, profiles, false)
 			if input.Role == "primary" {
-				// `orchestrator` uses `[subagents].primary` (config.rs).
-				roleMembership["orchestrator"] = resolved.membership
+				// `orchestrator` uses `[subagents].primary` (config.rs), but
+				// only a harness that receives delegation tools can run
+				// orchestrator turns.
+				orchestratorResolved := resolveRole("orchestrator", input.Choices, allChoices, pools, profiles, true)
+				roleMembership["orchestrator"] = orchestratorResolved.membership
+				resolutions = append(resolutions, orchestratorResolved)
 			}
 			roleMembership[input.Role] = resolved.membership
 			resolutions = append(resolutions, resolved)
@@ -1896,15 +1924,26 @@ func BuildCrossRoleReservePlan(
 	if !ok {
 		primaryMembership = RoleReserveFlexible
 	}
-	var primaryPools ProtectedGroupKey
-	if primaryMembership.Protected {
-		primaryPools = primaryMembership.Group
+	orchestratorMembership, ok := roleMembership["orchestrator"]
+	if !ok {
+		orchestratorMembership = RoleReserveFlexible
 	}
+	// Every pool the configured primary choices can still reach, whether the
+	// role is protected or made flexible by a paid fallback. A primary
+	// session already running on one of these is not a legacy pin.
+	var primaryEligible []PoolIdentity
+	for _, resolution := range resolutions {
+		if resolution.role == "primary" || resolution.role == "orchestrator" {
+			primaryEligible = append(primaryEligible, resolution.eligiblePools...)
+		}
+	}
+	primaryEligiblePools := NewProtectedGroupKey(primaryEligible...)
 
 	// Synthetic pinned groups: an active primary/orchestrator session on a
-	// subscription profile outside P(primary) reserves across its
-	// same-provider Move peer set (every enabled subscription pool of that
-	// harness offering the session's model).
+	// subscription profile disjoint from the pools the current primary
+	// configuration can still reach reserves across its same-provider Move
+	// peer set (every enabled subscription pool of that harness offering the
+	// session's model).
 	pinnedGroups := map[string]reservePinnedGroup{}
 	for _, sessionID := range slices.Sorted(maps.Keys(pinnedSessions)) {
 		pinned := pinnedSessions[sessionID]
@@ -1933,7 +1972,7 @@ func BuildCrossRoleReservePlan(
 					core.ModelMatchesScope(sessionIdentity, pool.Identity.ModelScope) ||
 					core.ModelMatchesScope(sessionModel, pool.Identity.ModelScope))
 		})
-		if len(sessionProfilePools) == 0 || !reserveDisjoint(sessionProfilePools, primaryPools) {
+		if len(sessionProfilePools) == 0 || !reserveDisjoint(sessionProfilePools, primaryEligiblePools) {
 			continue
 		}
 		harness := profile.Harness
@@ -1996,8 +2035,12 @@ func BuildCrossRoleReservePlan(
 					continue
 				}
 			}
-			if primaryMembership.Protected {
-				attribute(primaryMembership.Group, resolutionTarget("primary"), bucket)
+			membership, role := primaryMembership, "primary"
+			if bucket.Role == "orchestrator" {
+				membership, role = orchestratorMembership, "orchestrator"
+			}
+			if membership.Protected {
+				attribute(membership.Group, resolutionTarget(role), bucket)
 			}
 		case "reviewer":
 			// Every configured reviewer leg participates, paid or

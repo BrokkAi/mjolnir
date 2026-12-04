@@ -1059,3 +1059,115 @@ func TestAPoolFindsAWeeklyBudgetPastAModelWithOnlyAPIPricing(t *testing.T) {
 		t.Fatal("the pool with a valid weekly budget must still be reserved")
 	}
 }
+
+// Hard-won: d1711baa8: a subscription with included weekly windows was
+// treated as a paid fallback, draining no subscription balance and
+// stripping protection from a subscription-only role.
+func TestIncludedSubscriptionWindowsKeepCreditsFromFlexingARole(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
+	creditProfile := func(profileID string, windows []client.QuotaWindow) ReserveProfileInput {
+		profile := subProfile(profileID, core.HarnessKindCodex, []string{"gpt-6.1-terra"}, windows, schedulerText("hash-codex"), reservePrice(200))
+		profile.MayConsumeCredits = true
+		profile.Report.PaidCredits = &client.PaidCredits{Kind: client.PaidCreditsUnlimited}
+		return profile
+	}
+	subscription := subProfile("codex-sub", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+		[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200))
+	buckets := spreadBuckets("primary", "codex-sub", "gpt-6.1-terra", 50.0, 168, nil)
+	planFor := func(profiles []ReserveProfileInput) CrossRoleReservePlan {
+		return BuildCrossRoleReservePlan(
+			[]ReserveRoleInput{reserveRole("primary", reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex})},
+			profiles, PowerRankingSnapshotBaseline(), buckets, map[ProfilePoolKey]map[int64]bool{},
+			reserveBudgets(reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}),
+			map[string]PinnedSession{}, 0.5, reserveTestNow)
+	}
+	included := planFor([]ReserveProfileInput{creditProfile("codex-sub", []client.QuotaWindow{reserveWeekWindow(reserveU8(40), &reset, nil)})})
+	if got := included.RoleMembership["primary"]; !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
+		t.Fatalf("a subscription with included windows stays protected despite usable credits: %+v", got)
+	}
+	if !(mustReserved(t, &included, codexPool) > 0.0) {
+		t.Fatal("the protected role still reserves its own demand")
+	}
+	creditOnly := creditProfile("codex-credit", nil)
+	if got := planFor([]ReserveProfileInput{subscription, creditOnly}).RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+		t.Fatalf("a windowless credit-only profile is still a paid fallback: %+v", got)
+	}
+	usage := apiProfile("codex-api", core.HarnessKindCodex, []string{"gpt-6.1-terra"})
+	if got := planFor([]ReserveProfileInput{subscription, usage}).RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+		t.Fatalf("a usage-priced profile is still a paid fallback: %+v", got)
+	}
+}
+
+// Hard-won: d1711baa8: `orchestrator` copied primary's membership
+// wholesale, so a paid non-delegating choice made the orchestrator
+// Flexible even though it can only run on the delegating subscription
+// harness.
+func TestOrchestratorResolvesOnlyOverDelegationCapableHarnesses(t *testing.T) {
+	profiles := []ReserveProfileInput{
+		apiProfile("kimi-paid", core.HarnessKindKimi, []string{"kimi-k3.1-pro"}),
+		subProfile("agy", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-agy"), nil),
+	}
+	roles := []ReserveRoleInput{reserveRole("primary",
+		reserveChoiceSpec{"kimi-k3.1-pro", core.HarnessKindKimi},
+		reserveChoiceSpec{"gemini-4-neon", core.HarnessKindAntigravity})}
+	buckets := spreadBuckets("orchestrator", "agy", "gemini-4-neon", 200.0/168.0, 168, nil)
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Google", nil, 1000.0}),
+		map[string]PinnedSession{}, 0.5, reserveTestNow)
+	agyPool := PoolIdentity{AccountKey: "acct:hash-agy"}
+	if got := plan.RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+		t.Fatalf("the usage-priced Kimi choice makes primary paid-flexible: %+v", got)
+	}
+	if got := plan.RoleMembership["orchestrator"]; !got.Equal(RoleReserveProtected(NewProtectedGroupKey(agyPool))) {
+		t.Fatalf("orchestrator can only run on the delegating Antigravity harness: %+v", got)
+	}
+	if !(mustReserved(t, &plan, agyPool) > 0.0) {
+		t.Fatal("orchestrator turns reserve the Antigravity subscription")
+	}
+}
+
+// Hard-won: d1711baa8: eligible primary pools came only from a Protected
+// membership, so a flexible primary made every active primary session on a
+// still-configured subscription pool look like a legacy pin.
+func TestLegacyPinDetectionKeepsPoolsTheCurrentPrimaryStillOffers(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	profiles := []ReserveProfileInput{
+		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}),
+		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-sol"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
+		subProfile("agy", core.HarnessKindAntigravity, []string{"gemini-4-neon"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-agy"), nil),
+	}
+	roles := []ReserveRoleInput{reserveRole("primary",
+		reserveChoiceSpec{"deepseek-flash", core.HarnessKindDsh},
+		reserveChoiceSpec{"gpt-6.1-sol", core.HarnessKindCodex})}
+	buckets := spreadBuckets("primary", "codex", "gpt-6.1-sol", 100.0/168.0, 168, schedulerText("session-primary"))
+	buckets = append(buckets, spreadBuckets("orchestrator", "agy", "gemini-4-neon", 200.0/168.0, 168, schedulerText("session-legacy"))...)
+	pinned := map[string]PinnedSession{
+		"session-primary": {ProfileID: "codex", Model: schedulerText("gpt-6.1-sol")},
+		"session-legacy":  {ProfileID: "agy", Model: schedulerText("gemini-4-neon")},
+	}
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+		map[ProfilePoolKey]map[int64]bool{},
+		reserveBudgets(reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}, reserveBudgetSpec{"Google", nil, 1000.0}),
+		pinned, 0.5, reserveTestNow)
+	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
+	agyPool := PoolIdentity{AccountKey: "acct:hash-agy"}
+	if got := plan.RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+		t.Fatalf("primary = %+v", got)
+	}
+	if _, ok := plan.PinnedSessionMembership["session-primary"]; ok {
+		t.Fatal("a primary session on a still-offered pool is not a legacy pin")
+	}
+	if allocation, ok := plan.Pools[codexPool]; ok && allocation.TotalReservedPct != 0.0 {
+		t.Fatalf("the primary session on Codex must reserve none of its own pool: %+v", allocation)
+	}
+	if membership, ok := plan.PinnedSessionMembership["session-legacy"]; !ok || !membership.Equal(RoleReserveProtected(NewProtectedGroupKey(agyPool))) {
+		t.Fatalf("a session on a pool the config no longer offers stays pinned: %+v", membership)
+	}
+	if !(mustReserved(t, &plan, agyPool) > 0.0) {
+		t.Fatal("the legacy Antigravity session still reserves its own pool")
+	}
+}
