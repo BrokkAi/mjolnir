@@ -389,10 +389,14 @@ type SubagentClaimBackend interface {
 // queued sub-agent requests. Unsupported: the worker's protocol predates
 // claims; execute as before. Otherwise Claimed lists the IDs the worker
 // durably recorded as claimed; any request the daemon dispatched but is not
-// listed was withdrawn and must not be executed.
+// listed was withdrawn and must not be executed. PeerAcceptedRequestIDs are
+// the claimed IDs already committed to a colocated peer mailbox route; the
+// daemon must keep their mailbox route even before the target's protocol is
+// published.
 type SubagentRequestClaim struct {
-	Unsupported bool
-	Claimed     []string
+	Unsupported            bool
+	Claimed                []string
+	PeerAcceptedRequestIDs []string
 }
 
 // SessionHandle is one live session as a control surface drives it.

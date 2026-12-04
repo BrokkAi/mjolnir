@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -124,5 +125,52 @@ func TestPeerAcceptedRequestsArePublishedWithQueuedRequests(t *testing.T) {
 	subagentsMust(t, err)
 	if len(completed.PeerAcceptedRequestIDs) != 0 {
 		t.Fatalf("a completed request needs no catch-up route: %v", completed.PeerAcceptedRequestIDs)
+	}
+}
+
+// A brand-new in-flight peer send is hidden from the daemon until its guard
+// settles; the guard's generation bump republishes it together with the
+// committed mailbox route.
+func TestAnInFlightPeerSendIsHiddenThenPublishedOnRelease(t *testing.T) {
+	directory := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	_, err = endpoint.enqueue(core.SubagentToolRequest{
+		RequestID:   "peer-send",
+		CreatedAtMs: 1,
+		Action:      core.SubagentToolActionSendMessage{ChildSessionID: "child", Message: "keep going"},
+	})
+	subagentsMust(t, err)
+	endpoint.state.mu.Lock()
+	endpoint.state.state.peerSendInFlight["peer-send"] = struct{}{}
+	endpoint.state.state.peerMailboxRoutedRequests["peer-send"] = struct{}{}
+	endpoint.state.mu.Unlock()
+	guard := endpoint.peerSendGuard("peer-send")
+	feed := defaultSubagentFeed()
+	hidden, err := feed.Poll(endpoint, nil)
+	subagentsMust(t, err)
+	for _, change := range hidden.Changes {
+		if change.RequestID() == "peer-send" {
+			t.Fatal("an unsettled peer submission must stay invisible")
+		}
+	}
+	if len(hidden.PeerAcceptedRequestIDs) != 0 {
+		t.Fatalf("%v", hidden.PeerAcceptedRequestIDs)
+	}
+
+	changed := endpoint.generations().Changed()
+	guard.release()
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("the guard release wakes the generation watch")
+	}
+	published, err := feed.Poll(endpoint, &hidden.Sequence)
+	subagentsMust(t, err)
+	if !slices.ContainsFunc(published.Changes, func(change core.SubagentQueueChange) bool { return change.RequestID() == "peer-send" }) {
+		t.Fatalf("%v", published.Changes)
+	}
+	if !slices.Equal(published.PeerAcceptedRequestIDs, []string{"peer-send"}) {
+		t.Fatalf("the durable mailbox route is published with the request: %v", published.PeerAcceptedRequestIDs)
 	}
 }

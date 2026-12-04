@@ -2938,6 +2938,10 @@ func (v RelayResponsePayloadPeerMailboxAccepted) MarshalJSON() ([]byte, error) {
 // with the IDs the worker durably recorded as claimed.
 type RelayResponsePayloadSubagentRequestsClaimed struct {
 	Claimed []string `json:"claimed"`
+	// PeerAcceptedRequestIDs are the claimed IDs already committed to the
+	// peer mailbox route, returned atomically with the claim so the daemon
+	// never needs a stale queue snapshot to choose the route.
+	PeerAcceptedRequestIDs []string `json:"peer_accepted_request_ids,omitempty"`
 }
 
 func (RelayResponsePayloadSubagentRequestsClaimed) isRelayResponsePayload() {}
