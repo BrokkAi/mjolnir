@@ -79,6 +79,7 @@ impl ApiBackend {
         };
         let started = self
             .start_subagent(mj_controller::controller::RegisterSubagentRequest {
+                spawn_worktree: None,
                 no_github_credentials: false,
                 kind: SubagentKind::Oracle,
                 orchestrator: false,

@@ -44,6 +44,7 @@ pub(super) async fn spawn_subagent(
 
     let relation = backend
         .start_subagent(mj_session_types::RegisterSubagentRequest {
+            spawn_worktree: None,
             no_github_credentials: request.no_github_credentials,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: task_type == mj_core::subagent::SubagentTaskType::Orchestrator,
