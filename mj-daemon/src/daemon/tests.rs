@@ -253,6 +253,61 @@ async fn restart_target_probe_only_allows_fallback_for_a_proven_missing_target()
 }
 
 // Hard-won: 7b694803: Alt-X cancelled target teardown after its verified-checkpoint gate.
+// A failed lifecycle commits its conversation notice before the result is
+// visible, so a following operation can replace the worker without losing it.
+#[tokio::test]
+async fn a_failed_lifecycle_persists_its_conversation_notice() {
+    const CHILD: &str = "MJ_NOTICE_PERSISTENCE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(
+                module_path!(),
+                "a_failed_lifecycle_persists_its_conversation_notice",
+            ),
+        )
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "notice-persistence")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let state = test_runtime_state();
+    let session = runtime_test_session("notice-session", "default", SessionState::Running);
+    mj_controller::database::save_session(&session).unwrap();
+    state.owner().edit_sessions(|sessions| {
+        sessions.insert("notice-session".into(), session);
+    });
+    let started = state
+        .start_restart_session("notice-session".into(), false, None)
+        .await
+        .expect("a restart for a stored session starts");
+    let result = started.wait().await;
+    assert!(
+        result.is_err(),
+        "the restart has no target to use: {result:?}"
+    );
+    let notices = mj_controller::database::load_session_notices("notice-session").unwrap();
+    assert_eq!(notices.len(), 1, "the failed restart left one notice");
+    assert!(
+        notices[0].text.starts_with("Restart failed:"),
+        "{}",
+        notices[0].text
+    );
+    assert!(notices[0].command_id.starts_with("action-notice-"));
+    assert_eq!(notices[0].session_id, "notice-session");
+    // No worker is attached, so a delivery round must keep the row.
+    super::notices::deliver_pending_notices_with(Arc::clone(&state), "notice-session".into(), 1)
+        .await;
+    assert_eq!(
+        mj_controller::database::load_session_notices("notice-session")
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_close_past_its_verified_checkpoint_cannot_be_cancelled() {
     // Whether a person may cancel an operation admitted on a record in this
@@ -16653,7 +16708,10 @@ async fn failed_move_notice_uses_the_sentence_the_outcome_carried() {
         .is_ok()
     );
     let RemoteSessionRequest::Submit { command, reply, .. } =
-        manager.requests.recv().await.unwrap()
+        tokio::time::timeout(Duration::from_secs(5), manager.requests.recv())
+            .await
+            .expect("the failed Move notice is delivered")
+            .unwrap()
     else {
         panic!("expected the failed Move notice");
     };
