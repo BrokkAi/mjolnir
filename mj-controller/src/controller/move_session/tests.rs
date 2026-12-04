@@ -22,6 +22,84 @@ use super::recovery::{
 };
 use super::transport::{KeepTransferOptions, preview_transfer_route, targets_share_host};
 
+#[cfg(unix)]
+#[test]
+fn bare_destination_explicit_sizing_still_refuses() {
+    let name = crate::controller::test_support::test_name(
+        module_path!(),
+        "bare_destination_explicit_sizing_still_refuses",
+    );
+    if !super::test_fixtures::isolated_test_child(&name, "MJ_BARE_EXPLICIT_SIZE_CHILD") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = mj_core::config::Config::default();
+    config.profiles.insert(
+        "codex".into(),
+        mj_core::config::HarnessProfile::new(
+            mj_core::config::HarnessKind::Codex,
+            dir.path().to_owned(),
+        ),
+    );
+    config
+        .targets
+        .insert("bare".into(), mj_core::config::TargetTemplate::LocalBare);
+    let mut session = crate::controller::test_support::checkpoint_test_session("explicit-size");
+    session.state = SessionState::Running;
+    session.last_profile = "codex".into();
+    session.target_template_id = "bare".into();
+    session.project_directory = Some(dir.path().to_owned());
+    crate::database::save_session(&session).unwrap();
+    let mut controller = crate::controller::Controller {
+        config,
+        state: Default::default(),
+    };
+    controller
+        .state
+        .environment_owners
+        .insert(session.id.clone(), session.id.clone());
+    controller
+        .state
+        .sessions
+        .insert(session.id.clone(), session.clone());
+    let selection = MoveSelection {
+        session_id: session.id,
+        profile_id: None,
+        target_template_id: Some("bare".into()),
+        resource_allocation: Some(mj_core::state::SessionResourceAllocation::Container {
+            cpus: 2,
+            memory_bytes: 1024 * 1024 * 1024,
+        }),
+        clear_resource_allocation: false,
+        additional_mounts: None,
+        consent: Default::default(),
+        skip_keep_paths: Vec::new(),
+        subagents: None,
+        oracle: None,
+        oracle_choice: None,
+    };
+    let catalog =
+        crate::profile_catalog::ProfileCatalog::with_probe(crate::profile_catalog::counting_probe(
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let error = runtime
+        .block_on(controller.prepare_move_session_controlled(
+            &catalog,
+            selection,
+            &crate::targets::ProcessExecutor,
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(mj_core::state::BARE_TARGET_FIXED_RESOURCES),
+        "{error:#}"
+    );
+}
+
 fn sample_target(name: &str) -> TargetLocator {
     TargetLocator::LocalBare {
         worker_root: PathBuf::from(format!("/tmp/mj-move-test-{name}")),
