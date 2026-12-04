@@ -43,7 +43,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 13
+const ToolSummaryVersion uint8 = 14
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -877,19 +877,24 @@ func presentationFromTitle(title string, toolKind acp.ToolKind) core.ToolCallPre
 // `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
 // `<server>.<tool>`, or Antigravity's `Run mcp_<server>_<tool>` /
 // `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-// ` [in_progress]`, which is kept. For other Antigravity MCP calls titled
-// `Run mcp_<...>`, the leading `Run ` is stripped. Any other title is left
-// alone. Stored titles and the logic that matches on them keep the raw
-// spelling.
+// ` [in_progress]`, which is kept. For any other tool titled `Run <...>`,
+// the leading `Run ` prefix is stripped. Stored titles and the logic that
+// matches on them keep the raw spelling.
 func ToolDisplayTitle(title string) string {
 	trimmed := strings.TrimSpace(title)
 	strippedRun, rest := false, trimmed
-	if after, ok := strings.CutPrefix(trimmed, "Run "); ok && strings.HasPrefix(after, "mcp_") {
-		strippedRun, rest = true, after
+	if after, ok := strings.CutPrefix(trimmed, "Run "); ok {
+		after = strings.TrimLeftFunc(after, unicode.IsSpace)
+		if after != "" && !strings.HasPrefix(after, "[") {
+			strippedRun, rest = true, after
+		}
 	}
 	name, suffix := rest, ""
 	if head, tail, ok := strings.Cut(rest, " "); ok {
 		if !strings.HasPrefix(tail, "[") {
+			if strippedRun {
+				return rest
+			}
 			return title
 		}
 		name, suffix = head, rest[len(head):]
