@@ -352,21 +352,27 @@ mod tests {
         let server = mj_core::runtime::spawn(async move {
             for n in 0..5 {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut req = vec![0; 4096];
-                use tokio::io::AsyncReadExt;
-                assert!(stream.read(&mut req).await.unwrap() > 0);
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut req = Vec::new();
+                let mut chunk = [0; 1024];
+                while !req.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "request ended before its headers");
+                    req.extend_from_slice(&chunk[..read]);
+                }
                 let body = "<html><script src='ignored'></script><h1>hé😀</h1><p><a data-href='https://wrong.example' href='https://example.com'>link &amp; more</a><code>x</code></p><script>bad; if (a < b) { console.log(1); }</script><p>after x < y</p><a title=\"a > b\" href=\"/docs\">Docs</a></html>";
                 let reply = if n == 0 {
                     format!(
-                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/final\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                 } else {
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                 };
                 stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
             }
         });
         let cache = FetchCache::default();
