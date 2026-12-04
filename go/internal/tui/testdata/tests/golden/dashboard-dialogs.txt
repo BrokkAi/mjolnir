@@ -430,7 +430,7 @@ action: ProbeGitStatus { session_id: "session-1" }
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────╮
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────╮
 │                                                                                                  │
 │                                                                                           en.    │
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮  ───────╯
@@ -510,9 +510,9 @@ action: None
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────╮
-│                                      ││No conversation open.                                     │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.    │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────╮
+│                                      ▐│No conversation open.                                     │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │
@@ -536,10 +536,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
-│ Create   Open   Filter: _____________│╰──────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────╮
-│                                  ◇ ⋯ ││No conversation open.                                     │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.    │
+│ Create   Open   Filter: _____________▐╰──────────────────────────────────────────────────────────╯
+│                                      ▐╭ No conversation open ────────────────────────────────────╮
+│                                      ▐│No conversation open.                                     │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.    │
 ╰───────────                                                                            ───────────╯
 ╭ Targets ▾                                                                             ──── ▁   ▄ ╮
 │  Host / fl  ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │
@@ -833,7 +833,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total $11.200+ · last 24 clock hours · estimated API USD                                                          │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············   ~47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?   $3.000  over pace                          │
   │                                                                                                                  │
@@ -867,7 +867,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   35%         ?  $8.200+  slack · ~6│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -887,7 +887,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    ────────────────────────────────────────────────            │
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                  ~70%         ?  $8.200+  slack · ~3│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
@@ -914,7 +914,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
   │                                                                │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ OpenAI                     140%         ?        ?  over pace │
   │▸ retired-account-with-l…    payg         ∞   $0.500  usage-bill│
@@ -946,7 +946,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ Codex (resolving)       ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ Unattributed profile    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞        ?  usage-billed                       │
@@ -976,7 +976,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    ────────────────────────────────────────────────            │
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
@@ -1003,7 +1003,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ codex4 (unconfigured)   ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      ?  38% left   $0.000  unmeasured                         │
@@ -1041,7 +1041,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
@@ -1079,7 +1079,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
@@ -1113,7 +1113,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -1137,7 +1137,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -1165,7 +1165,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
@@ -1203,7 +1203,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1241,7 +1241,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · Mon Nov 24 18:00–19:00 · estimated API USD                                                              │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━···········│············    ~9%         ?        ?  slack · ~91% unused                │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1279,7 +1279,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · 2 hours selected · estimated API USD                                                                    │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1317,7 +1317,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · 7 hours selected · estimated API USD                                                                    │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1355,7 +1355,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total $0.000 · last 24 clock hours · estimated API USD                                                            │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ············│············     0%         ?   $0.000  idle                               │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1393,7 +1393,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1423,7 +1423,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    ────────────────────────────────────────────────            │
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ OpenAI                     140%         ?        ?  over pace │
   │▸ Investigate recovery [susp…  codex              ?            —│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
