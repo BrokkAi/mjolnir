@@ -1699,6 +1699,25 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
             }
             _ => None,
         };
+        if session.state == SessionState::Stopped {
+            let generation: Option<i64> = tx
+                .query_row(
+                    "SELECT generation FROM session_suspend_generations WHERE session_id=?1",
+                    [&session.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(generation) = generation {
+                ensure!(
+                    super::session_mirrors::seal_published_generation(
+                        &tx,
+                        &session.id,
+                        generation
+                    )?,
+                    "suspend generation is no longer published"
+                );
+            }
+        }
         update_lifecycle_fields(&tx, &session)?;
         if let Some(operation) = ready_move {
             super::session_move::resolve_cancelled_move_for_close_with(

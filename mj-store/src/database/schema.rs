@@ -4083,6 +4083,10 @@ PRAGMA user_version=171;"#)?;
             session_id TEXT PRIMARY KEY REFERENCES session_mirrors(session_id) ON DELETE CASCADE,
             generation INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS session_suspend_generations (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL
+        );
         UPDATE schema_compatibility SET minimum_compatible_version = {MIRROR_SEAL_REVISION} WHERE singleton = 1;
         INSERT INTO schema_migrations(version, applied_at) VALUES ({MIRROR_SEAL_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
         PRAGMA user_version={MIRROR_SEAL_REVISION};"))?;

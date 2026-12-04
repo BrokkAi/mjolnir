@@ -2266,6 +2266,55 @@ impl Controller {
             );
             (session.state, session.checkpoint.clone())
         };
+        if let Some(mut generation) = crate::database::load_suspend_generation(session_id)? {
+            let sync_exclusion = manager.hold_live_sync(session_id).await?;
+            let current = crate::database::load_published_generation(session_id)?;
+            if state == SessionState::Destroying {
+                let mirror = current.context("suspend recovery copy is missing; resume the session or destroy it explicitly")?;
+                ensure!(mirror.generation >= generation,
+                    "suspend recovery copy is older than the recorded generation; resume the session or destroy it explicitly");
+                {
+                    let record = &self.state.sessions[session_id];
+                    let validate = || -> Result<()> {
+                        ensure!(super::resume::mirror_missing_repositories(record, &self.config, &mirror)?.is_empty(), "mirror is missing repositories");
+                        let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
+                        let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
+                        mj_checkpoint::mirror::validate_published_files(&directory, &manifest)?;
+                        let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, &manifest)?;
+                        let projection = crate::database::load_materialized_session(session_id)?
+                            .context("mirror session projection is missing")?;
+                        ensure!(projection.applied_event_ordinal >= fields.ordinal,
+                            "mirror projection does not cover worker fields");
+                        super::resume::validate_mirror_git_preflight(&directory, &manifest)?;
+                        Ok(())
+                    };
+                    validate().context("suspend recovery copy is incomplete; resume the session or destroy it explicitly")?;
+                }
+                if mirror.generation > generation {
+                    generation = mirror.generation;
+                    crate::database::record_suspend_generation(session_id, generation)?;
+                }
+            } else if current.as_ref().is_none_or(|mirror| mirror.generation != generation) {
+                drop(sync_exclusion);
+                let previous = self.state.sessions[session_id].clone();
+                let error = anyhow::anyhow!("suspend recovery copy changed before teardown");
+                let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
+                if attempt.accepted() {
+                    return Err(self.restart_after_refused_origin_delta(
+                        admission, session_id, executor, Some(manager), &attempt, &previous, error,
+                    ).await);
+                }
+                let record = self.state.sessions.get_mut(session_id).unwrap();
+                apply_close_checkpoint_failure(record, &previous, &error, now(), None);
+                return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
+            }
+            if let Some(before_close) = before_close {
+                before_close.await?;
+            }
+            return self.destroy_after_verified_generation(
+                session_id, generation, executor, settlement, &sync_exclusion,
+            ).context(LifecycleFailureReason::Cleanup);
+        }
         if state == SessionState::Destroying {
             let verified = verified.context("destroying session has no verified checkpoint")?;
             if let Some(before_close) = before_close {
@@ -2990,10 +3039,41 @@ impl Controller {
         })
     }
 
+    fn destroy_after_verified_generation(
+        &mut self,
+        session_id: &str,
+        generation: i64,
+        executor: &(impl CommandExecutor + Sync),
+        settlement: SuspendSettlement,
+        _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    ) -> Result<bool> {
+        self.destroy_after_verified_source_with(
+            session_id,
+            VerifiedSuspendSource::Mirror(generation),
+            executor,
+            |record| settlement.with_checkpoint(record),
+        )
+    }
+
     pub fn destroy_after_verified_checkpoint_with(
         &mut self,
         session_id: &str,
         verified: &CheckpointMetadata,
+        executor: &(impl CommandExecutor + Sync),
+        persist: impl Fn(&SessionRecord) -> Result<()>,
+    ) -> Result<bool> {
+        self.destroy_after_verified_source_with(
+            session_id,
+            VerifiedSuspendSource::Archive(verified),
+            executor,
+            persist,
+        )
+    }
+
+    fn destroy_after_verified_source_with(
+        &mut self,
+        session_id: &str,
+        verified: VerifiedSuspendSource<'_>,
         executor: &(impl CommandExecutor + Sync),
         persist: impl Fn(&SessionRecord) -> Result<()>,
     ) -> Result<bool> {
@@ -3015,10 +3095,24 @@ impl Controller {
                     ),
                     "refusing to destroy session {session_id}: it is not closing or destroying"
                 );
-                ensure!(
-                    session.checkpoint.as_deref() == Some(verified),
-                    "refusing to destroy session {session_id}: verified checkpoint gate is stale"
-                );
+                match verified {
+                    VerifiedSuspendSource::Archive(checkpoint) => ensure!(
+                        session.checkpoint.as_deref() == Some(checkpoint),
+                        "refusing to destroy session {session_id}: verified checkpoint gate is stale"
+                    ),
+                    VerifiedSuspendSource::Mirror(generation) => {
+                        ensure!(
+                            crate::database::load_suspend_generation(session_id)?
+                                == Some(generation),
+                            "refusing to destroy session {session_id}: suspend generation intent is stale"
+                        );
+                        ensure!(
+                            crate::database::load_published_generation(session_id)?
+                                .is_some_and(|mirror| mirror.generation == generation),
+                            "refusing to destroy session {session_id}: suspend generation is no longer published"
+                        );
+                    }
+                }
                 if session.state == SessionState::Closing {
                     let record = self.state.sessions.get_mut(session_id).unwrap();
                     record.state = SessionState::Destroying;
@@ -3041,7 +3135,9 @@ impl Controller {
                     .clone();
                 {
                     let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-                    verify_installed_checkpoint_gate(session_id, verified)?;
+                    if let VerifiedSuspendSource::Archive(checkpoint) = verified {
+                        verify_installed_checkpoint_gate(session_id, checkpoint)?;
+                    }
                 }
                 let owns_environment = self
                     .state
@@ -3052,7 +3148,16 @@ impl Controller {
                     &self.config,
                     executor,
                     owns_environment,
-                    super::worktree::clone_retirement_prerequisite_for_checkpoint(verified),
+                    match verified {
+                        VerifiedSuspendSource::Archive(checkpoint) => {
+                            super::worktree::clone_retirement_prerequisite_for_checkpoint(
+                                checkpoint,
+                            )
+                        }
+                        VerifiedSuspendSource::Mirror(_) => {
+                            super::worktree::CloneRetirementPrerequisite::None
+                        }
+                    },
                 )?;
                 let record = self.state.sessions.get_mut(session_id).unwrap();
                 record.state = SessionState::Stopped;
@@ -3905,6 +4010,12 @@ impl Controller {
             _ => Ok(()),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum VerifiedSuspendSource<'a> {
+    Archive(&'a CheckpointMetadata),
+    Mirror(i64),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

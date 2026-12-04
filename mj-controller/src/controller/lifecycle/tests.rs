@@ -3714,6 +3714,201 @@ fn suspend_without_checkpoint_requires_confirmation_for_corrupt_mirror() {
     });
 }
 
+#[test]
+fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
+    if !in_isolated_store("lifecycle_refuses_to_destroy_from_replaced_suspend_generation") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "stale-suspend-generation";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Closing;
+    let mut controller = Controller {
+        config: Config::default(),
+        state: State {
+            sessions: [(id.into(), session)].into_iter().collect(),
+            ..State::default()
+        },
+    };
+    persist_controller_fixture(&mut controller);
+    crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
+    crate::database::record_suspend_generation(id, 1).unwrap();
+    crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
+    crate::controller::test_support::worker_test_scope(id, || {
+        let owner = crate::worker_lifecycle::require(id).unwrap();
+        let guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
+        let error = controller
+            .destroy_after_verified_generation(
+                id,
+                1,
+                &ProcessExecutor,
+                SuspendSettlement::Suspend,
+                &guard,
+            )
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("no longer published"));
+    });
+    assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+    assert!(
+        !crate::database::load_published_generation(id)
+            .unwrap()
+            .unwrap()
+            .is_sealed
+    );
+}
+
+#[tokio::test]
+async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
+    if !in_isolated_store("lifecycle_keeps_destroying_when_newer_generation_is_unusable") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "recover-suspend-unusable";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Closing;
+    session.project_directory = Some("/project".into());
+    let mut controller = Controller {
+        config: Config::default(),
+        state: State {
+            sessions: [(id.into(), session)].into_iter().collect(),
+            ..State::default()
+        },
+    };
+    persist_controller_fixture(&mut controller);
+    crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
+    crate::database::record_suspend_generation(id, 1).unwrap();
+    controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
+    crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
+    crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
+    let manager = crate::session_manager::spawn_session_manager().unwrap();
+    let admission = crate::controller::test_support::session_admission(id);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            id,
+            &ProcessExecutor,
+            &manager.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("resume the session or destroy it explicitly"));
+    assert_eq!(
+        controller.state.sessions[id].state,
+        SessionState::Destroying
+    );
+    assert_eq!(
+        crate::database::load_suspend_generation(id).unwrap(),
+        Some(1)
+    );
+    manager.shutdown.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generation() {
+    if !in_isolated_store(
+        "lifecycle_recovers_published_suspend_and_seals_newer_destroying_generation",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    use sha2::Digest;
+    let fields = mj_core::relay::SyncWorkerFields {
+        ordinal: 0,
+        assessment_state: None,
+        notification_stack: None,
+        mailbox: mj_core::relay::CheckpointMailboxRead {
+            mailbox: Default::default(),
+            wake_prompts: Default::default(),
+        },
+        native_use_evidence: None,
+        pending_prompt_context: None,
+    };
+    let fields = serde_json::to_vec(&fields).unwrap();
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files: vec![mj_checkpoint::mirror::ManifestFile {
+            path: "fields.json".into(),
+            sync_type: mj_core::relay::SyncType::WholeFile,
+            inode: None,
+            storage: "fields.json".into(),
+            len: fields.len() as u64,
+            sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&fields))),
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        }],
+        repositories_covered: Vec::new(),
+        primary_repository: None,
+        worker_fields_ordinal: 0,
+        trigger: "suspend".into(),
+        git: mj_core::relay::GitCapture::Borrowed,
+        git_ordinal: None,
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        git_notices: Vec::new(),
+    };
+    let manifest = serde_json::to_string(&manifest).unwrap();
+    let manager = crate::session_manager::spawn_session_manager().unwrap();
+    for (id, newer) in [
+        ("recover-suspend-final", false),
+        ("recover-suspend-newer", true),
+    ] {
+        let mut session = checkpoint_test_session(id);
+        session.state = SessionState::Closing;
+        session.target = None;
+        session.project_directory = Some("/project".into());
+        let mut controller = Controller {
+            config: Config::default(),
+            state: State {
+                sessions: [(id.into(), session)].into_iter().collect(),
+                ..State::default()
+            },
+        };
+        persist_controller_fixture(&mut controller);
+        controller
+            .state
+            .environment_owners
+            .insert(id.into(), id.into());
+        let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(id, "");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("fields.json"), &fields).unwrap();
+        crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
+            .unwrap();
+        crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
+        crate::database::record_suspend_generation(id, 1).unwrap();
+        if newer {
+            controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
+            crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
+            crate::database::publish_generation(id, 2, 1, "second", &manifest).unwrap();
+        }
+        let admission = crate::controller::test_support::session_admission(id);
+        controller
+            .recover_interrupted_close_managed(
+                &admission,
+                id,
+                &ProcessExecutor,
+                &manager.control,
+                &mj_core::suspend_consent::SuspendConsent::default(),
+                None,
+                SuspendSettlement::Suspend,
+            )
+            .await
+            .unwrap();
+        let mirror = crate::database::load_published_generation(id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(mirror.generation, if newer { 2 } else { 1 });
+        assert!(mirror.is_sealed);
+        assert_eq!(controller.state.sessions[id].state, SessionState::Stopped);
+        assert_eq!(crate::database::load_suspend_generation(id).unwrap(), None);
+    }
+    manager.shutdown.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 #[cfg_attr(
     windows,

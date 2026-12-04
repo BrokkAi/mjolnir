@@ -42,12 +42,10 @@ pub(super) fn restore_queue(
     dropped_wakes
 }
 
-/// The caller holds the session sync slot and lifecycle admission throughout restore.
-pub fn prepare_mirror_canonical(
-    session_id: &str,
+pub(in crate::controller) fn read_mirror_worker_fields(
     session_dir: &Path,
     manifest: &mj_checkpoint::mirror::Manifest,
-) -> Result<MirrorCanonical> {
+) -> Result<SyncWorkerFields> {
     let file = manifest
         .files
         .iter()
@@ -61,6 +59,16 @@ pub fn prepare_mirror_canonical(
         fields.ordinal == manifest.worker_fields_ordinal,
         "mirror worker fields ordinal differs from manifest"
     );
+    Ok(fields)
+}
+
+/// The caller holds the session sync slot and lifecycle admission throughout restore.
+pub fn prepare_mirror_canonical(
+    session_id: &str,
+    session_dir: &Path,
+    manifest: &mj_checkpoint::mirror::Manifest,
+) -> Result<MirrorCanonical> {
+    let fields = read_mirror_worker_fields(session_dir, manifest)?;
     let mut projection = crate::database::load_materialized_session(session_id)?
         .context("mirror session projection is missing")?;
     let evidence_downgraded = projection.applied_event_ordinal > fields.ordinal;

@@ -121,7 +121,7 @@ impl RestoreSourceId {
     }
 }
 
-fn mirror_missing_repositories(
+pub(super) fn mirror_missing_repositories(
     session: &SessionRecord,
     config: &Config,
     mirror: &crate::database::SessionMirrorRecord,
@@ -313,7 +313,7 @@ pub fn move_recovery_source(
     Ok(MoveRecoverySource { notice })
 }
 
-fn validate_mirror_git_preflight(
+pub(super) fn validate_mirror_git_preflight(
     session_dir: &std::path::Path,
     manifest: &mj_checkpoint::mirror::Manifest,
 ) -> Result<()> {

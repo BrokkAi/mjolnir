@@ -84,6 +84,35 @@ pub fn seal_published_generation(
     Ok(tx.execute("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", params![session_id, generation])? != 0)
 }
 
+/// Persist the final publication identity only while this session is closing.
+pub fn record_suspend_generation(session_id: &str, generation: i64) -> Result<()> {
+    let session_id = session_id.to_owned();
+    submit_database_write("record suspend generation", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT INTO session_suspend_generations (session_id, generation) SELECT s.session_id, m.generation FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation",
+            params![session_id, generation],
+        )?;
+        ensure!(
+            changed == 1,
+            "suspend generation is no longer published or session is not closing"
+        );
+        tx.commit()?;
+        Ok(())
+    })
+}
+
+pub fn load_suspend_generation(session_id: &str) -> Result<Option<i64>> {
+    let connection = open_reader(&database_path())?;
+    Ok(connection
+        .query_row(
+            "SELECT generation FROM session_suspend_generations WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub fn load_published_generation(session_id: &str) -> Result<Option<SessionMirrorRecord>> {
     let connection = open_reader(&database_path())?;
     Ok(connection.query_row("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", [session_id], |row| Ok(SessionMirrorRecord { session_id: row.get(0)?, generation: row.get(1)?, capture_ordinal: row.get(2)?, published_at: row.get(3)?, build_dir: row.get(4)?, manifest_json: row.get(5)?, is_sealed: row.get(6)? })).optional()?)
