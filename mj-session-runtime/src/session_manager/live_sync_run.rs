@@ -88,7 +88,29 @@ pub async fn run_live_sync(
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
 ) -> Result<FinalSyncReceipt> {
-    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None).await
+    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None, None).await
+}
+
+pub(crate) type ProjectionRequest = (u64, oneshot::Sender<Result<()>>);
+
+pub(crate) async fn run_final_live_sync(
+    target: &RelaySessionTarget,
+    guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    trigger: String,
+    cancel: CancellationToken,
+    repositories: Vec<mj_core::relay::SyncRepository>,
+    projection: mpsc::UnboundedSender<ProjectionRequest>,
+) -> Result<FinalSyncReceipt> {
+    run_live_sync_inner(
+        target,
+        guard,
+        trigger,
+        cancel,
+        repositories,
+        Some(projection),
+        None,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -109,6 +131,7 @@ pub(crate) async fn run_live_sync_measured(
                     trigger,
                     cancel,
                     Vec::new(),
+                    None,
                     Some(&mut measurement),
                 )
                 .await?;
@@ -130,6 +153,7 @@ async fn run_live_sync_inner(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
+    projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
 ) -> Result<FinalSyncReceipt> {
@@ -254,6 +278,14 @@ async fn run_live_sync_inner(
         }
         if cancel.is_cancelled() {
             bail!("live sync cancelled");
+        }
+        if let Some(projection) = projection {
+            let (reply, applied) = oneshot::channel();
+            projection.send((worker_fields_ordinal, reply)).map_err(|_| anyhow::anyhow!("session actor stopped before projection rendezvous"))?;
+            tokio::select! {
+                () = cancel.cancelled() => bail!("live sync cancelled while waiting for projection"),
+                result = applied => result.context("session actor dropped projection rendezvous")??,
+            }
         }
         let build_name = built
             .build_dir

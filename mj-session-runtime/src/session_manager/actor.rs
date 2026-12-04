@@ -445,12 +445,14 @@ async fn run_session_actor_inner(
     let mut final_pending: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
     let mut final_active: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
     let mut live_result = None;
+    let (projection_tx, mut projection_rx) = mpsc::unbounded_channel();
     let live_last_error = Arc::new(Mutex::new(None));
     enum Event {
         Returned(Option<Box<ReturnedConnection>>),
         Reviewer(Option<std::result::Result<(), tokio::task::JoinError>>),
         Memory(std::result::Result<(), tokio::task::JoinError>),
         MemoryReady,
+        Projection(super::live_sync_run::ProjectionRequest),
         Tick,
         ConnectionActivity(ConnectionActivity),
         Policy,
@@ -502,6 +504,7 @@ async fn run_session_actor_inner(
             live_pending = None;
         }
         let (result_tx, result_rx) = oneshot::channel();
+        let projection = (!final_pending.is_empty()).then(|| projection_tx.clone());
         schedule_live_sync(
             (
                 &target,
@@ -519,14 +522,26 @@ async fn run_session_actor_inner(
                         .context("live sync repository provider is unavailable")?;
                     let repositories =
                         mj_core::runtime::spawn_blocking(move || provider(&id)).await??;
-                    super::live_sync_run::run_live_sync(
-                        &target,
-                        &guard,
-                        trigger.into(),
-                        cancel,
-                        repositories,
-                    )
-                    .await
+                    if let Some(projection) = projection {
+                        super::live_sync_run::run_final_live_sync(
+                            &target,
+                            &guard,
+                            trigger.into(),
+                            cancel,
+                            repositories,
+                            projection,
+                        )
+                        .await
+                    } else {
+                        super::live_sync_run::run_live_sync(
+                            &target,
+                            &guard,
+                            trigger.into(),
+                            cancel,
+                            repositories,
+                        )
+                        .await
+                    }
                 }
                 .await;
                 let logged = result
@@ -578,6 +593,7 @@ async fn run_session_actor_inner(
                 tokio::select! {
                     completed = reviewer_tasks.join_next(), if !reviewer_tasks.is_empty() => Event::Reviewer(completed),
                     completed = async { memory_task.as_mut().expect("memory task exists").await }, if memory_task.is_some() => Event::Memory(completed),
+                    Some(request) = projection_rx.recv() => Event::Projection(request),
                     () = memory_slot.wait_available(), if (memory_pending || live_pending.is_some()) && memory_task.is_none() && connection.is_some() => Event::MemoryReady,
                     // A definitive missing target has no relay to poll.
                     // A changed recovery plan clears the error and retries;
@@ -615,6 +631,29 @@ async fn run_session_actor_inner(
             } => event,
         };
         match event {
+            Event::Projection((ordinal, reply)) => {
+                let result = async {
+                    ensure!(
+                        !lifecycle.is_leased(),
+                        "session connection is leased during final live sync"
+                    );
+                    let connection = connection
+                        .as_mut()
+                        .context("session connection is unavailable during final live sync")?;
+                    connection
+                        .sync_in_place()
+                        .await
+                        .context("catch up projection for final live sync")?;
+                    ensure!(
+                        connection.materialized.applied_event_ordinal >= ordinal,
+                        "projection reached ordinal {} but final live sync requires {ordinal}",
+                        connection.materialized.applied_event_ordinal
+                    );
+                    Ok(())
+                }
+                .await;
+                let _ = reply.send(result);
+            }
             Event::ConnectionActivity(ConnectionActivity::RelayChanged { guardian, refs }) => {
                 if refs && final_pending.is_empty() {
                     live_pending = Some("refs_changed");

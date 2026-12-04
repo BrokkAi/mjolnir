@@ -7389,6 +7389,49 @@ while True:
     })
     .await
     .unwrap();
+    {
+        // A failed projection rendezvous must leave the published generation alone.
+        let before = crate::database::load_published_generation(SESSION_ID)
+            .unwrap()
+            .unwrap()
+            .generation;
+        let (projection, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let final_run = crate::session_manager::live_sync_run::run_final_live_sync(
+            &target,
+            &guard,
+            "projection-test".into(),
+            tokio_util::sync::CancellationToken::new(),
+            vec![],
+            projection,
+        );
+        tokio::pin!(final_run);
+        let (ordinal, reply) = tokio::select! {
+            request = requests.recv() => request.unwrap(),
+            result = &mut final_run => panic!("published before projection rendezvous: {result:?}"),
+        };
+        assert!(ordinal > 0);
+        assert_eq!(
+            crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap()
+                .generation,
+            before
+        );
+        reply
+            .send(Err(anyhow::anyhow!(
+                "projection cannot reach required ordinal"
+            )))
+            .unwrap();
+        let error = final_run.await.unwrap_err();
+        assert!(format!("{error:#}").contains("projection cannot reach required ordinal"));
+        assert_eq!(
+            crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap()
+                .generation,
+            before
+        );
+    }
     drop(guard);
     // Hold the actor's sync slot until its final request has been processed.
     use crate::session_manager::test_internals::ActorCommand;
