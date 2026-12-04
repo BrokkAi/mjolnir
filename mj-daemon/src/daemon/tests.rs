@@ -11450,6 +11450,24 @@ async fn a_failed_final_sync_reports_the_stopped_borrowed_sub_agent() {
     let _writer = mj_controller::database::install_isolated_test_writer();
     let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Missing).await;
 
+    let owned_id = "44444444444444444444444444444444";
+    let workspace_id = parent
+        .state
+        .session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .workspace_id;
+    let owned = runtime_test_session(owned_id, &workspace_id, SessionState::Running);
+    mj_controller::database::register_subagent_with_startup(
+        &owned,
+        &runtime_test_subagent(owned_id, LATCH_RELAY_SESSION),
+        vec![],
+        None,
+        None,
+        true,
+    )
+    .unwrap();
+    parent.state.reload_controller().await.unwrap();
+
     let closed_id = "closed-borrower";
     let workspace = &parent
         .state
@@ -11480,6 +11498,14 @@ async fn a_failed_final_sync_reports_the_stopped_borrowed_sub_agent() {
     assert!(data.join("tool-details/closed-borrower.mjtd").exists());
     let record = &stored.sessions[LATCH_RELAY_SESSION];
     assert_eq!(record.state, SessionState::Running, "{record:?}");
+    // Hard-won: 884920a1b: final sync failure suspended the independent child first.
+    assert_eq!(stored.sessions[owned_id].state, SessionState::Running);
+    assert!(
+        !mj_controller::database::load_subagent(owned_id)
+            .unwrap()
+            .unwrap()
+            .resume_with_parent
+    );
     assert!(!stored.sessions.contains_key(WORKING_CHILD));
     assert!(!stored.subagents.contains_key(WORKING_CHILD));
     assert!(
@@ -19328,6 +19354,56 @@ async fn archive_refuses_parent_with_live_or_resume_eligible_owned_child() {
     );
 }
 
+// A parent-invoked suspension does not cascade to the child's owned children.
+#[cfg(unix)]
+#[tokio::test]
+async fn parent_invoked_suspend_leaves_owned_grandchildren_running() {
+    const NAME: &str = "parent_invoked_suspend_leaves_owned_grandchildren_running";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Cascade scope").unwrap();
+    let parent = runtime_test_session("parent", &workspace.id, SessionState::Running);
+    mj_controller::database::save_session(&parent).unwrap();
+    for (id, parent_id) in [("child", "parent"), ("grandchild", "child")] {
+        let mut child = runtime_test_session(id, &workspace.id, SessionState::Running);
+        child.target = None;
+        let mut relation = runtime_test_subagent(id, parent_id);
+        relation.orchestrator = id == "child";
+        mj_controller::database::register_subagent_with_startup(
+            &child,
+            &relation,
+            vec![],
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    }
+    let state = test_runtime_state_loading_the_store();
+    let started = state
+        .start_suspend_session_origin(
+            "child".into(),
+            Default::default(),
+            LifecycleControl::default(),
+            super::close::SuspendInvocation::Parent,
+        )
+        .await
+        .unwrap();
+    RuntimeState::wait_lifecycle_result(started.result)
+        .await
+        .unwrap();
+    assert_eq!(
+        mj_controller::database::load_session_state("child").unwrap(),
+        Some(SessionState::Stopped)
+    );
+    assert_eq!(
+        mj_controller::database::load_session_state("grandchild").unwrap(),
+        Some(SessionState::Running)
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn interrupted_parent_suspend_recovery_cascades_to_owned_children_and_keeps_resume_flag() {
@@ -19759,7 +19835,7 @@ async fn retired_harness_child_is_stopped_before_its_parent_suspends() {
             .is_none()
     );
     state
-        .stop_subagents_before_close(&parent.id, None)
+        .stop_subagents_before_close(&parent.id, None, false)
         .await
         .unwrap();
 
@@ -19861,7 +19937,7 @@ async fn retired_harness_stop_keeps_independent_descendants() {
 
         let state = test_runtime_state_loading_the_store();
         state
-            .stop_subagents_before_close(&sibling.id, None)
+            .stop_subagents_before_close(&sibling.id, None, false)
             .await
             .unwrap();
         assert!(!stopped_marker(&child.id).exists());
@@ -19882,7 +19958,7 @@ async fn retired_harness_stop_keeps_independent_descendants() {
         );
 
         state
-            .stop_subagents_before_close(&parent.id, None)
+            .stop_subagents_before_close(&parent.id, None, false)
             .await
             .unwrap();
 

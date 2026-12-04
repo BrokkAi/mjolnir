@@ -605,69 +605,13 @@ impl RuntimeState {
                             }
                         };
                         accepted.send_replace(Some(Ok(())));
-                        let children = if matches!(
-                            invocation,
-                            SuspendInvocation::Standalone | SuspendInvocation::Recovery
-                        ) {
-                            let id = session_id.clone();
-                            blocking(move || {
-                                Ok(Controller::load()?.state.suspendable_owned_child_ids(&id))
-                            })
-                            .await?
-                        } else {
-                            Vec::new()
-                        };
-                        if !children.is_empty() {
-                            let executor = DaemonStageReportingExecutor::new(
-                                control.executor(),
-                                state.clone(),
-                                session_id.clone(),
-                            );
-                            executor.begin_resumable_work()?;
-                            let failures = super::close_workspace::pmap_sessions(
-                                children,
-                                |child_id| {
-                                    let state = state.clone();
-                                    async move {
-                                        let consent = mj_core::suspend_consent::SuspendConsent {
-                                            discard_untracked:
-                                                mj_core::suspend_consent::UntrackedConsent::Any,
-                                            ..Default::default()
-                                        };
-                                        let started = state
-                                            .start_suspend_session_origin(
-                                                child_id,
-                                                consent,
-                                                LifecycleControl::default(),
-                                                SuspendInvocation::Parent,
-                                            )
-                                            .await?;
-                                        Self::wait_lifecycle_result(started.result).await?;
-                                        Ok(())
-                                    }
-                                },
-                                || {},
-                                std::future::pending(),
-                            )
-                            .await;
-                            executor
-                                .end_resumable_work("continue parent suspend after children")?;
-                            if !failures.is_empty() {
-                                state.push_public_notice(
-                                    &session_id,
-                                    format!(
-                                        "Some child sessions could not suspend. {}",
-                                        failures.join("; ")
-                                    ),
-                                );
-                            }
-                        }
                         let outcome = Box::pin(state.suspend_admitted(
                             &session_admission,
                             session_id.clone(),
                             control,
                             consent,
                             Some(accepted_record),
+                            matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::Recovery),
                         ))
                         .await;
                         if invocation == SuspendInvocation::Parent {
@@ -868,6 +812,49 @@ impl RuntimeState {
         })
     }
 
+    /// Suspend independently owned children after the parent has a verified checkpoint.
+    async fn suspend_owned_children(self: &Arc<Self>, session_id: &str) -> Result<()> {
+        let id = session_id.to_owned();
+        let children =
+            blocking(move || Ok(Controller::load()?.state.suspendable_owned_child_ids(&id)))
+                .await?;
+        let failures = super::close_workspace::pmap_sessions(
+            children,
+            |child_id| {
+                let state = self.clone();
+                async move {
+                    let consent = mj_core::suspend_consent::SuspendConsent {
+                        discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
+                        ..Default::default()
+                    };
+                    let started = state
+                        .start_suspend_session_origin(
+                            child_id,
+                            consent,
+                            LifecycleControl::default(),
+                            SuspendInvocation::Parent,
+                        )
+                        .await?;
+                    Self::wait_lifecycle_result(started.result).await?;
+                    Ok(())
+                }
+            },
+            || {},
+            std::future::pending(),
+        )
+        .await;
+        if !failures.is_empty() {
+            self.push_public_notice(
+                session_id,
+                format!(
+                    "Some child sessions could not suspend. {}",
+                    failures.join("; ")
+                ),
+            );
+        }
+        Ok(())
+    }
+
     /// [`Self::stop_borrowed_workers`] as the step a close runs once the
     /// parent's checkpoint is verified. With `commit`, the close first commits
     /// through its lifecycle control (see [`Self::commit_close`]).
@@ -875,12 +862,24 @@ impl RuntimeState {
         self: &Arc<Self>,
         parent_session_id: &str,
         commit: Option<LifecycleControl>,
+        cascade_owned: bool,
     ) -> BeforeClose {
         let state = Arc::clone(self);
         let parent_session_id = parent_session_id.to_owned();
         Box::pin(async move {
             if let Some(control) = commit {
                 Self::commit_close(&control)?;
+                if cascade_owned {
+                    let executor = DaemonStageReportingExecutor::new(
+                        control.executor(),
+                        state.clone(),
+                        parent_session_id.clone(),
+                    );
+                    executor.begin_resumable_work()?;
+                    let result = state.suspend_owned_children(&parent_session_id).await;
+                    executor.end_resumable_work("continue parent suspend after children")?;
+                    result?;
+                }
             }
             state.stop_borrowed_workers(&parent_session_id).await
         })
@@ -1138,6 +1137,7 @@ impl RuntimeState {
                             control,
                             mj_core::suspend_consent::SuspendConsent::default(),
                             None,
+                            false,
                         )
                         .await
                 },
@@ -1159,6 +1159,7 @@ impl RuntimeState {
         control: LifecycleControl,
         consent: mj_core::suspend_consent::SuspendConsent,
         accepted_record: Option<SessionRecord>,
+        cascade_owned: bool,
     ) -> Result<DaemonLifecycleResult> {
         let mut controller = mj_core::runtime::spawn_blocking(Controller::load)
             .await
@@ -1173,6 +1174,7 @@ impl RuntimeState {
                 &executor,
                 &consent,
                 Some(&control),
+                cascade_owned,
             )
             .await;
         if result.is_err()
@@ -1214,6 +1216,7 @@ impl RuntimeState {
         executor: &(impl CommandExecutor + Sync),
         consent: &mj_core::suspend_consent::SuspendConsent,
         commit: Option<&LifecycleControl>,
+        cascade_owned: bool,
     ) -> Result<DaemonLifecycleResult> {
         use mj_controller::controller::lifecycle::SuspendSettlement;
         let settlement = if commit.is_some() {
@@ -1226,7 +1229,7 @@ impl RuntimeState {
             session_id,
             executor,
             &self.session_manager,
-            Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+            Some(self.stop_subagents_before_close(session_id, commit.cloned(), cascade_owned)),
             settlement,
         ))
         .await?
@@ -1244,10 +1247,8 @@ impl RuntimeState {
             .context("session has no environment binding")?;
         let route = close_route(session, owns_environment);
         if matches!(route, CloseRoute::Done | CloseRoute::DeferredCleanup) {
-            if let Some(control) = commit {
-                Self::commit_close(control)?;
-            }
-            self.stop_borrowed_workers(session_id).await?;
+            self.stop_subagents_before_close(session_id, commit.cloned(), cascade_owned)
+                .await?;
             if settlement == SuspendSettlement::Suspend {
                 let id = session_id.to_owned();
                 blocking(move || mj_controller::database::settle_stopped_suspend(&id)).await?;
@@ -1265,7 +1266,11 @@ impl RuntimeState {
                     session_id,
                     executor,
                     Some(&self.session_manager),
-                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    Some(self.stop_subagents_before_close(
+                        session_id,
+                        commit.cloned(),
+                        cascade_owned,
+                    )),
                 ))
                 .await?
             }
@@ -1278,7 +1283,11 @@ impl RuntimeState {
                     executor,
                     &self.session_manager,
                     consent,
-                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    Some(self.stop_subagents_before_close(
+                        session_id,
+                        commit.cloned(),
+                        cascade_owned,
+                    )),
                     settlement,
                 ))
                 .await?
@@ -1290,10 +1299,8 @@ impl RuntimeState {
             // genuinely provisioning is not caught here.
             CloseRoute::SettleWithoutCheckpoint => {
                 // No checkpoint can fail after the sub-agents stop.
-                if let Some(control) = commit {
-                    Self::commit_close(control)?;
-                }
-                self.stop_borrowed_workers(session_id).await?;
+                self.stop_subagents_before_close(session_id, commit.cloned(), cascade_owned)
+                    .await?;
                 let sync_exclusion = self.session_manager.hold_live_sync(session_id).await?;
                 let outcome = controller.stop_without_checkpoint(
                     session_id,
@@ -1315,7 +1322,11 @@ impl RuntimeState {
                     executor,
                     &self.session_manager,
                     consent,
-                    Some(self.stop_subagents_before_close(session_id, commit.cloned())),
+                    Some(self.stop_subagents_before_close(
+                        session_id,
+                        commit.cloned(),
+                        cascade_owned,
+                    )),
                     settlement,
                 ))
                 .await?
