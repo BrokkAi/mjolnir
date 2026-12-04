@@ -1533,6 +1533,11 @@ func SanitizeTerminalText(text string) string {
 	return sanitized.String()
 }
 
+// SanitizeTerminalLine sanitizes terminal text for a single-line display.
+func SanitizeTerminalLine(text string) string {
+	return strings.Join(strings.Fields(SanitizeTerminalText(text)), " ")
+}
+
 // consumeEscapeBody consumes one escape sequence's body, after its
 // introducing ESC, from chars starting at index i. It returns the next index
 // and whether the body ended at another ESC, which introduces the next
