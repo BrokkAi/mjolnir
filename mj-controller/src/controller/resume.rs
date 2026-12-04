@@ -148,6 +148,9 @@ pub(super) fn mirror_missing_repositories(
     mirror: &crate::database::SessionMirrorRecord,
 ) -> Result<Vec<String>> {
     let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
+    if manifest.history_only {
+        return Ok(Vec::new());
+    }
     let bundle = session.project_bundle(config);
     let primary = manifest
         .primary_repository
@@ -313,6 +316,14 @@ fn verify_published_mirror_scope(
     let mut manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&generation.manifest_json)
             .context("decode published mirror manifest")?;
+    ensure!(
+        !manifest.history_only
+            || !manifest
+                .files
+                .iter()
+                .any(|file| file.path.starts_with("git/")),
+        "history-only mirror contains Git data"
+    );
     if scope == RestoreScope::GitOnly {
         manifest.files.retain(|file| file.path.starts_with("git/"));
     }
@@ -919,6 +930,57 @@ impl Controller {
                 )
             {
                 let primary = manifest.primary_repository.as_deref().unwrap_or("");
+                if manifest.history_only {
+                    let conversion = if plan == ResumePlan::NeedsDaemonDecision {
+                        super::worktree::plan_raw_history_only_mirror(
+                            session,
+                            &self.config,
+                            executor,
+                        )?
+                    } else {
+                        super::worktree::plan_raw_to_workspace_for_session(
+                            session,
+                            &checkout,
+                            &self.config,
+                            executor,
+                        )?
+                    };
+                    let workspace = match session.container_workspace.clone() {
+                        Some(workspace) => workspace,
+                        None => mj_core::targets::new_container_workspace(&session.id)?,
+                    };
+                    let generation = match &source {
+                        RestoreSource::Mirror(generation) => generation,
+                        _ => unreachable!(),
+                    };
+                    let preview = mj_core::state::RawConversionPreview {
+                        checkout: conversion.checkout,
+                        destination: target_path::join(&workspace, &conversion.destination),
+                        branch: Some("origin default branch".to_owned()),
+                        fetch_url: conversion.source.fetch_url,
+                        push_urls: conversion.source.push_urls,
+                        default_branch: "unknown".to_owned(),
+                        unpushed_commits: 0,
+                        staged_files: 0,
+                        unstaged_files: 0,
+                        untracked_files: 0,
+                        untracked_bytes: 0,
+                        host_checkout_retained: false,
+                        capture_description: Some(format!(
+                            "History-only mirror from {}. {} The session will start from the origin's default branch.",
+                            generation.published_at,
+                            if plan == ResumePlan::NeedsDaemonDecision {
+                                "The original checkout was lost with its host; its local changes cannot be recovered."
+                            } else {
+                                "The checkout's Git changes were not captured in this recovery copy."
+                            }
+                        )),
+                    };
+                    return Ok(ResumeRepositorySourcePreflight::ConvertingRawCheckout {
+                        receipt,
+                        preview: Box::new(preview),
+                    });
+                }
                 if plan == ResumePlan::RawToWorkspace
                     && !manifest.files.iter().any(|file| {
                         mj_checkpoint::mirror::git_part(&file.path, primary)
@@ -3214,7 +3276,9 @@ impl Controller {
             target_id,
         )
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
-        let history_only_archive = archive_manifest
+        let marked_history_only = matches!(selected_source, RestoreSource::Mirror(_))
+            && selection.mirror.as_ref().is_some_and(|mirror| mirror.manifest().history_only);
+        let history_only_archive = marked_history_only || archive_manifest
             .repositories.iter().any(|repository| repository.metadata.review_refs_metadata_only)
             && archive_manifest.repositories.iter().all(|repository|
                 repository.metadata.review_refs_metadata_only || repository.metadata.plain_directory);
@@ -3234,9 +3298,10 @@ impl Controller {
             super::network_git::manifest_has_history_cutoff_origin_delta(archive_manifest)
                 && super::backend::session_history_cutoff(&previous)?.is_some();
         let origin_delta = manifest_uses_origin_delta(archive_manifest);
-        let lost_raw_history_only = loss.is_some() && is_attached_checkout
-            && plan == ResumePlan::RawToWorkspace && history_only_archive
-            && matches!(selected_source, RestoreSource::LegacyArchive(_));
+        let raw_history_only = is_attached_checkout && plan == ResumePlan::RawToWorkspace
+            && (marked_history_only || (loss.is_some() && history_only_archive
+                && matches!(selected_source, RestoreSource::LegacyArchive(_))));
+        let lost_raw_history_only = loss.is_some() && raw_history_only;
         if loss.is_some() && is_attached_checkout && plan == ResumePlan::RawToWorkspace
             && !origin_delta && !lost_raw_history_only {
             bail!("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.");
@@ -3329,6 +3394,7 @@ impl Controller {
         if !mj_core::config::is_bare_project_target(&target_template)
             && plan != ResumePlan::RawToWorkspace
             && !is_history_cutoff_origin_delta
+            && !marked_history_only
         {
             super::network_git::bundle_from_manifest_for_session(
                 archive_manifest,
@@ -3347,7 +3413,13 @@ impl Controller {
             ResumePlan::InPlace => None,
             ResumePlan::NeedsDaemonDecision => unreachable!("daemon decision resolved above"),
             ResumePlan::RawToWorkspace => Some(ResumeConversion::RawToWorkspace(Box::new(
-                if origin_delta || lost_raw_history_only {
+                if marked_history_only && raw_history_only {
+                    if loss.is_some() {
+                        super::worktree::plan_raw_history_only_mirror(&previous, &self.config, executor)
+                    } else {
+                        plan_raw_to_workspace_for_session(&previous, &checkout, &self.config, executor)
+                    }
+                } else if origin_delta || lost_raw_history_only {
                     plan_raw_to_workspace_from_origin_delta(
                         &previous,
                         archive_manifest,
@@ -3409,6 +3481,9 @@ impl Controller {
         if lost_raw_history_only {
             resume_notices.push("The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.".to_owned());
         }
+        if raw_history_only && !lost_raw_history_only {
+            resume_notices.push("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.".to_owned());
+        }
         if history_only_archive && !is_attached_checkout {
             resume_notices.push("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.".to_owned());
         }
@@ -3445,7 +3520,7 @@ impl Controller {
         // A retired checkout is recreated from the branch and archive below.
         if managed_checkout_present
             && !(origin_delta && plan == ResumePlan::RawToWorkspace)
-            && !lost_raw_history_only
+            && !raw_history_only
             && let Some(project_directory) = previous_project_directory.as_deref()
         {
             let checkout = self.state.checkout(session_id)?;
@@ -3891,7 +3966,7 @@ impl Controller {
                 .and_then(ResumeConversion::raw_to_workspace)
                 && !transferring_workspace
                 && !origin_delta
-                && !lost_raw_history_only
+                && !raw_history_only
                 && previous_managed_worktree.is_none()
             {
                 ensure!(
@@ -3937,7 +4012,7 @@ impl Controller {
             }
             let utility_handoff = {
                 let _provisioning = ResumePhaseTimer::new(session_id, "provision destination");
-                let move_manifest = (transferring_workspace || transient_archive.is_some()).then_some(archive_manifest);
+                let move_manifest = (transferring_workspace || transient_archive.is_some() && !marked_history_only).then_some(archive_manifest);
                 if let Some(config) = utility_config.as_ref() {
                     Some(
                         provision_with_cross_harness_handoff(
@@ -3972,7 +4047,7 @@ impl Controller {
                 self.state.sessions.get_mut(session_id).unwrap().checkpoint =
                     previous.checkpoint.clone();
             }
-            let restore_repositories = if lost_raw_history_only {
+            let restore_repositories = if marked_history_only || lost_raw_history_only {
                 false
             } else if origin_delta {
                 is_history_cutoff_origin_delta

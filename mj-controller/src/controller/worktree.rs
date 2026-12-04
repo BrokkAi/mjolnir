@@ -1218,6 +1218,62 @@ pub(super) fn plan_raw_to_workspace_from_metadata(
     })
 }
 
+/// Plan a fresh workspace from the recorded origin of a history-only mirror.
+pub(super) fn plan_raw_history_only_mirror(
+    session: &SessionRecord,
+    config: &Config,
+    executor: &impl CommandExecutor,
+) -> Result<RawToWorkspaceConversion> {
+    let bundle = session.project_bundle(config).context(
+        "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+    )?;
+    ensure!(
+        bundle.repositories.len() == 1,
+        "a raw checkout can only transition with a single-repository bundle"
+    );
+    let repository = bundle
+        .repositories
+        .iter()
+        .find(|repository| repository.id == bundle.primary_repo)
+        .context("accepted project primary repository is missing")?;
+    let source = if let Some(source) = session
+        .project
+        .as_ref()
+        .and_then(|project| project.network_sources.get(&repository.id))
+    {
+        source.clone()
+    } else if repository.github.is_some() {
+        mj_core::remote_git::resolve_repository(repository, executor)?
+    } else {
+        bail!(
+            "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+        );
+    };
+    ensure!(
+        !mj_checkpoint::archive::origin_contains_credentials(&source.fetch_url),
+        "recorded origin contains credentials"
+    );
+    let metadata = mj_core::archive::RepositoryMetadata {
+        id: repository.id.clone(),
+        relative_destination: repository.destination.clone(),
+        checkout_subdirectory: None,
+        origin: source.fetch_url,
+        push_urls: source.push_urls,
+        remote_workspace: false,
+        plain_directory: false,
+        base_commit: String::new(),
+        head_commit: String::new(),
+        branch: None,
+        review_refs_metadata_only: true,
+        review_baseline_ref: None,
+        saved_refs: Default::default(),
+        stash_stack: Vec::new(),
+        git_operation: None,
+        origin_delta: None,
+    };
+    plan_raw_to_workspace_from_metadata(session, &metadata, config, executor)
+}
+
 /// Resolve a raw session's accepted project and plan its checkout transition.
 /// Reads Git; changes neither the record nor configuration.
 pub(super) fn plan_raw_to_workspace_for_session(

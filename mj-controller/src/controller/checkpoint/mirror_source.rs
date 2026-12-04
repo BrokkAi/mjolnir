@@ -39,6 +39,9 @@ impl Controller {
                 .collect();
             (bundle.primary_repo.clone(), destinations)
         };
+        if manifest.history_only {
+            return Ok((primary, Vec::new()));
+        }
         let primary_missing = session
             .project_bundle(&self.config)
             .is_some_and(|bundle| missing.contains(&bundle.primary_repo));

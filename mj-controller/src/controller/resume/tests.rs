@@ -37,6 +37,7 @@ fn isolated_restore_source_test(name: &str) -> bool {
         name,
         "removed_raw_host_previews_the_selected_mirror_without_a_source_probe"
             | "lost_raw_legacy_archive_restores_history_on_fresh_origin"
+            | "a_local_checkout_resuming_into_a_container_preflights_its_conversion"
     ) {
         test.env(
             "MJ_WORKER_BINARY",
@@ -1020,7 +1021,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
         return;
     }
     let _writer = crate::database::install_isolated_test_writer();
-    for failed in [false, true] {
+    for failed in [true, false] {
         let (checkout, _remote_parent, remote) = checkout_with_network_remote();
         std::fs::write(checkout.path().join("untracked.txt"), "u".repeat(2048)).unwrap();
         let mut session = raw_session_on("local-bare", &checkout.path().to_string_lossy());
@@ -1086,7 +1087,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
             let mut files =
                 crate::controller::test_support::mirror_git_parts(&session_id, &["project"]);
             files.retain(|file| !file.path.starts_with("git/"));
-            let manifest = mj_checkpoint::mirror::Manifest {
+            let mut manifest = mj_checkpoint::mirror::Manifest {
                 files,
                 repositories_covered: vec![],
                 primary_repository: None,
@@ -1172,6 +1173,202 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
             assert!(
                 format!("{error:#}").contains("no captured Git"),
                 "{error:#}"
+            );
+
+            // A marker alone does not invent an origin or probe the lost path.
+            manifest.history_only = true;
+            crate::database::publish_generation(
+                &session_id,
+                2,
+                0,
+                "two",
+                &serde_json::to_string(&manifest).unwrap(),
+            )
+            .unwrap();
+            let error = controller
+                .preflight_resume_repository_sources_with_token(
+                    &session_id,
+                    "podman",
+                    None,
+                    &RefusingExecutor("unexpected source probe"),
+                )
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no recorded network origin"),
+                "{error:#}"
+            );
+
+            // The explicit marker changes a no-Git generation into a
+            // deliberate history-only recovery, using only recorded origin.
+            use sha2::Digest;
+            std::fs::write(checkout.path().join("nested/file.txt"), "lost edit\n").unwrap();
+            let fresh = tempfile::tempdir().unwrap();
+            let fresh_checkout = fresh.path().join("origin");
+            let clone = Command::new("git")
+                .arg("clone")
+                .arg(&executor.remote)
+                .arg(&fresh_checkout)
+                .output()
+                .unwrap();
+            assert!(
+                clone.status.success(),
+                "{}",
+                String::from_utf8_lossy(&clone.stderr)
+            );
+            assert_eq!(
+                std::fs::read_to_string(fresh_checkout.join("nested/file.txt")).unwrap(),
+                "base\n"
+            );
+            let mut project = crate::project_catalog::snapshot(
+                controller
+                    .config
+                    .bundles
+                    .get(&controller.state.sessions[&session_id].bundle_id)
+                    .unwrap(),
+                &executor,
+                false,
+            )
+            .unwrap();
+            project.network_sources.insert(
+                project.bundle.primary_repo.clone(),
+                mj_core::remote_git::NetworkGitSource {
+                    fetch_url: FIXTURE_FETCH_URL.into(),
+                    push_urls: vec![],
+                },
+            );
+            controller
+                .state
+                .sessions
+                .get_mut(&session_id)
+                .unwrap()
+                .project = Some(Arc::new(project));
+            crate::database::save_state(&controller.state).unwrap();
+            let root =
+                mj_core::config::DataLayout::current().session_mirror_build_dir(&session_id, "");
+            let bytes = b"{\"type\":\"session_meta\"}\n";
+            std::fs::write(root.join("history-native"), bytes).unwrap();
+            manifest.files.push(mj_checkpoint::mirror::ManifestFile {
+                path: "native/sessions/2026/08/09/rollout-native-session.jsonl".into(),
+                storage: "history-native".into(),
+                sync_type: mj_core::relay::SyncType::WholeFile,
+                inode: None,
+                len: bytes.len() as u64,
+                sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(bytes))),
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            });
+            manifest.history_only = true;
+            crate::database::publish_generation(
+                &session_id,
+                3,
+                0,
+                "three",
+                &serde_json::to_string(&manifest).unwrap(),
+            )
+            .unwrap();
+            let preview = controller
+                .preflight_resume_repository_sources_with_token(
+                    &session_id,
+                    "podman",
+                    None,
+                    &RefusingExecutor("unexpected source probe"),
+                )
+                .unwrap();
+            let ResumeRepositorySourcePreflight::ConvertingRawCheckout { preview, .. } = preview
+            else {
+                panic!("expected history-only preview")
+            };
+            assert!(
+                preview
+                    .capture_description
+                    .as_deref()
+                    .unwrap()
+                    .contains("local changes cannot be recovered")
+            );
+            let selected = select_restore_source(
+                &controller.state.sessions[&session_id],
+                &controller.config,
+                RestoreScope::FullRestore,
+            )
+            .unwrap();
+            assert!(selected.missing_repositories.is_empty());
+            let prepared =
+                crate::controller::test_support::worker_test_scope_async(&session_id, async {
+                    let owner = crate::worker_lifecycle::require(&session_id).unwrap();
+                    let (gate, _) = owner.admission().gate_and_session();
+                    let slot = gate.project_memory_sync_slot(&session_id);
+                    let guard = slot.checkpoint().await;
+                    controller
+                        .prepare_mirror_archive(
+                            &controller.state.sessions[&session_id],
+                            &selected,
+                            true,
+                            &guard,
+                        )
+                        .unwrap()
+                })
+                .await;
+            assert!(prepared.archive.manifest.repositories.is_empty());
+            let home = tempfile::tempdir().unwrap();
+            mj_checkpoint::checkpoint::restore_checkpoint(
+                &mj_checkpoint::checkpoint::CheckpointRestoreSpec {
+                    archive_path: prepared.archive.path.clone(),
+                    workspace_root: home.path().into(),
+                    report_root: None,
+                    relay_root: home.path().join("relay"),
+                    harness_home: home.path().join("native-home"),
+                    restore_repositories: false,
+                    restore_native: true,
+                    queue_policy: mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+                    primary_repository_root: None,
+                },
+                &SystemGit,
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read(
+                    home.path()
+                        .join("native-home/sessions/2026/08/09/rollout-native-session.jsonl")
+                )
+                .unwrap(),
+                bytes
+            );
+            let accepted = std::sync::atomic::AtomicBool::new(false);
+            let loss = match super::super::environment::classify_target_loss(
+                &controller,
+                &session_id,
+                &RefusingExecutor("unexpected source probe"),
+            )
+            .unwrap()
+            {
+                super::super::environment::TargetLossClassification::Lost(loss) => *loss,
+                other => panic!("expected lost host: {other:?}"),
+            };
+            let outcome = crate::controller::test_support::worker_test_scope_async(
+                &session_id,
+                controller.resume_session_with_confirmed_loss(
+                    &session_id,
+                    "codex",
+                    "podman",
+                    SessionResumeOptions {
+                        additional_mounts: None,
+                        resource_allocation: None,
+                        discard_queue: false,
+                    },
+                    None,
+                    Some(loss),
+                    &RefusingExecutor("stop at destination provisioning"),
+                    || accepted.store(true, std::sync::atomic::Ordering::SeqCst),
+                ),
+            )
+            .await;
+            assert!(
+                accepted.load(std::sync::atomic::Ordering::SeqCst),
+                "marked history-only Resume was not admitted: {:?}",
+                outcome.err().map(|error| format!("{error:#}"))
             );
         }
     }
