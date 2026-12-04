@@ -1993,7 +1993,10 @@ func TestResolveDefaultContainerSizePreservesPrecedenceAndClamping(t *testing.T)
 // (990b32bdd), whose dashboard half needs LoadedDashboard::from_daemon, still
 // unported: applying the feed's preferences, with the same assertions.
 func TestApplyLaunchPreferencesReportsChangesAndKeepsTheSavedOracleChoice(t *testing.T) {
-	draftOracle := func(state *StateState) bool { return state.LastOracleChoiceFor("codex-1", nil) }
+	draftOracle := func(state *StateState) bool {
+		choice, ok := state.RememberedOracleChoiceFor("codex-1", nil)
+		return !ok || choice
+	}
 	// Apply takes the maps, as Rust's takes the value; Rust's callers clone.
 	cloned := func(preferences LaunchPreferences) LaunchPreferences {
 		return LaunchPreferences{

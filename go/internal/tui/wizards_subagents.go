@@ -396,7 +396,11 @@ func (d *SubagentDraft) refreshCreateFromState(profile string, provider core.Quo
 	if policy, ok := state.RememberedSubagentPolicyFor(profile, key); ok {
 		remembered = &policy
 	}
-	d.refreshCreate(profile, key, config, remembered, state.LastOracleChoiceFor(profile, key))
+	oracle, ok := state.RememberedOracleChoiceFor(profile, key)
+	if !ok {
+		oracle = true
+	}
+	d.refreshCreate(profile, key, config, remembered, oracle)
 }
 
 func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, config *core.Config, remembered *core.SubagentPolicy, rememberedOracle bool) {

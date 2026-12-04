@@ -3963,18 +3963,16 @@ func (s *StateState) RememberedSubagentPolicyFor(profileID string, providerKey *
 	return policy, ok
 }
 
-// LastOracleChoiceFor: Oracle is enabled when neither the provider nor the
-// legacy profile has a saved choice.
-func (s *StateState) LastOracleChoiceFor(profileID string, providerKey *string) bool {
+// RememberedOracleChoiceFor is a saved provider Oracle choice, then a legacy
+// profile choice; false when neither is saved.
+func (s *StateState) RememberedOracleChoiceFor(profileID string, providerKey *string) (choice bool, ok bool) {
 	if providerKey != nil {
 		if choice, ok := s.LastOracleChoices[*providerKey]; ok {
-			return choice
+			return choice, true
 		}
 	}
-	if choice, ok := s.LastOracleChoices[profileID]; ok {
-		return choice
-	}
-	return true
+	choice, ok = s.LastOracleChoices[profileID]
+	return choice, ok
 }
 
 // reviewOwner: ordinary workers share the review choice of their
