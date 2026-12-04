@@ -496,7 +496,7 @@ func SynthesizeMirrorArchive(
 	for index := range manifest.Files {
 		file := &manifest.Files[index]
 		isNative := strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
-		repositoryID, name, isGit := mirrorGitKey(file.Path, bundle.PrimaryRepository)
+		repositoryID, name, isGit := GitPart(file.Path, bundle.PrimaryRepository)
 		if !isNative && !isGit {
 			continue
 		}
@@ -603,10 +603,11 @@ func SynthesizeMirrorArchive(
 	return &TransientArchive{Path: path, Sha256: digest, Manifest: archiveManifest, directory: directory}, nil
 }
 
-// mirrorGitKey is the repository and file a mirror path names, when it is one
-// of a repository's three Git files: git/<name> is the primary repository's,
+// GitPart identifies a Git part of a mirror: the repository and file a path
+// names, when it is one of a repository's three Git files. git/<name> is the
+// primary repository's (the previously supported primary-only layout),
 // git/<id>/<name> another's.
-func mirrorGitKey(path string, primary string) (repositoryID string, name string, ok bool) {
+func GitPart(path string, primary string) (repositoryID string, name string, ok bool) {
 	rest, found := strings.CutPrefix(path, "git/")
 	if !found {
 		return "", "", false
