@@ -280,6 +280,20 @@ pub fn admit(
     }
 }
 
+/// Decide catch-up admission from the recipient state read by the store writer.
+pub fn catchup_blocked(
+    state: crate::state::SessionState,
+    parent_message: bool,
+    managed_child: bool,
+    moving: bool,
+) -> bool {
+    if parent_message {
+        !state.can_receive_child_work()
+    } else {
+        admit(state, false, managed_child, moving) != Admission::Allowed
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryRow {
     pub key: String,
@@ -2780,6 +2794,131 @@ mod refused_admission_model {
         .join();
         let path: Vec<_> = checker
             .assert_any_discovery("refused_then_stopped_is_not_reported_queued")
+            .into();
+        println!(
+            "{:?}",
+            path.into_iter()
+                .filter_map(|(_, action)| action)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod blocked_catchup_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        parent_message: bool,
+        stopped: bool,
+        inserted: bool,
+        blocked_at_insert: bool,
+        pending: bool,
+        uncertain: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Suspend,
+        CatchUp,
+    }
+    struct CatchupModel {
+        leave_pending: bool,
+    }
+    impl stateright::Model for CatchupModel {
+        type State = State;
+        type Action = Action;
+        // The peer has accepted the key and its reply is lost before either action.
+        fn init_states(&self) -> Vec<State> {
+            [false, true]
+                .into_iter()
+                .map(|parent_message| State {
+                    parent_message,
+                    stopped: false,
+                    inserted: false,
+                    blocked_at_insert: false,
+                    pending: false,
+                    uncertain: false,
+                })
+                .collect()
+        }
+        fn actions(&self, s: &State, actions: &mut Vec<Action>) {
+            if !s.stopped && !s.inserted {
+                actions.push(Action::Suspend);
+            }
+            if !s.inserted {
+                actions.push(Action::CatchUp);
+            }
+        }
+        fn next_state(&self, state: &State, action: Action) -> Option<State> {
+            let mut s = state.clone();
+            match action {
+                Action::Suspend => s.stopped = true,
+                Action::CatchUp => {
+                    s.inserted = true;
+                    let session_state = if s.stopped {
+                        crate::state::SessionState::Stopped
+                    } else {
+                        crate::state::SessionState::Running
+                    };
+                    s.blocked_at_insert =
+                        catchup_blocked(session_state, s.parent_message, true, false);
+                    let row = OutboxRow {
+                        accepted: false,
+                        failure: None,
+                        accepted_command_id: None,
+                        accepted_ordinal: None,
+                        attempt_id: Some("peer".into()),
+                        attempt_command_id: Some("command".into()),
+                        uncertain_reason: None,
+                    };
+                    let decision = if s.blocked_at_insert && !self.leave_pending {
+                        apply_row(
+                            &row,
+                            RowEvent::Failed {
+                                reason: "recipient stopped".into(),
+                                attempt_id: None,
+                            },
+                        )
+                    } else {
+                        RowDecision::Unchanged
+                    };
+                    s.uncertain = matches!(decision, RowDecision::Uncertain { .. });
+                    s.pending = !s.uncertain;
+                }
+            }
+            Some(s)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always("blocked_catchup_is_not_eligible", |_, s: &State| {
+                    !s.blocked_at_insert || (s.uncertain && !s.pending)
+                }),
+                Property::sometimes("suspended_peer_catchup", |_, s: &State| {
+                    s.stopped && s.blocked_at_insert
+                }),
+            ]
+        }
+    }
+    #[test]
+    fn blocked_catchup_properties() {
+        let model = CatchupModel {
+            leave_pending: false,
+        };
+        crate::model_check::assert_acyclic(&model);
+        model.checker().spawn_bfs().join().assert_properties();
+    }
+    #[test]
+    fn blocked_catchup_pending_mutant_is_caught() {
+        let checker = CatchupModel {
+            leave_pending: true,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        let path: Vec<_> = checker
+            .assert_any_discovery("blocked_catchup_is_not_eligible")
             .into();
         println!(
             "{:?}",

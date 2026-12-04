@@ -287,11 +287,11 @@ fn enqueue_mailbox_event_with_attempt(
     );
     // The producer holds the writer transaction: a sender with an older
     // runtime view cannot enqueue pending work after the durable failure.
-    let failure = if peer_request_id.is_some()
-        || matches!(
-            event.body,
-            mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
-        ) {
+    let parent_message = matches!(
+        event.body,
+        mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
+    );
+    let recipient = if peer_request_id.is_some() || parent_message {
         connection
             .query_row(
                 "SELECT state, last_error, archived FROM sessions WHERE session_id=?1",
@@ -305,14 +305,13 @@ fn enqueue_mailbox_event_with_attempt(
                 },
             )
             .optional()?
-            .and_then(|(state, error, archived)| {
-                mj_core::state::SessionState::from_stored(&state).and_then(|state| {
-                    terminal_parent_message_failure(state, error.as_deref(), archived)
-                })
-            })
     } else {
         None
     };
+    let failure = recipient.as_ref().and_then(|(state, error, archived)| {
+        SessionState::from_stored(state)
+            .and_then(|state| terminal_parent_message_failure(state, error.as_deref(), *archived))
+    });
     let now = Utc::now().to_rfc3339();
     connection.execute(
         "INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at, accepted_at, failure)
@@ -360,7 +359,24 @@ fn enqueue_mailbox_event_with_attempt(
         let began =
             begin_mailbox_attempt_with(connection, event_key, &command_id, peer_request_id)?;
         debug_assert!(began, "a new peer row starts pending");
-        if let Some(reason) = failure {
+        let blocked = if let Some((stored_state, _, _)) = &recipient {
+            let state = SessionState::from_stored(stored_state)
+                .context("invalid recipient state during peer catch-up")?;
+            let moving = !parent_message
+                && super::session_move::load_move_operation_with(connection, target_session_id)?
+                    .is_some_and(|operation| operation.is_active());
+            mj_core::mailbox::delivery_machine::catchup_blocked(
+                state,
+                parent_message,
+                unpark,
+                moving,
+            )
+        } else {
+            false
+        };
+        if let Some(reason) = failure
+            .or_else(|| blocked.then(|| "recipient cannot currently receive messages".to_owned()))
+        {
             apply_row_event(
                 connection,
                 event_key,
@@ -1091,7 +1107,8 @@ mod tests {
             for parent in [false, true] {
                 let root = tempfile::tempdir().unwrap();
                 let path = root.path().join("store.sqlite3");
-                let session = super::super::tests::session("child", "project");
+                let mut session = super::super::tests::session("child", "project");
+                session.state = SessionState::Running;
                 save_session_to(&path, &session).unwrap();
                 let mut connection = open(&path).unwrap();
                 let event = mj_core::mailbox::MailboxEvent {

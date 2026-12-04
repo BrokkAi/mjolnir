@@ -4879,6 +4879,53 @@ async fn send_message_peer_accepted_keeps_the_mailbox_route_without_a_protocol()
 }
 
 #[tokio::test]
+async fn peer_lost_ack_then_suspended_settles_uncertain_at_catchup() {
+    if !isolated_parked_test("peer_lost_ack_then_suspended_settles_uncertain_at_catchup") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut peer = parent_record("peer-1", "peer");
+    peer.state = SessionState::Stopped;
+    peer.no_github_events = true;
+    mj_controller::database::save_session(&peer).unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let (backend, _) = message_backend_for_session(
+        "peer-1",
+        exports,
+        &[],
+        Arc::new(|| {}),
+        mj_core::relay::RELAY_PROTOCOL_VERSION,
+    );
+    // The peer might have accepted before its reply was lost and it stopped.
+    let delivery = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "hello".into(),
+            "lost-before-stop".into(),
+            7,
+            mj_core::mailbox::delivery_machine::PeerEvidence {
+                mailbox: true,
+                may_have_delivered: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(delivery.via, "mailbox");
+    let result = subagent_message_result(delivery, "lost-before-stop")
+        .await
+        .unwrap();
+    assert_eq!(result["status"], "uncertain", "{result}");
+    assert!(
+        mj_controller::database::pending_mailbox_events(100)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.event_key != "session-message-lost-before-stop")
+    );
+}
+
+#[tokio::test]
 async fn send_message_to_peer_queues_typed_event_with_the_calling_session_as_sender() {
     if !isolated_parked_test(
         "send_message_to_peer_queues_typed_event_with_the_calling_session_as_sender",
