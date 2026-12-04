@@ -5040,6 +5040,10 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
     );
     park_finish.send(()).unwrap();
     park.await.unwrap().unwrap();
+    let (sync_after_park, _) = slot
+        .start_turn()
+        .expect("park releases memory at completion");
+    drop(sync_after_park);
     // A startup-failure stop uses ordinary Park admission and retains the
     // pre-existing preemption behavior.
     let replacement = state
@@ -5067,6 +5071,66 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
     .expect("ordinary Park admission must preempt the replacement");
     drop(replacement);
     failure_stop.await.unwrap().unwrap();
+    mj_controller::upgrade::gate().begin_draining();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(
+        !state
+            .owner()
+            .lifecycle
+            .get(child)
+            .is_some_and(|active| active.kind == LifecycleKind::Park && active.is_running())
+    );
+    let (sync_during_drain, _) = slot
+        .start_turn()
+        .expect("a declined park leaves memory available");
+    drop(sync_during_drain);
+    mj_controller::upgrade::gate().expire_drain_for_test();
+    recovery.close();
+    upgrades.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_housekeeping_park_releases_memory_before_notice_delivery() {
+    let Some(_writer) = startup_prompt_test_store(
+        "failed_housekeeping_park_releases_memory_before_notice_delivery",
+    ) else {
+        return;
+    };
+    let mut manager = TestRemoteManager::new().await;
+    mj_controller::database::save_session(&runtime_test_session(
+        "session-1",
+        mj_core::workspace::DEFAULT_WORKSPACE_ID,
+        SessionState::Running,
+    ))
+    .unwrap();
+    let recovery = manager.control.session_gate.clone();
+    let mut upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(manager.control.clone(), &recovery);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        manager.control.clone(),
+        Controller::load().unwrap(),
+        recovery.clone(),
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    let slot = state.session_gate().project_memory_sync_slot("session-1");
+    let result = state
+        .run_housekeeping_park("session-1".into(), |_, _, _, _| async {
+            anyhow::bail!("park failed")
+        })
+        .await;
+    assert!(result.is_err());
+    let (session, _, reply) = manager.next_submit().await;
+    assert_eq!(session, "session-1");
+    let (sync, _) = slot
+        .start_turn()
+        .expect("a pending failure notice must not hold memory");
+    drop(sync);
+    reply.send(Ok(1)).unwrap();
     recovery.close();
     upgrades.shutdown().await.unwrap();
 }

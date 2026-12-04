@@ -666,6 +666,12 @@ impl RuntimeState {
                         } else {
                             mj_controller::upgrade::destroy_activity(&session_id)?
                         }
+                    } else if mode == AdmissionMode::HousekeepingPark {
+                        mj_controller::upgrade::activity_unless_draining_described(
+                            "subagent park admission",
+                            describer,
+                        )
+                        .map_err(|_| ParkDeferred)?
                     } else if kind == LifecycleKind::Unpark {
                         mj_controller::upgrade::activity_unless_draining_described(
                             "subagent unpark admission",
@@ -774,7 +780,7 @@ impl RuntimeState {
                         operation_state.clone(),
                         operation_id.clone(),
                     );
-                    let (park_admission, _park_memory_guard) = match park_admission {
+                    let (park_admission, park_memory_guard) = match park_admission {
                         Some((admission, guard)) => (Some(admission), Some(guard)),
                         None => (None, None),
                     };
@@ -1150,6 +1156,7 @@ impl RuntimeState {
                         );
                         // Waiters and state readers cross the same completion
                         // boundary; the channel is notification, not ownership.
+                        drop(park_memory_guard);
                         drop(foreground_hold);
                         result_tx.send_replace(Some(result));
                     }
