@@ -350,8 +350,10 @@ pub(crate) async fn submit_peer_mailbox_with_commit(
             });
         }
     };
-    if negotiated < RELAY_COLOCATED_P2P_PROTOCOL || event.body.minimum_relay_protocol() > negotiated
-    {
+    if !mj_core::mailbox::delivery_machine::peer_protocol_supports_mailbox(
+        negotiated,
+        event.body.minimum_relay_protocol(),
+    ) {
         return Ok(PeerSubmitOutcome::ExplicitFallback {
             target_refused: false,
         });

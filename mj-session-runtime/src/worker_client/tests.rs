@@ -4558,13 +4558,23 @@ for line in sys.stdin:
         RelayClient::connect_with_timeout(&spec, "claim-session", Duration::from_secs(5))
             .await
             .unwrap();
-    assert_eq!(
-        client
-            .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
-            .await
-            .unwrap(),
-        (vec!["claimed".to_owned()], vec!["claimed".to_owned()])
+    let (claimed, routes, evidence) = client
+        .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
+        .await
+        .unwrap();
+    assert_eq!(claimed, ["claimed"]);
+    assert_eq!(routes, ["claimed"]);
+    assert_eq!(evidence, None);
+    let decision = mj_core::mailbox::delivery_machine::peer_evidence(
+        false,
+        Some((
+            routes.iter().any(|id| id == "claimed"),
+            evidence
+                .as_ref()
+                .map(|ids| ids.iter().any(|id| id == "claimed")),
+        )),
     );
+    assert!(decision.mailbox && decision.may_have_delivered);
 }
 
 #[cfg(unix)]

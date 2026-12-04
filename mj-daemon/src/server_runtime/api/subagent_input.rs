@@ -113,8 +113,9 @@ impl ApiBackend {
         text: String,
         request_id: String,
         created_at_ms: i64,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
     ) -> Result<crate::server::api::SessionMessageResponse> {
+        let peer_accepted = peer_accepted.into();
         let requested_target_for_auth = requested_target_id.clone();
         let sender_for_auth = sender_session_id.clone();
         let (target_session_id, own_child, managed_child, sender_title, target_state, moving) =
@@ -161,6 +162,7 @@ impl ApiBackend {
             use mj_core::mailbox::delivery_machine::{admit, Admission};
             match admit(target.state, own_child, managed_child, moving) {
                 Admission::Allowed => {},
+                Admission::Stopped | Admission::Unavailable if peer_accepted.mailbox && target.state != SessionState::Destroying => {},
                 Admission::Destroyed => anyhow::bail!(mj_core::refusal::Refusal::precondition(
                     "target session was destroyed and cannot receive messages"
                 )),
@@ -204,7 +206,7 @@ impl ApiBackend {
                 .await;
         }
 
-        if managed_child {
+        if managed_child && !peer_accepted.mailbox {
             ensure!(
                 !self.exports.close_is_requested(&target_session_id),
                 "child session is closing; queued message was not delivered"
@@ -236,9 +238,23 @@ impl ApiBackend {
             body: mj_core::mailbox::MailboxEventBody::SessionMessage { from: sender, text },
         };
 
-        if mailbox_route_exists {
-            self.enqueue_session_message(&target_session_id, &event, &event_key, managed_child)
-                .await?;
+        if mj_core::mailbox::delivery_machine::message_route(
+            mailbox_route_exists,
+            false,
+            false,
+            None,
+        ) == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
+        {
+            self.enqueue_session_message(
+                &target_session_id,
+                &event,
+                &event_key,
+                managed_child,
+                peer_accepted
+                    .may_have_delivered
+                    .then_some(request_id.as_str()),
+            )
+            .await?;
             let mailbox_delivery = self.published_mailbox_delivery(&target_session_id).await;
             let note = if moving {
                 Some(QUEUED_UNTIL_MOVE_NOTE.to_owned())
@@ -257,7 +273,16 @@ impl ApiBackend {
 
         let command_id =
             mj_core::continuation::GeneratedPrompt::SessionMessageTurn.command_id(&request_id);
-        if let Some(ordinal) = prompt_acceptance(&target_session_id, &command_id).await? {
+        let prior_turn = prompt_acceptance(&target_session_id, &command_id).await?;
+        if let (mj_core::mailbox::delivery_machine::MessageRoute::Turn, Some(ordinal)) = (
+            mj_core::mailbox::delivery_machine::message_route(
+                false,
+                false,
+                prior_turn.is_some(),
+                None,
+            ),
+            prior_turn,
+        ) {
             return Ok(crate::server::api::SessionMessageResponse {
                 session_id: target_session_id,
                 via: "turn".into(),
@@ -284,9 +309,19 @@ impl ApiBackend {
         // A session with an active Move may temporarily be Closing, Stopped, or
         // disconnected while transitioning to its destination worker. Queue the
         // message durably in its mailbox instead of reporting Closing (#1341).
-        if moving {
-            self.enqueue_session_message(&target_session_id, &event, &event_key, managed_child)
-                .await?;
+        if mj_core::mailbox::delivery_machine::message_route(false, moving, false, None)
+            == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
+        {
+            self.enqueue_session_message(
+                &target_session_id,
+                &event,
+                &event_key,
+                managed_child,
+                peer_accepted
+                    .may_have_delivered
+                    .then_some(request_id.as_str()),
+            )
+            .await?;
             let mailbox_delivery = self.published_mailbox_delivery(&target_session_id).await;
             return Ok(crate::server::api::SessionMessageResponse {
                 session_id: target_session_id,
@@ -304,7 +339,7 @@ impl ApiBackend {
         // A message a colocated target worker already accepted is different:
         // its mailbox row is the delivery, and startup queueing would only
         // delay it (or drop it while the parent has no actor during recovery).
-        if !peer_accepted
+        if !peer_accepted.mailbox
             && let Some(queued) = self
                 .queue_session_message_until_startup(
                     &target_session_id,
@@ -337,12 +372,25 @@ impl ApiBackend {
         // route even before its relay protocol is published. That route waits
         // in `mailbox_outbox` for the target and hits its Layer-1 command-ID
         // dedup; a turn here would deliver the same text a second time.
-        let mailbox_supported = peer_accepted
-            || protocol
-                .is_some_and(|protocol| protocol >= mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL);
-        if mailbox_supported {
-            self.enqueue_session_message(&target_session_id, &event, &event_key, managed_child)
-                .await?;
+        let mailbox_supported = protocol
+            .is_some_and(|protocol| protocol >= mj_core::relay::RELAY_SESSION_MESSAGE_PROTOCOL);
+        if mj_core::mailbox::delivery_machine::message_route(
+            false,
+            peer_accepted.mailbox,
+            false,
+            Some(mailbox_supported),
+        ) == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
+        {
+            self.enqueue_session_message(
+                &target_session_id,
+                &event,
+                &event_key,
+                managed_child,
+                peer_accepted
+                    .may_have_delivered
+                    .then_some(request_id.as_str()),
+            )
+            .await?;
             let mailbox_delivery = self.published_mailbox_delivery(&target_session_id).await;
             return Ok(crate::server::api::SessionMessageResponse {
                 session_id: target_session_id,
@@ -376,8 +424,9 @@ impl ApiBackend {
         text: String,
         request_id: String,
         created_at_ms: i64,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
     ) -> Result<crate::server::api::SessionMessageResponse> {
+        let peer_accepted = peer_accepted.into();
         let request = SubagentToolRequest {
             originating_command_id: None,
             request_id,
@@ -430,22 +479,35 @@ impl ApiBackend {
         event: &mj_core::mailbox::MailboxEvent,
         event_key: &str,
         unpark: bool,
+        peer_request_id: Option<&str>,
     ) -> Result<()> {
         let event_json = serde_json::to_string(event)?;
         let event_key = event_key.to_owned();
         let target = target.to_owned();
+        let peer_request_id = peer_request_id.map(str::to_owned);
         let admission =
             mj_controller::upgrade::activity_unless_draining("session message outbox write")?;
         let recipient = target.clone();
         let enqueued = blocking("enqueue session message", move || {
             let _admission = admission;
-            mj_controller::database::enqueue_mailbox_event(
-                &event_key,
-                &target,
-                &event_json,
-                true,
-                unpark,
-            )
+            if let Some(peer_request_id) = peer_request_id {
+                mj_controller::database::enqueue_peer_mailbox_event(
+                    &event_key,
+                    &target,
+                    &event_json,
+                    true,
+                    unpark,
+                    &peer_request_id,
+                )
+            } else {
+                mj_controller::database::enqueue_mailbox_event(
+                    &event_key,
+                    &target,
+                    &event_json,
+                    true,
+                    unpark,
+                )
+            }
         })
         .await?;
         anyhow::ensure!(
@@ -636,17 +698,40 @@ impl ApiBackend {
         child: &str,
         message: &str,
         request: &SubagentToolRequest,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
     ) -> Result<SubagentInputDelivery> {
+        let peer_accepted = peer_accepted.into();
         let picked_up = tokio::time::Instant::now();
-        ensure!(
-            !self.exports.close_is_requested(child),
-            "child session is closing; queued message was not delivered"
-        );
         let record = self
             .exports
             .session_record(child)
             .context("child session no longer exists")?;
+        if mj_core::mailbox::delivery_machine::message_route(
+            false,
+            peer_accepted.mailbox,
+            false,
+            None,
+        ) == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
+            && !matches!(
+                record.state,
+                SessionState::Destroying | SessionState::DestroyedWithDataLoss
+            )
+        {
+            let event_key = mj_core::mailbox::parent_message_event_key(&request.request_id);
+            self.enqueue_parent_message(
+                child,
+                message,
+                request,
+                &event_key,
+                peer_accepted.may_have_delivered,
+            )
+            .await?;
+            return Ok(SubagentInputDelivery::Mailbox);
+        }
+        ensure!(
+            !self.exports.close_is_requested(child),
+            "child session is closing; queued message was not delivered"
+        );
         if let Some(StartStatus::Failed { message }) =
             self.exports.startup_status(child.to_owned()).await?
         {
@@ -665,17 +750,21 @@ impl ApiBackend {
             })
             .await?
         };
-        if mailbox_route_exists {
-            self.enqueue_parent_message(child, message, request, &event_key)
-                .await?;
-            return Ok(SubagentInputDelivery::Mailbox);
-        }
-        // A colocated target already accepted this event. Queueing the same
-        // event key lets the target's Layer-1 dedup absorb the daemon's
-        // catch-up; a legacy prompt would deliver it a second time.
-        if peer_accepted {
-            self.enqueue_parent_message(child, message, request, &event_key)
-                .await?;
+        if mj_core::mailbox::delivery_machine::message_route(
+            mailbox_route_exists,
+            peer_accepted.mailbox,
+            false,
+            None,
+        ) == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
+        {
+            self.enqueue_parent_message(
+                child,
+                message,
+                request,
+                &event_key,
+                peer_accepted.may_have_delivered,
+            )
+            .await?;
             return Ok(SubagentInputDelivery::Mailbox);
         }
 
@@ -683,7 +772,16 @@ impl ApiBackend {
             mj_core::continuation::GeneratedPrompt::subagent_input_id(&request.request_id);
         // A prior accepted turn fixes the route before checking the current
         // worker protocol.
-        if let Some(ordinal) = prompt_acceptance(child, &command_id).await? {
+        let prior_turn = prompt_acceptance(child, &command_id).await?;
+        if let (mj_core::mailbox::delivery_machine::MessageRoute::Turn, Some(ordinal)) = (
+            mj_core::mailbox::delivery_machine::message_route(
+                false,
+                false,
+                prior_turn.is_some(),
+                None,
+            ),
+            prior_turn,
+        ) {
             return Ok(SubagentInputDelivery::Turn { ordinal });
         }
 
@@ -693,8 +791,14 @@ impl ApiBackend {
         let route = self.sessions.parent_message_route(child.to_owned()).await?;
         let deliver_via_mailbox = parent_message_uses_mailbox(route);
         if deliver_via_mailbox {
-            self.enqueue_parent_message(child, message, request, &event_key)
-                .await?;
+            self.enqueue_parent_message(
+                child,
+                message,
+                request,
+                &event_key,
+                peer_accepted.may_have_delivered,
+            )
+            .await?;
             return Ok(SubagentInputDelivery::Mailbox);
         }
 
@@ -799,14 +903,29 @@ impl ApiBackend {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
-            if let Some(ordinal) = prompt_acceptance(child, &command_id).await? {
+            let prior_turn = prompt_acceptance(child, &command_id).await?;
+            if let (mj_core::mailbox::delivery_machine::MessageRoute::Turn, Some(ordinal)) = (
+                mj_core::mailbox::delivery_machine::message_route(
+                    false,
+                    false,
+                    prior_turn.is_some(),
+                    None,
+                ),
+                prior_turn,
+            ) {
                 return Ok(SubagentInputDelivery::Turn { ordinal });
             }
             let route = self.sessions.parent_message_route(child.to_owned()).await?;
             if parent_message_uses_mailbox(route) {
                 drop(_submission);
                 match self
-                    .enqueue_parent_message(child, message, request, &event_key)
+                    .enqueue_parent_message(
+                        child,
+                        message,
+                        request,
+                        &event_key,
+                        peer_accepted.may_have_delivered,
+                    )
                     .await
                 {
                     Err(error)
@@ -881,6 +1000,7 @@ impl ApiBackend {
         message: &str,
         request: &SubagentToolRequest,
         event_key: &str,
+        peer_accepted: bool,
     ) -> Result<()> {
         let event = mj_core::mailbox::MailboxEvent {
             key: event_key.to_owned(),
@@ -897,6 +1017,7 @@ impl ApiBackend {
         })?;
         let event_key = event_key.to_owned();
         let target = child.to_owned();
+        let peer_request_id = peer_accepted.then(|| request.request_id.clone());
         let admission = mj_controller::upgrade::activity_unless_draining(
             "subagent parent-message outbox write",
         )
@@ -907,13 +1028,24 @@ impl ApiBackend {
         let recipient = target.clone();
         let enqueued = blocking("enqueue parent message for child", move || {
             let _admission = admission;
-            mj_controller::database::enqueue_mailbox_event(
-                &event_key,
-                &target,
-                &event_json,
-                true,
-                true,
-            )
+            if let Some(peer_request_id) = peer_request_id {
+                mj_controller::database::enqueue_peer_mailbox_event(
+                    &event_key,
+                    &target,
+                    &event_json,
+                    true,
+                    true,
+                    &peer_request_id,
+                )
+            } else {
+                mj_controller::database::enqueue_mailbox_event(
+                    &event_key,
+                    &target,
+                    &event_json,
+                    true,
+                    true,
+                )
+            }
         })
         .await
         .map_err(|source| InputDeliveryFailure {
@@ -937,17 +1069,17 @@ impl ApiBackend {
 }
 
 fn parent_message_uses_mailbox(route: mj_client::session::ParentMessageRoute) -> bool {
-    match route {
+    let supported = match route {
         // Launch registration owns a worker built for this daemon.
-        mj_client::session::ParentMessageRoute::Starting => true,
-        mj_client::session::ParentMessageRoute::Published(protocol) => {
-            protocol.is_some_and(|protocol| {
-                mj_controller::mailbox_outbox::trusted_parent_message_protocol_error(Some(protocol))
-                    .is_none()
-            })
-        }
-        mj_client::session::ParentMessageRoute::Unmanaged => false,
-    }
+        mj_client::session::ParentMessageRoute::Starting => Some(true),
+        mj_client::session::ParentMessageRoute::Published(protocol) => protocol.map(|protocol| {
+            mj_controller::mailbox_outbox::trusted_parent_message_protocol_error(Some(protocol))
+                .is_none()
+        }),
+        mj_client::session::ParentMessageRoute::Unmanaged => None,
+    };
+    mj_core::mailbox::delivery_machine::message_route(false, false, false, supported)
+        == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
 }
 
 pub(super) fn mailbox_delivery_note(

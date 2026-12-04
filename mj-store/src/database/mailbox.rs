@@ -191,18 +191,50 @@ pub fn enqueue_mailbox_event(
     wake: bool,
     unpark: bool,
 ) -> Result<Enqueued> {
+    enqueue_mailbox_event_from_route(event_key, target_session_id, event_json, wake, unpark, None)
+}
+
+/// Catch up a sender's committed peer route in the same transaction as its attempt.
+pub fn enqueue_peer_mailbox_event(
+    event_key: &str,
+    target_session_id: &str,
+    event_json: &str,
+    wake: bool,
+    unpark: bool,
+    peer_request_id: &str,
+) -> Result<Enqueued> {
+    enqueue_mailbox_event_from_route(
+        event_key,
+        target_session_id,
+        event_json,
+        wake,
+        unpark,
+        Some(peer_request_id),
+    )
+}
+
+fn enqueue_mailbox_event_from_route(
+    event_key: &str,
+    target_session_id: &str,
+    event_json: &str,
+    wake: bool,
+    unpark: bool,
+    peer_request_id: Option<&str>,
+) -> Result<Enqueued> {
     let event_key = event_key.to_owned();
     let target_session_id = target_session_id.to_owned();
     let event_json = event_json.to_owned();
+    let peer_request_id = peer_request_id.map(str::to_owned);
     let inserted = submit_database_write("enqueue_mailbox_event", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let result = enqueue_mailbox_event_with(
+        let result = enqueue_mailbox_event_with_attempt(
             &tx,
             &event_key,
             &target_session_id,
             &event_json,
             wake,
             unpark,
+            peer_request_id.as_deref(),
         )?;
         tx.commit()?;
         Ok(result)
@@ -228,6 +260,26 @@ pub fn enqueue_mailbox_event_with(
     wake: bool,
     unpark: bool,
 ) -> Result<Enqueued> {
+    enqueue_mailbox_event_with_attempt(
+        connection,
+        event_key,
+        target_session_id,
+        event_json,
+        wake,
+        unpark,
+        None,
+    )
+}
+
+fn enqueue_mailbox_event_with_attempt(
+    connection: &Connection,
+    event_key: &str,
+    target_session_id: &str,
+    event_json: &str,
+    wake: bool,
+    unpark: bool,
+    peer_request_id: Option<&str>,
+) -> Result<Enqueued> {
     let event: mj_core::mailbox::MailboxEvent = serde_json::from_str(event_json)?;
     ensure!(
         event.key == event_key && event.wake == wake,
@@ -235,10 +287,11 @@ pub fn enqueue_mailbox_event_with(
     );
     // The producer holds the writer transaction: a sender with an older
     // runtime view cannot enqueue pending work after the durable failure.
-    let failure = if matches!(
-        event.body,
-        mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
-    ) {
+    let failure = if peer_request_id.is_some()
+        || matches!(
+            event.body,
+            mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
+        ) {
         connection
             .query_row(
                 "SELECT state, last_error, archived FROM sessions WHERE session_id=?1",
@@ -272,8 +325,8 @@ pub fn enqueue_mailbox_event_with(
             wake,
             unpark,
             now,
-            failure.as_ref().map(|_| &now),
-            failure,
+            failure.as_ref().filter(|_| peer_request_id.is_none()).map(|_| &now),
+            failure.as_ref().filter(|_| peer_request_id.is_none()),
         ],
     )?;
     let inserted = connection.changes() == 1;
@@ -301,6 +354,22 @@ pub fn enqueue_mailbox_event_with(
                 "mailbox event key {event_key:?} already names a different session, body, or wake value"
             ),
         )));
+    }
+    if inserted && let Some(peer_request_id) = peer_request_id {
+        let command_id = mj_core::mailbox::mailbox_command_id(event_key);
+        let began =
+            begin_mailbox_attempt_with(connection, event_key, &command_id, peer_request_id)?;
+        debug_assert!(began, "a new peer row starts pending");
+        if let Some(reason) = failure {
+            apply_row_event(
+                connection,
+                event_key,
+                mj_core::mailbox::delivery_machine::RowEvent::Failed {
+                    reason,
+                    attempt_id: None,
+                },
+            )?;
+        }
     }
     if let Some(reason) = existing.3.filter(|reason| reason != MAILBOX_CLEARED_REASON) {
         return Ok(Enqueued::Failed(reason));
@@ -509,13 +578,17 @@ pub(super) fn settle_failed_parent_messages_with(
         .and_then(|state| terminal_parent_message_failure(state, error.as_deref(), archived))
     {
         let candidates = {
-            let mut statement = connection.prepare("SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type')='parent_message', 0) ELSE 0 END")?;
+            let mut statement = connection.prepare("SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, CASE WHEN a.attempt_id IS NOT NULL THEN 0 WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type')='parent_message', 0) ELSE 0 END AS parent_message FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND (a.attempt_id IS NOT NULL OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type')='parent_message', 0) ELSE 0 END)")?;
             let rows = statement.query_map([&session.id], |row| {
-                Ok((row.get::<_, String>(0)?, outbox_row(row, 1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    outbox_row(row, 1)?,
+                    row.get::<_, bool>(8)?,
+                ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for (key, row) in candidates {
+        for (key, row, parent_message) in candidates {
             write_row_decision(
                 connection,
                 &key,
@@ -523,7 +596,7 @@ pub(super) fn settle_failed_parent_messages_with(
                     &row,
                     mj_core::mailbox::delivery_machine::RowEvent::StartupCleanup {
                         reason: reason.clone(),
-                        parent_message: true,
+                        parent_message,
                     },
                 ),
             )?;
@@ -694,6 +767,9 @@ fn write_row_decision(
     use mj_core::mailbox::delivery_machine::RowDecision;
     match decision {
         RowDecision::Unchanged => {}
+        RowDecision::Pruned => {
+            connection.execute("DELETE FROM mailbox_outbox WHERE event_key=?1", [key])?;
+        }
         RowDecision::Accepted {
             command_id,
             ordinal,
@@ -757,18 +833,38 @@ pub fn prune_pending_messages_for_stopped_children() -> Result<usize> {
     submit_database_write(
         "prune pending messages for stopped children",
         |connection| {
-            Ok(connection.execute(
-                "DELETE FROM mailbox_outbox
-             WHERE accepted_at IS NULL
-               AND unpark = 1
-               AND event_key LIKE 'subagent-message-%'
-               AND target_session_id IN (
-                   SELECT session_id FROM sessions WHERE state = 'stopped'
-               )",
-                [],
-            )?)
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let removed = prune_stopped_children_with(&tx)?;
+            tx.commit()?;
+            Ok(removed)
         },
     )
+}
+
+fn prune_stopped_children_with(tx: &Connection) -> Result<usize> {
+    let rows = {
+        let mut query = tx.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.accepted_at IS NULL AND o.unpark=1 AND o.event_key LIKE 'subagent-message-%' AND o.target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, outbox_row(row, 1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut removed = 0;
+    for (key, row) in rows {
+        let decision = mj_core::mailbox::delivery_machine::apply_row(
+            &row,
+            mj_core::mailbox::delivery_machine::RowEvent::Prune {
+                reason: "recipient stopped before delivery was confirmed".into(),
+            },
+        );
+        removed += usize::from(matches!(
+            decision,
+            mj_core::mailbox::delivery_machine::RowDecision::Pruned
+        ));
+        write_row_decision(tx, &key, decision)?;
+    }
+    Ok(removed)
 }
 
 /// A question forwarded to a parent invites a `send_message` answer. When the
@@ -776,26 +872,30 @@ pub fn prune_pending_messages_for_stopped_children() -> Result<usize> {
 /// fail; remove it. Accepted history stays.
 pub fn prune_stale_subagent_questions() -> Result<usize> {
     submit_database_write("prune stale subagent questions", |connection| {
-        prune_stale_subagent_questions_with(connection)
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removed = prune_stale_subagent_questions_with(&tx)?;
+        tx.commit()?;
+        Ok(removed)
     })
 }
 
 pub(super) fn prune_stale_subagent_questions_with(connection: &Connection) -> Result<usize> {
     let rows = connection
             .prepare(
-                "SELECT mailbox_outbox.event_key, sessions.state
+                "SELECT mailbox_outbox.event_key, sessions.state, mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
                  FROM mailbox_outbox
+                 LEFT JOIN mailbox_delivery_attempts a ON a.event_key=mailbox_outbox.event_key
                  LEFT JOIN sessions
                    ON sessions.session_id = json_extract(mailbox_outbox.event_json, '$.body.from.id')
                  WHERE mailbox_outbox.accepted_at IS NULL
                    AND mailbox_outbox.event_key LIKE 'subagent-question-%'",
             )?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, outbox_row(row, 2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut removed = 0;
-    for (key, state) in rows {
+    for (key, state, row) in rows {
         // A child row that is gone entirely can receive nothing either.
         let receivable = state
             .as_deref()
@@ -804,10 +904,17 @@ pub(super) fn prune_stale_subagent_questions_with(connection: &Connection) -> Re
         if receivable {
             continue;
         }
-        removed += connection.execute(
-            "DELETE FROM mailbox_outbox WHERE event_key=?1 AND accepted_at IS NULL",
-            [key],
-        )?;
+        let decision = mj_core::mailbox::delivery_machine::apply_row(
+            &row,
+            mj_core::mailbox::delivery_machine::RowEvent::Prune {
+                reason: "question recipient can no longer receive a reply".into(),
+            },
+        );
+        removed += usize::from(matches!(
+            decision,
+            mj_core::mailbox::delivery_machine::RowDecision::Pruned
+        ));
+        write_row_decision(connection, &key, decision)?;
     }
     Ok(removed)
 }
@@ -818,6 +925,79 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    #[test]
+    fn stopped_child_pruning_preserves_outstanding_attempt_for_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let mut session = super::super::tests::session("child", "project");
+        session.state = SessionState::Stopped;
+        save_session_to(&path, &session).unwrap();
+        let mut connection = open(&path).unwrap();
+        for key in ["subagent-message-pending", "subagent-message-attempt"] {
+            let event = mj_core::mailbox::MailboxEvent {
+                key: key.into(),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            };
+            enqueue_mailbox_event_with(
+                &connection,
+                key,
+                &session.id,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                true,
+            )
+            .unwrap();
+        }
+        assert!(
+            begin_mailbox_attempt_with(
+                &connection,
+                "subagent-message-attempt",
+                "command",
+                "attempt"
+            )
+            .unwrap()
+        );
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(prune_stopped_children_with(&tx).unwrap(), 1);
+        assert!(
+            read_outbox_row(&tx, "subagent-message-pending")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            mailbox_delivery_state_and_uncertainty_with(
+                &tx,
+                &session.id,
+                "subagent-message-attempt"
+            )
+            .unwrap()
+            .1
+            .is_some()
+        );
+        apply_row_event(
+            &tx,
+            "subagent-message-attempt",
+            mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+                command_id: "command".into(),
+                ordinal: 1,
+                attempt_id: "attempt".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            mailbox_delivery_state_with(&tx, &session.id, "subagent-message-attempt").unwrap(),
+            MailboxDeliveryState::Accepted(1)
+        );
+        tx.commit().unwrap();
+    }
 
     fn record_test_receipt(
         connection: &Connection,
@@ -906,6 +1086,192 @@ mod tests {
     }
 
     #[test]
+    fn peer_catchup_is_uncertain_in_either_cleanup_order_and_receipt_is_fenced() {
+        for cleanup_first in [false, true] {
+            for parent in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join("store.sqlite3");
+                let session = super::super::tests::session("child", "project");
+                save_session_to(&path, &session).unwrap();
+                let mut connection = open(&path).unwrap();
+                let event = mj_core::mailbox::MailboxEvent {
+                    key: "subagent-message-peer".into(),
+                    source: "parent".into(),
+                    wake: true,
+                    created_at_ms: 1,
+                    body: if parent {
+                        mj_core::mailbox::MailboxEventBody::ParentMessage {
+                            text: "hello".into(),
+                        }
+                    } else {
+                        mj_core::mailbox::MailboxEventBody::SessionMessage {
+                            from: mj_core::mailbox::Sender::Session {
+                                id: "peer".into(),
+                                title: "Peer".into(),
+                            },
+                            text: "hello".into(),
+                        }
+                    },
+                };
+                let json = serde_json::to_string(&event).unwrap();
+                if cleanup_first {
+                    connection.execute("UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", [&session.id]).unwrap();
+                }
+                let tx = connection
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                assert_eq!(
+                    enqueue_mailbox_event_with_attempt(
+                        &tx,
+                        &event.key,
+                        &session.id,
+                        &json,
+                        true,
+                        true,
+                        Some("peer-request")
+                    )
+                    .unwrap(),
+                    Enqueued::Inserted
+                );
+                tx.commit().unwrap();
+                if !cleanup_first {
+                    assert_eq!(
+                        mailbox_delivery_state_and_uncertainty_with(
+                            &connection,
+                            &session.id,
+                            &event.key
+                        )
+                        .unwrap(),
+                        (MailboxDeliveryState::Pending, None)
+                    );
+                    let tx = connection
+                        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                        .unwrap();
+                    tx.execute("UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", [&session.id]).unwrap();
+                    settle_failed_parent_messages_with(&tx, &session).unwrap();
+                    tx.commit().unwrap();
+                }
+                let (state, reason) = mailbox_delivery_state_and_uncertainty_with(
+                    &connection,
+                    &session.id,
+                    &event.key,
+                )
+                .unwrap();
+                assert_eq!(state, MailboxDeliveryState::Pending);
+                assert!(reason.unwrap().contains("startup cancelled"));
+                let command = mj_core::mailbox::mailbox_command_id(&event.key);
+                apply_row_event(
+                    &connection,
+                    &event.key,
+                    mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+                        command_id: command.clone(),
+                        ordinal: 42,
+                        attempt_id: "wrong-peer".into(),
+                    },
+                )
+                .unwrap();
+                assert!(
+                    mailbox_delivery_state_and_uncertainty_with(
+                        &connection,
+                        &session.id,
+                        &event.key
+                    )
+                    .unwrap()
+                    .1
+                    .is_some()
+                );
+                apply_row_event(
+                    &connection,
+                    &event.key,
+                    mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+                        command_id: command,
+                        ordinal: 42,
+                        attempt_id: "peer-request".into(),
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    mailbox_delivery_state_with(&connection, &session.id, &event.key).unwrap(),
+                    MailboxDeliveryState::Accepted(42)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn peer_catchup_retry_does_not_revive_attempt_superseded_by_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let session = super::super::tests::session("child", "project");
+        save_session_to(&path, &session).unwrap();
+        let mut connection = open(&path).unwrap();
+        let event = mj_core::mailbox::MailboxEvent {
+            key: "subagent-message-peer".into(),
+            source: "parent".into(),
+            wake: true,
+            created_at_ms: 1,
+            body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                text: "hello".into(),
+            },
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        enqueue_mailbox_event_with_attempt(
+            &tx,
+            &event.key,
+            &session.id,
+            &json,
+            true,
+            true,
+            Some("peer-request"),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        reoffer_mirror_mailbox_events_with(&mut connection, &session.id, &Default::default(), 0)
+            .unwrap();
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(
+            enqueue_mailbox_event_with_attempt(
+                &tx,
+                &event.key,
+                &session.id,
+                &json,
+                true,
+                true,
+                Some("peer-request")
+            )
+            .unwrap(),
+            Enqueued::AlreadyQueued
+        );
+        apply_row_event(
+            &tx,
+            &event.key,
+            mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+                command_id: mj_core::mailbox::mailbox_command_id(&event.key),
+                ordinal: 42,
+                attempt_id: "peer-request".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            mailbox_delivery_state_with(&tx, &session.id, &event.key).unwrap(),
+            MailboxDeliveryState::Pending
+        );
+        assert!(
+            read_outbox_row(&tx, &event.key)
+                .unwrap()
+                .unwrap()
+                .attempt_id
+                .is_none()
+        );
+        tx.commit().unwrap();
+    }
+
+    #[test]
     fn startup_cleanup_skips_invalid_rows_and_settles_valid_parent_mail() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("store.sqlite3");
@@ -932,8 +1298,14 @@ mod tests {
             )
             .unwrap();
         }
+        enqueue(&connection, &session.id, "unattempted-other");
+        enqueue(&connection, &session.id, "attempted-invalid");
+        assert!(
+            begin_mailbox_attempt_with(&connection, "attempted-invalid", "command", "attempt")
+                .unwrap()
+        );
         record_test_receipt(&connection, "settled-invalid", "receipt", 1).unwrap();
-        connection.execute("UPDATE mailbox_outbox SET event_json='not json' WHERE event_key IN ('settled-invalid','pending-invalid')", []).unwrap();
+        connection.execute("UPDATE mailbox_outbox SET event_json='not json' WHERE event_key IN ('settled-invalid','pending-invalid','attempted-invalid')", []).unwrap();
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
@@ -951,6 +1323,20 @@ mod tests {
         assert_eq!(
             mailbox_delivery_state_with(&connection, &session.id, "settled-invalid").unwrap(),
             MailboxDeliveryState::Accepted(1)
+        );
+        assert_eq!(
+            mailbox_delivery_state_with(&connection, &session.id, "unattempted-other").unwrap(),
+            MailboxDeliveryState::Pending
+        );
+        assert!(
+            mailbox_delivery_state_and_uncertainty_with(
+                &connection,
+                &session.id,
+                "attempted-invalid"
+            )
+            .unwrap()
+            .1
+            .is_some()
         );
     }
 
@@ -1378,6 +1764,21 @@ mod tests {
             "stopped-child",
             "subagent-question-stopped-child-2",
         );
+        enqueue_question(
+            &connection,
+            "parent",
+            "stopped-child",
+            "subagent-question-stopped-child-attempt",
+        );
+        assert!(
+            begin_mailbox_attempt_with(
+                &connection,
+                "subagent-question-stopped-child-attempt",
+                "command",
+                "attempt"
+            )
+            .unwrap()
+        );
         // Accepted delivery history is not pruned.
         connection
             .execute(
@@ -1401,7 +1802,17 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(remaining("subagent-question-running-child-%"), 1);
-        assert_eq!(remaining("subagent-question-stopped-child-%"), 1);
+        assert_eq!(remaining("subagent-question-stopped-child-%"), 2);
+        assert!(
+            mailbox_delivery_state_and_uncertainty_with(
+                &connection,
+                "parent",
+                "subagent-question-stopped-child-attempt"
+            )
+            .unwrap()
+            .1
+            .is_some()
+        );
         assert_eq!(remaining("subagent-question-gone-child-%"), 0);
     }
 

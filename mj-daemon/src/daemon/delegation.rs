@@ -513,7 +513,7 @@ async fn run(
                             // non-durable ListAgents). A withdrawn request is
                             // retired without executing; a claim that failed
                             // in transport stays retryable.
-                            let mut peer_accepted = peer_accepted;
+                            let mut peer_evidence = mj_core::mailbox::delivery_machine::peer_evidence(peer_accepted, None);
                             match backend
                                 .claim_subagent_requests(
                                     &parent,
@@ -535,16 +535,16 @@ async fn run(
                                 }
                                 Ok(mj_client::session::SubagentRequestClaim::Claimed {
                                     peer_accepted_request_ids,
+                                    peer_may_have_delivered_request_ids,
                                     ..
                                 }) => {
                                     // The claim reply is authoritative and
                                     // atomic with the queue lock, closing the
                                     // gap between a possibly stale queue page
                                     // and this execution.
-                                    peer_accepted = claim_mailbox_route(
+                                    peer_evidence = mj_core::mailbox::delivery_machine::peer_evidence(
                                         peer_accepted,
-                                        &peer_accepted_request_ids,
-                                        &request.request_id,
+                                        Some((peer_accepted_request_ids.contains(&request.request_id), peer_may_have_delivered_request_ids.as_ref().map(|ids| ids.contains(&request.request_id)))),
                                     );
                                 }
                                 Err(error) => {
@@ -588,7 +588,7 @@ async fn run(
                                 .execute_subagent_tool_durable_with_peer(
                                     parent.clone(),
                                     request,
-                                    peer_accepted,
+                                    peer_evidence,
                                 )
                                 .await?;
                             // The requester is the session whose ended turn may
@@ -1162,17 +1162,6 @@ async fn settle_child(
     }
 }
 
-/// The dispatch snapshot and the atomic claim reply both say whether a
-/// request is committed to the mailbox route. The claim reply is newer, so it
-/// can only add the route, never take it away.
-fn claim_mailbox_route(
-    dispatch_peer_accepted: bool,
-    peer_accepted_request_ids: &[String],
-    request_id: &str,
-) -> bool {
-    dispatch_peer_accepted || peer_accepted_request_ids.iter().any(|id| id == request_id)
-}
-
 // Results are durable and request-ID keyed. The dispatch phase owns one attempt
 // until it settles, with backoff on failure. Handoff must not wait for actor
 // queues or relay traffic: coordinator cancellation aborts these jobs and the
@@ -1323,11 +1312,10 @@ mod tests {
 
     #[test]
     fn a_claim_reply_can_commit_the_mailbox_route() {
-        let claimed = ["route-me".to_owned()];
-        assert!(claim_mailbox_route(false, &claimed, "route-me"));
-        assert!(!claim_mailbox_route(false, &claimed, "other"));
-        assert!(claim_mailbox_route(true, &[], "other"));
-        assert!(!claim_mailbox_route(false, &[], "other"));
+        use mj_core::mailbox::delivery_machine::peer_evidence;
+        assert!(peer_evidence(false, Some((true, None))).may_have_delivered);
+        assert!(!peer_evidence(true, Some((false, Some(false)))).mailbox);
+        assert!(!peer_evidence(true, Some((true, Some(false)))).may_have_delivered);
     }
 
     // Hard-won: #1487: native provider source reads blocked unrelated daemon events.
