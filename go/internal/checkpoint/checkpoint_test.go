@@ -503,8 +503,17 @@ func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t
 	write("conversations/other.db", "another conversation")
 	write("conversations/other.db-wal", "another conversation's log")
 	write("brain/other/.system_generated/steps/2/output.txt", "another conversation's output")
-	// The conversation's own files: the full output its database points at.
-	write("brain/"+checkpointTestNative+"/.system_generated/steps/2/output.txt", "the full output")
+	// The conversation's own files: top-level transcripts and user artifacts
+	// are kept, while agy's unbounded `.system_generated/` runtime clutter
+	// (per-step tool outputs, chunked logs, dead task logs, delivered messages,
+	// and nested task `.system_generated/` dirs) stays out of checkpoints.
+	write("brain/"+checkpointTestNative+"/.system_generated/logs/transcript.jsonl", "compact transcript")
+	write("brain/"+checkpointTestNative+"/.system_generated/logs/transcript_full.jsonl", "full transcript")
+	write("brain/"+checkpointTestNative+"/.system_generated/logs/chunks/transcript/0001.jsonl", "chunked copy")
+	write("brain/"+checkpointTestNative+"/.system_generated/steps/2/output.txt", "per-step tool output")
+	write("brain/"+checkpointTestNative+"/.system_generated/tasks/task-1.log", "dead background task")
+	write("brain/"+checkpointTestNative+"/.system_generated/messages/m1.json", "delivered message")
+	write("brain/"+checkpointTestNative+"/task-1/.system_generated/messages/m2.json", "nested task message")
 	write("brain/"+checkpointTestNative+"/notes/plan.md", "an artifact")
 
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -518,7 +527,8 @@ func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t
 		}
 	}
 	expectedNative := []string{
-		"antigravity-cli/brain/" + checkpointTestNative + "/.system_generated/steps/2/output.txt",
+		"antigravity-cli/brain/" + checkpointTestNative + "/.system_generated/logs/transcript.jsonl",
+		"antigravity-cli/brain/" + checkpointTestNative + "/.system_generated/logs/transcript_full.jsonl",
 		"antigravity-cli/brain/" + checkpointTestNative + "/notes/plan.md",
 		"antigravity-cli/conversations/" + checkpointTestNative + ".db",
 	}
@@ -580,8 +590,14 @@ func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t
 	if !bytes.Equal(record, antigravityWorkspaceRecord(checkpointTestNative, []string{newURI})) {
 		t.Fatalf("record = %q", record)
 	}
-	if output := checkpointReadFile(t, filepath.Join(retained, "antigravity-cli/brain/"+checkpointTestNative+"/.system_generated/steps/2/output.txt")); string(output) != "the full output" {
+	if output := checkpointReadFile(t, filepath.Join(retained, "antigravity-cli/brain/"+checkpointTestNative+"/.system_generated/logs/transcript_full.jsonl")); string(output) != "full transcript" {
 		t.Fatalf("brain output = %q", output)
+	}
+	if output := checkpointReadFile(t, filepath.Join(retained, "antigravity-cli/brain/"+checkpointTestNative+"/notes/plan.md")); string(output) != "an artifact" {
+		t.Fatalf("brain artifact = %q", output)
+	}
+	if checkpointExists(filepath.Join(retained, "antigravity-cli/brain/"+checkpointTestNative+"/.system_generated/steps/2/output.txt")) {
+		t.Fatal("agy's per-step tool output was restored")
 	}
 	checkpointNoError(t, restored.Close())
 

@@ -960,6 +960,7 @@ mod close_workspace;
 pub(crate) mod create;
 mod lifecycle;
 pub(crate) mod mailbox_delivery;
+pub(crate) mod notices;
 mod purge;
 pub(crate) mod push_delivery;
 mod resume;
