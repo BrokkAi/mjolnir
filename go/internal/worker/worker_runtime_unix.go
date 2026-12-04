@@ -984,18 +984,22 @@ func unavailableRequest(envelope core.RelayRequestEnvelope, message string) core
 // projectMemoryEndpoint is a connection's project memory and history
 // service.
 type projectMemoryEndpoint struct {
-	config *core.ProjectMemoryLaunchConfig
-	// io serializes project memory I/O: a one-slot semaphore, held by
-	// sending into it.
-	io chan struct{}
-	// ioRequested, ioDisconnected and ioBlock are test instrumentation
-	// (Rust: cfg(test) fields). The two notifications hold one pending
-	// signal each, as tokio's Notify::notify_one does.
-	ioRequested    chan struct{}
-	ioDisconnected chan struct{}
-	ioBlock        *projectMemoryIoBlock
-	history        *historyEndpoint
-	cwd            string
+	// config is shared by every copy of the endpoint (Rust's
+	// Arc<RwLock<..>>); a live reload publishes the next one while it holds
+	// io.
+	config *projectMemoryConfig
+	// io serializes project memory I/O and live reload: Rust's one-permit
+	// semaphore.
+	io *projectMemoryPermit
+	// ioRequested, reloadIoRequested, ioDisconnected and ioBlock are test
+	// instrumentation (Rust: cfg(test) fields). The notifications hold one
+	// pending signal each, as tokio's Notify::notify_one does.
+	ioRequested       chan struct{}
+	reloadIoRequested chan struct{}
+	ioDisconnected    chan struct{}
+	ioBlock           *projectMemoryIoBlock
+	history           *historyEndpoint
+	cwd               string
 }
 
 // projectMemoryIoBlock holds a project memory operation in tests (Rust:
@@ -1008,13 +1012,91 @@ type projectMemoryIoBlock struct {
 	panicAfterRelease bool
 }
 
+// projectMemoryPermit is tokio's Semaphore with one permit: waiters are
+// admitted in the order they queued, and a waiter whose context ends leaves
+// the queue. Go channels admit blocked senders in order too, but a test
+// cannot tell when a sender is in line; acquire reports that through queued.
+type projectMemoryPermit struct {
+	mu      sync.Mutex
+	held    bool
+	waiters []chan struct{}
+}
+
+// acquire waits for the permit. queued, when not nil, runs once the caller
+// holds the permit or has its place in line (test instrumentation).
+func (p *projectMemoryPermit) acquire(ctx context.Context, queued func()) error {
+	p.mu.Lock()
+	if !p.held {
+		p.held = true
+		p.mu.Unlock()
+		if queued != nil {
+			queued()
+		}
+		return nil
+	}
+	turn := make(chan struct{})
+	p.waiters = append(p.waiters, turn)
+	p.mu.Unlock()
+	if queued != nil {
+		queued()
+	}
+	select {
+	case <-turn:
+		return nil
+	case <-ctx.Done():
+	}
+	p.mu.Lock()
+	if index := slices.Index(p.waiters, turn); index >= 0 {
+		p.waiters = slices.Delete(p.waiters, index, index+1)
+		p.mu.Unlock()
+		return ctx.Err()
+	}
+	p.mu.Unlock()
+	// The permit was handed over as the context ended; pass it on.
+	p.release()
+	return ctx.Err()
+}
+
+// release returns the permit to the first waiter in line, or frees it.
+func (p *projectMemoryPermit) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.waiters) > 0 {
+		turn := p.waiters[0]
+		p.waiters = p.waiters[1:]
+		close(turn)
+		return
+	}
+	p.held = false
+}
+
+// projectMemoryConfig is the endpoint's current project memory
+// configuration; nil when the session has none.
+type projectMemoryConfig struct {
+	mu    sync.RWMutex
+	value *core.ProjectMemoryLaunchConfig
+}
+
+func (c *projectMemoryConfig) get() *core.ProjectMemoryLaunchConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.value
+}
+
+func (c *projectMemoryConfig) set(value *core.ProjectMemoryLaunchConfig) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.value = value
+}
+
 func newProjectMemoryEndpoint(config *core.ProjectMemoryLaunchConfig) projectMemoryEndpoint {
 	return projectMemoryEndpoint{
-		config:         config,
-		io:             make(chan struct{}, 1),
-		ioRequested:    make(chan struct{}, 1),
-		ioDisconnected: make(chan struct{}, 1),
-		history:        defaultHistoryEndpoint(),
+		config:            &projectMemoryConfig{value: config},
+		io:                &projectMemoryPermit{},
+		ioRequested:       make(chan struct{}, 1),
+		reloadIoRequested: make(chan struct{}, 1),
+		ioDisconnected:    make(chan struct{}, 1),
+		history:           defaultHistoryEndpoint(),
 	}
 }
 
@@ -1501,6 +1583,8 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	antigravityRefresh := newAntigravityRefreshChannel()
 	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
+	monitorsProjectMemory := projectMemory
+	monitors.projectMemory = &monitorsProjectMemory
 	sharedCredentials := newSharedCredentials(credentials)
 	clientContext, abortClients := context.WithCancel(context.Background())
 	clientTask := core.Spawn(func() error {
@@ -3738,7 +3822,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 					projectMemory.history.Complete(request.Result)
 					payload = core.RelayResponsePayloadHistoryRequestCompleted{}
 				case core.RelayRequestHistoryQuery:
-					if projectMemory.config == nil || projectMemory.config.HistorySocket == nil {
+					if config := projectMemory.config.get(); config == nil || config.HistorySocket == nil {
 						err = errors.New("history tools are unavailable in this worker; resume with a current controller")
 						break
 					}

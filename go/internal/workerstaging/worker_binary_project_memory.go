@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -115,6 +117,10 @@ func StagedMemoryIndex(seed string) (string, bool, error) {
 	return *index, true, nil
 }
 
+// memorySeedStagingCounter keeps the staging names of concurrent installs in
+// this process apart.
+var memorySeedStagingCounter atomic.Uint64
+
 // InstallMemorySeed transfers the seed independently of the profile overlay.
 func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string) error {
 	var bytes bytes.Buffer
@@ -125,12 +131,31 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 	if err := archive.Close(); err != nil {
 		return rustIOError(err)
 	}
+	counter := memorySeedStagingCounter.Add(1) - 1
+	// Rust's as_nanos since the epoch; a clock before the epoch reads 0.
+	nonce := max(time.Now().UnixNano(), 0)
+	stagingName := fmt.Sprintf(".memory-seed-stage-%d-%d-%d", os.Getpid(), counter, nonce)
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
 		"sh",
 		"-c",
-		`umask 077; rm -rf -- "$1"; mkdir -p -- "$1"; exec tar -xf - -C "$1"`,
+		`set -e
+umask 077
+case "$1" in
+    */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
+    *) parent=. ;;
+esac
+mkdir -p -- "$parent"
+tmp="${parent%/}/$2"
+mkdir -- "$tmp"
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+tar -xf - -C "$tmp"
+rm -rf -- "$1"
+mv -- "$tmp" "$1"
+trap - EXIT HUP INT TERM`,
 		"mj-memory-seed",
 		destination,
+		stagingName,
 	}, "install project memory seed")
 	if err != nil {
 		return err

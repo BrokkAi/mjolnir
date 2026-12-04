@@ -3381,7 +3381,7 @@ exit 0
                     }
                     "failed" => {
                         let error = result.unwrap_err();
-                        fixture
+                        let outcome = fixture
                             .controller
                             .finish_move_result(&mut operation, Err(error), &executor)
                             .unwrap();
@@ -3393,6 +3393,10 @@ exit 0
                         assert_eq!(
                             session.last_error.as_deref(),
                             Some("replacement harness failed after commit")
+                        );
+                        assert_eq!(
+                            outcome.public_error, None,
+                            "the raw post-commit reload diagnostic is not published"
                         );
                         assert!(!operation.in_place_state.is_fenced());
                         assert_eq!(operation.phase, MovePhase::Failed);

@@ -2858,13 +2858,20 @@ impl Controller {
         if failed_closing_source {
             record.state = SessionState::Error;
         }
-        Ok(outcome(
+        let public_error = record.public_error().map(str::to_owned);
+        let mut outcome = outcome(
             &operation.operation_id,
             &operation.selection,
             status,
             error,
             recovery,
-        ))
+        );
+        // Carry the sentence published with the failed Move: a queued turn
+        // starting on the retained worker may clear the session's last_error
+        // before the daemon records the failure notice. Raw worker diagnostics,
+        // such as a settled post-commit reload failure, are not published.
+        outcome.public_error = public_error;
+        Ok(outcome)
     }
 
     /// Whether the session's worker exposes the durable sub-agent request
@@ -6407,6 +6414,7 @@ fn outcome(
         target_template_id: selection.target_template_id.clone().unwrap_or_default(),
         outcome: status.into(),
         error,
+        public_error: None,
         recovery,
     }
 }

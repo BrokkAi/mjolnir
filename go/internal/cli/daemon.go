@@ -971,22 +971,26 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 	if runtime.GOOS == "linux" {
 		inSession := clientInSession()
 		if inSession {
-			service = daemonScopeLauncher(login.environment, login.found, true)
+			service = daemonScopeLauncher(login.environment, login.found)
 		}
 		service = scopeWithLiveManager(login.environment, login.found, service)
 		if inSession {
 			scope = service
 		} else {
-			scope = scopeWithLiveManager(login.environment, login.found, daemonScopeLauncher(login.environment, login.found, false))
+			scope = scopeWithLiveManager(login.environment, login.found, daemonScopeLauncher(login.environment, login.found))
 		}
 	}
-	command, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, scope)
+	var oomSupport systemdOomSupport
+	if runtime.GOOS == "linux" && scope != nil {
+		oomSupport = probeSystemdOomSupport(scope.systemdRun, serviceEnvironment(login.environment, login.found, scope.runtimeDir))
+	}
+	command, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, scope, oomSupport)
 	if err != nil {
 		return nil, err
 	}
 	stripLauncherEnvironment(command)
 	if service != nil {
-		pid, unit, environment, launched, err := launchWaiterService(command, login.environment, login.found, service.systemdRun, service.runtimeDir, logPath)
+		pid, unit, environment, launched, err := launchWaiterService(command, login.environment, login.found, service.systemdRun, service.runtimeDir, logPath, oomSupport.service)
 		if err != nil {
 			return nil, err
 		}
@@ -1004,8 +1008,12 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		}
 		// systemd may have accepted the unit before the reply was lost.
 		// The instance store lock chooses the sole daemon owner.
-		fallbackScope := scopeWithLiveManager(login.environment, login.found, daemonScopeLauncher(login.environment, login.found, false))
-		fallback, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, fallbackScope)
+		fallbackScope := scopeWithLiveManager(login.environment, login.found, daemonScopeLauncher(login.environment, login.found))
+		var fallbackOomSupport systemdOomSupport
+		if fallbackScope != nil {
+			fallbackOomSupport = probeSystemdOomSupport(fallbackScope.systemdRun, serviceEnvironment(login.environment, login.found, fallbackScope.runtimeDir))
+		}
+		fallback, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, fallbackScope, fallbackOomSupport)
 		if err != nil {
 			return nil, err
 		}
@@ -1060,7 +1068,14 @@ type daemonScope struct {
 	runtimeDir string
 }
 
-func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, scope *daemonScope) (*exec.Cmd, error) {
+// systemdOomSupport is which daemon units may carry OOMPolicy=continue: the
+// waiter service and the daemon scope. Both stay false off Linux.
+type systemdOomSupport struct {
+	scope   bool
+	service bool
+}
+
+func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, scope *daemonScope, oomSupport systemdOomSupport) (*exec.Cmd, error) {
 	executable, err := daemonLaunchExecutable()
 	if err != nil {
 		return nil, err
@@ -1092,7 +1107,11 @@ func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, 
 			return nil, err
 		}
 		args = append(args, launcher, "--user", "--scope", "--quiet", "--collect",
-			"--description=Mjolnir daemon ("+instance+")", "--", "/proc/self/exe", "daemon-run")
+			"--description=Mjolnir daemon ("+instance+")")
+		if oomSupport.scope {
+			args = append(args, "-p", "OOMPolicy=continue")
+		}
+		args = append(args, "--", "/proc/self/exe", "daemon-run")
 		command.Env = setCommandEnv(command.Env, "XDG_RUNTIME_DIR", scope.runtimeDir)
 		command.Env = setCommandEnv(command.Env, "DBUS_SESSION_BUS_ADDRESS", "unix:path="+scope.runtimeDir+"/bus")
 	} else {
@@ -1107,9 +1126,8 @@ func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, 
 
 // daemonScopeLauncher (Linux only) is the systemd-run and runtime directory
 // that start the daemon in its own user scope, or nil when the daemon stays
-// in this client's cgroup. forceScope skips the check that this client is
-// already under the user manager.
-func daemonScopeLauncher(loginEnvironment map[string]string, found bool, forceScope bool) *daemonScope {
+// in this client's cgroup.
+func daemonScopeLauncher(loginEnvironment map[string]string, found bool) *daemonScope {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
@@ -1118,10 +1136,10 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool, forceSc
 	if err != nil {
 		return nil
 	}
-	return daemonScopeLauncherAt(loginEnvironment, found, forceScope, uint32(uid), user, "/proc/self/cgroup", "/var/lib/systemd/linger")
+	return daemonScopeLauncherAt(loginEnvironment, found, uint32(uid), user, "/var/lib/systemd/linger")
 }
 
-func daemonScopeLauncherAt(loginEnvironment map[string]string, found bool, forceScope bool, uid uint32, user string, cgroupFile string, lingerDir string) *daemonScope {
+func daemonScopeLauncherAt(loginEnvironment map[string]string, found bool, uid uint32, user string, lingerDir string) *daemonScope {
 	// Check the environment systemd-run will receive, including when a
 	// session client restores the account's login environment.
 	variable := func(name string) (string, bool) {
@@ -1140,24 +1158,8 @@ func daemonScopeLauncherAt(loginEnvironment map[string]string, found bool, force
 	if !pathExists(filepath.Join(runtimeDir, "systemd", "private")) {
 		return nil
 	}
-	if !forceScope {
-		userService := fmt.Sprintf("user@%d.service", uid)
-		cgroups, err := os.ReadFile(cgroupFile)
-		if err != nil {
-			return nil
-		}
-		for _, line := range rustLines(string(cgroups)) {
-			parts := strings.SplitN(line, ":", 3)
-			if len(parts) < 3 {
-				continue
-			}
-			if slices.Contains(strings.Split(parts[2], "/"), userService) {
-				return nil
-			}
-		}
-	}
-	// #1584: cgroup v2 checks write access at the common ancestor, so
-	// rootless Podman execs need to start inside the delegated user subtree.
+	// Use a separate unit even inside the user manager: the caller's unit can
+	// stop independently, taking an inherited daemon and its workers with it.
 	path, pathOK := variable("PATH")
 	systemdRun, foundRun := harnessinstall.FindExecutableOnPath("systemd-run", path, pathOK)
 	if !foundRun {
@@ -1255,6 +1257,75 @@ func probeUserManagerWithTimeout(environment map[string]string, timeout time.Dur
 	return nil
 }
 
+// probeSystemdOomSupport is Rust's systemd_oom_support (renamed because the
+// type has the same Go name): the live user manager's and systemd-run's
+// versions decide which units may carry OOMPolicy=continue. A failed probe
+// keeps startup going without the policy.
+func probeSystemdOomSupport(systemdRun string, environment map[string]string) systemdOomSupport {
+	detect := func() (systemdOomSupport, error) {
+		manager := userSystemctl(environment, "--user", "show", "--property=Version", "--value")
+		runClient := exec.Command(systemdRun, "--version")
+		names := slices.Sorted(maps.Keys(environment))
+		runClient.Env = make([]string, 0, len(names))
+		for _, name := range names {
+			runClient.Env = append(runClient.Env, name+"="+environment[name])
+		}
+		managerVersion, err := systemdVersion(manager, false)
+		if err != nil {
+			return systemdOomSupport{}, fmt.Errorf("read user manager version: %w", err)
+		}
+		clientVersion, err := systemdVersion(runClient, true)
+		if err != nil {
+			return systemdOomSupport{}, fmt.Errorf("read systemd-run version: %w", err)
+		}
+		version := min(managerVersion, clientVersion)
+		return systemdOomSupport{
+			// OOMPolicy was added to services in v243 and scopes in v253.
+			service: version >= 243,
+			scope:   version >= 253,
+		}, nil
+	}
+	support, err := detect()
+	if err != nil {
+		slog.Warn("cannot determine systemd versions; daemon units omit OOMPolicy=continue", "error", err.Error())
+		return systemdOomSupport{}
+	}
+	return support
+}
+
+// systemdVersion is the leading number of a systemd version query's output;
+// client output starts with "systemd ".
+func systemdVersion(command *exec.Cmd, isClient bool) (uint32, error) {
+	output, err := runSystemdCommand(command, systemdQueryTimeout, "systemd command")
+	if err != nil {
+		return 0, err
+	}
+	if output.Status == nil {
+		return 0, errors.New("systemd version query timed out")
+	}
+	if !output.Status.Success() {
+		return 0, fmt.Errorf("systemd version query exited %s", client.ExitStatusDisplay(output.Status))
+	}
+	if !utf8.Valid(output.Stdout) {
+		return 0, errors.New("systemd version is not UTF-8")
+	}
+	text := string(output.Stdout)
+	if isClient {
+		stripped, ok := strings.CutPrefix(text, "systemd ")
+		if !ok {
+			return 0, errors.New("unexpected systemd-run version")
+		}
+		text = stripped
+	}
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	digits := len(text) - len(strings.TrimLeft(text, "0123456789"))
+	version, err := strconv.ParseUint(text[:digits], 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("unrecognized systemd version: %w", err)
+	}
+	return uint32(version), nil
+}
+
 // prepareDaemonLog creates the daemon log readable by its owner only before
 // systemd appends to it.
 func prepareDaemonLog(path string) error {
@@ -1286,11 +1357,11 @@ func prepareDaemonLog(path string) error {
 // nil when the service's main PID is unknown; a collected unit may have
 // already exited, with PID zero. control is the environment that controls
 // the launched service.
-func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
-	return launchWaiterServiceWithTimeouts(waiter, loginEnvironment, found, systemdRun, runtimeDir, logPath, systemdStartTimeout, systemdQueryTimeout)
+func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, oomPolicy bool) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
+	return launchWaiterServiceWithTimeouts(waiter, loginEnvironment, found, systemdRun, runtimeDir, logPath, oomPolicy, systemdStartTimeout, systemdQueryTimeout)
 }
 
-func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, startTimeout, queryTimeout time.Duration) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
+func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, oomPolicy bool, startTimeout, queryTimeout time.Duration) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
 	environment := serviceEnvironment(loginEnvironment, found, runtimeDir)
 	// The waiter's settings and removals as Rust's Command::get_envs reports
 	// them. With a login environment configureHostDaemonEnvironment cleared
@@ -1345,6 +1416,9 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 		"--unit=" + unit,
 		"--description=Mjolnir daemon waiter (" + instance + ")",
 		"-p", "KillMode=process", "-p", "Type=exec"}
+	if oomPolicy {
+		args = append(args, "-p", "OOMPolicy=continue")
+	}
 	// The service also receives the user manager's environment. Pass values
 	// only via our environment, never in world-readable process arguments.
 	for _, name := range names {

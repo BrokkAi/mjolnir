@@ -384,7 +384,11 @@ func (d *SetupDialog) applyPending(path []string) error {
 	err := d.applyValue(path, &input, nil)
 	if field, ok := d.fields.get(path); ok {
 		field.err = nil
-		if err != nil {
+		if err != nil && err.Error() == client.GeminiSubagentTosWarning {
+			field.input.text().SetValue(field.applied)
+			warning := err.Error()
+			d.warningModal = &warning
+		} else if err != nil {
 			message := err.Error()
 			field.err = &message
 		}

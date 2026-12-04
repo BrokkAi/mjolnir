@@ -2602,3 +2602,147 @@ fn routine_prepare_pending_assessment_does_not_flush_buffered_text() {
     );
     assert!(relay.pending_text_chunk.is_some());
 }
+
+#[test]
+fn frontier_only_events_commit_without_staging_and_restore_ack_on_write_failure() {
+    use agent_client_protocol::v1::schema::ToolCall;
+    use mj_core::native_agent::NativeAgentEvent;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    let updates = [
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::ToolCall(ToolCall::new(
+                "frontier-tool",
+                "build",
+            ))),
+        },
+        RelayObservation::Notice {
+            message: "notice".into(),
+        },
+        RelayObservation::NativeAgent {
+            event: NativeAgentEvent::Update {
+                session_id: "child".into(),
+                update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                    ContentBlock::from("child output"),
+                ))),
+            },
+        },
+    ];
+    for (index, observation) in updates.into_iter().enumerate() {
+        let previous_digest = relay.snapshot.latest_digest.clone();
+        relay.record_observation(observation).unwrap();
+        assert_eq!(relay.snapshot.latest_ordinal, index as u64 + 1);
+        assert_ne!(relay.snapshot.latest_digest, previous_digest);
+        assert_eq!(*relay.db.committed_snapshot(), relay.snapshot);
+    }
+    assert!(!relay.foreground_tools.snapshot().is_empty());
+    assert_eq!(relay.timing.stage_clone_us, 0);
+    assert_eq!(relay.timing.budget_serialize_us, 0);
+    let expected_ordinal = relay.snapshot.latest_ordinal;
+    let expected_digest = relay.snapshot.latest_digest.clone();
+    drop(relay);
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    assert_eq!(relay.snapshot.latest_ordinal, expected_ordinal);
+    assert_eq!(relay.snapshot.latest_digest, expected_digest);
+    let through = relay.latest_ordinal();
+    let digest = relay.latest_digest().to_owned();
+    acknowledge_relay(&mut relay, "frontier-ack", through);
+    assert_eq!(relay.snapshot.acknowledged_through, through);
+    assert_eq!(relay.snapshot.acknowledged_digest, digest);
+    relay.inject_commit_write_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Notice {
+                message: "must roll back".into()
+            })
+            .is_err()
+    );
+    assert_eq!(relay.snapshot.latest_ordinal, through);
+    assert_eq!(relay.snapshot.latest_digest, digest);
+    assert_eq!(relay.snapshot.acknowledged_through, through);
+    assert_eq!(relay.snapshot.acknowledged_digest, digest);
+}
+
+#[test]
+fn frontier_commit_syncs_committed_cache_when_checkpoint_hold_flushes_dirty_native_use() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: "native-1".into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+    submit_relay(
+        &mut relay,
+        "checkpoint-1",
+        RelayCommand::BeginCheckpoint {
+            reason: Some("checkpoint".into()),
+            preserves_uncertain_steering: false,
+        },
+    );
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    relay.record_checkpoint_ready("checkpoint-1").unwrap();
+    assert!(relay.snapshot.checkpoint_ready_through.is_some());
+
+    // Queue a frontier-only notice behind the ready checkpoint hold.
+    relay
+        .record_observation(RelayObservation::Notice {
+            message: "buffered during checkpoint hold".into(),
+        })
+        .unwrap();
+    // Mutating native-use evidence spoils the cut and replays the buffered notice
+    // before the explicit snapshot save; the committed cache must capture both.
+    relay.mark_native_session_used().unwrap();
+    assert!(relay.snapshot.native_session_used);
+    assert_eq!(
+        relay
+            .snapshot
+            .native_use_evidence
+            .as_ref()
+            .map(|evidence| evidence.usage),
+        Some(mj_core::relay::NativeSessionUse::Used)
+    );
+    assert_eq!(*relay.db.committed_snapshot(), relay.snapshot);
+
+    // Both a rolled-back write and a fatal sync failure afterward must preserve
+    // the committed native-use evidence.
+    relay.inject_commit_write_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Notice {
+                message: "rolled back after native use".into(),
+            })
+            .is_err()
+    );
+    assert!(relay.snapshot.native_session_used);
+    assert_eq!(
+        relay
+            .snapshot
+            .native_use_evidence
+            .as_ref()
+            .map(|evidence| evidence.usage),
+        Some(mj_core::relay::NativeSessionUse::Used)
+    );
+    relay.inject_commit_sync_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Notice {
+                message: "sync failure after native use".into(),
+            })
+            .is_err()
+    );
+    assert!(relay.snapshot.native_session_used);
+    assert_eq!(
+        relay
+            .snapshot
+            .native_use_evidence
+            .as_ref()
+            .map(|evidence| evidence.usage),
+        Some(mj_core::relay::NativeSessionUse::Used)
+    );
+}

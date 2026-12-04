@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -445,21 +446,8 @@ func retireSeed(seed string) error {
 		err = renameIntoDir(seed, retiredDir, retired)
 		switch {
 		case err == nil:
-			// The committed reload only needs the rename. Delete the retired
-			// tree detached so a large or stalled tree cannot hold the
-			// relocation open; startup sweeps anything this loses.
-			go func() {
-				defer retiredDir.Close()
-				outcome, err := core.RemoveDirAllIn(retiredDir, retired)
-				switch {
-				case err != nil:
-					slog.Warn("could not remove the retired project memory seed; the next start will retry",
-						"path", retired, "error", err.Error())
-				case outcome.IsLeftovers():
-					slog.Warn("could not empty the retired project memory seed; the next start will retry",
-						"path", outcome.LeftoversPath)
-				}
-			}()
+			retiredDir.Close()
+			sharedRetiredSeedSweeper.request(retiredRoot)
 			return nil
 		case errors.Is(err, fs.ErrNotExist):
 			// Another owner consumed it first.
@@ -515,11 +503,51 @@ func sweepRetiredMemorySeeds(root string) {
 	}
 }
 
-// spawnRetiredSeedCleanup sweeps retired seeds detached: they are consumed
-// garbage, and a large or stalled tree must not delay startup. The work is
-// lost at process exit, and the next start tries again.
-func spawnRetiredSeedCleanup(root string) {
-	go sweepRetiredMemorySeeds(root)
+// retiredSeedSweeper sweeps retired seeds detached: they are consumed
+// garbage, and a large or stalled tree must not delay startup. The detached
+// goroutine loses its work at process exit, and the next start tries again.
+// One sweep runs per directory at a time; requests that arrive while it
+// runs are coalesced into one more pass.
+type retiredSeedSweeper struct {
+	mu sync.Mutex
+	// active holds each directory being swept, and whether another pass was
+	// requested meanwhile.
+	active map[string]bool
+}
+
+// sharedRetiredSeedSweeper is the process's one sweeper (Rust's static
+// OnceLock).
+var sharedRetiredSeedSweeper = &retiredSeedSweeper{}
+
+func (s *retiredSeedSweeper) request(root string) {
+	s.requestWith(root, sweepRetiredMemorySeeds)
+}
+
+func (s *retiredSeedSweeper) requestWith(root string, sweep func(string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == nil {
+		s.active = map[string]bool{}
+	}
+	if _, running := s.active[root]; running {
+		s.active[root] = true
+		return
+	}
+	s.active[root] = false
+	go func() {
+		for {
+			sweep(root)
+			s.mu.Lock()
+			if dirty := s.active[root]; dirty {
+				s.active[root] = false
+				s.mu.Unlock()
+				continue
+			}
+			delete(s.active, root)
+			s.mu.Unlock()
+			return
+		}
+	}()
 }
 
 // projectMemoryPathExists is Rust's Path::exists: the path resolves, and an
@@ -534,7 +562,7 @@ func projectMemoryPathExists(path string) bool {
 func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string) error {
 	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
 	if parent := filepath.Dir(seed); parent != seed {
-		spawnRetiredSeedCleanup(filepath.Join(parent, retiredSeedsDir))
+		sharedRetiredSeedSweeper.request(filepath.Join(parent, retiredSeedsDir))
 	}
 	if err := ensureProjectMemoryReplica(memory); err != nil {
 		return err

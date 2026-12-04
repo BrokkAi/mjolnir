@@ -1252,25 +1252,6 @@ func offsetShowingSelected(offset int, selected int, content int, heights []int,
 	return offset
 }
 
-// visibleSessionRowsEnd is the end of the longest contiguous set of complete
-// session rows that fits in the viewport. Heights include each table row's
-// bottom margin.
-func visibleSessionRowsEnd(layout *SessionsLayout, minimized bool, offset int, viewport int) int {
-	heights := layout.heights(minimized)
-	end, used := offset, 0
-	for end < len(heights) {
-		remaining := max(viewport-used, 0)
-		contentHeight := layout.presentation(end, minimized).height()
-		if contentHeight > remaining {
-			break
-		}
-		// The next row must also account for the separator beneath this one.
-		used += heights[end]
-		end++
-	}
-	return end
-}
-
 // fullTitlePrefix is the pane name the title carries when there is room for
 // it beside a label.
 const fullTitlePrefix = " Sessions · "
@@ -1534,7 +1515,6 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		dashboard.sessionsWheelScrolledFrom = nil
 	}
 	wheelScrolled := dashboard.sessionsWheelScrolledFrom != nil
-	revealSelected := true
 	if hasSelected {
 		contentHeight := layout.presentation(selected, minimized).height()
 		switch {
@@ -1542,25 +1522,18 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			offset = chat.CenteredOffset(selected, rowHeights, viewport)
 		case wheelScrolled:
 			// The wheel moved the list, not the selection, so the selected
-			// row may be off screen. The table below must not scroll to it
-			// either: that would put its rows out of step with the hit
-			// areas, so it only marks a selection that already fits, whole,
-			// where it is.
-			revealSelected = false
-			if selected >= offset {
-				above := 0
-				for _, height := range rowHeights[offset:selected] {
-					above += height
-				}
-				revealSelected = above+contentHeight <= viewport
-			}
+			// row may be off screen; preserve the wheel's offset.
 		case selected < offset:
 			offset = selected
 		default:
 			offset = offsetShowingSelected(offset, selected, contentHeight, rowHeights, viewport)
 		}
 	}
-	end := visibleSessionRowsEnd(layout, minimized, offset, viewport)
+	end, used := offset, 0
+	for end < len(rowHeights) && used < viewport {
+		used += rowHeights[end]
+		end++
+	}
 	options := sessionRowsRenderOptionsDashboard
 	if minimized {
 		options = sessionRowsRenderOptionsMinimized
@@ -1574,14 +1547,8 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			WithBottomMargin(row.spacing)
 	}
 	table := NewTable(tableRows, []chat.Constraint{chat.ConstraintMin(1)})
-	var tableSelected *int
-	if hasSelected && revealSelected && selected < end && selected >= offset {
-		index := selected - offset
-		tableSelected = &index
-	}
-	state := TableState{}.WithSelected(tableSelected)
-	table.RenderStateful(rowsArea, frame.Buffer(), &state)
-	if len(drawn) == 0 && len(rowHeights) == 0 && rowsArea.Dy() > 0 {
+	table.Render(rowsArea, frame.Buffer())
+	if len(drawn) == 0 && rowsArea.Dy() > 0 {
 		var lines []chat.Line
 		switch {
 		case dashboard.sessionsText.Get().isPending():
@@ -1596,8 +1563,8 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true}), rowsArea)
 	}
-	// The table scrolled only as far as it had to; remember where it
-	// settled so the next frame does not scroll back to the top.
+	// Remember the pane's offset so the next frame preserves its scroll
+	// position.
 	dashboard.sessionsScroll = offset
 
 	rowY := rowsArea.Min.Y
@@ -1607,6 +1574,11 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		headingRows := 0
 		if row.heading != nil {
 			headingRows = 1
+		}
+		if rowY >= rowsArea.Max.Y {
+			break
+		}
+		if row.heading != nil {
 			rendered.projectHeadingAreas = append(rendered.projectHeadingAreas, client.DaemonPair[string, uv.Rectangle]{
 				First:  *row.heading,
 				Second: uv.Rect(rowsArea.Min.X, rowY, rowsArea.Dx(), 1),
@@ -1615,10 +1587,13 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		if row.session != nil {
 			sessionY := rowY + headingRows
 			height := max(row.contentHeight()-headingRows, 0)
-			rendered.sessionRowAreas = append(rendered.sessionRowAreas, client.DaemonPair[int, uv.Rectangle]{
-				First:  *row.session,
-				Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), height),
-			})
+			visibleHeight := min(height, max(rowsArea.Max.Y-sessionY, 0))
+			if sessionY < rowsArea.Max.Y && visibleHeight > 0 {
+				rendered.sessionRowAreas = append(rendered.sessionRowAreas, client.DaemonPair[int, uv.Rectangle]{
+					First:  *row.session,
+					Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), visibleHeight),
+				})
+			}
 		}
 		rowY += row.contentHeight() + row.spacing
 	}

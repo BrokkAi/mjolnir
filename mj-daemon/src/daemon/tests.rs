@@ -16588,6 +16588,79 @@ async fn startup_without_move_origin_ignores_historical_failed_move_after_resume
     state.cancel_and_join_startup_prompts().await.unwrap();
 }
 
+/// A queued turn starting on the retained worker can clear the session's
+/// `last_error` before the daemon records a failed Move's notice. The sentence
+/// the Move published must survive that.
+#[tokio::test]
+async fn failed_move_notice_uses_the_sentence_the_outcome_carried() {
+    const NAME: &str = "failed_move_notice_uses_the_sentence_the_outcome_carried";
+    let Some(_writer) = startup_prompt_test_store(NAME) else {
+        return;
+    };
+    let mut manager = TestRemoteManager::new().await;
+    let state = test_runtime_state_with_manager(&manager);
+    insert_starting_session(&state, "");
+    // The session record no longer holds the failure, as a queued turn would
+    // have cleared it.
+    let mut session = state.session_record("session-1").unwrap();
+    session.last_error = None;
+    mj_controller::database::save_session(&session).unwrap();
+
+    let sentence = "Move failed: the destination profile was refused; retry after fixing it";
+    let watch = state
+        .admit_lifecycle(
+            "session-1".into(),
+            LifecycleKind::Move,
+            super::lifecycle::LifecycleStart {
+                origin: super::lifecycle::LifecycleOrigin::Automatic,
+                resume_workspace_id: None,
+                request_key: None,
+                control: None,
+                phase: LifecyclePhase::Executing,
+                move_operation_id: None,
+                deferrable_admission: None,
+                holds_through_drain: false,
+            },
+            move |_, _, _, _session_admission| async move {
+                Ok(DaemonLifecycleResult::Move(mj_core::state::MoveOutcome {
+                    operation_id: "move-operation".into(),
+                    session_id: "session-1".into(),
+                    profile_id: "destination".into(),
+                    target_template_id: "local".into(),
+                    outcome: "failed".into(),
+                    error: Some("technical detail".into()),
+                    public_error: Some(
+                        "Move failed: the destination profile was refused; retry after fixing it"
+                            .into(),
+                    ),
+                    recovery: Some("Retry the Move.".into()),
+                }))
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            RuntimeState::wait_lifecycle_result(watch)
+        )
+        .await
+        .unwrap()
+        .is_ok()
+    );
+    let RemoteSessionRequest::Submit { command, reply, .. } =
+        manager.requests.recv().await.unwrap()
+    else {
+        panic!("expected the failed Move notice");
+    };
+    assert!(
+        matches!(command, RelayCommand::RecordNotice { text } if text == sentence),
+        "notice must be the sentence the Move published"
+    );
+    reply.send(Ok(93)).unwrap();
+    state.cancel_and_join_startup_prompts().await.unwrap();
+}
+
 /// Makes [`failing_controller_loader`] fail, as a store that cannot be read
 /// after a registration committed would.
 #[cfg(unix)]
