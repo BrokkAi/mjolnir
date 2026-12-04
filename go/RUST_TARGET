@@ -1,6 +1,7 @@
 # The Rust commit the Go build matches, and how far the replay has got.
 # target: the Rust commit the Go build is meant to match (master on
-#   2026-12-02, v2.79.0 plus later commits; it replaced 5b68df737, v2.75.0).
+#   2026-12-04, v2.81.1 plus later commits; it replaced b8e8ee112, master on
+#   2026-12-02, which replaced 5b68df737, v2.75.0).
 # replayed-through: the Rust commit whose changes are all in go/. The commits
 #   between it and the target still have to be replayed one by one;
 #   go/scripts/rust-replay.py lists them (see "How to work" rule 6 in
@@ -12,6 +13,6 @@
 #   applies the brief's "already there" rule instead; e818721b6 and
 #   8a8ea94d0, behind replayed-through, were checked and completed on
 #   2026-12-02.
-target b8e8ee11276d005b42f09823b7fc899c9e22c93e
+target 3217ae3ecade0e064daa9ea982578e89b3fa4ea8
 replayed-through b8e8ee11276d005b42f09823b7fc899c9e22c93e
 already-applied
