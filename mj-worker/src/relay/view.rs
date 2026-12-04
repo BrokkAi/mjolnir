@@ -12,30 +12,38 @@ pub(crate) struct DrainGateSnapshot {
     reserve_codex_parent: bool,
     has_pending_any: bool,
     has_pending_non_parent: bool,
-    has_post_tool_use_steer: bool,
     has_post_tool_batch_steer: bool,
 }
 
 impl DurableRelay {
     pub(super) fn drain_gate_snapshot(&self) -> DrainGateSnapshot {
+        debug_assert!(!self.close_pending() || self.sealed_by_close());
+        let mut has_pending_any = false;
+        let mut has_pending_non_parent = false;
+        let mut has_waking_unleased = false;
+        for event in self.unleased_pending_mailbox_events() {
+            has_pending_any = true;
+            if !event.is_parent_message() {
+                has_pending_non_parent = true;
+            }
+            if event.wake {
+                has_waking_unleased = true;
+            }
+            if has_pending_non_parent && has_waking_unleased {
+                break;
+            }
+        }
         DrainGateSnapshot {
             harness_turns: self.harness_turns,
             native_session_id: self.snapshot.native_session_id.clone(),
             mailbox_delivery_mode: self.mailbox_delivery_mode,
-            checkpoint_cut_or_closing: self.has_live_checkpoint_cut()
-                || self.close_pending()
-                || matches!(
-                    self.snapshot.execution,
-                    super::RelayExecutionState::Closing | super::RelayExecutionState::Closed
-                ),
+            checkpoint_cut_or_closing: self.has_live_checkpoint_cut() || self.sealed_by_close(),
             has_active_lease: self.active_hook_lease.is_some()
                 || self.snapshot.mailbox_hook_lease.is_some(),
-            acp_steers_wake_pending: self.acp_can_steer_mailbox_wake()
-                && self.unleased_pending_mailbox_events().any(|e| e.wake),
+            acp_steers_wake_pending: has_waking_unleased && self.acp_can_steer_mailbox_wake(),
             reserve_codex_parent: self.codex_parent_steering(),
-            has_pending_any: self.unleased_pending_mailbox_events().next().is_some(),
-            has_pending_non_parent: self.pending_mailbox_partition(Some(false)).next().is_some(),
-            has_post_tool_use_steer: self.pending_hook_steering("PostToolUse").is_some(),
+            has_pending_any,
+            has_pending_non_parent,
             has_post_tool_batch_steer: self.pending_hook_steering("PostToolBatch").is_some(),
         }
     }
@@ -71,11 +79,11 @@ pub(crate) fn drain_needs_lock(
         return true;
     }
     if hook_event == "PostToolUse" {
-        (if gate.reserve_codex_parent {
+        if gate.reserve_codex_parent {
             gate.has_pending_non_parent
         } else {
             gate.has_pending_any
-        }) || gate.has_post_tool_use_steer
+        }
     } else {
         gate.has_pending_any || gate.has_post_tool_batch_steer
     }
@@ -95,7 +103,6 @@ mod tests {
             reserve_codex_parent: false,
             has_pending_any: false,
             has_pending_non_parent: false,
-            has_post_tool_use_steer: false,
             has_post_tool_batch_steer: false,
         }
     }
@@ -125,13 +132,13 @@ mod tests {
         assert!(drain_needs_lock(&gate, "PostToolUse", None));
         gate.has_pending_any = false;
         gate.has_pending_non_parent = false;
-        gate.has_post_tool_use_steer = true;
-        assert!(drain_needs_lock(&gate, "PostToolUse", None));
         gate.has_post_tool_batch_steer = true;
+        assert!(!drain_needs_lock(&gate, "PostToolUse", None));
         assert!(drain_needs_lock(&gate, "PostToolBatch", None));
     }
     #[test]
     fn drain_gate_guard_publishes_only_changes() {
+        use agent_client_protocol::v1::schema::{ContentBlock, ContentChunk, SessionUpdate};
         use std::sync::Arc;
         let temp = tempfile::tempdir().unwrap();
         let relay = super::super::RelayCell::new(
@@ -140,6 +147,18 @@ mod tests {
         );
         let before = relay.drain_gate();
         drop(relay.lock().unwrap());
+        assert!(Arc::ptr_eq(&before, &relay.drain_gate()));
+        {
+            let mut guard = relay.lock().unwrap();
+            guard
+                .record_observation(mj_core::relay::RelayObservation::SessionUpdate {
+                    update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                        ContentBlock::from("buffered"),
+                    ))),
+                })
+                .unwrap();
+            assert!(!guard.drain_gate_dirty);
+        }
         assert!(Arc::ptr_eq(&before, &relay.drain_gate()));
         relay
             .lock()

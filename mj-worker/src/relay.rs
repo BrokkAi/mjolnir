@@ -379,15 +379,20 @@ impl std::ops::DerefMut for RelayGuard<'_> {
 
 impl Drop for RelayGuard<'_> {
     fn drop(&mut self) {
-        let next = self.guard.drain_gate_snapshot();
-        self.drain_gate.send_if_modified(|current| {
-            if **current == next {
-                false
-            } else {
-                *current = Arc::new(next);
-                true
-            }
-        });
+        if self.guard.drain_gate_dirty {
+            self.guard.drain_gate_dirty = false;
+            let next = self.guard.drain_gate_snapshot();
+            self.drain_gate.send_if_modified(|current| {
+                if **current == next {
+                    false
+                } else {
+                    *current = Arc::new(next);
+                    true
+                }
+            });
+        } else {
+            debug_assert_eq!(**self.drain_gate.borrow(), self.guard.drain_gate_snapshot());
+        }
         // A woken waiter takes the lock to look, so it sees this holder's
         // writes once the mutex guard below is released.
         self.released
@@ -420,6 +425,7 @@ struct BufferedSessionChunk {
 
 pub struct DurableRelay {
     active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
+    pub(super) drain_gate_dirty: bool,
     // Process-local measurements; relay mutations are serialized by RelayCell.
     pub(crate) timing: RelayTiming,
     /// Immutable input supplied when this worker was created; execution and
@@ -1385,6 +1391,7 @@ impl DurableRelay {
             pending_text_chunk: None,
             snapshot,
             active_hook_lease: None,
+            drain_gate_dirty: false,
             local_turn: LocalTurnReport::default(),
             handback_tool: false,
             pending_local_finish: None,
@@ -1863,16 +1870,22 @@ impl DurableRelay {
         self.harness_ready_ms.clone()
     }
 
+    pub(super) fn mark_drain_gate_dirty(&mut self) {
+        self.drain_gate_dirty = true;
+    }
+
     /// A stopped bridge cannot become ready again until its replacement configures.
     pub fn clear_acp_readiness(&mut self) {
         self.set_acp_ready(false);
         self.steering_supported = None;
         self.automatic_steering = false;
+        self.mark_drain_gate_dirty();
     }
 
     /// Publish the current harness's steering support without changing the journal.
     pub fn set_steering_supported(&mut self, supported: Option<bool>) {
         self.steering_supported = supported;
+        self.mark_drain_gate_dirty();
     }
 
     /// Effective steering capability combining ACP support with hook-based delivery.
@@ -1901,6 +1914,7 @@ impl DurableRelay {
     /// Allow the relay to steer queued prompts into the running turn itself.
     pub fn set_automatic_steering(&mut self, enabled: bool) {
         self.automatic_steering = enabled;
+        self.mark_drain_gate_dirty();
     }
 
     /// Select steering delivery for the configured harness and staged profile.
@@ -1912,6 +1926,7 @@ impl DurableRelay {
         boundary_hook: bool,
     ) {
         self.steering_delivery_mode = SteeringDeliveryMode::for_harness(harness, boundary_hook);
+        self.mark_drain_gate_dirty();
     }
 
     /// Set when a Codex session's mailbox messages may reach it, from the
@@ -1919,6 +1934,7 @@ impl DurableRelay {
     /// published operational state both read this one field.
     pub fn set_mailbox_delivery_mode(&mut self, mode: mj_core::mailbox::MailboxDeliveryMode) {
         self.mailbox_delivery_mode = Some(mode);
+        self.mark_drain_gate_dirty();
     }
 
     #[cfg(unix)]
@@ -1927,6 +1943,7 @@ impl DurableRelay {
         mode: Option<mj_core::mailbox::MailboxDeliveryMode>,
     ) {
         self.mailbox_delivery_mode = mode;
+        self.mark_drain_gate_dirty();
     }
 
     pub(crate) fn in_place_move_hold_active(&self) -> bool {
@@ -2097,6 +2114,7 @@ impl DurableRelay {
     /// Choose whether agent output with no prompt in flight opens a turn.
     pub fn set_harness_turn_policy(&mut self, policy: HarnessTurnPolicy) {
         self.harness_turns = policy;
+        self.mark_drain_gate_dirty();
     }
 
     #[cfg(unix)]
@@ -2175,6 +2193,7 @@ impl DurableRelay {
 
     pub fn set_turn_verdict_harness(&mut self, harness: mj_core::config::HarnessKind) {
         self.verdict_harness = Some(harness);
+        self.mark_drain_gate_dirty();
         if self.turn_context.decision_log().is_none() {
             match mj_core::jev::DecisionLog::open(self.root.join("jev-decisions")) {
                 Ok(log) => self.turn_context.set_decision_log(log),

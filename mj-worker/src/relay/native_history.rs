@@ -443,6 +443,7 @@ mod tests {
                 ContentBlock::from("startup greeting"),
             )))
             .unwrap();
+        relay.flush_pending_text_chunk().unwrap();
         relay.persist_snapshot().unwrap();
         drop(relay);
         let path = temp.path().join(RELAY_STATE_FILE);

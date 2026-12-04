@@ -3668,8 +3668,6 @@ impl DurableRelay {
     ) -> Option<(MailboxHookSteering, String)> {
         if hook_event != "PostToolBatch"
             || self.steering_delivery_mode != SteeringDeliveryMode::HookPostToolBatch
-            // A turn being interrupted discards its input; the prompt runs next.
-            || self.turn_cancellation_pending()
         {
             return None;
         }
@@ -3678,6 +3676,10 @@ impl DurableRelay {
             .steering
             .as_ref()
             .filter(|steering| steering.is_settling())?;
+        // A turn being interrupted discards its input; the prompt runs next.
+        if self.turn_cancellation_pending() {
+            return None;
+        }
         if self.snapshot.active_prompt.as_ref()?.command_id != operation.active_prompt_id {
             return None;
         }
@@ -3790,13 +3792,7 @@ impl DurableRelay {
                 contexts: Vec::new(),
             });
         }
-        if self.has_live_checkpoint_cut()
-            || self.close_pending()
-            || matches!(
-                self.snapshot.execution,
-                RelayExecutionState::Closing | RelayExecutionState::Closed
-            )
-        {
+        if self.has_live_checkpoint_cut() || self.sealed_by_close() {
             return Ok(RelayResponsePayload::MailboxDrained {
                 lease_id: None,
                 text: None,
@@ -3850,6 +3846,7 @@ impl DurableRelay {
         let text = contexts.join("\n\n");
         let count = events.len() + usize::from(hook_steering.is_some());
         self.active_hook_lease = Some(lease.clone());
+        self.mark_drain_gate_dirty();
         Ok(RelayResponsePayload::MailboxDrained {
             lease_id: Some(lease.lease_id),
             text: Some(text),
@@ -3934,6 +3931,7 @@ impl DurableRelay {
         reason: mj_core::relay::MailboxHookLeaseReturnReason,
     ) -> Result<()> {
         self.active_hook_lease = None;
+        self.mark_drain_gate_dirty();
         let Some(lease_id) = self
             .snapshot
             .mailbox_hook_lease
