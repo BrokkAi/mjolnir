@@ -253,6 +253,11 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	}
 	environment["XDG_RUNTIME_DIR"] = "login-runtime-conflict"
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "login-bus-conflict"
+	// A session marker and a launcher name the login environment holds. The
+	// waiter drops them, but after Rust's env_clear that records no removal,
+	// so the service still receives the login values and unsets nothing.
+	environment["MJ_SESSION_ID"] = "login-session"
+	environment["MJ_DAEMON_TOKEN"] = "login-token"
 	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: systemdRun, runtimeDir: directory})
 	check(t, err)
 	if !slices.Contains(waiter.Args[1:], "--scope") {
@@ -299,6 +304,33 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	}
 	if strings.Contains(string(captured), "secret value") {
 		t.Fatal("a value reached the arguments")
+	}
+	// The environment arguments Rust builds for a restored login: every name
+	// of the login environment plus the client's MJ_CONFIG_DIR, MJ_DATA_DIR
+	// and MJ_INSTANCE and the selected runtime and bus, in key order; the
+	// only removal is MJ_INSTANCE when it is not set.
+	names := slices.Collect(maps.Keys(environment))
+	names = append(names, "MJ_CONFIG_DIR", "MJ_DATA_DIR")
+	_, instanceSet := os.LookupEnv("MJ_INSTANCE")
+	if instanceSet {
+		names = append(names, "MJ_INSTANCE")
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var wantEnvironment []string
+	for _, name := range names {
+		wantEnvironment = append(wantEnvironment, "--setenv="+name)
+	}
+	if !instanceSet {
+		wantEnvironment = append(wantEnvironment, "-p", "UnsetEnvironment=MJ_INSTANCE")
+	}
+	start := slices.Index(args, "Type=exec")
+	end := slices.Index(args, "--working-directory="+waiter.Dir)
+	if start < 0 || end < 0 || end <= start {
+		t.Fatalf("arguments %q", args)
+	}
+	if got := args[start+1 : end]; !slices.Equal(got, wantEnvironment) {
+		t.Fatalf("environment arguments %q\nwant %q", got, wantEnvironment)
 	}
 	check(t, os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '0\\n'\n"), 0o755))
 	pid, _, _, launched, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log)

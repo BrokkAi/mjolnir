@@ -1292,10 +1292,19 @@ func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, f
 
 func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, startTimeout, queryTimeout time.Duration) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
 	environment := serviceEnvironment(loginEnvironment, found, runtimeDir)
-	// The waiter's explicit settings and removals (Rust's get_envs). With a
-	// login environment the waiter sets all of it; otherwise it sets what
-	// differs from this process's environment.
-	removed := slices.Concat(daemonSessionEnvironment, daemonLauncherEnvironment)
+	// The waiter's settings and removals as Rust's Command::get_envs reports
+	// them. With a login environment configureHostDaemonEnvironment cleared
+	// the waiter's environment first (env_clear), so get_envs lists every
+	// variable the waiter sets and no removal: a later env_remove only drops
+	// the name from that set. A session or launcher name the login
+	// environment holds therefore stays in the service environment, as it
+	// does in Rust. Without one, the waiter sets what differs from this
+	// process's environment, and get_envs lists each session and launcher
+	// name it removed.
+	var removed []string
+	if !found {
+		removed = slices.Concat(daemonSessionEnvironment, daemonLauncherEnvironment)
+	}
 	for _, entry := range waiter.Env {
 		if name, value, ok := strings.Cut(entry, "="); ok {
 			if inherited, present := os.LookupEnv(name); !found && present && inherited == value {
