@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -71,6 +72,13 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	testSupportGit(repo, "add", "file")
 	testSupportGit(repo, "commit", "-m", "initial")
 	testSupportGit(repo, "push", "origin", "main")
+	subdirectory := filepath.Join(repo, "nested")
+	if err := os.MkdirAll(subdirectory, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "file"), []byte("edited outside nested cwd"), 0o666); err != nil {
+		t.Fatal(err)
+	}
 	id := "session-a"
 	log := filepath.Join(home, fmt.Sprintf("antigravity-cli/brain/%s/.system_generated/logs/transcript.jsonl", id))
 	if err := os.MkdirAll(filepath.Dir(log), 0o777); err != nil {
@@ -99,7 +107,7 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		"bridge_command":   "bridge",
 		"bridge_args":      []string{},
 		"environment":      map[string]string{},
-		"cwd":              repo,
+		"cwd":              subdirectory,
 		"execution_policy": "configured_approvals",
 	}
 	writeLaunch := func() {
@@ -143,6 +151,42 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	}
 	if _, ok := reply.Git.(core.GitCaptureCaptured); !ok {
 		t.Fatalf("git %#v", reply.Git)
+	}
+	checkoutData, err := os.ReadFile(first.paths["git/checkout.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkout struct {
+		CheckoutSubdirectory string `json:"checkout_subdirectory"`
+	}
+	if err := json.Unmarshal(checkoutData, &checkout); err != nil {
+		t.Fatal(err)
+	}
+	if checkout.CheckoutSubdirectory != "nested" {
+		t.Fatalf("checkout subdirectory %q", checkout.CheckoutSubdirectory)
+	}
+	metadataData, err := os.ReadFile(first.paths["git/metadata.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata core.WorkspaceSnapshotMetadata
+	if err := json.Unmarshal(metadataData, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata.WorkingState == nil {
+		t.Fatal("the root edit is not captured")
+	}
+	show := exec.Command("git", "show", *metadata.WorkingState+":file")
+	show.Dir = repo
+	shown, err := core.RunWithInput(show, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shown.Status.Success() {
+		t.Fatalf("git show: %s", fromUTF8Lossy(shown.Stderr))
+	}
+	if string(shown.Stdout) != "edited outside nested cwd" {
+		t.Fatalf("the captured working state holds %q", shown.Stdout)
 	}
 	fieldsInfo, err := os.Stat(first.paths["fields.json"])
 	if err != nil {
