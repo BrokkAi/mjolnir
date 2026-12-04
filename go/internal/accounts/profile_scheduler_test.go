@@ -1231,3 +1231,202 @@ func TestPeerPlacementsOnlyChargeTheScopeTheirModelBelongsTo(t *testing.T) {
 		t.Fatalf("the Gemini placement must not charge the peer's GPT window: tier %d", got)
 	}
 }
+
+func TestGoogleConsumesOneSubAtATimeWhileKeepingTotalPoolWeight(t *testing.T) {
+	now := int64(1_000_000)
+	reset := now + 4*86_400
+	telemetry := QuotaTelemetrySnapshot{}
+	ranking := PowerRankingSnapshotBaseline()
+	agy1 := scheduledSub("agy1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(30, reset, schedulerText("gemini,!argon"))}, nil, false)
+	agy2 := scheduledSub("agy2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(100, reset, schedulerText("gemini,!argon"))}, nil, false)
+	codex := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+		[]client.QuotaWindow{weekWindow(40, reset)}, nil, false)
+	ctx := SchedulingContext{
+		Placement: PlacementTopLevel,
+		Category:  schedulerText("primary"),
+		// Even when anchored to the untouched standby sub, draws must stay
+		// on the partially consumed active sub.
+		RankingAnchor: schedulerText("agy2"),
+		Telemetry:     &telemetry,
+		PowerRanking:  ranking,
+		NowSeconds:    now,
+	}
+
+	// Measure each Google sub's solo weight against the same peer set so
+	// `peer_geom_mean_capacity` matches, then verify their combined pool
+	// weight lands on `agy1`.
+	solo1 := prepareScoredPools([]*ScheduledCandidate{cloneScheduled(agy1), cloneScheduled(codex)}, &ctx)
+	solo2 := prepareScoredPools([]*ScheduledCandidate{cloneScheduled(agy2), cloneScheduled(codex)}, &ctx)
+	wAgy1 := schedulerScore(t, solo1, "agy1").weight
+	wAgy2 := schedulerScore(t, solo2, "agy2").weight
+	wCodex := schedulerScore(t, solo1, "codex").weight
+	if !(wAgy1 < wCodex && wAgy1+wAgy2 > wCodex) {
+		t.Fatalf("fixture requires solo agy1 (%v) < codex (%v) < combined (%v)", wAgy1, wCodex, wAgy1+wAgy2)
+	}
+
+	combined := prepareScoredPools([]*ScheduledCandidate{cloneScheduled(agy1), cloneScheduled(agy2), cloneScheduled(codex)}, &ctx)
+	activeAgy := schedulerScore(t, combined, "agy1")
+	standbyAgy := schedulerScore(t, combined, "agy2")
+	if activeAgy.googleStandbyRank != 0 || standbyAgy.googleStandbyRank != 1 {
+		t.Fatalf("standby ranks %d, %d", activeAgy.googleStandbyRank, standbyAgy.googleStandbyRank)
+	}
+	if math.Abs(activeAgy.weight-(wAgy1+wAgy2)) >= 1e-6 {
+		t.Fatalf("active Google sub must carry combined pool weight: got %v expected %v", activeAgy.weight, wAgy1+wAgy2)
+	}
+
+	// Deterministic ranking: Google wins over Codex using combined weight
+	// and selects `agy1` (not `agy2`).
+	ranked := []*ScheduledCandidate{cloneScheduled(agy1), cloneScheduled(agy2), cloneScheduled(codex)}
+	RankScheduledCandidates(&ranked, &ctx)
+	if got := scheduledIDs(ranked); !slices.Equal(got, []string{"agy1", "agy2", "codex"}) {
+		t.Fatalf("ranked %v", got)
+	}
+
+	// Efraimidis-Spirakis grid: `agy2` is NEVER chosen, and Google's win
+	// rate reflects `(w_agy1 + w_agy2) / (w_agy1 + w_agy2 + w_codex)`.
+	winsAgy1, winsAgy2, winsCodex := 0, 0, 0
+	grid := 25
+	for i := 1; i <= grid; i++ {
+		for j := 1; j <= grid; j++ {
+			u0 := (float64(i) - 0.5) / float64(grid)
+			u1 := (float64(j) - 0.5) / float64(grid)
+			candidates := []*ScheduledCandidate{cloneScheduled(agy1), cloneScheduled(agy2), cloneScheduled(codex)}
+			OrderScheduledCandidatesByDraw(&candidates, []float64{u0, u1}, &ctx)
+			switch winner := candidates[0].ProfileID; winner {
+			case "agy1":
+				winsAgy1++
+			case "agy2":
+				winsAgy2++
+			case "codex":
+				winsCodex++
+			default:
+				t.Fatalf("unexpected winner %s", winner)
+			}
+		}
+	}
+	if winsAgy2 != 0 {
+		t.Fatalf("standby Google sub must never be drawn while agy1 is active: %d", winsAgy2)
+	}
+	googleShare := float64(winsAgy1) / float64(winsAgy1+winsCodex)
+	expectedShare := (wAgy1 + wAgy2) / (wAgy1 + wAgy2 + wCodex)
+	if math.Abs(googleShare-expectedShare) >= 0.04 {
+		t.Fatalf("Google share %.3f should match combined pool share %.3f", googleShare, expectedShare)
+	}
+}
+
+func TestGoogleSwitchesOnlyAfterActiveSubIsGoneAndDoesNotPingPongOnReset(t *testing.T) {
+	now := int64(1_000_000)
+	reset := now + 4*86_400
+	telemetry := QuotaTelemetrySnapshot{}
+	ranking := PowerRankingSnapshotBaseline()
+	ctx := SchedulingContext{
+		Placement:    PlacementTopLevel,
+		Category:     schedulerText("primary"),
+		Telemetry:    &telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	agy := func(profile string, remaining uint8, resetsAt int64) *ScheduledCandidate {
+		return scheduledSub(profile, core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(remaining, resetsAt, schedulerText("gemini,!argon"))}, nil, false)
+	}
+
+	// Once agy1 is exhausted (0%), draws switch to agy2.
+	afterExhaust := []*ScheduledCandidate{agy("agy1", 0, reset), agy("agy2", 100, reset+86_400)}
+	OrderScheduledCandidatesByDraw(&afterExhaust, []float64{0.5}, &ctx)
+	if got := scheduledIDs(afterExhaust); !slices.Equal(got, []string{"agy2"}) {
+		t.Fatalf("after exhaust %v", got)
+	}
+
+	// When agy1 later resets back to 100% while agy2 is partially drained
+	// (60%), stay locked on agy2 until agy2 is gone.
+	afterReset := []*ScheduledCandidate{agy("agy1", 100, reset), agy("agy2", 60, reset+86_400)}
+	OrderScheduledCandidatesByDraw(&afterReset, []float64{0.1, 0.9}, &ctx)
+	if got := scheduledIDs(afterReset); got[0] != "agy2" || got[1] != "agy1" {
+		t.Fatalf("after reset %v", got)
+	}
+}
+
+func TestGoogleDrainLockSpansScopesAndPendingPlacements(t *testing.T) {
+	now := int64(1_000_000)
+	ranking := PowerRankingSnapshotBaseline()
+
+	// Case A: agy1 is already consuming its Gemini bucket (40%), while its
+	// Claude bucket is still 100% and resets later than agy2. A Claude-only
+	// draw must still pick agy1 so we do not consume two Google subs at
+	// once.
+	telemetry := QuotaTelemetrySnapshot{}
+	ctx := SchedulingContext{
+		Placement:    PlacementTopLevel,
+		Category:     schedulerText("primary"),
+		Telemetry:    &telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	claudeDraw := []*ScheduledCandidate{
+		scheduledSub("agy1", core.HarnessKindAntigravity, "claude-opus-5-5", nil, schedulerU32(200), []client.QuotaWindow{
+			scopedWeekWindow(40, now+6*86_400, schedulerText("gemini,!argon")),
+			scopedWeekWindow(100, now+6*86_400, schedulerText("claude,gpt")),
+		}, nil, false),
+		scheduledSub("agy2", core.HarnessKindAntigravity, "claude-opus-5-5", nil, schedulerU32(200), []client.QuotaWindow{
+			scopedWeekWindow(100, now+2*86_400, schedulerText("gemini,!argon")),
+			scopedWeekWindow(100, now+2*86_400, schedulerText("claude,gpt")),
+		}, nil, false),
+	}
+	OrderScheduledCandidatesByDraw(&claudeDraw, []float64{0.5}, &ctx)
+	if claudeDraw[0].ProfileID != "agy1" {
+		t.Fatalf("account-wide consumption keeps all scopes on the single active Google sub: %v", scheduledIDs(claudeDraw))
+	}
+
+	// Case B: both subs still report 100% before the next quota poll, but
+	// agy1 already has a recent placement recorded. Keep drawing agy1 even
+	// though agy2 resets sooner.
+	pendingTelemetry := QuotaTelemetrySnapshot{RecentPlacements: map[string][]RecentPlacement{
+		"agy1": {{Category: "primary", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now}},
+	}}
+	pendingCtx := ctx
+	pendingCtx.Telemetry = &pendingTelemetry
+	pendingDraw := []*ScheduledCandidate{
+		scheduledSub("agy1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(100, now+6*86_400, schedulerText("gemini,!argon"))}, nil, false),
+		scheduledSub("agy2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(100, now+2*86_400, schedulerText("gemini,!argon"))}, nil, false),
+	}
+	OrderScheduledCandidatesByDraw(&pendingDraw, []float64{0.5}, &pendingCtx)
+	if pendingDraw[0].ProfileID != "agy1" {
+		t.Fatalf("in-flight placement must lock draws onto agy1 before the next quota poll: %v", scheduledIDs(pendingDraw))
+	}
+}
+
+func TestGoogleSharedPhysicalLoginDoesNotDoubleCountPoolWeight(t *testing.T) {
+	now := int64(1_000_000)
+	reset := now + 4*86_400
+	shared := reservePoolID("acct:google-1", schedulerText("gemini,!argon"))
+	other := reservePoolID("acct:google-2", schedulerText("gemini,!argon"))
+	telemetry := reserveSnapshot(nil, nil, []reserveProfilePool{
+		{"agy1", schedulerText("gemini,!argon"), shared},
+		{"agy1-alias", schedulerText("gemini,!argon"), shared},
+		{"agy2", schedulerText("gemini,!argon"), other},
+	}, nil)
+	ranking := PowerRankingSnapshotBaseline()
+	ctx := SchedulingContext{
+		Placement:    PlacementTopLevel,
+		Category:     schedulerText("primary"),
+		Telemetry:    telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	agy := func(profile string, remaining uint8) *ScheduledCandidate {
+		return scheduledSub(profile, core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(remaining, reset, schedulerText("gemini,!argon"))}, nil, false)
+	}
+	withoutAlias := prepareScoredPools([]*ScheduledCandidate{agy("agy1", 50), agy("agy2", 100)}, &ctx)
+	withAlias := prepareScoredPools([]*ScheduledCandidate{agy("agy1", 50), agy("agy1-alias", 50), agy("agy2", 100)}, &ctx)
+	wWithout := schedulerScore(t, withoutAlias, "agy1").weight
+	wWith := schedulerScore(t, withAlias, "agy1").weight
+	if math.Abs(wWith-wWithout) >= 1e-6 {
+		t.Fatalf("profile alias sharing a Google login must not double-count Google's weight: %v vs %v", wWith, wWithout)
+	}
+}
