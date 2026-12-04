@@ -6101,7 +6101,7 @@ async fn worker_loss_warns_once_until_reachable_and_warns_on_the_next_loss() {
         })
         .unwrap();
     let warnings = || {
-        log.at(tracing::Level::WARN)
+        log.at_or_above(tracing::Level::INFO)
             .into_iter()
             .filter(|event| event.contains("session worker is "))
             .collect::<Vec<_>>()

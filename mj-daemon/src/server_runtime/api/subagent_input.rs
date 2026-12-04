@@ -600,6 +600,9 @@ impl ApiBackend {
             .as_ref()
             .and_then(|snapshot| snapshot.subagent_queue_error.as_ref())
         {
+            if error == mj_core::state::DELEGATION_QUEUE_CONNECTING {
+                return Err(DelegationQueueConnecting.into());
+            }
             anyhow::bail!("{error}");
         }
         Ok(snapshot)

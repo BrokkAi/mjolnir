@@ -745,6 +745,19 @@ impl RecoveryGate {
         None
     }
 
+    /// Observe whether background work would currently be refused, without
+    /// admitting it. This snapshot must not be used to authorize work.
+    pub fn background_refusal(&self, session_id: &str, kind: BackgroundWork) -> Option<Refusal> {
+        if crate::upgrade::is_draining() {
+            return Some(Refusal::draining());
+        }
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::session_refusal(&state, session_id, kind, None)
+    }
+
     /// Whether a non-waiting foreground admission can start. Reviews do not
     /// count: they share the session with a person's lifecycle.
     fn foreground_try_refusal(state: &RecoveryGateState, session_id: &str) -> Option<Refusal> {

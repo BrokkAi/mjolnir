@@ -192,8 +192,12 @@ async fn reconcile_durable_state(state: &RuntimeState, stop: &CancellationToken)
             return Ok(());
         }
         if let Err(error) = state.reconcile_parent_reports(&parent).await {
-            tracing::warn!(parent_session_id = %parent, error = %format!("{error:#}"),
-                "parent report reconciliation failed; the next mailbox sweep will retry");
+            if error.is::<crate::server_runtime::api::DelegationQueueConnecting>() {
+                tracing::debug!(parent_session_id = %parent, "parent report reconciliation deferred while delegation queue connects");
+            } else {
+                tracing::warn!(parent_session_id = %parent, error = %format!("{error:#}"),
+                    "parent report reconciliation failed; the next mailbox sweep will retry");
+            }
         }
     }
     Ok(())
