@@ -943,7 +943,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │? Syncin                                                                                                                                  │
 │No sessi  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │· Esc cl  │                                                                                                                   │      Send │
-│filter    │  Live · 1   Mjolnir · 0   Import · 0   Archived · 0                                                               │           │
+│filter    │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
 │          │                                                                                                                   │  ─────────╯
 │          │ Search: needle                                                                                                    │   ◇   ⋯───╮
 │          │                                                                                                                   │           │

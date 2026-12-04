@@ -4,11 +4,11 @@
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
-│          │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ───────────────────────────────────────────────────╮ │   ◇   ⋯───╮
+│          │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │   ◇   ⋯───╮
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │codex-1         localhost/bifrost-fird    Aug 9, 2026     ACP pretty name                                      │ │           │
 │          │ │codex-1         precision-3260/bifrost    Aug 9, 2026     ACP pretty name                                      │ │           │
@@ -39,7 +39,7 @@
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
@@ -74,11 +74,11 @@
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
-│         │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ──────────────────────────────────╮ │     ⋯───╮
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         retired-target            Aug 9, 2026     ? ACP pretty name                   │ │         │
 │         │ │                                                                                              │ │         │
@@ -110,11 +110,11 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
-│          │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ───────────────────────────────────────────────────╮ │   ◇   ⋯───╮
+│          │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │   ◇   ⋯───╮
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
 │          │ │codex-1         podman                    Jun 1, 2026     ? Newest record                                      │ │           │
 │          │ │codex-1         podman                    Jan 1, 2026     ? ACP pretty name                                    │ │           │
@@ -145,11 +145,11 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
-│         │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ──────────────────────────────────╮ │     ⋯───╮
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? Archived record                   │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? Current record                    │ │         │
@@ -181,7 +181,7 @@ native archive metadata: true
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
@@ -217,7 +217,7 @@ archive shortcut action: None
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
@@ -253,11 +253,11 @@ d key action: None
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
-│         │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ──────────────────────────────────╮ │     ⋯───╮
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
 │         │ │                                                                                              │ │         │
@@ -333,7 +333,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │No sessi                                                                                                                                  │
 │Create n  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │          │                                                                                                                   │           │
-│          │  Live   Mjolnir   Import   Archived                                                                               │           │
+│          │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │  ─────────╯
 │          │ Search:                                                                                                           │   ◇   ⋯───╮
 │          │                                                                                                                   │           │
@@ -371,11 +371,11 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
-│         │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ──────────────────────────────────╮ │     ⋯───╮
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
 │         │ │                                                                                              │ │         │
@@ -406,7 +406,7 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
@@ -441,11 +441,11 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
-│         │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ──────────────────────────────────╮ │     ⋯───╮
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
 │         │ │                                                                                              │ │         │
@@ -476,11 +476,11 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
-│         │ ╭ Mjolnir sessions · newest first · ? Syncing session index… ──────────────────────────────────╮ │     ⋯───╮
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
 │         │ │codex-1         podman                    Aug 9, 2026     ? ACP pretty name                   │ │         │
 │         │ │                                                                                              │ │         │
@@ -548,7 +548,7 @@ mode after selecting Hel row: "Resume wizard"
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Mjolnir   Import   Archived                                                              │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
 │Create   │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │  ───────╯
@@ -622,7 +622,7 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 │hel ───                                                                                                               │
 │  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Idle   │                                                                                                  │         │
-│  │ No   │  Live   Mjolnir   Import   Archived                                                              │         │
+│  │ No   │  Live   Suspended   Import   Archived                                                            │         │
 │  │      │                                                                                                  │  ───────╯
 │         │ Search:                                                                                          │     ⋯───╮
 │  · Cou  │                                                                                                  │         │
@@ -663,7 +663,7 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 │hel ───                                                                                                               │
 │  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Idle   │                                                                                                  │         │
-│  │ No   │  Live   Mjolnir   Import   Archived                                                              │         │
+│  │ No   │  Live   Suspended   Import   Archived                                                            │         │
 │  │      │                                                                                                  │  ───────╯
 │         │ Search:                                                                                          │     ⋯───╮
 │  · Cou  │                                                                                                  │         │
@@ -709,7 +709,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │hel ───                                                                                                               │
 │  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Idle   │                                                                                                  │         │
-│  │ No   │  Live · 1   Mjolnir · 0   Import · 0   Archived · 0                                              │         │
+│  │ No   │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
 │  │      │                                                                                                  │  ───────╯
 │         │ Search: mast                                                                                     │     ⋯───╮
 │  · Cou  │                                                                                                  │         │
@@ -750,7 +750,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │hel ───                                                                                                               │
 │  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Idle   │                                                                                                  │         │
-│  │ No   │  Live · 1   Mjolnir · 0   Import · 0   Archived · 0                                              │         │
+│  │ No   │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
 │  │      │                                                                                                  │  ───────╯
 │         │ Search: mast                                                                                     │     ⋯───╮
 │  · Cou  │                                                                                                  │         │
@@ -791,7 +791,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │hel ───                                                                                                               │
 │  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │  Idle   │                                                                                                  │         │
-│  │ No   │  Live · blocked · 0   Mjolnir · 0   Import · 0   Archived · 0                                    │         │
+│  │ No   │  Live · blocked · 0   Suspended · 0   Import · 0   Archived · 0                                  │         │
 │  │      │                                                                                                  │  ───────╯
 │         │ Search: mast                                                                                     │     ⋯───╮
 │  · Cou  │                                                                                                  │         │
@@ -829,7 +829,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
@@ -864,7 +864,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
@@ -899,7 +899,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
@@ -934,7 +934,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
@@ -969,13 +969,13 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
 │          │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │   ◇   ⋯───╮
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
-│          │ │No stopped Mjolnir sessions                                                                                    │ │           │
+│          │ │No suspended sessions                                                                                          │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -1004,13 +1004,13 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
 │          │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │   ◇   ⋯───╮
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
-│          │ │No stopped Mjolnir sessions                                                                                    │ │           │
+│          │ │No suspended sessions                                                                                          │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │           │
@@ -1039,13 +1039,13 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
 ╭ Wo  │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ⋯───╮
 │ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-╰───  │ │No stopped Mjolnir sessions                                  │ │      │
+╰───  │ │No suspended sessions                                        │ │      │
 ╭ Se  │ │                                                             │ │      │
 │ Cr  │ │                                                             │ │      │
 │No   │ │                                                             │ │  ng. │
@@ -1074,13 +1074,13 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
 ╭ Wo  │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ⋯───╮
 │ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-╰───  │ │No stopped Mjolnir sessions                                  │ │      │
+╰───  │ │No suspended sessions                                        │ │      │
 ╭ Se  │ │                                                             │ │      │
 │ Cr  │ │                                                             │ │      │
 │No   │ │                                                             │ │  ng. │
@@ -1109,13 +1109,13 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
 ╭ Wo  │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ⋯───╮
 │ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-╰───  │ │No stopped Mjolnir sessions                                  │ │      │
+╰───  │ │No suspended sessions                                        │ │      │
 ╭ Se  │ │                                                             │ │      │
 │ Cr  │ │                                                             │ │      │
 │No   │ │                                                             │ │  ng. │
@@ -1144,7 +1144,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
@@ -1179,7 +1179,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Mjolnir   Import   Archived                                                                               │           │
+│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
 │Create n  │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
 │          │                                                                                                                   │  ─────────╯
@@ -1214,7 +1214,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
@@ -1249,7 +1249,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
@@ -1284,7 +1284,7 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 │                                                                              │
 │     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
 │     │                                                                 │      │
-│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │  Live   Suspended   Import   Archived                           │      │
 │     │                                                                 │      │
 │     │ Search:                                                         │      │
 ╰───  │                                                                 │  ────╯
