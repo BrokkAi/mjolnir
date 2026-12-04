@@ -152,6 +152,16 @@ describe('move session', () => {
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
   });
 
+  it('shows the recovery command without confirming a Move', async () => {
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse({ ...preparation([]), source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true }, recovery_hint: 'Source host is gone. Resume will restore from the live checkpoint taken at 2026-12-04T12:00:00Z; later work is not included. Run `mj resume --session s1 --target t2`.' }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByText(/live checkpoint taken at 2026-12-04T12:00:00Z/)).toHaveTextContent('mj resume --session s1 --target t2');
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+  });
+
   it('prepares a move, renders destination checks and previews, and dispatches the confirmed move', async () => {
     const prepareBodies: MoveSelection[] = [];
     const actionBodies: Record<string, unknown>[] = [];

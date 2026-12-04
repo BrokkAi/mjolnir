@@ -16,12 +16,36 @@ pub struct MirrorCanonical {
     pub dropped_mailbox_keys: Vec<String>,
 }
 
-/// The caller holds the session sync slot and lifecycle admission throughout restore.
-pub fn prepare_mirror_canonical(
-    session_id: &str,
+pub(super) fn restore_queue(
+    queued_prompts: &mut Vec<mj_core::archive::CanonicalQueuedPrompt>,
+    wake_prompts: &std::collections::BTreeMap<String, Vec<serde_json::Value>>,
+) -> std::collections::HashSet<String> {
+    let mut dropped_wakes = std::collections::HashSet::new();
+    queued_prompts.retain_mut(|queued| {
+        if !mj_core::continuation::carries_mailbox_wake(&queued.command_id)
+            || !queued.content.is_empty()
+        {
+            return true;
+        }
+        if let Some(prompt) = wake_prompts
+            .get(&queued.command_id)
+            .filter(|prompt| !prompt.is_empty())
+        {
+            queued.content = prompt.clone();
+            true
+        } else {
+            dropped_wakes
+                .insert(mj_core::continuation::carried_command(&queued.command_id).to_owned());
+            false
+        }
+    });
+    dropped_wakes
+}
+
+pub(in crate::controller) fn read_mirror_worker_fields(
     session_dir: &Path,
     manifest: &mj_checkpoint::mirror::Manifest,
-) -> Result<MirrorCanonical> {
+) -> Result<SyncWorkerFields> {
     let file = manifest
         .files
         .iter()
@@ -35,6 +59,16 @@ pub fn prepare_mirror_canonical(
         fields.ordinal == manifest.worker_fields_ordinal,
         "mirror worker fields ordinal differs from manifest"
     );
+    Ok(fields)
+}
+
+/// The caller holds the session sync slot and lifecycle admission throughout restore.
+pub fn prepare_mirror_canonical(
+    session_id: &str,
+    session_dir: &Path,
+    manifest: &mj_checkpoint::mirror::Manifest,
+) -> Result<MirrorCanonical> {
+    let fields = read_mirror_worker_fields(session_dir, manifest)?;
     let mut projection = crate::database::load_materialized_session(session_id)?
         .context("mirror session projection is missing")?;
     let evidence_downgraded = projection.applied_event_ordinal > fields.ordinal;
@@ -117,28 +151,8 @@ pub fn prepare_mirror_canonical(
         evidence.usage = NativeSessionUse::Unknown;
     }
     canonical.pending_prompt_context = fields.pending_prompt_context;
+    let dropped_wakes = restore_queue(&mut canonical.queued_prompts, &fields.mailbox.wake_prompts);
     let seed_mailbox = fields.mailbox.mailbox;
-    let mut dropped_wakes = std::collections::HashSet::new();
-    canonical.queued_prompts.retain_mut(|queued| {
-        if !mj_core::continuation::carries_mailbox_wake(&queued.command_id)
-            || !queued.content.is_empty()
-        {
-            return true;
-        }
-        if let Some(prompt) = fields
-            .mailbox
-            .wake_prompts
-            .get(&queued.command_id)
-            .filter(|prompt| !prompt.is_empty())
-        {
-            queued.content = prompt.clone();
-            true
-        } else {
-            dropped_wakes
-                .insert(mj_core::continuation::carried_command(&queued.command_id).to_owned());
-            false
-        }
-    });
     let dropped_mailbox_keys = if dropped_wakes.is_empty() {
         Vec::new()
     } else {

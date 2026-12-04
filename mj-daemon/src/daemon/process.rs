@@ -1834,6 +1834,28 @@ fn spawn_shutdown_watchdog(api_endpoint: Option<ApiEndpointMetadata>) {
     });
 }
 
+pub(super) fn enqueue_removed_hosts(
+    state: &Arc<RuntimeState>,
+    tasks: &mut tokio::task::JoinSet<String>,
+    inflight: &mut std::collections::HashSet<String>,
+) {
+    for (id, updated_at) in state.removed_host_observations() {
+        if inflight.insert(id.clone()) {
+            let state = state.clone();
+            tasks.spawn(async move {
+                state
+                    .persist_removed_host(
+                        &id,
+                        "Session target was removed from configuration".into(),
+                        updated_at,
+                    )
+                    .await;
+                id
+            });
+        }
+    }
+}
+
 pub(super) fn spawn_manager_target_refresher(
     targets: tokio::sync::watch::Sender<Vec<mj_controller::session_manager::RelaySessionTarget>>,
     cancellation: CancellationToken,
@@ -1857,6 +1879,24 @@ pub(super) fn spawn_manager_target_refresher(
         let mut auth = crate::pollers::ProviderAuthCache::default();
         let mut auth_profiles = None;
         let mut staged_sources = None;
+        let mut removed_tasks = tokio::task::JoinSet::new();
+        let mut removed_inflight = std::collections::HashSet::new();
+        // Startup recovery loaded the sessions before this refresher starts.
+        // Verify configuration is still readable before using it as evidence.
+        let startup_config_matches = match mj_core::runtime::spawn_blocking(Config::load).await {
+            Ok(Ok(config)) => state.owner().controller().config == config,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "could not read configuration for startup removed-host observation");
+                false
+            }
+            Err(error) => {
+                tracing::error!(%error, "startup configuration reader panicked");
+                false
+            }
+        };
+        if startup_config_matches {
+            enqueue_removed_hosts(&state, &mut removed_tasks, &mut removed_inflight);
+        }
         tokio::select! {
         _ = cancellation.cancelled() => {},
         _ = async {
@@ -2008,6 +2048,13 @@ pub(super) fn spawn_manager_target_refresher(
             }
             tokio::select! {
                 _ = cancellation.cancelled() => return,
+                result = removed_tasks.join_next(), if !removed_tasks.is_empty() => {
+                    match result {
+                        Some(Ok(id)) => { removed_inflight.remove(&id); }
+                        Some(Err(error)) => { tracing::error!(%error, "removed-host observation stopped"); removed_inflight.clear(); }
+                        None => {}
+                    }
+                }
                 changed = committed.changed() => {
                     if changed.is_err() {
                         tracing::error!("database publication feed stopped");
@@ -2071,6 +2118,7 @@ pub(super) fn spawn_manager_target_refresher(
                                 changed
                             };
                             if changed || recent_changed { state.publish_revision(); }
+                            enqueue_removed_hosts(&state, &mut removed_tasks, &mut removed_inflight);
 
                         }
                         Ok(Err(error)) => {

@@ -2907,6 +2907,7 @@ fn move_preparation() -> mj_core::state::MovePreparation {
         in_place: false,
         stops_subagents: true,
         source_unavailable: false,
+        source_recovery: None,
         conversion: None,
         selection: mj_core::state::MoveSelection {
             oracle: None,
@@ -6602,9 +6603,26 @@ fn resume_review_allows_mjolnir_guardian_on_raw_hosts() {
     assert!(!review.contains("sandbox"), "{review}");
 }
 
+fn move_recovery_review_shows_checkpoint_time() {
+    let mut dashboard = dashboard_with_session(running_session());
+    let request_id = open_move_review(&mut dashboard);
+    let mut preparation = move_preparation();
+    preparation.source_recovery = Some(mj_core::state::MoveRecoveryNotice {
+        created_at: "2026-12-04T12:00:00Z".into(),
+        live_checkpoint: true,
+    });
+    assert!(dashboard.apply_move_preparation(request_id, preparation));
+    let lines = captured_drawn(&mut dashboard, 140, 40).join("\n");
+    assert!(lines.contains("2026-12-04T12:00:00Z"), "{lines}");
+}
+
 #[test]
 fn golden_wizard_target_step() {
     for (label, run) in [
+        (
+            "move_recovery_review_shows_checkpoint_time",
+            move_recovery_review_shows_checkpoint_time as fn(),
+        ),
         (
             "new_review_allows_mjolnir_guardian_on_raw_hosts",
             new_review_allows_mjolnir_guardian_on_raw_hosts as fn(),

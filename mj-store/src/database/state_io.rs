@@ -996,6 +996,15 @@ pub(super) fn update_lifecycle_fields(tx: &Transaction<'_>, session: &SessionRec
         "UPDATE session_contexts SET profile_id = ?2 WHERE session_id = ?1",
         params![id, last_profile],
     )?;
+    if !matches!(
+        session.state,
+        SessionState::Closing | SessionState::Destroying
+    ) {
+        tx.execute(
+            "DELETE FROM session_suspend_generations WHERE session_id=?1",
+            [&session.id],
+        )?;
+    }
     super::events::record_session_fault_transition(tx, session, previous_error)?;
     super::session_create::settle_create_intent(tx, session)?;
     replace_targets(tx, session)

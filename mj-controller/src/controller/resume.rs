@@ -121,7 +121,7 @@ impl RestoreSourceId {
     }
 }
 
-fn mirror_missing_repositories(
+pub(super) fn mirror_missing_repositories(
     session: &SessionRecord,
     config: &Config,
     mirror: &crate::database::SessionMirrorRecord,
@@ -175,6 +175,15 @@ fn mirror_missing_repositories(
         .filter(|repo| !covered.contains(&repo.id))
         .map(|repo| repo.id.clone())
         .collect())
+}
+
+fn mirror_restore_notice(generation: &crate::database::SessionMirrorRecord) -> Option<String> {
+    (!generation.is_sealed).then(|| {
+        format!(
+            "Restored from the live checkpoint taken at {}; work after that time isn't included.",
+            generation.published_at
+        )
+    })
 }
 
 fn mirror_missing_repositories_notice(missing: &[String]) -> Option<String> {
@@ -275,7 +284,97 @@ pub(super) fn select_restore_source(
     }
 }
 
-fn validate_mirror_git_preflight(
+/// Select a restore source whose stored files still verify, falling back to
+/// the archive when a newer mirror is incomplete.
+pub(super) fn select_verified_restore_source(
+    session: &SessionRecord,
+    config: &Config,
+) -> Result<RestoreSource> {
+    let selected = match select_restore_source(session, config) {
+        Ok(source) => source,
+        Err(error) => {
+            let mirror = crate::database::load_published_generation(&session.id)?;
+            if !mirror.as_ref().is_some_and(|mirror| {
+                serde_json::from_str::<mj_checkpoint::mirror::Manifest>(&mirror.manifest_json)
+                    .is_err()
+            }) {
+                return Err(error);
+            }
+            RestoreSource::None
+        }
+    };
+    let mirror_is_valid = |mirror: &crate::database::SessionMirrorRecord| -> bool {
+        (|| -> Result<()> {
+            ensure!(
+                mirror_missing_repositories(session, config, mirror)?.is_empty(),
+                "mirror is missing repositories"
+            );
+            let manifest = serde_json::from_str(&mirror.manifest_json)?;
+            let directory =
+                mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+            mj_checkpoint::mirror::validate_published_files(&directory, &manifest)
+        })()
+        .is_ok()
+    };
+    let archive_is_valid = |archive: &mj_core::state::CheckpointMetadata| {
+        super::checkpoint::verify_installed_checkpoint_gate(&session.id, archive).is_ok()
+    };
+    match &selected {
+        RestoreSource::Mirror(mirror) if mirror_is_valid(mirror) => return Ok(selected),
+        RestoreSource::LegacyArchive(archive) if archive_is_valid(archive) => return Ok(selected),
+        _ => {}
+    }
+    match selected {
+        RestoreSource::Mirror(_) | RestoreSource::None => {
+            if let Some(archive) = session
+                .checkpoint
+                .as_deref()
+                .filter(|archive| archive_is_valid(archive))
+            {
+                return Ok(RestoreSource::LegacyArchive(archive.clone()));
+            }
+        }
+        RestoreSource::LegacyArchive(_) => {
+            if let Some(mirror) = crate::database::load_published_generation(&session.id)?
+                && mirror_is_valid(&mirror)
+            {
+                return Ok(RestoreSource::Mirror(mirror));
+            }
+        }
+    }
+    Ok(RestoreSource::None)
+}
+
+/// The exact recovery copy Resume would select for a gone source.
+pub struct MoveRecoverySource {
+    pub notice: mj_core::state::MoveRecoveryNotice,
+}
+
+pub fn move_recovery_source(
+    controller: &Controller,
+    session_id: &str,
+) -> Result<MoveRecoverySource> {
+    let session = controller
+        .state
+        .sessions
+        .get(session_id)
+        .context("Move session is missing")?;
+    let source = select_restore_source(session, &controller.config)?;
+    let notice = match source {
+        RestoreSource::Mirror(mirror) => mj_core::state::MoveRecoveryNotice {
+            created_at: mirror.published_at,
+            live_checkpoint: true,
+        },
+        RestoreSource::LegacyArchive(archive) => mj_core::state::MoveRecoveryNotice {
+            created_at: archive.created_at,
+            live_checkpoint: false,
+        },
+        RestoreSource::None => bail!("The source is gone and has no recovery copy"),
+    };
+    Ok(MoveRecoverySource { notice })
+}
+
+pub(super) fn validate_mirror_git_preflight(
     session_dir: &std::path::Path,
     manifest: &mj_checkpoint::mirror::Manifest,
 ) -> Result<()> {
@@ -2279,6 +2378,31 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
+        self.resume_session_with_confirmed_loss(
+            session_id,
+            profile_id,
+            target_id,
+            options,
+            repository_preflight,
+            None,
+            executor,
+            on_accepted,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resume_session_with_confirmed_loss(
+        &mut self,
+        session_id: &str,
+        profile_id: &str,
+        target_id: &str,
+        options: SessionResumeOptions,
+        repository_preflight: Option<ResumeRepositorySourceReceipt>,
+        loss: Option<super::environment::ConfirmedTargetLoss>,
+        executor: &(impl CommandExecutor + Sync),
+        on_accepted: impl FnOnce() + Send,
+    ) -> Result<MaterializedSession> {
         self.resume_session_with_origin(
             session_id,
             profile_id,
@@ -2286,6 +2410,7 @@ impl Controller {
             options,
             repository_preflight,
             None,
+            loss,
             executor,
             on_accepted,
         )
@@ -2319,17 +2444,17 @@ impl Controller {
             },
             None,
             Some(operation),
+            None,
             executor,
             || {},
         )
         .await
     }
 
-    /// Retire the store fence of an in-place Move whose environment a full
-    /// restore just replaced. A fresh target cannot carry the old worker's
-    /// hold, so the record must not keep blocking retries, credential sync, or
-    /// the migration preflight.
-    pub(in crate::controller) fn retire_dead_in_place_move_after_full_restore(
+    /// Retire the store fence of an in-place Move whose environment is gone
+    /// or has been replaced by a full restore. A fresh target cannot carry the
+    /// old worker's hold.
+    pub(in crate::controller) fn retire_dead_in_place_move(
         &mut self,
         session_id: &str,
         reason: &str,
@@ -2343,9 +2468,9 @@ impl Controller {
         }
         operation.in_place_state.abort_fence();
         crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
-        if operation.phase == MovePhase::DispatchReleased {
-            // Dispatch release already committed on the destination that is
-            // gone; the Move completed rather than being cancelled.
+        if operation.phase == MovePhase::DispatchReleased || operation.queue_admission_started {
+            // Once queue admission began, resolving the lost destination must
+            // not make that queue eligible for another Move retry.
             operation.phase = MovePhase::Completed;
             operation.error = None;
         } else {
@@ -2368,6 +2493,7 @@ impl Controller {
         options: SessionResumeOptions,
         repository_preflight: Option<ResumeRepositorySourceReceipt>,
         mut move_operation: Option<&mut mj_core::state::MoveOperation>,
+        loss: Option<super::environment::ConfirmedTargetLoss>,
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
@@ -2379,6 +2505,19 @@ impl Controller {
         let sync_exclusion = slot.checkpoint().await;
         let transferring_workspace = move_operation.is_some();
         if let Some(operation) = crate::database::load_move_operation(session_id)? {
+            if !transferring_workspace && operation.in_place && operation.holds_source_environment()
+                && self.state.sessions.get(session_id).is_some_and(|session| {
+                    loss.as_ref().is_some_and(|loss| loss.still_matches(session, &self.config))
+                        && operation.source_target.as_ref() == session.target.as_deref()
+                })
+            {
+                self.retire_dead_in_place_move(
+                    session_id,
+                    "Resume confirmed the source target is gone, so its in-place Move was cancelled.",
+                )?;
+            }
+            let operation = crate::database::load_move_operation(session_id)?
+                .context("Move operation disappeared during Resume")?;
             ensure!(
                 transferring_workspace || !operation.holds_source_environment(),
                 "a profile switch retains this environment; retry Move instead of recreating it with Resume"
@@ -2422,14 +2561,20 @@ impl Controller {
         drop(previous_checkout);
         if !(matches!(
             previous.state,
-            SessionState::Stopped | SessionState::Lost | SessionState::Error
+            SessionState::Stopped | SessionState::Lost | SessionState::Error | SessionState::Running
         ) || (transferring_workspace && previous.state == SessionState::Closing))
         {
             bail!("session {session_id} is not stopped, lost, or retryable");
         }
-        if !transferring_workspace && previous.state == SessionState::Error && previous.target.is_some() {
+        if previous.state == SessionState::Running && (transferring_workspace || previous.target.is_none()) {
+            bail!("session {session_id} is not stopped, lost, or retryable");
+        }
+        if !transferring_workspace && matches!(previous.state, SessionState::Error | SessionState::Running) && previous.target.is_some() {
             use super::environment::{ResumeEnvironment, classify_resume_environment};
-            let condition = classify_resume_environment(self, session_id, executor);
+            let condition = if loss.is_some() { ResumeEnvironment::Absent } else { classify_resume_environment(self, session_id, executor) };
+            if previous.state == SessionState::Running && !matches!(condition, ResumeEnvironment::RetainedContainerMissing) {
+                bail!("session {session_id} is not stopped, lost, or retryable");
+            }
             if !matches!(&condition, ResumeEnvironment::Absent | ResumeEnvironment::Unknown(_)) {
                 ensure!(profile_id == previous.last_profile && target_id == previous.target_template_id,
                     "Resume repairs the existing environment; resume with its current profile and target, then use Move to change them");
@@ -2478,7 +2623,7 @@ impl Controller {
                         if !crate::database::save_lost_if_no_checkpoint(record)? {
                             *record = previous.clone();
                         } else {
-                            self.retire_dead_in_place_move_after_full_restore(
+                            self.retire_dead_in_place_move(
                                 session_id,
                                 "The target is confirmed absent and this session has no checkpoint, so its in-place Move was cancelled.",
                             )?;
@@ -2649,7 +2794,7 @@ impl Controller {
             && plan == ResumePlan::RawToWorkspace
             && let Some(worktree) = previous_managed_worktree.as_ref()
         {
-            if managed_worktree_checkout_exists(executor, worktree)? {
+            if loss.is_none() && managed_worktree_checkout_exists(executor, worktree)? {
                 return Err(mj_core::refusal::Refusal::precondition(
                     "This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.",
                 )
@@ -2764,6 +2909,7 @@ impl Controller {
         if transient_archive.is_some()
             && let RestoreSource::Mirror(generation) = &selected_source
         {
+            resume_notices.extend(mirror_restore_notice(generation));
             let missing = mirror_missing_repositories(&previous, &self.config, generation)?;
             resume_notices.extend(mirror_missing_repositories_notice(&missing));
         }
@@ -2794,11 +2940,11 @@ impl Controller {
             physical_source.managed_worktree = previous_managed_worktree.clone().map(Box::new);
             source_environment = Some(crate::database::reserve_owned_checkout(&physical_source)?);
         }
-        let managed_checkout_present = previous_managed_worktree
-            .as_ref()
-            .map(|worktree| managed_worktree_checkout_exists(executor, worktree))
-            .transpose()?
-            .unwrap_or(true);
+        let managed_checkout_present = if loss.is_some() && previous_managed_worktree.is_some() {
+            false
+        } else {
+            previous_managed_worktree.as_ref().map(|worktree| managed_worktree_checkout_exists(executor, worktree)).transpose()?.unwrap_or(true)
+        };
         // A checkout Mjolnir did not retire remains the truth for a raw session.
         // A retired checkout is recreated from the branch and archive below.
         if managed_checkout_present
@@ -3421,9 +3567,16 @@ impl Controller {
         drop(ephemeral_conversion_archive);
         match result {
             Ok(materialized) => {
+                if let (Some(loss), Some(source)) = (loss.as_ref(), source_environment.as_ref()) {
+                    super::environment::retire_owned_environment_with_loss(
+                        source.clone(), &self.config, executor, super::BranchDisposition::Keep,
+                        super::CheckoutDisposition::Remove,
+                        super::worktree::CloneRetirementPrerequisite::None, Some(loss),
+                    )?;
+                }
                 // A full restore recreated the environment on a fresh target;
                 // any in-place Move that named the old worker is dead.
-                self.retire_dead_in_place_move_after_full_restore(
+                self.retire_dead_in_place_move(
                     session_id,
                     "Resume restored the session from its recovery copy, so its in-place Move was cancelled.",
                 )?;

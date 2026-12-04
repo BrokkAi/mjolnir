@@ -21,6 +21,7 @@ pub fn ec2_records_dir() -> PathBuf {
 pub struct Ec2InstanceRef {
     pub instance_id: String,
     pub region: String,
+    pub account: Option<String>,
     pub aws_profile: Option<String>,
 }
 
@@ -28,6 +29,8 @@ pub struct Ec2InstanceRef {
 struct StoredRecord {
     operation: String,
     region: String,
+    #[serde(default)]
+    account: Option<String>,
     #[serde(default)]
     aws_profile: Option<String>,
     #[serde(default)]
@@ -66,6 +69,7 @@ pub fn lookup_ec2_host_for_locator_in(
         } => Some(Ec2InstanceRef {
             instance_id: instance_id.clone(),
             region: region.clone(),
+            account: None,
             aws_profile: Some(profile.clone()).filter(|profile| !profile.is_empty()),
         }),
         TargetLocator::SshPodman { ssh, .. }
@@ -114,6 +118,7 @@ fn record_for_identity(identity: &Path, records_root: &Path) -> Option<Ec2Instan
     Some(Ec2InstanceRef {
         instance_id,
         region: record.region,
+        account: record.account,
         aws_profile: record.aws_profile,
     })
 }
@@ -176,6 +181,7 @@ mod tests {
             Ec2InstanceRef {
                 instance_id: "i-own".into(),
                 region: "us-west-2".into(),
+                account: None,
                 aws_profile: None,
             }
         );
@@ -193,6 +199,7 @@ mod tests {
         let expected = Ec2InstanceRef {
             instance_id: "i-1".into(),
             region: "eu-west-1".into(),
+            account: Some("123".into()),
             aws_profile: Some("team".into()),
         };
         let key = key.to_str().unwrap();

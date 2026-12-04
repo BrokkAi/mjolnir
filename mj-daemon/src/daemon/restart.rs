@@ -848,7 +848,8 @@ impl RuntimeState {
                 DaemonLifecycleResult::Done => {}
                 DaemonLifecycleResult::DeferredCleanup => {
                     ensure_target_unavailable_for_fallback(controller, session_id, executor)?;
-                    controller.cleanup_stopped_target(session_id, executor)?;
+                    let sync_exclusion = self.session_manager.hold_live_sync(session_id).await?;
+                    controller.cleanup_stopped_target(session_id, executor, &sync_exclusion)?;
                 }
                 DaemonLifecycleResult::Move(_) | DaemonLifecycleResult::Park(_) => {
                     unreachable!("Restart fallback suspension returned another lifecycle result")

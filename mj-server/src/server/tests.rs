@@ -3512,7 +3512,7 @@ fn resume_action_refuses_a_target_the_session_cannot_use() {
 }
 
 #[test]
-fn move_confirmation_requires_interruption_ack_and_an_explicit_queue_choice() {
+fn move_confirmation_defers_queue_and_interruption_to_the_controller() {
     let (config, state) = sample_config_state();
     let mut snapshot = ViewerSnapshot::from_config_state(&config, &state, 1);
     snapshot.sessions[0].capabilities.move_session = true;
@@ -3538,6 +3538,7 @@ fn move_confirmation_requires_interruption_ack_and_an_explicit_queue_choice() {
         in_place: false,
         stops_subagents: true,
         source_unavailable: false,
+        source_recovery: None,
         conversion: None,
         selection,
         sized_by_destination_default: false,
@@ -3561,35 +3562,37 @@ fn move_confirmation_requires_interruption_ack_and_an_explicit_queue_choice() {
         queue,
         acknowledge_interruption,
     };
-    assert_eq!(
-        validate_action(
-            &ControllerAction::Move {
-                request: Box::new(request(Some(ResumeQueueDisposition::Discard), false)),
-            },
-            &snapshot,
-        )
-        .unwrap_err()
-        .status,
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        validate_action(
-            &ControllerAction::Move {
-                request: Box::new(request(None, true)),
-            },
-            &snapshot,
-        )
-        .unwrap_err()
-        .status,
-        StatusCode::BAD_REQUEST
-    );
     validate_action(
         &ControllerAction::Move {
-            request: Box::new(request(Some(ResumeQueueDisposition::Discard), true)),
+            request: Box::new(request(None, false)),
         },
         &snapshot,
     )
     .unwrap();
+    // A recovery notice refuses confirmation and gives the Resume command.
+    snapshot.sessions[0].chat_phase = ViewerChatPhase::Running;
+    let mut recovery = preparation.clone();
+    recovery.active = false;
+    recovery.source_recovery = Some(mj_core::state::MoveRecoveryNotice {
+        created_at: "2026-01-01T00:00:00Z".into(),
+        live_checkpoint: true,
+    });
+    let error = validate_action(
+        &ControllerAction::Move {
+            request: Box::new(MoveSessionRequest {
+                preparation: recovery,
+                queue: Some(ResumeQueueDisposition::Discard),
+                acknowledge_interruption: false,
+            }),
+        },
+        &snapshot,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("mj resume --session session-1 --target <target>")
+    );
     let mut locked_preparation = preparation.clone();
     locked_preparation.locked_queue = Some(ResumeQueueDisposition::Start);
     validate_action(

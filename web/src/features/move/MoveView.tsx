@@ -632,6 +632,11 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           {preparation && (
             <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
               <h2 className="text-sm font-semibold text-fg">Preparation</h2>
+              {preparation.source_recovery ? (
+                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                  {preparation.recovery_hint}
+                </p>
+              ) : <>
               <p className="text-sm text-fg">
                 From {preparation.source_profile_id} / {preparation.source_target_template_id} to{' '}
                 {preparation.selection.profile_id || detail.profile_id} /{' '}
@@ -675,8 +680,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               )}
               {preparation.source_unavailable && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  The source is unavailable. The move recovers its saved data without starting the old
-                  harness.
+                  The source is unavailable. The move recovers its saved data without starting the old harness.
                 </p>
               )}
               {preparation.sized_by_destination_default && (
@@ -856,6 +860,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {moving && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
                 Confirm move
               </button>
+              </>}
             </div>
           )}
 

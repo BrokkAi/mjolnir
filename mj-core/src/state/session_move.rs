@@ -306,6 +306,9 @@ pub struct MovePreparation {
     pub skip_keep_sizes: Vec<(PathBuf, u64)>,
     #[serde(default)]
     pub source_unavailable: bool,
+    /// The selected recovery copy for a source confirmed gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_recovery: Option<MoveRecoveryNotice>,
     /// The destination is the source target: only the harness is replaced;
     /// the container or worker root and the workspace are kept.
     #[serde(default)]
@@ -343,6 +346,39 @@ pub struct MovePreparation {
     pub locked_queue: Option<ResumeQueueDisposition>,
     pub fingerprint: String,
     pub operation_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveRecoveryNotice {
+    pub created_at: String,
+    pub live_checkpoint: bool,
+}
+
+impl MovePreparation {
+    /// Explain how to recover a session whose source host is gone.
+    pub fn recovery_hint(&self) -> Option<String> {
+        let recovery = self.source_recovery.as_ref()?;
+        let kind = if recovery.live_checkpoint {
+            "live checkpoint"
+        } else {
+            "checkpoint archive"
+        };
+        let destination = match self.selection.target_template_id.as_deref() {
+            Some(target) if target != self.source_target_template_id => format!(
+                "Run `mj resume --session {} --target {target}`.",
+                self.selection.session_id
+            ),
+            _ => format!(
+                "Run `mj resume --session {} --target <target>` with a target other than {}.",
+                self.selection.session_id, self.source_target_template_id
+            ),
+        };
+        Some(format!(
+            "Source host is gone. Resume will restore from the {kind} taken at {}; later work is not included. {destination}",
+            recovery.created_at
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

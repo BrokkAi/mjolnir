@@ -1,3 +1,46 @@
+action: None
+action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consent: SuspendConsent { discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: Some(Container { cpus: 4, memory_bytes: 8589934592 }), clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+=== move_recovery_review_shows_checkpoint_time (140x40) ===
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                  ≡ ││Nothing needs you                                                                           │
+╰────────────────────────────────────────────╯│                                                                                            │
+╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
+│ Create   Open   Filter: ___________________││                                                                                            │
+│hel ────────────────────────────────────────││                                                                                            │
+│› · ACP pretty name                                                                                                                       │
+│  Idle  podman  codex-1                                                                                                                   │
+│  │ No messages yet        ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮                           │
+│  │                        │                                                                                  │  ─────────────────────────╯
+│                           │ Profile: codex-1                                                                 │  ──────────────── ◇   ⋯───╮
+│                           │ Project: hel                                                                     │                           │
+│                           │ Target: podman (local Podman)                                                    │                           │
+│                           │ Compute: 4 CPU / 8.0G                                                            │                           │
+│                           │                                                                                  │                           │
+│                           │ Source host is gone. Resume will restore from the live checkpoint taken at       │                           │
+│                           │ 2026-12-04T12:00:00Z; later work is not included. Run `mj resume --session       │                           │
+│                           │ session-1 --target <target>` with a target other than podman.                    │                           │
+│                           │                                                                                  │                           │
+│                           │ Press Retry to check the destination again.                                      │                           │
+│                           │                                                                                  │                           │
+│                           │ Attached directories: 0                                                          │                           │
+│                           │                                                                                  │                           │
+│                           │                                                                                  │                           │
+│                           │ Sub-agents Native ▾                                                              │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │                                                                                  │  ─────────────────────────╮
+│                           │                                                                                  │                           │
+│                           │                                                                                  │                           │
+│                           │                                                                                  │  ─────────────────────────╯
+│                           │   Cancel     Back     Add directory…     Retry                                   │  ────────────────── ▁   ▄ ╮
+│                           ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
+│                                                                                                                 ─────────────────────────╯
+│                                                                                                                 ────────────────── ▁   ▄ ╮
+│                                            ││ANTHROPIC                                                                                   │
+│                                            ││ + refreshing…                                                                              │
+│                                            ││OPENAI                                                                                      │
+│                                            ││ + 2 refreshing…                                                                            │
+╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_review_allows_mjolnir_guardian_on_raw_hosts (140x32) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ default                                  ≡ ││Nothing needs you                                                                           │

@@ -298,7 +298,8 @@ test('attachments upload, queued prompts remove, and the session diff sheet list
       buffer: Buffer.from('hello'),
     });
     await expect(page.getByLabel('Attachments')).toContainText('notes.txt');
-    expect(server.requests('POST', '/api/v1/sessions/s1/attachments')).toHaveLength(1);
+    // Hard-won: upload name renders before the request reaches the server.
+    await expect.poll(() => server.requests('POST', '/api/v1/sessions/s1/attachments').length).toBe(1);
 
     // Queued prompts render above the composer and remove individually.
     await expect(page.getByTestId('live-activity-bars')).toContainText('remember this for later');
