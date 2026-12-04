@@ -191,15 +191,17 @@ async fn reachability_warnable(
         session_id,
         crate::recovery_gate::BackgroundWork::WorkerObservation,
     )
-    .is_none()
-        && outcome.as_ref().is_some_and(|(state, _)| {
-            matches!(
+    .is_none_or(|refusal| {
+        refusal.cause == crate::recovery_gate::RefusalCause::SessionHeld && !refusal.worker_owned
+    }) && outcome.as_ref().is_some_and(|(state, _)| {
+        !terminal_for_reconnect(*state)
+            && matches!(
                 state,
                 mj_core::state::SessionState::Running
                     | mj_core::state::SessionState::Disconnected
                     | mj_core::state::SessionState::Error
             )
-        })
+    })
 }
 
 /// What an unreachable session on a full disk says: the disk first, because
@@ -307,6 +309,41 @@ mod recovery_update_tests {
         send.send(()).unwrap();
         assert!(!classification.await, "foreground owner is observed");
         drop(admission);
+        let quota = gate
+            .try_start(
+                "session",
+                crate::recovery_gate::BackgroundWork::QuotaScheduling,
+            )
+            .unwrap();
+        assert!(
+            reachability_warnable(&gate, "session", async {
+                Some((mj_core::state::SessionState::Running, None))
+            })
+            .await,
+            "quota scheduling does not own the worker"
+        );
+        drop(quota);
+        let replacement = gate
+            .try_start(
+                "session",
+                crate::recovery_gate::BackgroundWork::WorkerReplacement,
+            )
+            .unwrap();
+        assert!(
+            !reachability_warnable(&gate, "session", async {
+                Some((mj_core::state::SessionState::Running, None))
+            })
+            .await,
+            "worker replacement owns the worker"
+        );
+        drop(replacement);
+        assert!(
+            !reachability_warnable(&gate, "session", async {
+                Some((mj_core::state::SessionState::Error, None))
+            })
+            .await,
+            "terminal errors have already been reported"
+        );
     }
 
     // Hard-won: 39b578023: a watch wake could consume a plan update without releasing storage wait.
