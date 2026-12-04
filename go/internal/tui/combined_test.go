@@ -725,7 +725,7 @@ func combinedAppendPaneGeometry(t *testing.T, output *strings.Builder, dashboard
 
 func pinCombinedGoldenOperationClock(t *testing.T, dashboard *DashboardState) {
 	t.Helper()
-	operation := (*dashboard.sessionOperations.Mut())["session-1"]
+	operation := dashboard.sessionOperations.Mut().GetMut("session-1")
 	if operation == nil {
 		t.Fatal("golden session operation")
 	}
@@ -811,8 +811,9 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	}
 	split.BeginSessionOperation("session-1", SessionOperationKindMoving, nil)
 	split.BeginSessionOperation("session-2", SessionOperationKindResuming, nil)
-	for _, operation := range *split.sessionOperations.Mut() {
-		operation.startedAtEpochSeconds = ^uint64(0)
+	operations := split.sessionOperations.Mut()
+	for _, id := range slices.Collect(operations.Keys()) {
+		operations.GetMut(id).startedAtEpochSeconds = ^uint64(0)
 	}
 	split.SeedStandbyPrompt("session-1", "queued before move")
 	split.standbyPromptMut("session-1").HandleKey(key(tea.KeyEnter))

@@ -463,6 +463,8 @@ impl Controller {
                     selection
                         .as_ref()
                         .context("selected mirror was not verified")?,
+                    false,
+                    None,
                     sync_exclusion,
                 )?;
                 let metadata = mj_core::state::CheckpointMetadata {

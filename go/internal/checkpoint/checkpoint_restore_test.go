@@ -1083,7 +1083,51 @@ func TestANativeRestoreSaysWhetherTheContinuedSessionEverReceivedAPrompt(t *test
 func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
+	message := "connection lost"
+	steering := core.CanonicalUncertainSteering{
+		CommandID:      "steer-first",
+		ActivePromptID: "prompt-first",
+		QueuedPromptID: spec.CanonicalSession.QueuedPrompts[0].CommandID,
+		Message:        &message,
+	}
+	spec.CanonicalSession.UncertainSteering = &steering
+	spec.CanonicalSession.Mailbox = &core.CanonicalMailbox{
+		QuotaInput: core.CanonicalQuotaInput{
+			Pending: []json.RawMessage{json.RawMessage(`{"type":"text","text":"retained"}`)},
+		},
+	}
 	checkpointMust(ExportCheckpoint(&spec))(t)
+
+	if version := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t).Manifest.SchemaVersion; version != core.ArchiveSchemaVersionUncertainSteering {
+		t.Fatalf("schema version = %d, want %d", version, core.ArchiveSchemaVersionUncertainSteering)
+	}
+	mismatched := filepath.Join(temp, "uncertain-schema-17.zip")
+	copyArchiveWithSchema(t, spec.OutputPath, mismatched, core.ArchiveSchemaVersionQuotaInput)
+	if _, err := ReadArchiveVerified(mismatched); err == nil || !strings.Contains(err.Error(), "uncertain steering requires archive schema") {
+		t.Fatalf("a schema 17 archive with uncertain steering read as %v", err)
+	}
+	legacy := spec.CanonicalSession
+	legacy.UncertainSteering = nil
+	missing := filepath.Join(temp, "uncertain-missing.zip")
+	copyArchiveWithCanonicalSession(t, spec.OutputPath, missing, &legacy)
+	if _, err := ReadArchiveVerified(missing); err == nil || !strings.Contains(err.Error(), "requires uncertain steering") {
+		t.Fatalf("a schema 18 archive without uncertain steering read as %v", err)
+	}
+	legacyArchive := filepath.Join(temp, "legacy-17.zip")
+	copyArchiveWithSchema(t, missing, legacyArchive, core.ArchiveSchemaVersionQuotaInput)
+	legacyRoot := filepath.Join(temp, "legacy-relay")
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ArchivePath:         legacyArchive,
+		WorkspaceRoot:       spec.WorkspaceRoot,
+		RelayRoot:           legacyRoot,
+		HarnessHome:         filepath.Join(temp, "legacy-harness"),
+		RestoreRepositories: false,
+		RestoreNative:       false,
+		QueuePolicy:         QueueRestorePolicyRestore,
+	}, SystemGit{}))
+	if seed := restoredSeed(t, legacyRoot); seed.UncertainSteering != nil {
+		t.Fatalf("a legacy archive restored uncertain steering: %+v", seed.UncertainSteering)
+	}
 
 	kept := restoredSeed(t, restoreInto(t, temp, &spec, false))
 	if kept.EventFrontier != spec.CanonicalSession.EventFrontier || kept.EventFrontierDigest != spec.CanonicalSession.EventFrontierDigest {
@@ -1093,6 +1137,17 @@ func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
 		t.Fatalf("queued prompts = %+v", kept.QueuedPrompts)
 	}
 
+	if !checkpointSameJSON(t, kept.UncertainSteering, &steering) {
+		t.Fatalf("uncertain steering = %+v, want %+v", kept.UncertainSteering, steering)
+	}
+	deferred := checkpointMust(RelaySeedForRestore(&spec.CanonicalSession, true, QueueRestorePolicyDefer))(t)
+	if !checkpointSameJSON(t, deferred.UncertainSteering, &steering) {
+		t.Fatalf("deferred uncertain steering = %+v, want %+v", deferred.UncertainSteering, steering)
+	}
+	if len(deferred.QueuedPrompts) != 1 {
+		t.Fatalf("deferred queue = %+v", deferred.QueuedPrompts)
+	}
+
 	relayRoot := restoreInto(t, temp, &spec, true)
 	discarded := restoredSeed(t, relayRoot)
 	if discarded.EventFrontier != spec.CanonicalSession.EventFrontier {
@@ -1100,6 +1155,9 @@ func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
 	}
 	if len(discarded.QueuedPrompts) != 0 {
 		t.Fatalf("queued prompts = %+v", discarded.QueuedPrompts)
+	}
+	if discarded.UncertainSteering != nil {
+		t.Fatalf("a discarded restore kept uncertain steering: %+v", discarded.UncertainSteering)
 	}
 	if checkpointExists(filepath.Join(relayRoot, "events.jsonl")) {
 		t.Fatal("the restore wrote a relay event log")

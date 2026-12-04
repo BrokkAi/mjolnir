@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-#[cfg(test)]
-use mj_core::config::ProjectRepository;
-use mj_core::config::{Config, TargetTemplate};
+use mj_core::config::{Config, ProjectRepository, TargetTemplate};
 use mj_core::local_git::canonical_repository;
 use mj_core::remote_git::{GITHUB_SSH_REWRITE_PREFIXES, Shorthand, uses_github_ssh_rewrite_prefix};
 use mj_core::remove_tree;
@@ -1194,6 +1192,31 @@ pub(super) struct RawToWorkspaceConversion {
     pub(super) retire: Option<ManagedWorktree>,
 }
 
+/// Explain why a recorded remote checkout cannot be converted yet.
+pub(super) fn remote_raw_recovery_refusal(
+    session: &SessionRecord,
+    checkout: &mj_core::state::Checkout<'_>,
+    reason: &str,
+) -> String {
+    use mj_core::state::TargetLocator;
+    let host = super::environment::loss_placement(session)
+        .ok()
+        .flatten()
+        .and_then(|(target, _)| match target {
+            TargetLocator::SshBare { host, .. } | TargetLocator::SshHostBare { host, .. } => {
+                Some(host)
+            }
+            _ => None,
+        })
+        .or_else(|| session.machine_id.as_ref().map(ToString::to_string));
+    let host = host.map(|host| format!(" ({host})")).unwrap_or_default();
+    let directory = checkout
+        .project_directory()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "its checkout".into());
+    format!("this session opens {directory} on an SSH host{host}; {reason}")
+}
+
 /// Plan a raw-to-workspace transition from an `OriginDelta` archive without
 /// touching the (possibly retired or deleted) local checkout on disk.
 pub(super) fn plan_raw_to_workspace_from_origin_delta(
@@ -1205,14 +1228,22 @@ pub(super) fn plan_raw_to_workspace_from_origin_delta(
     let [archived] = archive_manifest.repositories.as_slice() else {
         bail!("a raw checkout can only transition with a single-repository archive");
     };
-    let metadata = &archived.metadata;
-    let delta = metadata
-        .origin_delta
-        .as_deref()
-        .context("origin delta metadata is missing")?;
+    plan_raw_to_workspace_from_metadata(session, &archived.metadata, config, executor)
+}
+
+pub(super) fn plan_raw_to_workspace_from_metadata(
+    session: &SessionRecord,
+    metadata: &mj_core::archive::RepositoryMetadata,
+    config: &Config,
+    executor: &impl CommandExecutor,
+) -> Result<RawToWorkspaceConversion> {
     ensure!(
-        !delta.history_cutoff,
-        "a history-cutoff origin-delta archive cannot convert from a raw checkout"
+        metadata
+            .origin_delta
+            .as_deref()
+            .is_some_and(|delta| !delta.history_cutoff)
+            || (metadata.origin_delta.is_none() && metadata.review_refs_metadata_only),
+        "raw recovery requires origin-delta or history-only metadata"
     );
     ensure!(
         !metadata.origin.is_empty(),
@@ -1228,7 +1259,42 @@ pub(super) fn plan_raw_to_workspace_from_origin_delta(
             metadata.origin
         )
     })?;
-    let project = accepted_project_snapshot(session, config, executor)?;
+    // Older attached sessions may have neither an accepted project snapshot
+    // nor a reachable configured directory. The archive's network origin is
+    // the identity available after host loss; never inspect the missing path.
+    let project = if let Some(project) = session.project.as_deref() {
+        project.clone()
+    } else {
+        let bundle = match session.project_bundle(config) {
+            Some(bundle) => bundle.clone(),
+            None => mj_core::config::ProjectBundle {
+                primary_repo: metadata.id.clone(),
+                repositories: vec![ProjectRepository {
+                    id: metadata.id.clone(),
+                    github: None,
+                    local: session
+                        .checkout()
+                        .project_directory()
+                        .map(std::borrow::Cow::into_owned),
+                    destination: metadata.relative_destination.clone(),
+                    git_ref: None,
+                    mbx_namespace: None,
+                }],
+            },
+        };
+        ensure!(
+            bundle.repositories.len() == 1,
+            "a raw checkout can only transition with a single-repository bundle"
+        );
+        let identity = RepositoryIdentity::from_remote(&metadata.origin)
+            .context("archived origin has no network identity")?;
+        ProjectBundleSnapshot {
+            identities: [(bundle.primary_repo.clone(), identity)].into(),
+            bundle,
+            network_sources: Default::default(),
+            plain_directories: Default::default(),
+        }
+    };
     ensure!(
         !project.primary_is_plain_directory(),
         "a directory project without a committed Git checkout cannot move into a target"
@@ -1285,6 +1351,82 @@ pub(super) fn plan_raw_to_workspace_from_origin_delta(
         source,
         retire,
     })
+}
+
+/// Resolve a history-only mirror's recorded network source without probing its checkout.
+pub(super) fn history_only_mirror_source(
+    session: &SessionRecord,
+    config: &Config,
+    repository_id: &str,
+) -> Result<Option<mj_core::remote_git::NetworkGitSource>> {
+    let bundle = session
+        .project_bundle(config)
+        .context("session bundle is missing")?;
+    let repository = bundle
+        .repositories
+        .iter()
+        .find(|repo| repo.id == repository_id)
+        .context("session repository is missing")?;
+    if let Some(source) = session
+        .project
+        .as_ref()
+        .and_then(|project| project.network_sources.get(&repository.id))
+    {
+        Ok(Some(source.clone()))
+    } else if repository.github.is_some() {
+        Ok(Some(mj_core::remote_git::resolve_repository(
+            repository,
+            &mj_core::targets::ProcessExecutor,
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Plan a fresh workspace from the recorded origin of a history-only mirror.
+pub(super) fn plan_raw_history_only_mirror(
+    session: &SessionRecord,
+    config: &Config,
+    executor: &impl CommandExecutor,
+) -> Result<RawToWorkspaceConversion> {
+    let bundle = session.project_bundle(config).context(
+        "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+    )?;
+    ensure!(
+        bundle.repositories.len() == 1,
+        "a raw checkout can only transition with a single-repository bundle"
+    );
+    let repository = bundle
+        .repositories
+        .iter()
+        .find(|repository| repository.id == bundle.primary_repo)
+        .context("accepted project primary repository is missing")?;
+    let source = history_only_mirror_source(session, config, &repository.id)?.context(
+        "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+    )?;
+    ensure!(
+        !mj_checkpoint::archive::origin_contains_credentials(&source.fetch_url),
+        "recorded origin contains credentials"
+    );
+    let metadata = mj_core::archive::RepositoryMetadata {
+        id: repository.id.clone(),
+        relative_destination: repository.destination.clone(),
+        checkout_subdirectory: None,
+        origin: source.fetch_url,
+        push_urls: source.push_urls,
+        remote_workspace: false,
+        plain_directory: false,
+        base_commit: String::new(),
+        head_commit: String::new(),
+        branch: None,
+        review_refs_metadata_only: true,
+        review_baseline_ref: None,
+        saved_refs: Default::default(),
+        stash_stack: Vec::new(),
+        git_operation: None,
+        origin_delta: None,
+    };
+    plan_raw_to_workspace_from_metadata(session, &metadata, config, executor)
 }
 
 /// Resolve a raw session's accepted project and plan its checkout transition.
@@ -1609,6 +1751,7 @@ pub(super) fn raw_conversion_preview_with_checkout(
         untracked_files: dirty.untracked_files,
         untracked_bytes: untracked_bytes(executor, checkout)?,
         host_checkout_retained: conversion.retire.is_none(),
+        capture_description: None,
     })
 }
 

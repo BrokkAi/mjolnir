@@ -31,8 +31,15 @@ impl WorkerIdentity {
         #[cfg(target_os = "linux")]
         {
             let stat = match std::fs::read_to_string(format!("/proc/{}/stat", self.pid)) {
+                // A process caught mid-exit can yield an empty stat.
+                Ok(stat) if stat.is_empty() => return Ok(false),
                 Ok(stat) => stat,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(libc::ESRCH) =>
+                {
+                    return Ok(false);
+                }
                 Err(error) => return Err(error.into()),
             };
             let (_, fields) = stat.rsplit_once(')').context("malformed worker stat")?;

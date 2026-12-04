@@ -458,7 +458,7 @@ impl RuntimeState {
                 Some(if intent.automatic {
                     self.keep_subagents_before_close(session_id)
                 } else {
-                    self.stop_subagents_before_close(session_id, None)
+                    self.stop_subagents_before_close(session_id, None, false)
                 }),
                 intent.automatic,
             ))
@@ -842,6 +842,7 @@ impl RuntimeState {
                     executor,
                     &mj_core::suspend_consent::SuspendConsent::default(),
                     None,
+                    false,
                 )
                 .await?
             {

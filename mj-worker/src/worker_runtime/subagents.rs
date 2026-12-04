@@ -9749,6 +9749,15 @@ mod colocated_lifecycle_tests {
         // names every deferred tool; the notice file is removed with it.
         let notice_file = pair.parent_root.join(DAEMON_RETURN_NOTICE_FILE);
         assert!(notice_file.exists());
+        // Keep the fake daemon's short presence lease alive through recovery.
+        // A runnable task prevents Tokio from auto-advancing the paused clock
+        // while the real socket and relay operations make progress.
+        tokio::time::pause();
+        let clock_guard = mj_core::runtime::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
         let (wake, mut wake_events) = mpsc::channel(1);
         let connection = parent_presence.connect();
         super::super::unix::daemon_queue_resumed(
@@ -9794,15 +9803,26 @@ mod colocated_lifecycle_tests {
 
         // A retried daemon-only call now reaches the daemon.
         let (served, read, _write) = start_call(&parent, request("retry-list")).await;
-        wait_until("the retried call is queued", || {
-            parent
-                .snapshot()
-                .0
-                .iter()
-                .any(|queued| queued.request_id == "retry-list")
-        })
-        .await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !parent
+            .snapshot()
+            .0
+            .iter()
+            .any(|queued| queued.request_id == "retry-list")
+        {
+            assert!(
+                !served.is_finished(),
+                "the retried call was refused before queuing"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the retried call is queued"
+            );
+            tokio::task::yield_now().await;
+        }
         parent.complete(done("retry-list")).unwrap();
+        clock_guard.abort();
+        tokio::time::resume();
         let reply = read_reply(read).await;
         served.await.unwrap().unwrap();
         assert_eq!(reply["result"]["request_id"], "retry-list", "{reply}");

@@ -313,8 +313,11 @@ const (
 	// ahead of held Move input and atomically withdraws queued retries when
 	// their turn is handed back.
 	RelayHeldQuotaRetryProtocol uint32 = 102
+	// RelayCheckpointUncertainSteeringProtocol: checkpoint requests can
+	// preserve uncertain steering at the cut.
+	RelayCheckpointUncertainSteeringProtocol uint32 = 103
 	// RelayLiveSyncProtocol: live checkpoint sync requests and reports.
-	RelayLiveSyncProtocol uint32 = 103
+	RelayLiveSyncProtocol uint32 = 104
 	RelayProtocolVersion  uint32 = RelayLiveSyncProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
@@ -576,6 +579,7 @@ func (c AcpActivityClock) LastAtMs() (int64, bool) {
 // transcript was tens of megabytes written on the target and parsed again at
 // worker start. Unknown fields are refused (serde deny_unknown_fields).
 type RestoredRelaySeed struct {
+	UncertainSteering *CanonicalUncertainSteering `json:"uncertain_steering,omitempty"`
 	// Ignored. Archives written by protocol 26 workers carried a command
 	// receipt ledger here; it is accepted so those archives still restore.
 	CommandLedger json.RawMessage `json:"command_ledger,omitempty"`
@@ -637,6 +641,13 @@ func (s RestoredRelaySeed) MarshalJSON() ([]byte, error) {
 // Validate applies the same frontier checks a canonical session snapshot
 // carries, so a malformed seed is refused before it can become relay state.
 func (s *RestoredRelaySeed) Validate() error {
+	if steering := s.UncertainSteering; steering != nil {
+		if !slices.ContainsFunc(s.QueuedPrompts, func(p CanonicalQueuedPrompt) bool {
+			return p.CommandID == steering.QueuedPromptID && p.Kind.isPrompt()
+		}) {
+			return errors.New("uncertain steering prompt is not in the restored queue")
+		}
+	}
 	if s.NotificationStack != nil {
 		if err := s.NotificationStack.validateAt(s.EventFrontier); err != nil {
 			return err

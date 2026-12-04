@@ -77,29 +77,31 @@ pub(super) fn run_resume_preflight(
         session, &checkout, &config, target_id,
     ) {
         Err(reason) => crate::server::PreflightResume::Unavailable { detail: reason },
-        Ok(plan) if plan != mj_controller::controller::ResumePlan::RawToWorkspace => {
-            crate::server::PreflightResume::Ready
-        }
-        Ok(_) => {
+        Ok(
+            mj_controller::controller::ResumePlan::NeedsDaemonDecision
+            | mj_controller::controller::ResumePlan::RawToWorkspace,
+        ) => {
             let executor =
                 CancellableProcessExecutor::new(cancelled).with_deadline(Duration::from_secs(30));
-            match mj_controller::controller::raw_conversion_preview_for(
-                session, &checkout, &config, &executor,
+            let controller = mj_controller::controller::Controller { config, state };
+            match controller.preflight_resume_repository_sources_with_token(
+                session_id, target_id, None, &executor,
             ) {
+                Ok(mj_core::state::ResumeRepositorySourcePreflight::ConvertingRawCheckout {
+                    mut preview,
+                    ..
+                }) => {
+                    preview.fetch_url = display_network_url(&preview.fetch_url);
+                    preview.push_urls = display_network_urls(&preview.push_urls);
+                    crate::server::PreflightResume::ConvertingRawCheckout { preview }
+                }
+                Ok(_) => crate::server::PreflightResume::Ready,
                 Err(error) => crate::server::PreflightResume::Unavailable {
                     detail: format!("{error:#}"),
                 },
-                Ok(mut preview) => {
-                    // Credentials never reach a browser, here as everywhere
-                    // else a repository URL is published.
-                    preview.fetch_url = display_network_url(&preview.fetch_url);
-                    preview.push_urls = display_network_urls(&preview.push_urls);
-                    crate::server::PreflightResume::ConvertingRawCheckout {
-                        preview: Box::new(preview),
-                    }
-                }
             }
         }
+        Ok(_) => crate::server::PreflightResume::Ready,
     }
 }
 

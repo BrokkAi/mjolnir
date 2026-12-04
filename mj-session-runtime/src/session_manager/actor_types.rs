@@ -47,6 +47,8 @@ pub enum ActorCommand {
     },
     FinalLiveSync {
         trigger: &'static str,
+        repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+        history_only: bool,
         reply: oneshot::Sender<Result<FinalSyncReceipt>>,
     },
     RespondElicitation {

@@ -99,19 +99,41 @@ func (d *DashboardState) setSessionVerdict(sessionID string, verdict client.Sess
 	}
 }
 
-func (d *DashboardState) verdict(sessionID string) client.SessionVerdict {
-	if verdict, ok := d.sessionVerdicts.Get().Get(sessionID); ok {
+// sessionVerdict is the verdict the live feed holds for a session, else the
+// one its loaded stopped record carries.
+func sessionVerdict(
+	id string,
+	verdicts core.SnapshotMap[string, client.SessionVerdict],
+	stopped core.SnapshotMap[string, client.SessionRecordWithVerdict],
+) client.SessionVerdict {
+	if verdict, ok := verdicts.Get(id); ok {
 		return verdict
 	}
-	if cached := d.stoppedRecords.GetShared(sessionID); cached != nil {
+	if cached := stopped.GetShared(id); cached != nil {
 		return cached.Verdict
 	}
 	return client.SessionVerdict{}
 }
 
+// sessionTransition is the session's lifecycle transition: the daemon's, or
+// the local operation still waiting for the daemon to own it.
+func sessionTransition(verdict client.SessionVerdict, operation *SessionOperationDisplay) *core.SessionTransitionKind {
+	if verdict.Transition != nil {
+		return verdict.Transition
+	}
+	if operation != nil && operation.operationID == nil {
+		return operation.kind.TransitionKind()
+	}
+	return nil
+}
+
+func (d *DashboardState) verdict(sessionID string) client.SessionVerdict {
+	return sessionVerdict(sessionID, *d.sessionVerdicts.Get(), d.stoppedRecords)
+}
+
 func (d *DashboardState) pendingLocalSessionOperation(sessionID string) (SessionOperationKind, bool) {
-	operation, ok := (*d.sessionOperations.Get())[sessionID]
-	if !ok || operation == nil || operation.operationID != nil {
+	operation := d.sessionOperations.Get().GetShared(sessionID)
+	if operation == nil || operation.operationID != nil {
 		return 0, false
 	}
 	return operation.kind, true
@@ -121,13 +143,7 @@ func (d *DashboardState) pendingLocalSessionOperation(sessionID string) (Session
 // terminal request may be awaiting acknowledgement; its local progress
 // presentation fills the gap until the daemon publishes operation ownership.
 func (d *DashboardState) TransitionKind(sessionID string) *core.SessionTransitionKind {
-	if transition := d.verdict(sessionID).Transition; transition != nil {
-		return transition
-	}
-	if operation, ok := d.pendingLocalSessionOperation(sessionID); ok {
-		return operation.TransitionKind()
-	}
-	return nil
+	return sessionTransition(d.verdict(sessionID), d.sessionOperations.Get().GetShared(sessionID))
 }
 
 // SessionFailed reports whether the session's target failed, so there is no

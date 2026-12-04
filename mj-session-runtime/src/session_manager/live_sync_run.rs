@@ -89,7 +89,17 @@ pub async fn run_live_sync(
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
 ) -> Result<FinalSyncReceipt> {
-    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None, None).await
+    run_live_sync_inner(
+        target,
+        _guard,
+        trigger,
+        cancel,
+        repositories,
+        false,
+        None,
+        None,
+    )
+    .await
 }
 
 pub(crate) type ProjectionRequest = (u64, oneshot::Sender<Result<()>>);
@@ -100,6 +110,7 @@ pub(crate) async fn run_final_live_sync(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
+    history_only: bool,
     projection: mpsc::UnboundedSender<ProjectionRequest>,
 ) -> Result<FinalSyncReceipt> {
     run_live_sync_inner(
@@ -108,6 +119,7 @@ pub(crate) async fn run_final_live_sync(
         trigger,
         cancel,
         repositories,
+        history_only,
         Some(projection),
         None,
     )
@@ -133,6 +145,7 @@ pub(crate) async fn run_live_sync_measured(
                     trigger,
                     cancel,
                     Vec::new(),
+                    false,
                     None,
                     Some(&mut measurement),
                 )
@@ -149,12 +162,14 @@ pub(crate) async fn run_live_sync_measured(
     Ok(measurement)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_live_sync_inner(
     target: &RelaySessionTarget,
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
+    history_only: bool,
     projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
@@ -278,13 +293,14 @@ async fn run_live_sync_inner(
     let result = async {
         #[cfg(test)]
         let materialize_started = std::time::Instant::now();
-        let built = live_sync::materialize_generation(
+        let built = live_sync::materialize_generation_with_intent(
             &dir,
             published.as_ref(),
             &answer,
             trigger,
             &mut source,
             &cancel,
+            history_only,
         )
         .await?;
         #[cfg(test)]
@@ -326,6 +342,7 @@ async fn run_live_sync_inner(
             file.write_all(manifest_json.as_bytes()).await?;
             file.sync_all().await?;
         }
+        mj_core::test_hooks::reach_test_hook("live_sync_build_before_publish")?;
         let ordinal = i64::try_from(worker_fields_ordinal)?;
         #[cfg(test)]
         let publish_started = std::time::Instant::now();
@@ -361,6 +378,7 @@ async fn run_live_sync_inner(
             crate::database::PublishOutcome::Published {
                 generation, published_at_ms, replaced_build_dir, ..
             } => {
+                mj_core::test_hooks::reach_test_hook("live_sync_published_before_cleanup")?;
                 if let Some(old) = replaced_build_dir
                     && let Err(error) = tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old)).await
                 {

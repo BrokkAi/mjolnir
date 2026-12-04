@@ -399,7 +399,6 @@ fn open_process_handle(pid: u32) -> Result<std::os::fd::OwnedFd> {
 fn listener_pids(address: SocketAddr, _cancelled: Arc<AtomicBool>) -> Result<Vec<u32>> {
     use std::collections::BTreeSet;
     use std::fs;
-    use std::path::Path;
     let mut inodes = BTreeSet::new();
     for (path, ipv6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
         let contents = match fs::read_to_string(path) {
@@ -432,39 +431,53 @@ fn listener_pids(address: SocketAddr, _cancelled: Arc<AtomicBool>) -> Result<Vec
         else {
             continue;
         };
-        let descriptors = match fs::read_dir(entry.path().join("fd")) {
-            Ok(entries) => entries,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
-                ) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error).context("inspect listener process descriptors"),
-        };
-        for descriptor in descriptors {
-            let descriptor = descriptor?;
-            let target = match fs::read_link(descriptor.path()) {
-                Ok(target) => target,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error).context("inspect listener socket ownership"),
-            };
-            if inodes.iter().any(|inode| target == Path::new(inode)) {
-                pids.insert(pid);
-                break;
-            }
+        if process_owns_listener(&entry.path(), &inodes)? {
+            pids.insert(pid);
         }
     }
     Ok(pids.into_iter().collect())
+}
+
+#[cfg(target_os = "linux")]
+fn process_owns_listener(
+    process: &std::path::Path,
+    inodes: &std::collections::BTreeSet<String>,
+) -> Result<bool> {
+    use std::fs;
+    use std::path::Path;
+    let descriptors = match fs::read_dir(process.join("fd")) {
+        Ok(entries) => entries,
+        Err(error) if vanished_or_inaccessible(&error) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error).context("inspect listener process descriptors"),
+    };
+    for descriptor in descriptors {
+        let descriptor = match descriptor {
+            Ok(descriptor) => descriptor,
+            Err(error) if vanished_or_inaccessible(&error) => continue,
+            Err(error) => return Err(error).context("inspect listener process descriptors"),
+        };
+        let target = match fs::read_link(descriptor.path()) {
+            Ok(target) => target,
+            Err(error) if vanished_or_inaccessible(&error) => {
+                continue;
+            }
+            Err(error) => return Err(error).context("inspect listener socket ownership"),
+        };
+        if inodes.iter().any(|inode| target == Path::new(inode)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn vanished_or_inaccessible(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+    ) || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(target_os = "linux")]
@@ -852,6 +865,29 @@ mod tests {
         assert!(
             matches!(ipv6, WebViewerAccess::Ready { viewer_url, local_address: Some(local_address), .. } if viewer_url == "http://[::]:49152/" && local_address == "[::1]:49152".parse().unwrap())
         );
+    }
+
+    // Hard-won: bcdb101ce: process exit during listener inspection failed the scan.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listener_scan_skips_process_that_exits_after_listing() {
+        use std::os::fd::AsRawFd;
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let process = std::fs::File::open(format!("/proc/{}", child.id())).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // The open proc directory retains the dead process identity even after it is reaped.
+        let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", process.as_raw_fd()));
+        assert_eq!(
+            std::fs::read_dir(path.join("fd"))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ESRCH)
+        );
+        assert!(!process_owns_listener(&path, &Default::default()).unwrap());
     }
 
     #[cfg(target_os = "linux")]

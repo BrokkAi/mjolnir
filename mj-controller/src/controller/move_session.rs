@@ -1649,7 +1649,7 @@ impl Controller {
     /// Returns the planned conversion when this move turns a local checkout
     /// into an isolated workspace, so the caller can describe it without
     /// reading Git a second time.
-    fn validate_move_destination_paths(
+    pub(super) fn validate_move_destination_paths(
         &self,
         source: &mj_core::state::SessionRecord,
         target_id: &str,
@@ -1672,6 +1672,16 @@ impl Controller {
                     &self.config,
                     executor,
                 )?));
+            }
+            ResumePlan::NeedsDaemonDecision => {
+                anyhow::bail!(
+                    "{}",
+                    super::worktree::remote_raw_recovery_refusal(
+                        source,
+                        &checkout,
+                        "the host is not confirmed lost; move it from there",
+                    )
+                );
             }
             ResumePlan::WorkspaceToRaw => {
                 self.plan_workspace_to_raw(source, target_id, false, executor)?;

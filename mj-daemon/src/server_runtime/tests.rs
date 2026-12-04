@@ -3683,3 +3683,138 @@ async fn project_and_workspace_http_clients_use_the_daemons_state() {
     stop.cancel();
     server.await.unwrap().unwrap();
 }
+
+#[test]
+#[cfg(unix)]
+fn phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears() {
+    use mj_controller::controller::test_support::{
+        IsolatedTest, checkout_with_network_remote, local_bundle, mirror_git_parts, raw_session_on,
+        resume_compatibility_config, test_git, test_name,
+    };
+    use sha2::{Digest, Sha256};
+    const CHILD: &str = "MJ_TEST_PHONE_RAW_MIRROR_PREVIEW";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(dir.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let (checkout, remote_parent, _) = checkout_with_network_remote();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    struct GitDaemon(std::process::Child);
+    impl Drop for GitDaemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _daemon = GitDaemon(
+        std::process::Command::new("git")
+            .args([
+                "daemon",
+                "--reuseaddr",
+                "--export-all",
+                "--listen=127.0.0.1",
+                &format!("--port={port}"),
+                &format!("--base-path={}", remote_parent.path().display()),
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    test_git(
+        checkout.path(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("git://127.0.0.1:{port}/remote.git"),
+        ],
+    );
+    test_git(checkout.path(), &["checkout", "-b", "captured-branch"]);
+    let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        &mj_checkpoint::archive::SystemGit,
+        checkout.path(),
+        &checkout.path().join("pack"),
+        None,
+        None,
+    )
+    .unwrap();
+    let mut session = raw_session_on("local-bare", &checkout.path().to_string_lossy());
+    let bundle = local_bundle(checkout.path());
+    session.project = Some(Arc::new(
+        mj_controller::project_catalog::snapshot(
+            &bundle,
+            &mj_controller::targets::ProcessExecutor,
+            false,
+        )
+        .unwrap(),
+    ));
+    let id = session.id.clone();
+    let mut config = resume_compatibility_config();
+    config.bundles.insert(session.bundle_id.clone(), bundle);
+    let mut state = mj_core::state::State::default();
+    state.environment_owners.insert(id.clone(), id.clone());
+    state.sessions.insert(id.clone(), session);
+    mj_controller::database::save_state(&state).unwrap();
+    let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&id, "");
+    let mut files = mirror_git_parts(&id, &["project"]);
+    let metadata = files
+        .iter_mut()
+        .find(|f| f.path.ends_with("metadata.json"))
+        .unwrap();
+    let bytes = serde_json::to_vec(&snapshot.metadata).unwrap();
+    std::fs::write(root.join(&metadata.storage), &bytes).unwrap();
+    metadata.len = bytes.len() as u64;
+    metadata.sha256 = Some(mj_core::hex::lower_hex(Sha256::digest(&bytes)));
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files,
+        repositories_covered: vec!["project".into()],
+        primary_repository: Some("project".into()),
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: mj_core::relay::GitCapture::Captured,
+        git_ordinal: Some(0),
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        history_only: false,
+        git_notices: vec![],
+    };
+    mj_controller::database::publish_generation(
+        &id,
+        1,
+        0,
+        "one",
+        &serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(checkout.path()).unwrap();
+    let result = super::run_resume_preflight(
+        config,
+        state,
+        &id,
+        "podman",
+        Arc::new(AtomicBool::new(false)),
+    );
+    let crate::server::PreflightResume::ConvertingRawCheckout { preview } = result else {
+        panic!("expected mirror conversion preview: {result:?}")
+    };
+    assert_eq!(
+        preview.branch.as_deref(),
+        Some("refs/heads/captured-branch")
+    );
+    assert!(preview.capture_description.is_some());
+}

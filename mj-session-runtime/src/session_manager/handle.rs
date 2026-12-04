@@ -76,16 +76,25 @@ pub struct ManagedSessionHandle {
 }
 
 impl SessionManagerControl {
+    /// `None` resolves repositories through the provider; `Some` uses exactly
+    /// the supplied list, including an empty list for native-only capture.
     pub async fn final_live_sync(
         &self,
         session_id: &str,
         trigger: &'static str,
+        repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+        history_only: bool,
     ) -> Result<FinalSyncReceipt> {
         let actor = self.find_session(session_id).await?.with_context(|| format!("cannot perform final live sync for {session_id}: the session's worker must be running and registered as its desired target"))?;
         let (reply, response) = oneshot::channel();
         actor
             .commands
-            .send(ActorCommand::FinalLiveSync { trigger, reply })
+            .send(ActorCommand::FinalLiveSync {
+                trigger,
+                repositories,
+                history_only,
+                reply,
+            })
             .await
             .context("session actor stopped before final live sync")?;
         response

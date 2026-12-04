@@ -7222,10 +7222,12 @@ while True:
             cutoff: None,
         },
     ];
+    let last_error = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (task_tx, task_rx) = tokio::sync::oneshot::channel();
     let actor = mj_core::runtime::spawn({
         let slot = slot.clone();
         let target = target.clone();
+        let last_error = last_error.clone();
         async move {
             let mut task = None;
             let mut cancel = None;
@@ -7236,7 +7238,7 @@ while True:
                 &mut task,
                 &mut cancel,
                 &mut pending,
-                &std::sync::Arc::new(std::sync::Mutex::new(None)),
+                &last_error,
                 move |target, guard, trigger, cancel| async move {
                     crate::session_manager::run_live_sync(
                         &target,
@@ -7262,7 +7264,7 @@ while True:
             // blocking receiver can exit instead of hanging the test process.
             crate::session_manager::live_sync_run::PUBLISH_HOOK.lock().unwrap().take();
             started.await.unwrap().unwrap_err();
-            panic!("live sync ended before publication: {result:?}");
+            panic!("live sync ended before publication: {result:?}; sync error: {:?}", last_error.lock().unwrap());
         }
         result = &mut started => result.unwrap().unwrap(),
     }
@@ -7341,16 +7343,34 @@ while True:
     assert!(next.repositories_covered.is_empty());
     assert!(next.git_ordinals.is_empty());
     assert!(next.files.iter().all(|file| !file.path.starts_with("git/")));
-    let mut client = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
-    let RelayResponsePayload::SyncPrepared { prepare_id, .. } = client
-        .call(RelayRequest::PrepareSync {
+    // Half-close a real socket and wait for the worker to close its end. The
+    // worker closes it after dropping the prepared sync and releasing its permit.
+    let stream = tokio::net::UnixStream::connect(root.join("control.sock"))
+        .await
+        .unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = tokio::io::BufReader::new(reader);
+    let prepare = RelayRequestEnvelope {
+        request_id: "prepare-before-disconnect".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
-        })
+        },
+    };
+    let mut frame = serde_json::to_vec(&prepare).unwrap();
+    frame.push(b'\n');
+    writer.write_all(&frame).await.unwrap();
+    let mut line = String::new();
+    tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
         .await
-        .unwrap()
+        .unwrap();
+    let response: mj_core::relay::RelayResponseEnvelope = serde_json::from_str(&line).unwrap();
+    let mj_core::relay::RelayResponseBody::Ok {
+        payload: RelayResponsePayload::SyncPrepared { prepare_id, .. },
+    } = response.body
     else {
-        panic!("prepare response")
+        panic!("prepare response: {:?}", response.body);
     };
     let envelope = RelayRequestEnvelope {
         request_id: "disconnecting-read".into(),
@@ -7364,40 +7384,29 @@ while True:
     };
     let mut request = serde_json::to_vec(&envelope).unwrap();
     request.push(b'\n');
-    client
-        .input
-        .as_mut()
-        .unwrap()
-        .write_all(&request)
+    writer.write_all(&request).await.unwrap();
+    writer.shutdown().await.unwrap();
+    let mut remaining = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut remaining)
         .await
         .unwrap();
-    client.input.as_mut().unwrap().flush().await.unwrap();
-    drop(client);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let mut next = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
-            match next
-                .call(RelayRequest::PrepareSync {
-                    known: vec![],
-                    repositories: vec![],
-                })
-                .await
-            {
-                Ok(RelayResponsePayload::SyncPrepared { prepare_id, .. }) => {
-                    assert!(matches!(
-                        next.call(RelayRequest::ReleaseSync { prepare_id })
-                            .await
-                            .unwrap(),
-                        RelayResponsePayload::SyncReleased
-                    ));
-                    break;
-                }
-                _ => tokio::time::sleep(Duration::from_millis(10)).await,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let mut next = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
+    let RelayResponsePayload::SyncPrepared { prepare_id, .. } = next
+        .call(RelayRequest::PrepareSync {
+            known: vec![],
+            repositories: vec![],
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("prepare after disconnect response");
+    };
+    assert!(matches!(
+        next.call(RelayRequest::ReleaseSync { prepare_id })
+            .await
+            .unwrap(),
+        RelayResponsePayload::SyncReleased
+    ));
     {
         // A failed projection rendezvous must leave the published generation alone.
         let before = crate::database::load_published_generation(SESSION_ID)
@@ -7411,6 +7420,7 @@ while True:
             "projection-test".into(),
             tokio_util::sync::CancellationToken::new(),
             vec![],
+            false,
             projection,
         );
         tokio::pin!(final_run);
@@ -7483,6 +7493,8 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "final-test",
+            history_only: false,
+            repositories: None,
             reply,
         })
         .await
@@ -7538,7 +7550,18 @@ while True:
     let (updates, _updates_rx) = coalesced_update_channel();
     updates
         .sync_repositories
-        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .set(std::sync::Arc::new({
+            let repo = repo.clone();
+            move |_| {
+                Ok(vec![mj_core::relay::SyncRepository {
+                    id: "primary".into(),
+                    checkout: repo.clone(),
+                    primary: true,
+                    origin_override: None,
+                    cutoff: None,
+                }])
+            }
+        }))
         .ok()
         .unwrap();
     let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
@@ -7563,6 +7586,8 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "after-periodic",
+            history_only: false,
+            repositories: None,
             reply,
         })
         .await
@@ -7609,6 +7634,8 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "survives-attach",
+            history_only: false,
+            repositories: None,
             reply,
         })
         .await
@@ -7644,10 +7671,150 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "survives-attach");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let record = crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap();
+            if record.generation > receipt.generation {
+                let manifest: mj_checkpoint::mirror::Manifest =
+                    serde_json::from_str(&record.manifest_json).unwrap();
+                assert_eq!(manifest.trigger, "attach");
+                assert!(
+                    manifest
+                        .files
+                        .iter()
+                        .any(|file| file.path == "git/primary/pack")
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let (projection, _) = crate::database::load_materialized_actor_projection(SESSION_ID)
         .unwrap()
         .unwrap();
     assert!(projection.applied_event_ordinal >= receipt.worker_fields_ordinal);
+
+    // Distinct selections queued before either run must each get a later generation.
+    let hold = actor_slot.checkpoint().await;
+    let (first_reply, first_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "provider-selection",
+            history_only: false,
+            repositories: None,
+            reply: first_reply,
+        })
+        .await
+        .unwrap();
+    let (second_reply, second_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "empty-selection",
+            history_only: false,
+            repositories: Some(vec![]),
+            reply: second_reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    drop(hold);
+    let first = tokio::time::timeout(Duration::from_secs(10), first_response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let second = tokio::time::timeout(Duration::from_secs(10), second_response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(second.generation > first.generation);
+    let current = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&current.manifest_json).unwrap();
+    assert_eq!(manifest.trigger, "empty-selection");
+    // A history-only final generation followed by a retained worker reattach
+    // must be replaced by the ordinary attach sync with Git included.
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "history-only",
+            history_only: true,
+            repositories: Some(vec![]),
+            reply,
+        })
+        .await
+        .unwrap();
+    let history = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let native: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert!(native.history_only);
+    assert!(
+        native
+            .files
+            .iter()
+            .all(|file| !file.path.starts_with("git/"))
+    );
+    let hold = actor_slot.checkpoint().await;
+    let (lease_reply, lease_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Lease {
+            admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
+            returns: returns.clone(),
+            idle_replacement: None,
+            reply: lease_reply,
+        })
+        .await
+        .unwrap();
+    let mut lease = lease_response.await.unwrap().unwrap();
+    lease.replace_connection(
+        crate::session_manager::StandaloneSession::connect(&target)
+            .await
+            .unwrap(),
+    );
+    lease.release();
+    drop(hold);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let record = crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap();
+            if record.generation > history.generation {
+                let manifest: mj_checkpoint::mirror::Manifest =
+                    serde_json::from_str(&record.manifest_json).unwrap();
+                assert_eq!(manifest.trigger, "attach");
+                assert!(!manifest.history_only);
+                assert!(
+                    manifest
+                        .files
+                        .iter()
+                        .any(|file| file.path == "git/primary/pack")
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     retirement.send(true).unwrap();
     actor.await.unwrap();
     daemon.abort();
@@ -8127,6 +8294,7 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         "final".into(),
         tokio_util::sync::CancellationToken::new(),
         repositories,
+        false,
         projection,
     )
     .await

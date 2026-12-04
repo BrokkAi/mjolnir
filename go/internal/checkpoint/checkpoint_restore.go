@@ -95,8 +95,18 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 		seed.NotificationStack = canonical.NotificationStack
 		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(canonical.Session.Configuration.Values)
 	}
+	if queuePolicy.keepsQueue() && canonical.UncertainSteering != nil {
+		steering := *canonical.UncertainSteering
+		seed.UncertainSteering = &steering
+	}
 	if queuePolicy == QueueRestorePolicyRestore {
 		seed.QueuedPrompts = append(seed.QueuedPrompts, canonical.QueuedPrompts...)
+	} else if queuePolicy == QueueRestorePolicyDefer {
+		for _, queued := range canonical.QueuedPrompts {
+			if canonical.UncertainSteering != nil && canonical.UncertainSteering.QueuedPromptID == queued.CommandID {
+				seed.QueuedPrompts = append(seed.QueuedPrompts, queued)
+			}
+		}
 	}
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
 	if archived := canonical.Mailbox; archived != nil {

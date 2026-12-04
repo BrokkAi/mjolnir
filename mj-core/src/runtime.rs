@@ -151,15 +151,17 @@ impl ShutdownState {
             .try_with(tokio_util::task::TaskTracker::token)
             .ok();
         let (tx, rx) = tokio::sync::oneshot::channel::<std::thread::Result<Result<F::Output>>>();
-        let spawned = std::thread::Builder::new()
-            .name("mj-off-worker".into())
-            .spawn(move || {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                    let _owner = owner;
-                    self.block_on_registered(guard, handle, Box::pin(future))
-                }));
-                let _ = tx.send(outcome);
-            });
+        let builder = std::thread::Builder::new().name("mj-off-worker".into());
+        // These threads poll the same daemon futures as the runtime workers.
+        #[cfg(debug_assertions)]
+        let builder = builder.stack_size(DEBUG_POLL_STACK);
+        let spawned = builder.spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _owner = owner;
+                self.block_on_registered(guard, handle, Box::pin(future))
+            }));
+            let _ = tx.send(outcome);
+        });
         match spawned {
             Ok(_) => spawn(async move {
                 match rx.await {
@@ -383,14 +385,17 @@ where
 pub fn daemon_runtime_builder(worker_threads: usize) -> tokio::runtime::Builder {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder.worker_threads(worker_threads).enable_all();
-    // In debug builds Move, suspend and checkpoint poll frames measured about
-    // 343, 208 and 565 KiB respectively, exhausting Tokio's default 2 MiB
-    // stack with nested relay decoding. Allow four times that depth. Optimized
-    // release builds fit the default and keep Tokio's normal stack size.
     #[cfg(debug_assertions)]
-    builder.thread_stack_size(8 * 1024 * 1024);
+    builder.thread_stack_size(DEBUG_POLL_STACK);
     builder
 }
+
+/// In debug builds Move, suspend and checkpoint poll frames measured about
+/// 343, 208 and 565 KiB respectively, exhausting the default 2 MiB stack with
+/// nested relay decoding. Allow four times that depth on every thread that
+/// polls daemon futures. Optimized release builds fit the default.
+#[cfg(debug_assertions)]
+const DEBUG_POLL_STACK: usize = 8 * 1024 * 1024;
 
 /// Shut the process's runtime down in the order that keeps [`block_on`]
 /// callers safe: raise the shutdown signal, wait up to `grace` for every

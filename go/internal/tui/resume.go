@@ -628,7 +628,7 @@ func (d *ResumeDialog) canOpen(rows []ResumeRow) bool {
 	}
 	row := &rows[d.rowIndex]
 	_, unresumable := row.status.explanation()
-	return !unresumable && row.unavailableReason == nil
+	return d.tab.includes(row) && !unresumable && row.unavailableReason == nil
 }
 
 // canDestroy: only rows with a Mjolnir session record can be destroyed.
@@ -636,8 +636,9 @@ func (d *ResumeDialog) canDestroy(rows []ResumeRow) bool {
 	if d.tab != ResumeTabHel || d.rowIndex >= len(rows) {
 		return false
 	}
-	_, ok := rows[d.rowIndex].sessionID()
-	return ok
+	row := &rows[d.rowIndex]
+	_, ok := row.sessionID()
+	return d.tab.includes(row) && ok
 }
 
 func (d *ResumeDialog) isScanning() bool {
@@ -1204,11 +1205,10 @@ func archiveDetails(hit *client.WikiRow) string {
 // query a tab lists everything it owns, newest first. With a query it lists
 // only the rows the index returned, in the order the index ranked them, so
 // what the dialog shows and what the history index found are the same thing. The
-// Live tab takes the other path, DashboardState.liveResumeRows, so metadata
-// matches appear immediately and conversation matches are not restricted to
-// the history page.
-func buildResumeRows(config *core.Config, state *core.StateState, dialog *ResumeDialog, checkpointArchiveSizes map[string]*uint64) ([]ResumeRow, [resumeTabCount]int) {
-	searching := !dialog.search.IsEmpty()
+// Live tab uses the same build's session snapshot, so metadata matches and
+// conversation matches are not restricted to the history page.
+func buildResumeRows(config *core.Config, state *core.StateState, dialog *resumeRowsQuery, checkpointArchiveSizes map[string]*uint64) ([]ResumeRow, [resumeTabCount]int) {
+	searching := dialog.search != ""
 	merged := mergedResumeRows(config, state, dialog.history, dialog.profiles, dialog.wiki)
 	// Counted before the tab filter: the other tabs' hits are already ranked
 	// here, and throwing them away is what hid where a query matched.
@@ -1258,35 +1258,104 @@ func buildResumeRows(config *core.Config, state *core.StateState, dialog *Resume
 	return rows, hits
 }
 
-// liveResumeRows is every session listed in a workspace, newest activity
-// first, narrowed by the search box's text when there is any.
-//
-// Built here rather than in buildResumeRows because what the Sessions pane
-// lists, and what each workspace is called, are this type's own knowledge.
-func (d *DashboardState) liveResumeRows(dialog *ResumeDialog) []ResumeRow {
-	query := strings.ToLower(strings.TrimSpace(dialog.search.String()))
-	config := d.config.Get()
+// resumeRowsQuery is the dialog's side of a build: what was typed, the tab,
+// and the answers it holds. Every part is replaced rather than edited, so a
+// build can read its copy while the dashboard goes on.
+type resumeRowsQuery struct {
+	search     string
+	tab        ResumeTab
+	liveState  *SessionStateFilter
+	liveSearch LiveSearchState
+	history    HistoryLoad
+	profiles   []ImportProfileOption
+	wiki       []client.WikiRow
+}
+
+// newResumeRowsQuery is Rust's From<&ResumeDialog> for ResumeRowsQuery.
+func newResumeRowsQuery(dialog *ResumeDialog) resumeRowsQuery {
+	return resumeRowsQuery{
+		search:     dialog.search.String(),
+		tab:        dialog.tab,
+		liveState:  dialog.liveState,
+		liveSearch: dialog.liveSearch,
+		history:    dialog.history,
+		profiles:   dialog.profiles,
+		wiki:       dialog.wiki,
+	}
+}
+
+// ResumeRowsBuild holds the immutable inputs of one background build. It is
+// cheap to take: every input is a persistent map or a value the dashboard
+// replaces instead of editing.
+type ResumeRowsBuild struct {
+	generation uint64
+	config     core.Config
+	state      core.StateState
+	dialog     resumeRowsQuery
+	sizes      core.SharedSnapshot[map[string]*uint64]
+	operations core.SnapshotMap[string, SessionOperationDisplay]
+	moves      core.SnapshotMap[string, core.MoveOperation]
+	verdicts   core.SnapshotMap[string, client.SessionVerdict]
+	stopped    core.SnapshotMap[string, client.SessionRecordWithVerdict]
+	sources    core.SnapshotMap[string, core.ProjectSourceIdentity]
+	attention  map[string]AttentionLevel
+	activity   map[string]uint64
+	workspaces map[string]string
+}
+
+// ResumeRowsAnswer is what a build computed from its inputs.
+type ResumeRowsAnswer struct {
+	generation uint64
+	rows       []ResumeRow
+	hits       [resumeTabCount]int
+}
+
+func (b *ResumeRowsBuild) transition(id string) *core.SessionTransitionKind {
+	return sessionTransition(b.verdict(id), b.operations.GetShared(id))
+}
+
+func (b *ResumeRowsBuild) verdict(id string) client.SessionVerdict {
+	return sessionVerdict(id, b.verdicts, b.stopped)
+}
+
+func (b *ResumeRowsBuild) liveRows() []ResumeRow {
+	dialog := &b.dialog
+	query := strings.ToLower(strings.TrimSpace(dialog.search))
 	var rows []ResumeRow
-	for session := range d.state.Get().Sessions.Values() {
-		// Use the pane's visibility owner across every workspace, including
-		// stopped sessions that still need a person's attention.
-		if !d.isOpenableWorkspaceSession(session) {
+	for session := range b.state.Sessions.Values() {
+		attention := func() AttentionLevel {
+			if level, ok := b.attention[session.ID]; ok {
+				return level
+			}
+			return AttentionLevelInactive
+		}
+		if !openableWorkspaceSession(
+			session,
+			b.state.IsSubagentSession(session.ID),
+			b.verdict(session.ID),
+			b.transition(session.ID),
+			attention,
+		) || (dialog.liveState != nil && !dialog.liveState.admits(attention())) {
 			continue
 		}
-		// The state filter reads the same attention level the Sessions
-		// pane's letters read, so both narrow one list the same way. It sits
-		// here, where the session id is still in hand.
-		if dialog.liveState != nil && !dialog.liveState.admits(d.AttentionLevel(session.ID)) {
-			continue
+		if query != "" {
+			source := sessionProjectSource(session, &b.state, &b.config, b.sources)
+			branch := sessionSearchBranch(session, &b.state)
+			workspace, named := b.workspaces[session.WorkspaceID]
+			if !named {
+				workspace = session.WorkspaceID
+			}
+			if !matchesSessionMetadata(session, source, branch, query) &&
+				!strings.Contains(strings.ToLower(workspace), query) &&
+				!liveSearchStateMatches(dialog.liveSearch, session.ID) {
+				continue
+			}
 		}
-		if query != "" &&
-			!d.sessionMatchesMetadata(session, query) &&
-			!strings.Contains(strings.ToLower(d.workspaceDisplayName(session.WorkspaceID)), query) &&
-			!liveSearchStateMatches(dialog.liveSearch, session.ID) {
-			continue
+		origin, named := b.workspaces[session.WorkspaceID]
+		if !named {
+			origin = session.WorkspaceID
 		}
-		workspace := d.workspaceDisplayName(session.WorkspaceID)
-		details := session.ProjectName(config)
+		details := session.ProjectName(&b.config)
 		publication, published := session.PublicationState()
 		if published {
 			details += " · Publication status unknown"
@@ -1296,7 +1365,7 @@ func (d *DashboardState) liveResumeRows(dialog *ResumeDialog) []ResumeRow {
 		// projection's last activity is what the Sessions pane orders by
 		// (I1-16).
 		var lastActivityMs int64
-		if at, ok := d.SessionActivityAtMs(session.ID); ok && at <= math.MaxInt64 {
+		if at, ok := b.activity[session.ID]; ok && at <= math.MaxInt64 {
 			lastActivityMs = int64(at)
 		} else if updated, ok := timestampMs(session.UpdatedAt); ok {
 			lastActivityMs = updated
@@ -1314,7 +1383,7 @@ func (d *DashboardState) liveResumeRows(dialog *ResumeDialog) []ResumeRow {
 			key:            resumeRowKeyLive(session.ID),
 			profileID:      session.LastProfile,
 			title:          session.ListedTitle(),
-			origin:         workspace,
+			origin:         origin,
 			details:        details,
 			lastActivityMs: lastActivityMs,
 			status:         ResumeRowStatusRunning,
@@ -1328,54 +1397,35 @@ func (d *DashboardState) liveResumeRows(dialog *ResumeDialog) []ResumeRow {
 	return rows
 }
 
-// RebuildResumeRows rebuilds the open dialog's rows from what they are
-// derived from: the Hel records, the scanned native sessions, the checkpoint
-// sizes, and the newest search answer. Every mutation of those inputs calls
-// this. Moving the selection only reads the rows.
-func (d *DashboardState) RebuildResumeRows() {
-	if d.resumeRowsBatch != nil {
-		*d.resumeRowsBatch = true
-		return
-	}
-	dialog := resumeDialog(d.mode)
-	if dialog == nil {
-		d.resumeRowsField = nil
-		d.resumeHitCounts = make([]int, resumeTabCount)
-		return
-	}
-	// The Live list answers immediately from state, but the other tabs' hit
-	// counts still come from the index while Live is selected.
-	// An unfiltered Live tab shows none of the history rows, so it does not
-	// merge them.
+// Build computes one answer entirely from the captured inputs.
+func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
+	dialog := &b.dialog
 	var historyRows []ResumeRow
 	hits := [resumeTabCount]int{}
-	if dialog.tab != ResumeTabLive || !dialog.search.IsEmpty() {
-		historyRows, hits = buildResumeRows(d.config.Get(), d.state.Get(), dialog, d.checkpointArchiveSizes)
+	// An unfiltered Live tab shows none of the history rows, so it does not
+	// merge them.
+	if dialog.tab != ResumeTabLive || dialog.search != "" {
+		historyRows, hits = buildResumeRows(&b.config, &b.state, dialog, *b.sizes.Get())
+	}
+	var live []ResumeRow
+	if dialog.tab == ResumeTabLive || dialog.search != "" {
+		live = b.liveRows()
+	}
+	if dialog.search != "" {
+		// The Live count is the Live list's own length: metadata and
+		// conversation matches.
+		hits[ResumeTabLive.index()] = len(live)
 	}
 	rows := historyRows
 	if dialog.tab == ResumeTabLive {
-		rows = d.liveResumeRows(dialog)
+		rows = live
 	}
-	kept := make([]ResumeRow, 0, len(rows))
-	for _, row := range rows {
-		if id, ok := row.sessionID(); ok && d.TransitionKind(id) != nil {
-			continue
-		}
-		kept = append(kept, row)
-	}
-	d.resumeRowsField = kept
-	d.resumeHitCounts = hits[:]
-	if !dialog.search.IsEmpty() {
-		// The Live count is the Live list's own length: metadata and
-		// conversation matches.
-		if dialog.tab == ResumeTabLive {
-			d.resumeHitCounts[ResumeTabLive.index()] = len(d.resumeRowsField)
-		} else {
-			d.resumeHitCounts[ResumeTabLive.index()] = len(d.liveResumeRows(dialog))
-		}
-	}
-	for index := range d.resumeRowsField {
-		row := &d.resumeRowsField[index]
+	rows = slices.DeleteFunc(rows, func(row ResumeRow) bool {
+		id, ok := row.sessionID()
+		return ok && b.transition(id) != nil
+	})
+	for index := range rows {
+		row := &rows[index]
 		// Recovery is the settled record's offer; Enter on a running session
 		// goes to it, so a mark inviting a recovery here would not act.
 		var operation *core.MoveOperation
@@ -1384,13 +1434,13 @@ func (d *DashboardState) RebuildResumeRows() {
 			if loaded, ok := dialog.history.(HistoryLoadLoaded); ok {
 				if retained, ok := loaded.Value.moves[row.key.ID]; ok {
 					operation = &retained
-				} else if retained, ok := d.moveOperations.Get(row.key.ID); ok {
+				} else if retained, ok := b.moves.Get(row.key.ID); ok {
 					operation = &retained
 				}
 			}
 		case ResumeRowKeyKindLive:
-			if session := d.state.Get().Sessions.GetShared(row.key.ID); session != nil && !session.State.IsActive() {
-				if retained, ok := d.moveOperations.Get(row.key.ID); ok {
+			if session := b.state.Sessions.GetShared(row.key.ID); session != nil && !session.State.IsActive() {
+				if retained, ok := b.moves.Get(row.key.ID); ok {
 					operation = &retained
 				}
 			}
@@ -1400,31 +1450,96 @@ func (d *DashboardState) RebuildResumeRows() {
 		}
 		row.moveRecovery = operation
 	}
-	dialog.prepare(d.resumeRowsField)
-	// Background state updates can remove the selected row. Repair the key
-	// and index together so the form never points outside the freshly
-	// rebuilt list.
-	d.resyncResumeSelection()
+	return ResumeRowsAnswer{generation: b.generation, rows: rows, hits: hits}
 }
 
-// BeginResumeRowsBatch defers repeated feed updates until the entire batch
-// has been applied.
-func (d *DashboardState) BeginResumeRowsBatch() {
-	// Rust's debug_assert!, which a test binary keeps.
-	if testing.Testing() && d.resumeRowsBatch != nil {
-		panic("a resume rows batch is already open")
+// RebuildResumeRows marks the current derived answer obsolete. Every
+// mutation of the inputs the rows derive from calls this. A single pending
+// build absorbs a burst of them: a build runs off the dashboard loop from a
+// snapshot of the inputs, and its answer replaces the rows when it is still
+// the newest. Moving the selection only reads the rows.
+func (d *DashboardState) RebuildResumeRows() {
+	d.resumeBuildGeneration++
+	d.resumeBuildDirty = resumeDialog(d.mode) != nil
+	if !d.resumeBuildDirty && len(d.resumeRowsField) > 0 {
+		old := d.resumeRowsField
+		d.resumeRowsField = nil
+		retire(old)
 	}
-	dirty := false
-	d.resumeRowsBatch = &dirty
+	if !d.resumeBuildDirty {
+		d.resumeHitCounts = make([]int, resumeTabCount)
+	}
+	if d.resumeBuildAuto {
+		d.finishResumeRowsForTest()
+	}
 }
 
-// EndResumeRowsBatch ends the batch with one rebuild when anything asked for
-// one.
-func (d *DashboardState) EndResumeRowsBatch() {
-	batch := d.resumeRowsBatch
-	d.resumeRowsBatch = nil
-	if batch != nil && *batch {
-		d.RebuildResumeRows()
+// TakeResumeRowsBuild captures the newest inputs, only when no other build is
+// outstanding. nil when nothing needs building.
+func (d *DashboardState) TakeResumeRowsBuild() *ResumeRowsBuild {
+	if !d.resumeBuildDirty || d.resumeBuildInFlight != nil {
+		return nil
+	}
+	dialog := resumeDialog(d.mode)
+	if dialog == nil {
+		return nil
+	}
+	attention, activity := d.sessionFacts().resumeFacts()
+	build := &ResumeRowsBuild{
+		generation: d.resumeBuildGeneration,
+		config:     *d.config.Get(),
+		state:      *d.state.Get(),
+		dialog:     newResumeRowsQuery(dialog),
+		sizes:      d.checkpointArchiveSizes,
+		operations: *d.sessionOperations.Get(),
+		moves:      d.moveOperations,
+		verdicts:   *d.sessionVerdicts.Get(),
+		stopped:    d.stoppedRecords,
+		sources:    *d.projectSources.Get(),
+		attention:  attention,
+		activity:   activity,
+		workspaces: maps.Clone(d.workspaceNames),
+	}
+	d.resumeBuildDirty = false
+	generation := build.generation
+	d.resumeBuildInFlight = &generation
+	return build
+}
+
+// ApplyResumeRowsBuild accepts only the latest answer and keeps the selected
+// row by key. A failed build is reported as a notice.
+func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRowsAnswer, err error) {
+	if d.resumeBuildInFlight == nil || *d.resumeBuildInFlight != generation {
+		if err == nil {
+			retire(answer)
+		}
+		return
+	}
+	d.resumeBuildInFlight = nil
+	switch {
+	case err != nil:
+		d.SetFailureNotice(fmt.Sprintf("Could not build session search: %s", err))
+	case answer.generation == d.resumeBuildGeneration && resumeDialog(d.mode) != nil:
+		retire(d.resumeRowsField)
+		d.resumeRowsField = answer.rows
+		d.resumeHitCounts = answer.hits[:]
+		d.resyncResumeSelection()
+	default:
+		retire(answer)
+	}
+}
+
+// ResumeRowsBuildGeneration is the generation a build was taken at, which
+// its answer is reported under.
+func ResumeRowsBuildGeneration(build *ResumeRowsBuild) uint64 {
+	return build.generation
+}
+
+// finishResumeRowsForTest runs a build at once, so a test sees the rows its
+// last change asked for.
+func (d *DashboardState) finishResumeRowsForTest() {
+	if build := d.TakeResumeRowsBuild(); build != nil {
+		d.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
 	}
 }
 
@@ -1468,9 +1583,9 @@ func (d *DashboardState) NeedsFastTick() bool {
 	if d.openingSession != nil {
 		return true
 	}
-	operations := *d.sessionOperations.Get()
+	operations := d.sessionOperations.Get()
 	for _, session := range d.orderedSessions() {
-		if _, ok := operations[session.ID]; ok {
+		if operations.ContainsKey(session.ID) {
 			return true
 		}
 		if session.LastError == nil {
@@ -1997,8 +2112,7 @@ func (d *DashboardState) syncResumePreviewKey() {
 // tab needs fetched: the arrow keys and a click on the strip both come
 // through here.
 //
-// The Live tab answers its own list immediately, while its search also
-// updates the index results for the other tabs in the background.
+// The old rows remain visible until the new tab's build completes.
 func (d *DashboardState) switchResumeTab(tab ResumeTab) DashboardAction {
 	mode, ok := d.mode.(ModeResumeDialog)
 	if !ok {
@@ -2096,7 +2210,7 @@ func (d *DashboardState) selectedResumeRow() *ResumeRow {
 	}
 	rows := d.resumeRows()
 	index, ok := selectedIndex(dialog, len(rows))
-	if !ok {
+	if !ok || !dialog.tab.includes(&rows[index]) {
 		return nil
 	}
 	row := rows[index]
@@ -3050,6 +3164,9 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 			chat.CompactSpan(spinner, elapsed),
 			chat.RawSpan(fmt.Sprintf(" scanning %d/%d", scanned, total)),
 		)
+	}
+	if dashboard.resumeBuildInFlight != nil || dashboard.resumeBuildDirty {
+		spans = append(spans, chat.RawSpan(" · Updating…"))
 	}
 	spans = append(spans, chat.RawSpan(" "))
 	return chat.LineFrom(spans...)

@@ -1972,7 +1972,7 @@ func TestLiveSyncRefChangeSurvivesBetweenWaitsPerConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if gitRefsChanged(legacy) {
-		t.Fatalf("a controller that did not negotiate protocol 103 was told of a ref change: %#v", legacy)
+		t.Fatalf("a controller that did not negotiate protocol 104 was told of a ref change: %#v", legacy)
 	}
 	for _, generation := range []*uint64{&firstConnection, &secondConnection} {
 		reply, err := waitForChange(ctx, relay, nil, nil, &feed, &guardian, generation, true, state.LatestOrdinal, &digest)

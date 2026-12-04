@@ -1985,6 +1985,7 @@ mod admission_tests {
             git_ordinal: None,
             git_ordinals: Default::default(),
             git_capture_times: None,
+            history_only: false,
             git_notices: Vec::new(),
         };
         mj_controller::database::publish_generation(

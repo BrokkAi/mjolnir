@@ -24,6 +24,9 @@ pub struct Manifest {
     /// Capture times remain unchanged when Git parts are inherited. None denotes a legacy manifest.
     #[serde(default)]
     pub git_capture_times: Option<std::collections::BTreeMap<String, String>>,
+    /// This generation contains only native session history, with no Git capture.
+    #[serde(default)]
+    pub history_only: bool,
     pub git_notices: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +280,7 @@ pub fn synthesize_verified_mirror_archive(
     target: mj_core::archive::TargetManifest,
     bundle: mj_core::archive::BundleManifest,
     repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
+    repository_id_mapping: Option<(&str, &str)>,
     out_dir: &Path,
 ) -> Result<TransientArchive> {
     synthesize_mirror_archive_inner(
@@ -287,6 +291,7 @@ pub fn synthesize_verified_mirror_archive(
         target,
         bundle,
         repository_templates,
+        repository_id_mapping,
         out_dir,
     )
 }
@@ -301,6 +306,7 @@ pub fn synthesize_mirror_archive(
     target: mj_core::archive::TargetManifest,
     bundle: mj_core::archive::BundleManifest,
     repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
+    repository_id_mapping: Option<(&str, &str)>,
     out_dir: &Path,
 ) -> Result<TransientArchive> {
     validate_published_files(session_mirror_dir, manifest)?;
@@ -312,6 +318,7 @@ pub fn synthesize_mirror_archive(
         target,
         bundle,
         repository_templates,
+        repository_id_mapping,
         out_dir,
     )
 }
@@ -325,6 +332,7 @@ fn synthesize_mirror_archive_inner(
     target: mj_core::archive::TargetManifest,
     bundle: mj_core::archive::BundleManifest,
     repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
+    repository_id_mapping: Option<(&str, &str)>,
     out_dir: &Path,
 ) -> Result<TransientArchive> {
     use crate::archive::{NativeArtifact, NativeArtifactData, RepositorySnapshot, StagedPayload};
@@ -343,7 +351,12 @@ fn synthesize_mirror_archive_inner(
     let mut git = std::collections::BTreeMap::<String, GitFiles>::new();
     for (index, file) in manifest.files.iter().enumerate() {
         let is_native = file.path.starts_with(LIVE_SYNC_NATIVE_PREFIX);
-        let git_key = git_part(&file.path, &bundle.primary_repository);
+        let source_primary = manifest
+            .primary_repository
+            .as_deref()
+            .or_else(|| repository_id_mapping.map(|(source, _)| source))
+            .unwrap_or(&bundle.primary_repository);
+        let git_key = git_part(&file.path, source_primary);
         if !is_native && git_key.is_none() {
             continue;
         }
@@ -393,6 +406,24 @@ fn synthesize_mirror_archive_inner(
     }
     let mut repositories = Vec::new();
     for mut metadata in repository_templates {
+        if metadata.review_refs_metadata_only {
+            if let Some((source, destination)) = repository_id_mapping
+                && metadata.id == source
+            {
+                metadata.id = destination.to_owned();
+            }
+            repositories.push(RepositorySnapshot::<StagedPayload> {
+                metadata,
+                origin_delta_pack: None,
+                committed_bundle: StagedPayload::default(),
+                staged_patch: StagedPayload::default(),
+                unstaged_patch: StagedPayload::default(),
+                untracked_tar: StagedPayload::default(),
+                operation_payloads: None,
+                linked_worktrees: Vec::new(),
+            });
+            continue;
+        }
         if metadata.plain_directory {
             let snapshot = crate::archive::git::collect_plain_directory_snapshot_with(
                 &crate::archive::GitCollectionSpec {
@@ -417,6 +448,11 @@ fn synthesize_mirror_archive_inner(
                 .checkout
                 .context("mirror Git checkout metadata missing")?,
         )?)?;
+        if let Some((source, destination)) = repository_id_mapping
+            && metadata.id == source
+        {
+            metadata.id = destination.to_owned();
+        }
         metadata.checkout_subdirectory = checkout.checkout_subdirectory;
         let path = files.metadata.context("mirror Git metadata missing")?;
         let workspace: mj_core::archive::WorkspaceSnapshotMetadata =

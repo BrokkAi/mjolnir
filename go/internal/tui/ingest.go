@@ -1014,7 +1014,7 @@ func (d *DashboardState) SetState(state core.StateState) {
 	}
 	d.durableRecords = state.Sessions
 	for id := range d.state.Get().EnvironmentOwners.Changes(state.EnvironmentOwners, func(a, b *string) bool { return *a == *b }) {
-		delete(*d.projectSources.Mut(), id)
+		d.projectSources.Mut().Remove(id)
 	}
 	rows := d.state.Get().Sessions
 	for _, entry := range changed {
@@ -1026,10 +1026,10 @@ func (d *DashboardState) SetState(state core.StateState) {
 		for child := range d.nativeByOwner[entry.id] {
 			rows.Remove(child)
 			delete(*d.sessionDetails.Mut(), child)
-			delete(*d.projectSources.Mut(), child)
+			d.projectSources.Mut().Remove(child)
 		}
 		delete(*d.sessionDetails.Mut(), entry.id)
-		delete(*d.projectSources.Mut(), entry.id)
+		d.projectSources.Mut().Remove(entry.id)
 	}
 	state.Sessions = rows
 	d.state.Set(state)
@@ -1129,7 +1129,7 @@ func (d *DashboardState) SetMoveSnapshot(operations core.SnapshotMap[string, cor
 		if stillActive {
 			continue
 		}
-		if operation, ok := (*d.sessionOperations.Get())[sessionID]; ok &&
+		if operation := d.sessionOperations.Get().GetShared(sessionID); operation != nil &&
 			operation.operationID != nil && *operation.operationID == operationID {
 			d.FinishSessionOperation(sessionID)
 		}
@@ -1168,25 +1168,21 @@ func (d *DashboardState) BeginSessionOperationAtWithID(sessionID string, kind Se
 			placeholder = &cloned
 		}
 	}
-	operations := d.sessionOperations.Mut()
-	if *operations == nil {
-		*operations = map[string]*SessionOperationDisplay{}
-	}
-	(*operations)[sessionID] = &SessionOperationDisplay{
+	d.sessionOperations.Mut().Insert(sessionID, SessionOperationDisplay{
 		kind:                  kind,
 		operationID:           operationID,
 		cancellable:           cancellable,
 		startedAtEpochSeconds: startedAtEpochSeconds,
 		placeholder:           placeholder,
-	}
+	})
 	d.applyOperationProjection()
 	d.RebuildResumeRows()
 	d.clampSelections()
 }
 
 func (d *DashboardState) ReplaceSessionOperationStages(sessionID string, stages []ProvisionStageStart) {
-	operation, ok := (*d.sessionOperations.Mut())[sessionID]
-	if !ok {
+	operation := d.sessionOperations.Mut().GetMut(sessionID)
+	if operation == nil {
 		return
 	}
 	sorted := make([]ProvisionStageStart, 0, len(stages))
@@ -1203,7 +1199,7 @@ func (d *DashboardState) ReplaceSessionOperationStages(sessionID string, stages 
 }
 
 func (d *DashboardState) SetSessionOperationIdentity(sessionID string, operationID *string, cancellable bool) {
-	if operation, ok := (*d.sessionOperations.Mut())[sessionID]; ok {
+	if operation := d.sessionOperations.Mut().GetMut(sessionID); operation != nil {
 		operation.operationID = operationID
 		operation.cancellable = cancellable
 	}
@@ -1214,16 +1210,16 @@ func (d *DashboardState) SetSessionOperationIdentity(sessionID string, operation
 // than the session's pre-resume profile/target. A finished or unknown
 // operation is left alone.
 func (d *DashboardState) SetResumeDestination(sessionID string, profileID string, targetTemplateID string) {
-	if operation, ok := (*d.sessionOperations.Mut())[sessionID]; ok {
+	if operation := d.sessionOperations.Mut().GetMut(sessionID); operation != nil {
 		operation.resumeDestination = &ResumeDestination{ProfileID: profileID, TargetTemplateID: targetTemplateID}
 	}
 }
 
 func (d *DashboardState) FinishSessionOperation(sessionID string) {
 	operations := d.sessionOperations.Mut()
-	operation, ok := (*operations)[sessionID]
-	previewFinished := ok && operation.placeholder != nil
-	delete(*operations, sessionID)
+	operation := operations.GetShared(sessionID)
+	previewFinished := operation != nil && operation.placeholder != nil
+	operations.Remove(sessionID)
 	pending := false
 	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
 		pending = strings.HasPrefix(session.ID, "pending-")
@@ -1256,8 +1252,8 @@ func (d *DashboardState) releaseFinishedConversation(sessionID string) {
 }
 
 func (d *DashboardState) SessionOperationKind(sessionID string) (SessionOperationKind, bool) {
-	operation, ok := (*d.sessionOperations.Get())[sessionID]
-	if !ok {
+	operation := d.sessionOperations.Get().GetShared(sessionID)
+	if operation == nil {
 		return 0, false
 	}
 	return operation.kind, true
@@ -1292,8 +1288,7 @@ func (d *DashboardState) MoveOperationActive(sessionID string) bool {
 }
 
 func (d *DashboardState) applyOperationProjection() {
-	for _, sessionID := range slices.Sorted(maps.Keys(*d.sessionOperations.Get())) {
-		operation := (*d.sessionOperations.Get())[sessionID]
+	for sessionID, operation := range d.sessionOperations.Get().All() {
 		if operation.placeholder == nil {
 			continue
 		}
@@ -1862,30 +1857,34 @@ func (d *DashboardState) PatchCheckpointArchiveSizes(sizes map[string]*uint64) {
 	if len(sizes) == 0 {
 		return
 	}
-	if d.checkpointArchiveSizes == nil {
-		d.checkpointArchiveSizes = map[string]*uint64{}
+	// A build may hold the published map, so the edit publishes a copy.
+	next := maps.Clone(*d.checkpointArchiveSizes.Get())
+	if next == nil {
+		next = map[string]*uint64{}
 	}
 	for id, size := range sizes {
 		if size != nil {
-			d.checkpointArchiveSizes[id] = size
+			next[id] = size
 		} else {
-			delete(d.checkpointArchiveSizes, id)
+			delete(next, id)
 		}
 	}
+	d.checkpointArchiveSizes = core.NewSharedSnapshot(next)
 	d.RebuildResumeRows()
 }
 
 func (d *DashboardState) ApplyCheckpointArchiveSizes(sizes map[string]*uint64) {
-	same := len(sizes) == len(d.checkpointArchiveSizes)
+	current := *d.checkpointArchiveSizes.Get()
+	same := len(sizes) == len(current)
 	for id, size := range sizes {
-		held, ok := d.checkpointArchiveSizes[id]
+		held, ok := current[id]
 		if !ok || !ingestOptionEqual(held, size) {
 			same = false
 			break
 		}
 	}
 	if !same {
-		d.checkpointArchiveSizes = sizes
+		d.checkpointArchiveSizes = core.NewSharedSnapshot(sizes)
 		d.RebuildResumeRows()
 	}
 }

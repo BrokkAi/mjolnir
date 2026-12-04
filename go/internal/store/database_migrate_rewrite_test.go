@@ -643,11 +643,12 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	})
 	op.DestinationTarget = record.Target
 	op.SourceSnapshot = &core.MoveSourceSnapshot{
-		ArchivePath:   archive,
-		Sha256:        strings.Repeat("b", 64),
-		Manifest:      nil,
-		QueuedPrompts: []core.CanonicalQueuedPrompt{},
-		Mailbox:       nil,
+		ArchivePath:       archive,
+		Sha256:            strings.Repeat("b", 64),
+		Manifest:          nil,
+		QueuedPrompts:     []core.CanonicalQueuedPrompt{},
+		Mailbox:           nil,
+		UncertainSteering: nil,
 	}
 	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('one','move-one',?1)", rewriteTestJSON(t, op))
 	var legacyOp map[string]any
