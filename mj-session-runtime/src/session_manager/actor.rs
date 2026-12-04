@@ -1095,6 +1095,10 @@ async fn run_session_actor_inner(
                         if !std::mem::replace(&mut unreachable, true) {
                             tracing::debug!(session_id = %target.session_id,
                                 error = %format!("{error:#}"), "session worker connection lost");
+                        } else {
+                            tracing::debug!(session_id = %target.session_id,
+                                consecutive_failures = failures,
+                                error = %format!("{error:#}"), "session relay sync retry failed");
                         }
                         // The lifecycle gate owns the decision whether another operation
                         // is stopping the worker. Check durable state while holding its
