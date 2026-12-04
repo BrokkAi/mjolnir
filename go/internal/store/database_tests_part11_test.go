@@ -468,11 +468,11 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 
 	first := session("profile-choice-one", "project")
 	first.Subagents = dtPtr(none)
-	dtOK(t, SaveNewSession(&first, nil, true, false))
+	dtOK(t, SaveNewSession(&first, nil, dtPtr("codex"), false))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex"), &none)
 	second := session("profile-choice-two", "project")
 	second.Subagents = dtPtr(native)
-	dtOK(t, SaveNewSession(&second, nil, true, false))
+	dtOK(t, SaveNewSession(&second, nil, dtPtr("codex"), false))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex"), &native)
 	dtEqual(t, dtRememberedPolicy(committed().State, ""), &native)
 

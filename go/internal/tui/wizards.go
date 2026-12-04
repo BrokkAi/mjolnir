@@ -532,7 +532,9 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 		left.combo == right.combo &&
 		reflect.DeepEqual(left.discovery, right.discovery) &&
 		wizardOptionalEqual(left.harness, right.harness) &&
-		wizardOptionalStringsEqual(left.profileID, right.profileID)
+		wizardOptionalStringsEqual(left.profileID, right.profileID) &&
+		wizardOptionalStringsEqual(left.providerKey, right.providerKey) &&
+		left.oracleEdited == right.oracleEdited
 }
 
 func wizardSubagentChoicesEqual(left, right *core.SubagentChoice) bool {

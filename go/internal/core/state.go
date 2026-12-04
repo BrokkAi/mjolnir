@@ -3791,7 +3791,7 @@ func (p *OperatorPresence) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(p))
 }
 
-// LaunchPreferences is the per-profile choices a new session starts from.
+// LaunchPreferences is the remembered choices a new session starts from.
 // The runtime feed flattens this into its metadata and StateState holds the
 // same fields; every copy between them goes through
 // StateState.LaunchPreferences and StateState.ApplyLaunchPreferences, which
@@ -3805,7 +3805,8 @@ type LaunchPreferences struct {
 	// LastSubagentPolicies has alias "last_subagent_policy"; decoded with
 	// DeserializePolicyMap.
 	LastSubagentPolicies map[string]SubagentPolicy `json:"last_subagent_policies"`
-	// LastOracleChoices is the most recent Oracle choice for each profile.
+	// LastOracleChoices are the Oracle choices keyed by provider, with legacy
+	// profile keys.
 	LastOracleChoices map[string]bool `json:"last_oracle_choices,omitempty"`
 }
 
@@ -3816,7 +3817,8 @@ type StateState struct {
 	// LastSubagentPolicies has alias "last_subagent_policy"; decoded with
 	// deserializePolicyMap.
 	LastSubagentPolicies map[string]SubagentPolicy `json:"last_subagent_policies"`
-	// LastOracleChoices is the most recent Oracle choice for each profile.
+	// LastOracleChoices are the Oracle choices keyed by provider, with legacy
+	// profile keys.
 	LastOracleChoices map[string]bool                    `json:"last_oracle_choices,omitempty"`
 	Version           uint32                             `json:"version"`
 	Sessions          SnapshotMap[string, SessionRecord] `json:"sessions"`
@@ -3940,15 +3942,20 @@ func (s *StateState) ApplyLaunchPreferences(preferences LaunchPreferences) bool 
 // back to the legacy global choice and then the default when that profile
 // has no saved choice.
 func (s *StateState) LastSubagentPolicyFor(profileID string) SubagentPolicy {
-	if policy, ok := s.RememberedSubagentPolicyFor(profileID); ok {
+	if policy, ok := s.RememberedSubagentPolicyFor(profileID, nil); ok {
 		return policy
 	}
 	return SubagentPolicy{Mode: SubagentPolicyNative}
 }
 
-// RememberedSubagentPolicyFor is the saved profile choice or the legacy
-// global choice.
-func (s *StateState) RememberedSubagentPolicyFor(profileID string) (SubagentPolicy, bool) {
+// RememberedSubagentPolicyFor is a saved provider choice (providerKey, nil
+// for none), then a legacy profile or global choice.
+func (s *StateState) RememberedSubagentPolicyFor(profileID string, providerKey *string) (SubagentPolicy, bool) {
+	if providerKey != nil {
+		if policy, ok := s.LastSubagentPolicies[*providerKey]; ok {
+			return policy, true
+		}
+	}
 	if policy, ok := s.LastSubagentPolicies[profileID]; ok {
 		return policy, true
 	}
@@ -3956,9 +3963,14 @@ func (s *StateState) RememberedSubagentPolicyFor(profileID string) (SubagentPoli
 	return policy, ok
 }
 
-// LastOracleChoiceFor is the remembered Oracle choice for a profile;
-// enabled when it has none.
-func (s *StateState) LastOracleChoiceFor(profileID string) bool {
+// LastOracleChoiceFor: Oracle is enabled when neither the provider nor the
+// legacy profile has a saved choice.
+func (s *StateState) LastOracleChoiceFor(profileID string, providerKey *string) bool {
+	if providerKey != nil {
+		if choice, ok := s.LastOracleChoices[*providerKey]; ok {
+			return choice
+		}
+	}
 	if choice, ok := s.LastOracleChoices[profileID]; ok {
 		return choice
 	}

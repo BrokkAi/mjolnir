@@ -85,11 +85,20 @@ type HostContainerSizeChoice struct {
 	Size core.HostContainerSize
 }
 
-func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, rememberLaunchChoices bool, rememberContainerSize bool) error {
+// SaveNewSession saves a new session record. A non-nil preferenceKey (a
+// provider key, or a profile ID for a legacy caller) is the key the launch's
+// delegation and Oracle choices are remembered under.
+func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferenceKey *string, rememberContainerSize bool) error {
+	var key *string
+	if preferenceKey != nil {
+		copied := *preferenceKey
+		key = &copied
+	}
 	return SaveNewSessionWithPreferences(session, containerSize, NewSessionPreferences{
-		RememberLaunchChoices:  rememberLaunchChoices,
+		RememberLaunchChoices:  preferenceKey != nil,
 		RememberContainerSize:  rememberContainerSize,
-		RememberSubagentPolicy: rememberLaunchChoices,
+		RememberSubagentPolicy: preferenceKey != nil,
+		PreferenceKey:          key,
 	})
 }
 
@@ -97,6 +106,7 @@ type NewSessionPreferences struct {
 	RememberLaunchChoices  bool
 	RememberContainerSize  bool
 	RememberSubagentPolicy bool
+	PreferenceKey          *string
 }
 
 func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) error {
@@ -109,10 +119,16 @@ func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *H
 
 // saveNewSessionTo is test-only in Rust.
 func saveNewSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, rememberLaunchChoices bool, rememberContainerSize bool) error {
+	var preferenceKey *string
+	if rememberLaunchChoices {
+		key := session.LastProfile
+		preferenceKey = &key
+	}
 	return saveNewSessionWithPreferencesTo(path, session, containerSize, NewSessionPreferences{
 		RememberLaunchChoices:  rememberLaunchChoices,
 		RememberContainerSize:  rememberContainerSize,
 		RememberSubagentPolicy: rememberLaunchChoices,
+		PreferenceKey:          preferenceKey,
 	})
 }
 
@@ -148,29 +164,29 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	if session.Subagents != nil {
 		policy = *session.Subagents
 	}
-	if preferences.RememberSubagentPolicy && policy.UpdatesRememberedChoice(session.HarnessKind) {
-		if err := saveSubagentPreference(tx, session.LastProfile, policy); err != nil {
-			return err
+	if key := preferences.PreferenceKey; key != nil {
+		if preferences.RememberSubagentPolicy && policy.UpdatesRememberedChoice(session.HarnessKind) {
+			if err := saveSubagentPreference(tx, *key, policy); err != nil {
+				return err
+			}
 		}
-	}
-	if preferences.RememberLaunchChoices {
 		if _, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
              ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled`,
-			session.LastProfile, session.Oracle); err != nil {
+			*key, session.Oracle); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func saveSubagentPreference(tx *sql.Tx, profile string, policy core.SubagentPolicy) error {
+func saveSubagentPreference(tx *sql.Tx, key string, policy core.SubagentPolicy) error {
 	encoded, err := databaseMarshalJSON(policy)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
          ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy`,
-		profile, string(encoded))
+		key, string(encoded))
 	return err
 }
 

@@ -207,16 +207,7 @@ func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profil
 	if provider != nil {
 		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider}
 	}
-	profile, ok := wizard.selectedProfileID(d)
-	if !ok {
-		panic("selected above")
-	}
-	state := d.state.Get()
-	var remembered *core.SubagentPolicy
-	if policy, ok := state.RememberedSubagentPolicyFor(profile); ok {
-		remembered = &policy
-	}
-	wizard.subagents.refreshCreate(profile, d.config.Get(), remembered, state.LastOracleChoiceFor(profile))
+	wizard.subagents.refreshCreateFromState(profileID, provider, d.config.Get(), d.state.Get())
 	d.notices.Clear()
 	return d.advanceNewWizardStep(wizard.NewWizard)
 }
@@ -445,14 +436,14 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	rawProject := core.IsBareProjectTarget(config.Targets[targetTemplateID])
 	options, hasOptions := wizard.selectedWorktreeOptions()
 	createManagedWorktree := rawProject && wizard.createManagedWorktree && hasOptions && options.Available
-	var oracle *bool
-	if wizard.subagents.oracleAvailable() {
-		enabled := wizard.subagents.oracle
-		oracle = &enabled
-	}
 	// A profile that vanished after the launch was submitted is refused by
 	// name by the controller.
 	profileID, _ := wizard.selectedProfileID(d)
+	var oracle *bool
+	if wizard.subagents.oracleAvailable() && (profileID != "" || wizard.subagents.oracleEdited) {
+		enabled := wizard.subagents.oracle
+		oracle = &enabled
+	}
 	var provider *core.QuotaProvider
 	if selected := wizard.selectedProvider(d); selected != nil {
 		provider = &selected
@@ -618,7 +609,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		policy = *chooser.Subagents
 	}
 	delegation := newSubagentDraft(policy).withOracle(chooser.Oracle, wizardClonedChoice(chooser.OracleChoice))
-	delegation.refreshCreate(profileID, config, &policy, chooser.Oracle)
+	delegation.refreshCreate(profileID, nil, config, &policy, chooser.Oracle)
 	// The launch starts at once, so a choice the refresh could not keep is
 	// reported, like the profile and workspace above. Native shown as None
 	// for a harness without sub-agents of its own is not a change.

@@ -1737,7 +1737,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	if state.LastSubagentPolicies == nil {
 		state.LastSubagentPolicies = map[string]core.SubagentPolicy{}
 	}
-	state.LastSubagentPolicies["codex-1"] = remembered
+	openAIKey, _ := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
+	state.LastSubagentPolicies[openAIKey] = remembered
 	state.LastSubagentPolicies["claude-1"] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	dashboard := wzNewDashboard(configuration, state)
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{
