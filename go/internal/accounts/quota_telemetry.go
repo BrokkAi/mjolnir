@@ -254,6 +254,14 @@ type QuotaTelemetrySnapshot struct {
 	// shared like Rust's Arc. Nil (an empty plan) until the first refresh,
 	// which leaves every draw with zero reserve.
 	WeeklyReserves *CrossRoleReservePlan
+	// ActiveGoogleProfile is the currently active Google (Antigravity)
+	// subscription profile ID.
+	//
+	// Cautious interpretation of Google's TOS against load balancing across
+	// multiple subscriptions: pool Google's total weight against other
+	// providers, but draw from only one Google subscription until it is
+	// gone. Hopefully temporary if Google's TOS clarifies.
+	ActiveGoogleProfile *string
 }
 
 // weeklyReservePlan is the snapshot's plan, an empty one before the first
@@ -1566,9 +1574,11 @@ type quotaTelemetryStoreInner struct {
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	roleDemand        RoleDemandCache
 	weeklyReserves    *CrossRoleReservePlan
-	nextReservationID uint64
-	inFlight          map[uint64]pendingReservation
-	committedPending  map[committedPlacementKey]profilePlacement
+	// activeGoogleProfile is Rust's `active_google_profile`.
+	activeGoogleProfile *string
+	nextReservationID   uint64
+	inFlight            map[uint64]pendingReservation
+	committedPending    map[committedPlacementKey]profilePlacement
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
@@ -1611,13 +1621,14 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		categoryStats[key] = value
 	}
 	return QuotaTelemetrySnapshot{
-		Projections:       projections,
-		PaidSpillCounters: i.paidSpillCounters.clone(),
-		Windows:           windows,
-		RecentPlacements:  recentPlacements,
-		CategoryStats:     categoryStats,
-		CellCosts:         maps.Clone(i.cellCosts),
-		WeeklyReserves:    i.weeklyReserves,
+		Projections:         projections,
+		PaidSpillCounters:   i.paidSpillCounters.clone(),
+		Windows:             windows,
+		RecentPlacements:    recentPlacements,
+		CategoryStats:       categoryStats,
+		CellCosts:           maps.Clone(i.cellCosts),
+		WeeklyReserves:      i.weeklyReserves,
+		ActiveGoogleProfile: cloneOptionalString(i.activeGoogleProfile),
 	}
 }
 
@@ -1831,6 +1842,14 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 		return nil, nil
 	}
 	first := (*candidates)[0].AsScheduledCandidate()
+	// Latch the active Google subscription under the store write lock so
+	// concurrent, cross-scope, and cross-role draws keep draining the same
+	// subscription until it is gone (cautious Google TOS interpretation;
+	// hopefully temporary if Google's TOS clarifies).
+	if first.Harness == core.HarnessKindAntigravity && (decision == nil || decision.ChosenTier != 2) {
+		profileID := first.ProfileID
+		s.inner.activeGoogleProfile = &profileID
+	}
 	reservationID := s.inner.nextReservationID
 	if s.inner.nextReservationID != math.MaxUint64 {
 		s.inner.nextReservationID++
