@@ -284,6 +284,67 @@ pub(super) fn select_restore_source(
     }
 }
 
+/// Select a restore source whose stored files still verify, falling back to
+/// the archive when a newer mirror is incomplete.
+pub(super) fn select_verified_restore_source(
+    session: &SessionRecord,
+    config: &Config,
+) -> Result<RestoreSource> {
+    let selected = match select_restore_source(session, config) {
+        Ok(source) => source,
+        Err(error) => {
+            let mirror = crate::database::load_published_generation(&session.id)?;
+            if !mirror.as_ref().is_some_and(|mirror| {
+                serde_json::from_str::<mj_checkpoint::mirror::Manifest>(&mirror.manifest_json)
+                    .is_err()
+            }) {
+                return Err(error);
+            }
+            RestoreSource::None
+        }
+    };
+    let mirror_is_valid = |mirror: &crate::database::SessionMirrorRecord| -> bool {
+        (|| -> Result<()> {
+            ensure!(
+                mirror_missing_repositories(session, config, mirror)?.is_empty(),
+                "mirror is missing repositories"
+            );
+            let manifest = serde_json::from_str(&mirror.manifest_json)?;
+            let directory =
+                mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+            mj_checkpoint::mirror::validate_published_files(&directory, &manifest)
+        })()
+        .is_ok()
+    };
+    let archive_is_valid = |archive: &mj_core::state::CheckpointMetadata| {
+        super::checkpoint::verify_installed_checkpoint_gate(&session.id, archive).is_ok()
+    };
+    match &selected {
+        RestoreSource::Mirror(mirror) if mirror_is_valid(mirror) => return Ok(selected),
+        RestoreSource::LegacyArchive(archive) if archive_is_valid(archive) => return Ok(selected),
+        _ => {}
+    }
+    match selected {
+        RestoreSource::Mirror(_) | RestoreSource::None => {
+            if let Some(archive) = session
+                .checkpoint
+                .as_deref()
+                .filter(|archive| archive_is_valid(archive))
+            {
+                return Ok(RestoreSource::LegacyArchive(archive.clone()));
+            }
+        }
+        RestoreSource::LegacyArchive(_) => {
+            if let Some(mirror) = crate::database::load_published_generation(&session.id)?
+                && mirror_is_valid(&mirror)
+            {
+                return Ok(RestoreSource::Mirror(mirror));
+            }
+        }
+    }
+    Ok(RestoreSource::None)
+}
+
 /// The exact recovery copy Resume would select for a gone source.
 pub struct MoveRecoverySource {
     pub notice: mj_core::state::MoveRecoveryNotice,

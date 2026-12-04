@@ -3716,6 +3716,66 @@ fn suspend_without_checkpoint_requires_confirmation_for_corrupt_mirror() {
     });
 }
 
+#[test]
+fn suspend_without_checkpoint_falls_back_to_verified_archive() {
+    if !in_isolated_store("suspend_without_checkpoint_falls_back_to_verified_archive") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let id = "fallback-archive";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Running;
+    session.project_directory = Some(directory.path().join("checkout"));
+    let mut archive = write_checkpoint_gate_archive(directory.path(), id, 7);
+    archive.created_at = "2020-01-01T00:00:00Z".into();
+    session.checkpoint = Some(Box::new(archive.clone()));
+    let mut controller = Controller {
+        config: Config::default(),
+        state: State {
+            sessions: [(id.into(), session)].into_iter().collect(),
+            ..State::default()
+        },
+    };
+    persist_controller_fixture(&mut controller);
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files: vec![mj_checkpoint::mirror::ManifestFile {
+            path: "missing".into(),
+            sync_type: mj_core::relay::SyncType::WholeFile,
+            inode: None,
+            storage: "missing".into(),
+            len: 1,
+            sha256: None,
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        }],
+        repositories_covered: Vec::new(),
+        primary_repository: None,
+        worker_fields_ordinal: 0,
+        trigger: "suspend".into(),
+        git: mj_core::relay::GitCapture::Borrowed,
+        git_ordinal: None,
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        git_notices: Vec::new(),
+    };
+    crate::database::publish_generation(
+        id,
+        1,
+        0,
+        "2026-01-01T00:00:00Z",
+        &serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+    let (selected, _) = controller
+        .verify_existing_checkpoint_for_without_checkpoint(id, false, &ProcessExecutor)
+        .unwrap();
+    assert_eq!(selected.unwrap().sha256, archive.sha256);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn final_sync_failure_retains_the_stopped_checkout() {
@@ -3932,6 +3992,53 @@ async fn lifecycle_rolls_back_suspend_interrupted_before_publication() {
     manager.shutdown.shutdown().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn lifecycle_recovers_recorded_rollback_after_publication() {
+    if !in_isolated_store("lifecycle_recovers_recorded_rollback_after_publication") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let id = "published-rollback";
+    let (mut controller, worker_root) = interrupted_local_suspend_fixture(directory.path(), id);
+    let checkout = directory.path().join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(id)
+        .unwrap()
+        .project_directory = Some(checkout.clone());
+    persist_controller_fixture(&mut controller);
+    let mut attempt = OriginDeltaSuspend::load(&controller, id, &ProcessExecutor).unwrap();
+    attempt.accept(&ProcessExecutor, true).unwrap();
+    attempt
+        .record_restart(&anyhow::anyhow!("cancelled"), &ProcessExecutor)
+        .unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
+    crate::database::record_suspend_generation(id, 1).unwrap();
+    let manager = crate::session_manager::spawn_session_manager().unwrap();
+    let admission = crate::controller::test_support::session_admission(id);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            id,
+            &ProcessExecutor,
+            &manager.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            Some(Box::pin(async { panic!("rollback entered teardown") })),
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("cancelled"));
+    assert_eq!(controller.state.sessions[id].state, SessionState::Parked);
+    assert!(checkout.exists());
+    assert!(!worker_root.join(mj_core::worker_suspend::RESTART).exists());
+    manager.shutdown.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     if !in_isolated_store("lifecycle_keeps_destroying_when_newer_generation_is_unusable") {
@@ -3969,7 +4076,7 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
         )
         .await
         .unwrap_err();
-    assert!(format!("{error:#}").contains("resume the session or destroy it explicitly"));
+    assert!(format!("{error:#}").contains("no verified checkpoint archive exists"));
     assert_eq!(
         controller.state.sessions[id].state,
         SessionState::Destroying
@@ -3978,6 +4085,25 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
         crate::database::load_suspend_generation(id).unwrap(),
         Some(crate::database::SuspendGeneration::Published(1))
     );
+    let directory = tempfile::tempdir().unwrap();
+    let archive = write_checkpoint_gate_archive(directory.path(), id, 7);
+    let created_at = archive.created_at.clone();
+    controller.state.sessions.get_mut(id).unwrap().checkpoint = Some(Box::new(archive));
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            id,
+            &ProcessExecutor,
+            &manager.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains(&created_at));
+    assert!(message.contains("mj destroy will remove the session"));
     manager.shutdown.shutdown().await.unwrap();
 }
 

@@ -1394,8 +1394,11 @@ fn ec2_instance_gone(
     let state = instances[0]["State"]["Name"]
         .as_str()
         .context("EC2 response missing instance state")?;
-    // Termination cannot be reversed once shutting-down begins.
-    Ok(matches!(state, "terminated" | "shutting-down"))
+    ensure!(
+        state != "shutting-down",
+        "the EC2 instance is still shutting down; retry shortly"
+    );
+    Ok(state == "terminated")
 }
 
 pub(super) fn classify_resume_environment(
@@ -1704,7 +1707,7 @@ mod tests {
                 aws_profile: None,
             })
         };
-        for state in ["terminated", "shutting-down", "aged-out"] {
+        for state in ["terminated", "aged-out"] {
             let result = classify_resume_environment_with_ec2_lookup(
                 &controller,
                 &session.id,
@@ -1718,6 +1721,18 @@ mod tests {
             }
             assert!(matches!(result, ResumeEnvironment::Absent));
         }
+        let shutting_down = classify_resume_environment_with_ec2_lookup(
+            &controller,
+            &session.id,
+            &AwsFake {
+                response: Some("shutting-down"),
+            },
+            lookup,
+        );
+        assert!(
+            matches!(shutting_down, ResumeEnvironment::Unknown(ref error)
+            if format!("{error:#}").contains("still shutting down; retry shortly"))
+        );
         for state in [
             None,
             Some("running"),

@@ -2424,11 +2424,28 @@ impl Controller {
                 }
             };
             let sync_exclusion = manager.hold_live_sync(session_id).await?;
+            if state == SessionState::Closing && self.state.sessions[session_id].target.is_some() {
+                let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
+                if let Some(reason) = attempt.restart_reason(executor)? {
+                    let previous = self.state.sessions[session_id].clone();
+                    return Err(self.restart_after_refused_origin_delta(
+                        admission, session_id, executor, Some(manager), &attempt, &previous,
+                        anyhow::anyhow!(reason),
+                    ).await.context(LifecycleFailureReason::SuspendPending));
+                }
+            }
             let current = crate::database::load_published_generation(session_id)?;
             if state == SessionState::Destroying {
-                let mirror = current.context("suspend recovery copy is missing; resume the session or destroy it explicitly")?;
-                ensure!(mirror.generation >= generation,
-                    "suspend recovery copy is older than the recorded generation; resume the session or destroy it explicitly");
+                let recovery_message = || {
+                    let archive = self.state.sessions[session_id].checkpoint.as_deref()
+                        .filter(|archive| verify_installed_checkpoint_gate(session_id, archive).is_ok());
+                    match archive {
+                        Some(archive) => format!("cleanup cannot verify the live checkpoint; a checkpoint archive from {} still exists; mj destroy will remove the session", archive.created_at),
+                        None => "cleanup cannot verify the live checkpoint; no verified checkpoint archive exists; use mj destroy to remove the session".to_owned(),
+                    }
+                };
+                let mirror = current.with_context(recovery_message)?;
+                ensure!(mirror.generation >= generation, "{}", recovery_message());
                 {
                     let record = &self.state.sessions[session_id];
                     let validate = || -> Result<()> {
@@ -2444,7 +2461,7 @@ impl Controller {
                         super::resume::validate_mirror_git_preflight(&directory, &manifest)?;
                         Ok(())
                     };
-                    validate().context("suspend recovery copy is incomplete; resume the session or destroy it explicitly")?;
+                    validate().with_context(recovery_message)?;
                 }
                 if mirror.generation > generation {
                     generation = mirror.generation;
@@ -3005,60 +3022,18 @@ impl Controller {
             session.state.is_active(),
             "session {session_id} is already inactive"
         );
-        let source = match super::resume::select_restore_source(session, &self.config) {
-            Ok(source) => source,
-            Err(error) => {
-                // A malformed mirror can prevent the selector comparing it with an archive.
-                // Keep database and configuration errors visible.
-                let mirror = crate::database::load_published_generation(session_id)?;
-                if mirror.as_ref().is_some_and(|mirror| {
-                    serde_json::from_str::<mj_checkpoint::mirror::Manifest>(&mirror.manifest_json)
-                        .is_err()
-                }) {
-                    tracing::warn!(session_id, %error, "existing mirror cannot be selected during suspend --without-checkpoint");
-                    super::resume::RestoreSource::None
-                } else {
-                    return Err(error);
-                }
-            }
-        };
-        let mut has_verified_source = false;
+        let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
+        let source = super::resume::select_verified_restore_source(session, &self.config)?;
+        let has_verified_source = !matches!(source, super::resume::RestoreSource::None);
         let (verified_checkpoint, clone_prerequisite) = match source {
-            super::resume::RestoreSource::Mirror(mirror) => {
-                let verified = (|| -> Result<()> {
-                    let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-                    let manifest: mj_checkpoint::mirror::Manifest =
-                        serde_json::from_str(&mirror.manifest_json)?;
-                    let session_dir = mj_core::config::DataLayout::current()
-                        .session_mirror_build_dir(session_id, "");
-                    mj_checkpoint::mirror::validate_published_files(&session_dir, &manifest)
-                })();
-                has_verified_source = verified.is_ok();
-                if let Err(error) = verified {
-                    tracing::warn!(session_id, %error, "existing mirror failed verification during suspend --without-checkpoint");
-                }
-                (
-                    session.checkpoint.as_deref().cloned(),
-                    super::worktree::CloneRetirementPrerequisite::None,
-                )
-            }
+            super::resume::RestoreSource::Mirror(_) => (
+                session.checkpoint.as_deref().cloned(),
+                super::worktree::CloneRetirementPrerequisite::None,
+            ),
             super::resume::RestoreSource::LegacyArchive(checkpoint) => {
-                let verified = {
-                    let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-                    verify_installed_checkpoint_gate(session_id, &checkpoint).is_ok()
-                };
-                if verified {
-                    has_verified_source = true;
-                    let prereq =
-                        super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint);
-                    (Some(checkpoint), prereq)
-                } else {
-                    tracing::warn!(
-                        session_id,
-                        "existing checkpoint failed verification during suspend --without-checkpoint; clearing it so Resume will not offer it"
-                    );
-                    (None, super::worktree::CloneRetirementPrerequisite::None)
-                }
+                let prereq =
+                    super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint);
+                (Some(checkpoint), prereq)
             }
             super::resume::RestoreSource::None => {
                 (None, super::worktree::CloneRetirementPrerequisite::None)
