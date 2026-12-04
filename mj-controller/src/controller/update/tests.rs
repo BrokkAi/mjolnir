@@ -327,23 +327,24 @@ fn npm_upgrade_restarts_after_the_running_package_is_removed() {
         unreachable!("exec does not return on success");
     }
 
-    // The fixture lives beside the test binary so the package entry below can
-    // be a hard link to it. Copying the binary and then exec'ing the copy is
-    // the ETXTBSY race described on `install_fake_command`: the copy is long,
-    // and any other test thread that forks during it inherits the open write
-    // descriptor and keeps the new file busy. A hard link opens nothing for
-    // writing, and because the kernel records the path used by `execve`, the
-    // child still sees `current_exe()` inside the package, which is what the
-    // npm restart target is resolved from.
+    // Copy in a separate process so concurrent forks of the test process cannot
+    // inherit a writable descriptor and leave the executable busy at exec.
+    // The copy also keeps package removal from changing the shared test inode.
     let binary = std::env::current_exe().expect("test binary");
-    let root = tempfile::tempdir_in(binary.parent().expect("test binary directory"))
-        .expect("fixture directory");
+    let root = tempfile::tempdir().expect("fixture directory");
     let package_bin = root.path().join("package/bin");
     let manager_bin = root.path().join("manager");
     std::fs::create_dir_all(&package_bin).expect("package bin");
     std::fs::create_dir(&manager_bin).expect("manager bin");
     let executable = package_bin.join("mj");
-    std::fs::hard_link(&binary, &executable).expect("link the test binary into the package");
+    let mut copy = Command::new("cp");
+    copy.arg(&binary).arg(&executable);
+    let output = mj_core::subprocess::run_with_input(&mut copy, b"").expect("copy test binary");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let replacement = root.path().join("replacement");
     std::fs::write(&replacement, "#!/bin/sh\necho UPDATED_MJ_RESTARTED\n")
         .expect("replacement script");

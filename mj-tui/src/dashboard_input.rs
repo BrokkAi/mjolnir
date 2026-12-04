@@ -816,7 +816,7 @@ impl DashboardState {
             let confirmation = Confirmation::RecoverFailed {
                 session_id: session.id.clone(),
                 error: session.last_error.clone(),
-                recoverable: session.checkpoint.is_some() || session.target.is_some(),
+                recoverable: self.verdict(&session.id).recovery_available,
                 retry_launch: false,
             };
             self.mode = Mode::Confirm(
@@ -851,7 +851,7 @@ impl DashboardState {
             let confirmation = Confirmation::RecoverFailed {
                 session_id: session.id.clone(),
                 error: session.last_error.clone(),
-                recoverable: session.checkpoint.is_some() || session.target.is_some(),
+                recoverable: self.verdict(&session.id).recovery_available,
                 retry_launch: false,
             };
             self.mode = Mode::Confirm(

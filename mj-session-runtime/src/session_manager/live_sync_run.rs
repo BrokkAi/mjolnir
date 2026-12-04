@@ -87,8 +87,30 @@ pub async fn run_live_sync(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
-) -> Result<()> {
-    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None).await
+) -> Result<FinalSyncReceipt> {
+    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None, None).await
+}
+
+pub(crate) type ProjectionRequest = (u64, oneshot::Sender<Result<()>>);
+
+pub(crate) async fn run_final_live_sync(
+    target: &RelaySessionTarget,
+    guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    trigger: String,
+    cancel: CancellationToken,
+    repositories: Vec<mj_core::relay::SyncRepository>,
+    projection: mpsc::UnboundedSender<ProjectionRequest>,
+) -> Result<FinalSyncReceipt> {
+    run_live_sync_inner(
+        target,
+        guard,
+        trigger,
+        cancel,
+        repositories,
+        Some(projection),
+        None,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -109,6 +131,7 @@ pub(crate) async fn run_live_sync_measured(
                     trigger,
                     cancel,
                     Vec::new(),
+                    None,
                     Some(&mut measurement),
                 )
                 .await?;
@@ -130,9 +153,10 @@ async fn run_live_sync_inner(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
+    projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
-) -> Result<()> {
+) -> Result<FinalSyncReceipt> {
     let session_id = target.session_id.clone();
     let record = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
@@ -167,16 +191,11 @@ async fn run_live_sync_inner(
         "worker does not support live sync"
     );
     let bulk = &mut client;
-    let expected_ids: Vec<String> = if repositories.is_empty() {
-        vec![String::new()]
-    } else {
-        repositories
-            .iter()
-            .map(|repository| repository.id.clone())
-            .collect()
-    };
-    let unresolved = repositories.is_empty();
-    let mut primary_id = repositories
+    let expected_ids: Vec<String> = repositories
+        .iter()
+        .map(|repository| repository.id.clone())
+        .collect();
+    let primary_id = repositories
         .iter()
         .find(|repo| repo.primary)
         .map(|repo| repo.id.clone())
@@ -195,34 +214,29 @@ async fn run_live_sync_inner(
     else {
         bail!("unexpected live sync preparation response");
     };
+    // A protocol-104 worker from before native-only generations reads an empty
+    // repository list as "capture the working directory" and answers with one
+    // unnamed capture. Nothing was requested, so a worker kept across a daemon
+    // upgrade must not fail every sync of a plain-directory session.
+    if expected_ids.is_empty() && git.len() == 1 && git[0].id.is_empty() {
+        git.clear();
+        files.retain(|file| !file.path.starts_with("git/"));
+    }
     ensure!(
         git.iter()
             .map(|capture| &capture.id)
             .eq(expected_ids.iter()),
         "worker returned an unexpected repository capture list"
     );
-    if unresolved
-        && let Some(old) = published.as_ref()
-        && let Some(primary) = old.primary_repository.as_ref()
+    // A periodic sync inherits the previous Git part for a failed capture; a
+    // final sync authorizes teardown, so it must cover every repository now.
+    if projection.is_some()
+        && let Some((id, error)) = git.iter().find_map(|capture| match &capture.capture {
+            mj_core::relay::GitCapture::Failed { error } => Some((&capture.id, error)),
+            _ => None,
+        })
     {
-        primary_id = primary.clone();
-        files.retain(|file| !file.path.starts_with("git/"));
-        git = if matches!(old.git, mj_core::relay::GitCapture::Borrowed) {
-            vec![mj_core::relay::RepositoryGitCapture {
-                id: primary.clone(),
-                capture: mj_core::relay::GitCapture::Borrowed,
-            }]
-        } else {
-            old.repositories_covered
-                .iter()
-                .map(|id| mj_core::relay::RepositoryGitCapture {
-                    id: id.clone(),
-                    capture: mj_core::relay::GitCapture::Failed {
-                        error: "repository layout unavailable".into(),
-                    },
-                })
-                .collect()
-        };
+        bail!("final live sync could not capture repository {id:?}: {error}");
     }
     let checkpoint_time = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
@@ -283,6 +297,14 @@ async fn run_live_sync_inner(
         if cancel.is_cancelled() {
             bail!("live sync cancelled");
         }
+        if let Some(projection) = projection {
+            let (reply, applied) = oneshot::channel();
+            projection.send((worker_fields_ordinal, reply)).map_err(|_| anyhow::anyhow!("session actor stopped before projection rendezvous"))?;
+            tokio::select! {
+                () = cancel.cancelled() => bail!("live sync cancelled while waiting for projection"),
+                result = applied => result.context("session actor dropped projection rendezvous")??,
+            }
+        }
         let build_name = built
             .build_dir
             .path()
@@ -333,23 +355,27 @@ async fn run_live_sync_inner(
         if let Some(metrics) = measurement.as_deref_mut() {
             metrics.publish = publish_started.elapsed();
         }
-        match outcome {
-            crate::database::PublishOutcome::Published { replaced_build_dir } => {
-                if let Some(old) = replaced_build_dir {
-                    tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old))
-                        .await?;
+        let receipt = match outcome {
+            crate::database::PublishOutcome::Published {
+                generation, published_at_ms, replaced_build_dir, ..
+            } => {
+                if let Some(old) = replaced_build_dir
+                    && let Err(error) = tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old)).await
+                {
+                    tracing::warn!(%session_id, %error, "live sync old generation cleanup failed");
                 }
                 for path in built.unreferenced {
-                    match tokio::fs::remove_file(path).await {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.into()),
+                    if let Err(error) = tokio::fs::remove_file(&path).await
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(%session_id, %error, path = %path.display(), "live sync file cleanup failed");
                     }
                 }
+                FinalSyncReceipt { generation, worker_fields_ordinal, published_at_ms }
             }
-            crate::database::PublishOutcome::Stale => {}
-        }
-        Ok(())
+            crate::database::PublishOutcome::Stale => bail!("live sync publication was stale"),
+        };
+        Ok(receipt)
     }
     .await;
     if !cancel.is_cancelled() {
@@ -363,7 +389,12 @@ async fn run_live_sync_inner(
             Err(error) => Err(error.context("release live sync staging")),
         };
         return match (result, release) {
-            (Ok(()), release) => release,
+            (Ok(receipt), release) => {
+                if let Err(error) = release {
+                    tracing::warn!(%session_id, %error, "live sync staging cleanup failed");
+                }
+                Ok(receipt)
+            }
             (Err(error), Ok(())) => Err(error),
             (Err(error), Err(release)) => {
                 Err(error.context(format!("also failed to release staging: {release:#}")))

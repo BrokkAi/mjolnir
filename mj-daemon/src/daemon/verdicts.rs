@@ -374,6 +374,9 @@ fn own_verdict(
     SessionVerdict {
         transition,
         transition_failure,
+        recovery_available: record.has_recovery_copy()
+            || (state == SessionState::Error && record.target.is_some()),
+        published_mirror_at_ms: record.published_mirror_at_ms,
         live_dashboard: !record.archived && (state.is_active() || transition.is_some()),
         move_queue_held: queue_held,
         idle: transition.is_none()
@@ -1316,10 +1319,20 @@ mod tests {
             .records
             .get_mut("mirror")
             .unwrap()
-            .has_published_mirror = true;
+            .published_mirror_at_ms = Some(0);
         project(&mut capture, &before, None, None);
         assert_eq!(capture.verdicts["mirror"].resume, SessionOffer::Ready);
         assert_eq!(capture.verdicts["mirror"].restart, SessionOffer::Ready);
+        let wire = serde_json::to_value(&capture).unwrap();
+        assert_eq!(wire["verdicts"]["mirror"]["published_mirror_at_ms"], 0);
+        assert_eq!(wire["verdicts"]["mirror"]["recovery_available"], true);
+        assert!(
+            wire["records"]["mirror"]
+                .get("published_mirror_at_ms")
+                .is_none()
+        );
+        let decoded: RuntimeProjection = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.verdicts["mirror"].published_mirror_at_ms, Some(0));
         let before = capture.clone();
         capture.records.get_mut("mirror").unwrap().state = SessionState::Stopped;
         project(&mut capture, &before, None, None);
@@ -1329,7 +1342,7 @@ mod tests {
             .records
             .get_mut("mirror")
             .unwrap()
-            .has_published_mirror = false;
+            .published_mirror_at_ms = None;
         project(&mut capture, &before, None, None);
         assert_eq!(
             capture.verdicts["mirror"].restart,

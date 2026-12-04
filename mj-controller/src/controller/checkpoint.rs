@@ -1,5 +1,7 @@
 //! Checkpoint export, latching, verification, and archive bookkeeping.
 
+mod mirror_source;
+
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -119,7 +121,7 @@ mod latched;
 pub(in crate::controller) use latched::{
     BarrierRecovery, BarrierRecoveryOutcome, lost_wakes_notice,
 };
-mod layout;
+pub(super) mod layout;
 mod persist;
 mod relay;
 pub use barrier::*;

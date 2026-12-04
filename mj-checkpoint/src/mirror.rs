@@ -305,6 +305,18 @@ pub fn synthesize_mirror_archive(
     }
     let mut repositories = Vec::new();
     for mut metadata in repository_templates {
+        if metadata.plain_directory {
+            let snapshot = crate::archive::git::collect_plain_directory_snapshot_with(
+                &crate::archive::GitCollectionSpec {
+                    id: metadata.id,
+                    relative_destination: metadata.relative_destination,
+                    history: crate::archive::GitHistoryMode::NoBundle,
+                    origin_override: None,
+                },
+            )?;
+            repositories.push(snapshot);
+            continue;
+        }
         #[derive(Deserialize)]
         struct Checkout {
             checkout_subdirectory: Option<PathBuf>,

@@ -2063,7 +2063,11 @@ pub(crate) fn checkpoint_age(now_epoch_seconds: u64, checkpointed_at: &str) -> S
     let Ok(checkpointed_at) = chrono::DateTime::parse_from_rfc3339(checkpointed_at) else {
         return "unknown".into();
     };
-    let checkpointed_at = checkpointed_at.timestamp().max(0) as u64;
+    checkpoint_age_ms(now_epoch_seconds, checkpointed_at.timestamp_millis())
+}
+
+pub(crate) fn checkpoint_age_ms(now_epoch_seconds: u64, checkpointed_at_ms: i64) -> String {
+    let checkpointed_at = (checkpointed_at_ms / 1000).max(0) as u64;
     let age = now_epoch_seconds.saturating_sub(checkpointed_at);
     if age < 60 {
         format!("{age}s")
@@ -2083,6 +2087,13 @@ pub(crate) fn recovery_warning_name(
 ) -> String {
     if session.last_checkpoint_error.is_none() {
         return name;
+    }
+    if let Some(time) = session.latest_recovery_copy_at_ms() {
+        return format!(
+            "{name}  {} Recovery copy {} old",
+            theme::glyphs().warning,
+            checkpoint_age_ms(now_epoch_seconds, time)
+        );
     }
     match &session.checkpoint {
         Some(checkpoint) => format!(

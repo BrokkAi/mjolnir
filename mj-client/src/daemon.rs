@@ -1106,8 +1106,8 @@ pub struct ResumeCandidate {
     pub origin: String,
     pub project: String,
     pub has_checkpoint: bool,
-    /// The checkpoint's creation time, or the record's last update without
-    /// one; `None` when neither parses.
+    /// The latest published recovery copy's time, or the record's last update
+    /// without one; `None` when neither parses.
     pub last_activity_ms: Option<i64>,
     pub publication: Option<PublicationState>,
     /// The checkpoint archive whose size the row shows. Only a stopped
@@ -1140,11 +1140,9 @@ impl ResumeCandidate {
                 .collect(),
             origin: record.project_target(config, &record.target_template_id),
             project: record.project_name(config),
-            has_checkpoint: record.checkpoint.is_some(),
+            has_checkpoint: record.has_recovery_copy(),
             last_activity_ms: record
-                .checkpoint
-                .as_ref()
-                .and_then(|checkpoint| timestamp_ms(&checkpoint.created_at))
+                .latest_recovery_copy_at_ms()
                 .or_else(|| timestamp_ms(&record.updated_at)),
             publication: record.publication_state(),
             checkpoint_archive: record

@@ -70,6 +70,19 @@ pub type SessionStateSource = Arc<dyn Fn(&str) -> Option<SessionState> + Send + 
 /// built in a test without one. Startup admission and status also go through
 /// this runtime, keeping their durable owner shared by every control surface.
 pub trait ExportRuntime: Send + Sync {
+    fn checkpoint_for_export(
+        &self,
+        record: mj_core::state::SessionRecord,
+    ) -> BoxFuture<
+        '_,
+        Result<(
+            mj_core::state::SessionRecord,
+            Option<mj_checkpoint::mirror::TransientArchive>,
+        )>,
+    > {
+        Box::pin(async move { Ok((record, None)) })
+    }
+
     fn subscribe_github(
         self: Arc<Self>,
         _session: String,
@@ -473,6 +486,36 @@ pub trait ExportRuntime: Send + Sync {
 }
 
 impl ExportRuntime for RuntimeState {
+    fn checkpoint_for_export(
+        &self,
+        record: mj_core::state::SessionRecord,
+    ) -> BoxFuture<
+        '_,
+        Result<(
+            mj_core::state::SessionRecord,
+            Option<mj_checkpoint::mirror::TransientArchive>,
+        )>,
+    > {
+        Box::pin(async move {
+            let slot = self.session_gate().project_memory_sync_slot(&record.id);
+            let guard = slot.checkpoint().await;
+            let controller = self.with_controller(|controller| Controller {
+                config: controller.config.clone(),
+                state: controller.state.clone(),
+            });
+            let record = controller
+                .state
+                .sessions
+                .get(&record.id)
+                .cloned()
+                .context("session disappeared during export")?;
+            blocking("prepare checkpoint export", move || {
+                controller.checkpoint_for_export(&record, &guard)
+            })
+            .await
+        })
+    }
+
     fn subscribe_github(
         self: Arc<Self>,
         session: String,
@@ -6852,6 +6895,11 @@ impl SubagentBackend for ApiBackend {
                     notice: None,
                 });
             }
+            let (record, _archive) = self
+                .exports
+                .checkpoint_for_export(record)
+                .await
+                .map_err(ExportError::Failed)?;
             let patch = export_from_checkpoint(record, |record, executor| {
                 mj_controller::controller::checkpoint_patch(record, executor)
             })
@@ -7003,6 +7051,11 @@ impl SubagentBackend for ApiBackend {
             // A session with no checkout has only its stored checkpoint, which
             // is rebuilt into a scratch checkout and bundled from there.
             if mj_controller::controller::export_reads_checkpoint(&record) {
+                let (record, _archive) = self
+                    .exports
+                    .checkpoint_for_export(record)
+                    .await
+                    .map_err(ExportError::Failed)?;
                 return bundle_from_stored_checkpoint(record).await;
             }
             // A live session's committed history is in its checkout, so Git
