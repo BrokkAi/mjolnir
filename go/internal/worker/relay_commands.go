@@ -3146,7 +3146,8 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 			return nil, err
 		}
 	}
-	if r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox && r.snapshot.ActivePrompt != nil {
+	if r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox && r.snapshot.ActivePrompt != nil &&
+		slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }) {
 		return empty, nil
 	}
 	if hookEvent == "PostToolUse" &&

@@ -1124,17 +1124,20 @@ func TestAntigravityAutonomousMailboxLeaseBlocksWakingSteerUntilAck(t *testing.T
 	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindAntigravity, nil))
 	relay.SetSteeringSupported(rtBool(true))
 	relay.SetAutomaticSteering(true)
-	submitRelay(relay, "first-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("first", true)})
-	_, count, lease := requestMailboxDrainForTest(t, relay, "autonomous")
-	rtEqual(t, count, 1)
-	if lease == nil {
-		t.Fatal("the autonomous drain leased no mail")
-	}
 	queuePrompt(t, relay, "prompt-first", "work")
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	submitRelay(relay, "first-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("first", false)})
+	_, count, lease := requestMailboxDrainForTest(t, relay, "active")
+	rtEqual(t, count, 1)
+	if lease == nil {
+		t.Fatal("the drain leased no mail")
+	}
 	submitRelay(relay, "second-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("second", true)})
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
 		t.Fatalf("%#v", claimed)
+	}
+	if _, count := drainMailboxForTest(t, relay, "waking-hook"); count != 0 {
+		t.Fatalf("drained %d", count)
 	}
 	rtMust(relay.ackMailbox(*lease))
 	claimed := rtMust(relay.ClaimPendingCommands(true))

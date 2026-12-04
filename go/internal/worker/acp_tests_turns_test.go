@@ -596,10 +596,24 @@ func TestAntigravitySteeredPromptFinishesBeforeOriginal(t *testing.T) {
 	exerciseAntigravityPromptSteering(t, 2)
 }
 
+func TestAntigravityCancelledHandoffReturnsSteer(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 3)
+}
+
+func TestAntigravityFailedHandoffRejectsRefusedSteer(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 4)
+}
+
+func TestAntigravityOriginalFinishesDuringAttachmentPreparation(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 5)
+}
+
 // antigravityPromptSteeringBridge is a fake agy 1.5.16: it keeps one prompt
-// open at a time, accepts a second `session/prompt` by ending the first with
-// `end_turn`, and answers the open prompt when finish arrives.
-func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenario int, finish <-chan struct{}) {
+// open at a time and accepts a second `session/prompt` by ending the first,
+// and answers the open prompt when finish arrives. handoff reports that the
+// bridge failed the original while accepting a second prompt, and original
+// that the first prompt reached the bridge.
+func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenario int, finish <-chan struct{}, handoff, original chan<- struct{}) {
 	bridge := acpTestsBridge(stream)
 	lines := acpTestsLines(t, bridge)
 	usage := map[string]any{"totalTokens": 3, "inputTokens": 1, "outputTokens": 2}
@@ -630,14 +644,17 @@ func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenari
 				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
 					"code": -32603, "message": "Can't add this prompt to session agy: the running prompt is waiting for a permission or question answer",
 				}}
-			case method == "session/prompt" && haveActive && scenario == 2:
+			case method == "session/prompt" && haveActive && (scenario == 3 || scenario == 4):
 				old := active
-				haveActive = false
+				active = id
+				if !bridge.send(map[string]any{"jsonrpc": "2.0", "id": old, "error": map[string]any{"code": -32603, "message": "original failed"}}) {
+					return
+				}
+				handoff <- struct{}{}
+			case method == "session/prompt" && haveActive && scenario == 2:
 				if !bridge.send(acpTestsResult(id, map[string]any{"stopReason": "end_turn", "usage": usage})) {
 					return
 				}
-				time.Sleep(50 * time.Millisecond)
-				response = acpTestsResult(old, map[string]any{"stopReason": "end_turn", "usage": usage})
 			case method == "session/cancel":
 				old := active
 				haveActive = false
@@ -645,8 +662,11 @@ func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenari
 			case method == "session/prompt":
 				if haveActive {
 					response = acpTestsResult(active, map[string]any{"stopReason": "end_turn", "usage": usage})
+					active = id
+				} else {
+					active, haveActive = id, true
+					original <- struct{}{}
 				}
-				active, haveActive = id, true
 			case method == "session/set_mode":
 				response = acpTestsResult(id, map[string]any{})
 			}
@@ -659,7 +679,16 @@ func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenari
 			}
 			id := active
 			haveActive = false
-			if !bridge.send(acpTestsResult(id, map[string]any{"stopReason": "end_turn", "usage": usage})) {
+			var response any
+			switch scenario {
+			case 3:
+				response = acpTestsResult(id, map[string]any{"stopReason": "cancelled"})
+			case 4:
+				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32600, "message": "refused"}}
+			default:
+				response = acpTestsResult(id, map[string]any{"stopReason": "end_turn", "usage": usage})
+			}
+			if !bridge.send(response) {
 				return
 			}
 		}
@@ -670,9 +699,11 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	t.Helper()
 	client, server := acpTestsDuplex(65536)
 	finish := make(chan struct{}, 1)
+	handoff := make(chan struct{}, 1)
+	original := make(chan struct{}, 1)
 	go func() {
 		defer server.Close()
-		antigravityPromptSteeringBridge(t, server, scenario, finish)
+		antigravityPromptSteeringBridge(t, server, scenario, finish, handoff, original)
 	}()
 	requests := make(chan CommandRequest, 8)
 	eventsQueue := newRuntimeEventQueue(64)
@@ -686,18 +717,36 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		return ok && connected.SteeringSupported != nil && *connected.SteeringSupported
 	})
 	requests <- CommandRequestPrompt{RequestID: "first", Prompt: []acpschema.ContentBlock{acpTestsText("one")}}
-	steer := func(id, queued, text string) {
+	acpTestsReceive(t, original, ioTimeout, "the original prompt reaches the bridge")
+	temp := t.TempDir()
+	release := make(chan struct{})
+	if scenario == 5 {
+		// Rust holds the steer in attachment preparation by exhausting the
+		// runtime's blocking threads; Go holds the attachment work itself.
+		previous := steeringResolveAttachments
+		steeringResolveAttachments = func(_ string, prompt []acpschema.ContentBlock) ([]acpschema.ContentBlock, error) {
+			<-release
+			return prompt, nil
+		}
+		t.Cleanup(func() { steeringResolveAttachments = previous })
+	}
+	steer := func(id, text string, attachments bool) {
+		var root *string
+		if attachments {
+			root = &temp
+		}
 		requests <- CommandRequestSteer{
 			RequestID:      id,
 			ActivePromptID: "first",
 			SteeringPrompt: core.ClaimedSteeringPrompt{
-				QueuedCommandID: queued,
+				QueuedCommandID: id,
+				AttachmentRoot:  root,
 				Prompt:          []acpschema.ContentBlock{acpTestsText(text)},
 			},
 		}
 	}
 	if scenario == 0 {
-		steer("refused", "queued-refused", "refused")
+		steer("refused", "refused", false)
 		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 			rejected, ok := event.(core.RuntimeEventCommandRejected)
 			return ok && rejected.RequestID == "refused" && rejected.Reason == core.OutcomeReasonCommandFailed
@@ -708,13 +757,70 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		steers = []string{"second", "third"}
 	}
 	for _, id := range steers {
-		steer(id, id, id)
-		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-			applied, ok := event.(core.RuntimeEventSteerApplied)
-			return ok && applied.RequestID == id
-		})
+		steer(id, id, scenario == 5)
+		switch {
+		case scenario == 5:
+			steer("blocked", "blocked", false)
+			waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+				rejected, ok := event.(core.RuntimeEventCommandRejected)
+				return ok && rejected.RequestID == "blocked"
+			})
+			finish <- struct{}{}
+			for {
+				event := acpTestsReceive(t, events, ioTimeout, "the steer is returned")
+				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
+					t.Fatal("a steer in preparation was applied")
+				}
+				if returned, ok := event.(core.RuntimeEventSteerReturned); ok && returned.RequestID == id {
+					break
+				}
+			}
+			close(release)
+		case scenario >= 3:
+			acpTestsReceive(t, handoff, ioTimeout, "the bridge fails the original")
+			for {
+				event := acpTestsReceive(t, events, ioTimeout, "the failed original is reported")
+				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
+					t.Fatal("a steer was applied before its prompt finished")
+				}
+				if _, ok := event.(core.RuntimeEventWarning); ok {
+					break
+				}
+			}
+			finish <- struct{}{}
+			for {
+				event := acpTestsReceive(t, events, ioTimeout, "the steer is settled")
+				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
+					t.Fatalf("premature application: %#v", event)
+				}
+				if returned, ok := event.(core.RuntimeEventSteerReturned); ok && scenario == 3 && returned.RequestID == id {
+					break
+				}
+				if rejected, ok := event.(core.RuntimeEventCommandRejected); ok && scenario == 4 &&
+					rejected.RequestID == id && rejected.Reason == core.OutcomeReasonCommandFailed {
+					break
+				}
+			}
+		default:
+			waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+				applied, ok := event.(core.RuntimeEventSteerApplied)
+				return ok && applied.RequestID == id
+			})
+		}
 	}
-	if scenario == 0 {
+	if scenario == 0 || scenario == 2 {
+		if scenario == 2 {
+			steer("blocked", "blocked", false)
+			for {
+				event := acpTestsReceive(t, events, ioTimeout, "the second steer is refused")
+				if _, ok := event.(core.RuntimeEventPromptFinished); ok {
+					t.Fatal("original prompt finished before release")
+				}
+				if rejected, ok := event.(core.RuntimeEventCommandRejected); ok && rejected.RequestID == "blocked" {
+					break
+				}
+			}
+		}
 		finish <- struct{}{}
 	}
 	if scenario == 1 {
@@ -724,6 +830,13 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		_, ok := event.(core.RuntimeEventPromptFinished)
 		return ok
 	}).(core.RuntimeEventPromptFinished)
+	if scenario >= 3 {
+		close(requests)
+		if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
+			t.Fatalf("steering does not fail the runtime: %v", err)
+		}
+		return
+	}
 	if result.Usage == nil {
 		t.Fatal("missing usage")
 	}
