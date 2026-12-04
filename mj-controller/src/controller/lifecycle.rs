@@ -146,6 +146,7 @@ impl Controller {
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
         mirror_suspend: bool,
+        exclusivity: LatchExclusivity,
         relay_sealed: &mut bool,
     ) -> Result<Option<bool>> {
         let user_cancelled =
@@ -272,7 +273,7 @@ impl Controller {
                                 relay.release();
                             }
                             if needs_upgrade {
-                                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager, true)
+                                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager, exclusivity.close_purpose().is_none())
                                     .await?;
                                 ensure!(
                                     attempt.worker_capable(executor)?,
@@ -281,7 +282,7 @@ impl Controller {
                             }
                             Ok::<(), anyhow::Error>(())
                             }.await;
-                            upgrade.map_err(|error| checkpoint_worker_upgrade_error(error, mirror_suspend))?;
+                            upgrade.map_err(|error| if super::checkpoint::checkpoint_was_deferred(&error) { error } else { checkpoint_worker_upgrade_error(error, mirror_suspend) })?;
                         }
                         // Move already holds the source lease. Keep it through stop.
                         if held_relay.is_none() && let Some(manager) = manager {
@@ -299,10 +300,15 @@ impl Controller {
                                 anyhow::anyhow!("upgraded worker does not support final live sync"), true,
                             ));
                         }
-                        if let Some(relay) = held_relay.as_mut()
-                            && relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running
-                        {
-                            relay.submit(new_command_id("suspend-interrupt")?, RelayCommand::CancelTurn).await?;
+                        if let Some(relay) = held_relay.as_mut() {
+                            if exclusivity.close_purpose().is_some() {
+                                super::checkpoint::begin_close_barrier(
+                                    relay, session_id, previous.harness_kind, exclusivity,
+                                    super::checkpoint::CHECKPOINT_BARRIER_TIMEOUT, None,
+                                ).await?;
+                            } else if relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running {
+                                relay.submit(new_command_id("suspend-interrupt")?, RelayCommand::CancelTurn).await?;
+                            }
                         }
                         attempt.request_stop(executor)?;
                         attempt.wait_for_stop(executor).await
@@ -324,6 +330,14 @@ impl Controller {
                                 }
                                 if let Err(cleanup) = attempt.clear_after_restart(executor) {
                                     tracing::warn!(session_id, %cleanup, "could not clear an unstarted suspend");
+                                }
+                                if super::checkpoint::checkpoint_was_deferred(&error) {
+                                    if matches!(held_relay, Some(ControllerRelayLease::Managed { lease: None, .. })) {
+                                        held_relay.take();
+                                    }
+                                    return Err(self.rollback_final_capture(
+                                        admission, session_id, executor, manager, None, previous, held_relay, error,
+                                    ).await);
                                 }
                                 let record = self.state.sessions.get_mut(session_id).unwrap();
                                 apply_close_checkpoint_failure(record, previous, &error, now(), harness_failure);
@@ -745,6 +759,7 @@ impl Controller {
                 harness_failure,
                 owning_suspend,
                 true,
+                exclusivity,
                 relay_sealed,
             )
             .await?
@@ -2904,19 +2919,19 @@ impl Controller {
             } else {
                 None
             };
-            let final_sync = policy.is_some();
-            // Parked acceptance is independent of the export policy. A verified
-            // legacy close without acceptance may already have sealed its old relay.
+            // Only a durable quiescence acceptance proves this close used the
+            // final-sync route. Older Closing intents may have sealed their
+            // relay without one and must first ask that relay for its state.
             let resume_origin = policy.is_some()
-                && (final_sync && verified.is_none()
-                    || self.state.sessions[session_id].target.is_some() && {
-                        let attempt = if cancelled {
-                            OriginDeltaSuspend::load(self, session_id, &cleanup)?
-                        } else {
-                            OriginDeltaSuspend::load(self, session_id, executor)?
-                        };
-                        attempt.already_quiescent() || (final_sync && attempt.accepted())
-                    });
+                && self.state.sessions[session_id].target.is_some()
+                && {
+                    let attempt = if cancelled {
+                        OriginDeltaSuspend::load(self, session_id, &cleanup)?
+                    } else {
+                        OriginDeltaSuspend::load(self, session_id, executor)?
+                    };
+                    attempt.already_quiescent() || attempt.accepted()
+                };
             anyhow::Ok((policy, resume_origin))
         };
         let (policy, resume_origin) = if settlement == SuspendSettlement::Suspend {

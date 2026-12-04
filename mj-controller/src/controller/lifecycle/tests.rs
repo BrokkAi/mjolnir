@@ -6169,20 +6169,23 @@ async fn origin_delta_move_reuses_the_source_lease_until_quiescence() {
     const NAME: &str = "origin_delta_move_reuses_the_source_lease_until_quiescence";
     const CHILD: &str = "MJ_TEST_ORIGIN_DELTA_MOVE_LEASE";
     let Some(case) = std::env::var_os(CHILD) else {
-        for case in ["automatic", "explicit"] {
+        for case in ["automatic", "automatic-busy", "explicit"] {
             let directory = tempfile::tempdir().unwrap();
-            IsolatedTest::new(crate::controller::test_support::test_name(
+            let mut test = IsolatedTest::new(crate::controller::test_support::test_name(
                 module_path!(),
                 NAME,
             ))
             .env(CHILD, case)
             .env(
                 mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-                "94",
+                mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL.to_string(),
             )
             .env("MJ_INSTANCE", "origin-delta-move-lease")
-            .isolated_store(directory.path())
-            .run();
+            .isolated_store(directory.path());
+            if case == "automatic-busy" {
+                test = test.env(mj_core::test_hooks::latch_relay::LATCH_RELAY_RUNNING, "1");
+            }
+            test.run();
         }
         return;
     };
@@ -6257,14 +6260,22 @@ exit 2
             .await
             .unwrap();
     let mut held_relay = source_relay.take().expect("Move holds the live relay");
-    assert_eq!(held_relay.connection_mut().protocol_version(), 94);
+    assert_eq!(
+        held_relay.connection_mut().protocol_version(),
+        mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+    );
     let pending = "hidden context before origin-delta stop";
-    held_relay
-        .connection_mut()
-        .install_prompt_context(pending.into())
-        .await
-        .unwrap();
-    let automatic = case == "automatic";
+    if case != "automatic-busy" {
+        held_relay
+            .connection_mut()
+            .install_prompt_context(pending.into())
+            .await
+            .unwrap();
+    }
+    let automatic = case != "explicit";
+    let mut operation = crate::controller::move_session::test_fixtures::source_recovery_operation(
+        &controller.state.sessions[LATCH_RELAY_SESSION],
+    );
     let error = tokio::time::timeout(
         std::time::Duration::from_secs(15),
         controller.suspend_session_controlled_with_manager(
@@ -6272,7 +6283,7 @@ exit 2
             LATCH_RELAY_SESSION,
             &ProcessExecutor,
             Some(&channels.control),
-            None,
+            Some((&mut operation, None)),
             SourceTargetDisposition::RetainForInPlaceSwap,
             CheckpointExportPolicy::OriginDelta,
             &mj_core::suspend_consent::SuspendConsent::default(),
@@ -6294,16 +6305,39 @@ exit 2
     .await
     .expect("origin-delta Move suspend must reuse the lease and finish")
     .unwrap_err();
-    assert!(
-        format!("{error:#}").contains("injected quiescence refusal"),
-        "{error:#}"
-    );
+    if case == "automatic-busy" {
+        assert!(
+            super::super::checkpoint::checkpoint_was_deferred(&error),
+            "{error:#}"
+        );
+        assert!(!worker_root.join(wire::REQUEST).exists());
+    } else {
+        assert!(
+            format!("{error:#}").contains("injected quiescence refusal"),
+            "{error:#}"
+        );
+    }
     assert_eq!(
         controller.state.sessions[LATCH_RELAY_SESSION].state,
         SessionState::Running
     );
-    let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(&data.join("relay")).unwrap();
-    assert_eq!(snapshot.pending_prompt_context.unwrap().text, pending);
+    if case != "automatic-busy" {
+        let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(&data.join("relay")).unwrap();
+        assert_eq!(snapshot.pending_prompt_context.unwrap().text, pending);
+    } else {
+        let mut lease = handle.lease_connection(&admission).await.unwrap();
+        assert_eq!(
+            lease
+                .connection_mut()
+                .sync()
+                .await
+                .unwrap()
+                .operational
+                .execution,
+            RelayExecutionState::Running
+        );
+        lease.release();
+    }
     handle.lease_connection(&admission).await.unwrap().release();
     channels.shutdown.shutdown().await.unwrap();
 }
