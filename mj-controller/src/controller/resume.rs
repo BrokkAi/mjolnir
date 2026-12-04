@@ -341,7 +341,6 @@ pub(super) fn verify_published_mirror_scope(
         manifest.git_ordinals.clear();
         manifest.git_ordinal = None;
         manifest.git = mj_core::relay::GitCapture::Borrowed;
-        manifest.history_only = false;
     }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
     let verified =
