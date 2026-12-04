@@ -447,9 +447,8 @@ func (a *TransientArchive) Close() error {
 }
 
 // SynthesizeMirrorArchive synthesizes the existing archive format from a
-// published generation: the native files (append logs trimmed to whole
-// records or frames), and, for a repository, the Git capture the mirror
-// holds. The caller closes the result.
+// published generation of a session with at most one repository: see
+// SynthesizeMirrorArchiveRepositories. The caller closes the result.
 func SynthesizeMirrorArchive(
 	sessionMirrorDir string,
 	manifest *Manifest,
@@ -458,6 +457,29 @@ func SynthesizeMirrorArchive(
 	target core.TargetManifest,
 	bundle core.BundleManifest,
 	repository *core.RepositoryMetadata,
+	outDir string,
+) (*TransientArchive, error) {
+	var templates []core.RepositoryMetadata
+	if repository != nil {
+		templates = []core.RepositoryMetadata{*repository}
+	}
+	return SynthesizeMirrorArchiveRepositories(sessionMirrorDir, manifest, canonical, session, target, bundle, templates, outDir)
+}
+
+// SynthesizeMirrorArchiveRepositories synthesizes the existing archive format
+// from a published generation: the native files (append logs trimmed to whole
+// records or frames), and, for each repository template, the Git capture the
+// mirror holds for the repository of that ID. The primary repository's files
+// are git/metadata.json, git/checkout.json and git/pack; another's are
+// git/<id>/... The caller closes the result.
+func SynthesizeMirrorArchiveRepositories(
+	sessionMirrorDir string,
+	manifest *Manifest,
+	canonical core.CanonicalSessionSnapshot,
+	session core.SessionManifest,
+	target core.TargetManifest,
+	bundle core.BundleManifest,
+	repositoryTemplates []core.RepositoryMetadata,
 	outDir string,
 ) (*TransientArchive, error) {
 	if err := ValidatePublishedFiles(sessionMirrorDir, manifest); err != nil {
@@ -477,19 +499,20 @@ func SynthesizeMirrorArchive(
 		}
 	}()
 	native := []core.NativeArtifact{}
-	var gitMetadata, gitCheckout, gitPack *string
+	type gitFiles struct{ metadata, checkout, pack *string }
+	git := map[string]*gitFiles{}
 	for index := range manifest.Files {
 		file := &manifest.Files[index]
 		isNative := strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
-		if !isNative && file.Path != "git/metadata.json" && file.Path != "git/checkout.json" && file.Path != "git/pack" {
+		repositoryID, name, isGit := mirrorGitKey(file.Path, bundle.PrimaryRepository)
+		if !isNative && !isGit {
 			continue
 		}
 		path := filepath.Join(directory, fmt.Sprintf("payload-%d", index))
 		if err := copyPublishedFile(sessionMirrorDir, file, path); err != nil {
 			return nil, err
 		}
-		switch {
-		case isNative:
+		if isNative {
 			switch file.SyncType {
 			case core.SyncTypeAppendLog:
 				if err := TrimAppendLog(path); err != nil {
@@ -505,33 +528,40 @@ func SynthesizeMirrorArchive(
 				Data:         core.NativeArtifactDataFile(path),
 				Mode:         0o600,
 			})
-		case file.Path == "git/metadata.json":
-			duplicate := gitMetadata != nil
-			gitMetadata = &path
-			if duplicate {
-				return nil, errors.New("duplicate mirror Git metadata")
-			}
-		case file.Path == "git/checkout.json":
-			duplicate := gitCheckout != nil
-			gitCheckout = &path
-			if duplicate {
-				return nil, errors.New("duplicate mirror checkout metadata")
-			}
+			continue
+		}
+		files := git[repositoryID]
+		if files == nil {
+			files = &gitFiles{}
+			git[repositoryID] = files
+		}
+		var slot **string
+		switch name {
+		case "metadata.json":
+			slot = &files.metadata
+		case "checkout.json":
+			slot = &files.checkout
 		default:
-			duplicate := gitPack != nil
-			gitPack = &path
-			if duplicate {
-				return nil, errors.New("duplicate mirror Git pack")
-			}
+			slot = &files.pack
+		}
+		duplicate := *slot != nil
+		*slot = &path
+		if duplicate {
+			return nil, fmt.Errorf("duplicate mirror Git file %s", file.Path)
 		}
 	}
 	repositories := []RepositorySnapshotOf[stagedPayload]{}
-	if repository != nil {
-		metadata := *repository
-		if gitCheckout == nil {
+	for _, template := range repositoryTemplates {
+		metadata := template
+		files, found := git[metadata.ID]
+		if !found {
+			return nil, errors.New("mirror repository Git data missing")
+		}
+		delete(git, metadata.ID)
+		if files.checkout == nil {
 			return nil, errors.New("mirror Git checkout metadata missing")
 		}
-		data, err := os.ReadFile(*gitCheckout)
+		data, err := os.ReadFile(*files.checkout)
 		if err != nil {
 			return nil, err
 		}
@@ -542,10 +572,10 @@ func SynthesizeMirrorArchive(
 			return nil, err
 		}
 		metadata.CheckoutSubdirectory = checkout.CheckoutSubdirectory
-		if gitMetadata == nil {
+		if files.metadata == nil {
 			return nil, errors.New("mirror Git metadata missing")
 		}
-		data, err = os.ReadFile(*gitMetadata)
+		data, err = os.ReadFile(*files.metadata)
 		if err != nil {
 			return nil, err
 		}
@@ -566,9 +596,10 @@ func SynthesizeMirrorArchive(
 		metadata.OriginDelta = &workspace
 		repositories = append(repositories, RepositorySnapshotOf[stagedPayload]{
 			Metadata:        metadata,
-			OriginDeltaPack: gitPack,
+			OriginDeltaPack: files.pack,
 		})
-	} else if gitMetadata != nil || gitPack != nil || gitCheckout != nil {
+	}
+	if len(git) != 0 {
 		return nil, errors.New("mirror has Git data without a repository")
 	}
 	path := filepath.Join(directory, "archive.hel.zip")
@@ -578,6 +609,25 @@ func SynthesizeMirrorArchive(
 	}
 	succeeded = true
 	return &TransientArchive{Path: path, Sha256: digest, Manifest: archiveManifest, directory: directory}, nil
+}
+
+// mirrorGitKey is the repository and file a mirror path names, when it is one
+// of a repository's three Git files: git/<name> is the primary repository's,
+// git/<id>/<name> another's.
+func mirrorGitKey(path string, primary string) (repositoryID string, name string, ok bool) {
+	rest, found := strings.CutPrefix(path, "git/")
+	if !found {
+		return "", "", false
+	}
+	parts := strings.Split(rest, "/")
+	isName := func(part string) bool { return part == "metadata.json" || part == "checkout.json" || part == "pack" }
+	switch {
+	case len(parts) == 1 && isName(parts[0]):
+		return primary, parts[0], true
+	case len(parts) == 2 && isName(parts[1]):
+		return parts[0], parts[1], true
+	}
+	return "", "", false
 }
 
 // copyPublishedFile writes a published file's logical bytes to destination,
