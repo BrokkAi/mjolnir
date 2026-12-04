@@ -194,7 +194,6 @@ impl DurableRelay {
     /// operations stay compiled on Windows so their tests still build there.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn prepare_pending_assessment(&mut self) -> Result<()> {
-        self.flush_pending_text_chunk()?;
         self.settle_local_quota()?;
         if !self.classifies_turns() {
             return self.suppress_child_assessment();
@@ -214,6 +213,7 @@ impl DurableRelay {
                 (a.glide.is_none() && e.background_commands != facts.background_commands)
                     || e.queued_commands != facts.queued_commands
             }) {
+                self.flush_pending_text_chunk()?;
                 a.classify_again(self.snapshot.latest_ordinal + 1);
                 self.store_assessment(a)?;
             }
@@ -248,6 +248,7 @@ impl DurableRelay {
         let Some(harness) = self.verdict_harness else {
             return Ok(());
         };
+        self.flush_pending_text_chunk()?;
         let mut evidence = self.turn_context.evidence(
             harness,
             TurnPhase::Replied,
@@ -279,6 +280,7 @@ impl DurableRelay {
         &mut self,
         mut a: mj_core::assessment::TurnAssessment,
     ) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if matches!(
             a.action,
             Some(mj_core::assessment::Action::Wait | mj_core::assessment::Action::Uncertain)
@@ -392,6 +394,7 @@ impl DurableRelay {
         }) else {
             return Ok(());
         };
+        self.flush_pending_text_chunk()?;
         a.classify_again(self.snapshot.latest_ordinal + 1);
         a.failures = 0;
         a.retry_at_ms = None;

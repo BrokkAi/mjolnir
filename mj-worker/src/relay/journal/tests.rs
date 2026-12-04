@@ -3174,3 +3174,27 @@ fn ack_cleanup_error_does_not_fail_committed_dispatch_claim() {
     relay.flush_for_clean_shutdown().unwrap();
     assert!(!relay.acknowledgement_gc_pending);
 }
+
+#[test]
+fn routine_prepare_pending_assessment_does_not_flush_buffered_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Claude);
+    let before = relay.latest_ordinal();
+    relay
+        .record_observation(RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("hello"),
+            ))),
+        })
+        .unwrap();
+    assert_eq!(relay.latest_ordinal(), before);
+    assert!(relay.pending_text_chunk.is_some());
+    relay.prepare_pending_assessment().unwrap();
+    assert_eq!(
+        relay.latest_ordinal(),
+        before,
+        "routine assessment polling during streaming must not flush buffered chunks"
+    );
+    assert!(relay.pending_text_chunk.is_some());
+}

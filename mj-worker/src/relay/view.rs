@@ -167,4 +167,43 @@ mod tests {
         assert!(!Arc::ptr_eq(&before, &relay.drain_gate()));
         assert!(drain_needs_lock(&relay.drain_gate(), "PostToolBatch", None));
     }
+    #[test]
+    fn spoiling_a_live_checkpoint_cut_publishes_the_drain_gate() {
+        use crate::relay::test_support::ready_checkpoint;
+        use mj_core::mailbox::{MailboxEvent, MailboxEventBody};
+        use mj_core::relay::RelayCommand;
+        let temp = tempfile::tempdir().unwrap();
+        let mut inner =
+            DurableRelay::open(temp.path(), "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")
+                .unwrap();
+        inner.set_mailbox_delivery_mode(MailboxDeliveryMode::ToolBoundary);
+        inner
+            .submit_command(
+                "mailbox-deliver-1",
+                RelayCommand::DeliverMailboxEvent {
+                    event: MailboxEvent {
+                        key: "k1".into(),
+                        source: "peer".into(),
+                        wake: false,
+                        created_at_ms: 1,
+                        body: MailboxEventBody::PlainText {
+                            text: "hello".into(),
+                        },
+                    },
+                },
+            )
+            .unwrap()
+            .unwrap();
+        ready_checkpoint(&mut inner, "barrier-1");
+        let relay = super::super::RelayCell::new(inner);
+        assert!(
+            !drain_needs_lock(&relay.drain_gate(), "PostToolUse", None),
+            "ready checkpoint cut suppresses tool-boundary drain"
+        );
+        relay.lock().unwrap().spoil_checkpoint_cut().unwrap();
+        assert!(
+            drain_needs_lock(&relay.drain_gate(), "PostToolUse", None),
+            "spoiling the ready cut must refresh the published drain gate immediately"
+        );
+    }
 }

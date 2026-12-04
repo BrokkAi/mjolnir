@@ -321,6 +321,7 @@ impl DurableRelay {
             return Ok(());
         };
         self.cut_spoiled_for = Some(barrier);
+        self.mark_drain_gate_dirty();
         self.end_checkpoint_hold()
     }
 
