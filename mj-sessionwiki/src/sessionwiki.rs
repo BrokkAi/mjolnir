@@ -4647,11 +4647,18 @@ mod tests {
         write_archive(directory.path(), session_id, 1);
         let mut record = bundle_record(session_id);
         record.updated_at = "2099-01-01T00:00:00Z".into();
+        // The token a build with parse format 2 wrote for the same timestamp.
+        // Pinning it here makes a revert of SESSION_PARSE_FORMAT_VERSION stop
+        // the reparse this test expects.
+        const PREVIOUS_PARSE_FORMAT_VERSION: i64 = 2;
         let previous_token = parse_time(&record.updated_at)
             .unwrap()
             .timestamp()
-            .saturating_mul(1024)
-            .saturating_add(i64::from(mj_transcript::summary::SUMMARY_VERSION));
+            .saturating_mul(1_i64 << (CHANGE_TOKEN_SLOT_BITS * 2))
+            .saturating_add(
+                i64::from(mj_transcript::summary::SUMMARY_VERSION) << CHANGE_TOKEN_SLOT_BITS,
+            )
+            .saturating_add(PREVIOUS_PARSE_FORMAT_VERSION);
         let state = state_with_record(session_id, record);
         let source = Arc::new(adapter_for_state(
             directory.path(),
