@@ -1,0 +1,17 @@
+[[check.exclude_rules]]
+paths = [
+  "scripts/release-preflight.mjs",
+  "scripts/release-workflow.test.mjs",
+]
+rules = ["codeql.js.angular.unused-dependency"]
+reason = "CodeQL's Angular dependency-injection rule misclassifies plain Node helper and callback parameters that are used in these release scripts."
+
+[[check.exclude_rules]]
+paths = ["scripts/release-workflow.test.mjs"]
+rules = ["codeql.js.angular.missing-explicit-injection"]
+reason = "The test callback is an ordinary node:test callback, not an Angular injectable."
+
+[[check.exclude_rules]]
+paths = ["scripts/write-release-manifest.mjs"]
+rules = ["codeql.js.angular.unused-dependency"]
+reason = "CodeQL's Angular dependency-injection rule misclassifies the plain Node sorting callback's used parameters."

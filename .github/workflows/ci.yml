@@ -5,7 +5,13 @@ on:
     branches: [ 'master', 'ci/**' ]
   pull_request: {}
   # release.yml runs the whole suite on the tagged commit before publishing.
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      force_platforms:
+        description: Run the macOS and Windows test lanes without a tag
+        required: false
+        type: boolean
+        default: false
 
 # Jobs build and run pull-request code (build scripts, tests); none writes to
 # the repository, so the token is read-only and checkouts keep no credentials.
@@ -269,12 +275,12 @@ jobs:
   # still publishes only after every platform lane passes.
   macos:
     name: macOS
-    if: ${{ github.ref_type == 'tag' }}
+    if: ${{ github.ref_type == 'tag' || inputs.force_platforms }}
     uses: ./.github/workflows/macos.yml
 
   windows:
     name: Windows
-    if: ${{ github.ref_type == 'tag' }}
+    if: ${{ github.ref_type == 'tag' || inputs.force_platforms }}
     uses: ./.github/workflows/windows.yml
 
   portable-worker:

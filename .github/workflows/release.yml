@@ -14,7 +14,14 @@ on:
           Backfill: publish this existing tag without running CI, and never
           mark it latest. Reuses what the tag's last release run produced and
           builds only what is missing. Dispatch on master. Leave empty for a
-          normal release dispatched on its tag.
+          normal release or preflight run.
+        type: string
+        default: ''
+      preflight_tag:
+        description: >-
+          Non-publishing preflight for this proposed tag on the dispatched
+          commit. Builds CI, every archive, crates, npm tarballs, and both image
+          architectures, then uploads only short-lived Actions artifacts.
         type: string
         default: ''
       notices_script_ref:
@@ -34,7 +41,7 @@ permissions:
 # floating :latest a development build uses. See mj-core/build.rs.
 env:
   MJ_BUILD_CHANNEL: release
-  RELEASE_TAG: ${{ inputs.backfill_tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.backfill_tag || inputs.preflight_tag || github.ref_name }}
 
 jobs:
   # Decides the released commit and which parts of the release this run
@@ -152,8 +159,9 @@ jobs:
           SOURCES: ${{ steps.existing.outputs.sources || '{}' }}
           RELEASE_PUBLISHED: ${{ steps.existing.outputs.release_published || 'false' }}
           FRESH_NOTICES: ${{ inputs.notices_script_ref && 'true' || 'false' }}
+          PREFLIGHT: ${{ inputs.preflight_tag && 'true' || 'false' }}
         run: |
-          node .release-tooling/scripts/plan-release.mjs "$SOURCES" "$RELEASE_PUBLISHED" "$FRESH_NOTICES" |
+          node .release-tooling/scripts/plan-release.mjs "$SOURCES" "$RELEASE_PUBLISHED" "$FRESH_NOTICES" "$PREFLIGHT" |
             tee -a "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -213,6 +221,7 @@ jobs:
     with:
       extra_tags: ${{ needs.verify-version.outputs.version }}
       publish_latest: ${{ 'false' }}
+      publish: ${{ inputs.preflight_tag && 'false' || 'true' }}
       commit: ${{ needs.verify-version.outputs.commit }}
 
   # The full CI suite on the tagged commit. Builds run beside it; only
@@ -224,6 +233,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
+    with:
+      force_platforms: ${{ inputs.preflight_tag != '' }}
 
   release-notices:
     name: Generate release notices
@@ -439,6 +450,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         shell: bash
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-x86_64-unknown-linux-gnu"
@@ -454,6 +467,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target x86_64-unknown-linux-gnu
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -540,6 +558,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         shell: bash
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-aarch64-unknown-linux-gnu"
@@ -555,6 +575,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target aarch64-unknown-linux-gnu
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -648,6 +673,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-x86_64-apple-darwin"
           mkdir "$name"
@@ -663,6 +690,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target x86_64-apple-darwin
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -706,6 +738,8 @@ jobs:
           path: release-notices
 
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-aarch64-apple-darwin"
           mkdir "$name"
@@ -721,6 +755,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target aarch64-apple-darwin
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
 
@@ -801,6 +840,8 @@ jobs:
       # Windows has no execute bit; the controller marks a worker executable
       # when it stages it on the Linux target.
       - name: Package archive
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
         shell: bash
         run: |
           name="brokk-mjolnir-${RELEASE_TAG}-x86_64-pc-windows-msvc"
@@ -812,6 +853,11 @@ jobs:
           mkdir "$name/licenses"
           cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
           cp -R licenses/native "$name/licenses/"
+          node scripts/write-release-manifest.mjs \
+            --directory "$name" \
+            --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" \
+            --target x86_64-pc-windows-msvc
           zip -q -r -X "$name.zip" "$name"
           shasum -a 256 "$name.zip" > "$name.zip.sha256"
 
@@ -824,9 +870,96 @@ jobs:
             brokk-mjolnir-*.zip.sha256
           if-no-files-found: error
 
+
+  # Preflight packages the exact crate and npm deliverables against the
+  # proposed tag. Public release jobs continue to use publish.yml and
+  # publish-npm.yml after the GitHub Release has been published.
+  package-crates:
+    name: Package crates preflight
+    needs: verify-version
+    if: ${{ inputs.preflight_tag != '' }}
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify-version.outputs.commit }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Assemble and verify crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e --arg version "${RELEASE_TAG#v}" 'all(.packages[]; .version == $version)'
+          cargo package --locked --workspace --no-verify
+          packages="$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.publish != []) | [.name, .version] | @tsv')"
+          test -n "$packages"
+          while IFS=$'\t' read -r crate version; do
+            artifact="target/package/$crate-$version.crate"
+            test -f "$artifact" || { echo "missing packaged crate artifact: $artifact" >&2; exit 1; }
+          done <<< "$packages"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crate-packages-${{ env.RELEASE_TAG }}
+          path: target/package/*.crate
+          if-no-files-found: error
+
+  package-npm:
+    name: Package npm preflight
+    needs: [verify-version, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc]
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      inputs.preflight_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify-version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: archive-*
+          path: release-assets
+          merge-multiple: true
+      - name: Run npm packaging tests
+        working-directory: npm
+        run: npm test
+      - name: Build and inspect npm tarballs
+        working-directory: npm
+        run: |
+          npm run package-release -- --release-tag "$RELEASE_TAG" --assets ../release-assets
+          for tarball in dist/*.tgz; do
+            if tar -tzf "$tarball" | grep -E '(^|/)([.]npmrc|[.]git|id_rsa|credentials)($|/)'; then
+              echo "unexpected sensitive path in $tarball" >&2
+              exit 1
+            fi
+          done
+      - name: Smoke-test the Linux npm installation
+        run: |
+          version="${RELEASE_TAG#v}"
+          mkdir npm-smoke
+          npm install --prefix npm-smoke --ignore-scripts \
+            "npm/dist/brokkai-mjolnir-$version.tgz" \
+            "npm/dist/brokkai-mjolnir-linux-x64-gnu-$version.tgz"
+          test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj
+          test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj-voice-worker
+          npm-smoke/node_modules/.bin/mj --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-tarballs-${{ env.RELEASE_TAG }}
+          path: npm/dist/*.tgz
+          if-no-files-found: error
+
   release:
     name: Create GitHub Release
-    needs: [ci, verify-version, import, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc, publish-daemon-image]
+    needs: [ci, verify-version, import, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc, package-crates, package-npm, publish-daemon-image]
     # A normal release needs CI, its image and every archive. A backfill skips
     # CI and every part that already exists, but each archive it planned must
     # have been packaged.
@@ -837,7 +970,8 @@ jobs:
       (needs.package-aarch64-unknown-linux-gnu.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'aarch64-unknown-linux-gnu')) &&
       (needs.package-x86_64-apple-darwin.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-apple-darwin')) &&
       (needs.package-aarch64-apple-darwin.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'aarch64-apple-darwin')) &&
-      (needs.package-x86_64-pc-windows-msvc.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-pc-windows-msvc'))
+      (needs.package-x86_64-pc-windows-msvc.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-pc-windows-msvc')) &&
+      (inputs.preflight_tag == '' || (needs.package-crates.result == 'success' && needs.package-npm.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -847,6 +981,32 @@ jobs:
         with:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
+
+      - name: Verify publishing credentials
+        if: needs.verify-version.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth status --hostname github.com
+          gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push == true' | grep -Fx true
+
+      - name: Stage preflight evidence
+        if: inputs.preflight_tag
+        env:
+          PREFLIGHT_COMMIT: ${{ needs.verify-version.outputs.commit }}
+          PREFLIGHT_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          test "$PREFLIGHT_COMMIT" = "$(git rev-parse HEAD)"
+          jq -n --arg commit "$PREFLIGHT_COMMIT" --arg tag "$PREFLIGHT_TAG" \
+            '{commit:$commit,tag:$tag,publication:false}' > release-preflight.json
+      - uses: actions/upload-artifact@v7
+        if: inputs.preflight_tag
+        with:
+          name: release-preflight-${{ env.RELEASE_TAG }}
+          path: release-preflight.json
+          if-no-files-found: error
 
       - name: Download all artifacts
         if: needs.verify-version.outputs.publish_release == 'true'
@@ -887,6 +1047,27 @@ jobs:
             artifacts/brokk-mjolnir-*.zip
             artifacts/brokk-mjolnir-*.zip.sha256
 
+      # The release is still a private draft. Prove every uploaded asset is the
+      # exact staged byte stream before the tag can create a public release.
+      - name: Verify uploaded draft assets
+        if: needs.verify-version.outputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir uploaded-assets
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir uploaded-assets \
+            --pattern '*'
+          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq 11
+          for expected in daemon-image.txt artifacts/*; do
+            name="$(basename "$expected")"
+            test -f "uploaded-assets/$name"
+            cmp "$expected" "uploaded-assets/$name"
+          done
+          (cd uploaded-assets && shasum -a 256 -c ./*.sha256)
+
       # Publishing makes a release latest unless told otherwise. A backfill is
       # older than the latest release and must never replace it.
       - name: Publish release
@@ -906,6 +1087,7 @@ jobs:
       # explicit dispatch is both supported by GitHub and trusted by crates.io.
       # publish.yml skips crates already on the registry.
       - name: Dispatch crates.io publishing
+        if: ${{ !inputs.preflight_tag }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -919,7 +1101,7 @@ jobs:
       # skips packages already on the registry, and a backfill never moves the
       # latest dist-tag.
       - name: Dispatch npm publishing
-        if: inputs.backfill_tag
+        if: ${{ !inputs.preflight_tag && inputs.backfill_tag }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -930,7 +1112,7 @@ jobs:
             --raw-field dist_tag=backfill
 
       - name: Announce release on Discord
-        if: ${{ !inputs.backfill_tag }}
+        if: ${{ !inputs.preflight_tag && !inputs.backfill_tag }}
         continue-on-error: true
         env:
           DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
