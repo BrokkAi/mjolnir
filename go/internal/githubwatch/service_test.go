@@ -25,6 +25,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// pollRepositoryTimelines polls without an anonymous fallback (Rust's
+// test-only poll_repository_timelines).
+func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI, activeWorkersByOwner map[string][]string) error {
+	return pollRepositoryTimelinesWithFallback(ctx, owner, repo, api, nil, activeWorkersByOwner)
+}
+
 // alwaysEnabledPollControl is Rust's test-only PollControl::always_enabled.
 func alwaysEnabledPollControl() pollControl {
 	return newPollControl(func() bool { return true })
@@ -858,6 +864,7 @@ func TestSubscribeUsesSessionCredentialsAndFallsBackOnlyForPublicItems(t *testin
 	}
 	var mu sync.Mutex
 	var requests []request
+	updatedAt := "2020-01-01T00:00:00Z"
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}", func(w http.ResponseWriter, r *http.Request) {
 		var auth *string
@@ -867,11 +874,35 @@ func TestSubscribeUsesSessionCredentialsAndFallsBackOnlyForPublicItems(t *testin
 		repo := r.PathValue("repo")
 		mu.Lock()
 		requests = append(requests, request{repo: repo, auth: auth})
+		updated := updatedAt
 		mu.Unlock()
 		number := pathNumber(r)
 		switch {
 		case (repo == "private" && auth != nil && *auth == "Bearer repo-secret") || (repo == "public" && auth == nil):
-			writeJSON(w, githubItem(number, number, "visible", "2020-01-01T00:00:00Z", false))
+			item := githubItem(number, number, "visible", "2020-01-01T00:00:00Z", false)
+			item["updated_at"] = updated
+			writeJSON(w, item)
+		case repo == "public" && auth != nil:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}/timeline", func(w http.ResponseWriter, r *http.Request) {
+		var auth *string
+		if header := r.Header.Get("Authorization"); header != "" {
+			auth = &header
+		}
+		switch repo := r.PathValue("repo"); {
+		case repo == "public" && auth == nil:
+			writeJSON(w, []map[string]any{{
+				"event":      "commented",
+				"id":         777,
+				"actor":      map[string]any{"login": "bob"},
+				"body":       "public follow-up",
+				"created_at": "2099-01-01T00:00:00Z",
+				"html_url":   "https://github.com/acme/public/issues/12#issuecomment-777",
+			}})
 		case repo == "public" && auth != nil:
 			w.WriteHeader(http.StatusForbidden)
 		default:
@@ -904,7 +935,6 @@ func TestSubscribeUsesSessionCredentialsAndFallsBackOnlyForPublicItems(t *testin
 		assertEqual(t, host.sessionCalls.Load(), wanted)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	assertTrue(t, !slices.ContainsFunc(requests, func(seen request) bool { return seen.auth != nil && *seen.auth == "Bearer repo-secret" }),
 		"the repository's credential was sent")
 	assertTrue(t, slices.ContainsFunc(requests, func(seen request) bool { return seen.repo == "public" && seen.auth == nil }),
@@ -912,6 +942,25 @@ func TestSubscribeUsesSessionCredentialsAndFallsBackOnlyForPublicItems(t *testin
 	assertTrue(t, slices.ContainsFunc(requests, func(seen request) bool {
 		return seen.repo == "public" && seen.auth != nil && *seen.auth == "Bearer wrong-scope"
 	}), "the session's own credential was not tried first")
+	updatedAt = "2099-01-01T00:00:00Z"
+	mu.Unlock()
+	// Subsequent watch polling uses repository credentials; when that token
+	// is rejected on a public repo, polling must fall back anonymously so
+	// notifications still arrive.
+	live := store.TestSession("scoped-token", "project")
+	live.State = core.SessionStateRunning
+	pollState := core.NewStateState()
+	pollState.Sessions.Insert(live.ID, live)
+	pollConfig := core.DefaultGithubWatchConfig()
+	pollConfig.APIBase = server.URL
+	pollHost := &sessionCredentialHost{state: pollState, config: pollConfig, sessionToken: ptr("wrong-scope")}
+	mustNil(t, pollCycle(context.Background(), pollHost, pollHost.GithubWatchSnapshot()))
+	assertTrue(t, slices.ContainsFunc(pendingMailboxEvents(t, 100), func(entry store.MailboxOutboxEntry) bool {
+		return entry.TargetSessionID == "scoped-token" && strings.Contains(entry.EventKey, "777")
+	}), "the public follow-up was not delivered after the repository credential was refused")
+	// Durable request timestamps are preserved across daemon handoff replay.
+	replayed := must(SubscribeSessionAt(context.Background(), pollHost, "scoped-token", "acme/public#12", ptr(int64(1_700_000_000_999))))
+	assertEqual(t, replayed.SubscribedAt, "2023-11-14T22:13:20Z")
 }
 
 // githubSubscriptionsFor is a repository's subscriptions to one item.

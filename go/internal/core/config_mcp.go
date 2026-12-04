@@ -20,11 +20,13 @@ import (
 
 // ReservedMcpServerNames are the names Mjolnir's own servers use. A
 // configured server may not take one, because two servers with the same name
-// would collide in every harness.
-var ReservedMcpServerNames = [4]string{
+// would collide in every harness. LegacyClaudeMCPServer stays reserved while
+// launches clean up old entries.
+var ReservedMcpServerNames = [5]string{
 	SubagentMCPServer,
 	ReviewMCPServer,
 	UtilMCPServer,
+	LegacyClaudeMCPServer,
 	MemoryMcpServer,
 }
 
