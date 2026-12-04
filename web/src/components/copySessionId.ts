@@ -8,6 +8,6 @@ export async function copySessionId(sessionId: string): Promise<void> {
     await navigator.clipboard.writeText(sessionId);
     pushToast('success', 'Session ID copied');
   } catch (error) {
-    pushToast('error', `Could not copy session ID: ${error instanceof Error ? error.message : String(error)}`);
+    pushToast('error', `Could not copy session ID ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

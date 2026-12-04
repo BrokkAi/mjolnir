@@ -127,7 +127,7 @@ function OverflowMenu({ items }: { items: MenuAction[] }) {
           <div
             role="menu"
             aria-label="Session actions"
-            className="fixed right-2 top-14 z-50 w-60 overflow-hidden rounded-xl border border-line bg-surface p-1 shadow-2xl"
+            className="fixed right-2 top-14 z-50 max-h-[calc(100dvh-4rem)] w-60 overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-2xl"
           >
             {items.map(item => (
               <div key={item.id}>
