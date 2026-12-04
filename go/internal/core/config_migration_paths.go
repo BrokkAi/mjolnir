@@ -89,6 +89,18 @@ func ExtractSSHIdentityArgPaths(args []string) []string {
 	return paths
 }
 
+// ExtractSSHKnownHostsArgPaths extracts known-hosts paths from the SSH
+// argument forms this module relocates.
+func ExtractSSHKnownHostsArgPaths(args []string) []string {
+	var paths []string
+	forEachSSHPath(append([]string{}, args...), func(path *string, identity bool) {
+		if !identity {
+			paths = append(paths, *path)
+		}
+	})
+	return paths
+}
+
 // RelocateEc2SSHArgs relocates the files ssh arguments name under the old
 // configuration's `ec2` directory.
 func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {

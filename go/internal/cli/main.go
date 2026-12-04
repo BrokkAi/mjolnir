@@ -707,9 +707,14 @@ func runMain(parsed cli) error {
 			return fmt.Errorf("set background working directory to %s: %w", home, err)
 		}
 	}
-	log, err := client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
-	if err != nil {
-		return err
+	// A dry run of `mj migrate` starts no controller log.
+	var log *client.ControllerLog
+	if migrate, ok := parsed.command.(commandMigrate); !ok || !migrate.args.dryRun {
+		var err error
+		log, err = client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
+		if err != nil {
+			return err
+		}
 	}
 	result := runLoggingPanics(parsed)
 	if result != nil {
