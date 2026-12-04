@@ -280,23 +280,32 @@ def snapshot_journals(raw, dest, log, worker):
     os.makedirs(dest, exist_ok=True)
     for w in workers:
         d = os.path.join(dest, w)
-        if os.path.exists(d):
-            continue
         path = os.path.join(d, "relay-export.json")
+        if (os.path.isfile(path)
+                or os.path.exists(os.path.join(d, "relay-journal"))
+                or os.path.exists(os.path.join(d, "relay-state.json"))):
+            continue
         src = os.path.join(WORKERS, w)
-        result = subprocess.run([worker, "worker", "inspect-root", "--root", src,
-                                 "--mode", "export-events"], capture_output=True, text=True)
-        if result.returncode == 42:
+        try:
             exported = relay_control.live_relay(src)
             exported["live_ledger_skipped"] = True
             log(f"{w}: live worker, handled-command ledger export skipped")
-        elif result.returncode:
-            raise RuntimeError(f"inspection failed for {w}: {result.stdout} {result.stderr}")
-        else:
-            exported = json.loads(result.stdout)
+        except (FileNotFoundError, ConnectionRefusedError):
+            result = subprocess.run([worker, "worker", "inspect-root", "--root", src,
+                                     "--mode", "export-events"], capture_output=True, text=True)
+            if result.returncode == 42:
+                exported = relay_control.live_relay(src)
+                exported["live_ledger_skipped"] = True
+                log(f"{w}: live worker, handled-command ledger export skipped")
+            elif result.returncode:
+                raise RuntimeError(f"inspection failed for {w}: {result.stdout} {result.stderr}")
+            else:
+                exported = json.loads(result.stdout)
         os.makedirs(d, exist_ok=True)
-        with open(path, "w") as output:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as output:
             json.dump(exported, output)
+        os.replace(tmp, path)
         log(f"exported retained relay events for {w}")
     return workers
 

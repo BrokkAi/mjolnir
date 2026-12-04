@@ -137,8 +137,9 @@ pub fn probe_worker_liveness(
     )
 }
 
-/// Read command receipts with the daemon's own control worker while the caller
-/// holds lifecycle ownership for the root.
+/// Read command receipts with the root's own current worker or the daemon's
+/// staged control worker while the caller holds lifecycle ownership for the
+/// root.
 pub fn inspect_worker_receipts(
     executor: &impl CommandExecutor,
     locator: &targets::TargetLocator,
@@ -147,7 +148,6 @@ pub fn inspect_worker_receipts(
     command_ids: &[String],
 ) -> Result<std::collections::BTreeMap<String, bool>> {
     let mut args = vec![
-        targets::control_worker_path(worker_root),
         "worker".into(),
         "inspect-root".into(),
         "--root".into(),
@@ -159,10 +159,17 @@ pub fn inspect_worker_receipts(
         args.push("--command-id".into());
         args.push(id.clone());
     }
-    let worker = targets::posix_quote(&targets::control_worker_path(worker_root));
+    let session_worker = targets::posix_quote(&mj_core::target_path::text(
+        &mj_core::target_path::join(Path::new(worker_root), Path::new("hel")),
+    ));
+    let control_worker = targets::posix_quote(&targets::control_worker_path(worker_root));
     let build = targets::posix_quote(mj_core::worker_build::worker_build_id());
     let script = format!(
-        "if [ ! -x {worker} ] || [ \"$({worker} worker build-id 2>/dev/null)\" != {build} ]; then exit 78; fi\nexec {}",
+        "if [ -x {session_worker} ] && [ \"$({session_worker} worker build-id 2>/dev/null)\" = {build} ]; then \
+         worker={session_worker}; \
+         elif [ -x {control_worker} ] && [ \"$({control_worker} worker build-id 2>/dev/null)\" = {build} ]; then \
+         worker={control_worker}; \
+         else exit 78; fi\nexec \"$worker\" {}",
         targets::join_remote_command(&args)
     );
     let command = targets::locator_command(
