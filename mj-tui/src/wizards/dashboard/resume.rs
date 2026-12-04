@@ -373,7 +373,7 @@ impl DashboardState {
         if let Some(hint) = preparation.recovery_hint() {
             wizard.preparing = false;
             wizard.preparation = None;
-            wizard.preparation_error = Some(hint);
+            wizard.preparation_error = Some(PreparationIssue::RecoveryHint(hint));
             return true;
         }
         if let Some(preview) = preparation.container_upgrade {
@@ -415,7 +415,7 @@ impl DashboardState {
         wizard.preparing = false;
         wizard.preparation = None;
         wizard.preparation_request_id = None;
-        wizard.preparation_error = Some(error);
+        wizard.preparation_error = Some(PreparationIssue::Failed(error));
         wizard.form.get_mut().focus(WizardControl::Submit);
         true
     }
