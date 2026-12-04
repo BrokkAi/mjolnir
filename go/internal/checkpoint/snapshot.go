@@ -2399,13 +2399,15 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 }
 
 // originExclusionsFor shares origin queries and objects-only downloads
-// between capture and dry-run (Rust's origin_exclusions).
-func originExclusionsFor(runner GitCommandRunner, checkout string, remote string, refs map[string]string, skip sharedSourceSkip) (originExclusions, error) {
+// between capture and dry-run (Rust's origin_exclusions). A live capture
+// passes fetchMissing false: it only reads the advertisement and downloads
+// nothing, so a result built from stale tracking refs stays stale.
+func originExclusionsFor(runner GitCommandRunner, checkout string, remote string, refs map[string]string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
 	fallback, err := originTrackingObjects(runner, checkout, refs)
 	if err != nil {
 		return originExclusions{}, err
 	}
-	result, err := remoteObjects(runner, checkout, remote, fallback.objects, skip)
+	result, err := remoteObjects(runner, checkout, remote, fallback.objects, skip, fetchMissing)
 	if err != nil {
 		return originExclusions{}, err
 	}
@@ -2415,12 +2417,14 @@ func originExclusionsFor(runner GitCommandRunner, checkout string, remote string
 			notice = "snapshot carries full history because origin was unreachable and its offline refs were ambiguous"
 		}
 		result.notice = &notice
-		result.stale = false
+		if fetchMissing {
+			result.stale = false
+		}
 	}
 	return result, nil
 }
 
-func remoteObjects(runner GitCommandRunner, checkout string, remote string, fallback []string, skip sharedSourceSkip) (originExclusions, error) {
+func remoteObjects(runner GitCommandRunner, checkout string, remote string, fallback []string, skip sharedSourceSkip, fetchMissing bool) (originExclusions, error) {
 	advertised, advertisedErr := runGit(runner, checkout, []string{"ls-remote", remote}, nil)
 	objects := []string{}
 	stale := false
@@ -2448,7 +2452,7 @@ func remoteObjects(runner GitCommandRunner, checkout string, remote string, fall
 		if err != nil {
 			return originExclusions{}, err
 		}
-		if len(missing) > 0 {
+		if fetchMissing && len(missing) > 0 {
 			output, err := runner.Run(checkout, &GitCommand{
 				Arguments: []string{
 					"fetch",
@@ -2513,7 +2517,7 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 	for _, entry := range stash {
 		tips = append(tips, entry.Commit)
 	}
-	exclusions, err := originExclusionsFor(runner, checkout, "origin", refs, sharedSourceSkip{})
+	exclusions, err := originExclusionsFor(runner, checkout, "origin", refs, sharedSourceSkip{}, true)
 	if err != nil {
 		return false, false, err
 	}
@@ -2541,7 +2545,7 @@ func snapshotExclusions(runner GitCommandRunner, checkout string, remote string,
 		if err != nil {
 			return originExclusions{}, err
 		}
-		result, err := remoteObjects(runner, checkout, remote, nil, skip)
+		result, err := remoteObjects(runner, checkout, remote, nil, skip, true)
 		if err != nil {
 			return originExclusions{}, err
 		}
@@ -2567,7 +2571,7 @@ func snapshotExclusions(runner GitCommandRunner, checkout string, remote string,
 	if err != nil {
 		return originExclusions{}, err
 	}
-	return originExclusionsFor(runner, checkout, remote, refs, skip)
+	return originExclusionsFor(runner, checkout, remote, refs, skip, true)
 }
 
 func configValues(runner GitCommandRunner, checkout string, key string) ([]string, error) {
@@ -3274,6 +3278,261 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 		return WorkspaceSnapshot{}, errors.New("single-repository snapshot was not captured")
 	}
 	return snapshot, nil
+}
+
+// CaptureLiveWorkspaceSnapshot captures a live checkout without changing its
+// refs, index, or working files. Untracked files and in-progress operation
+// state are never included.
+func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packPath string, originOverride *string) (snapshot WorkspaceSnapshot, err error) {
+	var runner GitCommandRunner = newCaptureGit(inner)
+	ownership := CheckoutOwnershipRaw(nil)
+	configuredValues, err := configValues(runner, checkout, "remote.origin.url")
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	var configured *string
+	if len(configuredValues) > 0 {
+		configured = &configuredValues[0]
+	}
+	var origin string
+	switch {
+	case configured != nil:
+		origin = *configured
+	case originOverride != nil:
+		origin = *originOverride
+	default:
+		return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
+	}
+	remote := "origin"
+	if configured == nil {
+		if remote, err = absoluteConfigURL(checkout, origin); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+	}
+	cut, err := PinWorkspaceCut(runner, checkout, ownership)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	refs, err := selectedRefs(runner, checkout, cut, ownership)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	originalStash, err := selectedStash(runner, checkout, ownership)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	stash := make([]SnapshotStashEntry, 0, len(originalStash))
+	for _, entry := range originalStash {
+		tracked, err := trackedStash(runner, checkout, entry)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		stash = append(stash, tracked)
+	}
+	skip, err := sharedSourceSkipRefs(runner, checkout, remote, refs)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	exclusions, err := originExclusionsFor(runner, checkout, remote, cut.Refs, skip, false)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	notices := []string{}
+	if exclusions.notice != nil {
+		notices = append(notices, *exclusions.notice)
+	}
+	if exclusions.stale {
+		notices = append(notices, "Origin was unreachable; exclusions use stale origin tracking refs.")
+	}
+	root, err := core.Canonicalize(checkout)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	worktreePaths, err := registeredWorktreePaths(runner, checkout)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	for _, path := range worktreePaths {
+		if !checkpointPathStartsWith(path, checkout) && !checkpointPathStartsWith(path, root) {
+			notices = append(notices, fmt.Sprintf("Commits reachable only from external linked worktree %s were omitted.", path))
+		}
+	}
+	gitlinks, err := snapshotIndexGitlinks(runner, checkout)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	for _, module := range gitlinks {
+		notices = append(notices, fmt.Sprintf("Submodule %s commits, including unpushed commits, were omitted.", module.Path))
+	}
+	_, skipped, err := operation(runner, checkout)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	working, err := workingState(runner, checkout, skipped)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	worktrees := []SnapshotWorktree{}
+	for _, tree := range cut.Worktrees {
+		directory := gitJoin(checkout, tree.RelativePath)
+		_, treeSkipped, err := operation(runner, directory)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		state, err := workingState(runner, directory, treeSkipped)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		worktrees = append(worktrees, SnapshotWorktree{
+			RelativePath:          tree.RelativePath,
+			Head:                  tree.Head,
+			HasUncommittedState:   state != nil || treeSkipped,
+			WorkingState:          state,
+			WorkingStateSkipped:   treeSkipped,
+			InitializedSubmodules: []SnapshotSubmodule{},
+			IndexGitlinks:         []SnapshotGitlink{},
+		})
+	}
+	moved, err := liveCutMoved(runner, checkout, cut)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	// A stash can have been created against a different HEAD even if HEAD
+	// moved back.
+	wrongParent, err := liveWorkingStateParentMoved(runner, checkout, cut, working, worktrees)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	if moved || wrongParent {
+		skipped = true
+		working = nil
+		for index := range worktrees {
+			worktrees[index].WorkingState = nil
+			worktrees[index].WorkingStateSkipped = true
+			worktrees[index].HasUncommittedState = true
+		}
+		notices = append(notices, "HEAD or refs changed during capture; tracked working state was omitted.")
+	}
+	if skipped || slices.ContainsFunc(worktrees, func(tree SnapshotWorktree) bool { return tree.WorkingStateSkipped }) {
+		notices = append(notices, "Tracked working state was omitted for a checkout with an operation in progress or a changing cut.")
+	}
+	tips := []string{cut.Head.Commit}
+	for _, name := range slices.Sorted(maps.Keys(refs)) {
+		tips = append(tips, refs[name])
+	}
+	for _, entry := range stash {
+		tips = append(tips, entry.Commit)
+	}
+	if working != nil {
+		tips = append(tips, *working)
+	}
+	for _, tree := range worktrees {
+		tips = append(tips, tree.Head.Commit)
+		if tree.WorkingState != nil {
+			tips = append(tips, *tree.WorkingState)
+		}
+	}
+	prerequisites, err := packPrerequisites(runner, checkout, tips, exclusions.objects)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	owned, err := writeSnapshotPack(runner, checkout, tips, prerequisites, packPath)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	var pack *string
+	if owned != "" {
+		pack = &owned
+		// Rust's OwnedPackFile removes the pack on drop unless the capture
+		// completes.
+		defer func() {
+			if err != nil {
+				os.Remove(owned)
+			}
+		}()
+	}
+	objectFormat, err := gitText(runner, checkout, []string{"rev-parse", "--show-object-format"})
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	originURL, err := redactSnapshotURL(origin)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	tracking, err := branchTracking(runner, checkout, refs, cut)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	return WorkspaceSnapshot{
+		Metadata: WorkspaceSnapshotMetadata{
+			ObjectFormat:          objectFormat,
+			OriginURL:             &originURL,
+			Notices:               notices,
+			Head:                  cut.Head,
+			Refs:                  refs,
+			BranchTracking:        tracking,
+			Stash:                 stash,
+			HasUncommittedState:   working != nil || skipped,
+			WorkingState:          working,
+			WorkingStateSkipped:   skipped,
+			Worktrees:             worktrees,
+			InitializedSubmodules: []SnapshotSubmodule{},
+			IndexGitlinks:         []SnapshotGitlink{},
+			RemoteRefsStale:       exclusions.stale,
+			Prerequisites:         prerequisites,
+			HistoryCutoff:         false,
+		},
+		Pack: pack,
+	}, nil
+}
+
+// liveCutMoved reports whether refs or any HEAD changed since the cut was
+// pinned. Like Rust's `||` chain it stops at the first difference.
+func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceCut) (bool, error) {
+	refs, err := readAllRefs(runner, checkout)
+	if err != nil {
+		return false, err
+	}
+	if !maps.Equal(refs, cut.Refs) {
+		return true, nil
+	}
+	head, err := readHead(runner, checkout)
+	if err != nil {
+		return false, err
+	}
+	if head != cut.Head {
+		return true, nil
+	}
+	moved := false
+	for _, tree := range cut.Worktrees {
+		head, err := readHead(runner, gitJoin(checkout, tree.RelativePath))
+		if err != nil {
+			return false, err
+		}
+		moved = moved || head != tree.Head
+	}
+	return moved, nil
+}
+
+// liveWorkingStateParentMoved reports whether a working-state stash has a
+// parent other than the pinned HEAD, in the checkout or a linked worktree.
+func liveWorkingStateParentMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceCut, working *string, worktrees []SnapshotWorktree) (bool, error) {
+	head, err := headForWorkingState(runner, checkout, cut.Head, working)
+	if err != nil {
+		return false, err
+	}
+	if head != cut.Head {
+		return true, nil
+	}
+	wrong := false
+	for _, tree := range worktrees {
+		head, err := headForWorkingState(runner, gitJoin(checkout, tree.RelativePath), tree.Head, tree.WorkingState)
+		if err != nil {
+			return false, err
+		}
+		wrong = wrong || head != tree.Head
+	}
+	return wrong, nil
 }
 
 func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership CheckoutOwnership) (bool, error) {
