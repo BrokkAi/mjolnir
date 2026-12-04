@@ -44,12 +44,12 @@ func TestRustOsStrDebugMatchesWhatRustPrints(t *testing.T) {
 		{"invalid bytes around a quote and a double quote", "\xff'\xfe\"", `"\xFF'\xFE\""`},
 		{"a backslash", `back\slash`, `"back\\slash"`},
 		{"controls", "tab\tnl\ncr\rnul\x00esc\x1b", `"tab\tnl\ncr\rnul\0esc\u{1b}"`},
-		{"an emoji and a joiner", "emoji \U0001F600 \U0001F468‍\U0001F469", "\"emoji \U0001F600 \U0001F468\\u{200d}\U0001F469\""},
+		{"an emoji and a joiner", "emoji \U0001F600 \U0001F468\u200d\U0001F469", "\"emoji \U0001F600 \U0001F468\\u{200d}\U0001F469\""},
 		{"a truncated sequence", "\xe2\x82", `"\xE2\x82"`},
 		{"an overlong sequence", "\xc0\xaf", `"\xC0\xAF"`},
 		{"a surrogate", "\xed\xa0\x80", `"\xED\xA0\x80"`},
 		{"a value above U+10FFFF", "\xf4\x90\x80\x80", `"\xF4\x90\x80\x80"`},
-		{"a combining mark", "áb", `"a\u{301}b"`},
+		{"a combining mark", "a\u0301b", `"a\u{301}b"`},
 	} {
 		if got := RustOsStrDebug(test.raw); got != test.want {
 			t.Errorf("%s: %s, want %s", test.name, got, test.want)

@@ -341,3 +341,26 @@ func TestProjectMemoryTurnSyncVariantsRequireTheirFields(t *testing.T) {
 		t.Fatalf("%+v, want %+v", action, want)
 	}
 }
+
+// The expected texts are what a compiled Rust 1.99.1 prints for
+// `format!("{:?}", text)`: the space separators, the spacing marks and
+// default-ignorable letters its escape_debug does not consider printable or
+// grapheme-extending, and the characters it prints as they are.
+func TestRustDebugStringMatchesWhatRustPrints(t *testing.T) {
+	for _, test := range []struct{ text, want string }{
+		{"no\u00a0break", `"no\u{a0}break"`},
+		{"ogham\u1680space", `"ogham\u{1680}space"`},
+		{"en\u2000quad em\u2003space hair\u200aspace", `"en\u{2000}quad em\u{2003}space hair\u{200a}space"`},
+		{"narrow\u202fnbsp medium\u205fmath ideographic\u3000space", `"narrow\u{202f}nbsp medium\u{205f}math ideographic\u{3000}space"`},
+		{"line\u2028sep para\u2029sep", `"line\u{2028}sep para\u{2029}sep"`},
+		{"zero\u200bwidth bom\ufeff soft\u00adhyphen", `"zero\u{200b}width bom\u{feff} soft\u{ad}hyphen"`},
+		{"fill\u3164er \u115f\u1160 half\uffa0", `"fill\u{3164}er \u{115f}\u{1160} half\u{ffa0}"`},
+		{"bengali\u09be musical\U0001d165", `"bengali\u{9be} musical\u{1d165}"`},
+		{"kana\uff9e\uff9f cafe\u0301 \U0001F600 it's \"q\" back\\slash tab\t nul\x00", "\"kana\uff9e\uff9f cafe\\u{301} \U0001F600 it's \\\"q\\\" back\\\\slash tab\\t nul\\0\""},
+		{"\ue000private \u0378unassigned", `"\u{e000}private \u{378}unassigned"`},
+	} {
+		if got := RustDebugString(test.text); got != test.want {
+			t.Errorf("%q: %s, want %s", test.text, got, test.want)
+		}
+	}
+}

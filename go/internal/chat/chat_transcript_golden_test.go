@@ -1174,7 +1174,10 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		core.ChatEntryPlain(3, core.ChatRoleAgent, "I will address that item.").WithRecordedAt(&deliveryTime),
 	)
 	incoming.latestSeq = 3
-	narrowReceipt, _, _ := renderDisclosureEntry(&incoming.entries[1], 16, map[TranscriptDisclosureId]struct{}{})
+	narrowReceipt, _, narrowOk := renderDisclosureEntry(&incoming.entries[1], 16, map[TranscriptDisclosureId]struct{}{})
+	if !narrowOk {
+		t.Fatal("the narrow receipt is not a disclosure")
+	}
 	narrowText := lineText(narrowReceipt)
 	if got := strings.TrimSpace(narrowText[1]); got != "2026-10-09" {
 		t.Fatalf("narrow receipt %#v", narrowText)
