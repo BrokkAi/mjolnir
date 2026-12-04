@@ -2958,6 +2958,7 @@ mod ownership_tests {
         let mut expected = super::super::tests::session("legacy-owner", "project");
         expected.state = SessionState::Disconnected;
         expected.native_session_id = None;
+        expected.checkpoint = None;
         expected.last_error = Some("previous diagnosis".into());
         expected.target = Some(Box::new(TargetLocator::LocalBare {
             worker_root: PathBuf::from(format!("/workers/{}", expected.id)),

@@ -256,6 +256,7 @@ impl DurableRelay {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn live_sync_fields(&self) -> Result<mj_core::relay::SyncWorkerFields> {
         let state = self.snapshot.operational_state();
         let assessment = mj_core::assessment::Checkpoint {
