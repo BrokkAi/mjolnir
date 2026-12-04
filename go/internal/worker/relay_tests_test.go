@@ -8782,3 +8782,236 @@ func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
 		t.Fatalf("the current conversation did not drain its mail: %#v", current)
 	}
 }
+
+func TestSubmitPeerMailboxAdmissionOrderingAndDeduplication(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeTurnBoundary)
+	first := mailboxFixtureEvent("peer-first", false)
+	firstID := core.MailboxCommandID(first.Key)
+	_, missing, err := relay.submitPeerMailbox(firstID, first, []string{"earlier"})
+	rtNoErr(err)
+	if missing == nil || !missing.Retryable {
+		t.Fatalf("a missing predecessor is a retryable refusal: %#v", missing)
+	}
+	submitRelay(relay, "predecessor", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("earlier", false)})
+	accepted, refusal, err := relay.submitPeerMailbox(firstID, first, []string{"earlier"})
+	rtNoErr(err)
+	peer, ok := accepted.(core.RelayResponsePayloadPeerMailboxAccepted)
+	if refusal != nil || !ok {
+		t.Fatalf("peer response: %#v %#v", accepted, refusal)
+	}
+	if peer.MailboxDelivery == nil || *peer.MailboxDelivery != core.MailboxDeliveryModeTurnBoundary {
+		t.Fatalf("%#v", peer.MailboxDelivery)
+	}
+	retried, refusal, err := relay.submitPeerMailbox(firstID, first, nil)
+	rtNoErr(err)
+	if retry, ok := retried.(core.RelayResponsePayloadPeerMailboxAccepted); refusal != nil || !ok || retry.Ordinal != peer.Ordinal {
+		t.Fatalf("%#v %#v", retried, refusal)
+	}
+	if _, count := drainMailboxForTest(t, relay, "drain-predecessor"); count != 2 {
+		t.Fatalf("drained %d", count)
+	}
+	if _, refusal, err := relay.submitPeerMailbox(core.MailboxCommandID("peer-next"), mailboxFixtureEvent("peer-next", false), []string{"earlier"}); err != nil || refusal != nil {
+		t.Fatalf("%v %#v", err, refusal)
+	}
+	for _, execution := range []core.RelayExecutionState{core.RelayExecutionStateClosing, core.RelayExecutionStateClosed} {
+		relay.snapshot.Execution = execution
+		_, refusal, err := relay.submitPeerMailbox("peer-closed", mailboxFixtureEvent("closed", false), nil)
+		rtNoErr(err)
+		if refusal == nil || refusal.Retryable {
+			t.Fatalf("%s: %#v", execution, refusal)
+		}
+	}
+	relay.snapshot.Execution = core.RelayExecutionStateIdle
+	relay.checkpointOnly = true
+	_, refusal, err = relay.submitPeerMailbox("peer-checkpoint-only", mailboxFixtureEvent("checkpoint-only", false), nil)
+	rtNoErr(err)
+	if refusal == nil || refusal.Retryable {
+		t.Fatalf("%#v", refusal)
+	}
+	relay.checkpointOnly = false
+	barrier := "barrier"
+	relay.snapshot.CheckpointBarrier = &barrier
+	_, refusal, err = relay.submitPeerMailbox("peer-held", mailboxFixtureEvent("held", false), nil)
+	rtNoErr(err)
+	if refusal == nil || !refusal.Retryable {
+		t.Fatalf("%#v", refusal)
+	}
+	relay.snapshot.CheckpointBarrier = nil
+	relay.snapshot.InPlaceMoveHold = &core.InPlaceMoveHold{
+		OperationID:               "move",
+		CapturedPendingCommandIDs: []string{},
+	}
+	_, refusal, err = relay.submitPeerMailbox("peer-moving", mailboxFixtureEvent("moving", false), nil)
+	rtNoErr(err)
+	if refusal == nil || !refusal.Retryable {
+		t.Fatalf("%#v", refusal)
+	}
+	relay.snapshot.InPlaceMoveHold = nil
+	relay.snapshot.Execution = core.RelayExecutionStateRunning
+	if _, refusal, err := relay.submitPeerMailbox("peer-running", mailboxFixtureEvent("running", false), nil); err != nil || refusal != nil {
+		t.Fatalf("%v %#v", err, refusal)
+	}
+}
+
+func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	old := relay.snapshot.Clone()
+	old.FormatVersion = core.RelayStateVersion - 1
+	rtNoErr(persistRelaySnapshot(root, &old))
+	relay = rtMust(DurableRelayOpen(root, session, "new"))
+	if relay.snapshot.ReviewOpen || len(relay.snapshot.RecordedHandbacks) != 0 || len(relay.snapshot.LocallyReportedFinishes) != 0 {
+		t.Fatalf("%#v", relay.snapshot)
+	}
+	submitRelay(relay, "review-open", core.RelayCommandSetReviewOpen{Open: true})
+	for n := range 33 {
+		submitRelay(relay, fmt.Sprintf("handback-%d", n), core.RelayCommandRecordLocalHandback{Handback: core.SubagentHandback{
+			CommandID:    fmt.Sprintf("turn-%d", n),
+			Message:      fmt.Sprintf("report-%d", n),
+			RecordedAtMs: int64(n),
+		}})
+		submitRelay(relay, fmt.Sprintf("finish-%d", n), core.RelayCommandRecordLocalFinish{Receipt: core.LocalFinishReceipt{
+			CompletedOrdinal: uint64(n),
+			CommandID:        fmt.Sprintf("turn-%d", n),
+			EventKey:         fmt.Sprintf("key-%d", n),
+			Identity: core.SubagentFinishIdentity{
+				Kind:             core.SubagentFinishIdentityTurn,
+				StartPosition:    uint64(n),
+				CompletedOrdinal: uint64(n),
+				State:            "completed",
+			},
+		}})
+	}
+	last := relay.snapshot.RecordedHandbacks[len(relay.snapshot.RecordedHandbacks)-1]
+	last.CommandID = core.RestartContinuationID(last.CommandID)
+	submitRelay(relay, "duplicate-handback", core.RelayCommandRecordLocalHandback{Handback: last})
+	lastFinish := relay.snapshot.LocallyReportedFinishes[len(relay.snapshot.LocallyReportedFinishes)-1]
+	submitRelay(relay, "duplicate-finish", core.RelayCommandRecordLocalFinish{Receipt: lastFinish})
+	rtEqual(t, len(relay.snapshot.RecordedHandbacks), 32)
+	rtEqual(t, relay.snapshot.RecordedHandbacks[0].CommandID, "turn-1")
+	rtEqual(t, len(relay.snapshot.LocallyReportedFinishes), 32)
+	rtEqual(t, relay.snapshot.LocallyReportedFinishes[0].CompletedOrdinal, uint64(1))
+	expected := relay.snapshot.OperationalState()
+	reloaded := rtMust(DurableRelayOpen(root, session, "reload"))
+	if actual := reloaded.snapshot.OperationalState(); !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("reloaded state differs:\n%#v\n%#v", actual, expected)
+	}
+	rtNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
+	replayed := rtMust(DurableRelayOpen(root, session, "replay"))
+	actual := replayed.snapshot.OperationalState()
+	rtEqual(t, actual.ReviewOpen, expected.ReviewOpen)
+	if !reflect.DeepEqual(actual.RecordedHandbacks, expected.RecordedHandbacks) {
+		t.Fatalf("%#v", actual.RecordedHandbacks)
+	}
+	if !reflect.DeepEqual(actual.LocallyReportedFinishes, expected.LocallyReportedFinishes) {
+		t.Fatalf("%#v", actual.LocallyReportedFinishes)
+	}
+	future := replayed.snapshot.Clone()
+	future.FormatVersion = core.RelayStateVersion + 1
+	rtNoErr(persistRelaySnapshot(root, &future))
+	_, err := DurableRelayOpen(root, session, "older")
+	if err == nil || !strings.Contains(err.Error(), "newer than supported") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A sender that lost the target's acknowledgement resubmits the same command
+// ID. The retry must be accepted even after the target entered a checkpoint
+// barrier, an in-place-move hold, or closing: an earlier accepted delivery is
+// already durable, and refusing it would let the sender withdraw and
+// double-deliver on the next daemon pass.
+func TestSubmitPeerMailboxLostAckRetryIsAcceptedAcrossBarriers(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	event := mailboxFixtureEvent("lost-ack", true)
+	commandID := core.MailboxCommandID(event.Key)
+	payload, refusal, err := relay.submitPeerMailbox(commandID, event, nil)
+	rtNoErr(err)
+	first, ok := payload.(core.RelayResponsePayloadPeerMailboxAccepted)
+	if refusal != nil || !ok {
+		t.Fatalf("first submission must be accepted: %#v %#v", payload, refusal)
+	}
+	retry := func() {
+		t.Helper()
+		payload, refusal, err := relay.submitPeerMailbox(commandID, event, nil)
+		rtNoErr(err)
+		retried, ok := payload.(core.RelayResponsePayloadPeerMailboxAccepted)
+		if refusal != nil || !ok {
+			t.Fatalf("a lost-ACK retry must be accepted, got %#v %#v", payload, refusal)
+		}
+		rtEqual(t, retried.Ordinal, first.Ordinal)
+	}
+	barrier := "barrier"
+	relay.snapshot.CheckpointBarrier = &barrier
+	retry()
+	relay.snapshot.CheckpointBarrier = nil
+	relay.snapshot.InPlaceMoveHold = &core.InPlaceMoveHold{
+		OperationID:               "move",
+		CapturedPendingCommandIDs: []string{},
+	}
+	retry()
+	relay.snapshot.InPlaceMoveHold = nil
+	relay.snapshot.Execution = core.RelayExecutionStateClosing
+	relay.checkpointOnly = true
+	retry()
+}
+
+func TestSubmitPeerMailboxConcurrentRetriesWakeIdleWorkerOnce(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	var mu sync.Mutex
+	event := mailboxFixtureEvent("concurrent-peer", true)
+	id := core.MailboxCommandID(event.Key)
+	start := make(chan struct{})
+	type submitted struct {
+		payload core.RelayResponsePayload
+		refusal *core.RelayProtocolError
+		err     error
+	}
+	results := make(chan submitted, 2)
+	for range 2 {
+		go func() {
+			<-start
+			mu.Lock()
+			defer mu.Unlock()
+			payload, refusal, err := relay.submitPeerMailbox(id, event, nil)
+			results <- submitted{payload, refusal, err}
+		}()
+	}
+	close(start)
+	var ordinals []uint64
+	for range 2 {
+		result := <-results
+		rtNoErr(result.err)
+		accepted, ok := result.payload.(core.RelayResponsePayloadPeerMailboxAccepted)
+		if result.refusal != nil || !ok {
+			t.Fatalf("unexpected response %#v %#v", result.payload, result.refusal)
+		}
+		ordinals = append(ordinals, accepted.Ordinal)
+	}
+	rtEqual(t, ordinals[0], ordinals[1])
+	mu.Lock()
+	defer mu.Unlock()
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	wake, ok := claimed[0].Command.(core.RelayCommandMailboxWake)
+	if !ok || !reflect.DeepEqual(wake.Events, []core.MailboxEvent{event}) {
+		t.Fatalf("%#v", claimed[0].Command)
+	}
+}
+
+func TestSubmitPeerMailboxRejectsPendingContextClear(t *testing.T) {
+	root := t.TempDir()
+	relay := clearableRelay(t, root)
+	submitRelay(relay, "clear-peer-test", core.RelayCommandClearContext{})
+	_, refusal, err := relay.submitPeerMailbox("after-clear", mailboxFixtureEvent("after-clear", false), nil)
+	rtNoErr(err)
+	if refusal == nil {
+		t.Fatal("a pending clear refuses peer mail")
+	}
+	rtEqual(t, refusal.Code, core.RelayErrorCodeInvalidState)
+	rtEqual(t, refusal.Retryable, false)
+}

@@ -827,6 +827,28 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 		snapshot.LatestPromptAcceptedOrdinal = &ordinal
 	}
 	switch command := command.(type) {
+	case RelayCommandSetReviewOpen:
+		snapshot.ReviewOpen = command.Open
+	case RelayCommandRecordLocalHandback:
+		recorded := slices.ContainsFunc(snapshot.RecordedHandbacks, func(old SubagentHandback) bool {
+			return ReportAnswers(old.CommandID, command.Handback.CommandID)
+		})
+		if !recorded {
+			snapshot.RecordedHandbacks = append(snapshot.RecordedHandbacks, DeepClone(command.Handback))
+			if len(snapshot.RecordedHandbacks) > 32 {
+				snapshot.RecordedHandbacks = slices.Delete(snapshot.RecordedHandbacks, 0, 1)
+			}
+		}
+	case RelayCommandRecordLocalFinish:
+		recorded := slices.ContainsFunc(snapshot.LocallyReportedFinishes, func(old LocalFinishReceipt) bool {
+			return old.CompletedOrdinal == command.Receipt.CompletedOrdinal
+		})
+		if !recorded {
+			snapshot.LocallyReportedFinishes = append(snapshot.LocallyReportedFinishes, DeepClone(command.Receipt))
+			if len(snapshot.LocallyReportedFinishes) > 32 {
+				snapshot.LocallyReportedFinishes = slices.Delete(snapshot.LocallyReportedFinishes, 0, 1)
+			}
+		}
 	case RelayCommandDeliverMailboxEvent:
 		mailboxEvent := command.Event
 		if strings.TrimSpace(mailboxEvent.Key) == "" || strings.TrimSpace(mailboxEvent.Source) == "" ||
@@ -1417,7 +1439,8 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 			return incompatible()
 		}
 	case RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion, RelayCommandClearNotifications,
-		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandRecordNotice,
+		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandSetReviewOpen,
+		RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish, RelayCommandRecordNotice,
 		RelayCommandSetQuotaRecovery, RelayCommandSetSubagentWait, RelayCommandDeliverMailboxEvent:
 		if _, ok := outcome.(RelayCommandOutcomeNoticeRecorded); !ok {
 			return incompatible()

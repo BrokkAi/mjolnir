@@ -50,6 +50,9 @@ type historyEndpoint struct {
 	// queryTimeout is core.QueryTimeout. A field only so the test that Rust
 	// runs on tokio's paused clock can shorten it.
 	queryTimeout time.Duration
+	// presence is set by the worker startup once daemon connections are
+	// tracked. Tests that drive history directly leave it nil.
+	presence *DaemonPresence
 }
 
 // defaultHistoryEndpoint is Rust's Default.
@@ -59,6 +62,10 @@ func defaultHistoryEndpoint() *historyEndpoint {
 		permits:      make(chan struct{}, core.MaxPending),
 		queryTimeout: core.QueryTimeout,
 	}
+}
+
+func (e *historyEndpoint) setPresence(presence *DaemonPresence) {
+	e.presence = presence
 }
 
 // retainLive drops expired and abandoned queries. The caller holds mu.
@@ -137,6 +144,14 @@ func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery) (c
 	if err := query.Validate(); err != nil {
 		return core.HistoryResult{}, err
 	}
+	tool := core.HistoryQueryToolName(query)
+	// Answer in 0 ms once the daemon has been silent for the grace period;
+	// the durable return notice wakes the model after reconnect.
+	if e.presence != nil {
+		if seconds, unavailable := e.presence.checkOrArmHistoryUnavailable(tool); unavailable {
+			return core.HistoryResult{}, core.NewHistoryDaemonUnavailable(tool, seconds)
+		}
+	}
 	select {
 	case e.permits <- struct{}{}:
 	default:
@@ -173,12 +188,50 @@ func (e *historyEndpoint) Query(ctx context.Context, query core.HistoryQuery) (c
 	}()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
-	select {
-	case result := <-reply:
-		return result, nil
-	case <-timer.C:
-		return core.HistoryResult{}, errors.New("history query timed out; controller may be disconnected")
-	case <-ctx.Done():
-		return core.HistoryResult{}, ctx.Err()
+	timedOut := errors.New("history query timed out; controller may be disconnected")
+	if e.presence == nil {
+		select {
+		case result := <-reply:
+			return result, nil
+		case <-timer.C:
+			return core.HistoryResult{}, timedOut
+		case <-ctx.Done():
+			return core.HistoryResult{}, ctx.Err()
+		}
+	}
+	for {
+		unavailable, stopWaiting := e.presence.whenUnavailable(ctx, presenceHistory)
+		select {
+		case result := <-reply:
+			stopWaiting()
+			return result, nil
+		case <-timer.C:
+			stopWaiting()
+			return core.HistoryResult{}, timedOut
+		case <-ctx.Done():
+			stopWaiting()
+			return core.HistoryResult{}, ctx.Err()
+		case <-unavailable:
+			stopWaiting()
+		}
+		// Rust's select is biased: an answer or the timeout that is already
+		// there wins over the outage.
+		select {
+		case result := <-reply:
+			return result, nil
+		case <-timer.C:
+			return core.HistoryResult{}, timedOut
+		default:
+		}
+		// A reconnect during the wait keeps the query pending; only a link
+		// still silent may refuse.
+		if !e.presence.isHistoryUnavailableNow() {
+			continue
+		}
+		// Dropping the pending query on return releases its capacity; a read
+		// has no side effect to undo.
+		seconds := e.presence.historyUnavailableSeconds()
+		e.presence.armBlockedTool(tool, false, true)
+		return core.HistoryResult{}, core.NewHistoryDaemonUnavailable(tool, seconds)
 	}
 }

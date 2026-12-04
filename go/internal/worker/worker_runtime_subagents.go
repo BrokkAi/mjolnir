@@ -1118,17 +1118,34 @@ type queueState struct {
 	// Registration and completion share the queue lock to decide the
 	// fallback race once. Not serialized.
 	liveWaiters map[string]int
+	// claimedRequests are requests the daemon claimed before executing
+	// them. A claimed request is never withdrawn: its outcome may already
+	// have happened.
+	claimedRequests map[string]struct{}
+	// answeredWithoutAck are requests already answered to the MCP caller
+	// without an acknowledgement being required. Completion transfers them
+	// to callerAcknowledged.
+	answeredWithoutAck map[string]struct{}
+	// unconfirmedSendOrder is the unconfirmed (request_id, event_key) sends
+	// per target session, in submission order.
+	unconfirmedSendOrder map[string][][2]string
+	// pendingLocalReviewRequests are the active RequestReview request IDs.
+	pendingLocalReviewRequests map[string]struct{}
 }
 
 // queueStateWire is queueState's serde form, fields in declaration order.
 type queueStateWire struct {
-	Requests                map[string]core.SubagentToolRequest `json:"requests"`
-	Results                 map[string]core.SubagentToolResult  `json:"results"`
-	Completions             map[string]core.SubagentCompletion  `json:"completions"`
-	CallerAcknowledged      []string                            `json:"caller_acknowledged"`
-	DaemonAcknowledged      []string                            `json:"daemon_acknowledged"`
-	LegacyDeliveredToWaiter map[string]bool                     `json:"delivered_to_waiter,omitempty"`
-	MutatingAdmissionOpen   bool                                `json:"mutating_admission_open"`
+	Requests                   map[string]core.SubagentToolRequest `json:"requests"`
+	Results                    map[string]core.SubagentToolResult  `json:"results"`
+	Completions                map[string]core.SubagentCompletion  `json:"completions"`
+	CallerAcknowledged         []string                            `json:"caller_acknowledged"`
+	DaemonAcknowledged         []string                            `json:"daemon_acknowledged"`
+	LegacyDeliveredToWaiter    map[string]bool                     `json:"delivered_to_waiter,omitempty"`
+	MutatingAdmissionOpen      bool                                `json:"mutating_admission_open"`
+	ClaimedRequests            []string                            `json:"claimed_requests"`
+	AnsweredWithoutAck         []string                            `json:"answered_without_ack"`
+	UnconfirmedSendOrder       map[string][][2]string              `json:"unconfirmed_send_order"`
+	PendingLocalReviewRequests []string                            `json:"pending_local_review_requests"`
 }
 
 func defaultQueueState() queueState {
@@ -1141,10 +1158,103 @@ func defaultQueueState() queueState {
 		legacyDeliveredToWaiter: map[string]bool{},
 		mutatingAdmissionOpen:   true,
 		liveWaiters:             map[string]int{},
+
+		claimedRequests:            map[string]struct{}{},
+		answeredWithoutAck:         map[string]struct{}{},
+		unconfirmedSendOrder:       map[string][][2]string{},
+		pendingLocalReviewRequests: map[string]struct{}{},
 	}
 }
 
 func defaultMutatingAdmission() bool { return true }
+
+// unavailableReply is what one serialized decision under the queue lock
+// does with a request whose daemon stopped collecting requests.
+type unavailableReply interface{ isUnavailableReply() }
+
+// unavailableReplyCompleted: the daemon completed the request before the
+// link was declared lost.
+type unavailableReplyCompleted struct{ result *core.SubagentToolResult }
+
+// unavailableReplyStillConnected: a daemon poll reconnected before the
+// queue lock was taken; keep waiting.
+type unavailableReplyStillConnected struct{}
+
+// unavailableReplyWithdrawn: no daemon could have executed the request; it
+// was removed from the queue.
+type unavailableReplyWithdrawn struct{ seconds uint64 }
+
+// unavailableReplyOutcomeUnknown: the daemon claimed the request before it
+// stopped; keep it queued.
+type unavailableReplyOutcomeUnknown struct{ seconds uint64 }
+
+func (unavailableReplyCompleted) isUnavailableReply()      {}
+func (unavailableReplyStillConnected) isUnavailableReply() {}
+func (unavailableReplyWithdrawn) isUnavailableReply()      {}
+func (unavailableReplyOutcomeUnknown) isUnavailableReply() {}
+
+// removeUnconfirmedSend drops a withdrawn or failed request from its
+// target's unconfirmed send order.
+func removeUnconfirmedSend(state *queueState, requestID string) {
+	for target, order := range state.unconfirmedSendOrder {
+		order = slices.DeleteFunc(order, func(send [2]string) bool { return send[0] == requestID })
+		if len(order) == 0 {
+			delete(state.unconfirmedSendOrder, target)
+		} else {
+			state.unconfirmedSendOrder[target] = order
+		}
+	}
+}
+
+// subagentsJSONMessage encodes a refusal's members in order, as serde_json's
+// json! does.
+func subagentsJSONMessage(members jsonvalue.Object) string {
+	message, err := jsonvalue.Marshal(members)
+	if err != nil {
+		panic(fmt.Sprintf("refusal message serializes: %v", err))
+	}
+	return string(message)
+}
+
+// daemonUnavailableResult is the refusal a caller reads when the daemon is
+// not collecting requests and the request was never claimed, so no side
+// effect can have happened.
+func daemonUnavailableResult(requestID, tool string, seconds uint64) *core.SubagentToolResult {
+	return &core.SubagentToolResult{
+		RequestID:     requestID,
+		CompletedAtMs: core.EpochMillis(),
+		IsError:       true,
+		Message: subagentsJSONMessage(jsonvalue.Object{
+			{Key: "status", Value: "daemon_unavailable"},
+			{Key: "accepted", Value: false},
+			{Key: "tool", Value: tool},
+			{Key: "daemon_disconnected_seconds", Value: seconds},
+			{Key: "will_notify_on_return", Value: true},
+			{Key: "error", Value: fmt.Sprintf("Mjolnir is not collecting this session's requests (for %ds), so %s was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.", seconds, tool)},
+		}),
+	}
+}
+
+// daemonUnavailableOutcomeUnknownResult is the answer for a request the
+// daemon claimed before it vanished. Its side effect may already have
+// happened, so it must not be retried blindly.
+func daemonUnavailableOutcomeUnknownResult(requestID, tool string, seconds uint64) *core.SubagentToolResult {
+	return &core.SubagentToolResult{
+		RequestID:     requestID,
+		CompletedAtMs: core.EpochMillis(),
+		IsError:       true,
+		Message: subagentsJSONMessage(jsonvalue.Object{
+			{Key: "status", Value: "daemon_unavailable_outcome_unknown"},
+			{Key: "accepted", Value: true},
+			{Key: "claimed", Value: true},
+			{Key: "request_id", Value: requestID},
+			{Key: "tool", Value: tool},
+			{Key: "daemon_disconnected_seconds", Value: seconds},
+			{Key: "will_notify_on_return", Value: true},
+			{Key: "error", Value: fmt.Sprintf("The Mjolnir daemon claimed this %s request before stopping collection, so its outcome is unknown. Do not retry a mutating call; wait for the daemon-return mailbox notification and then inspect state with list_agents.", tool)},
+		}),
+	}
+}
 
 // clone is Rust's derive(Clone): every map is copied.
 func (s *queueState) clone() queueState {
@@ -1159,7 +1269,22 @@ func (s *queueState) clone() queueState {
 		collections:             s.collections,
 		generation:              s.generation,
 		liveWaiters:             subagentsCloneMap(s.liveWaiters),
+
+		claimedRequests:            subagentsCloneMap(s.claimedRequests),
+		answeredWithoutAck:         subagentsCloneMap(s.answeredWithoutAck),
+		unconfirmedSendOrder:       subagentsCloneSendOrder(s.unconfirmedSendOrder),
+		pendingLocalReviewRequests: subagentsCloneMap(s.pendingLocalReviewRequests),
 	}
+}
+
+// subagentsCloneSendOrder copies the per-target send orders, each list its
+// own.
+func subagentsCloneSendOrder(orders map[string][][2]string) map[string][][2]string {
+	clone := make(map[string][][2]string, len(orders))
+	for target, order := range orders {
+		clone[target] = slices.Clone(order)
+	}
+	return clone
 }
 
 // subagentsCloneMap is maps.Clone that never returns nil, so the copy can
@@ -1180,6 +1305,14 @@ func (s queueState) MarshalJSON() ([]byte, error) {
 		CallerAcknowledged:    subagentsSortedSet(s.callerAcknowledged),
 		DaemonAcknowledged:    subagentsSortedSet(s.daemonAcknowledged),
 		MutatingAdmissionOpen: s.mutatingAdmissionOpen,
+
+		ClaimedRequests:            subagentsSortedSet(s.claimedRequests),
+		AnsweredWithoutAck:         subagentsSortedSet(s.answeredWithoutAck),
+		UnconfirmedSendOrder:       s.unconfirmedSendOrder,
+		PendingLocalReviewRequests: subagentsSortedSet(s.pendingLocalReviewRequests),
+	}
+	if wire.UnconfirmedSendOrder == nil {
+		wire.UnconfirmedSendOrder = map[string][][2]string{}
 	}
 	if wire.Requests == nil {
 		wire.Requests = map[string]core.SubagentToolRequest{}
@@ -1212,6 +1345,18 @@ func (s *queueState) UnmarshalJSON(data []byte) error {
 	}
 	maps.Copy(state.legacyDeliveredToWaiter, wire.LegacyDeliveredToWaiter)
 	state.mutatingAdmissionOpen = wire.MutatingAdmissionOpen
+	for _, id := range wire.ClaimedRequests {
+		state.claimedRequests[id] = struct{}{}
+	}
+	for _, id := range wire.AnsweredWithoutAck {
+		state.answeredWithoutAck[id] = struct{}{}
+	}
+	for target, order := range wire.UnconfirmedSendOrder {
+		state.unconfirmedSendOrder[target] = slices.Clone(order)
+	}
+	for _, id := range wire.PendingLocalReviewRequests {
+		state.pendingLocalReviewRequests[id] = struct{}{}
+	}
 	*s = state
 	return nil
 }
@@ -1284,6 +1429,9 @@ type SubagentEndpoint struct {
 	// generationWatch is the queue's generation, published by every write so
 	// a connection waiting for a change (`WaitForChange`) wakes.
 	generationWatch *core.Watch[uint64]
+	// presence is set by the worker startup once daemon connections are
+	// tracked. Tests that drive the queue directly leave it nil.
+	presence *DaemonPresence
 }
 
 // clone is Rust's derive(Clone): the copy shares the queue and its
@@ -1419,6 +1567,14 @@ func (e *SubagentEndpoint) registerWaiter(requestID string) *liveWaiter {
 }
 
 func (e *SubagentEndpoint) awaitResultRegistered(ctx context.Context, requestID string, deadline time.Time, waiter *liveWaiter) (*core.SubagentToolResult, error) {
+	result, _, err := e.awaitResultOrInterrupt(ctx, requestID, deadline, waiter, nil)
+	return result, err
+}
+
+// awaitResultOrInterrupt is awaitResultRegistered that also returns, with
+// interrupted set, once interrupt is closed: Rust's biased select! of the
+// wait and another future, so a result or expiry that is already there wins.
+func (e *SubagentEndpoint) awaitResultOrInterrupt(ctx context.Context, requestID string, deadline time.Time, waiter *liveWaiter, interrupt <-chan struct{}) (result *core.SubagentToolResult, interrupted bool, err error) {
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
@@ -1427,18 +1583,35 @@ func (e *SubagentEndpoint) awaitResultRegistered(ctx context.Context, requestID 
 		notified := e.completed.Changed()
 		result, err := e.cachedResult(requestID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if result != nil {
 			waiter.finish()
-			return result, nil
+			return result, false, nil
 		}
 		select {
 		case <-notified:
 		case <-timer.C:
-			return waiter.finishAndTakeResult(e)
+			result, err := waiter.finishAndTakeResult(e)
+			return result, false, err
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
+		case <-interrupt:
+			select {
+			case <-timer.C:
+				result, err := waiter.finishAndTakeResult(e)
+				return result, false, err
+			default:
+			}
+			result, err := e.cachedResult(requestID)
+			if err != nil {
+				return nil, false, err
+			}
+			if result != nil {
+				waiter.finish()
+				return result, false, nil
+			}
+			return nil, true, nil
 		}
 	}
 }
@@ -1556,6 +1729,103 @@ func (e *SubagentEndpoint) enqueueMarkedAtOrigin(request core.SubagentToolReques
 	return true, nil, mark, nil
 }
 
+// claimRequests durably records that the daemon claimed requestIDs before
+// executing them, and answers which ones are still in this worker's queue.
+//
+// The claim is persisted before the reply, so a worker restart cannot turn
+// a claimed request into an unclaimed one that is later withdrawn.
+func (e *SubagentEndpoint) claimRequests(requestIDs []string) ([]string, error) {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	state := &e.state.state
+	next := state.clone()
+	claimed := []string{}
+	for _, id := range requestIDs {
+		_, queued := next.requests[id]
+		_, already := next.claimedRequests[id]
+		if queued || already {
+			next.claimedRequests[id] = struct{}{}
+			claimed = append(claimed, id)
+		}
+	}
+	if !maps.Equal(next.claimedRequests, state.claimedRequests) {
+		if err := e.persist(&next); err != nil {
+			return nil, err
+		}
+		*state = next
+	}
+	return claimed, nil
+}
+
+// requestKnown reports whether this worker already holds the request
+// (queued or completed).
+func (e *SubagentEndpoint) requestKnown(requestID string) bool {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	_, queued := e.state.state.requests[requestID]
+	_, completed := e.state.state.completions[requestID]
+	return queued || completed
+}
+
+// answerUnavailable decides once, under the queue lock, who answers a
+// caller whose daemon stopped collecting requests.
+//
+// A completed request is returned as a normal result. An unclaimed request
+// is withdrawn atomically, because no side effect can have run. A claimed
+// request is answered as outcome-unknown and kept: the daemon may still
+// execute it, so its later completion must be able to retire the caller's
+// receipt without another acknowledgement.
+func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *DaemonPresence) (unavailableReply, error) {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	state := &e.state.state
+	if _, completed := state.completions[requestID]; completed {
+		result, err := e.readResult(state, requestID)
+		if err != nil {
+			return nil, err
+		}
+		if result == nil {
+			return nil, errors.New("a completed request has a durable reply")
+		}
+		return unavailableReplyCompleted{result: result}, nil
+	}
+	// The wait that woke this decision ran before this lock. A poll that
+	// started meanwhile owns the queue and has already proven the daemon is
+	// collecting, so wait again instead of withdrawing or guessing. Reading
+	// presence under the queue lock serializes this decision with the poll:
+	// a request visible to feed.Poll can never be withdrawn.
+	if !presence.isQueueUnavailableNow() {
+		return unavailableReplyStillConnected{}, nil
+	}
+	seconds := presence.queueUnavailableSeconds()
+	_, claimed := state.claimedRequests[requestID]
+	_, answered := state.answeredWithoutAck[requestID]
+	if claimed || answered {
+		if !answered {
+			next := state.clone()
+			next.answeredWithoutAck[requestID] = struct{}{}
+			if err := e.persist(&next); err != nil {
+				return nil, err
+			}
+			*state = next
+		}
+		// Claimed before the daemon stopped: keep it queued, and wake the
+		// agent with outcome-unknown guidance rather than "retry now".
+		presence.armUnknownOutcomeTool(tool)
+		return unavailableReplyOutcomeUnknown{seconds: seconds}, nil
+	}
+	next := state.clone()
+	delete(next.requests, requestID)
+	removeUnconfirmedSend(&next, requestID)
+	delete(next.pendingLocalReviewRequests, requestID)
+	if err := e.persist(&next); err != nil {
+		return nil, err
+	}
+	*state = next
+	presence.armBlockedTool(tool, true, false)
+	return unavailableReplyWithdrawn{seconds: seconds}, nil
+}
+
 // Complete records the daemon's result for a request; it reports whether a
 // live waiter in this worker receives it.
 func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (bool, error) {
@@ -1579,6 +1849,20 @@ func (e *SubagentEndpoint) storeResult(state *queueState, result core.SubagentTo
 	requestID := result.RequestID
 	next := state.clone()
 	delete(next.requests, requestID)
+	delete(next.claimedRequests, requestID)
+	delete(next.pendingLocalReviewRequests, requestID)
+	// A caller answered without an acknowledgement (an accelerated send or
+	// an outcome-unknown refusal) never returns to acknowledge the reply.
+	// Transfer that receipt now so the reply retires normally once the
+	// daemon acknowledges its page, instead of leaking into the 512-slot
+	// admission bound.
+	if _, answered := next.answeredWithoutAck[requestID]; answered {
+		delete(next.answeredWithoutAck, requestID)
+		next.callerAcknowledged[requestID] = struct{}{}
+	}
+	if result.IsError {
+		removeUnconfirmedSend(&next, requestID)
+	}
 	if err := e.writeResult(&result); err != nil {
 		return err
 	}
@@ -1674,11 +1958,12 @@ func (r *socketReply) UnmarshalJSON(data []byte) error {
 
 // subagentsServe binds the sub-agent socket in `root` and serves it until
 // the returned guard is released.
-func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind) (*SubagentEndpoint, *subagentSocketGuard, error) {
+func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, presence *DaemonPresence) (*SubagentEndpoint, *subagentSocketGuard, error) {
 	endpoint, err := SubagentEndpointOpen(root)
 	if err != nil {
 		return nil, nil, err
 	}
+	endpoint.presence = presence
 	// Preserve a closed gate if this worker restarts during Move recovery. A
 	// replacement worker explicitly reopens admission after it reconnects.
 	endpoint.relay = relay
@@ -1878,6 +2163,18 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 			return err
 		}
 	}
+	// Only a request this worker has not already seen can be refused before
+	// admission: a retry of an accepted request must still reach its queue.
+	toolName := core.SubagentToolActionToolName(request.Action)
+	if !endpoint.requestKnown(requestID) && endpoint.presence != nil {
+		if seconds, unavailable := endpoint.presence.checkOrArmQueueUnavailable(toolName); unavailable {
+			return subagentsWriteReply(ctx, stream, socketReply{
+				Accepted:               false,
+				AcknowledgmentRequired: false,
+				Result:                 daemonUnavailableResult(requestID, toolName, seconds),
+			})
+		}
+	}
 	capturedOrigin := request.OriginatingCommandID
 	request.OriginatingCommandID = nil
 	accepted, queued, mark, err := endpoint.enqueueMarkedAtOrigin(request, capturedOrigin)
@@ -1895,6 +2192,42 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 		result, acknowledgmentRequired = queued, true
 	case queuedInput != nil:
 		result = queuedInput
+	case endpoint.presence != nil:
+		// An unclaimed request is withdrawn only when the presence state
+		// machine says the daemon stopped collecting. A connected daemon
+		// with a busy lane keeps today's 110-second wait.
+		presence := endpoint.presence
+		for {
+			unavailable, stopWaiting := presence.whenUnavailable(ctx, presenceQueue)
+			awaited, interrupted, err := endpoint.awaitResultOrInterrupt(ctx, requestID, started.Add(deadlineBudget), waiter, unavailable)
+			stopWaiting()
+			if err != nil {
+				return err
+			}
+			if !interrupted {
+				result, acknowledgmentRequired = awaited, awaited != nil
+				break
+			}
+			reply, err := endpoint.answerUnavailable(requestID, toolName, presence)
+			if err != nil {
+				return err
+			}
+			if _, stillConnected := reply.(unavailableReplyStillConnected); stillConnected {
+				// A poll reconnected before the queue lock was taken; keep
+				// the ordinary wait.
+				continue
+			}
+			switch reply := reply.(type) {
+			case unavailableReplyCompleted:
+				result, acknowledgmentRequired = reply.result, true
+			case unavailableReplyWithdrawn:
+				accepted = false
+				result = daemonUnavailableResult(requestID, toolName, reply.seconds)
+			case unavailableReplyOutcomeUnknown:
+				result = daemonUnavailableOutcomeUnknownResult(requestID, toolName, reply.seconds)
+			}
+			break
+		}
 	default:
 		result, err = endpoint.awaitResultRegistered(ctx, requestID, started.Add(deadlineBudget), waiter)
 		if err != nil {
@@ -1911,7 +2244,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 		daemon = &contact
 	}
 	return subagentsWriteReply(ctx, stream, socketReply{
-		Accepted:               true,
+		Accepted:               accepted,
 		AcknowledgmentRequired: acknowledgmentRequired,
 		Result:                 result,
 		Daemon:                 daemon,

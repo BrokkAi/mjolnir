@@ -5,6 +5,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1173,4 +1175,22 @@ func MailboxDeliveryModeForCodexProvider(provider *CodexProvider) MailboxDeliver
 		return MailboxDeliveryModeTurnBoundary
 	}
 	return MailboxDeliveryModeToolBoundary
+}
+
+// MailboxCommandID is the relay command id that delivers the mailbox event
+// eventKey: "mailbox-" and the key's SHA-256 in lowercase hex.
+func MailboxCommandID(eventKey string) string {
+	digest := sha256.Sum256([]byte(eventKey))
+	return "mailbox-" + hex.EncodeToString(digest[:])
+}
+
+// ParentMessageEventKey is the mailbox event key of a parent's message to
+// its child.
+func ParentMessageEventKey(requestID string) string {
+	return "subagent-message-" + requestID
+}
+
+// SessionMessageEventKey is the mailbox event key of a session message.
+func SessionMessageEventKey(requestID string) string {
+	return "session-message-" + requestID
 }
