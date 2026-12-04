@@ -1003,7 +1003,8 @@ impl DurableRelay {
         self.antigravity_work.pending_turn_settle.is_some()
     }
 
-    #[cfg(test)]
+    // Read only by the Unix dispatcher's Antigravity tests.
+    #[cfg(all(test, unix))]
     pub(crate) fn antigravity_turn_saw_running(&self) -> bool {
         self.antigravity_work.harness_turn_saw_running
     }
