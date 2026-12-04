@@ -353,8 +353,12 @@ func LoadSubagent(childSessionID string) (*core.SubagentRecord, error) {
 		return nil, err
 	}
 	defer connection.Close()
+	return loadSubagentWith(connection, childSessionID)
+}
+
+func loadSubagentWith(connection Queryer, childSessionID string) (*core.SubagentRecord, error) {
 	var stored string
-	err = connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored)
+	err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

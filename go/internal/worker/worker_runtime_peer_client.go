@@ -221,13 +221,21 @@ func loadLocalPeer(root string) *localPeer {
 	return &localPeer{root: root, peer: peer, instanceID: *ownership.InstanceID}
 }
 
-// submitPeerMailboxTo submits event to target over its control.sock.
-func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.MailboxEvent, afterEventKeys []string) peerSubmitOutcome {
+// submitPeerMailboxWithCommit submits event to target, committing its
+// durable route first.
+//
+// beforeSubmit runs only after the target proved a compatible protocol and
+// before the first byte of the SubmitPeerMailbox frame is written. A caller
+// persists the mailbox-route commitment and delivery uncertainty there, so a
+// sender crash after the write cannot make the daemon choose a legacy prompt
+// route for the same request. A failure in the callback means nothing was
+// written and the caller must fall back.
+func submitPeerMailboxWithCommit(ctx context.Context, target *peerTarget, event *core.MailboxEvent, afterEventKeys []string, beforeSubmit func() error) (peerSubmitOutcome, error) {
 	socket := filepath.Join(target.root, peerControlSocket)
 	stream, err := connectPeer(ctx, socket)
 	if err != nil {
 		slog.Debug("colocated peer is not reachable", "error", err.Error(), "socket", socket)
-		return peerSubmitExplicitFallback{}
+		return peerSubmitExplicitFallback{}, nil
 	}
 	defer stream.Close()
 	// Rust drops the attempt at its await when its task is aborted.
@@ -247,25 +255,30 @@ func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.Ma
 	// Nothing of the submit frame has been written yet, so a failed hello is
 	// a clean fallback.
 	if writePeerFrame(stream, &hello) != nil {
-		return peerSubmitExplicitFallback{}
+		return peerSubmitExplicitFallback{}, nil
 	}
 	// A hello is a cheap in-memory answer, so the ordinary frame deadline
 	// covers it. Anything slower is treated as unreachable and safely falls
 	// back to the daemon route.
 	helloReply, err := readPeerReply(stream, reader, hello.RequestID, socketIODeadline)
 	if err != nil {
-		return peerSubmitExplicitFallback{}
+		return peerSubmitExplicitFallback{}, nil
 	}
 	ok, isOk := helloReply.Body.(core.RelayResponseBodyOk)
 	helloPayload, isHello := ok.Payload.(core.RelayResponsePayloadHello)
 	if !isOk || !isHello {
 		// An incompatible or failed hello happened before the submit frame:
 		// nothing was accepted, so the daemon route is safe.
-		return peerSubmitExplicitFallback{}
+		return peerSubmitExplicitFallback{}, nil
 	}
 	negotiated := helloPayload.Negotiated
 	if negotiated < core.RelayColocatedP2PProtocol || event.Body.MinimumRelayProtocol() > negotiated {
-		return peerSubmitExplicitFallback{}
+		return peerSubmitExplicitFallback{}, nil
+	}
+	// The target proved the compatible protocol. Persist the mailbox route
+	// and its delivery uncertainty before the frame can reach it.
+	if err := beforeSubmit(); err != nil {
+		return nil, err
 	}
 	submit := core.RelayRequestEnvelope{
 		RequestID:       commandID + "-submit",
@@ -281,25 +294,35 @@ func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.Ma
 	// write returned), so this is a lost ACK: only an idempotent resubmit of
 	// the same command ID can decide whether the target accepted it.
 	if writePeerFrame(stream, &submit) != nil {
-		return peerSubmitLostAck{}
+		return peerSubmitLostAck{}, nil
 	}
 	reply, err := readPeerReply(stream, reader, submit.RequestID, peerSubmitReadTimeout)
 	if err != nil {
-		return peerSubmitLostAck{}
+		return peerSubmitLostAck{}, nil
 	}
 	switch body := reply.Body.(type) {
 	case core.RelayResponseBodyOk:
 		if accepted, ok := body.Payload.(core.RelayResponsePayloadPeerMailboxAccepted); ok {
-			return peerSubmitAccepted{mailboxDelivery: accepted.MailboxDelivery}
+			return peerSubmitAccepted{mailboxDelivery: accepted.MailboxDelivery}, nil
 		}
 		// Anything else is a protocol anomaly after the frame was written:
 		// the target's decision is unknown, so it must be resubmitted rather
 		// than assumed refused.
-		return peerSubmitLostAck{}
+		return peerSubmitLostAck{}, nil
 	case core.RelayResponseBodyError:
-		return peerSubmitExplicitFallback{targetRefused: true}
+		return peerSubmitExplicitFallback{targetRefused: true}, nil
 	}
-	return peerSubmitLostAck{}
+	return peerSubmitLostAck{}, nil
+}
+
+// submitPeerMailboxTo submits event without an extra durable commitment
+// step.
+func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.MailboxEvent, afterEventKeys []string) peerSubmitOutcome {
+	outcome, err := submitPeerMailboxWithCommit(ctx, target, event, afterEventKeys, func() error { return nil })
+	if err != nil {
+		panic(fmt.Sprintf("a peer submit without a commit step cannot fail: %v", err))
+	}
+	return outcome
 }
 
 // submitPeerMailboxToParent submits an already-built event to this worker's

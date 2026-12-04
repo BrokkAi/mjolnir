@@ -3330,6 +3330,35 @@ func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *Rel
 	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(credentials), runtime, fatal)
 }
 
+// claimSubagentRequestsBody answers ClaimSubagentRequests from the same
+// serialized queue decision the socket handler uses. Kept separate so tests
+// exercise the exact mapping.
+func claimSubagentRequestsBody(endpoint *SubagentEndpoint, requestIDs []string) core.RelayResponseBody {
+	if endpoint == nil {
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: []string{}}}
+	}
+	claimed, err := endpoint.claimRequests(requestIDs)
+	var inFlight *claimRequestsPeerSendInFlight
+	switch {
+	case err == nil:
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{
+			Claimed:                claimed.claimed,
+			PeerAcceptedRequestIDs: claimed.peerAcceptedRequestIDs,
+		}}
+	case errors.As(err, &inFlight):
+		// A peer submission owns these IDs. Refusing as a retryable protocol
+		// error makes the dispatcher retry instead of retiring them as
+		// withdrawn.
+		return core.RelayResponseBodyError{Error: core.RelayProtocolError{
+			Code:      core.RelayErrorCodeInvalidState,
+			Message:   "sub-agent requests are being submitted to a colocated peer; retry the claim: " + strings.Join(inFlight.ids, ", "),
+			Retryable: true,
+		}}
+	default:
+		return compactionError(core.RelayErrorCodeInternal, "persist sub-agent claims: "+err.Error())
+	}
+}
+
 // daemonReturnNoticeText is the wake text for an armed incident.
 //
 // A call refused before execution is safe to retry; a call the daemon
@@ -4066,16 +4095,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestCompleted{}}
 						}
 					case core.RelayRequestClaimSubagentRequests:
-						if requestSubagents == nil {
-							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: []string{}}}
-							break
-						}
-						claimed, err := requestSubagents.claimRequests(request.RequestIDs)
-						if err != nil {
-							body = compactionError(core.RelayErrorCodeInternal, "persist sub-agent claims: "+err.Error())
-						} else {
-							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}}
-						}
+						body = claimSubagentRequestsBody(requestSubagents, request.RequestIDs)
 					case core.RelayRequestSetSubagentAdmission:
 						if requestSubagents == nil {
 							body = compactionError(core.RelayErrorCodeInvalidRequest, "this session has no Mjolnir sub-agent tools")

@@ -1875,11 +1875,20 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 	root := "mailbox-wake-12345678"
 	continuation := core.RestartContinuationID(root)
 	connection := dtOpen(t, path)
+	unansweredRoot := "mailbox-wake-87654321"
+	unansweredContinuation := core.RestartContinuationID(unansweredRoot)
+	unansweredEarlier2 := core.RestartContinuationID(unansweredContinuation)
+	unansweredEarlier3 := core.RestartContinuationID(unansweredEarlier2)
 	restarted := core.OutcomeReasonWorkerRestarted
 	for _, turn := range []core.MaterializedTurnOutcome{
 		mailboxTurn("ordinary-prompt", 2, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}),
 		mailboxTurn(root, 4, core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &restarted}),
 		mailboxTurn(continuation, 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		// The same root with two older attempts is still an unanswered
+		// turn: neither earlier attempt was interrupted or cancelled.
+		mailboxTurn(unansweredEarlier2, 7, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		mailboxTurn(unansweredEarlier3, 8, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		mailboxTurn(unansweredContinuation, 10, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
 	} {
 		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
 	}
@@ -1893,8 +1902,27 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 		},
 	}}
 	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+	mutation = core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"key-2"},
+			CarrierCommandID: unansweredRoot,
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          2,
+		},
+	}}
+	dtMust(applyProjectionEventTo(path, "session-1", 2, EventDigest(1), EventDigest(2), &mutation))
 	connection = dtOpen(t, path)
-	dtEqual(t, dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))[0].Status, core.ProjectedMailboxStatusUnknown)
+	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	status := func(key string) core.ProjectedMailboxStatus {
+		t.Helper()
+		index := slices.IndexFunc(deliveries, func(delivery ProjectedMailboxDelivery) bool { return delivery.EventKey == key })
+		if index < 0 {
+			t.Fatalf("no delivery %s", key)
+		}
+		return deliveries[index].Status
+	}
+	dtEqual(t, status("key"), core.ProjectedMailboxStatusUnknown)
+	dtEqual(t, status("key-2"), core.ProjectedMailboxStatusUnanswered)
 	view := dtMust(LoadChildReportView(connection, "session-1"))
 	if view == nil {
 		t.Fatal("no report")

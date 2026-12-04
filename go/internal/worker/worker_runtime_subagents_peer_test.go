@@ -6,13 +6,16 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -709,6 +712,202 @@ func TestReconnectedDaemonPreventsAStaleUnknownOutcome(t *testing.T) {
 	}
 }
 
+// The daemon's claim and the peer-send slot are one serialized decision:
+// while a peer submission owns an ID the claim is a retryable refusal, and
+// after it settles the claim returns the committed mailbox route
+// atomically.
+func TestClaimIsRefusedDuringAPeerSendAndReturnsTheRouteAfter(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	_, err = endpoint.enqueue(peerSendRequest("claimed-during-send", peerTestChildID, "keep going"))
+	subagentsMust(t, err)
+	send, ok := endpoint.localPeer.prepareSendMessage(peerTestChildID, "claimed-during-send", "keep going", 7)
+	if !ok {
+		t.Fatal("the child resolves")
+	}
+	reclaim, err := endpoint.reclaimPeerSend("claimed-during-send", &send)
+	subagentsMust(t, err)
+	if reclaim.claim != peerSendClaimAcquired || reclaim.guard == nil {
+		t.Fatalf("expected the peer slot: %+v", reclaim)
+	}
+	guard := reclaim.guard
+	subagentsMust(t, endpoint.commitPeerMailboxRoute("claimed-during-send"))
+
+	_, err = endpoint.claimRequests([]string{"claimed-during-send"})
+	var inFlight *claimRequestsPeerSendInFlight
+	if !errors.As(err, &inFlight) || !slices.Equal(inFlight.ids, []string{"claimed-during-send"}) {
+		t.Fatalf("%v", err)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if peerHas(state.claimedRequests, "claimed-during-send") {
+			t.Fatal("a refused claim must not mutate the queue")
+		}
+	})
+	body := claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"})
+	refusal, ok := body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatalf("expected a retryable refusal: %#v", body)
+	}
+	if refusal.Error.Code != core.RelayErrorCodeInvalidState || !refusal.Error.Retryable {
+		t.Fatalf("the dispatcher must retry the claim: %#v", refusal)
+	}
+	guard.release()
+
+	claims, err := endpoint.claimRequests([]string{"claimed-during-send"})
+	subagentsMust(t, err)
+	if !slices.Equal(claims.claimed, []string{"claimed-during-send"}) ||
+		!slices.Equal(claims.peerAcceptedRequestIDs, []string{"claimed-during-send"}) {
+		t.Fatalf("the committed route travels with the claim: %+v", claims)
+	}
+	body = claimSubagentRequestsBody(endpoint, []string{"claimed-during-send"})
+	ok2, isOk := body.(core.RelayResponseBodyOk)
+	payload, isClaimed := ok2.Payload.(core.RelayResponsePayloadSubagentRequestsClaimed)
+	if !isOk || !isClaimed {
+		t.Fatalf("expected an atomic claim reply: %#v", body)
+	}
+	if !slices.Equal(payload.Claimed, []string{"claimed-during-send"}) ||
+		!slices.Equal(payload.PeerAcceptedRequestIDs, []string{"claimed-during-send"}) {
+		t.Fatalf("%+v", payload)
+	}
+}
+
+// Once the daemon claimed a request, a retry never takes the peer slot or
+// submits over the peer socket.
+func TestDaemonClaimedRequestIsNotSubmittedOverThePeerSocket(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+	request := peerSendRequest("daemon-first", peerTestChildID, "keep going")
+	_, err = endpoint.enqueue(request)
+	subagentsMust(t, err)
+	claims, err := endpoint.claimRequests([]string{"daemon-first"})
+	subagentsMust(t, err)
+	if !slices.Equal(claims.claimed, []string{"daemon-first"}) {
+		t.Fatalf("%+v", claims)
+	}
+
+	reply := peerCall(t, endpoint, request)
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable_outcome_unknown" {
+		t.Fatalf("%v", payload)
+	}
+	peer.noAttempt(t)
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, queued := state.requests["daemon-first"]; peerHas(state.peerSendInFlight, "daemon-first") || !queued {
+			t.Fatalf("%+v", state)
+		}
+		for _, order := range state.unconfirmedSendOrder {
+			if slices.ContainsFunc(order, func(send [2]string) bool { return send[0] == "daemon-first" }) {
+				t.Fatal("a daemon-claimed request never joins the peer ordering")
+			}
+		}
+	})
+}
+
+// A sender crash after the target accepted the submit leaves the durable
+// route and uncertainty behind. After restart the daemon sees the mailbox
+// route, and an outage retry is outcome-unknown instead of a withdrawal.
+func TestACrashedSenderKeepsTheMailboxRouteAndNeverWithdraws(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeerOnce(t, pair.childRoot, peerTestChildID, peerStepAcceptThenDrop{})
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	_, err = endpoint.enqueue(peerSendRequest("crash-route", peerTestChildID, "keep going"))
+	subagentsMust(t, err)
+	send, ok := endpoint.localPeer.prepareSendMessage(peerTestChildID, "crash-route", "keep going", 7)
+	if !ok {
+		t.Fatal("the child resolves")
+	}
+	outcome, err := submitPeerMailboxWithCommit(t.Context(), &send.target, &send.event, nil,
+		func() error { return endpoint.commitPeerMailboxRoute("crash-route") })
+	subagentsMust(t, err)
+	if outcome != (peerSubmitLostAck{}) {
+		t.Fatalf("%#v", outcome)
+	}
+	peer.shutdown()
+
+	endpoint, err = SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	peerQueueState(endpoint, func(state *queueState) {
+		if len(state.peerAcceptedRequests) != 0 || len(state.peerSendInFlight) != 0 ||
+			!peerHas(state.peerMailboxRoutedRequests, "crash-route") || !peerHas(state.peerDeliveryUnconfirmed, "crash-route") {
+			t.Fatalf("%+v", state)
+		}
+	})
+	feed := defaultSubagentFeed()
+	page, err := feed.Poll(endpoint, nil)
+	subagentsMust(t, err)
+	if !slices.Equal(page.PeerAcceptedRequestIDs, []string{"crash-route"}) {
+		t.Fatalf("the committed mailbox route survives the crash: %v", page.PeerAcceptedRequestIDs)
+	}
+
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+	reply := peerCall(t, endpoint, peerSendRequest("crash-route", peerTestChildID, "keep going"))
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable_outcome_unknown" {
+		t.Fatalf("an unconfirmed delivery is never withdrawn: %v", reply)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, queued := state.requests["crash-route"]; !queued || !peerHas(state.peerMailboxRoutedRequests, "crash-route") {
+			t.Fatalf("%+v", state)
+		}
+	})
+
+	claims, err := endpoint.claimRequests([]string{"crash-route"})
+	subagentsMust(t, err)
+	if !slices.Equal(claims.claimed, []string{"crash-route"}) || !slices.Equal(claims.peerAcceptedRequestIDs, []string{"crash-route"}) {
+		t.Fatalf("%+v", claims)
+	}
+}
+
+// A waiter that finds the peer slot in flight must yield rather than spin
+// while the daemon is unavailable (Rust runs it on a single-threaded
+// runtime).
+func TestWaitingForTheDaemonYieldsWhileAPeerSendIsInFlight(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = openDaemonPresenceWithGrace(pair.parentRoot, 0)
+	_, err = endpoint.enqueue(peerSendRequest("peer-busy", peerTestChildID, "keep going"))
+	subagentsMust(t, err)
+	subagentsMust(t, endpoint.commitPeerMailboxRoute("peer-busy"))
+	send, ok := endpoint.localPeer.prepareSendMessage(peerTestChildID, "peer-busy", "keep going", 7)
+	if !ok {
+		t.Fatal("the child resolves")
+	}
+	reclaim, err := endpoint.reclaimPeerSend("peer-busy", &send)
+	subagentsMust(t, err)
+	if reclaim.claim != peerSendClaimAcquired {
+		t.Fatalf("expected the peer slot: %+v", reclaim)
+	}
+	guard := reclaim.guard
+	waiter := endpoint.registerWaiter("peer-busy")
+	defer waiter.finish()
+	var yielded atomic.Bool
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		yielded.Store(true)
+	}()
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		guard.release()
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	reply, err := endpoint.waitForDaemonResult(ctx, "peer-busy", "send_message", deadline, waiter)
+	if err != nil {
+		t.Fatalf("the waiter must not starve the runtime: %v", err)
+	}
+	if !yielded.Load() {
+		t.Fatal("another task must run while the peer slot is in flight")
+	}
+	if reply.result == nil || !reply.result.IsError {
+		t.Fatalf("an unconfirmed delivery must not be withdrawn: %+v", reply)
+	}
+}
+
 // Cross-instance roots, short prefixes, reviewers, oracles, and
 // older-protocol siblings all fall through to the daemon. With the daemon
 // already unavailable they fail fast and cleanly.
@@ -812,10 +1011,10 @@ func TestDaemonCatchUpCompletesAnAcceleratedSendWithoutAReceiptLeak(t *testing.T
 		t.Fatal(attempt.eventKey)
 	}
 
-	claimed, err := endpoint.claimRequests([]string{"request-8"})
+	claims, err := endpoint.claimRequests([]string{"request-8"})
 	subagentsMust(t, err)
-	if !slices.Equal(claimed, []string{"request-8"}) {
-		t.Fatalf("%v", claimed)
+	if !slices.Equal(claims.claimed, []string{"request-8"}) {
+		t.Fatalf("%+v", claims)
 	}
 	_, err = endpoint.Complete(subagentsTestDone("request-8"))
 	subagentsMust(t, err)
@@ -837,6 +1036,116 @@ func TestDaemonCatchUpCompletesAnAcceleratedSendWithoutAReceiptLeak(t *testing.T
 	deliverEventToTarget(t, endpoint, peer, "request-8", "keep going")
 	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{"subagent-message-request-8"}) {
 		t.Fatalf("%v", keys)
+	}
+}
+
+// Reusing a request ID that already names another queued operation stays
+// bound to the original queued target/action and never delivers to a
+// different sibling.
+func TestRepeatedRequestIDStaysBoundToOriginalQueuedTarget(t *testing.T) {
+	const childBID = "11111111111111111111111111111111"
+	pair := newWorkerPair(t, peerTestInstance)
+	childBRoot := filepath.Join(filepath.Dir(pair.parentRoot), childBID)
+	parent := peerTestParentID
+	worker := core.SubagentKindWorker
+	writeWorkerIdentity(t, childBRoot, childBID, &parent, &worker, false, peerTestInstance)
+
+	peerA := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	peerB := spawnTestPeer(t, childBRoot, childBID)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+
+	// Case 1: an already-queued send to child A, retried with the same
+	// request ID pointing at child B, must deliver only to child A.
+	_, err = endpoint.enqueue(peerSendRequest("shared-id", peerTestChildID, "for child A"))
+	subagentsMust(t, err)
+	reply := peerCall(t, endpoint, peerSendRequest("shared-id", childBID, "for child B"))
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "accepted" || payload["child_session_id"] != peerTestChildID {
+		t.Fatalf("%v", payload)
+	}
+	if keys := peerA.undelivered(); !reflect.DeepEqual(keys, []string{"subagent-message-shared-id"}) {
+		t.Fatalf("%v", keys)
+	}
+	if keys := peerB.undelivered(); len(keys) != 0 {
+		t.Fatalf("child B must never receive an event for a request ID bound to child A: %v", keys)
+	}
+
+	// Case 2: an already-queued non-send operation (ListAgents), retried
+	// with a send targeting child B, must stay bound to the original
+	// daemon-only operation and never contact child B.
+	_, err = endpoint.enqueue(core.SubagentToolRequest{RequestID: "list-id", CreatedAtMs: 7, Action: core.SubagentToolActionListAgents{}})
+	subagentsMust(t, err)
+	served, client := subagentsStartCall(t, endpoint, peerSendRequest("list-id", childBID, "must not deliver"))
+	_, err = endpoint.Complete(subagentsTestDone("list-id"))
+	subagentsMust(t, err)
+	listReply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if subagentsGet(listReply, "result", "message") != "done" {
+		t.Fatalf("%v", listReply)
+	}
+	if keys := peerB.undelivered(); len(keys) != 0 {
+		t.Fatalf("child B must never receive an event for a request ID bound to ListAgents: %v", keys)
+	}
+}
+
+// When one caller withdraws a request during an outage, a concurrent waiter
+// that had seen the peer slot busy must observe the withdrawal instead of
+// reclaiming and delivering the withdrawn send.
+func TestWithdrawnSendIsNeverReclaimedByAConcurrentWaiter(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+
+	request := peerSendRequest("withdrawn-race", peerTestChildID, "do not deliver after withdraw")
+	prepared := endpoint.preparePeerSend(&request)
+	if prepared == nil {
+		t.Fatal("the child resolves")
+	}
+	// Simulate caller 1 having enqueued and acquired the peer slot, while
+	// caller 2 queues behind it in runPeerSend (Busy).
+	accepted, cached, _, plan1, err := endpoint.enqueueMarkedAtOriginWith(request, nil, prepared)
+	subagentsMust(t, err)
+	if !accepted || cached != nil || plan1 == nil || plan1.guard == nil {
+		t.Fatalf("caller 1 owns the slot: %v %v %+v", accepted, cached, plan1)
+	}
+	guard1 := plan1.guard
+
+	served2, client2 := subagentsStartCall(t, endpoint, request)
+	// Let caller 2 reach waitForPeerSendRelease before caller 1 withdraws the
+	// request (Rust yields ten times).
+	time.Sleep(100 * time.Millisecond)
+
+	// Caller 1 fell back before writing, released its guard, and withdrew
+	// the request during the outage. Rust's single-threaded test runs the
+	// release and the withdrawal with no await between them, so caller 2
+	// cannot reclaim in between; the Go test gives the release's wake-up
+	// only after the withdrawal, by clearing the slot first and releasing
+	// (which then only notifies) afterwards.
+	endpoint.state.mu.Lock()
+	delete(endpoint.state.state.peerSendInFlight, "withdrawn-race")
+	endpoint.state.mu.Unlock()
+	withdrawn, err := endpoint.answerUnavailable("withdrawn-race", "send_message", endpoint.presence)
+	subagentsMust(t, err)
+	if _, ok := withdrawn.(unavailableReplyWithdrawn); !ok {
+		t.Fatalf("%#v", withdrawn)
+	}
+	guard1.release()
+
+	// Even if the peer comes online immediately after withdrawal, caller 2
+	// must see Withdrawn and never deliver the message.
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	reply2 := subagentsReadReply(t, client2, nil)
+	subagentsJoin(t, served2)
+	if reply2["accepted"] != false {
+		t.Fatalf("%v", reply2)
+	}
+	if payload := subagentsRefusalPayload(t, reply2); payload["status"] != "daemon_unavailable" {
+		t.Fatalf("%v", reply2)
+	}
+	if keys := peer.undelivered(); len(keys) != 0 {
+		t.Fatalf("a withdrawn send must never be delivered after a caller was told it was safe to retry: %v", keys)
 	}
 }
 

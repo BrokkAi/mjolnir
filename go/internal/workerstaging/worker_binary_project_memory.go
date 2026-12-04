@@ -135,6 +135,15 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 	// Rust's as_nanos since the epoch; a clock before the epoch reads 0.
 	nonce := max(time.Now().UnixNano(), 0)
 	stagingName := fmt.Sprintf(".memory-seed-stage-%d-%d-%d", os.Getpid(), counter, nonce)
+	// Target-side flock(LOCK_EX) on .memory-seed.lock serializes the sweep,
+	// extraction, and publication. The local worker_lifecycle owner does not
+	// cover a cancelled or disconnected SSH command that is still finishing
+	// on the target: a retry could otherwise sweep the previous shell's
+	// staging directory, then fail its own mv after rm -rf, or remove the
+	// retry's newly installed seed. The lock lives on fd 9 for the whole
+	// script, so the kernel releases it when the shell (and any inherited
+	// tar) exits, even after SIGKILL. Never unlink the lock file: a new inode
+	// would no longer exclude an overlapping holder.
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
 		"sh",
 		"-c",
@@ -145,6 +154,22 @@ case "$1" in
     *) parent=. ;;
 esac
 mkdir -p -- "$parent"
+lock="${parent%/}/.memory-seed.lock"
+exec 9>>"$lock"
+if command -v flock >/dev/null 2>&1; then
+    flock -x 9 </dev/null
+elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -e 'open(my $f, ">>&=", 9) or die $!; flock($f, LOCK_EX) or die $!' </dev/null
+elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' </dev/null
+else
+    echo "install_memory_seed requires flock, perl, or python3 to serialize target staging" >&2
+    exit 1
+fi
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    [ -e "$stale" ] || [ -L "$stale" ] || continue
+    rm -rf -- "$stale"
+done
 tmp="${parent%/}/$2"
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT

@@ -83,12 +83,20 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 		state.collections.last = &now
 		generation := state.generation
 		f.pendingGeneration = &generation
-		// A peer-accepted request keeps its mailbox route until the daemon
+		// A peer-routed request keeps its mailbox route until the daemon
 		// completes it, so publish it with every page, including an
 		// unchanged one: generation bumped when it was accepted, and the
-		// daemon may reconnect only after that page was acknowledged.
-		for _, id := range slices.Sorted(maps.Keys(state.peerAcceptedRequests)) {
-			if _, queued := state.requests[id]; queued {
+		// daemon may reconnect only after that page was acknowledged. A
+		// brand-new in-flight peer send is hidden until its guard settles,
+		// so the daemon cannot claim it with a stale route.
+		routed := map[string]struct{}{}
+		maps.Copy(routed, state.peerAcceptedRequests)
+		maps.Copy(routed, state.peerMailboxRoutedRequests)
+		for _, id := range slices.Sorted(maps.Keys(routed)) {
+			_, queued := state.requests[id]
+			_, inFlight := state.peerSendInFlight[id]
+			_, known := f.known[id]
+			if queued && (!inFlight || known) {
 				peerAcceptedRequestIDs = append(peerAcceptedRequestIDs, id)
 			}
 		}
@@ -101,6 +109,13 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 			return page, nil
 		}
 		for _, request := range state.requests {
+			_, inFlight := state.peerSendInFlight[request.RequestID]
+			if _, known := f.known[request.RequestID]; inFlight && !known {
+				// Hide a brand-new peer submission until its durable route
+				// commitment settles; the guard's generation bump
+				// republishes it.
+				continue
+			}
 			current[request.RequestID] = core.SubagentQueueChangeRequest{Request: request}
 		}
 		for _, receipt := range state.completions {
