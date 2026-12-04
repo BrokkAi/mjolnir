@@ -577,8 +577,8 @@ async fn run_session_actor_inner(
         );
         if let Some(connection) = connection.as_mut() {
             memory_pending |= std::mem::take(&mut connection.memory_sync_trigger);
-            if let Some(trigger) = connection.live_sync_trigger.take()
-                && final_pending.is_empty()
+            if final_pending.is_empty()
+                && let Some(trigger) = connection.live_sync_trigger.take()
             {
                 live_pending = Some(trigger);
             }

@@ -2697,7 +2697,7 @@ impl Controller {
         if let Some(intent) = crate::database::load_suspend_generation(session_id)? {
             let (mut generation, history_only) = match intent {
                 crate::database::SuspendGeneration::Published { generation, history_only } => (generation, history_only),
-                crate::database::SuspendGeneration::Pending { .. } => {
+                crate::database::SuspendGeneration::Pending { history_only } => {
                     // A dropped final-sync waiter does not cancel its owner's run.
                     // Wait for that owner before restarting the retained worker.
                     let _sync_exclusion = manager.hold_live_sync(session_id).await?;
@@ -2737,6 +2737,12 @@ impl Controller {
                         return Err(self.restart_after_refused_origin_delta(
                             admission, session_id, executor, Some(manager), &attempt, &previous, error,
                         ).await.context(LifecycleFailureReason::SuspendPending));
+                    }
+                    if history_only {
+                        attempt.start_worker(
+                            self, admission, session_id, &cleanup, Some(manager),
+                            WorkerRunMode::Harness, true, false,
+                        ).await?.release();
                     }
                     if attempt.accepted() {
                         attempt.clear_after_restart(executor)
@@ -2803,6 +2809,12 @@ impl Controller {
                     return Err(self.restart_after_refused_origin_delta(
                         admission, session_id, executor, Some(manager), &attempt, &previous, error,
                     ).await);
+                }
+                if history_only {
+                    attempt.start_worker(
+                        self, admission, session_id, executor, Some(manager),
+                        WorkerRunMode::Harness, true, false,
+                    ).await?.release();
                 }
                 if attempt.accepted() {
                     attempt.clear_after_restart(executor)

@@ -7541,7 +7541,18 @@ while True:
     let (updates, _updates_rx) = coalesced_update_channel();
     updates
         .sync_repositories
-        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .set(std::sync::Arc::new({
+            let repo = repo.clone();
+            move |_| {
+                Ok(vec![mj_core::relay::SyncRepository {
+                    id: "primary".into(),
+                    checkout: repo.clone(),
+                    primary: true,
+                    origin_override: None,
+                    cutoff: None,
+                }])
+            }
+        }))
         .ok()
         .unwrap();
     let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
@@ -7651,6 +7662,28 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "survives-attach");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let record = crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap();
+            if record.generation > receipt.generation {
+                let manifest: mj_checkpoint::mirror::Manifest =
+                    serde_json::from_str(&record.manifest_json).unwrap();
+                assert_eq!(manifest.trigger, "attach");
+                assert!(
+                    manifest
+                        .files
+                        .iter()
+                        .any(|file| file.path == "git/primary/pack")
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let (projection, _) = crate::database::load_materialized_actor_projection(SESSION_ID)
         .unwrap()
         .unwrap();
@@ -7702,6 +7735,77 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&current.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "empty-selection");
+    // A history-only final generation followed by a retained worker reattach
+    // must be replaced by the ordinary attach sync with Git included.
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "history-only",
+            history_only: true,
+            repositories: Some(vec![]),
+            reply,
+        })
+        .await
+        .unwrap();
+    let history = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let native: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert!(native.history_only);
+    assert!(
+        native
+            .files
+            .iter()
+            .all(|file| !file.path.starts_with("git/"))
+    );
+    let hold = actor_slot.checkpoint().await;
+    let (lease_reply, lease_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Lease {
+            admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
+            returns: returns.clone(),
+            idle_replacement: None,
+            reply: lease_reply,
+        })
+        .await
+        .unwrap();
+    let mut lease = lease_response.await.unwrap().unwrap();
+    lease.replace_connection(
+        crate::session_manager::StandaloneSession::connect(&target)
+            .await
+            .unwrap(),
+    );
+    lease.release();
+    drop(hold);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let record = crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap();
+            if record.generation > history.generation {
+                let manifest: mj_checkpoint::mirror::Manifest =
+                    serde_json::from_str(&record.manifest_json).unwrap();
+                assert_eq!(manifest.trigger, "attach");
+                assert!(!manifest.history_only);
+                assert!(
+                    manifest
+                        .files
+                        .iter()
+                        .any(|file| file.path == "git/primary/pack")
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     retirement.send(true).unwrap();
     actor.await.unwrap();
     daemon.abort();
