@@ -173,6 +173,81 @@ type TranscriptMutationRemove struct{ StableID string }
 func (TranscriptMutationUpsert) isTranscriptMutation() {}
 func (TranscriptMutationRemove) isTranscriptMutation() {}
 
+// ProjectedMailboxPath is how a mailbox event reached the agent: mailbox
+// delivery facts derived from the relay journal.
+type ProjectedMailboxPath int
+
+const (
+	ProjectedMailboxPathWake ProjectedMailboxPath = iota
+	ProjectedMailboxPathPrompt
+	ProjectedMailboxPathToolHook
+	ProjectedMailboxPathSteering
+)
+
+// ProjectedMailboxStatus is a mailbox event's delivery and response state,
+// serialized in snake_case as serde does.
+type ProjectedMailboxStatus string
+
+const (
+	ProjectedMailboxStatusQueued       ProjectedMailboxStatus = "queued"
+	ProjectedMailboxStatusAccepted     ProjectedMailboxStatus = "accepted"
+	ProjectedMailboxStatusSent         ProjectedMailboxStatus = "sent"
+	ProjectedMailboxStatusAcknowledged ProjectedMailboxStatus = "acknowledged"
+	ProjectedMailboxStatusUnanswered   ProjectedMailboxStatus = "unanswered"
+	ProjectedMailboxStatusFailed       ProjectedMailboxStatus = "failed"
+	ProjectedMailboxStatusUnknown      ProjectedMailboxStatus = "unknown"
+)
+
+func (s *ProjectedMailboxStatus) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	switch status := ProjectedMailboxStatus(text); status {
+	case ProjectedMailboxStatusQueued, ProjectedMailboxStatusAccepted, ProjectedMailboxStatusSent,
+		ProjectedMailboxStatusAcknowledged, ProjectedMailboxStatusUnanswered, ProjectedMailboxStatusFailed,
+		ProjectedMailboxStatusUnknown:
+		*s = status
+		return nil
+	}
+	return fmt.Errorf("unknown variant `%s`, expected one of `queued`, `accepted`, `sent`, `acknowledged`, `unanswered`, `failed`, `unknown`", text)
+}
+
+// MaterializedMailboxDeliveryEvent is one mailbox delivery fact a relay
+// event establishes.
+type MaterializedMailboxDeliveryEvent interface {
+	isMaterializedMailboxDeliveryEvent()
+}
+
+// MaterializedMailboxDeliveryEventAccepted: the worker accepted the event.
+type MaterializedMailboxDeliveryEventAccepted struct {
+	EventKey        string
+	SenderSessionID *string
+	FromParent      bool
+	Ordinal         uint64
+}
+
+// MaterializedMailboxDeliveryEventClaimedByCommand: a wake or prompt
+// command carries the events to the agent.
+type MaterializedMailboxDeliveryEventClaimedByCommand struct {
+	EventKeys        []string
+	CarrierCommandID string
+	Path             ProjectedMailboxPath
+	Ordinal          uint64
+}
+
+// MaterializedMailboxDeliveryEventExplicitlyAcknowledged: a tool hook or
+// steering delivered the events inside a running turn.
+type MaterializedMailboxDeliveryEventExplicitlyAcknowledged struct {
+	EventKeys []string
+	Path      ProjectedMailboxPath
+	Ordinal   uint64
+}
+
+func (MaterializedMailboxDeliveryEventAccepted) isMaterializedMailboxDeliveryEvent()               {}
+func (MaterializedMailboxDeliveryEventClaimedByCommand) isMaterializedMailboxDeliveryEvent()       {}
+func (MaterializedMailboxDeliveryEventExplicitlyAcknowledged) isMaterializedMailboxDeliveryEvent() {}
+
 // MaterializedConfigResult is one entry of
 // MaterializedSessionMutation.ConfigResults: Rust's (String, Option<String>).
 type MaterializedConfigResult struct {
@@ -184,7 +259,8 @@ type MaterializedConfigResult struct {
 // nil leaves a scalar untouched; the double pointer on SessionTitle permits
 // explicitly clearing it.
 type MaterializedSessionMutation struct {
-	NativeAgent *RelayEvent
+	NativeAgent       *RelayEvent
+	MailboxDeliveries []MaterializedMailboxDeliveryEvent
 	// LastActivityAtMs is the relay receipt time for this event. Persistence
 	// and the actor cache both take a monotonic maximum so removing detail
 	// rows cannot move activity backwards.

@@ -63,7 +63,9 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
                     SELECT 'draft',workspace_id,'retry','terminal','now','unsent'
                     FROM session_contexts WHERE session_id='retry';
                  INSERT INTO session_turn_usage VALUES ('retry','usage',2,1,'{}');
-                 INSERT INTO session_provider_cost VALUES ('retry','{}');`)
+                 INSERT INTO session_provider_cost VALUES ('retry','{}');
+                 INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,accepted_ordinal,claimed_ordinal,updated_at_ms)
+                    VALUES ('retry','mail','sender',0,'wake','old-wake',40,41,7);`)
 		return struct{}{}, err
 	}); err != nil {
 		t.Fatal(err)
@@ -85,7 +87,6 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connection.Close()
 	var cleared bool
 	if err := connection.QueryRow(`SELECT session_title IS NULL AND last_activity_at_ms IS NULL
                     AND input_required_event_frontier=0 AND operator_away_event_frontier=0
@@ -105,6 +106,7 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
 		{"worker_restart_intents", 0},
 		{"startup_steps", 1},
 		{"mailbox_outbox", 1},
+		{"mailbox_delivery_state", 1},
 		{"detached_drafts", 1},
 		{"session_turn_usage", 1},
 		{"session_provider_cost", 1},
@@ -117,6 +119,30 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
 			t.Fatalf("%s: %d rows, want %d", table.name, count, table.expected)
 		}
 	}
+	connection.Close()
+	claim := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"mail"},
+			CarrierCommandID: "new-wake",
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          1,
+		},
+	}}
+	if _, err := ApplyProjectionEvent("retry", 1, core.RelayEventGenesisDigest, EventDigest(1), &claim); err != nil {
+		t.Fatal(err)
+	}
+	connection, err = openReader(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var carrier string
+	if err := connection.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id='retry' AND event_key='mail'").Scan(&carrier); err != nil {
+		t.Fatal(err)
+	}
+	if carrier != "new-wake" {
+		t.Fatalf("carrier = %q", carrier)
+	}
+	connection.Close()
 	reset, err := LoadSessionRecord("retry")
 	if err != nil {
 		t.Fatal(err)

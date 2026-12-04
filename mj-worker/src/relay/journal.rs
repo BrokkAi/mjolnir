@@ -31,9 +31,8 @@ use mj_core::clock::epoch_millis;
 use super::snapshot::validate_relay_event;
 use super::snapshot::{
     RELAY_EVENT_FORMAT_V2, RelayCommand, RelayCommandOutcome, RelayDispatchState, RelayEvent,
-    RelayObservation, RelaySnapshot, apply_relay_event, clamp_observation, ensure_byte_budget,
-    ensure_serialized_budget, observation_changes_state, relay_event_digest,
-    validate_relay_event_self,
+    RelayObservation, RelaySnapshot, clamp_observation, ensure_byte_budget,
+    ensure_serialized_budget, relay_event_digest, validate_relay_digest, validate_relay_event_self,
 };
 use super::{
     DurableRelay, RELAY_EVENT_BYTE_BUDGET, RELAY_EVENT_ENVELOPE_RESERVE, RELAY_HOT_EVENT_CAPACITY,
@@ -459,6 +458,7 @@ impl DurableRelay {
                 "steering is leased to a tool hook"
             );
         }
+        validate_relay_digest(&self.snapshot.latest_digest, "relay latest digest")?;
         let ordinal = self
             .snapshot
             .latest_ordinal
@@ -490,12 +490,17 @@ impl DurableRelay {
         };
         let encoded = serde_json::to_vec(&event).context("serialize relay event")?;
         ensure_byte_budget(encoded.len(), RELAY_EVENT_BYTE_BUDGET, "relay event")?;
-        let stage_snapshot = self.stages_snapshot(&event.observation);
-        let start = std::time::Instant::now();
-        let mut next_snapshot = self.snapshot.clone();
-        apply_relay_event(&mut next_snapshot, &event)?;
-        self.timing.stage_clone_us += start.elapsed().as_micros();
-        if stage_snapshot {
+        let next_snapshot = if let Some(stateful) = event.observation.stateful() {
+            let start = std::time::Instant::now();
+            let mut next_snapshot = self.snapshot.clone();
+            next_snapshot.apply_stateful_observation(
+                stateful,
+                event.ordinal,
+                event.recorded_at_ms,
+                &event.digest,
+            )?;
+            next_snapshot.advance_frontier(event.ordinal, event.digest.clone());
+            self.timing.stage_clone_us += start.elapsed().as_micros();
             let start = std::time::Instant::now();
             ensure_serialized_budget(
                 &next_snapshot.operational_state(),
@@ -503,16 +508,45 @@ impl DurableRelay {
                 "relay operational state",
             )?;
             self.timing.budget_serialize_us += start.elapsed().as_micros();
-        }
-        let start = std::time::Instant::now();
-        self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
-        self.timing.journal_sync_us += start.elapsed().as_micros();
-        self.timing.journal_appends += 1;
-        if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
-        {
-            self.timing.agent_message_chunk_appends += 1;
-        }
-        mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            let start = std::time::Instant::now();
+            self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
+            {
+                self.timing.agent_message_chunk_appends += 1;
+            }
+            mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            Some(next_snapshot)
+        } else {
+            debug_assert!(!hook_ack);
+            #[cfg(test)]
+            if self.stage_snapshot_every_append {
+                let start = std::time::Instant::now();
+                ensure_serialized_budget(
+                    &self.snapshot.operational_state(),
+                    RELAY_STATE_BYTE_BUDGET,
+                    "relay operational state",
+                )?;
+                self.timing.budget_serialize_us += start.elapsed().as_micros();
+            }
+            let previous_ordinal = self.snapshot.latest_ordinal;
+            let previous_digest = self.snapshot.latest_digest.clone();
+            self.snapshot
+                .advance_frontier(event.ordinal, event.digest.clone());
+            let start = std::time::Instant::now();
+            self.commit_frontier_image(&event)?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if let Err(error) =
+                mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")
+            {
+                self.snapshot
+                    .advance_frontier(previous_ordinal, previous_digest);
+                return Err(error);
+            }
+            None
+        };
 
         // A delivered steer terminalizes its queued prompt. Capture the summary
         // before publishing the snapshot that drops terminal execution bodies.
@@ -536,8 +570,10 @@ impl DurableRelay {
         }
         let previous_native_session_id = self.snapshot.native_session_id.clone();
         let previous_assessment = self.snapshot.assessment.clone();
-        self.retire_tools_at_boundary(&next_snapshot, &event.observation);
-        self.snapshot = next_snapshot;
+        if let Some(next_snapshot) = next_snapshot {
+            self.retire_tools_at_boundary(&next_snapshot, &event.observation);
+            self.snapshot = next_snapshot;
+        }
         if hook_ack {
             self.active_hook_lease = None;
         }
@@ -762,13 +798,49 @@ impl DurableRelay {
         }
     }
 
-    /// Whether appending this observation has to stage and persist a snapshot.
-    fn stages_snapshot(&self, observation: &RelayObservation) -> bool {
-        #[cfg(test)]
-        if self.stage_snapshot_every_append {
-            return true;
+    fn prune_for_commit(working: &mut RelaySnapshot, through: Option<u64>) {
+        if let Some(through) = through {
+            for command_id in Self::prunable_command_ids(working, through) {
+                working.handled_commands.remove(&command_id);
+                working.dispatches.remove(&command_id);
+            }
         }
-        observation_changes_state(observation)
+    }
+
+    fn finish_image_commit(
+        &mut self,
+        result: std::result::Result<u64, db::RelayCommitError>,
+        through: Option<u64>,
+        acknowledged_through: u64,
+        acknowledged_digest: String,
+        restore_on_fatal: bool,
+    ) -> Result<()> {
+        match result {
+            Ok(_) => {
+                self.durable_acknowledged_through = acknowledged_through;
+                self.acknowledgement_gc_pending = false;
+                if let Some(through) = through {
+                    self.hot_events.retain(|event| event.ordinal > through);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(error, db::RelayCommitError::WriteRolledBack(_)) || restore_on_fatal {
+                    self.snapshot = (*self.db.committed_snapshot()).clone();
+                    if acknowledged_through > self.snapshot.acknowledged_through {
+                        self.snapshot.acknowledged_through = acknowledged_through;
+                        self.snapshot.acknowledged_digest = acknowledged_digest;
+                    }
+                }
+                match error {
+                    db::RelayCommitError::WriteRolledBack(error) => Err(error),
+                    db::RelayCommitError::FsyncFatal(error) => {
+                        self.fatal_sync_error = Some(format!("{error:#}"));
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 
     fn commit_image(&mut self, working: &mut RelaySnapshot, events: &[RelayEvent]) -> Result<()> {
@@ -778,36 +850,39 @@ impl DurableRelay {
         let through = (self.acknowledgement_gc_pending
             || working.acknowledged_through > self.durable_acknowledged_through)
             .then(|| working.retained_through());
-        if let Some(through) = through {
-            for command_id in Self::prunable_command_ids(working, through) {
-                working.handled_commands.remove(&command_id);
-                working.dispatches.remove(&command_id);
-            }
+        Self::prune_for_commit(working, through);
+        let result = self.db.commit_batch(working, events, through);
+        self.finish_image_commit(
+            result,
+            through,
+            self.snapshot.acknowledged_through,
+            self.snapshot.acknowledged_digest.clone(),
+            false,
+        )?;
+        self.durable_acknowledged_through = working.acknowledged_through;
+        Ok(())
+    }
+
+    fn commit_frontier_image(&mut self, event: &RelayEvent) -> Result<()> {
+        if let Some(failure) = &self.fatal_sync_error {
+            bail!("relay writes disabled after sync failure: {failure}");
         }
-        match self.db.commit_batch(working, events, through) {
-            Ok(_) => {
-                self.durable_acknowledged_through = working.acknowledged_through;
-                self.acknowledgement_gc_pending = false;
-                if let Some(through) = through {
-                    self.hot_events.retain(|event| event.ordinal > through);
-                }
-                Ok(())
-            }
-            Err(db::RelayCommitError::WriteRolledBack(error)) => {
-                let acknowledged_through = self.snapshot.acknowledged_through;
-                let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
-                self.snapshot = (*self.db.committed_snapshot()).clone();
-                if acknowledged_through > self.snapshot.acknowledged_through {
-                    self.snapshot.acknowledged_through = acknowledged_through;
-                    self.snapshot.acknowledged_digest = acknowledged_digest;
-                }
-                Err(error)
-            }
-            Err(db::RelayCommitError::FsyncFatal(error)) => {
-                self.fatal_sync_error = Some(format!("{error:#}"));
-                Err(error)
-            }
-        }
+        let through = (self.acknowledgement_gc_pending
+            || self.snapshot.acknowledged_through > self.durable_acknowledged_through)
+            .then(|| self.snapshot.retained_through());
+        Self::prune_for_commit(&mut self.snapshot, through);
+        let acknowledged_through = self.snapshot.acknowledged_through;
+        let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
+        let result = self
+            .db
+            .commit_frontier_event(&self.snapshot, event, through);
+        self.finish_image_commit(
+            result,
+            through,
+            acknowledged_through,
+            acknowledged_digest,
+            true,
+        )
     }
 
     pub(crate) fn persist_snapshot(&mut self) -> Result<()> {
@@ -1036,7 +1111,7 @@ impl DurableRelay {
             }
             // Applying this interruption records that an in-flight prompt may
             // have reached ACP before the runtime's use notification was
-            // persisted (see the `CommandInterrupted` arm of `apply_relay_event`).
+            // persisted (see the interrupted-command transition).
             self.record_command_interrupted(
                 &command_id,
                 mj_core::event_outcome::OutcomeReason::WorkerRestarted,

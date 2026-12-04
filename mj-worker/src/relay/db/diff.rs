@@ -29,7 +29,26 @@ fn option_arc_eq<T: PartialEq>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
         _ => false,
     }
 }
-fn write_part(tx: &Transaction<'_>, name: &str, part: &Map<String, Value>) -> Result<()> {
+pub(super) enum SnapshotDiff {
+    /// Only `latest_ordinal`/`latest_digest`/`acknowledged_through`/`acknowledged_digest`
+    /// and pure deletions of `deleted_commands` in `commands` changed.
+    FrontierOnly { deleted_commands: Vec<String> },
+    /// At least one other snapshot field, state part, or collection entry changed.
+    Full,
+}
+
+pub(super) struct PairSyncResult {
+    pub(super) upserted: bool,
+    pub(super) deleted: Vec<String>,
+}
+
+fn write_part(
+    tx: &Transaction<'_>,
+    name: &str,
+    part: &Map<String, Value>,
+    only_frontier: &mut bool,
+) -> Result<()> {
+    *only_frontier = false;
     tx.execute(
         "INSERT OR REPLACE INTO state_parts(part,payload_json) VALUES(?1,?2)",
         params![name, serde_json::to_string(part)?],
@@ -41,7 +60,8 @@ pub(super) fn persist_snapshot_diff(
     tx: &Transaction<'_>,
     prev: Option<&RelaySnapshot>,
     next: &RelaySnapshot,
-) -> Result<()> {
+) -> Result<SnapshotDiff> {
+    let mut only_frontier = prev.is_some();
     let RelaySnapshot {
         review_open,
         recorded_handbacks,
@@ -131,6 +151,14 @@ pub(super) fn persist_snapshot_diff(
         dispatches,
         in_place_move_hold,
     } = next;
+    if prev.is_some_and(|p| {
+        p.store_id != *store_id
+            || p.session_id != *session_id
+            || p.recovery_floor_ordinal != *recovery_floor_ordinal
+            || p.recovery_floor_digest != *recovery_floor_digest
+    }) {
+        only_frontier = false;
+    }
     if prev.is_none_or(|p| {
         p.store_id != *store_id
             || p.session_id != *session_id
@@ -198,7 +226,7 @@ pub(super) fn persist_snapshot_diff(
             "replay_present".into(),
             serde_json::json!(native_agent_replay.is_some()),
         );
-        write_part(tx, "native_session", &value)?;
+        write_part(tx, "native_session", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.turn_completion != *turn_completion
@@ -245,7 +273,7 @@ pub(super) fn persist_snapshot_diff(
             stringify!(cancelling_harness_turn).into(),
             serde_json::to_value(cancelling_harness_turn)?,
         );
-        write_part(tx, "turn_controls", &value)?;
+        write_part(tx, "turn_controls", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.active_prompt != *active_prompt
@@ -300,7 +328,7 @@ pub(super) fn persist_snapshot_diff(
             stringify!(active_user_shells).into(),
             serde_json::to_value(active_user_shells)?,
         );
-        write_part(tx, "prompt_contexts", &value)?;
+        write_part(tx, "prompt_contexts", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.completed_reply_message != *completed_reply_message
@@ -347,7 +375,7 @@ pub(super) fn persist_snapshot_diff(
             stringify!(retry_assessment).into(),
             serde_json::to_value(retry_assessment)?,
         );
-        write_part(tx, "assessment_attention", &value)?;
+        write_part(tx, "assessment_attention", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.review_open != *review_open
@@ -409,7 +437,7 @@ pub(super) fn persist_snapshot_diff(
             serde_json::to_value(prior_guardian_reviews)?,
         );
         value.insert(stringify!(goal).into(), serde_json::to_value(goal)?);
-        write_part(tx, "delegation_guardian", &value)?;
+        write_part(tx, "delegation_guardian", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.checkpoint_barrier != *checkpoint_barrier
@@ -434,7 +462,7 @@ pub(super) fn persist_snapshot_diff(
             stringify!(in_place_move_hold).into(),
             serde_json::to_value(in_place_move_hold)?,
         );
-        write_part(tx, "holds", &value)?;
+        write_part(tx, "holds", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.format_version != *format_version
@@ -479,7 +507,7 @@ pub(super) fn persist_snapshot_diff(
             stringify!(mailbox_hook_lease).into(),
             serde_json::to_value(mailbox_hook_lease)?,
         );
-        write_part(tx, "command_meta", &value)?;
+        write_part(tx, "command_meta", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| p.pending_mailbox_events != *pending_mailbox_events) {
         let mut value = Map::new();
@@ -487,7 +515,7 @@ pub(super) fn persist_snapshot_diff(
             stringify!(pending_mailbox_events).into(),
             serde_json::to_value(pending_mailbox_events)?,
         );
-        write_part(tx, "mailbox_pending", &value)?;
+        write_part(tx, "mailbox_pending", &value, &mut only_frontier)?;
     }
     if prev.is_none_or(|p| {
         p.latest_prompt_accepted_ordinal != *latest_prompt_accepted_ordinal
@@ -536,10 +564,10 @@ pub(super) fn persist_snapshot_diff(
             stringify!(accepted_launch).into(),
             serde_json::to_value(accepted_launch)?,
         );
-        write_part(tx, "execution_activity", &value)?;
+        write_part(tx, "execution_activity", &value, &mut only_frontier)?;
     }
 
-    sync_pairs(
+    let commands = sync_pairs(
         tx,
         ("commands", "command_id", "handled_json", "dispatch_json"),
         prev.map(|p| &p.handled_commands),
@@ -547,7 +575,10 @@ pub(super) fn persist_snapshot_diff(
         prev.map(|p| &p.dispatches),
         dispatches,
     )?;
-    sync_pairs(
+    if commands.upserted {
+        only_frontier = false;
+    }
+    let agents = sync_pairs(
         tx,
         ("native_agents", "agent_id", "agent_json", "replay_json"),
         prev.map(|p| &p.native_agents),
@@ -555,17 +586,30 @@ pub(super) fn persist_snapshot_diff(
         prev.and_then(|p| p.native_agent_replay.as_ref()),
         native_agent_replay.as_ref().unwrap_or(&BTreeMap::new()),
     )?;
-    sync_elicitations(
+    if agents.upserted || !agents.deleted.is_empty() {
+        only_frontier = false;
+    }
+    if sync_elicitations(
         tx,
         prev.map(|p| &p.pending_elicitations),
         pending_elicitations,
-    )?;
-    sync_delivered(
+    )? {
+        only_frontier = false;
+    }
+    if sync_delivered(
         tx,
         prev.map(|p| &p.delivered_mailbox_event_keys),
         delivered_mailbox_event_keys,
-    )?;
-    Ok(())
+    )? {
+        only_frontier = false;
+    }
+    if only_frontier {
+        Ok(SnapshotDiff::FrontierOnly {
+            deleted_commands: commands.deleted,
+        })
+    } else {
+        Ok(SnapshotDiff::Full)
+    }
 }
 
 pub(super) fn sync_pairs<A: Serialize + PartialEq, B: Serialize + PartialEq>(
@@ -575,12 +619,14 @@ pub(super) fn sync_pairs<A: Serialize + PartialEq, B: Serialize + PartialEq>(
     new_a: &BTreeMap<String, A>,
     old_b: Option<&BTreeMap<String, B>>,
     new_b: &BTreeMap<String, B>,
-) -> Result<()> {
+) -> Result<PairSyncResult> {
     let (table, key_col, a_col, b_col) = columns;
     let empty_a = BTreeMap::new();
     let empty_b = BTreeMap::new();
     let old_a = old_a.unwrap_or(&empty_a);
     let old_b = old_b.unwrap_or(&empty_b);
+    let mut upserted = false;
+    let mut deleted = Vec::new();
     let keys: BTreeSet<_> = old_a
         .keys()
         .chain(old_b.keys())
@@ -596,7 +642,9 @@ pub(super) fn sync_pairs<A: Serialize + PartialEq, B: Serialize + PartialEq>(
         }
         if a.is_none() && b.is_none() {
             tx.execute(&format!("DELETE FROM {table} WHERE {key_col}=?1"), [key])?;
+            deleted.push(key.clone());
         } else if old_a.get(key).is_none() && old_b.get(key).is_none() {
+            upserted = true;
             tx.execute(
                 &format!("INSERT INTO {table}({key_col},{a_col},{b_col}) VALUES(?1,?2,?3)"),
                 params![
@@ -606,16 +654,19 @@ pub(super) fn sync_pairs<A: Serialize + PartialEq, B: Serialize + PartialEq>(
                 ],
             )?;
         } else if !changed_a {
+            upserted = true;
             tx.execute(
                 &format!("UPDATE {table} SET {b_col}=?2 WHERE {key_col}=?1"),
                 params![key, b.map(serde_json::to_string).transpose()?],
             )?;
         } else if !changed_b {
+            upserted = true;
             tx.execute(
                 &format!("UPDATE {table} SET {a_col}=?2 WHERE {key_col}=?1"),
                 params![key, a.map(serde_json::to_string).transpose()?],
             )?;
         } else {
+            upserted = true;
             tx.execute(
                 &format!(
                     "INSERT OR REPLACE INTO {table}({key_col},{a_col},{b_col}) VALUES(?1,?2,?3)"
@@ -628,19 +679,21 @@ pub(super) fn sync_pairs<A: Serialize + PartialEq, B: Serialize + PartialEq>(
             )?;
         }
     }
-    Ok(())
+    Ok(PairSyncResult { upserted, deleted })
 }
 fn sync_elicitations(
     tx: &Transaction<'_>,
     old: Option<&BTreeMap<String, Option<mj_core::elicitation::ElicitationRequest>>>,
     new: &BTreeMap<String, Option<mj_core::elicitation::ElicitationRequest>>,
-) -> Result<()> {
+) -> Result<bool> {
     let empty = BTreeMap::new();
     let old = old.unwrap_or(&empty);
+    let mut changed = false;
     for key in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
         if old.get(key) == new.get(key) {
             continue;
         }
+        changed = true;
         match new.get(key) {
             None => {
                 tx.execute("DELETE FROM elicitations WHERE elicitation_id=?1", [key])?;
@@ -650,19 +703,21 @@ fn sync_elicitations(
             }
         }
     }
-    Ok(())
+    Ok(changed)
 }
 fn sync_delivered(
     tx: &Transaction<'_>,
     old: Option<&BTreeMap<String, u64>>,
     new: &BTreeMap<String, u64>,
-) -> Result<()> {
+) -> Result<bool> {
     let empty = BTreeMap::new();
     let old = old.unwrap_or(&empty);
+    let mut changed = false;
     for key in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
         if old.get(key) == new.get(key) {
             continue;
         }
+        changed = true;
         match new.get(key) {
             None => {
                 tx.execute("DELETE FROM mailbox_delivered WHERE event_key=?1", [key])?;
@@ -672,7 +727,7 @@ fn sync_delivered(
             }
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 pub(super) fn load_snapshot(conn: &Connection) -> Result<RelaySnapshot> {

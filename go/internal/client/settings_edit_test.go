@@ -56,6 +56,38 @@ func TestAddingAReviewerToLegacyDraftClearsOldFields(t *testing.T) {
 	}
 }
 
+func TestGeminiSubagentEditsLeaveDraftUnchangedExceptPrimary(t *testing.T) {
+	for _, task := range []string{"straightforward", "subtle", "oracle", "primary"} {
+		for _, model := range []string{"gemini-4-neon", "Gemini 4 Neon", "google/gemini-2.5-pro", "argon-4"} {
+			for _, choice := range []bool{false, true} {
+				draft := settingsJSON(t, `{"subagents": {"`+task+`": [{"model": "old", "effort": null}]}}`)
+				original := settingsClone(draft)
+				path := []string{"subagents", task, "0", "model"}
+				var input SettingInput = SettingInputText{Value: model}
+				if choice {
+					input = SettingInputChoice{Value: model}
+				}
+				_, err := ApplyValue(&draft, path, input)
+				if task == "primary" {
+					if err != nil {
+						t.Fatalf("%s %q: %v", task, model, err)
+					}
+					if got := settingsPath(settingsAt(settingsPath(draft, "subagents", task), 0), "model"); !settingsEqual(got, model) {
+						t.Fatalf("%s %q: model %s", task, model, settingsDisplay(got))
+					}
+				} else {
+					if err == nil || err.Error() != GeminiSubagentTosWarning {
+						t.Fatalf("%s %q: %v", task, model, err)
+					}
+					if !settingsEqual(draft, original) {
+						t.Fatalf("%s %q: draft %s", task, model, settingsDisplay(draft))
+					}
+				}
+			}
+		}
+	}
+}
+
 // The generic list page edits a profile's `models` allow-list as a list of
 // strings, and an untouched empty list stays out of the saved file.
 func TestAProfileModelsListIsEditedAsAListOfStrings(t *testing.T) {
