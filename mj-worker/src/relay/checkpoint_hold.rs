@@ -147,6 +147,16 @@ impl DurableRelay {
         )
     }
 
+    /// Whether a ready checkpoint cut is still live and unspoiled at the
+    /// current journal frontier.
+    pub(super) fn has_live_checkpoint_cut(&self) -> bool {
+        self.snapshot.checkpoint_barrier.is_some()
+            && self.snapshot.checkpoint_ready_through == Some(self.snapshot.latest_ordinal)
+            && self.snapshot.checkpoint_ready_digest.as_deref()
+                == Some(self.snapshot.latest_digest.as_str())
+            && self.cut_spoiled_for != self.snapshot.checkpoint_barrier
+    }
+
     /// Whether relay state is still exactly the cut this barrier made: the
     /// barrier, its ready cursor, and a journal frontier that has not moved.
     fn at_checkpoint_cut(&self, barrier_command_id: &str, expected: &RelayCursor) -> bool {

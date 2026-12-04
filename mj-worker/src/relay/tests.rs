@@ -15073,6 +15073,43 @@ fn mailbox_drain_stays_empty_while_checkpoint_cut_is_ready_or_closing() {
         request_mailbox_drain_for_test(&mut release_relay, "drain-after-release");
     assert_eq!(after_count, 1);
     assert!(after_lease.is_some());
+
+    // Once a ready cut has been invalidated (for example by an Antigravity
+    // PreInvocation opening an autonomous turn, or by spoiling the cut), a
+    // remaining checkpoint_ready_through must not suppress mailbox delivery.
+    let temp_agy = tempfile::tempdir().unwrap();
+    let mut agy_relay = DurableRelay::open(temp_agy.path(), SESSION, "test").unwrap();
+    agy_relay.set_harness_turn_policy(HarnessTurnPolicy::Antigravity);
+    agy_relay
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: "agy-cut-conv".into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+    submit_relay(
+        &mut agy_relay,
+        "agy-cut-mail",
+        RelayCommand::DeliverMailboxEvent { event },
+    );
+    let _ = ready_checkpoint(&mut agy_relay, "agy-cut-barrier");
+    assert!(agy_relay.snapshot.checkpoint_ready_through.is_some());
+    let agy_drain = agy_relay
+        .drain_mailbox("PostToolBatch", Some("agy-cut-conv"))
+        .unwrap();
+    assert!(
+        matches!(
+            agy_drain,
+            RelayResponsePayload::MailboxDrained {
+                lease_id: Some(_),
+                count: 1,
+                ..
+            }
+        ),
+        "Antigravity PreInvocation that opens a turn must drain pending mail once the cut moves: {agy_drain:?}"
+    );
+    assert!(agy_relay.snapshot.checkpoint_ready_through.is_some());
 }
 
 #[test]

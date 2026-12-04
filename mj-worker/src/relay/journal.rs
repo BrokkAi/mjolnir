@@ -745,7 +745,7 @@ impl DurableRelay {
         hook_ack: bool,
     ) -> Result<u64> {
         if !hook_ack && let Some(lease) = &self.active_hook_lease {
-            let keys: Vec<&str> = match &observation {
+            let keys: std::collections::HashSet<&str> = match &observation {
                 RelayObservation::MailboxEventsDelivered { event_keys, .. } => {
                     event_keys.iter().map(String::as_str).collect()
                 }
@@ -753,13 +753,13 @@ impl DurableRelay {
                     command: RelayCommand::MailboxWake { events },
                     ..
                 } => events.iter().map(|event| event.key.as_str()).collect(),
-                _ => Vec::new(),
+                _ => std::collections::HashSet::new(),
             };
             anyhow::ensure!(
                 !lease
                     .events
                     .iter()
-                    .any(|event| keys.contains(&event.key.as_str())),
+                    .any(|event| keys.contains(event.key.as_str())),
                 "mailbox events are leased to a tool hook"
             );
             anyhow::ensure!(

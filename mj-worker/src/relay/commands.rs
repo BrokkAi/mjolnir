@@ -3605,14 +3605,17 @@ impl DurableRelay {
     fn unleased_pending_mailbox_events(
         &self,
     ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
-        self.snapshot.pending_mailbox_events.iter().filter(|event| {
-            !self
-                .active_hook_lease
-                .iter()
-                .chain(self.snapshot.mailbox_hook_lease.iter())
-                .flat_map(|lease| &lease.events)
-                .any(|leased| leased.key == event.key)
-        })
+        let leased_keys: std::collections::HashSet<&str> = self
+            .active_hook_lease
+            .iter()
+            .chain(self.snapshot.mailbox_hook_lease.iter())
+            .flat_map(|lease| &lease.events)
+            .map(|leased| leased.key.as_str())
+            .collect();
+        self.snapshot
+            .pending_mailbox_events
+            .iter()
+            .filter(move |event| !leased_keys.contains(event.key.as_str()))
     }
 
     fn pending_mailbox_partition(
@@ -3765,7 +3768,7 @@ impl DurableRelay {
                 contexts: Vec::new(),
             });
         }
-        if self.snapshot.checkpoint_ready_through.is_some()
+        if self.has_live_checkpoint_cut()
             || self.close_pending()
             || matches!(
                 self.snapshot.execution,
