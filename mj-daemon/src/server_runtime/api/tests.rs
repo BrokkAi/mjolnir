@@ -1717,7 +1717,6 @@ async fn prompt_reports_a_session_the_manager_does_not_hold() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_worker_command_an_older_hel_cannot_serve_runs_on_the_staged_control_worker() {
-    use std::os::unix::fs::PermissionsExt;
     const SESSION: &str = "0123456789abcdef0123456789abcdef";
     struct Stager {
         script: &'static str,
@@ -1733,9 +1732,11 @@ async fn a_worker_command_an_older_hel_cannot_serve_runs_on_the_staged_control_w
         ) -> Result<()> {
             self.staged
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let path = std::path::Path::new(root).join("hel-control");
-            std::fs::write(&path, self.script)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            mj_core::test_hooks::install_script_only_fake(
+                std::path::Path::new(root),
+                "hel-control",
+                self.script,
+            );
             Ok(())
         }
     }
@@ -1745,8 +1746,7 @@ async fn a_worker_command_an_older_hel_cannot_serve_runs_on_the_staged_control_w
         std::fs::create_dir_all(&worker_root).unwrap();
         let old_hel = "#!/bin/sh\necho 'error: unrecognized subcommand' >&2\nexit 2\n";
         let hel = worker_root.join("hel");
-        std::fs::write(&hel, old_hel).unwrap();
-        std::fs::set_permissions(&hel, std::fs::Permissions::from_mode(0o755)).unwrap();
+        mj_core::test_hooks::install_script_only_fake(&worker_root, "hel", old_hel);
         let layout = SessionExportLayout {
             backend: mj_core::targets::TargetLocator::LocalBare {
                 worker_root: worker_root.to_str().unwrap().to_owned(),
@@ -1772,7 +1772,8 @@ async fn a_worker_command_an_older_hel_cannot_serve_runs_on_the_staged_control_w
                 stager,
             )
             .await;
-            let untouched = std::fs::read_to_string(&hel).unwrap() == old_hel;
+            let untouched =
+                std::fs::read_to_string(hel.with_extension("script")).unwrap() == old_hel;
             let staged = staged.load(std::sync::atomic::Ordering::Acquire);
             drop(directory);
             (result, staged, untouched)
@@ -1782,7 +1783,9 @@ async fn a_worker_command_an_older_hel_cannot_serve_runs_on_the_staged_control_w
     let (result, staged, untouched) = run("#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n").await;
     let bytes = result.unwrap();
     assert!(
-        String::from_utf8(bytes).unwrap().ends_with("/hel-control"),
+        String::from_utf8(bytes)
+            .unwrap()
+            .ends_with("/hel-control.script"),
         "the staged control worker ran the command"
     );
     assert_eq!((staged, untouched), (1, true));
@@ -1805,7 +1808,6 @@ async fn a_worker_command_an_older_hel_cannot_serve_runs_on_the_staged_control_w
 #[cfg(unix)]
 #[tokio::test]
 async fn a_missing_hel_is_recovered_by_staging_the_control_worker() {
-    use std::os::unix::fs::PermissionsExt;
     const SESSION: &str = "0123456789abcdef0123456789abcdef";
     struct Stager {
         staged: Arc<std::sync::atomic::AtomicUsize>,
@@ -1821,9 +1823,11 @@ async fn a_missing_hel_is_recovered_by_staging_the_control_worker() {
             self.staged
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             std::fs::create_dir_all(root)?;
-            let path = std::path::Path::new(root).join("hel-control");
-            std::fs::write(&path, "#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n")?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            mj_core::test_hooks::install_script_only_fake(
+                std::path::Path::new(root),
+                "hel-control",
+                "#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n",
+            );
             Ok(())
         }
     }
@@ -1835,9 +1839,7 @@ async fn a_missing_hel_is_recovered_by_staging_the_control_worker() {
         let worker_root = directory.path().join(SESSION);
         if !missing_root {
             std::fs::create_dir_all(&worker_root).unwrap();
-            let hel_path = worker_root.join("hel");
-            std::fs::write(&hel_path, hel).unwrap();
-            std::fs::set_permissions(&hel_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            mj_core::test_hooks::install_script_only_fake(&worker_root, "hel", hel);
         }
         let layout = SessionExportLayout {
             backend: mj_core::targets::TargetLocator::LocalBare {
@@ -1868,7 +1870,9 @@ async fn a_missing_hel_is_recovered_by_staging_the_control_worker() {
         let (result, staged) = run_case(missing_root, hel).await;
         let bytes = result.unwrap();
         assert!(
-            String::from_utf8(bytes).unwrap().ends_with("/hel-control"),
+            String::from_utf8(bytes)
+                .unwrap()
+                .ends_with("/hel-control.script"),
             "the staged control worker ran the command"
         );
         assert_eq!(staged, 1);
@@ -1902,7 +1906,6 @@ async fn a_missing_hel_is_recovered_by_staging_the_control_worker() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_fetch_from_a_root_without_hel_stages_the_control_worker() {
-    use std::os::unix::fs::PermissionsExt;
     const CHILD: &str = "MJ_FETCH_MISSING_HEL_CHILD";
     const SESSION: &str = "0123456789abcdef0123456789abcdef";
     if std::env::var_os(CHILD).is_none() {
@@ -1946,12 +1949,11 @@ async fn a_fetch_from_a_root_without_hel_stages_the_control_worker() {
             self.staged
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             std::fs::create_dir_all(root)?;
-            let path = std::path::Path::new(root).join("hel-control");
-            std::fs::write(
-                &path,
+            mj_core::test_hooks::install_script_only_fake(
+                std::path::Path::new(root),
+                "hel-control",
                 "#!/bin/sh\nprintf '%s\\n' '{\"kind\":\"file\",\"path\":\"/w/out\",\"length\":5}'\nprintf 'hello'\n",
-            )?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            );
             Ok(())
         }
     }
@@ -2079,23 +2081,20 @@ async fn a_stopped_sessions_patch_export_reads_its_checkpoint_even_with_a_locato
 #[cfg(unix)]
 #[tokio::test]
 async fn a_dropped_live_export_request_stops_its_worker_command() {
-    use std::os::unix::fs::PermissionsExt;
     const SESSION: &str = "0123456789abcdef0123456789abcdef";
     let directory = tempfile::tempdir().unwrap();
     // The worker root is named for its session.
     let worker_root = directory.path().join(SESSION);
     std::fs::create_dir_all(&worker_root).unwrap();
-    let script = worker_root.join("hel");
     let pid_file = worker_root.join("pid");
-    std::fs::write(
-        &script,
-        format!(
+    mj_core::test_hooks::install_script_only_fake(
+        &worker_root,
+        "hel",
+        &format!(
             "#!/bin/sh\necho $$ > '{}'\nexec sleep 300\n",
             pid_file.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let layout = SessionExportLayout {
         backend: mj_core::targets::TargetLocator::LocalBare {
             worker_root: worker_root.to_str().unwrap().to_owned(),

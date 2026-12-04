@@ -2062,7 +2062,6 @@ mod staged_in_place_tests {
         if !isolated("repair_releases_settled_failed_hold_but_keeps_unsettled_started_hold") {
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let _writer = crate::database::install_isolated_test_writer();
         for (settled, legacy_restart) in
             [(true, false), (false, false), (true, true), (false, true)]
@@ -2100,12 +2099,14 @@ mod staged_in_place_tests {
             crate::database::save_session(session).unwrap();
             let proxy = fixture.worker_root.join("hel");
             fs::remove_file(&proxy).unwrap();
-            fs::write(
-                &proxy,
-                format!("#!/bin/sh\nif [ \"$2\" = liveness ]; then if [ \"$3\" != --help ]; then printf 'alive\\n'; fi; exit 0; fi\n{}\n", latch_relay_proxy_command(&relay_root)),
-            )
-            .unwrap();
-            fs::set_permissions(&proxy, fs::Permissions::from_mode(0o755)).unwrap();
+            mj_core::test_hooks::install_script_only_fake(
+                proxy.parent().unwrap(),
+                proxy.file_name().unwrap().to_str().unwrap(),
+                &format!(
+                    "#!/bin/sh\nif [ \"$2\" = liveness ]; then if [ \"$3\" != --help ]; then printf 'alive\\n'; fi; exit 0; fi\n{}\n",
+                    latch_relay_proxy_command(&relay_root)
+                ),
+            );
             let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
             let owner =
                 crate::worker_lifecycle::WorkerPermit::acquire(LATCH_RELAY_SESSION, &admission)
@@ -2154,7 +2155,6 @@ mod staged_in_place_tests {
         if !isolated("repair_settles_a_failed_after_commit_fenced_hold") {
             return;
         }
-        use std::os::unix::fs::PermissionsExt;
         let _writer = crate::database::install_isolated_test_writer();
         let mut fixture = in_place_fixture(HarnessKind::Claude, HarnessKind::Claude);
         let relay_root = seed_source_relay(&fixture.worker_root);
@@ -2183,15 +2183,14 @@ mod staged_in_place_tests {
         crate::database::save_session(session).unwrap();
         let proxy = fixture.worker_root.join("hel");
         fs::remove_file(&proxy).unwrap();
-        fs::write(
-            &proxy,
-            format!(
+        mj_core::test_hooks::install_script_only_fake(
+            proxy.parent().unwrap(),
+            proxy.file_name().unwrap().to_str().unwrap(),
+            &format!(
                 "#!/bin/sh\nif [ \"$2\" = liveness ]; then if [ \"$3\" != --help ]; then printf 'alive\\n'; fi; exit 0; fi\n{}\n",
                 latch_relay_proxy_command(&relay_root)
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&proxy, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
         let owner = crate::worker_lifecycle::WorkerPermit::acquire(LATCH_RELAY_SESSION, &admission)
             .unwrap();
@@ -2608,18 +2607,16 @@ exit 0
     }
 
     fn install_latch_relay_proxy(worker_root: &std::path::Path, relay_root: &std::path::Path) {
-        use std::os::unix::fs::PermissionsExt;
         let proxy = worker_root.join("hel");
         fs::remove_file(&proxy).unwrap();
-        fs::write(
-            &proxy,
-            format!(
+        mj_core::test_hooks::install_script_only_fake(
+            proxy.parent().unwrap(),
+            proxy.file_name().unwrap().to_str().unwrap(),
+            &format!(
                 "#!/bin/sh\nif [ \"$2\" = liveness ]; then if [ \"$3\" != --help ]; then printf 'alive\\n'; fi; exit 0; fi\n{}\n",
                 latch_relay_proxy_command(relay_root)
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&proxy, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     fn committed_destination_repair_case(started_hold: bool) {

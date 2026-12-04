@@ -1404,23 +1404,20 @@ async fn the_poller_wakes_for_every_renewal_with_only_grant_only_profiles() {
 #[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
 async fn a_started_claude_login_exchange_survives_its_caller_being_dropped() {
-    use std::os::unix::fs::PermissionsExt;
-
     let directory = tempfile::tempdir().unwrap();
     // A slow exchange: announces itself, then takes a second to persist.
     let bin = directory.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("claude");
-    std::fs::write(
-        &claude,
+    mj_core::test_hooks::install_script_only_fake(
+        claude.parent().unwrap(),
+        claude.file_name().unwrap().to_str().unwrap(),
         r#"#!/bin/sh
 touch "$CLAUDE_CONFIG_DIR/started"
 sleep 1
 printf '{"claudeAiOauth":{"accessToken":"access-2","refreshToken":"refresh-2","expiresAt":%s,"scopes":["user:inference"]}}' "$(( $(date +%s) * 1000 + 28800000 ))" > "$CLAUDE_CONFIG_DIR/.credentials.json"
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let (request, credentials) =
         renewable_claude_profile(directory.path(), "claude1", EIGHT_HOURS_MS, ONE_HOUR_MS);
     let started = credentials.with_file_name("started");

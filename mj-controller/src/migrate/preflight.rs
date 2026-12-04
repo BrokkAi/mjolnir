@@ -1727,18 +1727,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn ec2_ingress_checks_port_ranges_and_authorizes_only_when_requested() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let aws = root.path().join("aws");
-        std::fs::write(&aws, r##"#!/bin/sh
+        mj_core::test_hooks::install_script_only_fake(
+            aws.parent().unwrap(),
+            aws.file_name().unwrap().to_str().unwrap(),
+            r##"#!/bin/sh
 case "$*" in
   *describe-instances*) printf '%s' '{"Reservations":[{"Instances":[{"SecurityGroups":[{"GroupId":"sg-one"}]}]}]}' ;;
   *describe-security-groups*) printf '%s' '{"SecurityGroups":[{"IpPermissions":[{"IpProtocol":"tcp","FromPort":20,"ToPort":25,"IpRanges":[{"CidrIp":"203.0.113.0/24"}]}]}]}' ;;
-  *authorize-security-group-ingress*) printf '%s' "$*" > "$0.auth"; printf '{}' ;;
+  *authorize-security-group-ingress*) printf '%s' "$*" > "${0%.script}.auth"; printf '{}' ;;
   *) exit 1 ;;
 esac
-"##).unwrap();
-        std::fs::set_permissions(&aws, std::fs::Permissions::from_mode(0o700)).unwrap();
+"##,
+        );
         let client = crate::controller::move_session::transport::ec2_grant::AwsCliEc2Client {
             program: aws.to_string_lossy().into_owned(),
             ..Default::default()

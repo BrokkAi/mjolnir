@@ -10515,7 +10515,6 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
     use mj_controller::controller::checkpoint::stand_in::{
         LATCH_RELAY_MAX_PROTOCOL, LATCH_RELAY_SESSION, current_latch_archive_metadata,
     };
-    use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().unwrap();
     // A LocalBare worker root ends in its session id.
@@ -10528,9 +10527,10 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
     }
     seed_live_session(directory.path(), &relay_root);
     let hel = worker_root.join("hel");
-    std::fs::write(
-        &hel,
-        format!(
+    mj_core::test_hooks::install_script_only_fake(
+        hel.parent().unwrap(),
+        hel.file_name().unwrap().to_str().unwrap(),
+        &format!(
             "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\n\
              [ \"$2\" = proxy ] && {{ {proxy}; exit 0; }}\n\
              cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n",
@@ -10538,9 +10538,7 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
                 &relay_root
             ),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let workspace = mj_controller::database::create_workspace("Parent suspension").unwrap();
     let mut parent =
@@ -10803,7 +10801,6 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
     };
     use mj_controller::controller::test_support::{committed_repository, test_git};
     use mj_core::worker_suspend as wire;
-    use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().unwrap();
     // A LocalBare worker root ends in its session id, and its harness home is
@@ -10830,9 +10827,10 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
         .unwrap();
     }
     let hel = worker_root.join("hel");
-    std::fs::write(
-        &hel,
-        format!(
+    mj_core::test_hooks::install_script_only_fake(
+        hel.parent().unwrap(),
+        hel.file_name().unwrap().to_str().unwrap(),
+        &format!(
             "#!/bin/sh\n\
              [ \"$2\" = stop ] && exit 0\n\
              [ \"$2\" = liveness ] && {{\n\
@@ -10854,9 +10852,7 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
                 "stand_in_worker_exports_a_checkpoint",
             ),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     // The project's `master` is on its origin, and the session's clone has one
     // commit of its own that is not.
@@ -12228,19 +12224,17 @@ fn in_isolated_parked_test(name: &str) -> bool {
 /// `hel` that records any attempt to start it in `root/started`.
 #[cfg(unix)]
 fn parked_child(root: &Path, child_id: &str, parent_id: &str, workspace_id: &str) -> SessionRecord {
-    use std::os::unix::fs::PermissionsExt;
     let worker_root = root.join(child_id);
     std::fs::create_dir_all(&worker_root).unwrap();
     let hel = worker_root.join("hel");
-    std::fs::write(
-        &hel,
-        format!(
+    mj_core::test_hooks::install_script_only_fake(
+        hel.parent().unwrap(),
+        hel.file_name().unwrap().to_str().unwrap(),
+        &format!(
             "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\necho started >> {}\n",
             root.join("started").display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut child = runtime_test_session(child_id, workspace_id, SessionState::Parked);
     child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
         worker_root,
@@ -13021,10 +13015,12 @@ async fn unreachable_child_keeps_its_private_journal_until_worker_death_is_prove
     let root = tempfile::tempdir().unwrap();
     let child_root = root.path().join(LATCH_RELAY_SESSION);
     seed_live_session(root.path(), &child_root);
-    use std::os::unix::fs::PermissionsExt;
     let proxy = child_root.join("hel");
-    std::fs::write(&proxy, "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\nexit 1\n").unwrap();
-    std::fs::set_permissions(&proxy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    mj_core::test_hooks::install_script_only_fake(
+        proxy.parent().unwrap(),
+        proxy.file_name().unwrap().to_str().unwrap(),
+        "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\nexit 1\n",
+    );
     let last_event = "journal-only child output ".repeat(4096);
     let mut journal =
         mj_worker::relay::DurableRelay::open(&child_root, LATCH_RELAY_SESSION, "1.0.0").unwrap();
@@ -14476,8 +14472,6 @@ async fn initial_worker_receipts_settle_after_the_first_turn_has_already_parked(
 #[cfg(unix)]
 #[tokio::test]
 async fn child_startup_failure_waits_for_confirmed_worker_death() {
-    use std::os::unix::fs::PermissionsExt;
-
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION as CHILD;
     use mj_controller::session_manager::{
         WorkerRecoveryOutcome, WorkerRecoveryPlan, recover_worker_controlled,
@@ -14557,8 +14551,9 @@ async fn child_startup_failure_waits_for_confirmed_worker_death() {
 
     // A legacy readiness failure can set Error with the worker still running.
     let hel = root.join("hel");
-    std::fs::write(
-        &hel,
+    mj_core::test_hooks::install_script_only_fake(
+        hel.parent().unwrap(),
+        hel.file_name().unwrap().to_str().unwrap(),
         r#"#!/bin/sh
 if [ "$3" = --help ]; then exit 0; fi
 printf '%s\n' "$2" >> "$4/control.log"
@@ -14568,9 +14563,7 @@ case "$2" in
     *) exit 2 ;;
 esac
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&hel, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let live = root.join("worker-live");
     std::fs::write(&live, "").unwrap();
 
@@ -16873,10 +16866,12 @@ async fn daemon_api_exchange() {
         fs::create_dir_all(&bin).unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let probe = bin.join("sw_vers");
-            fs::write(&probe, "#!/bin/sh\nprintf '25.0\\n'\n").unwrap();
-            fs::set_permissions(probe, fs::Permissions::from_mode(0o755)).unwrap();
+            mj_core::test_hooks::install_script_only_fake(
+                probe.parent().unwrap(),
+                probe.file_name().unwrap().to_str().unwrap(),
+                "#!/bin/sh\nprintf '25.0\\n'\n",
+            );
         }
         let mut child = mj_controller::controller::test_support::IsolatedTest::new(
             mj_controller::controller::test_support::test_name(
@@ -19486,8 +19481,6 @@ async fn spawn_orchestrator_close_clears_resume_for_an_already_stopped_owner() {
 #[cfg(unix)]
 #[tokio::test]
 async fn close_of_parked_owning_child_rolls_back_after_checkpoint_only_start_fails() {
-    use std::os::unix::fs::PermissionsExt;
-
     const NAME: &str = "close_of_parked_owning_child_rolls_back_after_checkpoint_only_start_fails";
     if !in_isolated_parked_test(NAME) {
         return;
@@ -19529,15 +19522,14 @@ async fn close_of_parked_owning_child_rolls_back_after_checkpoint_only_start_fai
     record.project_directory = Some(project);
     let worker = worker_root.join("hel");
     let start_marker = root.path().join("started");
-    std::fs::write(
-        &worker,
-        format!(
+    mj_core::test_hooks::install_script_only_fake(
+        worker.parent().unwrap(),
+        worker.file_name().unwrap().to_str().unwrap(),
+        &format!(
             "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\nprintf '%s\\n' \"$*\" >> {}\n",
             start_marker.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     mj_controller::database::register_subagent_with_startup(
         &record,
         &runtime_test_subagent(child, parent),
@@ -19745,7 +19737,6 @@ async fn retired_harness_stop_keeps_independent_descendants() {
     use mj_controller::database::{self, test_fixtures};
     use mj_controller::test_isolation::{IsolatedTest, test_name};
     use mj_core::state::TargetLocator;
-    use std::os::unix::fs::PermissionsExt as _;
 
     const TEST: &str = "retired_harness_stop_keeps_independent_descendants";
     const CHILD: &str = "MJ_TEST_RETIRED_HARNESS_INDEPENDENT_DESCENDANTS";
@@ -19785,12 +19776,11 @@ async fn retired_harness_stop_keeps_independent_descendants() {
             let dir = worker_root(id);
             std::fs::create_dir_all(&dir).unwrap();
             let worker = dir.join("hel");
-            std::fs::write(
-                &worker,
+            mj_core::test_hooks::install_script_only_fake(
+                worker.parent().unwrap(),
+                worker.file_name().unwrap().to_str().unwrap(),
                 "#!/bin/sh\n[ \"$3\" != --help ] || exit 0\ntouch \"$4.stopped\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+            );
         }
         let data = worker_root(&independent.id).join("work");
         std::fs::write(&data, b"independent work").unwrap();
