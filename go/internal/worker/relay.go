@@ -123,9 +123,8 @@ type SteeringDeliveryMode int
 
 const (
 	SteeringDeliveryModeAcp SteeringDeliveryMode = iota
-	// SteeringDeliveryModeAcpWithMailbox: the harness has no mailbox hook;
-	// carry waking events through its ordinary durable prompt queue and
-	// safe-boundary steering instead.
+	// SteeringDeliveryModeAcpWithMailbox delivers waking events through the
+	// durable prompt queue and ACP steering.
 	SteeringDeliveryModeAcpWithMailbox
 	SteeringDeliveryModeHookPostToolBatch
 	SteeringDeliveryModeHookTurnEnd
@@ -133,13 +132,12 @@ const (
 
 // steeringDeliveryModeForHarness is SteeringDeliveryMode::for_harness.
 func steeringDeliveryModeForHarness(harness core.HarnessKind, boundaryHook bool) SteeringDeliveryMode {
-	hookHarness := harness == core.HarnessKindClaude || harness == core.HarnessKindAntigravity
 	switch {
-	case harness == core.HarnessKindDsh:
+	case harness == core.HarnessKindDsh || harness == core.HarnessKindAntigravity:
 		return SteeringDeliveryModeAcpWithMailbox
-	case hookHarness && boundaryHook:
+	case harness == core.HarnessKindClaude && boundaryHook:
 		return SteeringDeliveryModeHookPostToolBatch
-	case hookHarness:
+	case harness == core.HarnessKindClaude:
 		return SteeringDeliveryModeHookTurnEnd
 	default:
 		return SteeringDeliveryModeAcp

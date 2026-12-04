@@ -6763,7 +6763,7 @@ async fn outbox_fails_queued_parent_message_for_protocol_33_and_reports_it() {
     let exports = ParkingExports::new(SessionState::Running, None);
     let exports_trait: Arc<dyn ExportRuntime> = exports.clone();
     let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
-    crate::daemon::mailbox_delivery::deliver_session_events(
+    let _ = crate::daemon::mailbox_delivery::deliver_session_events(
         exports_trait,
         remote.control.clone(),
         tokio_util::sync::CancellationToken::new(),
