@@ -336,7 +336,7 @@ func verifiedMemoryBase(memory *core.ProjectMemoryLaunchConfig, incoming *core.P
 
 // ensureProjectMemoryReplica seeds an absent replica and baseline. The
 // worker is the only seeder; a retained or restored replica always wins.
-func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig, workerRoot string) error {
+func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
 	if !projectMemoryPathExists(memory.Root) {
 		parent := filepath.Dir(memory.Root)
@@ -408,34 +408,36 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig, workerRo
 		}
 	}
 	if projectMemoryPathExists(seed) {
-		if err := retireSeed(seed, workerRoot); err != nil {
+		if err := retireSeed(seed); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-const retiredSeedsDir = "retired-memory-seeds"
+const retiredSeedsDir = ".retired-memory-seeds"
 
-// retireSeed moves a seed into the worker-owned retired directory before any
-// cleanup. The rename is the consumption marker: startup only seeds from the
-// exact seed path, and a leftover in the retired directory is never mistaken
-// for a seed.
-func retireSeed(seed, workerRoot string) error {
-	retiredRoot := filepath.Join(workerRoot, retiredSeedsDir)
+// retireSeed moves a seed into a retired directory on the seed's own
+// filesystem before any cleanup. The sibling directory is never read as a
+// seed; startup only seeds from the exact seed path. A failed rename fails
+// closed.
+func retireSeed(seed string) error {
+	parent := filepath.Dir(seed)
+	if parent == seed {
+		return fmt.Errorf("project memory seed %s has no parent", seed)
+	}
+	retiredRoot := filepath.Join(parent, retiredSeedsDir)
 	if err := os.Mkdir(retiredRoot, 0o777); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create retired project memory seed directory %s: %w", retiredRoot, err)
-	}
-	name := filepath.Base(seed)
-	if name == "." || name == ".." || name == string(filepath.Separator) {
-		return fmt.Errorf("project memory seed %s has no file name", seed)
 	}
 	nonce := time.Now().UnixNano()
 	if nonce < 0 {
 		nonce = 0
 	}
-	for attempt := uint64(0); ; attempt++ {
-		retired := fmt.Sprintf("%s.retired-%d-%d-%d", name, os.Getpid(), nonce, attempt)
+	// uint64 wraps as Rust's wrapping_add does.
+	for sequence := uint64(0); ; sequence++ {
+		retired := fmt.Sprintf("seed-%d-%d-%d", os.Getpid(), nonce, sequence)
+		destination := filepath.Join(retiredRoot, retired)
 		retiredDir, err := core.OpenDirNoFollow(retiredRoot)
 		if err != nil {
 			return fmt.Errorf("open retired project memory seed directory %s: %w", retiredRoot, err)
@@ -465,16 +467,12 @@ func retireSeed(seed, workerRoot string) error {
 			return nil
 		case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTEMPTY):
 			retiredDir.Close()
-			continue
-		case errors.Is(err, syscall.EXDEV):
-			retiredDir.Close()
-			// The profile and worker root are normally one filesystem. If
-			// they are not, remove the consumed seed in place; a failure
-			// aborts startup instead of leaving a reusable seed.
-			if err := core.RemoveDirAllChecked(seed); err != nil {
-				return fmt.Errorf("remove project memory seed %s across filesystems: %w", seed, err)
+			// Retry only when the destination really exists; any other
+			// error with this shape is a failure for this seed.
+			if projectMemoryPathExists(destination) {
+				continue
 			}
-			return nil
+			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
 		default:
 			retiredDir.Close()
 			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
@@ -482,12 +480,11 @@ func retireSeed(seed, workerRoot string) error {
 	}
 }
 
-// sweepRetiredMemorySeeds is the best-effort cleanup of the worker-owned
-// retired seed directory. Every entry there was placed by retireSeed;
-// nothing in the retained profile is scanned or deleted. The directory is
-// opened without following a symlink.
-func sweepRetiredMemorySeeds(workerRoot string) {
-	root := filepath.Join(workerRoot, retiredSeedsDir)
+// sweepRetiredMemorySeeds is the best-effort cleanup of the seed's sibling
+// retired directory. Every entry there was placed by retireSeed; the live
+// seed path is never touched. The directory is opened without following a
+// symlink.
+func sweepRetiredMemorySeeds(root string) {
 	directory, err := core.OpenDirNoFollow(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
@@ -521,8 +518,8 @@ func sweepRetiredMemorySeeds(workerRoot string) {
 // spawnRetiredSeedCleanup sweeps retired seeds detached: they are consumed
 // garbage, and a large or stalled tree must not delay startup. The work is
 // lost at process exit, and the next start tries again.
-func spawnRetiredSeedCleanup(workerRoot string) {
-	go sweepRetiredMemorySeeds(workerRoot)
+func spawnRetiredSeedCleanup(root string) {
+	go sweepRetiredMemorySeeds(root)
 }
 
 // projectMemoryPathExists is Rust's Path::exists: the path resolves, and an
@@ -534,9 +531,12 @@ func projectMemoryPathExists(path string) bool {
 
 // prepareProjectMemory prepares the replica for startup; a failed recovery
 // is retried by a snapshot.
-func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string, workerRoot string) error {
-	spawnRetiredSeedCleanup(workerRoot)
-	if err := ensureProjectMemoryReplica(memory, workerRoot); err != nil {
+func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string) error {
+	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
+	if parent := filepath.Dir(seed); parent != seed {
+		spawnRetiredSeedCleanup(filepath.Join(parent, retiredSeedsDir))
+	}
+	if err := ensureProjectMemoryReplica(memory); err != nil {
 		return err
 	}
 	if err := recoverProjectMemory(memory); err != nil {

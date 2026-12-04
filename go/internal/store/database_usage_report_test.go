@@ -434,8 +434,23 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	if priced := usageReportPriced(&root); priced != 72_050_000_000 { // $7.10 + $0.105, with caches counted once.
 		t.Fatalf("priced = %d", priced)
 	}
-	if len(root.Models) != 5 {
+	// The unreported Astra turns now keep their own row instead of
+	// vanishing.
+	if len(root.Models) != 6 {
 		t.Fatalf("models = %d", len(root.Models))
+	}
+	var astra *core.ModelUsageEstimate
+	for i := range root.Models {
+		if model := root.Models[i].Model; model != nil && *model == "gpt-6-astra" {
+			astra = &root.Models[i]
+			break
+		}
+	}
+	if astra == nil {
+		t.Fatal("no gpt-6-astra row")
+	}
+	if astra.UnreportedTurns != 2 || astra.CostUsdTicks != core.KnownCost(0) || len(astra.Totals) != 0 {
+		t.Fatalf("astra = %+v", *astra)
 	}
 	for _, model := range root.Models {
 		if model.Model != nil && *model.Model == "gpt-6.1-sol" && !model.CostUsdTicks.Unknown {
@@ -1093,5 +1108,183 @@ func TestUsageReportPricesAntigravityAndGrokBuildTurns(t *testing.T) {
 	}
 	if subagent == nil || subagent.CostUsdTicks != core.KnownCost(93_000_000_000) {
 		t.Fatalf("subagent group = %+v", subagent)
+	}
+}
+
+// usageReportRoleGroup is the report's group for role, failing the test
+// when it is absent.
+func usageReportRoleGroup(t *testing.T, report *core.SessionUsageReport, role core.UsageAgentRole) *core.AgentUsageEstimate {
+	t.Helper()
+	for i := range report.AgentUsage {
+		if report.AgentUsage[i].Role == role {
+			return &report.AgentUsage[i]
+		}
+	}
+	t.Fatalf("no %s group", role)
+	return nil
+}
+
+// Store integration: a child whose only turns lack full usage still keeps
+// its model visible, and its unknown cost does not poison the known totals.
+func TestUsageReportKeepsUnreportedChildModelWithoutPoisoningTotals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage-unreported.sqlite")
+	const now int64 = 86_400_000
+	state := core.NewStateState()
+	for _, id := range []string{"root", "subtle-child"} {
+		record := session(id, "project")
+		record.LastProfile = "claude4"
+		record.State = core.SessionStateRunning
+		state.Sessions.Insert(id, record)
+	}
+	usageMust(t, SaveStateTo(path, &state))
+	connection, err := open(path)
+	usageMust(t, err)
+	usageReportExec(t, connection, `INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name,kind,category)
+             VALUES ('subtle-child','root','work','worker','subtle')`)
+	usageReportInsertTurn(t, connection, "subtle-child", 1, now, "deepseek-flash", "", `null`)
+	usageReportInsertTurn(t, connection, "subtle-child", 2, now, "deepseek-flash", "",
+		`{"scope":"unspecified","total_tokens":1000,"input_tokens":900,"output_tokens":100}`)
+	usageMust(t, connection.Close())
+
+	report := usageReportLoad(t, path, core.SessionUsageQuery{}, now)
+	if len(report.Sessions) != 1 {
+		t.Fatalf("expected one root session: %+v", report.Sessions)
+	}
+	root := report.Sessions[0]
+	if root.Coverage.RecordedTurns != 2 || root.Coverage.MissingReports != 1 || root.Coverage.UnspecifiedReports != 1 {
+		t.Fatalf("coverage = %+v", root.Coverage)
+	}
+	if !root.IsPartial() {
+		t.Fatal("the root must be partial")
+	}
+	if len(root.Models) != 1 {
+		t.Fatalf("models = %+v", root.Models)
+	}
+	model := root.Models[0]
+	if model.Model == nil || *model.Model != "deepseek-flash" {
+		t.Fatalf("model = %v", model.Model)
+	}
+	if model.UnreportedTurns != 2 || model.CostUsdTicks != core.KnownCost(0) || len(model.Totals) != 0 {
+		t.Fatalf("model = %+v", model)
+	}
+	// An unreported turn is a lower bound, not an unknown total.
+	if root.CostUsdTicks != core.KnownCost(0) || report.CostUsdTicks != core.KnownCost(0) {
+		t.Fatalf("costs = %+v, %+v", root.CostUsdTicks, report.CostUsdTicks)
+	}
+	last := report.Hours[len(report.Hours)-1]
+	if last.KnownCostUsdTicks != 0 || last.HasUnknownCost {
+		t.Fatalf("last hour = %+v", last)
+	}
+	subtle := usageReportRoleGroup(t, &report, core.UsageAgentRoleSubtle)
+	if !reflect.DeepEqual(subtle.Models, []core.ModelUsageEstimate{model}) {
+		t.Fatalf("subtle models = %+v", subtle.Models)
+	}
+	if subtle.CostUsdTicks != core.KnownCost(0) {
+		t.Fatalf("subtle cost = %+v", subtle.CostUsdTicks)
+	}
+}
+
+// Store integration: a priced alias keeps its identity on unreported
+// turns, so those turns merge into the full-report model row.
+func TestUsageReportPricesUnreportedAliasTurnsAsTheCatalogModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage-unreported-alias.sqlite")
+	const now int64 = 86_400_000
+	root := session("root", "project")
+	root.LastProfile = "claude4"
+	root.State = core.SessionStateRunning
+	usageMust(t, SaveSessionTo(path, &root))
+	connection, err := open(path)
+	usageMust(t, err)
+	usageReportInsertTurn(t, connection, "root", 1, now, "sonnet", "",
+		`{"scope":"turn","total_tokens":1100000,"input_tokens":1000000,
+                "output_tokens":100000,"cached_read_tokens":100000,"cached_write_tokens":0}`)
+	usageReportInsertTurn(t, connection, "root", 2, now, "sonnet", "", `null`)
+	usageMust(t, connection.Close())
+	var choices []core.SessionConfigChoice
+	usageMust(t, json.Unmarshal([]byte(`[
+                {"value":"sonnet","name":"Sonnet 5.5","description":null}]`), &choices))
+	catalogs := core.ModelCatalogs{"claude4": choices}
+
+	report, err := loadWith(path, &core.SessionUsageQuery{}, now, catalogs)
+	usageMust(t, err)
+	if len(report.Sessions) != 1 {
+		t.Fatalf("expected one root session: %+v", report.Sessions)
+	}
+	estimate := report.Sessions[0]
+	if len(estimate.Models) != 1 {
+		t.Fatalf("models = %+v", estimate.Models)
+	}
+	model := estimate.Models[0]
+	if model.Model == nil || *model.Model != "claude-sonnet-5-5" {
+		t.Fatalf("model = %v", model.Model)
+	}
+	if model.UnreportedTurns != 1 {
+		t.Fatalf("unreported turns = %d", model.UnreportedTurns)
+	}
+	if model.CostUsdTicks.Unknown || model.CostUsdTicks.Ticks == 0 {
+		t.Fatalf("cost = %+v", model.CostUsdTicks)
+	}
+	if len(model.Totals) == 0 {
+		t.Fatal("the model lost its totals")
+	}
+	for _, other := range estimate.Models {
+		if other.Model != nil && *other.Model == "sonnet" {
+			t.Fatal("the alias kept its own row")
+		}
+	}
+	if estimate.CostUsdTicks != model.CostUsdTicks || report.CostUsdTicks != model.CostUsdTicks {
+		t.Fatalf("costs = %+v, %+v", estimate.CostUsdTicks, report.CostUsdTicks)
+	}
+	if estimate.Coverage.FullTurnReports != 1 || estimate.Coverage.MissingReports != 1 {
+		t.Fatalf("coverage = %+v", estimate.Coverage)
+	}
+	if !estimate.IsPartial() {
+		t.Fatal("the session must be partial")
+	}
+	primary := usageReportRoleGroup(t, &report, core.UsageAgentRolePrimary)
+	if !reflect.DeepEqual(primary.Models, []core.ModelUsageEstimate{model}) {
+		t.Fatalf("primary models = %+v", primary.Models)
+	}
+}
+
+// An unreported turn with no selected model has no model row to attribute
+// it to; it stays in coverage only.
+func TestUsageReportDoesNotAddUnknownModelForUnreportedTurnsWithoutAModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage-unreported-no-model.sqlite")
+	const now int64 = 86_400_000
+	root := session("root", "project")
+	root.State = core.SessionStateRunning
+	usageMust(t, SaveSessionTo(path, &root))
+	connection, err := open(path)
+	usageMust(t, err)
+	var turn core.MaterializedTurnOutcome
+	usageMust(t, json.Unmarshal([]byte(fmt.Sprintf(`{"command_id":"missing","completed_ordinal":1,"completed_at_ms":%d,
+            "outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":null}`, now)), &turn))
+	body, err := serializeTurnOutcome(&turn)
+	usageMust(t, err)
+	usageReportExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
+             VALUES ('root','missing',1,?1)`, body)
+	// The selection exists but names no model, as an internal turn does.
+	usageReportExec(t, connection, `INSERT INTO session_turn_selections(session_id,command_id,profile)
+             VALUES ('root','missing','codex')`)
+	usageMust(t, connection.Close())
+
+	report := usageReportLoad(t, path, core.SessionUsageQuery{}, now)
+	if len(report.Sessions) != 1 {
+		t.Fatalf("expected one root session: %+v", report.Sessions)
+	}
+	estimate := report.Sessions[0]
+	if len(estimate.Models) != 0 {
+		t.Fatalf("models = %+v", estimate.Models)
+	}
+	if estimate.CostUsdTicks != core.KnownCost(0) || estimate.Coverage.MissingReports != 1 || !estimate.IsPartial() {
+		t.Fatalf("estimate = %+v", estimate)
+	}
+	if report.CostUsdTicks != core.KnownCost(0) {
+		t.Fatalf("report cost = %+v", report.CostUsdTicks)
+	}
+	primary := usageReportRoleGroup(t, &report, core.UsageAgentRolePrimary)
+	if len(primary.Models) != 0 || primary.CostUsdTicks != core.KnownCost(0) {
+		t.Fatalf("primary = %+v", primary)
 	}
 }

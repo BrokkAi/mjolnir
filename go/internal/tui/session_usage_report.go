@@ -595,16 +595,27 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		if len(report.Sessions) > 0 {
 			for _, agents := range report.AgentUsage {
+				rolePartial := partial
+				for _, model := range agents.Models {
+					if model.UnreportedTurns > 0 {
+						rolePartial = true
+						break
+					}
+				}
 				pushRow(
-					chat.StyledLine(fmt.Sprintf("%s  %s", agents.Role.Label(), dollars(agents.CostUsdTicks, partial)), chat.Title(false)),
+					chat.StyledLine(fmt.Sprintf("%s  %s", agents.Role.Label(), dollars(agents.CostUsdTicks, rolePartial)), chat.Title(false)),
 					&UsageRow{kind: usageRowRole, role: agents.Role},
 				)
 				for _, model := range agents.Models {
-					cost := dollars(model.CostUsdTicks, partial)
-					name := truncateToCells(modelName(model.Model), max(inner.Dx()-(len(cost)+4), 0), TruncatePlain)
+					cost := dollars(model.CostUsdTicks, partial || model.UnreportedTurns > 0)
+					detail := cost
+					if model.UnreportedTurns > 0 {
+						detail = fmt.Sprintf("%s · %d %s unreported", cost, model.UnreportedTurns, usageTurnNoun(model.UnreportedTurns))
+					}
+					name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+4), 0), TruncatePlain)
 					modelID, hasModel := usageModel(model.Model)
 					pushRow(
-						chat.RawLine(fmt.Sprintf("  %s  %s", name, cost)),
+						chat.RawLine(fmt.Sprintf("  %s  %s", name, detail)),
 						&UsageRow{kind: usageRowModelTotal, role: agents.Role, model: modelID, hasModel: hasModel},
 					)
 				}
@@ -624,12 +635,21 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 				&UsageRow{kind: usageRowSession, sessionID: session.SessionID},
 			)
 			for _, model := range session.Models {
-				tokens := "tokens unknown"
-				if total, ok := model.Totals["total_tokens"]; ok {
+				unreported := model.UnreportedTurns
+				total, hasTotal := model.Totals["total_tokens"]
+				var tokens string
+				switch {
+				case hasTotal && unreported == 0:
 					tokens = fmt.Sprintf("%d tokens", total.Tokens)
+				case hasTotal:
+					tokens = fmt.Sprintf("%d tokens · %d %s unreported", total.Tokens, unreported, usageTurnNoun(unreported))
+				case unreported == 0:
+					tokens = "tokens unknown"
+				default:
+					tokens = fmt.Sprintf("%d %s unreported", unreported, usageTurnNoun(unreported))
 				}
-				detail := fmt.Sprintf("%s  %s", dollars(model.CostUsdTicks, false), tokens)
-				name := truncateToCells(modelName(model.Model), max(inner.Dx()-(len(detail)+6), 0), TruncatePlain)
+				detail := fmt.Sprintf("%s  %s", dollars(model.CostUsdTicks, unreported > 0), tokens)
+				name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+6), 0), TruncatePlain)
 				modelID, hasModel := usageModel(model.Model)
 				pushRow(
 					chat.RawLine(fmt.Sprintf("    %s  %s", name, detail)),
@@ -869,4 +889,12 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		columns,
 		shown > 0,
 	)
+}
+
+// usageTurnNoun is "turn" for one unreported turn and "turns" otherwise.
+func usageTurnNoun(count uint64) string {
+	if count == 1 {
+		return "turn"
+	}
+	return "turns"
 }

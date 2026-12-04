@@ -445,7 +445,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 		}
 		resolveRelativeHarnessHome(&launch, startup)
 		if launch.ProjectMemory != nil {
-			if err := ensureProjectMemoryReplica(launch.ProjectMemory, root); err != nil {
+			if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
 				return manifest, err
 			}
 		}
