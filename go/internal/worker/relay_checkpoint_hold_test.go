@@ -7,6 +7,7 @@ package worker
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -241,5 +242,69 @@ func TestAQuestionDuringABarrierIsJournaledAtOnce(t *testing.T) {
 	}
 	if relay.WorkerWritesHeld() {
 		t.Fatal("the question ends the hold")
+	}
+}
+
+// The checkpoint's own memory sync enqueues a project-memory notice while
+// its barrier is admitted. That delivery must not join the cut it is
+// capturing: the worker refuses it, the daemon's durable outbox retries the
+// same command, and the agent receives exactly one notice after the barrier
+// ends (or after the close resumes).
+//
+// Hard-won: e8b68529d: a project-memory notice accepted after CheckpointReady moved the relay frontier and made Suspend fail.
+func TestAProjectMemoryNoticeCannotMoveAReadyCheckpointCut(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	cut := readyCheckpoint(relay, "project-memory-barrier")
+	event := core.MailboxEvent{
+		Key:         "project-memory:session:before:after:nonce",
+		Source:      "project-memory",
+		Wake:        false,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyPlainText{Text: "Project memory changed. Reread MEMORY.md and the affected notes."},
+	}
+	deliver := func(event core.MailboxEvent) core.RelayCommand {
+		return core.RelayCommandDeliverMailboxEvent{Event: event}
+	}
+
+	refused := relay.Handle(relayRequest("deliver-after-cut", core.RelayRequestSubmit{
+		CommandID: "mailbox-project-memory-notice",
+		Command:   deliver(event),
+	}))
+	failure, ok := refused.Body.(core.RelayResponseBodyError)
+	if !ok {
+		t.Fatal("a mailbox delivery must not join a ready checkpoint cut")
+	}
+	if failure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", failure.Error.Code)
+	}
+	if !failure.Error.Retryable {
+		t.Fatalf("the outbox must retry this delivery: %#v", failure.Error)
+	}
+	held := relay.OperationalState()
+	if held.LatestOrdinal != cut.Ordinal {
+		t.Fatalf("latest ordinal %d, cut %d", held.LatestOrdinal, cut.Ordinal)
+	}
+	if held.CheckpointReady == nil || !reflect.DeepEqual(*held.CheckpointReady, cut) {
+		t.Fatalf("checkpoint ready = %#v, want %#v", held.CheckpointReady, cut)
+	}
+	if len(held.UndeliveredMailboxEventKeys) != 0 {
+		t.Fatalf("undelivered = %v", held.UndeliveredMailboxEventKeys)
+	}
+
+	// Releasing the barrier is the daemon retrying after the cut: the same
+	// command id is accepted once, and a lost-ack retry does not duplicate it.
+	submitRelay(relay, "release-project-memory-barrier", core.RelayCommandReleaseCheckpoint{
+		BarrierCommandID: "project-memory-barrier",
+	})
+	accepted := submitRelay(relay, "mailbox-project-memory-notice", deliver(event))
+	if accepted <= cut.Ordinal {
+		t.Fatalf("accepted at %d, cut %d", accepted, cut.Ordinal)
+	}
+	if again := submitRelay(relay, "mailbox-project-memory-notice", deliver(event)); again != accepted {
+		t.Fatalf("the retry was accepted at %d, first at %d", again, accepted)
+	}
+	state := relay.OperationalState()
+	if !slices.Equal(state.UndeliveredMailboxEventKeys, []string{"project-memory:session:before:after:nonce"}) {
+		t.Fatalf("undelivered = %v", state.UndeliveredMailboxEventKeys)
 	}
 }

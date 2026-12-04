@@ -386,8 +386,39 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	if got, want := checkpointTestsJSON(t, paged.Mailbox), checkpointTestsJSON(t, mailbox); got != want {
 		t.Fatalf("paged mailbox = %s, want %s", got, want)
 	}
-	// Mail accepted after the cut moves the relay past it, as it would refuse
-	// a Close there; the cut's mail can no longer be read.
+	// Mail submitted after the cut is refused until the barrier ends. The
+	// daemon's outbox retries it, so the cut keeps the mail it had and a Close
+	// still matches it.
+	refusedMail := source.Handle(relayRequest("deliver-late", core.RelayRequestSubmit{
+		CommandID: "deliver-late",
+		Command:   deliver(checkpointTestsParentMail("late", false)),
+	}))
+	mailFailure, isError := refusedMail.Body.(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatal("the relay accepted mail after its checkpoint cut")
+	}
+	if mailFailure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", mailFailure.Error.Code)
+	}
+	if !mailFailure.Error.Retryable {
+		t.Fatal("the refusal of mail after the cut is not retryable")
+	}
+	heldResponse := readAtCut(source)
+	var held struct {
+		Type string `json:"type"`
+		Data struct {
+			Mailbox core.CanonicalMailbox `json:"mailbox"`
+		} `json:"data"`
+	}
+	if string(heldResponse["result"]) != `"ok"` || json.Unmarshal(heldResponse["payload"], &held) != nil || held.Type != "checkpoint_mailbox" {
+		t.Fatalf("mail submitted after the cut moved it: %s", heldResponse)
+	}
+	if got, want := checkpointTestsJSON(t, held.Data.Mailbox.PendingEvents), checkpointTestsJSON(t, pending); got != want {
+		t.Fatalf("held pending = %s, want %s", got, want)
+	}
+	// Releasing the barrier lets the outbox's retry in; the cut is now past,
+	// so neither the mailbox nor its cached serialization may be served.
+	submitRelease(source, "release-late-mail", "suspend-barrier")
 	submitRelay(source, "deliver-late", deliver(checkpointTestsParentMail("late", false)))
 	refused := readAtCut(source)
 	var failure core.RelayProtocolError
