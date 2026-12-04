@@ -573,7 +573,10 @@ impl RelayDb {
             for suffix in ["-wal", "-shm", "-journal"] {
                 remove_file_if_present(&root.join(format!("{RELAY_DB_STAGING_FILE}{suffix}")))?;
             }
-            fs::File::open(&staging_path)?.sync_all()?;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&staging_path)?
+                .sync_all()?;
             Ok(snapshot)
         })();
         let snapshot = match staged {
