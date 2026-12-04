@@ -195,11 +195,17 @@ impl Controller {
             .get(session_id)
             .context("session missing")?
             .clone();
-        if let Some(checkpoint) = &record.checkpoint {
+        if for_resume {
+            let source = super::resume::select_restore_source(&record, &self.config)?;
+            ensure!(
+                !matches!(source, super::resume::RestoreSource::None)
+                    || record.native_session_id.is_none(),
+                "The retained workspace was kept but no recovery copy holds the missing parent history. Supply a recovery archive and retry Resume."
+            );
+        } else if let Some(checkpoint) = &record.checkpoint {
             super::resume::verify_resume_checkpoint(session_id, checkpoint)?;
         } else {
-            ensure!(
-                for_resume && record.native_session_id.is_none(),
+            anyhow::bail!(
                 "The retained workspace was kept but no recovery copy holds the missing parent history. Supply a recovery archive and retry Resume."
             );
         }

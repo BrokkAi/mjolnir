@@ -84,7 +84,7 @@ enum RestoreSourceId {
 }
 
 #[derive(Debug, Clone)]
-enum RestoreSource {
+pub(super) enum RestoreSource {
     LegacyArchive(mj_core::state::CheckpointMetadata),
     Mirror(crate::database::SessionMirrorRecord),
     None,
@@ -179,7 +179,61 @@ fn ensure_mirror_checkout_owned(
     Ok(())
 }
 
-fn select_restore_source(session: &SessionRecord, config: &Config) -> Result<RestoreSource> {
+/// Resolve inherited container-only settings once for both Move and Resume.
+pub(super) fn destination_settings(
+    target: &mj_core::config::TargetTemplate,
+    inherited_size: Option<mj_core::state::SessionResourceAllocation>,
+    inherited_mounts: Vec<targets::AdditionalMount>,
+    requested_size: Option<mj_core::state::SessionResourceAllocation>,
+    requested_mounts: Option<Vec<targets::AdditionalMount>>,
+) -> (
+    Option<mj_core::state::SessionResourceAllocation>,
+    Vec<targets::AdditionalMount>,
+    Option<String>,
+) {
+    let bare = mj_core::config::is_bare_project_target(target);
+    let drop_size = bare
+        && requested_size.is_none()
+        && matches!(
+            inherited_size,
+            Some(mj_core::state::SessionResourceAllocation::Container { .. })
+        );
+    let drop_mounts = bare && requested_mounts.is_none() && !inherited_mounts.is_empty();
+    let mut dropped = Vec::new();
+    if drop_size {
+        dropped.push("container size".to_owned());
+    }
+    if drop_mounts {
+        dropped.push(format!(
+            "attached directories {}",
+            inherited_mounts
+                .iter()
+                .map(|m| m.source.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let notice = (!dropped.is_empty()).then(|| {
+        format!(
+            "This session's {} don't apply on a bare target and were dropped.",
+            dropped.join(" and ")
+        )
+    });
+    (
+        requested_size.or(if drop_size { None } else { inherited_size }),
+        requested_mounts.unwrap_or(if drop_mounts {
+            Vec::new()
+        } else {
+            inherited_mounts
+        }),
+        notice,
+    )
+}
+
+pub(super) fn select_restore_source(
+    session: &SessionRecord,
+    config: &Config,
+) -> Result<RestoreSource> {
     let mirror = crate::database::load_published_generation(&session.id)?;
     match (session.checkpoint.as_deref(), mirror) {
         (None, None) => Ok(RestoreSource::None),
@@ -2698,10 +2752,10 @@ impl Controller {
         let requests = if move_operation.is_none() {
             SessionResumeOptions { additional_mounts: additional_mounts.clone(), resource_allocation: resource_allocation.clone(), discard_queue }
         } else { SessionResumeOptions { additional_mounts: None, resource_allocation: None, discard_queue } };
-        let resource_allocation =
-            resource_allocation.or_else(|| previous.resource_allocation.clone());
-        let additional_mounts =
-            additional_mounts.unwrap_or_else(|| previous.additional_mounts.clone());
+        let (resource_allocation, additional_mounts, destination_notice) = destination_settings(
+            &target_template, previous.resource_allocation.clone(), previous.additional_mounts.clone(),
+            resource_allocation, additional_mounts,
+        );
         ensure!(
             profile.kind != HarnessKind::Muse || additional_mounts.is_empty(),
             "{} ACP supports one workspace root; attached directories are unsupported",
@@ -2716,7 +2770,7 @@ impl Controller {
         targets::validate_additional_mounts(&additional_mounts)?;
         let history_host = mount_history_host(&target_template);
         let history_mounts = additional_mounts.clone();
-        let mut resume_notices = Vec::new();
+        let mut resume_notices: Vec<String> = destination_notice.into_iter().collect();
         if transient_archive.is_some()
             && let RestoreSource::Mirror(generation) = &selected_source
         {
