@@ -1298,7 +1298,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 
 	assertStrings(t, transcriptText(chat, 80),
 		"✓ Tool · done",
-		"│ sed, ./build.sh, ls",
+		"│ sed, build.sh, ls",
 		"",
 		"❯ You",
 		"│ continue",
