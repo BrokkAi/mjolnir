@@ -759,6 +759,8 @@ func (s *SubagentConfig) UnmarshalJSON(data []byte) error {
 // save removes them by name: they are absent from both serializations it
 // compares, as a default the user wrote out is too. "*" matches any key.
 var retiredKeys = [][]string{
+	{"github", "watch", "local_inference"},
+	{"github", "watch", "use_gpu"},
 	{"show_stopped_sessions"},
 	{"continuation"},
 	{"mailbox"},
@@ -1204,9 +1206,8 @@ func (c Config) SubagentDiscoveryInputs() map[string]ProfileDiscoveryInputs {
 // it.
 func (c Config) QuotaRecoveryEnabled() bool { return c.Jev.Enabled }
 
-// GithubEventsEnabled: the GitHub watcher uses Jev to classify activity, so
-// both switches must be enabled. Neither switch disables mailbox delivery.
-func (c Config) GithubEventsEnabled() bool { return c.Github.Watch.Enabled && c.Jev.Enabled }
+// GithubEventsEnabled: GitHub watching is independent of Jev.
+func (c Config) GithubEventsEnabled() bool { return c.Github.Watch.Enabled }
 
 // LegacyEC2TargetNotice: historical per-session EC2 records remain readable,
 // but new work uses a persistent SSH machine with a container runtime.
@@ -1326,6 +1327,8 @@ var settingInputs = map[reflect.Type]reflect.Type{
 var consumedSettings = map[reflect.Type][]string{
 	reflect.TypeFor[storedConfig](): {"startup"},
 	reflect.TypeFor[QuotaConfig]():  {"runtime", "prefer"},
+	// Rust's StoredGithubWatchConfig reads both retired keys.
+	reflect.TypeFor[GithubWatchConfig](): {"local_inference", "use_gpu"},
 }
 
 // walkUnreadSettings reports, as key paths, every key of value (a decoded
@@ -3916,4 +3919,155 @@ func serdeJSON(value any) ([]byte, error) {
 		}
 	}
 	return output, nil
+}
+
+// RoleAssignmentSnapshot is the global role choices retained for the usage
+// timeline.
+type RoleAssignmentSnapshot struct {
+	Primary         []SubagentChoice `json:"primary"`
+	Subtle          []SubagentChoice `json:"subtle"`
+	Straightforward []SubagentChoice `json:"straightforward"`
+	Oracle          []SubagentChoice `json:"oracle"`
+	Reviewers       []SubagentChoice `json:"reviewers"`
+	BriefWriter     *SubagentChoice  `json:"brief_writer"`
+}
+
+// MarshalJSON writes the snapshot as serde does: every list, empty or not.
+func (s RoleAssignmentSnapshot) MarshalJSON() ([]byte, error) {
+	type plain RoleAssignmentSnapshot
+	return SerdeJSON(SerdeCollections(plain(s)))
+}
+
+// UnmarshalJSON reads the snapshot as serde's derived Deserialize does: the
+// lists are required and brief_writer may be missing.
+func (s *RoleAssignmentSnapshot) UnmarshalJSON(data []byte) error {
+	type plain RoleAssignmentSnapshot
+	return SerdeDecodeStruct(data, (*plain)(s), false)
+}
+
+// RoleAssignmentSnapshotFromConfig is the role choices config makes.
+func RoleAssignmentSnapshotFromConfig(config *Config) RoleAssignmentSnapshot {
+	clone := func(choices []SubagentChoice) []SubagentChoice {
+		cloned := make([]SubagentChoice, 0, len(choices))
+		for _, choice := range choices {
+			cloned = append(cloned, SubagentChoice{Model: choice.Model, Effort: cloneStringPointer(choice.Effort)})
+		}
+		return cloned
+	}
+	reviewers := clone(config.Review.Reviewers)
+	if legacy := config.Review.Legacy; legacy != nil && legacy.Profile != nil {
+		reviewers = append(reviewers, SubagentChoice{
+			Model:  *legacy.Profile,
+			Effort: cloneStringPointer(legacy.Effort),
+		})
+	}
+	var briefWriter *SubagentChoice
+	if config.Review.BriefWriter != nil {
+		briefWriter = config.Review.BriefWriter.Choice()
+	}
+	return RoleAssignmentSnapshot{
+		Primary:         clone(config.Subagents.Primary),
+		Subtle:          clone(config.Subagents.Subtle),
+		Straightforward: clone(config.Subagents.Straightforward),
+		Oracle:          clone(config.Subagents.Oracle),
+		Reviewers:       reviewers,
+		BriefWriter:     briefWriter,
+	}
+}
+
+// Equal is RoleAssignmentSnapshot's PartialEq: a nil list equals an empty
+// one, as two empty Vecs are equal.
+func (s RoleAssignmentSnapshot) Equal(other RoleAssignmentSnapshot) bool {
+	return roleChoicesEqual(s.Primary, other.Primary) &&
+		roleChoicesEqual(s.Subtle, other.Subtle) &&
+		roleChoicesEqual(s.Straightforward, other.Straightforward) &&
+		roleChoicesEqual(s.Oracle, other.Oracle) &&
+		roleChoicesEqual(s.Reviewers, other.Reviewers) &&
+		roleChoicesEqual(roleChoiceSlice(s.BriefWriter), roleChoiceSlice(other.BriefWriter))
+}
+
+func roleChoicesEqual(a, b []SubagentChoice) bool {
+	return slices.EqualFunc(a, b, SubagentChoice.equal)
+}
+
+// roleChoiceSlice is Option::as_slice.
+func roleChoiceSlice(choice *SubagentChoice) []SubagentChoice {
+	if choice == nil {
+		return nil
+	}
+	return []SubagentChoice{*choice}
+}
+
+// DiffRoleAssignments describes what changed from old to new, one clause per
+// role, or false when nothing did.
+func DiffRoleAssignments(old, new *RoleAssignmentSnapshot) (string, bool) {
+	choice := func(c SubagentChoice) string {
+		if c.Effort != nil && *c.Effort != "" {
+			return fmt.Sprintf("%s (%s)", c.Model, *c.Effort)
+		}
+		return c.Model
+	}
+	diff := func(label string, old, new []SubagentChoice) (string, bool) {
+		if roleChoicesEqual(old, new) {
+			return "", false
+		}
+		a := make([]string, 0, len(old))
+		for _, c := range old {
+			a = append(a, choice(c))
+		}
+		b := make([]string, 0, len(new))
+		for _, c := range new {
+			b = append(b, choice(c))
+		}
+		formatList := func(v []string) string {
+			if len(v) == 0 {
+				return "off"
+			}
+			return strings.Join(v, ", ")
+		}
+		sortedA := slices.Sorted(slices.Values(a))
+		sortedB := slices.Sorted(slices.Values(b))
+		var detail string
+		switch {
+		case slices.Equal(sortedA, sortedB):
+			detail = fmt.Sprintf("reordered (%s)", strings.Join(b, ", "))
+		case len(a) <= 1 && len(b) <= 1:
+			detail = fmt.Sprintf("%s → %s", formatList(a), formatList(b))
+		default:
+			remainingOld := slices.Clone(a)
+			var added []string
+			for _, item := range b {
+				if index := slices.Index(remainingOld, item); index >= 0 {
+					remainingOld = slices.Delete(remainingOld, index, index+1)
+				} else {
+					added = append(added, "+"+item)
+				}
+			}
+			for _, item := range remainingOld {
+				added = append(added, "-"+item)
+			}
+			detail = strings.Join(added, ", ")
+		}
+		return fmt.Sprintf("%s: %s", label, detail), true
+	}
+	var changes []string
+	for _, entry := range []struct {
+		label    string
+		old, new []SubagentChoice
+	}{
+		{"Primary", old.Primary, new.Primary},
+		{"Subtle", old.Subtle, new.Subtle},
+		{"Straightforward", old.Straightforward, new.Straightforward},
+		{"Oracle", old.Oracle, new.Oracle},
+		{"Reviewers", old.Reviewers, new.Reviewers},
+		{"Brief writer", roleChoiceSlice(old.BriefWriter), roleChoiceSlice(new.BriefWriter)},
+	} {
+		if change, ok := diff(entry.label, entry.old, entry.new); ok {
+			changes = append(changes, change)
+		}
+	}
+	if len(changes) == 0 {
+		return "", false
+	}
+	return strings.Join(changes, "; "), true
 }

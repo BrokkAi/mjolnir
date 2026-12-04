@@ -3318,7 +3318,7 @@ func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) 
 		issues = append(issues, fmt.Sprintf("missing profile %s", debugString(r.LastProfile)))
 	} else if profile.Kind != r.HarnessKind {
 		issues = append(issues, fmt.Sprintf("expects %s, but profile %s is %s",
-			harnessKindDebug(r.HarnessKind), debugString(r.LastProfile), harnessKindDebug(profile.Kind)))
+			HarnessKindDebug(r.HarnessKind), debugString(r.LastProfile), HarnessKindDebug(profile.Kind)))
 	}
 	if _, ok := checkout.ProjectDirectory(); !ok && r.ProjectBundle(config) == nil {
 		issues = append(issues, fmt.Sprintf("missing bundle %s", debugString(r.BundleID)))
@@ -3333,8 +3333,8 @@ func (r *SessionRecord) ConfigurationIssueIn(checkout Checkout, config *Config) 
 		debugString(r.ID), strings.Join(issues, "; ")), true
 }
 
-// harnessKindDebug is HarnessKind's Rust Debug name.
-func harnessKindDebug(kind HarnessKind) string {
+// HarnessKindDebug is HarnessKind's Rust Debug name.
+func HarnessKindDebug(kind HarnessKind) string {
 	switch kind {
 	case HarnessKindCodex:
 		return "Codex"

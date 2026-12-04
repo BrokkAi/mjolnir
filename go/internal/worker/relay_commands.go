@@ -1376,11 +1376,17 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			len(r.snapshot.QueuedPrompts) > 0 {
 			return invalidState("handback reminder or hold follow-up completion is stale or the worker has accepted newer input")
 		}
-		// The completion is still current; the worker cannot take a prompt
-		// right now. Resending the same command can succeed later, so this
-		// is retryable and, unlike a stale completion, does not end the hold.
+		// The completion is still current. A processes-exited wake also
+		// waits while the harness may be about to start a turn of its own:
+		// admitting it now would either be deferred behind that turn or, once
+		// the turn exists, make this completion permanently stale. Together
+		// with the ordinary availability blockers this is retryable, so the
+		// daemon keeps the hold and retries the same id.
 		facts := r.ActivityFacts()
-		if _, closing := r.pendingCloseBarrierID(); !core.CanSubmit(&facts) || closing {
+		followUp, isFollowUp := command.(core.RelayCommandHoldFollowUp)
+		imminentTurn := isFollowUp && followUp.Kind == core.HoldFollowUpKindProcessesExited &&
+			core.TurnImminent(&facts, core.EpochMillis())
+		if _, closing := r.pendingCloseBarrierID(); imminentTurn || !core.CanSubmit(&facts) || closing {
 			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState, "the worker cannot take a prompt right now", true), nil
 		}
 	}
@@ -2489,9 +2495,12 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
 			return 0, err
 		}
-		if err := r.promoteHeldClaudeTurn(); err != nil {
+		if err := r.promoteHeldHarnessTurn(); err != nil {
 			return 0, err
 		}
+	}
+	if err := r.applyHeldKimiTurns(); err != nil {
+		return 0, err
 	}
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
 		return 0, err
@@ -2523,11 +2532,14 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
 			return 0, err
 		}
-		if err := r.promoteHeldClaudeTurn(); err != nil {
+		if err := r.promoteHeldHarnessTurn(); err != nil {
 			return 0, err
 		}
 	}
 	if err := r.settleHeldWrites(); err != nil {
+		return 0, err
+	}
+	if err := r.applyHeldKimiTurns(); err != nil {
 		return 0, err
 	}
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
@@ -2591,11 +2603,14 @@ func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.Ou
 		if err := r.returnBoundarySteerAfterTurnEnd(commandID); err != nil {
 			return 0, err
 		}
-		if err := r.promoteHeldClaudeTurn(); err != nil {
+		if err := r.promoteHeldHarnessTurn(); err != nil {
 			return 0, err
 		}
 	}
 	if err := r.settleHeldWrites(); err != nil {
+		return 0, err
+	}
+	if err := r.applyHeldKimiTurns(); err != nil {
 		return 0, err
 	}
 	if reason != core.OutcomeReasonWorkerRestarted || r.isAcpReady() {

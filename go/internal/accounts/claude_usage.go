@@ -59,6 +59,10 @@ type ClaudeUsageReport struct {
 	FiveHour        *ClaudeUsageWindow
 	Week            *ClaudeUsageWindow
 	ScopedWeeks     []ClaudeScopedWeek
+	// AccountIdentityHash is a PII-free hash of the Anthropic account
+	// behind the OAuth login, when the profile endpoint was read, used to
+	// coalesce profiles sharing a login.
+	AccountIdentityHash *string
 }
 
 // ClaudeScopedWeek is one model-scoped weekly window, by its lowercase
@@ -308,7 +312,8 @@ func queryAPI(ctx context.Context, logger *slog.Logger, httpClient *http.Client,
 	report.MonthlyPriceUsd = monthlyPriceUsd(credentials)
 	if extra, ok := quotaJSONGet(payload, "extra_usage"); ok {
 		if enabled, _ := quotaJSONGet(extra, "is_enabled"); enabled == true {
-			credits, err := queryPaidCredits(ctx, httpClient, usageEndpoint, token, extra)
+			accountIdentityHash, credits, err := queryPaidCredits(ctx, httpClient, usageEndpoint, token, extra)
+			report.AccountIdentityHash = accountIdentityHash
 			if err != nil {
 				logger.Warn("Claude paid-credit balance unavailable", "error", quotaDisplay(err.Error()))
 			} else {
@@ -376,59 +381,66 @@ func claudeIsTimeout(err error) bool {
 	return errors.As(err, &timeout) && timeout.Timeout()
 }
 
-func queryPaidCredits(ctx context.Context, httpClient *http.Client, usageEndpoint string, token string, extra any) (client.PaidCredits, error) {
+// queryPaidCredits is the wallet balance plus the account identity from the
+// profile answer. The identity is returned whenever the profile read
+// succeeded, even if the wallet read failed afterwards.
+func queryPaidCredits(ctx context.Context, httpClient *http.Client, usageEndpoint string, token string, extra any) (*string, client.PaidCredits, error) {
 	invalid := ClaudeUsageErrorQuery{Value: "invalid paid-credit balance or spending cap"}
 	endpoint, err := url.Parse(usageEndpoint)
 	if err != nil {
-		return client.PaidCredits{}, invalid
+		return nil, client.PaidCredits{}, invalid
 	}
 	endpoint.Path, endpoint.RawPath, endpoint.RawQuery, endpoint.ForceQuery = "/api/oauth/profile", "", "", false
 	profile, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, nil)
 	if err != nil {
-		return client.PaidCredits{}, err
+		return nil, client.PaidCredits{}, err
 	}
-	uuid, _ := quotaJSONPointer(profile, "/organization/uuid")
-	organization, ok := uuid.(string)
-	if !ok || organization == "" {
-		return client.PaidCredits{}, invalid
-	}
-	endpoint.Path = "/api/oauth/organizations/" + organization + "/prepaid/credits"
-	endpoint.RawPath = "/api/oauth/organizations/" + claudePathSegment(organization) + "/prepaid/credits"
-	wallet, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, &organization)
-	if err != nil {
-		return client.PaidCredits{}, err
-	}
-	amount, _ := quotaJSONGet(wallet, "amount")
-	balance, ok := quotaJSONF64(amount)
-	if !ok {
-		return client.PaidCredits{}, invalid
-	}
-	limit, hasLimit := quotaJSONGet(extra, "monthly_limit")
-	switch {
-	case hasLimit && limit != nil:
-		cap, ok := quotaJSONF64(limit)
+	accountIdentityHash := accountIdentityHashAt(profile, core.HarnessKindClaude, "/account/uuid", "/organization/uuid", "/account/email")
+	credits, err := func() (client.PaidCredits, error) {
+		uuid, _ := quotaJSONPointer(profile, "/organization/uuid")
+		organization, ok := uuid.(string)
+		if !ok || organization == "" {
+			return client.PaidCredits{}, invalid
+		}
+		endpoint.Path = "/api/oauth/organizations/" + organization + "/prepaid/credits"
+		endpoint.RawPath = "/api/oauth/organizations/" + claudePathSegment(organization) + "/prepaid/credits"
+		wallet, err := queryOauthJSON(ctx, httpClient, endpoint, token, 5*time.Second, &organization)
+		if err != nil {
+			return client.PaidCredits{}, err
+		}
+		amount, _ := quotaJSONGet(wallet, "amount")
+		balance, ok := quotaJSONF64(amount)
 		if !ok {
 			return client.PaidCredits{}, invalid
 		}
-		spent, _ := quotaJSONGet(extra, "used_credits")
-		used, ok := quotaJSONF64(spent)
-		if !ok {
+		limit, hasLimit := quotaJSONGet(extra, "monthly_limit")
+		switch {
+		case hasLimit && limit != nil:
+			cap, ok := quotaJSONF64(limit)
+			if !ok {
+				return client.PaidCredits{}, invalid
+			}
+			spent, _ := quotaJSONGet(extra, "used_credits")
+			used, ok := quotaJSONF64(spent)
+			if !ok {
+				return client.PaidCredits{}, invalid
+			}
+			balance = min(balance, cap-used)
+		case !hasLimit:
 			return client.PaidCredits{}, invalid
 		}
-		balance = min(balance, cap-used)
-	case !hasLimit:
-		return client.PaidCredits{}, invalid
-	}
-	spend, spendOK := quotaJSONGetString(extra, "currency")
-	funds, fundsOK := quotaJSONGetString(wallet, "currency")
-	if spendOK && fundsOK && quotaASCIILower(spend) != quotaASCIILower(funds) {
-		return client.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
-	}
-	credits := client.NewPaidCreditsLimited(balance)
-	if credits == nil {
-		return client.PaidCredits{}, invalid
-	}
-	return *credits, nil
+		spend, spendOK := quotaJSONGetString(extra, "currency")
+		funds, fundsOK := quotaJSONGetString(wallet, "currency")
+		if spendOK && fundsOK && quotaASCIILower(spend) != quotaASCIILower(funds) {
+			return client.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
+		}
+		credits := client.NewPaidCreditsLimited(balance)
+		if credits == nil {
+			return client.PaidCredits{}, invalid
+		}
+		return *credits, nil
+	}()
+	return accountIdentityHash, credits, err
 }
 
 // claudePathSegment percent-encodes one path segment as the url crate's

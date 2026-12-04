@@ -3,9 +3,8 @@
 // Daemon-local Wolf Defender Jev inference for the Guardian's approve-only
 // stage.
 //
-// State, Machine, Inner, Engine, supervise and prepare collide with
-// github_student.rs's and inference.rs's names in the flat package, so they
-// carry the guardianClassifier prefix here.
+// State, Machine, Inner, Engine and supervise carry the guardianClassifier
+// prefix in the flat package.
 
 package githubrelevance
 
@@ -126,7 +125,7 @@ func (m *guardianClassifierMachine[E]) loaded(engine *E, err error) {
 	if m.failures < math.MaxUint32 {
 		m.failures++
 	}
-	// Same backoff as the GitHub student, including HTTP Retry-After.
+	// Honor HTTP Retry-After along with exponential backoff.
 	delay := time.Second << min(m.failures-1, 8)
 	var failure *preparationFailure
 	if errors.As(err, &failure) && failure.retryAfter != nil {
@@ -358,7 +357,7 @@ func guardianClassifierPrepare(ctx context.Context, dataDirectory string, useGPU
 		return "", "", err
 	}
 	client := &http.Client{}
-	notice := func(notice StudentNotice) {
+	notice := func(notice RuntimeNotice) {
 		slog.Warn("Wolf Defender Jev runtime preparation notice", "target", "mj_guardian", "notice", fmt.Sprintf("%#v", notice))
 	}
 	var directory, runtimeLibrary string
@@ -560,7 +559,7 @@ func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool) (*g
 	if err != nil {
 		return nil, err
 	}
-	tokenizer, err := loadHFTokenizer(filepath.Join(directory, "tokenizer.json"), nil)
+	tokenizer, err := loadHFTokenizer(filepath.Join(directory, "tokenizer.json"))
 	if err != nil {
 		return nil, fmt.Errorf("could not load Wolf tokenizer: %w", err)
 	}

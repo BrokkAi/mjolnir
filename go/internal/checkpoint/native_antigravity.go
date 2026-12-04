@@ -158,7 +158,8 @@ func antigravityDSN(path string) string {
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed
 	}
-	return "file://" + (&url.URL{Path: slashed}).EscapedPath()
+	// Foreign keys are enforced, as Rust's bundled SQLite does.
+	return "file://" + (&url.URL{Path: slashed}).EscapedPath() + "?_pragma=foreign_keys(1)"
 }
 
 // workspaceURI is the `file://` URI agy writes for a workspace directory. agy

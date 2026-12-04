@@ -64,7 +64,7 @@ func (r RetainedMoveSource) MarshalJSON() ([]byte, error) {
 	if r.Exclusions == nil {
 		r.Exclusions = []WorkspacePath{}
 	}
-	return marshalSerdeJSON(wire(r))
+	return SerdeJSON(wire(r))
 }
 
 func (r *RetainedMoveSource) UnmarshalJSON(data []byte) error {

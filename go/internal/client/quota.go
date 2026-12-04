@@ -5,6 +5,7 @@
 package client
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,22 +75,31 @@ func (w *QuotaWindow) AppliesToModel(model string) bool {
 	return w.ModelScope == nil || core.ModelMatchesScope(model, *w.ModelScope)
 }
 
+// HasWeeklyPeriodDuration is whether this window spans a seven-day
+// allowance, regardless of model scope.
+func (w *QuotaWindow) HasWeeklyPeriodDuration() bool {
+	if w.DurationSeconds != nil {
+		return *w.DurationSeconds == WeeklyPeriodSeconds
+	}
+	label := w.Label
+	if w.ModelScope != nil {
+		if before, _, found := strings.Cut(label, " ("); found {
+			label = before
+		}
+	}
+	switch core.ASCIILowercase(label) {
+	case "week", "weekly", "7d":
+		return true
+	}
+	return false
+}
+
 // IsWeeklyPeriod is whether this is an unscoped seven-day allowance. A
 // declared duration decides (exactly seven days, whatever the label); only a
 // window with no duration falls back on a week label, so a monthly or
 // model-scoped window is never read as a week.
 func (w *QuotaWindow) IsWeeklyPeriod() bool {
-	if w.ModelScope != nil {
-		return false
-	}
-	if w.DurationSeconds != nil {
-		return *w.DurationSeconds == WeeklyPeriodSeconds
-	}
-	switch asciiLowercase(w.Label) {
-	case "week", "weekly", "7d":
-		return true
-	}
-	return false
+	return w.ModelScope == nil && w.HasWeeklyPeriodDuration()
 }
 
 // IsWeeklyOrLonger is whether this allowance spans a week or longer,
@@ -119,6 +129,10 @@ type QuotaSnapshot struct {
 	// asked for a refresh remembers the value it saw and knows the refresh
 	// is over when this grows.
 	Cycles uint64 `json:"cycles"`
+	// ReserveSolverError is why the weekly cross-role reserve solver
+	// produced no protection, when it failed. Nil while reserves are healthy
+	// or skipped. Additive wire field: older clients ignore it.
+	ReserveSolverError *string `json:"reserve_solver_error,omitempty"`
 }
 
 func (s QuotaSnapshot) MarshalJSON() ([]byte, error) {
@@ -165,6 +179,20 @@ type ProfileQuota struct {
 	// the hold, whichever is later. Readers that predate it fall back to the
 	// hold's end.
 	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty"`
+	// AccountIdentityHash is the SHA-256 hex of `(harness,
+	// provider_account_id)` when the harness exposes a stable account
+	// identifier, used to deduplicate shared logins across multiple
+	// configured profiles without storing PII.
+	AccountIdentityHash *string `json:"account_identity_hash,omitempty"`
+}
+
+// HashAccountIdentity hashes a provider account identifier into the PII-free
+// key ProfileQuota.AccountIdentityHash carries. The raw identifier is
+// normalized (trimmed, lowercased) before hashing so two readings of the
+// same account always agree, and only the digest is ever stored.
+func HashAccountIdentity(harness core.HarnessKind, rawID string) string {
+	digest := sha256.Sum256([]byte(core.HarnessKindDebug(harness) + "\x00" + core.ASCIILowercase(strings.TrimSpace(rawID))))
+	return core.LowerHex(digest[:])
 }
 
 func (q ProfileQuota) MarshalJSON() ([]byte, error) {
@@ -275,6 +303,27 @@ func (c *PaidCredits) UnmarshalJSON(data []byte) error {
 // and session views.
 func RefusedLoginMessage(profileID string) string {
 	return fmt.Sprintf("login refused; automatic renewal failed; run `mj login --profile %s`", profileID)
+}
+
+// PrimaryWeeklyWindow is the primary seven-day allowance used for weekly
+// pace and tank summaries. It prefers an unscoped weekly window; for
+// Antigravity (which only reports model-scoped pools), it falls back to the
+// `gemini`-scoped weekly window.
+func (q *ProfileQuota) PrimaryWeeklyWindow() *QuotaWindow {
+	for index := range q.Windows {
+		if window := &q.Windows[index]; window.IsWeeklyPeriod() {
+			return window
+		}
+	}
+	if q.Harness == core.HarnessKindAntigravity {
+		for index := range q.Windows {
+			window := &q.Windows[index]
+			if pool, ok := AntigravityPoolOfWindow(window); window.HasWeeklyPeriodDuration() && ok && pool == core.AntigravityQuotaPoolGemini {
+				return window
+			}
+		}
+	}
+	return nil
 }
 
 // RetainAntigravityPools is what people see of an Antigravity report: only
@@ -573,7 +622,7 @@ func quotaErrorLabel(err string) string {
 // billed monthly rather than weekly belongs in the same column; the label
 // itself names the real period.
 func isWeeklyQuotaWindow(label string) bool {
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "week", "weekly", "7d", "month", "monthly":
 		return true
 	}
@@ -581,7 +630,7 @@ func isWeeklyQuotaWindow(label string) bool {
 }
 
 func isShortQuotaWindow(label string) bool {
-	switch asciiLowercase(label) {
+	switch core.ASCIILowercase(label) {
 	case "5h", "5-hour", "5 hour":
 		return true
 	}
@@ -798,18 +847,6 @@ func isASCIIEqualFold(a, b string) bool {
 		}
 	}
 	return true
-}
-
-// asciiLowercase is Rust's str::to_ascii_lowercase: only ASCII letters
-// change.
-func asciiLowercase(text string) string {
-	lowered := []byte(text)
-	for i, c := range lowered {
-		if 'A' <= c && c <= 'Z' {
-			lowered[i] = c + 'a' - 'A'
-		}
-	}
-	return string(lowered)
 }
 
 func quotaOptionalEqual[T comparable](a, b *T) bool {

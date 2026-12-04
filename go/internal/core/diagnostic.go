@@ -7,7 +7,6 @@ package core
 import (
 	"errors"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -147,11 +146,10 @@ func (d *TurnDiagnostic) enrichRetryAfter(data any) {
 		}
 		headerValue, _ := jvGet(object, "headers")
 		if headers, ok := headerValue.(jsonvalue.Object); ok {
-			// serde_json's map holds each key once, in sorted order.
-			names := headers.Keys()
-			slices.Sort(names)
-			names = slices.Compact(names)
-			for _, name := range names {
+			// serde_json is built with preserve_order here, so its map holds
+			// each key once, at its first position, with its last value;
+			// Keys and Get read it the same way.
+			for _, name := range headers.Keys() {
 				if strings.EqualFold(name, "retry-after") {
 					value, _ := headers.Get(name)
 					d.applyRetryAfter(value, false)
@@ -227,6 +225,14 @@ func parseRustF64(text string) (float64, bool) {
 	if strings.ContainsAny(text, "xX_pP") {
 		return 0, false
 	}
+	// Rust takes a sign before nan; strconv.ParseFloat does not.
+	unsigned := text
+	if unsigned != "" && (unsigned[0] == '+' || unsigned[0] == '-') {
+		unsigned = unsigned[1:]
+	}
+	if strings.EqualFold(unsigned, "nan") {
+		return math.NaN(), true
+	}
 	value, err := strconv.ParseFloat(text, 64)
 	if err != nil {
 		var numError *strconv.NumError
@@ -295,7 +301,7 @@ func (d *TurnDiagnostic) IsRateLimit() bool {
 		}
 	}
 	if d.HTTPStatus == nil && !d.IsUsageLimit() {
-		message := asciiLowercase(d.Message)
+		message := ASCIILowercase(d.Message)
 		for _, phrase := range []string{
 			"too many requests", "rate limit", "rate-limit", "ratelimit",
 			"http 429", "status 429", "status: 429", "error 429", "code 429", "(429)",
@@ -332,7 +338,7 @@ func (d *TurnDiagnostic) IsOverload() bool {
 		}
 	}
 	// Any status left here is 5xx.
-	message := asciiLowercase(d.Message)
+	message := ASCIILowercase(d.Message)
 	for _, phrase := range []string{
 		"overloaded", "at capacity", "server is busy", "service unavailable",
 		"http 529", "status 529", "status: 529", "http 503", "status 503", "status: 503",
@@ -431,11 +437,13 @@ func TurnDiagnosticFromSessionFailure(failure *SessionFailure) TurnDiagnostic {
 		}
 		if text, isString := jvString(message, ok); isString {
 			diagnostic.Message = text
-			diagnostic.HTTPStatus = nil
-			if status, isU64 := jvUint64(jvGet(body, "status")); isU64 && status <= math.MaxUint16 {
-				narrowed := uint16(status)
-				diagnostic.HTTPStatus = &narrowed
-			}
+		}
+		// The status is read whenever the title is JSON, with or without a
+		// message.
+		diagnostic.HTTPStatus = nil
+		if status, isU64 := jvUint64(jvGet(body, "status")); isU64 && status <= math.MaxUint16 {
+			narrowed := uint16(status)
+			diagnostic.HTTPStatus = &narrowed
 		}
 	}
 	if failure.Details != nil {

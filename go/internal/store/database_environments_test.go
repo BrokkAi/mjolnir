@@ -251,6 +251,7 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
             PRAGMA ignore_check_constraints=OFF;`)
 	must(err)
 	dropEnvironmentSchema(t, connection)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	_, err = connection.Exec(`DELETE FROM schema_migrations WHERE version>=122;
             UPDATE schema_compatibility SET minimum_compatible_version=121;

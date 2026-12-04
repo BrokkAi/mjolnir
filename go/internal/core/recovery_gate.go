@@ -249,7 +249,10 @@ type ProjectMemorySyncSlot struct {
 // ProjectMemorySyncGuard is the holder of a ProjectMemorySyncSlot. Release
 // gives the slot up (Rust's Drop).
 type ProjectMemorySyncGuard struct {
-	slot     *ProjectMemorySyncSlot
+	slot *ProjectMemorySyncSlot
+	// released is guarded by slot.mu, so the first of concurrent Release
+	// calls frees the slot and the others do nothing, as Rust's Drop runs
+	// once.
 	released bool
 }
 
@@ -257,13 +260,16 @@ type ProjectMemorySyncGuard struct {
 // uncancelled when its guard drops; Go cancels the turn's context here so it
 // is not leaked, after the turn has stopped using it.
 func (g *ProjectMemorySyncGuard) Release() {
-	if g == nil || g.released {
+	if g == nil {
 		return
 	}
-	g.released = true
 	slot := g.slot
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
+	if g.released {
+		return
+	}
+	g.released = true
 	if slot.cancel != nil {
 		slot.cancel()
 	}

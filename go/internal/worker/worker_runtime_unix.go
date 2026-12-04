@@ -4365,6 +4365,10 @@ func harnessTurnPolicyFor(harness core.HarnessKind) HarnessTurnPolicy {
 		return HarnessTurnPolicyCodexAdapter
 	case core.HarnessKindAntigravity:
 		return HarnessTurnPolicyAntigravity
+	// Kimi reports its own follow-up turns in the native journal, fed by
+	// KimiTaskMonitor; there is no ACP signal for them (#1705).
+	case core.HarnessKindKimi:
+		return HarnessTurnPolicyKimiNative
 	}
 	return HarnessTurnPolicyDisabled
 }

@@ -108,7 +108,7 @@ func (p *DiffPatch) UnmarshalJSON(data []byte) error {
 
 // metaValue is the patch as the JSON value `_meta` holds.
 func (p *DiffPatch) metaValue() (any, error) {
-	encoded, err := marshalSerdeJSON(p)
+	encoded, err := SerdeJSON(p)
 	if err != nil {
 		return nil, err
 	}

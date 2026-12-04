@@ -61,6 +61,9 @@ type CodexUsageReport struct {
 	BankedResets    *uint64
 	Primary         *CodexUsageWindow
 	Secondary       *CodexUsageWindow
+	// AccountIdentityHash is a PII-free hash of the ChatGPT account the
+	// rate limits belong to, used to coalesce profiles that share one login.
+	AccountIdentityHash *string
 }
 
 type CodexUsageWindow struct {
@@ -230,7 +233,12 @@ func (c *CodexUsageClient) query(ctx context.Context, logger *slog.Logger) (Code
 	if plan, ok := jvStr(jvPointer(account, "account", "planType")); ok {
 		accountPlan = &plan
 	}
-	return parseCodexReport(logger, limits, accountPlan)
+	report, err := parseCodexReport(logger, limits, accountPlan)
+	if err != nil {
+		return CodexUsageReport{}, err
+	}
+	report.AccountIdentityHash = accountIdentityHash(account)
+	return report, nil
 }
 
 func (c *CodexUsageClient) sendRequest(ctx context.Context, method string, params any) (uint64, error) {
@@ -715,6 +723,35 @@ func classifyAccount(result any) error {
 		return nil
 	}
 	return codexQueryError{kind: codexQueryUnsupportedAccount}
+}
+
+// accountIdentityHash is the PII-free identity of the account behind an
+// `account/read` answer: the first non-empty of its stable id fields, hashed
+// so the raw identifier (which can be an email address) is never stored.
+func accountIdentityHash(result any) *string {
+	return accountIdentityHashAt(result, core.HarnessKindCodex, "/account/accountId", "/account/id", "/account/email")
+}
+
+// accountIdentityHashAt hashes the first of paths that holds a string, none
+// when that string is blank (Rust's find_map over `pointer` and `as_str`,
+// then a filter).
+func accountIdentityHashAt(value any, harness core.HarnessKind, paths ...string) *string {
+	for _, path := range paths {
+		member, ok := quotaJSONPointer(value, path)
+		if !ok {
+			continue
+		}
+		id, ok := member.(string)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(id) == "" {
+			return nil
+		}
+		hash := client.HashAccountIdentity(harness, id)
+		return &hash
+	}
+	return nil
 }
 
 func parseCodexReport(logger *slog.Logger, result any, accountPlan *string) (CodexUsageReport, error) {

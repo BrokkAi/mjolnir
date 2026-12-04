@@ -602,9 +602,9 @@ pub async fn watch_liveness(
     let mut releases = relay.releases();
     let mut failing = false;
     loop {
-        let watched = match relay.observe() {
-            Ok(guard) => guard.watched_work(),
-            Err(_) => return anyhow::anyhow!("relay state lock poisoned"),
+        let watched = match relay.try_read(|relay| relay.watched_work()).await {
+            Ok(watched) => watched,
+            Err(error) => return error.into(),
         };
         let Some((liveness, identities)) = watched else {
             // Nothing to watch until a turn leaves processes running.
@@ -636,13 +636,18 @@ pub async fn watch_liveness(
                 continue;
             }
         };
-        let recorded = match relay.lock() {
-            Ok(mut guard) => guard.record_work_liveness(mj_core::work_facts::WorkLiveness {
-                completed_ordinal: liveness.completed_ordinal,
-                alive,
-                checked_at_ms: u64::try_from(mj_core::clock::epoch_millis()).unwrap_or(0),
-            }),
-            Err(_) => return anyhow::anyhow!("relay state lock poisoned"),
+        let recorded = match relay
+            .try_write(move |relay| {
+                relay.record_work_liveness(mj_core::work_facts::WorkLiveness {
+                    completed_ordinal: liveness.completed_ordinal,
+                    alive,
+                    checked_at_ms: u64::try_from(mj_core::clock::epoch_millis()).unwrap_or(0),
+                })
+            })
+            .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => return error.into(),
         };
         if let Err(error) = recorded {
             return error.context("recording work liveness");
@@ -994,12 +999,7 @@ mod tests {
             std::time::Duration::from_millis(50),
         ));
         let alive = |relay: &RelayCell| {
-            relay
-                .observe()
-                .unwrap()
-                .operational_state()
-                .work_liveness
-                .unwrap()
+            relay.read_blocking(|state| state.operational_state().work_liveness.unwrap())
         };
         let wait_for = |want: u32| {
             let relay = relay.clone();

@@ -214,9 +214,8 @@ async fn completed_turn_response(
         assert!(requested_rx.try_recv().is_err());
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
+                .read(|relay| relay.operational_state())
+                .await
                 .active_prompt
                 .is_some()
         );
@@ -234,9 +233,8 @@ async fn completed_turn_response(
     if matches!(action, WhileClassifying::Child) {
         wait_for("child completion", async {
             while relay
-                .lock()
-                .unwrap()
-                .operational_state()
+                .read(|relay| relay.operational_state())
+                .await
                 .active_prompt
                 .is_some()
             {
@@ -246,11 +244,15 @@ async fn completed_turn_response(
         .await;
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         assert!(requested_rx.try_recv().is_err());
-        let state = relay.lock().unwrap().operational_state();
+        let state = relay.read(|relay| relay.operational_state()).await;
         assert!(!state.retry_assessment_pending);
         assert!(!state.assessment.as_ref().unwrap().current());
         assert_eq!(state.is_quiet(), tasks == 0);
-        assert!(relay.lock().unwrap().handback_verdict_client.is_some());
+        assert!(
+            relay
+                .read(|relay| relay.handback_verdict_client.is_some())
+                .await
+        );
         events_tx.send(RuntimeEvent::Stopped).await.unwrap();
         wait_for("child coordinator shutdown", coordinator)
             .await
@@ -266,14 +268,16 @@ async fn completed_turn_response(
     // Completion is published even while the classifier HTTP response is blocked.
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .active_prompt
             .is_none()
     );
     assert!(!matches!(
-        relay.lock().unwrap().operational_state().activity_state(),
+        relay
+            .read(|relay| relay.operational_state())
+            .await
+            .activity_state(),
         ActivityState::Expecting { .. }
     ));
     if matches!(action, WhileClassifying::Stop) {
@@ -304,20 +308,23 @@ async fn completed_turn_response(
         );
     };
     let cut = if matches!(action, WhileClassifying::Checkpoint) {
-        barrier(
-            &mut relay.lock().unwrap(),
-            "checkpoint-barrier",
-            RelayCommand::BeginCheckpoint {
-                reason: None,
-                preserves_uncertain_steering: false,
-            },
-        );
+        relay
+            .write(move |relay| {
+                barrier(
+                    relay,
+                    "checkpoint-barrier",
+                    RelayCommand::BeginCheckpoint {
+                        reason: None,
+                        preserves_uncertain_steering: false,
+                    },
+                )
+            })
+            .await;
         wakes_tx.send(()).await.unwrap();
         wait_for("the checkpoint cut", async {
             while relay
-                .lock()
-                .unwrap()
-                .operational_state()
+                .read(|relay| relay.operational_state())
+                .await
                 .checkpoint_ready
                 .is_none()
             {
@@ -325,7 +332,10 @@ async fn completed_turn_response(
             }
         })
         .await;
-        relay.lock().unwrap().operational_state().checkpoint_ready
+        relay
+            .read(|relay| relay.operational_state())
+            .await
+            .checkpoint_ready
     } else {
         None
     };
@@ -336,27 +346,30 @@ async fn completed_turn_response(
     if let Some(cut) = cut {
         // The answer is back, but the barrier holds its cut: the answer waits.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let state = relay.lock().unwrap().operational_state();
+        let state = relay.read(|relay| relay.operational_state()).await;
         assert_eq!(state.latest_ordinal, cut.ordinal);
         assert_eq!(
             state.assessment.as_ref().map(|a| a.status),
             Some(mj_core::assessment::Status::Pending)
         );
-        barrier(
-            &mut relay.lock().unwrap(),
-            "checkpoint-release",
-            RelayCommand::ReleaseCheckpoint {
-                barrier_command_id: "checkpoint-barrier".into(),
-            },
-        );
+        relay
+            .write(move |relay| {
+                barrier(
+                    relay,
+                    "checkpoint-release",
+                    RelayCommand::ReleaseCheckpoint {
+                        barrier_command_id: "checkpoint-barrier".into(),
+                    },
+                )
+            })
+            .await;
         wakes_tx.send(()).await.unwrap();
         wait_for(
             "the held classifier answer after checkpoint release",
             async {
                 while relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .assessment
                     .as_ref()
                     .is_none_or(|a| a.status == mj_core::assessment::Status::Pending)
@@ -366,11 +379,17 @@ async fn completed_turn_response(
             },
         )
         .await;
-        assert!(relay.lock().unwrap().operational_state().latest_ordinal > cut.ordinal);
+        assert!(
+            relay
+                .read(|relay| relay.operational_state())
+                .await
+                .latest_ordinal
+                > cut.ordinal
+        );
     } else if matches!(action, WhileClassifying::Wait) {
         wait_for("the classifier's activity decision", async {
             loop {
-                let state = relay.lock().unwrap().operational_state();
+                let state = relay.read(|relay| relay.operational_state()).await;
                 if if choice == "background_work" {
                     state.expected_continuation.is_some()
                 } else {
@@ -382,7 +401,7 @@ async fn completed_turn_response(
             }
         })
         .await;
-        let state = relay.lock().unwrap().operational_state();
+        let state = relay.read(|relay| relay.operational_state()).await;
         assert_eq!(state.background_commands.len(), tasks);
         if choice == "background_work" {
             assert_eq!(state.activity_state().is_working(), tasks > 0);
@@ -397,9 +416,8 @@ async fn completed_turn_response(
         wait_for("the new autonomous harness turn", async {
             loop {
                 if relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .harness_turn
                     .is_some()
                 {
@@ -412,9 +430,8 @@ async fn completed_turn_response(
     } else if matches!(action, WhileClassifying::KeepCurrent) {
         wait_for("the classifier assessment result", async {
             while relay
-                .lock()
-                .unwrap()
-                .operational_state()
+                .read(|relay| relay.operational_state())
+                .await
                 .assessment
                 .as_ref()
                 .is_none_or(|a| {
@@ -430,7 +447,7 @@ async fn completed_turn_response(
             }
         })
         .await;
-        let state = relay.lock().unwrap().operational_state();
+        let state = relay.read(|relay| relay.operational_state()).await;
         assert!(matches!(
             state.activity_state(),
             ActivityState::Background { .. }
@@ -438,7 +455,10 @@ async fn completed_turn_response(
         assert_eq!(state.inferred_idle_since_ms, None);
     }
     assert!(!matches!(
-        relay.lock().unwrap().operational_state().activity_state(),
+        relay
+            .read(|relay| relay.operational_state())
+            .await
+            .activity_state(),
         ActivityState::Expecting { .. }
     ));
     events_tx.send(RuntimeEvent::Stopped).await.unwrap();
@@ -664,7 +684,7 @@ async fn completed_quota_turn(case: QuotaCase) {
     };
     let settled = wait_for("the completed quota turn assessment", async {
         loop {
-            let state = relay.lock().unwrap().operational_state();
+            let state = relay.read(|relay| relay.operational_state()).await;
             if let Some(a) = state.assessment.filter(|a| a.status == expected_status)
                 && (case != QuotaCase::ProseOnly || requests.load(Ordering::Relaxed) == 1)
             {
@@ -698,30 +718,31 @@ async fn completed_quota_turn(case: QuotaCase) {
         assert_eq!(settled.failures, failed.failures);
     }
     if case == QuotaCase::UntimedRecovery {
-        {
-            let mut relay = relay.lock().unwrap();
-            let state = relay.operational_state();
-            assert_eq!(state.background_commands.len(), 1);
-            submit(
-                &mut relay,
-                "record-quota-recovery",
-                RelayCommand::SetQuotaRecovery {
-                    expected: RelayCursor {
-                        ordinal: state.latest_ordinal,
-                        digest: state.latest_digest,
+        relay
+            .write(move |relay| {
+                let state = relay.operational_state();
+                assert_eq!(state.background_commands.len(), 1);
+                submit(
+                    relay,
+                    "record-quota-recovery",
+                    RelayCommand::SetQuotaRecovery {
+                        expected: RelayCursor {
+                            ordinal: state.latest_ordinal,
+                            digest: state.latest_digest,
+                        },
+                        recovery: Some(Box::new(mj_core::continuation::QuotaRecovery {
+                            user_command_id: "prompt-1".into(),
+                            completed_command_id: "prompt-1".into(),
+                            profile_id: "isolated-quota-test".into(),
+                            reset_at_ms: None,
+                            retry_at_ms: None,
+                            notice: "Quota deadline unavailable".into(),
+                            submitted: false,
+                        })),
                     },
-                    recovery: Some(Box::new(mj_core::continuation::QuotaRecovery {
-                        user_command_id: "prompt-1".into(),
-                        completed_command_id: "prompt-1".into(),
-                        profile_id: "isolated-quota-test".into(),
-                        reset_at_ms: None,
-                        retry_at_ms: None,
-                        notice: "Quota deadline unavailable".into(),
-                        submitted: false,
-                    })),
-                },
-            );
-        }
+                );
+            })
+            .await;
         // With a one-slot wake channel, the third send proves the coordinator
         // returned to its assessment loop after processing the first wake.
         for _ in 0..3 {
@@ -730,9 +751,8 @@ async fn completed_quota_turn(case: QuotaCase) {
                 .unwrap();
         }
         let recovered = relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .assessment
             .unwrap();
         assert_eq!(recovered.status, Status::Assessed);

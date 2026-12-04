@@ -273,7 +273,10 @@ const (
 	RelayProjectMemorySeedProtocol uint32 = 98
 	// 99 adds interruption-safe project-memory snapshots and delivery.
 	RelayProjectMemoryTurnSyncProtocol uint32 = 99
-	RelayProtocolVersion               uint32 = RelayProjectMemoryTurnSyncProtocol
+	// RelayParticipantCommentProtocol: structured comment/review/review-comment
+	// notices for non-creator watched items.
+	RelayParticipantCommentProtocol uint32 = 100
+	RelayProtocolVersion            uint32 = RelayParticipantCommentProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -92,7 +92,7 @@ func (d ProjectDiscovery) MarshalJSON() ([]byte, error) {
 	if d.Entries == nil {
 		d.Entries = []ProjectEntry{}
 	}
-	return marshalSerdeJSON(wire(d))
+	return SerdeJSON(wire(d))
 }
 
 func (d *ProjectDiscovery) UnmarshalJSON(data []byte) error {

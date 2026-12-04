@@ -43,7 +43,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 11
+const ToolSummaryVersion uint8 = 12
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -1216,7 +1216,7 @@ invocations:
 				break invocations
 			}
 			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
-				if consumed, ok := knownLeadingOptionArguments(basename, arguments, index); ok {
+				if consumed, ok := knownOptionArguments(basename, nil, arguments, index); ok {
 					index += consumed
 					continue
 				}
@@ -1236,7 +1236,7 @@ invocations:
 				if !argument.literal || !strings.HasPrefix(argument.value, "-") {
 					break
 				}
-				consumed, ok := knownLeadingOptionArguments("ssh", arguments, index)
+				consumed, ok := knownOptionArguments("ssh", nil, arguments, index)
 				if !ok {
 					break invocations
 				}
@@ -1283,6 +1283,23 @@ invocations:
 		}
 		words = append(words, firstVerb)
 
+		if allowsSecondVerb(basename, firstVerb) {
+			// Clap's global options may also precede a group's subcommand.
+			if basename == "mj" {
+				group := firstVerb
+				for index+1 < len(arguments) {
+					argument := arguments[index+1]
+					if !argument.literal || !strings.HasPrefix(argument.value, "-") {
+						break
+					}
+					consumed, ok := knownOptionArguments("mj", &group, arguments, index+1)
+					if !ok {
+						break
+					}
+					index += consumed
+				}
+			}
+		}
 		if allowsSecondVerb(basename, firstVerb) && index+1 < len(arguments) {
 			argument := arguments[index+1]
 			if argument.literal && !strings.HasPrefix(argument.value, "-") && argument.value != "--" {
@@ -1398,14 +1415,16 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 	case "mbx":
 		return in("cache", "explain", "settings")
 	case "mj":
-		return in("daemon", "import", "recover", "review", "setup", "workspaces")
+		return in("daemon", "doctor", "ec2", "image", "import", "recover", "review", "setup", "ui", "workspaces")
 	case "rustup":
 		return in("component", "override", "target", "toolchain")
 	}
 	return false
 }
 
-func knownLeadingOptionArguments(basename string, arguments []invocationArgument, index int) (int, bool) {
+// knownOptionArguments is how many arguments the option at index takes for
+// basename, given the mj group it follows (nil before any group).
+func knownOptionArguments(basename string, group *string, arguments []invocationArgument, index int) (int, bool) {
 	if index >= len(arguments) {
 		return 0, false
 	}
@@ -1502,7 +1521,7 @@ func knownLeadingOptionArguments(basename string, arguments []invocationArgument
 	case "rustup":
 		takesValue = isOneOf("--toolchain")
 	case "mj":
-		takesValue = isOneOf("-i", "--instance", "--workspace")
+		takesValue = isOneOf("-i", "--instance") || (group == nil && optionName == "--workspace")
 	case "tmux":
 		takesValue = isOneOf("-L", "-S", "-f", "-c", "-T")
 	case "nice":
@@ -1540,6 +1559,8 @@ func knownLeadingOptionArguments(basename string, arguments []invocationArgument
 		knownFlag = isOneOf("-q", "--quiet", "-v", "--verbose")
 	case "docker", "podman":
 		knownFlag = isOneOf("-D", "--debug", "--tls")
+	case "mj":
+		knownFlag = optionName == "--no-splash" || (group != nil && *group == "ui" && optionName == "--json")
 	case "tmux":
 		knownFlag = isOneOf("-2", "-C", "-CC", "-D", "-l", "-N", "-u", "-v")
 	case "timeout":
@@ -2207,4 +2228,19 @@ func MaterializedToolDiffstats(item *core.TranscriptItem) ([]string, bool) {
 func formatDiffstat(diff *acp.Diff) string {
 	patch := core.PatchOf(&schema.Diff{Path: diff.Path, OldText: diff.OldText, NewText: diff.NewText, Meta: diff.Meta})
 	return fmt.Sprintf("%s  +%d −%d", diff.Path, patch.Insertions, patch.Deletions)
+}
+
+// rustLines is Rust's str::lines: lines split at `\n`, a `\r` before the
+// `\n` removed, and no final empty line after a trailing newline.
+func rustLines(text string) []string {
+	var lines []string
+	for text != "" {
+		line, rest, terminated := strings.Cut(text, "\n")
+		if terminated {
+			line = strings.TrimSuffix(line, "\r")
+		}
+		lines = append(lines, line)
+		text = rest
+	}
+	return lines
 }

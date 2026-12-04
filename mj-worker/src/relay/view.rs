@@ -206,23 +206,21 @@ mod tests {
                 .unwrap(),
         );
         let before = relay.drain_gate();
-        drop(relay.lock().unwrap());
+        relay.read_blocking(|_| ());
         assert!(Arc::ptr_eq(&before, &relay.drain_gate()));
         {
-            let mut guard = relay.lock().unwrap();
-            guard
-                .record_observation(mj_core::relay::RelayObservation::SessionUpdate {
-                    update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                        ContentBlock::from("buffered"),
-                    ))),
-                })
-                .unwrap();
+            relay.write_blocking(|guard| {
+                guard
+                    .record_observation(mj_core::relay::RelayObservation::SessionUpdate {
+                        update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                            ContentBlock::from("buffered"),
+                        ))),
+                    })
+                    .unwrap()
+            });
         }
         assert!(Arc::ptr_eq(&before, &relay.drain_gate()));
-        relay
-            .lock()
-            .unwrap()
-            .set_harness_turn_policy(HarnessTurnPolicy::Antigravity);
+        relay.write_blocking(|relay| relay.set_harness_turn_policy(HarnessTurnPolicy::Antigravity));
         assert!(!Arc::ptr_eq(&before, &relay.drain_gate()));
         assert!(drain_needs_lock(&relay.drain_gate(), "PostToolBatch", None));
     }
@@ -259,7 +257,7 @@ mod tests {
             !drain_needs_lock(&relay.drain_gate(), "PostToolUse", None),
             "ready checkpoint cut suppresses tool-boundary drain"
         );
-        relay.lock().unwrap().spoil_checkpoint_cut().unwrap();
+        relay.write_blocking(|relay| relay.spoil_checkpoint_cut().unwrap());
         assert!(
             drain_needs_lock(&relay.drain_gate(), "PostToolUse", None),
             "spoiling the ready cut must refresh the published drain gate immediately"

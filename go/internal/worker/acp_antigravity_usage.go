@@ -23,7 +23,7 @@ const antigravityUsageScopeKey = "mjolnir.dev/usage-scope"
 // report the whole turn (every model step of the prompt). Another version,
 // for example one found on PATH, keeps the adapter's undeclared scope until
 // checked.
-var antigravityWholeTurnVersions = [2]string{"1.5.11", "1.5.15"}
+var antigravityWholeTurnVersions = [3]string{"1.5.11", "1.5.15", "1.5.16"}
 
 // AntigravityUsageReportsWholeTurns reports whether this Antigravity ACP
 // server, as it named itself in `initialize`, reports whole turns. A nil
@@ -38,7 +38,7 @@ func AntigravityUsageReportsWholeTurns(agentVersion *string) bool {
 // AntigravityUsageNormalize marks a verified Antigravity report as a whole
 // turn.
 //
-// Antigravity 1.5.11 and 1.5.15 sum every model step of a prompt into one per-turn
+// Antigravity 1.5.11, 1.5.15 and 1.5.16 sum every model step of a prompt into one per-turn
 // `Usage` report without declaring `mjolnir.dev/usage-scope`. Its counters
 // match Claude's convention: `input_tokens` is uncached input, cache tokens
 // are separate tallies, `output_tokens` includes `thought_tokens`, and

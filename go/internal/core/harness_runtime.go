@@ -205,20 +205,21 @@ func ManagedHarnessManifestMatches(path string, harness HarnessKind, installID s
 }
 
 const (
-	CodexACPPackage    = "@brokkai/codex-acp"
-	CodexACPVersion    = "1.15.1"
-	CodexCLIVersion    = "0.170.0"
-	ClaudeACPVersion   = "0.108.0"
-	ClaudeCLIVersion   = "2.1.326"
-	KimiVersion        = "2.6.3"
-	GrokVersion        = "1.0.89"
-	MuseACPPackage     = "@brokkai/muse-acp"
-	MuseACPVersion     = "0.26.0"
-	MuseVersion        = "1.4.25-R9361.1"
-	OpencodeVersion    = "2.2.7"
-	DshACPVersion      = "0.8.2"
-	DshACPPackage      = "@brokkai/dsh-acp"
-	AntigravityVersion = "1.5.15"
+	CodexACPPackage  = "@brokkai/codex-acp"
+	CodexACPVersion  = "1.15.1"
+	CodexCLIVersion  = "0.170.0"
+	ClaudeACPVersion = "0.108.0"
+	ClaudeCLIVersion = "2.1.326"
+	KimiVersion      = "2.6.3"
+	GrokVersion      = "1.0.89"
+	MuseACPPackage   = "@brokkai/muse-acp"
+	MuseACPVersion   = "0.26.0"
+	MuseVersion      = "1.4.25-R9361.1"
+	OpencodeVersion  = "2.2.7"
+	DshACPVersion    = "0.8.2"
+	DshACPPackage    = "@brokkai/dsh-acp"
+	// Do not upgrade past 1.5.16 until https://github.com/google-antigravity/antigravity-cli/issues/1890 is fixed.
+	AntigravityVersion = "1.5.16"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -738,7 +739,7 @@ type HarnessPin struct {
 func Pin(kind HarnessKind) HarnessPin {
 	switch kind {
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.15", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.5.16", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
 		return HarnessPin{InstallID: "muse-acp-0.26.0_muse-1.4.25-R9361.1", DisplayVersion: "muse-acp 0.26.0 + Muse Code 1.4.25-R9361.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:

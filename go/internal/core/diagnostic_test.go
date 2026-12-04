@@ -93,6 +93,11 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 		{`{"retryAfter": "45"}`, 45},
 		{`{"details": {"retryAfterMs": 1001}}`, 2},
 		{`{"headers": {"ReTrY-AfTeR": "1.2"}}`, 2},
+		// Not in the Rust test: serde_json keeps the headers in document
+		// order here (preserve_order), and the first spelling read is the
+		// one kept (review of batch 35).
+		{`{"headers": {"retry-after": "20", "Retry-After": "10"}}`, 20},
+		{`{"headers": {"Retry-After": "10", "retry-after": "20"}}`, 10},
 	} {
 		d := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
 		if d == nil {
@@ -103,6 +108,16 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 			t.Fatalf("%s: retry after = %v", c.body, d.RetryAfterSeconds)
 		}
 	}
+	// Not in the Rust test: Rust's str::parse::<f64> reads a signed nan, a
+	// number that is not finite, so it is neither a delay nor a reset time
+	// (review of batch 35).
+	for _, text := range []string{"-nan", "+NaN"} {
+		signed := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
+		signed.enrichRetryAfter(diagnosticParse(t, `{"retryAfter": "`+text+`"}`))
+		if signed.RetryAfterSeconds != nil || signed.ResetAt != nil {
+			t.Fatalf("%s: retry after %v, reset at %v", text, signed.RetryAfterSeconds, signed.ResetAt)
+		}
+	}
 	d := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil,
 		`{"message":"too many requests","headers":{"retry-after":"Wed, 21 Oct 2026 07:28:00 GMT"}}`))
 	if d.ResetAt == nil || *d.ResetAt != "Wed, 21 Oct 2026 07:28:00 GMT" {
@@ -110,6 +125,15 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 	}
 	if !d.IsRateLimit() {
 		t.Fatal("too many requests is a rate limit")
+	}
+	// Not in the Rust test: since f2ce39d42 the status is read whenever the
+	// title is JSON, even without a message (review of batch 35).
+	statusOnly := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil, `{"status":429}`))
+	if statusOnly.HTTPStatus == nil || *statusOnly.HTTPStatus != 429 {
+		t.Fatalf("status = %v", statusOnly.HTTPStatus)
+	}
+	if !statusOnly.IsRateLimit() {
+		t.Fatal("a 429 body without a message is a rate limit")
 	}
 	var busy TurnDiagnostic
 	if err := json.Unmarshal([]byte(`{"message":"server is busy"}`), &busy); err != nil {

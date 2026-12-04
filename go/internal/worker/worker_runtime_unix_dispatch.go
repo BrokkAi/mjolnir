@@ -730,7 +730,13 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events <-chan co
 			return false, dispatch()
 		}
 		onKimiPoll := func() (bool, error) {
-			return false, monitors.kimi.refresh(ctx, relay, false)
+			if err := monitors.kimi.refresh(ctx, relay, false); err != nil {
+				return false, err
+			}
+			// A harness turn Kimi started or settled is visible only in its
+			// native journal; a driverless turn sends no ACP event that would
+			// otherwise run this after the refresh.
+			return false, dispatch()
 		}
 		onAntigravityPoll := func() (bool, error) {
 			// Each tick also closes the followers of replaced monitors' scans

@@ -158,7 +158,15 @@ def classify(commit, status, path, ported, copies, whole):
         if found:
             return "copy", found
         return ("new-file", []) if crate in whole and status.startswith("A") else None
-    found = [copy for copy in copies.get(os.path.basename(path), []) if copy.endswith("/" + path)]
+    # A file outside the crates is copied whole under a copy root
+    # (go/internal/targets/data/docs/PODMAN.md for docs/PODMAN.md); a fixture
+    # that merely shares the name (testdata/.../README.md) is not its copy.
+    found = [
+        copy
+        for copy in copies.get(os.path.basename(path), [])
+        if copy.endswith("/" + path)
+        and os.path.basename(copy[: -len(path) - 1]) in COPY_ROOTS
+    ]
     return ("copy", sorted(found)) if found else None
 
 

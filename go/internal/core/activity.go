@@ -162,7 +162,7 @@ func TurnImminent(facts *ActivityFacts, nowMs int64) bool {
 	if facts.PromptStartedAtMs != nil || facts.HarnessTurnStartedAtMs != nil || facts.TaskSettledAtMs == nil {
 		return false
 	}
-	age := activitySaturatingSub(nowMs, *facts.TaskSettledAtMs)
+	age := SaturatingSubInt64(nowMs, *facts.TaskSettledAtMs)
 	return age >= 0 && age <= ImminentTurnWindowMs
 }
 
@@ -1093,7 +1093,7 @@ func StallVerdictOf(facts *ActivityFacts, policy StallPolicy, nowMs int64) Stall
 }
 
 func elapsed(sinceMs, nowMs int64) time.Duration {
-	return time.Duration(max(activitySaturatingSub(nowMs, sinceMs), 0)) * time.Millisecond
+	return time.Duration(max(SaturatingSubInt64(nowMs, sinceMs), 0)) * time.Millisecond
 }
 
 // activitySaturatingDurationSub is Rust's Duration::saturating_sub.
@@ -1102,16 +1102,4 @@ func activitySaturatingDurationSub(a, b time.Duration) time.Duration {
 		return 0
 	}
 	return a - b
-}
-
-// activitySaturatingSub is Rust's i64::saturating_sub.
-func activitySaturatingSub(a, b int64) int64 {
-	difference := a - b
-	if (b > 0 && difference > a) || (b < 0 && difference < a) {
-		if b > 0 {
-			return -1 << 63
-		}
-		return 1<<63 - 1
-	}
-	return difference
 }

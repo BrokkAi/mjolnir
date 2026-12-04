@@ -1,14 +1,10 @@
 // Tokenizer for the downloaded models, in place of Rust's tokenizers crate.
 //
-// The student loads its model's tokenizer.json (ettin's, like the frozen
-// history tokenizer) truncating the second segment of a pair to 7999
-// tokens; the Guardian loads Wolf Defender's tokenizer.json without
-// truncation, and looks up its special tokens. github.com/sugarme/tokenizer
-// reads the files but tokenizes ByteLevel text differently from HuggingFace
-// (see core's github_item.go, whose corrected encoder serves the history
-// tokenizer), so this is a Mjolnir-local tokenizer producing HuggingFace's
-// token IDs for these two files, as other local helpers stand in for
-// library pieces elsewhere in the port.
+// The Guardian loads Wolf Defender's tokenizer.json without truncation, and
+// looks up its special tokens. github.com/sugarme/tokenizer reads the file
+// but tokenizes ByteLevel text differently from HuggingFace, so this is a
+// Mjolnir-local tokenizer producing HuggingFace's token IDs for that file,
+// as other local helpers stand in for library pieces elsewhere in the port.
 //
 // It implements the parts of tokenizers 0.22 those files use: the added
 // vocabulary, the NFC and Replace normalizers, the ByteLevel and Metaspace
@@ -39,7 +35,7 @@ import (
 type hfTokenizer interface {
 	// encode is Tokenizer::encode of first, or of the pair (first, second)
 	// when second is not nil, with or without the post-processor's special
-	// tokens, truncated as the tokenizer was loaded.
+	// tokens.
 	encode(first string, second *string, addSpecialTokens bool) (hfEncoding, error)
 	// tokenToID is Tokenizer::token_to_id.
 	tokenToID(token string) (uint32, bool)
@@ -51,33 +47,19 @@ type hfEncoding struct {
 	attentionMask []uint32
 }
 
-// hfTruncation is TruncationParams with the OnlySecond strategy, the only
-// truncation the package uses: a pair longer than maxLength loses tokens
-// from the end of its second segment, and is an error when the second
-// segment is too short to lose enough.
-type hfTruncation struct {
-	maxLength int
-}
-
-// TruncationError's messages (tokenizers::utils::truncation).
-var (
-	errHFSecondSequenceNotProvided = errors.New("Truncation error: Second sequence not provided")
-	errHFSequenceTooShort          = errors.New("Truncation error: Sequence to truncate too short to respect the provided max_length")
-)
-
-// loadHFTokenizer loads the tokenizer.json at path without padding,
-// truncating as truncation says, or not at all when it is nil.
-func loadHFTokenizer(path string, truncation *hfTruncation) (hfTokenizer, error) {
+// loadHFTokenizer loads the tokenizer.json at path without padding or
+// truncation.
+func loadHFTokenizer(path string) (hfTokenizer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return parseHFTokenizer(data, truncation)
+	return parseHFTokenizer(data)
 }
 
 // hfTokenizerFile is the part of tokenizer.json this tokenizer reads. The
-// file's own truncation and padding are replaced by the caller's, as Rust
-// replaces them with with_truncation and with_padding.
+// file's own truncation and padding are ignored, as Rust replaces them
+// with with_truncation(None) and with_padding(None).
 type hfTokenizerFile struct {
 	AddedTokens   []hfAddedToken  `json:"added_tokens"`
 	Normalizer    json.RawMessage `json:"normalizer"`
@@ -114,10 +96,9 @@ type hfBPETokenizer struct {
 	// in its normalized pieces (their content normalized too).
 	rawTokens, normalizedTokens hfAddedMatcher
 	post                        *hfTemplateProcessing
-	truncation                  *hfTruncation
 }
 
-func parseHFTokenizer(data []byte, truncation *hfTruncation) (*hfBPETokenizer, error) {
+func parseHFTokenizer(data []byte) (*hfBPETokenizer, error) {
 	var file hfTokenizerFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, err
@@ -144,7 +125,6 @@ func parseHFTokenizer(data []byte, truncation *hfTruncation) (*hfBPETokenizer, e
 		model:        model,
 		addedIDs:     map[string]uint32{},
 		post:         post,
-		truncation:   truncation,
 	}
 	tokenizer.addTokens(file.AddedTokens)
 	return tokenizer, nil
@@ -217,15 +197,6 @@ func (t *hfBPETokenizer) encode(first string, second *string, addSpecialTokens b
 			return hfEncoding{}, err
 		}
 	}
-	if t.truncation != nil {
-		maxLength := t.truncation.maxLength
-		if added := t.addedTokens(second != nil); addSpecialTokens && added > 0 {
-			maxLength -= added
-		}
-		if firstIDs, secondIDs, err = truncateOnlySecond(firstIDs, secondIDs, second != nil, maxLength); err != nil {
-			return hfEncoding{}, err
-		}
-	}
 	var ids []uint32
 	if addSpecialTokens && t.post != nil {
 		template := t.post.single
@@ -250,45 +221,6 @@ func (t *hfBPETokenizer) encode(first string, second *string, addSpecialTokens b
 		mask[i] = 1
 	}
 	return hfEncoding{ids: ids, attentionMask: mask}, nil
-}
-
-// addedTokens is PostProcessor::added_tokens: how many special tokens the
-// template adds.
-func (t *hfBPETokenizer) addedTokens(isPair bool) int {
-	if t.post == nil {
-		return 0
-	}
-	template := t.post.single
-	if isPair {
-		template = t.post.pair
-	}
-	count := 0
-	for _, piece := range template {
-		if piece.sequence == "" {
-			count += len(piece.ids)
-		}
-	}
-	return count
-}
-
-// truncateOnlySecond is truncate_encodings with the OnlySecond strategy
-// and the Right direction.
-func truncateOnlySecond(first, second []uint32, pair bool, maxLength int) ([]uint32, []uint32, error) {
-	if maxLength == 0 {
-		return first[:0], second[:0], nil
-	}
-	total := len(first) + len(second)
-	if total <= maxLength {
-		return first, second, nil
-	}
-	if !pair {
-		return nil, nil, errHFSecondSequenceNotProvided
-	}
-	toRemove := total - maxLength
-	if len(second) <= toRemove {
-		return nil, nil, errHFSequenceTooShort
-	}
-	return first, second[:len(second)-toRemove], nil
 }
 
 // hfPiece is one split of a PreTokenizedString: text still to tokenize, or

@@ -107,7 +107,7 @@ func (s NetworkGitSource) MarshalJSON() ([]byte, error) {
 	type wire NetworkGitSource
 	value := wire(s)
 	value.PushURLs = nonNilStrings(value.PushURLs)
-	return marshalSerdeJSON(value)
+	return SerdeJSON(value)
 }
 
 func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
@@ -296,7 +296,7 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 
 	if !strings.Contains(value, "://") {
 		if scheme, _, found := strings.Cut(value, ":"); found {
-			switch asciiLowercase(scheme) {
+			switch ASCIILowercase(scheme) {
 			case "file", "ext", "helper", "local", "fd", "http", "https", "ssh", "git":
 				return "", false, fmt.Errorf("Git URL %s uses an unsupported non-network or malformed URL transport", DisplayURL(value))
 			}
@@ -400,7 +400,7 @@ func isLoopbackGitHost(host string) bool {
 
 // asciiEqualFold is Rust's `str::eq_ignore_ascii_case`.
 func asciiEqualFold(left, right string) bool {
-	return len(left) == len(right) && asciiLowercase(left) == asciiLowercase(right)
+	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
 // DisplayURL returns a URL suitable for diagnostics or persistence in
@@ -1032,7 +1032,7 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 			return nil, errors.New("relative URL without a base")
 		}
 	}
-	url := &rustURL{scheme: asciiLowercase(input[:colon])}
+	url := &rustURL{scheme: ASCIILowercase(input[:colon])}
 	rest := input[colon+1:]
 	special := rustURLIsSpecial(url.scheme)
 
@@ -1078,7 +1078,7 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 		}
 		if url.scheme == "file" {
 			url.hasAuthority = true
-			url.host = asciiLowercase(authority)
+			url.host = ASCIILowercase(authority)
 			url.hasHost = authority != ""
 			url.path = resolveURLPath(path, true)
 			break
@@ -1190,7 +1190,7 @@ func resolveURLPath(path string, special bool) string {
 	var resolved []string
 	for i, segment := range segments {
 		last := i == len(segments)-1
-		lowered := asciiLowercase(segment)
+		lowered := ASCIILowercase(segment)
 		switch lowered {
 		case "..", ".%2e", "%2e.", "%2e%2e":
 			if len(resolved) > 0 {

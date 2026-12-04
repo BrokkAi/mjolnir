@@ -85,7 +85,7 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		return err
 	}
 	if changed > 0 {
-		if err := clearGithubSubscriptionsWith(conn, sessionID); err != nil {
+		if err := clearGithubSubscriptionsWith(conn, sessionID, ordinal); err != nil {
 			return err
 		}
 		if _, err := conn.Exec(`UPDATE mailbox_outbox SET accepted_at=?2, failure=?3

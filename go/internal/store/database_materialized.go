@@ -18,6 +18,148 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+// UnansweredWakeReport is the earlier report and message identities for an
+// unanswered mailbox wake.
+type UnansweredWakeReport struct {
+	Turn           *core.MaterializedTurnOutcome
+	Messages       []UnansweredMailboxMessage
+	FailureMessage *string
+}
+
+// UnansweredMailboxMessage is one message an unanswered wake carried, named
+// by its sender.
+type UnansweredMailboxMessage struct {
+	Key        string
+	Sender     string
+	FromParent bool
+}
+
+// WakeAnswered reports a wake answered by the harness or by its handback
+// tool. The store keeps only the newest handback, so one replaced by a later
+// handback is unknown here and an otherwise empty wake remains unanswered
+// (see #1717).
+func WakeAnswered(turn *core.MaterializedTurnOutcome, handback *core.SubagentHandback) bool {
+	completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
+	unanswered := ok && completed.StopReason == core.PromptUnansweredStopReason
+	return !unanswered || (handback != nil && handback.Answers(turn.CommandID))
+}
+
+// LoadUnansweredWakeReport resolves an unanswered wake from existing turn
+// and transcript records. Missing turn spans or message projections are
+// unknown, not empty history.
+func LoadUnansweredWakeReport(sessionID string, wake *core.MaterializedTurnOutcome, handback *core.SubagentHandback) (*UnansweredWakeReport, error) {
+	return loadUnansweredWakeReportFrom(DatabasePath(), sessionID, wake, handback)
+}
+
+func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.MaterializedTurnOutcome, handback *core.SubagentHandback) (*UnansweredWakeReport, error) {
+	if !core.CarriesMailboxWake(wake.CommandID) || WakeAnswered(wake, handback) {
+		return nil, nil
+	}
+	if wake.AcceptedOrdinal == nil {
+		return nil, nil
+	}
+	accepted := *wake.AcceptedOrdinal
+	reader, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	keysFor := func(ordinal uint64) ([]UnansweredMailboxMessage, error) {
+		bodies, err := valuesQueryMap(tx,
+			"SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
+			[]any{sessionID, int64(ordinal)}, func(rows *sql.Rows) (string, error) {
+				var body string
+				err := rows.Scan(&body)
+				return body, err
+			})
+		if err != nil {
+			return nil, err
+		}
+		messages := []UnansweredMailboxMessage{}
+		for _, text := range bodies {
+			body, err := core.DecodeTranscriptBody([]byte(text))
+			if err != nil {
+				return nil, err
+			}
+			message, ok := body.(core.TranscriptBodyMessage)
+			if !ok || message.Event == nil {
+				continue
+			}
+			fromParent := message.Event.IsParentMessage()
+			sender := "Message from parent"
+			if !fromParent {
+				sender = strings.TrimRight(core.DescribeMailboxEvent(message.Event).Header, ":")
+			}
+			messages = append(messages, UnansweredMailboxMessage{
+				FromParent: fromParent,
+				Key:        message.Event.Key,
+				Sender:     sender,
+			})
+		}
+		return messages, nil
+	}
+	first, err := keysFor(accepted)
+	if err != nil {
+		return nil, err
+	}
+	keyBatches := [][]UnansweredMailboxMessage{first}
+	turnBodies, err := valuesQueryMap(tx,
+		"SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal<?2 ORDER BY completed_ordinal DESC",
+		[]any{sessionID, int64(wake.CompletedOrdinal)}, func(rows *sql.Rows) (string, error) {
+			var body string
+			err := rows.Scan(&body)
+			return body, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	for _, body := range turnBodies {
+		turn, err := deserializeTurnOutcome(body)
+		if err != nil {
+			return nil, err
+		}
+		if core.CarriesMailboxWake(turn.CommandID) && !WakeAnswered(&turn, handback) {
+			if turn.AcceptedOrdinal != nil {
+				keys, err := keysFor(*turn.AcceptedOrdinal)
+				if err != nil {
+					return nil, err
+				}
+				keyBatches = append(keyBatches, keys)
+			}
+			continue
+		}
+		var failureMessage *string
+		if turn.TurnStartPosition != nil {
+			if failureMessage, err = lastMaterializedAgentMessageWithin(tx, sessionID, *turn.TurnStartPosition, turn.CompletedOrdinal); err != nil {
+				return nil, err
+			}
+		}
+		return &UnansweredWakeReport{Turn: &turn, Messages: orderedMessages(keyBatches), FailureMessage: failureMessage}, nil
+	}
+	return &UnansweredWakeReport{Turn: nil, Messages: orderedMessages(keyBatches), FailureMessage: nil}, nil
+}
+
+// orderedMessages is the batches' messages, oldest batch first, each key
+// once.
+func orderedMessages(batches [][]UnansweredMailboxMessage) []UnansweredMailboxMessage {
+	seen := map[string]struct{}{}
+	messages := []UnansweredMailboxMessage{}
+	for index := len(batches) - 1; index >= 0; index-- {
+		for _, message := range batches[index] {
+			if _, ok := seen[message.Key]; !ok {
+				seen[message.Key] = struct{}{}
+				messages = append(messages, message)
+			}
+		}
+	}
+	return messages
+}
+
 // LoadMaterializedSession loads a session's whole projection, transcript and
 // all.
 //
@@ -3014,4 +3156,14 @@ func loadContinuationEvidenceFrom(path string, sessionID string, ordinal uint64,
 		}
 	})
 	return transcript.EvidenceFromItems(items)
+}
+
+// derefTranscriptItems copies shared transcript items into the value slice
+// the core joins read (Rust's iterator of references).
+func derefTranscriptItems(items []*core.TranscriptItem) []core.TranscriptItem {
+	values := make([]core.TranscriptItem, len(items))
+	for i, item := range items {
+		values[i] = *item
+	}
+	return values
 }

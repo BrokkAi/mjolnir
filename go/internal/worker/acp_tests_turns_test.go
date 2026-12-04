@@ -10,6 +10,7 @@
 package worker
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -474,5 +475,110 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	}
 	if want := []string{"initialize", "session/load", "session/prompt:fresh"}; !slices.Equal(secondMethods, want) {
 		t.Fatalf("the queued prompt must never reach the fresh bridge: %q", secondMethods)
+	}
+}
+
+// Hard-won: #1705: a mailbox wake ended empty after a child had produced output.
+func TestKimiFakeAcpPreservesTurnBoundariesAroundAnEmptyMailboxWake(t *testing.T) {
+	client, server := acpTestsDuplex(64 * 1024)
+	peer := make(chan int, 1)
+	go func() {
+		defer server.Close()
+		bridge := acpTestsBridge(server)
+		prompts := 0
+		defer func() { peer <- prompts }()
+		for {
+			request, ok := bridge.next(t)
+			if !ok {
+				return
+			}
+			method, ok := request["method"].(string)
+			if !ok {
+				continue
+			}
+			id := request["id"]
+			var result any
+			switch method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": 1}
+			case "session/new":
+				result = map[string]any{"sessionId": "scripted"}
+			case "session/prompt":
+				prompts++
+				if prompts != 2 {
+					update := map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"sessionId": "scripted",
+						"update": map[string]any{"sessionUpdate": "agent_message_chunk",
+							"content": map[string]any{"type": "text", "text": "child report"}},
+					}}
+					if !bridge.send(update) {
+						return
+					}
+				}
+				result = map[string]any{"stopReason": "end_turn"}
+			default:
+				continue
+			}
+			if !bridge.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": result}) {
+				return
+			}
+		}
+	}()
+	transport := acpTestsTransport(client)
+	requests := make(chan CommandRequest, 4)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	spec := reloadFallbackSpec(core.HarnessKindKimi)
+	spec.ResumeSession = nil
+	driver := make(chan error, 1)
+	go func() {
+		_, err := drive(context.Background(), transport, spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
+		driver <- err
+	}()
+	for _, step := range []struct{ id, expected string }{
+		{"subagent-input-original", "EndTurn"},
+		{"mailbox-wake-12345678", core.PromptUnansweredStopReason},
+		{"subagent-input-next", "EndTurn"},
+	} {
+		requests <- CommandRequestPrompt{
+			RequestID: step.id,
+			Prompt:    []acpschema.ContentBlock{acpFeaturesText("continue")},
+		}
+	prompt:
+		for {
+			var event core.RuntimeEvent
+			select {
+			case received, open := <-events:
+				if !open {
+					t.Fatalf("the event queue closed before %s finished", step.id)
+				}
+				event = received
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no finish for %s", step.id)
+			}
+			if finished, ok := event.(core.RuntimeEventPromptFinished); ok {
+				if finished.RequestID != step.id || finished.StopReason != step.expected {
+					t.Fatalf("finished (%s, %s), want (%s, %s)", finished.RequestID, finished.StopReason, step.id, step.expected)
+				}
+				break prompt
+			}
+		}
+	}
+	close(requests)
+	select {
+	case err := <-driver:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the driver did not stop")
+	}
+	select {
+	case prompts := <-peer:
+		if prompts != 3 {
+			t.Fatalf("%d prompts", prompts)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fake bridge did not stop")
 	}
 }

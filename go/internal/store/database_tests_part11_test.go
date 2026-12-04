@@ -209,6 +209,7 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 	restoreGithubV84Schema(t, raw)
 	restorePre101SubagentPreference(t, raw)
 	restoreReviewStateSchema(t, raw, 52)
+	restoreGithubV166Schema(t, raw)
 	restorePre153TranscriptLayout(t, raw)
 	dtExec(t, raw, `PRAGMA writable_schema = ON;
          UPDATE sqlite_schema
@@ -539,6 +540,7 @@ func TestObsoleteTurnReviewRowsAreRetiredBeforeRecovery(t *testing.T) {
 			row.id, row.group, row.forward)
 	}
 	dropEnvironmentSchema(t, connection)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN no_github_credentials;
              DELETE FROM schema_migrations WHERE version >= 115;
@@ -1427,4 +1429,269 @@ func TestMaterializedForegroundToolSettlesAfterActorReload(t *testing.T) {
 	apply(core.RelayObservationSessionRestarted{})
 	dtEqual(t, stored("tool:active"), row{true, "failed"})
 	dtEqual(t, stored("tool:hel-terminal:detached"), row{false, "in_progress"})
+}
+
+// unansweredWakeTurn is a completed turn of the unanswered-wake tests.
+func unansweredWakeTurn(id string, accepted, start, end uint64, reason string) core.MaterializedTurnOutcome {
+	return core.MaterializedTurnOutcome{
+		CommandID:         id,
+		AcceptedOrdinal:   &accepted,
+		TurnStartPosition: &start,
+		CompletedOrdinal:  end,
+		CompletedAtMs:     int64(end),
+		Outcome:           core.TurnOutcomeKindCompleted{StopReason: reason},
+	}
+}
+
+// unansweredWakeMarker is the system row a wake leaves at position.
+func unansweredWakeMarker(position uint64) core.MaterializedSessionMutation {
+	return core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+		StableID:        fmt.Sprintf("wake-marker:%d", position),
+		Position:        position,
+		CreatedAtMs:     int64(position),
+		LastChangedAtMs: int64(position),
+		Body:            core.TranscriptBodySystem{Text: "Agent continued on its own"},
+	}}}}
+}
+
+// unansweredWakeKeys is the keys of the report's messages, in order.
+func unansweredWakeKeys(report *UnansweredWakeReport) []string {
+	keys := []string{}
+	for _, message := range report.Messages {
+		keys = append(keys, message.Key)
+	}
+	return keys
+}
+
+// unansweredWakeMessage is a parent's wake message at position.
+func unansweredWakeMessage(key string, position uint64, text string) core.TranscriptMutation {
+	return core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+		StableID:        "message:" + key,
+		Position:        position,
+		CreatedAtMs:     int64(position),
+		LastChangedAtMs: int64(position),
+		Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
+			Key:         key,
+			Source:      "parent",
+			Wake:        true,
+			CreatedAtMs: position,
+			Body:        core.MailboxEventBodyParentMessage{Text: text},
+		}},
+	}}
+}
+
+// Hard-won: #1705: an unanswered mailbox wake replaced the child's earlier report.
+func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T) {
+	directory := t.TempDir()
+	database := filepath.Join(directory, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(database, &record))
+	prior := unansweredWakeTurn("subagent-input-original", 1, 1, 3, "EndTurn")
+	wake := unansweredWakeTurn("mailbox-wake-12345678", 4, 5, 6, core.PromptUnansweredStopReason)
+	two := uint64(2)
+	agent := core.TranscriptItem{
+		StableID:                  "agent:2",
+		Position:                  2,
+		LatestContentEventOrdinal: &two,
+		CreatedAtMs:               2,
+		LastChangedAtMs:           2,
+		Body: core.TranscriptBodyAgent{
+			Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"earlier report"}}`)},
+			Streaming: false,
+		},
+	}
+	var messages []core.TranscriptMutation
+	for _, key := range []string{"parent-1", "parent-2"} {
+		messages = append(messages, core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+			StableID:        "message:" + key,
+			Position:        4,
+			CreatedAtMs:     4,
+			LastChangedAtMs: 4,
+			Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
+				Key:         key,
+				Source:      "parent",
+				Wake:        true,
+				CreatedAtMs: 4,
+				Body:        core.MailboxEventBodyParentMessage{Text: "please continue"},
+			}},
+		}})
+	}
+	priorCopy, wakeCopy := prior, wake
+	mutations := []core.MaterializedSessionMutation{
+		{},
+		{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: agent}}},
+		{LastTurnOutcome: &priorCopy},
+		{Transcript: messages},
+		{},
+		{LastTurnOutcome: &wakeCopy},
+	}
+	for index := range mutations {
+		ordinal := uint64(index) + 1
+		previous := core.RelayEventGenesisDigest
+		if ordinal != 1 {
+			previous = EventDigest(ordinal - 1)
+		}
+		dtMust(applyProjectionEventTo(database, "session-1", ordinal, previous, EventDigest(ordinal), &mutations[index]))
+	}
+	found := dtMust(loadUnansweredWakeReportFrom(database, "session-1", &wake, nil))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, found.Turn.CommandID, prior.CommandID)
+	dtEqual(t, unansweredWakeKeys(found), []string{"parent-1", "parent-2"})
+	ordinary := unansweredWakeTurn("subagent-input-new", 7, 8, 9, core.PromptUnansweredStopReason)
+	if report := dtMust(loadUnansweredWakeReportFrom(database, "session-1", &ordinary, nil)); report != nil {
+		t.Fatalf("an ordinary input is no wake: %+v", report)
+	}
+	laterWake := unansweredWakeTurn("mailbox-wake-later-12345", 10, 11, 12, core.PromptUnansweredStopReason)
+	for ordinal := uint64(7); ordinal <= 12; ordinal++ {
+		var mutation core.MaterializedSessionMutation
+		switch ordinal {
+		case 8:
+			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+				StableID:        "user:8",
+				Position:        8,
+				CreatedAtMs:     8,
+				LastChangedAtMs: 8,
+				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"new assignment"}`)}},
+			}}}}
+		case 9:
+			ordinaryCopy := ordinary
+			nine := uint64(9)
+			mutation = core.MaterializedSessionMutation{
+				LastTurnOutcome: &ordinaryCopy,
+				Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+					StableID:                  "agent:9",
+					Position:                  9,
+					LatestContentEventOrdinal: &nine,
+					CreatedAtMs:               9,
+					LastChangedAtMs:           9,
+					Body: core.TranscriptBodyAgent{
+						Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"specific failure"}}`)},
+						Streaming: false,
+					},
+				}}},
+			}
+		case 10:
+			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+				StableID:        "message:parent-3",
+				Position:        10,
+				CreatedAtMs:     10,
+				LastChangedAtMs: 10,
+				Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
+					Key:         "parent-3",
+					Source:      "session_message",
+					Wake:        true,
+					CreatedAtMs: 10,
+					Body: core.MailboxEventBodySessionMessage{
+						From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+						Text: "third",
+					},
+				}},
+			}}}}
+		case 11:
+			mutation = unansweredWakeMarker(11)
+		case 12:
+			laterCopy := laterWake
+			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &laterCopy}
+		}
+		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+	}
+	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &laterWake, nil))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, found.Turn.CommandID, ordinary.CommandID, "an ordinary failed input remains the real turn")
+	if found.FailureMessage == nil || *found.FailureMessage != "specific failure" {
+		t.Fatalf("failure message %v", found.FailureMessage)
+	}
+	if _, reason, failed := core.FailedTurn(found.Turn, found.FailureMessage); !failed || reason != "specific failure" {
+		t.Fatalf("failed turn (%q, %v)", reason, failed)
+	}
+	nextWake := unansweredWakeTurn("mailbox-wake-next-12345", 13, 14, 15, core.PromptUnansweredStopReason)
+	for ordinal := uint64(13); ordinal <= 15; ordinal++ {
+		var mutation core.MaterializedSessionMutation
+		switch ordinal {
+		case 13:
+			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{unansweredWakeMessage("parent-4", 13, "fourth")}}
+		case 15:
+			nextCopy := nextWake
+			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &nextCopy}
+		}
+		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+	}
+	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &nextWake, nil))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, found.Turn.CommandID, ordinary.CommandID)
+	dtEqual(t, unansweredWakeKeys(found), []string{"parent-3", "parent-4"})
+	if found.Messages[0].FromParent {
+		t.Fatal("a peer's message counted as the parent's")
+	}
+	if !found.Messages[1].FromParent {
+		t.Fatal("the parent's message did not count as the parent's")
+	}
+	if !strings.Contains(found.Messages[0].Sender, "Peer") {
+		t.Fatalf("sender %q", found.Messages[0].Sender)
+	}
+	dtEqual(t, found.Messages[1].Sender, "Message from parent")
+	handback := core.SubagentHandback{
+		CommandID:    laterWake.CommandID,
+		Message:      "wake handback",
+		RecordedAtMs: 12,
+	}
+	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &nextWake, &handback))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, found.Turn.CommandID, laterWake.CommandID)
+	dtEqual(t, unansweredWakeKeys(found), []string{"parent-4"})
+
+	failedWake := unansweredWakeTurn("mailbox-wake-failed-12345", 16, 17, 18, "error")
+	code := "provider_error"
+	status := uint16(503)
+	failedWake.Diagnostic = &core.TurnDiagnostic{
+		Message:    "provider unavailable",
+		Code:       &code,
+		HTTPStatus: &status,
+	}
+	finalWake := unansweredWakeTurn("mailbox-wake-final-12345", 19, 20, 21, core.PromptUnansweredStopReason)
+	for ordinal := uint64(16); ordinal <= 21; ordinal++ {
+		var mutation core.MaterializedSessionMutation
+		switch ordinal {
+		case 17:
+			mutation = unansweredWakeMarker(17)
+		case 18:
+			failedCopy := failedWake
+			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &failedCopy}
+		case 19:
+			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{unansweredWakeMessage("parent-5", 19, "fifth")}}
+		case 21:
+			finalCopy := finalWake
+			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &finalCopy}
+		}
+		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+	}
+	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &finalWake, nil))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, unansweredWakeKeys(found), []string{"parent-5"})
+	dtEqual(t, found.Turn.CommandID, failedWake.CommandID)
+	if _, reason, failed := core.FailedTurn(found.Turn, found.FailureMessage); !failed || reason != "provider unavailable" {
+		t.Fatalf("failed turn (%q, %v)", reason, failed)
+	}
+	connection := dtRaw(t, database)
+	_, err := connection.Exec("DELETE FROM materialized_transcript_items WHERE session_id=?1 AND position IN (8, 9)", "session-1")
+	dtOK(t, err)
+	dtOK(t, connection.Close())
+	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &laterWake, nil))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, found.Turn.CommandID, ordinary.CommandID)
+	if found.FailureMessage != nil {
+		t.Fatalf("a missing span has no known explanation: %q", *found.FailureMessage)
+	}
 }

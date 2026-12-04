@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -2094,7 +2093,7 @@ func ReportStateOf(
 		if known == nil || known.CompletedOrdinal != turn.CompletedOrdinal {
 			return ReportStateFallback{}
 		}
-		giveUpAtMs := subagentSaturatingAdd(turn.CompletedAtMs, HoldGiveUpMs)
+		giveUpAtMs := SaturatingAddInt64(turn.CompletedAtMs, HoldGiveUpMs)
 		var followUp *HoldFollowUpKind
 		switch {
 		case known.Alive == 0:
@@ -2124,34 +2123,10 @@ func ReportStateOf(
 		return ReportStatePending{Remind: true}
 	}
 	if slices.Contains(inFlight, reminder.CommandID) ||
-		subagentSaturatingSub(nowMs, reminder.SentAtMs) < HandbackReminderGraceMs {
+		SaturatingSubInt64(nowMs, reminder.SentAtMs) < HandbackReminderGraceMs {
 		return ReportStatePending{Remind: false}
 	}
 	return ReportStateFallback{}
-}
-
-// subagentSaturatingAdd is i64::saturating_add.
-func subagentSaturatingAdd(a, b int64) int64 {
-	sum := a + b
-	switch {
-	case b > 0 && sum < a:
-		return math.MaxInt64
-	case b < 0 && sum > a:
-		return math.MinInt64
-	}
-	return sum
-}
-
-// subagentSaturatingSub is i64::saturating_sub.
-func subagentSaturatingSub(a, b int64) int64 {
-	difference := a - b
-	switch {
-	case b < 0 && difference < a:
-		return math.MaxInt64
-	case b > 0 && difference > a:
-		return math.MinInt64
-	}
-	return difference
 }
 
 // StoppedSubagent is a sub-agent that Mjolnir stopped when its parent was

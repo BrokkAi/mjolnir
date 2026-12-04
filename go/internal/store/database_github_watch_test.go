@@ -4,11 +4,9 @@ package store
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -16,6 +14,98 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
+
+func TestSelfActionExactIDIsScopedToEventKind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-watch.sqlite")
+	creator := session("session-1", "project-1")
+	if err := SaveSessionTo(path, &creator); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := openWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	timestamp := "2026-01-01T00:00:00Z"
+	commentKind := core.GithubEventKindComment
+	id := int64(42)
+	reg := GithubWatchRegistration{
+		Owner:        "owner",
+		Repo:         "repo",
+		Number:       1,
+		SessionID:    "session-1",
+		ClearOrdinal: 0,
+		Role:         GithubSubscriptionRoleParticipant,
+		SubscribedAt: timestamp,
+		Kind:         "pull_request",
+		Title:        "title",
+		URL:          "url",
+		CreatedAt:    timestamp,
+		SelfAction: &GithubSelfAction{
+			ToolStableID:    "tool",
+			GithubEventKind: &commentKind,
+			GithubEventID:   &id,
+			StartedAtMs:     0,
+			CompletedAtMs:   1,
+		},
+	}
+	if committed, err := commitGithubWatchRegistrationWith(connection, reg); err != nil || !committed {
+		t.Fatalf("registration committed %v, %v", committed, err)
+	}
+	watch := GithubItemWatch{
+		Owner: "owner", Repo: "repo", Number: 1, Kind: "pull_request", Title: "title", URL: "url",
+		CreatedAt: timestamp, TimelineAt: timestamp, TimelineID: 0, ReviewCommentsAt: timestamp,
+		ReviewCommentsID: 0, ProcessedAt: timestamp, RecordedUpdatedAt: nil,
+	}
+	progress := GithubItemProgress{
+		TimelineAt: timestamp, TimelineID: 42, ReviewCommentsAt: timestamp, ReviewCommentsID: 42, ProcessedAt: timestamp,
+	}
+	review, reviewComment := core.GithubEventKindReview, core.GithubEventKindReviewComment
+	var events []MappedGithubEvent
+	for _, entry := range []struct {
+		key  string
+		kind *core.GithubEventKind
+	}{
+		{"comment", &commentKind},
+		{"review", &review},
+		{"review_comment", &reviewComment},
+		{"lifecycle", nil},
+	} {
+		author := "author"
+		events = append(events, MappedGithubEvent{
+			Key:             entry.key,
+			GithubID:        &id,
+			GithubEventKind: entry.kind,
+			Body:            core.MailboxEventBodyPlainText{Text: entry.key},
+			Author:          &author,
+			Timestamp:       timestamp,
+			Lifecycle:       entry.kind == nil,
+		})
+	}
+	outcome, err := commitGithubTimelineWith(connection, watch, progress, events, nil, map[string][]string{})
+	if err != nil || outcome != (githubTimelineOutcome{committed: true, enqueued: true}) {
+		t.Fatalf("timeline outcome %+v, %v", outcome, err)
+	}
+	rows, err := connection.Query("SELECT event_key FROM mailbox_outbox ORDER BY event_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"lifecycle:session-1", "review:session-1", "review_comment:session-1"}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys %v, want %v", keys, want)
+	}
+}
 
 func githubTestUpdate(t *testing.T, update string) core.RelayObservation {
 	t.Helper()
@@ -29,77 +119,6 @@ func githubTestUpdate(t *testing.T, update string) core.RelayObservation {
 func githubTestAgentMessage(t *testing.T, text string, messageID string) core.RelayObservation {
 	t.Helper()
 	return githubTestUpdate(t, fmt.Sprintf(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q},"messageId":%q}`, text, messageID))
-}
-
-func TestCreationOutputComesOnlyFromCallsRunningAtCreation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "creation.sqlite")
-	record := session("session-1", "project-1")
-	if err := SaveSessionTo(path, &record); err != nil {
-		t.Fatal(err)
-	}
-	connection, err := openReader(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Close()
-	tool := func(id string, output string) string {
-		return fmt.Sprintf(`{"kind":"tool","call":{"toolCallId":%q,"title":"script","status":"completed","content":[]},"terminal_outputs":[{"terminal_id":%q,"output":%q,"exit_code":0}]}`, id, id, output)
-	}
-	// This fixture uses SQL to exercise the persisted transcript format.
-	for _, row := range []struct {
-		position         int64
-		started, changed int64
-		body             string
-	}{
-		{1, 1000, 2000, tool("before", "early")},
-		{2, 3000, 6000, tool("create", "https://github.com/owner/repo/issues/12")},
-		// A later view or mention of the new item in the same turn would let
-		// a session that never opened it claim it.
-		{3, 7000, 7000, tool("view", "viewed later")},
-		{4, 7000, 7000, `{"kind":"agent","chunks":[{"content":{"type":"text","text":"mentioned later"}}],"streaming":false}`},
-	} {
-		if _, err := connection.Exec("INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json) VALUES ('session-1', ?1, ?2, ?3, ?4, ?5)",
-			fmt.Sprint(row.position), row.position, row.started, row.changed, row.body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	lines, err := loadGithubSessionCreationOutputFrom(path, "session-1", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := strings.Join(lines, "\n")
-	if !strings.Contains(output, "https://github.com/owner/repo/issues/12") {
-		t.Fatalf("creation output lacks the new item: %q", output)
-	}
-	if strings.Contains(output, "early") {
-		t.Fatalf("creation output includes an earlier call: %q", output)
-	}
-	if strings.Contains(output, "later") {
-		t.Fatalf("creation output includes later work: %q", output)
-	}
-	if _, err := connection.Exec(`INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json)
-             VALUES ('session-1', ?1, 5, 8000, 8000, ?2)`,
-		core.ContextBoundaryPrefix+"clear", `{"kind":"system","text":"Context cleared"}`); err != nil {
-		t.Fatal(err)
-	}
-	lines, err = loadGithubSessionCreationOutputFrom(path, "session-1", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(lines) != 0 {
-		t.Fatalf("late-discovered items must not claim creation from the discarded conversation: %q", lines)
-	}
-	if _, err := connection.Exec(`INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json)
-             VALUES ('session-1', 'fresh-tool', 6, 3000, 6000, ?1)`, tool("fresh", "new conversation output")); err != nil {
-		t.Fatal(err)
-	}
-	lines, err = loadGithubSessionCreationOutputFrom(path, "session-1", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(lines, "\n"); got != "new conversation output\nexited 0" {
-		t.Fatalf("creation output = %q", got)
-	}
 }
 
 // Hard-won: b4476dc76: comments a session posted in turns the harness started on its own still came back to it.
@@ -184,119 +203,24 @@ func TestTurnsTheHarnessStartsEndWithItsLastWorkBeforeTheNextTurnOrRestart(t *te
 	}
 }
 
-// Hard-won: #1505: rows edited after item creation must never leak into historical evidence.
-func TestGithubHistorySnapshotRetainsCutoffMetadataAndRawCallOrder(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history.sqlite")
-	record := session("session-1", "project-1")
-	if err := SaveSessionTo(path, &record); err != nil {
-		t.Fatal(err)
-	}
+// loadGithubSessionTurnWindowsFrom is test-only in Rust.
+func loadGithubSessionTurnWindowsFrom(path string, sessionID string) ([]GithubSessionTurnWindow, error) {
 	connection, err := openReader(path)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	defer connection.Close()
-	// Archived evidence must not affect either the rendered history or
-	// its cutoff counts, even if discovery happens after the clear.
-	if _, err := connection.Exec(`INSERT INTO materialized_transcript_items(session_id, stable_id, position, created_at_ms, last_changed_at_ms, body_json)
-             VALUES ('session-1', 'archived', 1, 1000, 1000, ?1), ('session-1', ?2, 2, 1500, 1500, ?3)`,
-		`{"kind":"user","content":[{"type":"text","text":"discarded interest"}]}`,
-		core.ContextBoundaryPrefix+"clear",
-		`{"kind":"system","text":"Context cleared"}`); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		id               string
-		position         int64
-		created, changed int64
-		body             string
-	}{
-		{"z", 1, 1000, 1000, `{"kind":"tool","call":{"title":"first","kind":"execute","toolCallId":"c"}}`},
-		{"a", 1, 1000, 1000, `{"kind":"user","content":[{"type":"text","text":"before\r\ncutoff"}]}`},
-		{"edited", 2, 1000, 3000, `{"kind":"agent","chunks":[{"content":{"type":"text","text":"future secret"}}]}`},
-		{"thought", 3, 1000, 3000, `{"kind":"thought"}`},
-		{"later", 4, 3000, 3000, `{"kind":"user","content":[]}`},
-		{"notice", 5, 1000, 1000, `{"kind":"message","event":{"body":{"type":"new_github_item","number":42,"repo":"OWNER/REPO"}}}`},
-	} {
-		if _, err := connection.Exec("INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session-1',?1,?2,?3,?4,?5)",
-			row.id, row.position+2, row.created, row.changed, row.body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	history := transcript.NewSessionHistory[string, *transcript.StringSink]("session-1", []transcript.HistoryPairSpec[*transcript.StringSink]{{
-		CutoffMs: 2000,
-		Repo:     "owner/repo",
-		Number:   42,
-		Sink:     &transcript.StringSink{},
-	}})
-	results, err := scanGithubHistoryFrom(path, "session-1", history, func() bool { return false })
+	tx, err := connection.Begin()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	rendered := results[len(results)-1].Done
-	want := "Session transcript as of 1970-01-01T00:00:02.000Z (UTC)\nSession id: session-1\nTranscript rows included: 2; withheld because changed after cutoff: 2; excluded because created later: 1; item-specific GitHub mailbox notices removed: 1.\nRows come only from Mjolnir materialized transcript records; timestamps are row creation times.\n\n[1970-01-01T00:00:01.000Z] USER\nbefore\ncutoff\n\n[1970-01-01T00:00:01.000Z] TOOL EXECUTE\nTITLE: first\nCALL: {\"title\":\"first\",\"kind\":\"execute\",\"toolCallId\":\"c\"}\n"
-	if rendered != want {
-		t.Fatalf("rendered history =\n%q\nwant\n%q", rendered, want)
-	}
-}
-
-func TestHistoryScanCountsLateRowsWithoutReadingThemAndStopsWhenAsked(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "late.sqlite")
-	record := session("session-1", "project-1")
-	if err := SaveSessionTo(path, &record); err != nil {
-		t.Fatal(err)
-	}
-	connection, err := openReader(path)
+	defer tx.Rollback()
+	windows, err := sessionTurnWindows(tx, sessionID)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	defer connection.Close()
-	for _, row := range []struct {
-		id       string
-		position int64
-		created  int64
-		body     string
-	}{
-		{"a", 1, 1000, `{"kind":"user","content":[{"type":"text","text":"hello"}]}`},
-		// Created after every cutoff: only counted, so its body is never parsed.
-		{"b", 2, 5000, "{not json"},
-		// Never shown, but a pair with an earlier cutoff still counts it as later.
-		{"c", 3, 3000, `{"kind":"thought","text":"x"}`},
-		// The renderer reads a non-string repo as absent, so this is a notice
-		// for #42; json_extract alone would return the object as text.
-		{"d", 4, 1000, `{"kind":"message","event":{"body":{"type":"new_github_item","number":42,"repo":{"x":1}}}}`},
-	} {
-		if _, err := connection.Exec("INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session-1',?1,?2,?3,?3,?4)",
-			row.id, row.position, row.created, row.body); err != nil {
-			t.Fatal(err)
-		}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
-	history := func() *transcript.SessionHistory[string, *transcript.StringSink] {
-		var pairs []transcript.HistoryPairSpec[*transcript.StringSink]
-		for _, cutoffMs := range []int64{2000, 4000} {
-			pairs = append(pairs, transcript.HistoryPairSpec[*transcript.StringSink]{
-				CutoffMs: cutoffMs,
-				Repo:     "owner/repo",
-				Number:   42,
-				Sink:     &transcript.StringSink{},
-			})
-		}
-		return transcript.NewSessionHistory[string, *transcript.StringSink]("session-1", pairs)
-	}
-	// Hard-won: review of 331d49d5f: SQL kind filtering dropped rows of unshown kinds from the later/changed counts of earlier cutoffs.
-	rendered, err := scanGithubHistoryFrom(path, "session-1", history(), func() bool { return false })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(rendered[0].Done, "included: 1; withheld because changed after cutoff: 0; excluded because created later: 2; item-specific GitHub mailbox notices removed: 1.") {
-		t.Fatalf("first cutoff header = %q", rendered[0].Done)
-	}
-	if !strings.Contains(rendered[1].Done, "included: 1; withheld because changed after cutoff: 0; excluded because created later: 1; item-specific GitHub mailbox notices removed: 1.") {
-		t.Fatalf("second cutoff header = %q", rendered[1].Done)
-	}
-	_, err = scanGithubHistoryFrom(path, "session-1", history(), func() bool { return true })
-	var cancelled GithubHistoryScanCancelled
-	if !errors.As(err, &cancelled) {
-		t.Fatalf("scan error = %v, want GithubHistoryScanCancelled", err)
-	}
+	return windows, nil
 }

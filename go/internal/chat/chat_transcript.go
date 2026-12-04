@@ -754,18 +754,6 @@ func transcriptSaturatingAdd(a, b int) int {
 	return math.MaxInt
 }
 
-// saturatingAddInt64 is i64::saturating_add.
-func saturatingAddInt64(a, b int64) int64 {
-	sum := a + b
-	if b > 0 && sum < a {
-		return math.MaxInt64
-	}
-	if b < 0 && sum > a {
-		return math.MinInt64
-	}
-	return sum
-}
-
 // resizeCachedEntries is Vec::resize(n, None) on the cached rows.
 func resizeCachedEntries(entries []*CachedEntry, n int) []*CachedEntry {
 	if len(entries) >= n {
@@ -1843,7 +1831,7 @@ func (s *ChatState) registerTranscriptSurface(inner uv.Rectangle, top AnchorRow,
 	var topRow int
 	if frozen != nil {
 		if delta, ok := s.rowsBetween(frozen.prevTop, top); ok {
-			frozen.offsetRows = saturatingAddInt64(frozen.offsetRows, delta)
+			frozen.offsetRows = core.SaturatingAddInt64(frozen.offsetRows, delta)
 			frozen.prevTop = top
 			s.transcriptSelection = frozen
 			topRow = selectionRow(frozen.offsetRows)

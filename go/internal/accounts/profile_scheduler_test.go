@@ -843,3 +843,391 @@ func TestOrchestratorPlacementExcludesHarnessesWithoutDelegationTools(t *testing
 		t.Fatalf("%v", ids)
 	}
 }
+
+func scopedWeekWindow(remaining uint8, resetsAt int64, scope *string) client.QuotaWindow {
+	window := weekWindow(remaining, resetsAt)
+	window.ModelScope = scope
+	return window
+}
+
+func shortWindow(remaining uint8, resetsAt int64) client.QuotaWindow {
+	return client.QuotaWindow{
+		Label:                "5h",
+		RemainingPercent:     schedulerU8(remaining),
+		DurationSeconds:      schedulerI64(5 * 3600),
+		ResetsAtEpochSeconds: schedulerI64(resetsAt),
+	}
+}
+
+func reservePoolID(account string, scope *string) PoolIdentity {
+	return NewPoolIdentity(account, scope)
+}
+
+func reserveGroupOf(pools ...PoolIdentity) ProtectedGroupKey {
+	return NewProtectedGroupKey(pools...)
+}
+
+func reserveAllocationOf(totalReservedPct float64, group ProtectedGroupKey) PoolReserveAllocation {
+	allocation := PoolReserveAllocation{TotalReservedPct: totalReservedPct}
+	allocation.ByGroupPct.Insert(group, totalReservedPct)
+	return allocation
+}
+
+type reserveRoleEntry struct {
+	name       string
+	membership RoleReserveMembership
+}
+
+type reserveProfilePool struct {
+	profile string
+	scope   *string
+	pool    PoolIdentity
+}
+
+type reservePoolAllocation struct {
+	pool       PoolIdentity
+	allocation PoolReserveAllocation
+}
+
+func reserveSnapshot(roles, legs []reserveRoleEntry, profilePools []reserveProfilePool, pools []reservePoolAllocation) *QuotaTelemetrySnapshot {
+	plan := CrossRoleReservePlan{
+		ProfileToPool:         map[ProfilePoolKey]PoolIdentity{},
+		RoleMembership:        map[string]RoleReserveMembership{},
+		ReviewerLegMembership: map[string]RoleReserveMembership{},
+		Pools:                 map[PoolIdentity]PoolReserveAllocation{},
+	}
+	for _, entry := range profilePools {
+		plan.ProfileToPool[NewProfilePoolKey(entry.profile, entry.scope)] = entry.pool
+	}
+	for _, role := range roles {
+		plan.RoleMembership[role.name] = role.membership
+	}
+	for _, leg := range legs {
+		plan.ReviewerLegMembership[leg.name] = leg.membership
+	}
+	for _, entry := range pools {
+		plan.Pools[entry.pool] = entry.allocation
+	}
+	return &QuotaTelemetrySnapshot{WeeklyReserves: &plan}
+}
+
+func usagePricedCandidate(profile string, harness core.HarnessKind, model string) *ScheduledCandidate {
+	return &ScheduledCandidate{
+		ProfileID: profile,
+		Harness:   harness,
+		Model:     model,
+		Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
+	}
+}
+
+func drawFor(t *testing.T, telemetry *QuotaTelemetrySnapshot, ranking *PowerRankingSnapshot, category string, placement Placement, candidates []*ScheduledCandidate, now int64) PlacementDecision {
+	t.Helper()
+	ctx := SchedulingContext{
+		Placement:    placement,
+		Category:     &category,
+		Telemetry:    telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	decision, err := DrawScheduledCandidatesWithDecision(&candidates, &ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision == nil {
+		t.Fatal("a candidate is drawable")
+	}
+	return *decision
+}
+
+func cloneScheduled(candidate *ScheduledCandidate) *ScheduledCandidate {
+	cloned := *candidate
+	cloned.Quota.Windows = slices.Clone(candidate.Quota.Windows)
+	return &cloned
+}
+
+func TestCrossRoleReserveSteersFlexibleSubtleToUnreservedThenPaid(t *testing.T) {
+	now := int64(1_000_000)
+	codexPool := reservePoolID("acct:codex", nil)
+	group := reserveGroupOf(codexPool)
+	protected := RoleReserveProtected(group)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{
+			{"subtle", RoleReserveFlexible},
+			{"primary", protected},
+			{"orchestrator", protected},
+			{"reviewer", protected},
+		},
+		[]reserveRoleEntry{{"gpt-6.1-terra", protected}},
+		[]reserveProfilePool{{"codex5", nil, codexPool}},
+		[]reservePoolAllocation{{codexPool, reserveAllocationOf(50.0, group)}},
+	)
+	ranking := PowerRankingSnapshotBaseline()
+	codex := scheduledSub("codex5", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+		[]client.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
+	kimi := scheduledSub("kimi", core.HarnessKindKimi, "kimi-k3", nil, schedulerU32(200),
+		[]client.QuotaWindow{weekWindow(67, now+3*86_400)}, nil, false)
+	dsh := usagePricedCandidate("dsh", core.HarnessKindDsh, "deepseek-flash")
+
+	// OpenAI sits behind the reserve in Tier 4; Moonshot is the unreserved
+	// subscription winner and dsh is the paid fallback.
+	decision := drawFor(t, telemetry, ranking, "subtle", PlacementChild,
+		[]*ScheduledCandidate{cloneScheduled(codex), cloneScheduled(kimi), cloneScheduled(dsh)}, now)
+	if decision.ChosenProfile != "kimi" || decision.ChosenTier != 0 {
+		t.Fatalf("decision = %+v", decision)
+	}
+
+	// A 5h-unsafe Moonshot drops to Tier 3, so the paid API spills first and
+	// the reserve is reported as the binding reason.
+	unsafeKimi := cloneScheduled(kimi)
+	unsafeKimi.Quota.Windows = append(unsafeKimi.Quota.Windows, shortWindow(5, now+3600))
+	telemetry.Windows = map[WindowKey]WindowTelemetry{
+		NewWindowKey("kimi", "id-kimi", WindowKindShort5h, nil): {Trailing60mPctPerHour: 100.0},
+	}
+	decision = drawFor(t, telemetry, ranking, "subtle", PlacementChild,
+		[]*ScheduledCandidate{cloneScheduled(codex), unsafeKimi, cloneScheduled(dsh)}, now)
+	if decision.ChosenProfile != "dsh" || decision.ChosenTier != 2 {
+		t.Fatalf("decision = %+v", decision)
+	}
+	if decision.Reason.Kind != PlacementDecisionPaidSpill {
+		t.Fatalf("expected a paid spill, got %s", decision.Reason)
+	}
+	if decision.Reason.Sub5hUnsafe == 0 {
+		t.Fatal("Moonshot is 5h-unsafe")
+	}
+	if decision.Reason.SubWeeklyUnsafe != 0 {
+		t.Fatal("the reserve is not the pool's own runway")
+	}
+	if decision.Reason.SubCrossRoleReserved == 0 {
+		t.Fatal("OpenAI is reserve-blocked")
+	}
+
+	// Subscription-only roles may draw against their own reserved share.
+	for _, c := range []struct {
+		category  string
+		placement Placement
+	}{
+		{"primary", PlacementTopLevel},
+		{"orchestrator", PlacementOrchestrator},
+		{"reviewer", PlacementChild},
+	} {
+		decision := drawFor(t, telemetry, ranking, c.category, c.placement, []*ScheduledCandidate{cloneScheduled(codex)}, now)
+		if decision.ChosenProfile != "codex5" || decision.ChosenTier != 0 {
+			t.Fatalf("%s owns the reserve: %+v", c.category, decision)
+		}
+	}
+}
+
+func TestCrossRoleReserveMembershipSurvivesCooledPeers(t *testing.T) {
+	now := int64(1_000_000)
+	codex5Pool := reservePoolID("acct:codex5", nil)
+	codex2Pool := reservePoolID("acct:codex2", nil)
+	group := reserveGroupOf(codex5Pool, codex2Pool)
+	protected := RoleReserveProtected(group)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"subtle", RoleReserveFlexible}, {"reviewer", protected}},
+		[]reserveRoleEntry{{"gpt-6.1-terra", protected}},
+		[]reserveProfilePool{{"codex5", nil, codex5Pool}, {"codex2", nil, codex2Pool}},
+		[]reservePoolAllocation{
+			{codex5Pool, reserveAllocationOf(50.0, group)},
+			{codex2Pool, reserveAllocationOf(50.0, group)},
+		},
+	)
+	ranking := PowerRankingSnapshotBaseline()
+	codex5 := scheduledSub("codex5", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+		[]client.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
+	codex2 := scheduledSub("codex2", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+		[]client.QuotaWindow{weekWindow(51, now+6*86_400)}, nil, false)
+
+	// dsh and kimi are temporarily absent: subtle must still resolve
+	// Flexible from the refresh-time plan and keep OpenAI in Tier 4.
+	decision := drawFor(t, telemetry, ranking, "subtle", PlacementChild, []*ScheduledCandidate{codex5}, now)
+	if decision.ChosenTier != 4 {
+		t.Fatalf("cooled peers do not relax protection: %+v", decision)
+	}
+
+	// One cooled Codex peer must not drop the reviewer leg to Flexible: the
+	// remaining account still belongs to the protected group.
+	decision = drawFor(t, telemetry, ranking, "reviewer", PlacementChild, []*ScheduledCandidate{codex2}, now)
+	if decision.ChosenProfile != "codex2" || decision.ChosenTier != 0 {
+		t.Fatalf("the protected reviewer group still owns this pool: %+v", decision)
+	}
+}
+
+func TestCrossRoleReserveTapersTierZeroWeightQuadratically(t *testing.T) {
+	now := int64(1_000_000)
+	reservedPool := reservePoolID("acct:reserved", nil)
+	freePool := reservePoolID("acct:free", nil)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"subtle", RoleReserveFlexible}},
+		nil,
+		[]reserveProfilePool{{"reserved", nil, reservedPool}, {"free", nil, freePool}},
+		[]reservePoolAllocation{{reservedPool, PoolReserveAllocation{TotalReservedPct: 25.0}}},
+	)
+	ranking := PowerRankingSnapshotBaseline()
+	reset := now + 3*86_400 + 12*3600
+	candidates := []*ScheduledCandidate{
+		scheduledSub("reserved", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+			[]client.QuotaWindow{weekWindow(31, reset)}, nil, false),
+		scheduledSub("free", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+			[]client.QuotaWindow{weekWindow(55, reset)}, nil, false),
+	}
+	subtle := "subtle"
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     &subtle,
+		Telemetry:    telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	scores := prepareScoredPools(candidates, &ctx)
+	maxTier := uint8(0)
+	for _, score := range scores {
+		maxTier = max(maxTier, score.tier)
+	}
+	if len(scores) == 0 || maxTier != 0 {
+		t.Fatalf("scores = %+v", scores)
+	}
+	reservedWeight := schedulerScore(t, scores, "reserved").weight
+	freeWeight := schedulerScore(t, scores, "free").weight
+	if !(reservedWeight < freeWeight*0.05) {
+		t.Fatalf("5%% surplus above the reserve must taper far below an unreserved 55%% peer: %v vs %v", reservedWeight, freeWeight)
+	}
+}
+
+func TestProtectedRolesStayDrawableInTierFourDuringShortage(t *testing.T) {
+	now := int64(1_000_000)
+	codexPool := reservePoolID("acct:codex", nil)
+	group := reserveGroupOf(codexPool)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"primary", RoleReserveProtected(group)}},
+		nil,
+		[]reserveProfilePool{{"codex5", nil, codexPool}},
+		[]reservePoolAllocation{{codexPool, reserveAllocationOf(50.0, group)}},
+	)
+	telemetry.Windows = map[WindowKey]WindowTelemetry{
+		NewWindowKey("codex5", "id-codex5", WindowKindLong, nil): {Trailing60mPctPerHour: 100.0},
+	}
+	ranking := PowerRankingSnapshotBaseline()
+	decision := drawFor(t, telemetry, ranking, "primary", PlacementTopLevel, []*ScheduledCandidate{
+		scheduledSub("codex5", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+			[]client.QuotaWindow{weekWindow(10, now+6*86_400)}, nil, false),
+	}, now)
+	if decision.ChosenTier != 4 {
+		t.Fatalf("shortage demotes, never drops: %+v", decision)
+	}
+	if decision.Reason != (PlacementDecisionReason{Kind: PlacementDecisionUnsafeSubscriptionFallback}) {
+		t.Fatalf("reason = %s", decision.Reason)
+	}
+}
+
+func TestScopedAntigravityReserveDoesNotGateArgon(t *testing.T) {
+	now := int64(1_000_000)
+	geminiScope, argonScope := "gemini,!argon", "argon,g1-pro"
+	geminiPool := reservePoolID("acct:agy", &geminiScope)
+	argonPool := reservePoolID("acct:agy", &argonScope)
+	group := reserveGroupOf(geminiPool)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"subtle", RoleReserveFlexible}},
+		nil,
+		[]reserveProfilePool{{"agy", &geminiScope, geminiPool}, {"agy", &argonScope, argonPool}},
+		[]reservePoolAllocation{
+			{geminiPool, reserveAllocationOf(40.0, group)},
+			{argonPool, PoolReserveAllocation{TotalReservedPct: 0.0}},
+		},
+	)
+	ranking := PowerRankingSnapshotBaseline()
+	reset := now + 3*86_400
+	candidates := []*ScheduledCandidate{
+		scheduledSub("agy", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(40, reset, &geminiScope)}, nil, false),
+		scheduledSub("agy", core.HarnessKindAntigravity, "gemini-pro-orchestrator-g1-pro", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(40, reset, &argonScope)}, nil, false),
+	}
+	subtle := "subtle"
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     &subtle,
+		Telemetry:    telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	scores := prepareScoredPools(candidates, &ctx)
+	tier := func(model string) uint8 {
+		t.Helper()
+		for _, score := range scores {
+			if score.item.Model == model {
+				return score.tier
+			}
+		}
+		t.Fatalf("no score for %s", model)
+		return 0
+	}
+	if got := tier("gemini-4-neon"); got != 4 {
+		t.Fatalf("the Gemini-scoped reserve gates Gemini: tier %d", got)
+	}
+	if got := tier("gemini-pro-orchestrator-g1-pro"); got != 0 {
+		t.Fatalf("the Argon scope carries no reserve: tier %d", got)
+	}
+}
+
+// Hard-won: d1711baa8: a peer profile's placement was charged against
+// every scoped window of the shared login, not only the window whose scope
+// its model belongs to.
+func TestPeerPlacementsOnlyChargeTheScopeTheirModelBelongsTo(t *testing.T) {
+	now := int64(1_000_000)
+	reset := now + 6*86_400
+	geminiScope, gptScope := "gemini,!argon", "claude,gpt"
+	geminiPool := reservePoolID("acct:agy", &geminiScope)
+	gptPool := reservePoolID("acct:agy", &gptScope)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"straightforward", RoleReserveFlexible}},
+		nil,
+		[]reserveProfilePool{
+			{"agy-a", &geminiScope, geminiPool},
+			{"agy-b", &geminiScope, geminiPool},
+			{"agy-a", &gptScope, gptPool},
+			{"agy-b", &gptScope, gptPool},
+		},
+		[]reservePoolAllocation{{geminiPool, PoolReserveAllocation{}}, {gptPool, PoolReserveAllocation{}}},
+	)
+	// A run-away observed Gemini cost makes the peer placement dominate each
+	// window's headroom when it is charged there.
+	telemetry.CellCosts = map[store.CellCostKey]store.CellCostObservation{
+		store.NewCellCostKey("subtle", "gemini-4-neon", nil): {TotalAPIUsd: 1_000_000.0, SampleCount: 1_000},
+	}
+	telemetry.RecentPlacements = map[string][]RecentPlacement{
+		"agy-a": {{Category: "subtle", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now}},
+	}
+	ranking := PowerRankingSnapshotBaseline()
+	candidates := []*ScheduledCandidate{
+		scheduledSub("agy-b", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(20, reset, &geminiScope)}, nil, false),
+		scheduledSub("agy-b", core.HarnessKindAntigravity, "gpt-6.1-sol", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(20, reset, &gptScope)}, nil, false),
+	}
+	straightforward := "straightforward"
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     &straightforward,
+		Telemetry:    telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	scores := prepareScoredPools(candidates, &ctx)
+	tier := func(model string) uint8 {
+		t.Helper()
+		for _, score := range scores {
+			if score.item.Model == model {
+				return score.tier
+			}
+		}
+		t.Fatalf("no score for %s", model)
+		return 0
+	}
+	if got := tier("gemini-4-neon"); got != 4 {
+		t.Fatalf("the peer's Gemini placement spends the shared Gemini window: tier %d", got)
+	}
+	if got := tier("gpt-6.1-sol"); got != 0 {
+		t.Fatalf("the Gemini placement must not charge the peer's GPT window: tier %d", got)
+	}
+}

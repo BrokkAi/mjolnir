@@ -71,15 +71,8 @@ func (g GithubConfig) Validate() error {
 // GithubWatchConfig is the configuration for the durable GitHub mailbox
 // producer.
 type GithubWatchConfig struct {
-	// Enabled is whether the watcher produces GitHub events. Jev must also be
-	// enabled.
+	// Enabled is whether the watcher produces GitHub events.
 	Enabled bool `json:"enabled" toml:"enabled"`
-	// LocalInference opts in to local relevance scoring instead of sending
-	// every item to the proxy.
-	LocalInference bool `json:"local_inference" toml:"local_inference"`
-	// UseGPU selects a measured GPU for local inference; false keeps scoring
-	// on CPU.
-	UseGPU bool `json:"use_gpu" toml:"use_gpu"`
 	// IntervalSeconds is the delay between polls, bounded to avoid a tight
 	// retry loop.
 	IntervalSeconds uint64 `json:"interval_seconds" toml:"interval_seconds"`
@@ -92,24 +85,39 @@ func (g GithubWatchConfig) IsDefault() bool { return g == DefaultGithubWatchConf
 
 // DefaultGithubWatchConfig is GithubWatchConfig's Default.
 func DefaultGithubWatchConfig() GithubWatchConfig {
-	return GithubWatchConfig{Enabled: true, UseGPU: true, IntervalSeconds: 60, APIBase: "https://api.github.com"}
+	return GithubWatchConfig{Enabled: true, IntervalSeconds: 60, APIBase: "https://api.github.com"}
 }
 
 func (g GithubWatchConfig) MarshalJSON() ([]byte, error) {
 	var object serdeObject
 	object.fieldUnless(isTrue(g.Enabled), "enabled", g.Enabled)
-	object.fieldUnless(isFalse(g.LocalInference), "local_inference", g.LocalInference)
-	object.fieldUnless(isTrue(g.UseGPU), "use_gpu", g.UseGPU)
 	object.field("interval_seconds", g.IntervalSeconds)
 	object.field("api_base", g.APIBase)
 	return object.finish()
 }
 
+// UnmarshalJSON reads Rust's StoredGithubWatchConfig: every field defaults,
+// and the retired local_inference and use_gpu are read and discarded so old
+// files still load.
 func (g *GithubWatchConfig) UnmarshalJSON(data []byte) error {
 	type plain GithubWatchConfig
 	value := plain(DefaultGithubWatchConfig())
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
+	}
+	var retired struct {
+		LocalInference json.RawMessage `json:"local_inference"`
+		UseGPU         json.RawMessage `json:"use_gpu"`
+	}
+	if err := json.Unmarshal(data, &retired); err != nil {
+		return err
+	}
+	for _, raw := range []json.RawMessage{retired.LocalInference, retired.UseGPU} {
+		if raw != nil {
+			if err := discardLegacySetting(raw); err != nil {
+				return err
+			}
+		}
 	}
 	*g = GithubWatchConfig(value)
 	return nil

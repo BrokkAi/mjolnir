@@ -4,7 +4,6 @@ package accounts
 
 import (
 	"math"
-	"net/mail"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,13 +46,17 @@ func TestRetryDelaysAndObserversApplyToFailedTurns(t *testing.T) {
 	}
 	date := "Wed, 21 Oct 2026 07:28:00 GMT"
 	d.ResetAt = &date
-	want, err := mail.ParseDate(date)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(want) {
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(time.Date(2026, time.October, 21, 7, 28, 0, 0, time.UTC)) {
 		t.Fatalf("reset = %v, %v", at, ok)
 	}
+	// Not in the Rust test: chrono reads RFC 2822's named zones as fixed
+	// offsets whatever the local zone is; EST is -0500 (review of batch 35).
+	eastern := "Wed, 21 Oct 2026 07:28:00 EST"
+	d.ResetAt = &eastern
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(time.Date(2026, time.October, 21, 12, 28, 0, 0, time.UTC)) {
+		t.Fatalf("reset = %v, %v", at, ok)
+	}
+	d.ResetAt = &date
 	d.Message = "server is busy"
 	if fault, ok := ProfileFaultOf(&d); !ok || fault != ProfileFaultProviderError {
 		t.Fatalf("fault = %v, %v", fault, ok)

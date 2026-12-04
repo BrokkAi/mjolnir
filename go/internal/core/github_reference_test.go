@@ -23,3 +23,25 @@ func TestReferenceBoundariesKeepNumbersAndRepositoriesDistinct(t *testing.T) {
 		t.Fatalf("repo = %v", references[3].Repo)
 	}
 }
+
+func TestURLAnchorsHandleCaseAPIAndBoundaries(t *testing.T) {
+	urls := GithubURLAnchors("HTTPS://GITHUB.COM/Org/Repo/pull/42#discussion_r91 https://api.github.com/repos/o/r/issues/17#issuecomment-23 https://github.com/o/r/pull/3#pullrequestreview-44 xhttps://github.com/o/r/issues/8 https://github.com/o/r/issues/9x")
+	if len(urls) != 3 {
+		t.Fatalf("urls %+v", urls)
+	}
+	for index, want := range []GithubURLAnchor{
+		GithubURLAnchorReviewComment{ID: 91},
+		GithubURLAnchorIssueComment{ID: 23},
+		GithubURLAnchorPullRequestReview{ID: 44},
+	} {
+		if urls[index].Anchor != want {
+			t.Fatalf("anchor %d: %#v, want %#v", index, urls[index].Anchor, want)
+		}
+	}
+	if urls[1].Reference.Number != 17 {
+		t.Fatalf("number %d", urls[1].Reference.Number)
+	}
+	if got := GithubReferences("https://api.github.com/repos/o/r/pulls/4"); len(got) == 0 || got[0].Number != 4 {
+		t.Fatalf("references %+v", got)
+	}
+}

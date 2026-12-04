@@ -8,6 +8,8 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -837,5 +839,171 @@ func TestCategoryBurnObservationsScalesUsdTicksByTenBillion(t *testing.T) {
 	}
 	if math.Abs(subtle.MeanAPIUsd-1.0) >= 1e-6 {
 		t.Fatalf("expected $1.00 for 10^10 USD ticks, got %v", subtle.MeanAPIUsd)
+	}
+}
+
+func insertDemandTurn(t *testing.T, connection Queryer, session, command string, ordinal uint64, completedAtMs int64, usage map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{
+		"command_id": command, "completed_ordinal": ordinal,
+		"completed_at_ms": completedAtMs,
+		"outcome":         map[string]any{"kind": "completed", "stop_reason": "EndTurn"},
+		"usage":           usage,
+	})
+	usageMust(t, err)
+	var turn core.MaterializedTurnOutcome
+	usageMust(t, json.Unmarshal(encoded, &turn))
+	body, err := serializeTurnOutcome(&turn)
+	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
+             VALUES (?1, ?2, ?3, 0, ?4)`, session, command, ordinal, body)
+	usageMust(t, err)
+}
+
+// pricedDemandUsage is 500,000 input tokens on gpt-6.2-sol at $2 / 1M
+// tokens, which prices to $1.00.
+func pricedDemandUsage() map[string]any {
+	return map[string]any{"scope": "turn", "total_tokens": 500_000, "input_tokens": 500_000, "output_tokens": 0}
+}
+
+func insertDemandSelection(t *testing.T, connection Queryer, session, command string, model, profile *string) {
+	t.Helper()
+	_, err := connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, profile)
+             VALUES (?1, ?2, ?3, ?4)`, session, command, model, profile)
+	usageMust(t, err)
+}
+
+func demandBucket(hourStartMs int64, profile *string, role string, model, pinned *string, pricedUsd float64, pricedTurns, unpricedTurns uint64) HourlyRoleDemandBucket {
+	return HourlyRoleDemandBucket{
+		HourStartMs:     hourStartMs,
+		ProfileID:       profile,
+		Role:            role,
+		Model:           model,
+		PinnedSessionID: pinned,
+		PricedUsd:       pricedUsd,
+		PricedTurns:     pricedTurns,
+		UnpricedTurns:   unpricedTurns,
+	}
+}
+
+func demandText(value string) *string { return &value }
+
+func TestHourlyRoleDemandQueryUsesTheCompletedTimeIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "demand-index.sqlite3")
+	connection, err := open(path)
+	usageMust(t, err)
+	defer connection.Close()
+	rows, err := connection.Query("EXPLAIN QUERY PLAN "+hourlyRoleDemandSQL, int64(0), int64(1))
+	usageMust(t, err)
+	var plan []string
+	for rows.Next() {
+		var id, parent, notUsed int64
+		var detail string
+		usageMust(t, rows.Scan(&id, &parent, &notUsed, &detail))
+		plan = append(plan, detail)
+	}
+	usageMust(t, rows.Err())
+	usageMust(t, rows.Close())
+	if !slices.ContainsFunc(plan, func(detail string) bool {
+		return strings.Contains(detail, "SEARCH u USING INDEX session_turn_usage_completed_time")
+	}) {
+		t.Fatalf("hourly demand query does not range-scan the completed-time index: %q", plan)
+	}
+	if slices.ContainsFunc(plan, func(detail string) bool { return strings.Contains(detail, "SCAN u") }) {
+		t.Fatalf("hourly demand query falls back to a full table scan: %q", plan)
+	}
+}
+
+func TestHourlyRoleDemandBucketsClassifyPinPriceAndAggregate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "demand.sqlite3")
+	const hour int64 = 1_800_000_000_000 // an exact clock-hour boundary
+	catalogs := core.ModelCatalogs{}
+	for _, id := range []string{"root", "orch", "rev", "brief", "oracle", "subtle", "sf", "worker"} {
+		record := session(id, "project")
+		usageMust(t, SaveSessionTo(path, &record))
+	}
+	connection, err := open(path)
+	usageMust(t, err)
+	_, err = connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category, kind)
+             VALUES ('orch','root','manage','supervisor',NULL),
+                    ('rev','root','review',NULL,'reviewer'),
+                    ('brief','root','brief','brief_writer',NULL),
+                    ('oracle','root','consult',NULL,'oracle'),
+                    ('subtle','root','think','subtle','worker'),
+                    ('sf','root','work','straightforward','worker'),
+                    ('worker','root','work',NULL,'worker');`)
+	usageMust(t, err)
+	sol, codex := demandText("gpt-6.2-sol"), demandText("codex")
+	for index, child := range []string{"orch", "rev", "brief", "oracle", "subtle", "sf", "worker"} {
+		command := "c-" + child
+		insertDemandSelection(t, connection, child, command, sol, codex)
+		insertDemandTurn(t, connection, child, command, uint64(index)+1, hour+100, pricedDemandUsage())
+	}
+	// The root aggregates a priced and an unpriced turn into separate model
+	// buckets in one hour, plus a second priced turn in the next hour.
+	insertDemandSelection(t, connection, "root", "r1", sol, codex)
+	insertDemandTurn(t, connection, "root", "r1", 8, hour+100, pricedDemandUsage())
+	insertDemandSelection(t, connection, "root", "r2", demandText("custom-model"), codex)
+	insertDemandTurn(t, connection, "root", "r2", 9, hour+200, pricedDemandUsage())
+	insertDemandSelection(t, connection, "root", "r3", sol, codex)
+	insertDemandTurn(t, connection, "root", "r3", 10, hour+core.HourMs+100, pricedDemandUsage())
+	usageMust(t, connection.Close())
+
+	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, hour, hour+2*core.HourMs-1, catalogs)
+	usageMust(t, err)
+	expected := []HourlyRoleDemandBucket{
+		demandBucket(hour, codex, "brief_writer", sol, nil, 1.0, 1, 0),
+		demandBucket(hour, codex, "oracle", sol, nil, 1.0, 1, 0),
+		demandBucket(hour, codex, "orchestrator", sol, demandText("orch"), 1.0, 1, 0),
+		demandBucket(hour, codex, "primary", demandText("custom-model"), demandText("root"), 0.0, 0, 1),
+		demandBucket(hour, codex, "primary", sol, demandText("root"), 1.0, 1, 0),
+		demandBucket(hour, codex, "reviewer", sol, nil, 1.0, 1, 0),
+		demandBucket(hour, codex, "straightforward", sol, nil, 1.0, 1, 0),
+		demandBucket(hour, codex, "subagent", sol, nil, 1.0, 1, 0),
+		demandBucket(hour, codex, "subtle", sol, nil, 1.0, 1, 0),
+		demandBucket(hour+core.HourMs, codex, "primary", sol, demandText("root"), 1.0, 1, 0),
+	}
+	if !reflect.DeepEqual(buckets, expected) {
+		t.Fatalf("buckets = %+v\nwant %+v", buckets, expected)
+	}
+}
+
+func TestHourlyRoleDemandBucketsRecoverProfilesAndLeaveGhostsUnattributed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "demand-profiles.sqlite3")
+	const hour int64 = 1_800_000_000_000
+	catalogs := core.ModelCatalogs{}
+	orphan := session("orphan", "project")
+	orphan.LastProfile = "codex2"
+	withsel := session("withsel", "project")
+	withsel.LastProfile = "codex2"
+	usageMust(t, SaveSessionTo(path, &orphan))
+	usageMust(t, SaveSessionTo(path, &withsel))
+	connection, err := open(path)
+	usageMust(t, err)
+	var workspace string
+	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
+	// A turn body remains after a destroyed session's operational row: the
+	// context satisfies the foreign key, but no `sessions` row is left to
+	// recover a profile from.
+	_, err = connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+             VALUES ('ghost', 'b1', ?1, '2026-11-23T00:00:00Z', 'codex')`, workspace)
+	usageMust(t, err)
+	// No selection row at all: the session's last profile must carry the turn.
+	insertDemandTurn(t, connection, "orphan", "o1", 1, hour+100, pricedDemandUsage())
+	// The selection's own profile wins over the session's current one.
+	insertDemandSelection(t, connection, "withsel", "w1", nil, demandText("codex3"))
+	insertDemandTurn(t, connection, "withsel", "w1", 1, hour+100, pricedDemandUsage())
+	insertDemandTurn(t, connection, "ghost", "g1", 1, hour+100, pricedDemandUsage())
+	usageMust(t, connection.Close())
+
+	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, hour, hour+core.HourMs-1, catalogs)
+	usageMust(t, err)
+	expected := []HourlyRoleDemandBucket{
+		demandBucket(hour, nil, "primary", nil, demandText("ghost"), 0.0, 0, 1),
+		demandBucket(hour, demandText("codex2"), "primary", nil, demandText("orphan"), 0.0, 0, 1),
+		demandBucket(hour, demandText("codex3"), "primary", nil, demandText("withsel"), 0.0, 0, 1),
+	}
+	if !reflect.DeepEqual(buckets, expected) {
+		t.Fatalf("buckets = %+v\nwant %+v", buckets, expected)
 	}
 }

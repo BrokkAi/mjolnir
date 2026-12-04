@@ -596,9 +596,15 @@ func (r *DurableRelay) hasHeldClaudeTurn() bool {
 	return false
 }
 
-// promoteHeldClaudeTurn restores adapter order before queue promotion, under
-// the relay's owner lock.
-func (r *DurableRelay) promoteHeldClaudeTurn() error {
+// hasHeldHarnessTurn is whether any harness has a successor turn held for
+// the prompt boundary.
+func (r *DurableRelay) hasHeldHarnessTurn() bool {
+	return len(r.kimiHeldNativeTurns) > 0 || r.hasHeldClaudeTurn()
+}
+
+// promoteHeldHarnessTurn restores adapter order before queue promotion,
+// under the relay's owner lock.
+func (r *DurableRelay) promoteHeldHarnessTurn() error {
 	if r.snapshot.ActivePrompt != nil {
 		return nil
 	}
@@ -611,20 +617,29 @@ func (r *DurableRelay) promoteHeldClaudeTurn() error {
 	index := slices.IndexFunc(keys, func(key string) bool {
 		return r.airTasks[key].state.Kind == AirTaskStateKindHeldTurn
 	})
-	if index < 0 {
-		return nil
-	}
-	key := keys[index]
-	if err := r.openHarnessTurnIfAllowed(); err != nil {
-		return err
-	}
-	if turn := r.snapshot.HarnessTurn; turn != nil {
-		entry, ok := r.airTasks[key]
-		if !ok {
-			panic("held task exists")
+	if index >= 0 {
+		key := keys[index]
+		if err := r.openHarnessTurnIfAllowed(); err != nil {
+			return err
 		}
-		first := turn.FirstOrdinal
-		entry.state = AirTaskState{Kind: AirTaskStateKindTurn, TurnOrdinal: &first}
+		if turn := r.snapshot.HarnessTurn; turn != nil {
+			entry, ok := r.airTasks[key]
+			if !ok {
+				panic("held task exists")
+			}
+			first := turn.FirstOrdinal
+			entry.state = AirTaskState{Kind: AirTaskStateKindTurn, TurnOrdinal: &first}
+		}
+	}
+	// Kimi's successor was observed while its prompt still owned the
+	// boundary. The prompt's terminal event is now journaled, so opening the
+	// successor here keeps the durable order Completion -> start and holds
+	// queued work until the successor settles.
+	if r.harnessTurns == HarnessTurnPolicyKimiNative {
+		r.consumeKimiPromptTurn()
+		if err := r.applyHeldKimiTurns(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -681,6 +696,46 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 	}
 	if observedToolCallIDs == nil {
 		observedToolCallIDs = map[string]struct{}{}
+	}
+	// Kimi answers a finishing background task with a turn of its own. The
+	// first level of a scan is not evidence of a termination, so only a task
+	// that was active in the previous level and is gone now counts. Agents
+	// are included: Kimi notifies for both detached agents and processes.
+	activeTaskIDs := make(map[string]struct{}, len(tasks))
+	for _, task := range tasks {
+		activeTaskIDs[task.TaskID] = struct{}{}
+	}
+	// The monitor feeds native turns before the task level. A termination
+	// whose notification turn was already applied in this scan is answered,
+	// and counting it would arm a stale 60 s window.
+	answered := r.kimiNotificationTasksThisScan
+	r.kimiNotificationTasksThisScan = map[string]struct{}{}
+	counted := r.kimiCountedTaskTerminations
+	r.kimiCountedTaskTerminations = map[string]struct{}{}
+	var terminatedIDs []string
+	for _, id := range slices.Sorted(maps.Keys(r.kimiActiveTaskIDs)) {
+		if _, active := activeTaskIDs[id]; active {
+			continue
+		}
+		if _, done := answered[id]; done {
+			continue
+		}
+		if _, done := counted[id]; done {
+			continue
+		}
+		terminatedIDs = append(terminatedIDs, id)
+	}
+	r.kimiActiveTaskIDs = activeTaskIDs
+	if len(terminatedIDs) > 0 && r.harnessTurns == HarnessTurnPolicyKimiNative {
+		for _, id := range terminatedIDs {
+			taskID := id
+			r.kimiTaskSettlementsPending = append(r.kimiTaskSettlementsPending, kimiTaskSettlement{taskID: &taskID})
+		}
+		if r.snapshot.ActivePrompt == nil && r.snapshot.HarnessTurn == nil {
+			// Nothing is running that could answer the terminations; open
+			// their bounded gap until the notification turns arrive.
+			r.refreshKimiTaskWindow()
+		}
 	}
 	r.kimiObservedTaskIDs = observedTaskIDs
 	r.kimiObservedToolIDs = observedToolCallIDs
@@ -1200,6 +1255,13 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	clear(r.kimiProvisionalTasks)
 	clear(r.kimiObservedTaskIDs)
 	clear(r.kimiObservedToolIDs)
+	r.kimiNativeTurn = nil
+	r.kimiHeldNativeTurns = nil
+	r.kimiTaskSettlementsPending = nil
+	clear(r.kimiNotificationTasksThisScan)
+	clear(r.kimiCountedTaskTerminations)
+	r.kimiTaskWindowDeadlineAtMs = nil
+	clear(r.kimiActiveTaskIDs)
 	clear(r.agentTerminalToolCalls)
 	r.foregroundTools.Clear()
 	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {

@@ -120,12 +120,16 @@ func (groups usageModelGroups) add(model *string, cost *uint64, totals map[strin
 // recordUnreportedTurn counts a completed turn whose usage cannot price this
 // model. The row keeps its known full-turn cost, so an unreported turn makes
 // it a lower bound rather than unknown.
-func (groups usageModelGroups) recordUnreportedTurn(model string) {
-	key := usageModelKeyOf(&model)
+func (groups usageModelGroups) recordUnreportedTurn(model *string) {
+	key := usageModelKeyOf(model)
 	group := groups[key]
 	if group == nil {
-		name := model
-		group = &core.ModelUsageEstimate{Model: &name, Totals: map[string]core.UsageCounterTotal{}, CostUsdTicks: core.KnownCost(0)}
+		var name *string
+		if model != nil {
+			value := *model
+			name = &value
+		}
+		group = &core.ModelUsageEstimate{Model: name, Totals: map[string]core.UsageCounterTotal{}, CostUsdTicks: core.KnownCost(0)}
 		groups[key] = group
 	}
 	group.UnreportedTurns++
@@ -327,6 +331,26 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		}
 		return group
 	}
+	type profileRoleKey struct {
+		profile profileKey
+		role    core.UsageAgentRole
+	}
+	profileRoleGroups := map[profileRoleKey]usageModelGroups{}
+	profileRoleGroup := func(profile *string, role core.UsageAgentRole) usageModelGroups {
+		key := profileRoleKey{role: role}
+		if profile != nil {
+			key.profile = profileKey{present: true, name: *profile}
+		}
+		groups, ok := profileRoleGroups[key]
+		if !ok {
+			groups = usageModelGroups{}
+			profileRoleGroups[key] = groups
+		}
+		return groups
+	}
+	if report.RoleChanges, err = loadRoleAssignmentChangesTx(tx, graphStart, nowMs); err != nil {
+		return core.SessionUsageReport{}, err
+	}
 	type turnRow struct {
 		member      string
 		body        string
@@ -398,6 +422,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			}
 			role = &value
 		}
+		// unreported is Rust's Some(model) for a turn whose usage cannot be
+		// priced; model itself may be unknown.
+		unreported := false
 		var unreportedModel *string
 		usage := turn.Usage
 		switch {
@@ -450,7 +477,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 					roleGroup = usageModelGroups{}
 					roleGroups[*role] = roleGroup
 				}
-				for _, groups := range []usageModelGroups{entry.models, roleGroup} {
+				for _, groups := range []usageModelGroups{entry.models, roleGroup, profileRoleGroup(row.turnProfile, *role)} {
 					if err := groups.add(selection.Model, cost, attributedGroup.totals); err != nil {
 						return core.SessionUsageReport{}, err
 					}
@@ -463,7 +490,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if group != nil {
 				group.Coverage.LastRequestReports++
 			}
-			unreportedModel = row.selection.Model
+			unreported, unreportedModel = true, row.selection.Model
 		case usage != nil:
 			if inRows {
 				entry.estimate.Coverage.UnspecifiedReports++
@@ -471,7 +498,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if group != nil {
 				group.Coverage.UnspecifiedReports++
 			}
-			unreportedModel = row.selection.Model
+			unreported, unreportedModel = true, row.selection.Model
 		default:
 			if inRows {
 				entry.estimate.Coverage.MissingReports++
@@ -479,18 +506,25 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if group != nil {
 				group.Coverage.MissingReports++
 			}
-			unreportedModel = row.selection.Model
+			unreported, unreportedModel = true, row.selection.Model
 		}
-		if role != nil && unreportedModel != nil {
-			model := catalogs.PricedModel(row.turnProfile, *unreportedModel)
-			roleGroup := roleGroups[*role]
-			if roleGroup == nil {
-				roleGroup = usageModelGroups{}
-				roleGroups[*role] = roleGroup
+		if role != nil && unreported {
+			var model *string
+			if unreportedModel != nil {
+				priced := catalogs.PricedModel(row.turnProfile, *unreportedModel)
+				model = &priced
 			}
-			for _, groups := range []usageModelGroups{entry.models, roleGroup} {
-				groups.recordUnreportedTurn(model)
+			if model != nil {
+				roleGroup := roleGroups[*role]
+				if roleGroup == nil {
+					roleGroup = usageModelGroups{}
+					roleGroups[*role] = roleGroup
+				}
+				for _, groups := range []usageModelGroups{entry.models, roleGroup} {
+					groups.recordUnreportedTurn(model)
+				}
 			}
+			profileRoleGroup(row.turnProfile, *role).recordUnreportedTurn(model)
 		}
 	}
 	// A turn already running at the start of the window can still consume
@@ -557,6 +591,33 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			return 1
 		}
 		return strings.Compare(*a.Profile, *b.Profile)
+	})
+	for key, groups := range profileRoleGroups {
+		models := groups.sorted()
+		cost, err := usageSumCosts(models, "profile role cost overflow")
+		if err != nil {
+			return core.SessionUsageReport{}, err
+		}
+		var profile *string
+		if key.profile.present {
+			name := key.profile.name
+			profile = &name
+		}
+		report.ProfileRoleUsage = append(report.ProfileRoleUsage, core.ProfileRoleUsageEstimate{
+			Profile:      profile,
+			Role:         key.role,
+			Models:       models,
+			CostUsdTicks: cost,
+		})
+	}
+	slices.SortStableFunc(report.ProfileRoleUsage, func(a, b core.ProfileRoleUsageEstimate) int {
+		if order := core.DescendingCost(a.CostUsdTicks, b.CostUsdTicks); order != 0 {
+			return order
+		}
+		if order := usageCompareModels(a.Profile, b.Profile); order != 0 {
+			return order
+		}
+		return a.Role.Compare(b.Role)
 	})
 	for _, role := range usageAgentRoles {
 		groups, ok := roleGroups[role]

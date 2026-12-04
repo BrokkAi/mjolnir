@@ -326,11 +326,13 @@ impl RelayPeer {
                 "start background work",
             ))],
         };
-        {
-            let mut relay = self.relay.lock().unwrap();
-            crate::relay::test_support::submit_relay(&mut relay, "prompt-1", command.clone());
-            assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
-        }
+        let relay_command = command.clone();
+        self.relay
+            .write(move |relay| {
+                crate::relay::test_support::submit_relay(relay, "prompt-1", relay_command);
+                assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+            })
+            .await;
         self.in_flight.insert("prompt-1".into(), command);
         self.probe.prompt("prompt-1", "start background work").await
     }
@@ -352,31 +354,38 @@ async fn autonomous_interrupt_rechecks_the_turn_in_the_acp_inbox() {
     for settled in [false, true] {
         let mut peer = RelayPeer::new().await;
         let start_ordinal = {
-            let mut relay = peer.relay.lock().unwrap();
-            let start_ordinal = relay
-                .record_observation(RelayObservation::HarnessTurnStarted { started_at_ms: 1 })
-                .unwrap();
-            crate::relay::test_support::submit_relay(
-                &mut relay,
-                "exact-interrupt",
-                RelayCommand::CancelTurnTarget {
-                    target: TurnInterruptTarget::Autonomous { start_ordinal },
-                },
-            );
-            assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
-            if settled {
-                relay
-                    .record_observation(RelayObservation::HarnessTurnSettled {
-                        origin: None,
-                        autonomous: None,
-                        prompt_in_flight: false,
-                    })
-                    .unwrap();
-                relay
-                    .record_observation(RelayObservation::HarnessTurnStarted { started_at_ms: 2 })
-                    .unwrap();
-            }
-            start_ordinal
+            peer.relay
+                .write(move |relay| {
+                    let start_ordinal = relay
+                        .record_observation(RelayObservation::HarnessTurnStarted {
+                            started_at_ms: 1,
+                        })
+                        .unwrap();
+                    crate::relay::test_support::submit_relay(
+                        relay,
+                        "exact-interrupt",
+                        RelayCommand::CancelTurnTarget {
+                            target: TurnInterruptTarget::Autonomous { start_ordinal },
+                        },
+                    );
+                    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+                    if settled {
+                        relay
+                            .record_observation(RelayObservation::HarnessTurnSettled {
+                                origin: None,
+                                autonomous: None,
+                                prompt_in_flight: false,
+                            })
+                            .unwrap();
+                        relay
+                            .record_observation(RelayObservation::HarnessTurnStarted {
+                                started_at_ms: 2,
+                            })
+                            .unwrap();
+                    }
+                    start_ordinal
+                })
+                .await
         };
         peer.probe
             .commands
@@ -426,8 +435,7 @@ async fn an_autonomous_spawn_waits_for_the_prompt_boundary_unless_it_already_end
             }
         }
         {
-            let relay = peer.relay.lock().unwrap();
-            let state = relay.operational_state();
+            let state = peer.relay.read(|relay| relay.operational_state()).await;
             assert!(state.active_prompt.is_some());
             assert!(state.harness_turn.is_none());
             assert_eq!(state.execution, RelayExecutionState::Running);
@@ -454,26 +462,29 @@ async fn an_autonomous_spawn_waits_for_the_prompt_boundary_unless_it_already_end
             }
         }
         {
-            let mut relay = peer.relay.lock().unwrap();
-            assert!(relay.operational_state().harness_turn.is_none());
-            crate::relay::test_support::submit_relay(
-                &mut relay,
-                "queued-prompt",
-                RelayCommand::Prompt {
-                    prompt: vec![ContentBlock::Text(TextContent::new("next request"))],
-                },
-            );
-            assert!(relay.claim_pending_commands(true).unwrap().is_empty());
-            let controls = relay.operational_state().turn_controls.unwrap();
-            assert_eq!(controls.interrupt, Some(RelayCommand::CancelTurn));
-            assert_eq!(controls.primary.unwrap().command, RelayCommand::CancelTurn);
+            peer.relay
+                .write(move |relay| {
+                    assert!(relay.operational_state().harness_turn.is_none());
+                    crate::relay::test_support::submit_relay(
+                        relay,
+                        "queued-prompt",
+                        RelayCommand::Prompt {
+                            prompt: vec![ContentBlock::Text(TextContent::new("next request"))],
+                        },
+                    );
+                    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+                    let controls = relay.operational_state().turn_controls.unwrap();
+                    assert_eq!(controls.interrupt, Some(RelayCommand::CancelTurn));
+                    assert_eq!(controls.primary.unwrap().command, RelayCommand::CancelTurn);
+                })
+                .await;
         }
         peer.probe
             .result(&prompt, json!({"stopReason":"end_turn"}))
             .await;
         peer.finished().await;
         {
-            let mut relay = peer.relay.lock().unwrap();
+            peer.relay.write(move |relay| {
             assert_eq!(
                 relay.operational_state().harness_turn.is_some(),
                 !ended_first
@@ -497,6 +508,7 @@ async fn an_autonomous_spawn_waits_for_the_prompt_boundary_unless_it_already_end
                 assert!(start.unwrap() > boundary);
                 assert!(relay.claim_pending_commands(true).unwrap().is_empty());
             }
+            }).await;
         }
         if !ended_first {
             peer.probe.chunk("Autonomous answer").await;
@@ -508,11 +520,8 @@ async fn an_autonomous_spawn_waits_for_the_prompt_boundary_unless_it_already_end
             }
             assert!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .claim_pending_commands(true)
-                    .unwrap()
-                    .is_empty()
+                    .write(|relay| relay.claim_pending_commands(true).unwrap().is_empty())
+                    .await
             );
             peer.probe
                 .send(
@@ -529,11 +538,10 @@ async fn an_autonomous_spawn_waits_for_the_prompt_boundary_unless_it_already_end
             }
             assert_eq!(
                 peer.relay
-                    .lock()
-                    .unwrap()
-                    .claim_pending_commands(true)
-                    .unwrap()[0]
-                    .command_id,
+                    .write(|relay| relay.claim_pending_commands(true).unwrap()[0]
+                        .command_id
+                        .clone())
+                    .await,
                 "queued-prompt"
             );
         }
@@ -557,8 +565,7 @@ async fn a_native_child_can_send_output_and_request_permission_after_the_prompt_
         .await;
     peer.finished().await;
     {
-        let relay = peer.relay.lock().unwrap();
-        let state = relay.operational_state();
+        let state = peer.relay.read(|relay| relay.operational_state()).await;
         assert!(state.active_prompt.is_none());
         assert_eq!(
             state
@@ -616,8 +623,7 @@ async fn a_native_child_can_send_output_and_request_permission_after_the_prompt_
     assert_eq!(answer["id"], "child-permission");
     assert_eq!(answer["result"]["outcome"]["optionId"], "reject");
     {
-        let relay = peer.relay.lock().unwrap();
-        let state = relay.operational_state();
+        let state = peer.relay.read(|relay| relay.operational_state()).await;
         assert!(state.active_prompt.is_none());
         assert!(state.harness_turn.is_none());
         assert_eq!(
@@ -980,24 +986,28 @@ async fn a_move_checkpoint_waits_for_the_cancelled_claude_prompt_response() {
         prompt: vec![ContentBlock::Text(TextContent::new("go"))],
     };
     {
-        let mut durable = relay.lock().unwrap();
-        submit_relay(&mut durable, "prompt-1", command.clone());
-        assert_eq!(
-            durable.claim_pending_commands(true).unwrap()[0].command_id,
-            "prompt-1"
-        );
-        submit_relay(
-            &mut durable,
-            "move-cut",
-            RelayCommand::BeginCheckpoint {
-                reason: Some("Move".into()),
-                preserves_uncertain_steering: false,
-            },
-        );
-        submit_relay(&mut durable, "cancel-1", RelayCommand::CancelTurn);
-        let claimed = durable.claim_pending_commands(true).unwrap();
-        assert_eq!(claimed.len(), 1);
-        assert_eq!(claimed[0].command_id, "cancel-1");
+        let relay_command = command.clone();
+        relay
+            .write(move |durable| {
+                submit_relay(durable, "prompt-1", relay_command);
+                assert_eq!(
+                    durable.claim_pending_commands(true).unwrap()[0].command_id,
+                    "prompt-1"
+                );
+                submit_relay(
+                    durable,
+                    "move-cut",
+                    RelayCommand::BeginCheckpoint {
+                        reason: Some("Move".into()),
+                        preserves_uncertain_steering: false,
+                    },
+                );
+                submit_relay(durable, "cancel-1", RelayCommand::CancelTurn);
+                let claimed = durable.claim_pending_commands(true).unwrap();
+                assert_eq!(claimed.len(), 1);
+                assert_eq!(claimed[0].command_id, "cancel-1");
+            })
+            .await;
     }
     in_flight.insert("prompt-1".into(), command);
     in_flight.insert("cancel-1".into(), RelayCommand::CancelTurn);
@@ -1024,10 +1034,13 @@ async fn a_move_checkpoint_waits_for_the_cancelled_claude_prompt_response() {
         output_received |= matches!(&event, RuntimeEvent::SessionUpdate { update } if update["sessionUpdate"] == "agent_message_chunk");
         assert!(!matches!(event, RuntimeEvent::PromptFinished { .. }));
         record_runtime_event(&relay, &mut in_flight, event).unwrap();
-        let mut durable = relay.lock().unwrap();
-        assert!(durable.claim_pending_commands(true).unwrap().is_empty());
-        assert!(durable.operational_state().checkpoint_ready.is_none());
-        assert!(durable.operational_state().active_prompt.is_some());
+        relay
+            .write(|durable| {
+                assert!(durable.claim_pending_commands(true).unwrap().is_empty());
+                assert!(durable.operational_state().checkpoint_ready.is_none());
+                assert!(durable.operational_state().active_prompt.is_some());
+            })
+            .await;
     }
     probe
         .result(&prompt, json!({"stopReason": "cancelled"}))
@@ -1041,13 +1054,16 @@ async fn a_move_checkpoint_waits_for_the_cancelled_claude_prompt_response() {
         }
     }
     {
-        let mut durable = relay.lock().unwrap();
-        let claimed = durable.claim_pending_commands(true).unwrap();
-        assert_eq!(claimed.len(), 1);
-        assert_eq!(claimed[0].command_id, "move-cut");
-        durable.record_checkpoint_ready("move-cut").unwrap();
-        assert!(durable.operational_state().checkpoint_ready.is_some());
-        assert!(durable.operational_state().active_prompt.is_none());
+        relay
+            .write(|durable| {
+                let claimed = durable.claim_pending_commands(true).unwrap();
+                assert_eq!(claimed.len(), 1);
+                assert_eq!(claimed[0].command_id, "move-cut");
+                durable.record_checkpoint_ready("move-cut").unwrap();
+                assert!(durable.operational_state().checkpoint_ready.is_some());
+                assert!(durable.operational_state().active_prompt.is_none());
+            })
+            .await;
     }
     probe.close().await;
 }

@@ -127,7 +127,7 @@ async fn pending_handback_check_withholds_publication_and_repeat_is_forwarded_wi
         "daemon must not see the handback while HTTP waits"
     );
     // Both state owners remain available while classification is awaiting HTTP.
-    let _state = relay.lock().unwrap().operational_state();
+    let _state = relay.read(|relay| relay.operational_state()).await;
     // Hard-won: 2afc06c9a: a concurrent handback with another request ID was delivered while the first check was pending
     let different = mj_core::runtime::spawn(call(endpoint.clone(), report("different")));
     let different_gate_refs = Arc::strong_count(&endpoint.handback_gate);

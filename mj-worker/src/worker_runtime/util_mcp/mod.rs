@@ -61,11 +61,10 @@ impl Service {
         self.deliver_wake_with_key(&format!("{key}-{}", id()), text)
     }
     fn deliver_wake_with_key(&self, key: &str, text: String) -> bool {
+        let key = key.to_owned();
         if let Err(error) = self
             .relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .deliver_agent_wake(UTIL_MCP_SERVER, key, text)
+            .write_blocking(move |relay| relay.deliver_agent_wake(UTIL_MCP_SERVER, &key, text))
         {
             tracing::error!(%error,"utility wake delivery failed");
             return false;
@@ -495,10 +494,9 @@ mod tests {
             json!({"cron":"0 0 29 2 *","prompt":"leap"}),
         )
         .await;
-        let (ordinal, digest) = {
-            let state = relay.lock().unwrap();
-            (state.latest_ordinal(), state.latest_digest().to_owned())
-        };
+        let (ordinal, digest) = relay
+            .read(|state| (state.latest_ordinal(), state.latest_digest().to_owned()))
+            .await;
         guard
             .service
             .schedule(
@@ -518,9 +516,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let events = relay
-            .lock()
-            .unwrap()
-            .events_after(ordinal, &digest)
+            .read(move |relay| relay.events_after(ordinal, &digest))
+            .await
             .unwrap();
         let encoded = serde_json::to_string(&events).unwrap();
         assert!(encoded.contains("kept"));

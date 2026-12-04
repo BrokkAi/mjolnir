@@ -221,11 +221,11 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 		mailboxTestFinishWithFacts(t, "child-6", "Index files", mailboxTestUnobservedFacts()),
 		mailboxTestEvent(MailboxEventBodyNewGithubItem{Kind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle}),
 		mailboxTestEvent(MailboxEventBodyNewGithubItem{Kind: GithubItemKindIssue, Number: 37, Title: "Track repository-specific setup", Repo: &repo}),
-		mailboxTestEvent(MailboxEventBodyGithubComment{ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
+		mailboxTestEvent(MailboxEventBodyGithubComment{Recipient: LifecycleRecipientCreator, ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
 			Author: "alice", Body: "Please check the <macro> case.\nIt is important."}),
-		mailboxTestEvent(MailboxEventBodyGithubReview{ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
+		mailboxTestEvent(MailboxEventBodyGithubReview{Recipient: LifecycleRecipientCreator, ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
 			Author: "bob", Body: "The behavior looks good.", ReviewState: &changesRequested}),
-		mailboxTestEvent(MailboxEventBodyGithubReviewComment{ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
+		mailboxTestEvent(MailboxEventBodyGithubReviewComment{Recipient: LifecycleRecipientCreator, ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
 			Author: "carol", Body: "This line needs a test."}),
 		lifecycle(4623, macroTitle, "dave", LifecycleRecipientCreator),
 		lifecycle(4623, macroTitle, "dave", LifecycleRecipientInterested),
@@ -261,6 +261,48 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 	}
 	if got, want := strings.TrimRight(rendered, " \t\r\n"), strings.TrimRight(string(golden), " \t\r\n"); got != want {
 		t.Fatalf("rendered mailbox events differ from the golden file:\n%s", got)
+	}
+}
+
+func TestGithubParticipantNoticesAreGatedAndCreatorWireShapeIsUnchanged(t *testing.T) {
+	for _, body := range []MailboxEventBody{
+		MailboxEventBodyGithubComment{ItemKind: GithubItemKindIssue, Number: 7, Title: "Title", Author: "alice",
+			Body: "text", Recipient: LifecycleRecipientCreator},
+		MailboxEventBodyGithubReview{ItemKind: GithubItemKindPullRequest, Number: 7, Title: "Title", Author: "alice",
+			Body: "text", Recipient: LifecycleRecipientCreator},
+		MailboxEventBodyGithubReviewComment{ItemKind: GithubItemKindPullRequest, Number: 7, Title: "Title", Author: "alice",
+			Body: "text", Recipient: LifecycleRecipientCreator},
+	} {
+		if got := body.MinimumRelayProtocol(); got != RelayLegacyMailboxProtocol {
+			t.Fatalf("%T: protocol %d", body, got)
+		}
+		encoded, err := SerdeJSON(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), "recipient") {
+			t.Fatalf("%s", encoded)
+		}
+		switch value := body.(type) {
+		case MailboxEventBodyGithubComment:
+			value.Recipient = LifecycleRecipientInterested
+			body = value
+		case MailboxEventBodyGithubReview:
+			value.Recipient = LifecycleRecipientInterested
+			body = value
+		case MailboxEventBodyGithubReviewComment:
+			value.Recipient = LifecycleRecipientInterested
+			body = value
+		}
+		if got := body.MinimumRelayProtocol(); got != RelayParticipantCommentProtocol {
+			t.Fatalf("%T: protocol %d", body, got)
+		}
+		event := mailboxTestEvent(body)
+		description := DescribeMailboxEvent(&event)
+		if strings.Contains(description.Header, "your") || strings.Contains(description.TranscriptLine, "your") ||
+			!strings.Contains(description.Header, "by alice:") {
+			t.Fatalf("%+v", description)
+		}
 	}
 }
 
