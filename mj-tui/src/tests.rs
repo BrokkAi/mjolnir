@@ -4617,18 +4617,17 @@ fn a_subagent_question_marks_its_parent_for_attention() {
         "the muted child publishes through its unmuted parent"
     );
     let lines = drawn(&mut dashboard, 120, 40);
+    // The Notifications pane (top right) repeats the parent's waiting line, so
+    // take the last match: the parent's row in Sessions, drawn further down.
     let row = lines
         .iter()
-        .position(|line| line.contains("ACP pretty name"))
-        .expect("the parent's row is drawn");
-    assert!(
-        lines[row].contains(&format!(
-            "{} ACP pretty name",
-            mj_chat::theme::glyphs().waiting
-        )),
-        "{}",
-        lines[row]
-    );
+        .rposition(|line| {
+            line.contains(&format!(
+                "{} ACP pretty name",
+                mj_chat::theme::glyphs().waiting
+            ))
+        })
+        .unwrap_or_else(|| panic!("the parent's waiting row is drawn:\n{}", lines.join("\n")));
     assert!(
         lines[row + 1].contains("Sub-agent question"),
         "{}",
