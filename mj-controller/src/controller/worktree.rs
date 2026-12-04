@@ -1070,7 +1070,15 @@ pub(super) fn plan_raw_to_workspace_from_origin_delta(
     let [archived] = archive_manifest.repositories.as_slice() else {
         bail!("a raw checkout can only transition with a single-repository archive");
     };
-    let metadata = &archived.metadata;
+    plan_raw_to_workspace_from_metadata(session, &archived.metadata, config, executor)
+}
+
+pub(super) fn plan_raw_to_workspace_from_metadata(
+    session: &SessionRecord,
+    metadata: &mj_core::archive::RepositoryMetadata,
+    config: &Config,
+    executor: &impl CommandExecutor,
+) -> Result<RawToWorkspaceConversion> {
     let delta = metadata
         .origin_delta
         .as_deref()
@@ -1474,6 +1482,7 @@ pub(super) fn raw_conversion_preview_with_checkout(
         untracked_files: dirty.untracked_files,
         untracked_bytes: untracked_bytes(executor, checkout)?,
         host_checkout_retained: conversion.retire.is_none(),
+        capture_description: None,
     })
 }
 

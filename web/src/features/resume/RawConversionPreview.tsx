@@ -24,6 +24,7 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
         Clone {preview.fetch_url} (default branch {preview.default_branch}) into {preview.destination} on{' '}
         branch {preview.branch || 'a detached head'}; push to {push}.
       </p>
+      {preview.capture_description ? <p className="text-xs text-warn">{preview.capture_description}</p> : <>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted">Checkout</dt>
         <dd className="break-all font-mono text-fg">{preview.checkout}</dd>
@@ -57,6 +58,7 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
           the session back to bring changes home.
         </p>
       )}
+      </>}
     </div>
   );
 }

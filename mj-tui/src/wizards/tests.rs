@@ -2948,6 +2948,7 @@ fn raw_conversion_preview() -> mj_core::state::RawConversionPreview {
         untracked_files: 3,
         untracked_bytes: 2_621_440,
         host_checkout_retained: true,
+        capture_description: None,
     }
 }
 

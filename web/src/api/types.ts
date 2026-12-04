@@ -1383,6 +1383,7 @@ export interface RawConversionPreview {
   untracked_files: number;
   untracked_bytes: number;
   host_checkout_retained: boolean;
+  capture_description?: string;
 }
 
 export interface MoveSelection {

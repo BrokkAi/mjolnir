@@ -124,7 +124,9 @@ impl Controller {
             target_kind: "mirror".into(),
             details: Default::default(),
         };
-        let mapped_primary = if primary == super::HOST_CHECKOUT_REPOSITORY {
+        let mapped_primary = if primary == super::HOST_CHECKOUT_REPOSITORY
+            && !super::layout::is_plain_project_directory(record)
+        {
             record
                 .project_bundle(&self.config)
                 .map(|bundle| bundle.primary_repo.clone())

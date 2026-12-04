@@ -1,5 +1,7 @@
 //! Resuming a stopped session onto a profile and target.
 
+use mj_core::target_path;
+
 pub mod mirror_canonical;
 
 use mj_core::targets::SshTrafficClass;
@@ -879,8 +881,89 @@ impl Controller {
                 repositories: Vec::new(),
             };
             if describe_conversion && plan == ResumePlan::RawToWorkspace {
-                let preview = raw_conversion_preview_for(session, &checkout, &self.config, executor)
-                    .context("Cannot preview this raw-checkout conversion without the original checkout; resume it while that checkout is reachable")?;
+                let primary = manifest.primary_repository.as_deref().unwrap_or("");
+                let file = manifest
+                    .files
+                    .iter()
+                    .find(|file| {
+                        mj_checkpoint::mirror::git_part(&file.path, primary)
+                            == Some((super::checkpoint::HOST_CHECKOUT_REPOSITORY, "metadata.json"))
+                    })
+                    .context("selected mirror has no raw checkout Git metadata")?;
+                let snapshot: mj_core::archive::WorkspaceSnapshotMetadata =
+                    serde_json::from_reader(mj_checkpoint::mirror::open_published_file(
+                        &session_dir,
+                        file,
+                    )?)?;
+                let (_, mut templates) = self.mirror_repository_templates(
+                    session,
+                    &manifest,
+                    &selection.missing_repositories,
+                )?;
+                let mut metadata = templates
+                    .pop()
+                    .context("selected mirror has no raw checkout repository")?;
+                metadata.origin = snapshot.origin_url.clone().unwrap_or_default();
+                metadata.branch = match &snapshot.head {
+                    mj_core::archive::SnapshotHead::Branch { name, .. } => Some(name.clone()),
+                    mj_core::archive::SnapshotHead::Detached(_) => None,
+                };
+                let checkout_file = manifest
+                    .files
+                    .iter()
+                    .find(|file| {
+                        mj_checkpoint::mirror::git_part(&file.path, primary)
+                            == Some((super::checkpoint::HOST_CHECKOUT_REPOSITORY, "checkout.json"))
+                    })
+                    .context("selected mirror has no raw checkout location")?;
+                #[derive(serde::Deserialize)]
+                struct CapturedCheckout {
+                    checkout_subdirectory: Option<PathBuf>,
+                }
+                let captured: CapturedCheckout = serde_json::from_reader(
+                    mj_checkpoint::mirror::open_published_file(&session_dir, checkout_file)?,
+                )?;
+                metadata.checkout_subdirectory = captured.checkout_subdirectory;
+                metadata.origin_delta = Some(Box::new(snapshot.clone()));
+                let conversion = super::worktree::plan_raw_to_workspace_from_metadata(
+                    session,
+                    &metadata,
+                    &self.config,
+                    executor,
+                )?;
+                let default_branch =
+                    mj_core::remote_git::default_branch(&conversion.source, executor)?;
+                let workspace = match session.container_workspace.clone() {
+                    Some(workspace) => workspace,
+                    None => mj_core::targets::new_container_workspace(&session.id)?,
+                };
+                let generation = match &source {
+                    RestoreSource::Mirror(generation) => generation,
+                    _ => unreachable!(),
+                };
+                let tracked = if snapshot.working_state_skipped {
+                    "Tracked edits were not captured."
+                } else {
+                    "Captured tracked edits will be restored."
+                };
+                let preview = mj_core::state::RawConversionPreview {
+                    checkout: conversion.checkout.clone(),
+                    destination: target_path::join(&workspace, &conversion.destination),
+                    branch: metadata.branch,
+                    fetch_url: conversion.source.fetch_url,
+                    push_urls: conversion.source.push_urls,
+                    default_branch,
+                    unpushed_commits: 0,
+                    staged_files: 0,
+                    unstaged_files: 0,
+                    untracked_files: 0,
+                    untracked_bytes: 0,
+                    host_checkout_retained: false,
+                    capture_description: Some(format!(
+                        "Mirror captured at {}. {} Live dirty counts and untracked sizes are unknown; untracked files and submodule changes are not captured. The original checkout is not consulted.",
+                        generation.published_at, tracked
+                    )),
+                };
                 return Ok(ResumeRepositorySourcePreflight::ConvertingRawCheckout {
                     receipt,
                     preview: Box::new(preview),
