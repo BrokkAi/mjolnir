@@ -94,27 +94,51 @@ func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSiz
 		copied := *preferenceKey
 		key = &copied
 	}
-	return SaveNewSessionWithPreferences(session, containerSize, NewSessionPreferences{
-		RememberLaunchChoices:  preferenceKey != nil,
-		RememberContainerSize:  rememberContainerSize,
-		RememberSubagentPolicy: preferenceKey != nil,
-		PreferenceKey:          key,
-	})
-}
-
-type NewSessionPreferences struct {
-	RememberLaunchChoices  bool
-	RememberContainerSize  bool
-	RememberSubagentPolicy bool
-	PreferenceKey          *string
-}
-
-func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) error {
-	sessionCopy := *session
-	_, err := submitDatabaseWrite("save_new_session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
+	_, err := SaveNewSessionWithPreferences(session, containerSize, NewSessionPreferences{
+		RememberLaunchChoices: preferenceKey != nil,
+		RememberContainerSize: rememberContainerSize,
+		SubagentPolicy:        SubagentPreferenceWriteReplace,
+		ReplaceOracle:         true,
+		PreferenceKey:         key,
 	})
 	return err
+}
+
+// SubagentPreferenceWrite is how a launch may update the provider's
+// delegation default.
+type SubagentPreferenceWrite int
+
+const (
+	// SubagentPreferenceWriteSkip leaves the saved default alone.
+	SubagentPreferenceWriteSkip SubagentPreferenceWrite = iota
+	// SubagentPreferenceWriteIfAbsent writes the default only when none is
+	// saved.
+	SubagentPreferenceWriteIfAbsent
+	// SubagentPreferenceWriteReplace overwrites the saved default.
+	SubagentPreferenceWriteReplace
+)
+
+type NewSessionPreferences struct {
+	RememberLaunchChoices bool
+	RememberContainerSize bool
+	SubagentPolicy        SubagentPreferenceWrite
+	ReplaceOracle         bool
+	PreferenceKey         *string
+}
+
+// SavedLaunchPreferences is which of the launch's preferences the writer
+// stored: an implicit choice was read before validation, so the writer tests
+// at commit time whether an explicit choice already owns the key.
+type SavedLaunchPreferences struct {
+	SubagentPolicy bool
+	Oracle         bool
+}
+
+func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
+	sessionCopy := *session
+	return submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
+		return saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
+	})
 }
 
 // saveNewSessionTo is test-only in Rust.
@@ -124,40 +148,43 @@ func saveNewSessionTo(path string, session *core.SessionRecord, containerSize *H
 		key := session.LastProfile
 		preferenceKey = &key
 	}
-	return saveNewSessionWithPreferencesTo(path, session, containerSize, NewSessionPreferences{
-		RememberLaunchChoices:  rememberLaunchChoices,
-		RememberContainerSize:  rememberContainerSize,
-		RememberSubagentPolicy: rememberLaunchChoices,
-		PreferenceKey:          preferenceKey,
+	_, err := saveNewSessionWithPreferencesTo(path, session, containerSize, NewSessionPreferences{
+		RememberLaunchChoices: rememberLaunchChoices,
+		RememberContainerSize: rememberContainerSize,
+		SubagentPolicy:        SubagentPreferenceWriteReplace,
+		ReplaceOracle:         true,
+		PreferenceKey:         preferenceKey,
 	})
+	return err
 }
 
-func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) error {
+func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
+	var saved SavedLaunchPreferences
 	connection, err := open(path)
 	if err != nil {
-		return err
+		return saved, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return saved, err
 	}
 	defer tx.Rollback()
 	if err := validateSessionRecord(session); err != nil {
-		return err
+		return saved, err
 	}
 	if session.LastProfile == "" {
-		return errors.New("a session profile id cannot use the reserved legacy preference key")
+		return saved, errors.New("a session profile id cannot use the reserved legacy preference key")
 	}
 	if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
-		return err
+		return saved, err
 	}
 	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
-		return err
+		return saved, err
 	}
 	if containerSize != nil && preferences.RememberContainerSize {
 		if err := writeHostContainerSize(tx, containerSize.Host, containerSize.Size); err != nil {
-			return err
+			return saved, err
 		}
 	}
 	var policy core.SubagentPolicy
@@ -165,29 +192,42 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 		policy = *session.Subagents
 	}
 	if key := preferences.PreferenceKey; key != nil {
-		if preferences.RememberSubagentPolicy && policy.UpdatesRememberedChoice(session.HarnessKind) {
-			if err := saveSubagentPreference(tx, *key, policy); err != nil {
-				return err
+		if preferences.SubagentPolicy != SubagentPreferenceWriteSkip && policy.UpdatesRememberedChoice(session.HarnessKind) {
+			encoded, err := databaseMarshalJSON(policy)
+			if err != nil {
+				return saved, err
 			}
+			// An implicit choice was read before validation. The writer tests
+			// whether any explicit choice already owns this key at commit
+			// time.
+			result, err := tx.Exec(`INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
+                 ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy WHERE ?3`,
+				*key, string(encoded), preferences.SubagentPolicy == SubagentPreferenceWriteReplace)
+			if err != nil {
+				return saved, err
+			}
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return saved, err
+			}
+			saved.SubagentPolicy = changed != 0
 		}
-		if _, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
-             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled`,
-			*key, session.Oracle); err != nil {
-			return err
+		result, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
+             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled WHERE ?3`,
+			*key, session.Oracle, preferences.ReplaceOracle)
+		if err != nil {
+			return saved, err
 		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return saved, err
+		}
+		saved.Oracle = changed != 0
 	}
-	return tx.Commit()
-}
-
-func saveSubagentPreference(tx *sql.Tx, key string, policy core.SubagentPolicy) error {
-	encoded, err := databaseMarshalJSON(policy)
-	if err != nil {
-		return err
+	if err := tx.Commit(); err != nil {
+		return SavedLaunchPreferences{}, err
 	}
-	_, err = tx.Exec(`INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
-         ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy`,
-		key, string(encoded))
-	return err
+	return saved, nil
 }
 
 // SetPublicationAssessmentIfCurrent updates publication evidence only while

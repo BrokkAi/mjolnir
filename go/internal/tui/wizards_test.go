@@ -1740,6 +1740,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	openAIKey, _ := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
 	state.LastSubagentPolicies[openAIKey] = remembered
 	state.LastSubagentPolicies["claude-1"] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	state.LastSubagentPolicies[""] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	configuration.Subagents.Oracle = slices.Clone(configuration.Subagents.Primary)
 	dashboard := wzNewDashboard(configuration, state)
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{
 		Profiles: map[string]core.ProfileCapabilities{
@@ -1762,6 +1764,10 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	})
 	dashboard.quotaProviders.settle()
 	readyOpenNewWizard(dashboard)
+	if create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); !ok ||
+		create.ProfileID != "" || create.Subagents != nil || create.Oracle != nil {
+		t.Fatalf("Auto Primary submits its own defaults: %#v", create)
+	}
 
 	terminal := newWizardsTerminal(120, 30)
 	drawLines := func() []string {

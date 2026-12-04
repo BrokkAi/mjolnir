@@ -439,11 +439,6 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	// A profile that vanished after the launch was submitted is refused by
 	// name by the controller.
 	profileID, _ := wizard.selectedProfileID(d)
-	var oracle *bool
-	if wizard.subagents.oracleAvailable() && (profileID != "" || wizard.subagents.oracleEdited) {
-		enabled := wizard.subagents.oracle
-		oracle = &enabled
-	}
 	var provider *core.QuotaProvider
 	if selected := wizard.selectedProvider(d); selected != nil {
 		provider = &selected
@@ -464,7 +459,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	return DashboardActionCreateSession{
 		RememberContainerSize: wizard.rememberContainerSize,
 		Subagents:             wizard.subagents.createSelection(),
-		Oracle:                oracle,
+		Oracle:                wizard.subagents.createOracle(),
 		OracleChoice:          wizardClonedChoice(wizard.subagents.oracleChoice),
 		CreateManagedWorktree: &createManagedWorktree,
 		WorkspaceID:           wizard.workspaceID,

@@ -87,6 +87,42 @@ func (d *SubagentDraft) oracleAvailable() bool {
 	return d.oracleConfigured || d.oracleChoice != nil
 }
 
+// autoPrimary is whether the draft is for the Auto Primary choice, whose
+// provider is not known until admission.
+func (d *SubagentDraft) autoPrimary() bool {
+	return d.profileID != nil && *d.profileID == ""
+}
+
+// oracleOptions is the Oracle combo box's entries; Auto Primary adds the
+// provider's own default.
+func (d *SubagentDraft) oracleOptions() []string {
+	if d.autoPrimary() {
+		return []string{"enabled", "disabled", "use the selected provider's default"}
+	}
+	return []string{"enabled", "disabled"}
+}
+
+// oracleIndex is the entry the Oracle combo box shows.
+func (d *SubagentDraft) oracleIndex() int {
+	switch {
+	case d.autoPrimary() && !d.oracleEdited:
+		return 2
+	case !d.oracle:
+		return 1
+	}
+	return 0
+}
+
+// createOracle is the Oracle choice a Create launch submits: nil leaves it to
+// admission, which resolves the selected provider's default.
+func (d *SubagentDraft) createOracle() *bool {
+	if !d.oracleAvailable() || (d.autoPrimary() && !d.oracleEdited) {
+		return nil
+	}
+	enabled := d.oracle
+	return &enabled
+}
+
 func (d *SubagentDraft) orchestratorsAvailable() bool {
 	return d.policy.UsesMjolnir() && d.orchestratorsConfigured
 }
@@ -131,7 +167,7 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 // createSelection is nil for an untouched Create default, which admission
 // resolves against current capabilities.
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
-	if d.chosenPolicy == nil && !d.hasRememberedPolicy {
+	if d.chosenPolicy == nil && !(d.hasRememberedPolicy && d.profileID != nil && *d.profileID != "") {
 		return nil
 	}
 	selected := d.selected()
@@ -276,11 +312,7 @@ func (d *SubagentDraft) selectPolicy(index int) bool {
 
 func (d *SubagentDraft) activate(id WizardControl) bool {
 	if id == WizardControlOracle && d.oracleAvailable() {
-		selected := 0
-		if !d.oracle {
-			selected = 1
-		}
-		d.combo.Open(id, selected)
+		d.combo.Open(id, d.oracleIndex())
 		return true
 	}
 	if id != WizardControlSubagents {
@@ -300,11 +332,14 @@ func (d *SubagentDraft) apply(interaction chat.Interaction[WizardControl]) (chan
 		case interaction.ID == WizardControlSubagents:
 			return d.selectPolicy(interaction.Index), true
 		case interaction.ID == WizardControlOracle && d.oracleAvailable():
-			next := interaction.Index == 0
-			changed := d.oracle != next
-			d.oracle = next
-			d.oracleEdited = true
-			return changed, true
+			previous := d.oracleIndex()
+			if d.autoPrimary() && interaction.Index == 2 {
+				d.oracleEdited = false
+			} else {
+				d.oracle = interaction.Index == 0
+				d.oracleEdited = true
+			}
+			return previous != d.oracleIndex(), true
 		}
 	case chat.InteractionToggle[WizardControl]:
 		if interaction.ID == WizardControlOrchestrators && d.orchestratorsAvailable() {
@@ -334,15 +369,11 @@ func (d *SubagentDraft) declare(form *chat.Dialog[WizardControl]) {
 	)
 	form.SetRowEnabled(WizardControlSubagents, d.enabledPolicies())
 	if d.oracleAvailable() {
-		committed := 0
-		if !d.oracle {
-			committed = 1
-		}
 		form.DeclareWithEnabled(
 			WizardControlOracle,
 			chat.ControlKindComboBox{
-				Len:      2,
-				Selected: d.combo.Selection(WizardControlOracle, committed),
+				Len:      len(d.oracleOptions()),
+				Selected: d.combo.Selection(WizardControlOracle, d.oracleIndex()),
 				Expanded: d.combo.IsOpen(WizardControlOracle),
 			},
 			true,
