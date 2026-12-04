@@ -1354,6 +1354,8 @@ def main():
             })
             child = spawned["child_session_id"]
             wait_prompt(child, assignment)
+            # Capture the worker root while the child is still live; parking unlinks subagents.sock.
+            child_relay_root = endpoint(child).parent
             # The automatic completion check may refuse the first handback once;
             # the same report is then delivered without another check.
             for attempt in range(2):
@@ -1401,8 +1403,6 @@ def main():
                         return response.status, json.loads(payload) if payload else None
                 except urllib.error.HTTPError as error:
                     return error.code, error.read().decode("utf-8", "replace")
-
-            child_relay_root = endpoint(child).parent
 
             def journal_spawn_commands():
                 exported = relay_control.inspect_relay(child_relay_root, args.worker.resolve())

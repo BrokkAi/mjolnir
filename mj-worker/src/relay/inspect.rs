@@ -91,17 +91,31 @@ fn inspect_inner(
     }
     let mut snapshot: RelaySnapshot =
         serde_json::from_slice(&state).context("parse relay snapshot")?;
+    let tail_only = match mode {
+        "receipt-check" | "summary" => true,
+        "export-events" => false,
+        _ => return Err(anyhow::anyhow!("unknown inspect mode {mode}").into()),
+    };
     let mut events = Vec::new();
     let journal = root.join(RELAY_JOURNAL_DIR);
     match fs::read_dir(&journal) {
         Ok(entries) => {
             for entry in entries {
                 let path = entry.context("read journal entry")?.path();
-                if path.file_name().is_some_and(|n| n == "active.jsonl")
-                    || path.extension().is_some_and(|e| e == "gz")
+                let is_active = path.file_name().is_some_and(|n| n == "active.jsonl");
+                let is_sealed = path.extension().is_some_and(|e| e == "gz");
+                if is_sealed
+                    && tail_only
+                    && super::journal::sealed_relay_journal_metadata(&path)?.file_last_ordinal
+                        < snapshot.latest_ordinal
                 {
+                    continue;
+                }
+                if is_active || is_sealed {
                     visit_relay_journal_file(&path, JournalReadMode::Strict, |event, _| {
-                        events.push(event);
+                        if !tail_only || event.ordinal >= snapshot.latest_ordinal {
+                            events.push(event);
+                        }
                         Ok(ControlFlow::Continue(()))
                     })?;
                 }
@@ -210,5 +224,27 @@ mod tests {
         let result = inspect_root(root.path(), "receipt-check", &ids).unwrap();
         assert_eq!(result["present"], false);
         assert_eq!(result["handled_commands"]["parked-move:op"], false);
+    }
+
+    #[test]
+    fn receipt_check_skips_sealed_segments_already_covered_by_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        fs::File::create(root.path().join("worker.lock")).unwrap();
+        let mut relay = DurableRelay::open(root.path(), "inspect-test", "test").unwrap();
+        submit_relay(&mut relay, "covered-command", prompt("hello"));
+        relay.persist_snapshot().unwrap();
+        let latest = relay.latest_ordinal();
+        assert!(latest >= 2);
+        drop(relay);
+        let covered = root.path().join(RELAY_JOURNAL_DIR).join(format!(
+            "segment-{:020}-{:020}.jsonl.gz",
+            1,
+            latest - 1
+        ));
+        // Invalid gzip payload proves receipt-check never opens covered sealed segments.
+        fs::write(&covered, b"not-gzip").unwrap();
+        let ids = vec!["covered-command".to_owned()];
+        let result = inspect_root(root.path(), "receipt-check", &ids).unwrap();
+        assert_eq!(result["handled_commands"]["covered-command"], true);
     }
 }

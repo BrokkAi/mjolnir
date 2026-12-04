@@ -402,7 +402,7 @@ fn inspect_relay_journal_file(
     }))
 }
 
-fn sealed_relay_journal_metadata(path: &Path) -> Result<RelayJournalSpan> {
+pub(super) fn sealed_relay_journal_metadata(path: &Path) -> Result<RelayJournalSpan> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         bail!("relay segment has a non-UTF-8 name: {}", path.display());
     };

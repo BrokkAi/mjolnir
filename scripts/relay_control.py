@@ -1,16 +1,48 @@
 """Read relay state through a worker's existing control socket or offline inspector."""
 import json
+import os
 import socket
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 
+_FCHDIR_LOCK = threading.Lock()
+
+
+def _connect_unix(socket_path):
+    path = Path(socket_path)
+    connection = socket.socket(socket.AF_UNIX)
+    try:
+        connection.settimeout(30)
+        if len(os.fsencode(path)) < 100:
+            connection.connect(str(path))
+        else:
+            parent = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                proc_dir = f"/proc/self/fd/{parent}"
+                if sys.platform == "linux" and os.path.exists(proc_dir):
+                    connection.connect(f"{proc_dir}/{path.name}")
+                else:
+                    with _FCHDIR_LOCK:
+                        cwd = os.open(".", os.O_RDONLY)
+                        try:
+                            os.fchdir(parent)
+                            connection.connect(path.name)
+                        finally:
+                            os.fchdir(cwd)
+                            os.close(cwd)
+            finally:
+                os.close(parent)
+        return connection
+    except Exception:
+        connection.close()
+        raise
+
 
 def live_relay(root, mode="export-events"):
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(30)
-        connection.connect(str(Path(root) / "control.sock"))
+    with _connect_unix(Path(root) / "control.sock") as connection:
         with connection.makefile("rb") as reader:
             protocol = 1
 

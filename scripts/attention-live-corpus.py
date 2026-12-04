@@ -9,7 +9,7 @@ Inputs, all under DIR unless overridden:
   raw-decision-logs/<worker>/jev-decisions/decisions.*.jsonl  (frozen copy)
   raw-relay-journals/<worker>/relay-export.json (inspector or live control export)
 """
-import argparse, collections, datetime, glob, hashlib, importlib.util, json, os, random, re
+import argparse, collections, datetime, glob, gzip, hashlib, importlib.util, json, os, random, re
 import sqlite3, subprocess, sys
 
 UTC = datetime.timezone.utc
@@ -280,9 +280,9 @@ def snapshot_journals(raw, dest, log, worker):
     os.makedirs(dest, exist_ok=True)
     for w in workers:
         d = os.path.join(dest, w)
-        path = os.path.join(d, "relay-export.json")
-        if os.path.exists(path):
+        if os.path.exists(d):
             continue
+        path = os.path.join(d, "relay-export.json")
         src = os.path.join(WORKERS, w)
         result = subprocess.run([worker, "worker", "inspect-root", "--root", src,
                                  "--mode", "export-events"], capture_output=True, text=True)
@@ -301,42 +301,74 @@ def snapshot_journals(raw, dest, log, worker):
     return workers
 
 
+def _record_dismissal_event(out, w, e):
+    cid = e.get("command_id")
+    if not cid or not cid.startswith("dismiss-question-"):
+        return
+    o = e["observation"]
+    rec = out.setdefault((w, cid), dict(session=w, command_id=cid, sources=set()))
+    rec["sources"].add("journal")
+    if o["type"] == "command_queued":
+        q = o["data"]["command"]["data"]["question"]
+        rec.update(accepted_ordinal=e["ordinal"], accepted_at_ms=e["recorded_at_ms"],
+                   turn_id=q["turn_id"], question_ordinal=q["completed_ordinal"])
+    elif o["type"] == "command_completed":
+        rec["outcome"] = (o["data"].get("outcome") or {}).get("type")
+    elif o["type"] not in ("command_started",):
+        rec["outcome"] = o["type"]
+
+
+def _record_dismissal_ledger(out, stats, w, hc):
+    stats["ledger entries"] += len(hc)
+    for cid, h in hc.items():
+        if cid.startswith("dismiss-question-"):
+            rec = out.setdefault((w, cid), dict(session=w, command_id=cid, sources=set()))
+            rec["sources"].add("ledger")
+            rec.setdefault("accepted_ordinal", h.get("accepted_ordinal"))
+            rec.setdefault("outcome", (h.get("outcome") or {}).get("type"))
+            rec.setdefault("question_ordinal", int(cid.rsplit("-", 1)[1]))
+
+
 def load_dismissals(jdir):
     """(session, command_id) -> events and offline handled-command receipts."""
     out = {}
     stats = collections.Counter()
     for w in sorted(os.listdir(jdir)):
-        path = os.path.join(jdir, w, "relay-export.json")
-        if not os.path.isfile(path):
+        base = os.path.join(jdir, w)
+        if not os.path.isdir(base):
             continue
-        with open(path) as source:
-            exported = json.load(source)
-        stats["relay exports"] += 1
-        stats["live ledgers skipped"] += bool(exported.get("live_ledger_skipped"))
-        for e in exported.get("events", []):
-            cid = e.get("command_id")
-            if not cid or not cid.startswith("dismiss-question-"):
-                continue
-            o = e["observation"]
-            rec = out.setdefault((w, cid), dict(session=w, command_id=cid, sources=set()))
-            rec["sources"].add("journal")
-            if o["type"] == "command_queued":
-                q = o["data"]["command"]["data"]["question"]
-                rec.update(accepted_ordinal=e["ordinal"], accepted_at_ms=e["recorded_at_ms"],
-                           turn_id=q["turn_id"], question_ordinal=q["completed_ordinal"])
-            elif o["type"] == "command_completed":
-                rec["outcome"] = (o["data"].get("outcome") or {}).get("type")
-            elif o["type"] not in ("command_started",):
-                rec["outcome"] = o["type"]
-        hc = exported.get("handled_commands") or {}
-        stats["ledger entries"] += len(hc)
-        for cid, h in hc.items():
-            if cid.startswith("dismiss-question-"):
-                rec = out.setdefault((w, cid), dict(session=w, command_id=cid, sources=set()))
-                rec["sources"].add("ledger")
-                rec.setdefault("accepted_ordinal", h.get("accepted_ordinal"))
-                rec.setdefault("outcome", (h.get("outcome") or {}).get("type"))
-                rec.setdefault("question_ordinal", int(cid.rsplit("-", 1)[1]))
+        path = os.path.join(base, "relay-export.json")
+        if os.path.isfile(path):
+            with open(path) as source:
+                exported = json.load(source)
+            stats["relay exports"] += 1
+            stats["live ledgers skipped"] += bool(exported.get("live_ledger_skipped"))
+            for e in exported.get("events", []):
+                _record_dismissal_event(out, w, e)
+            _record_dismissal_ledger(out, stats, w, exported.get("handled_commands") or {})
+            continue
+        # Preserve frozen legacy corpus snapshots (including raw-remote-logs).
+        if os.path.isfile(os.path.join(base, "relay.db")):
+            raise RuntimeError(f"corpus snapshot {base} contains relay.db without relay-export.json")
+        for f in sorted(glob.glob(os.path.join(base, "relay-journal", "*"))):
+            stats["journal files"] += 1
+            op = gzip.open if f.endswith(".gz") else open
+            with op(f, "rb") as fh:
+                for raw in fh:
+                    if b"dismiss-question-" not in raw:
+                        continue
+                    try:
+                        e = json.loads(raw)
+                    except ValueError:
+                        continue
+                    _record_dismissal_event(out, w, e)
+        st = os.path.join(base, "relay-state.json")
+        if os.path.isfile(st):
+            try:
+                hc = json.load(open(st)).get("handled_commands") or {}
+            except ValueError:
+                hc = {}
+            _record_dismissal_ledger(out, stats, w, hc)
     return out, stats
 
 
