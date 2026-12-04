@@ -6557,6 +6557,7 @@ async fn final_live_sync_old_worker_fails_waiter() {
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "test",
+            history_only: false,
             repositories: None,
             reply,
         })
@@ -6595,6 +6596,7 @@ async fn final_live_sync_waiter_fails_when_actor_drops() {
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "test",
+            history_only: false,
             repositories: None,
             reply,
         })
@@ -6659,6 +6661,7 @@ async fn final_live_sync_pending_waiter_fails_when_workspace_missing() {
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "test",
+            history_only: false,
             repositories: None,
             reply,
         })

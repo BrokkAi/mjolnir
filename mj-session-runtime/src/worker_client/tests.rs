@@ -7483,6 +7483,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "final-test",
+            history_only: false,
             repositories: None,
             reply,
         })
@@ -7564,6 +7565,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "after-periodic",
+            history_only: false,
             repositories: None,
             reply,
         })
@@ -7611,6 +7613,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "survives-attach",
+            history_only: false,
             repositories: None,
             reply,
         })
@@ -7658,6 +7661,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "provider-selection",
+            history_only: false,
             repositories: None,
             reply: first_reply,
         })
@@ -7667,6 +7671,7 @@ while True:
     commands
         .send(ActorCommand::FinalLiveSync {
             trigger: "empty-selection",
+            history_only: false,
             repositories: Some(vec![]),
             reply: second_reply,
         })
