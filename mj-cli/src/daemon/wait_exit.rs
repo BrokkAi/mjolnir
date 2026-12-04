@@ -14,6 +14,10 @@ use mj_core::daemon_exit::{
 pub(crate) struct DaemonWaitExitArgs {
     #[arg(long)]
     exit_dir: PathBuf,
+    #[arg(long, hide = true)]
+    clean_environment: bool,
+    #[arg(long, hide = true)]
+    keep_env: Vec<OsString>,
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<OsString>,
 }
@@ -27,6 +31,14 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         .split_first()
         .context("missing daemon program")?;
     let mut command = Command::new(program);
+    if args.clean_environment {
+        command.env_clear();
+        for name in &args.keep_env {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         // systemd-run execs the live waiter's inode, which survives an upgrade.
@@ -120,4 +132,53 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         eprintln!("could not record exit of daemon {child_pid}: {error:#}");
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_waiter_drops_manager_environment_not_in_launch() {
+        const CHILD: &str = "MJ_TEST_WAITER_CLEAN_ENV";
+        const TEST: &str =
+            "daemon::wait_exit::tests::service_waiter_drops_manager_environment_not_in_launch";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            run(DaemonWaitExitArgs {
+                exit_dir: root.clone(),
+                clean_environment: true,
+                keep_env: vec!["HOME".into()],
+                command: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "test -z \"${CLAUDE_CONFIG_DIR+x}\" && test \"$HOME\" = \"$1\" || exit 42"
+                        .into(),
+                    "sh".into(),
+                    root.into_os_string(),
+                ],
+            })
+            .unwrap();
+            assert!(!root_has_exit_record(&std::env::var_os(CHILD).unwrap()));
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .env(CHILD, directory.path())
+            .env("HOME", directory.path())
+            .env("CLAUDE_CONFIG_DIR", "/manager/real-profile")
+            .args(["--exact", TEST]);
+        let output = mj_core::subprocess::run_with_input(&mut command, b"").unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn root_has_exit_record(root: &std::ffi::OsStr) -> bool {
+        std::fs::read_dir(root).unwrap().next().is_some()
+    }
 }
