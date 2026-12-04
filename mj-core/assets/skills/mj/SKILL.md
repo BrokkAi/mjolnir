@@ -1,6 +1,6 @@
 ---
 name: mj
-description: Configure Mjolnir (mj) for the user, arrange their dashboard, add MCP servers, or drive its coding sessions from localhost. Use for requests to configure mj profiles, targets, review, delegation, MCP servers, or interface preferences; to resize panes, show a session, or change a setting in the dashboard; to start and steer sessions; or to diagnose the daemon.
+description: Configure Mjolnir (mj) for the user, arrange their dashboard, add MCP servers, or drive its coding sessions from localhost. Use for requests to configure mj profiles, targets, review, delegation, MCP servers, or interface preferences; to resize panes, show a session, or change a setting in the dashboard; to start and steer sessions; to diagnose the daemon; or to report a Mjolnir bug to its developers.
 ---
 
 # Configure and drive Mjolnir
@@ -253,6 +253,46 @@ Diagnosis:
 
 - `mj doctor` — platform and configuration prerequisites.
 - `mj daemon status` — daemon PID, version, start time, and client count.
+
+## Report a Mjolnir bug
+
+When Mjolnir itself misbehaves (the `mj` CLI, the daemon, the dashboard, the
+`mj-agents` tools, or session lifecycle), or the user asks you to report a
+problem with it, offer to file an issue on `BrokkAi/mjolnir`. Do not report
+problems in the harness, the model provider, or the user's own project.
+Nothing leaves the machine until the user says yes.
+
+1. Look for an existing report:
+   `gh issue list -R BrokkAi/mjolnir --state all --search "<keywords>"`.
+   If one matches, tell the user and offer to add a comment to it instead,
+   following the same steps.
+2. Write the body to a new file, for example
+   `body=$(mktemp "${TMPDIR:-/tmp}/mj-bug-report.XXXXXX")`. Include what
+   happened, what you expected, steps to reproduce, the exact error text,
+   `mj --version`, the operating system and architecture, the harness and
+   target kind (localhost, container, SSH, EC2), and the relevant entries from
+   `mj doctor --json`.
+3. Remove anything private before writing it: replace home directory paths
+   with `~`, and leave out usernames, hostnames, IP addresses, the names and
+   remotes of the user's repositories, session titles, prompt and conversation
+   text, code from the user's project, and anything that looks like a token,
+   key, or password. Include conversation or project content only if the user
+   asks for it.
+4. Ask with your structured question tool (an elicitation), not a plain-text
+   question. Show the proposed title verbatim and the path of the body file,
+   and ask the user to read the file and say whether to send it. Do not paste
+   the body into the question. The user may edit the file before answering.
+5. Only after an explicit yes, send it with
+   `gh issue create -R BrokkAi/mjolnir --title "<title>" --body-file "$body"`
+   (`--body-file` picks up the user's edits), and give the user the issue URL.
+   Never file without that yes, and never send the same report twice.
+
+If `gh` is missing or not signed in, give the user a link that opens a
+prefilled form instead:
+`https://github.com/BrokkAi/mjolnir/issues/new?title=<title>&body=<body>`,
+with both values URL-encoded. If the body is too long for a URL, prefill only
+the title and ask the user to paste the file's contents into the form. The
+user reviews the form and submits it themselves.
 
 ## A delegation, end to end
 
