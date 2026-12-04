@@ -394,6 +394,9 @@ fn recovery_age_clock(
     {
         return None;
     }
+    if let Some(time) = session.latest_recovery_copy_at_ms() {
+        return Some(crate::render::checkpoint_age_ms(now, time));
+    }
     let checkpoint = session.checkpoint.as_ref()?;
     Some(checkpoint_age(now, &checkpoint.created_at))
 }

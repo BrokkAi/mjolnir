@@ -5,13 +5,16 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -29,6 +32,8 @@ const (
 	// UsageControlHours is the hourly bar graph; its columns are the
 	// selectable hours.
 	UsageControlHours
+	UsageControlChanges
+	UsageControlProviders
 	UsageControlRows
 	UsageControlRefresh
 	UsageControlClose
@@ -38,20 +43,15 @@ const (
 type usageRowKind int
 
 const (
-	usageRowRole usageRowKind = iota
-	usageRowModelTotal
-	usageRowSession
+	usageRowSession usageRowKind = iota
 	usageRowModel
-	usageRowCoverage
 )
 
 // UsageRow identifies one selectable row of the report, so the selection
-// survives a reload: Role(role), ModelTotal(role, model), Session(id),
-// Model(id, model), or Coverage(id). It is comparable with ==; an absent
-// model is hasModel false.
+// survives a reload: Session(id) or Model(id, model). It is comparable with
+// ==; an absent model is hasModel false.
 type UsageRow struct {
 	kind      usageRowKind
-	role      core.UsageAgentRole
 	sessionID string
 	model     string
 	hasModel  bool
@@ -64,7 +64,15 @@ type SessionUsageResult struct {
 	Error  *string
 }
 
-// SessionUsageDialog is the usage-by-session dialog.
+// usageHourPress is a left press on the hour graph: the bar it went down
+// on, the modifiers held then, and whether a drag has left that bar.
+type usageHourPress struct {
+	index     int
+	modifiers tea.KeyMod
+	moved     bool
+}
+
+// SessionUsageDialog is the Usage Dashboard dialog.
 type SessionUsageDialog struct {
 	generation uint64
 	query      core.SessionUsageQuery
@@ -79,13 +87,31 @@ type SessionUsageDialog struct {
 	hiddenHours int
 	// hourAnchor is where a Shift range starts; hourCursor is the bar the
 	// last hour selection went to.
-	hourAnchor  *int64
-	hourCursor  *int64
-	selectedKey *UsageRow
-	rowKeys     []UsageRow
-	selectedRow int
-	combo       chat.ComboBoxState[UsageControl]
-	form        chat.Dialog[UsageControl]
+	hourAnchor *int64
+	hourCursor *int64
+	// hourDragPreview is the range a left-button drag covers right now,
+	// drawn but never queried until the button release commits it.
+	hourDragPreview *core.UsageHours
+	// hourGeometry and hourPitch are the bars' area and column pitch in the
+	// last frame.
+	hourGeometry uv.Rectangle
+	hourPitch    int
+	hourPress    *usageHourPress
+	// expandedProviders are the provider rows showing their roles.
+	expandedProviders map[string]struct{}
+	// providerKeys is each Provider Pace row's provider; nil for the
+	// section heading.
+	providerKeys []*string
+	// paceExpanded shows every provider row; collapsed, the section is one
+	// line naming the providers over pace.
+	paceExpanded bool
+	// expandedSessions are the session rows showing their models.
+	expandedSessions map[string]struct{}
+	selectedKey      *UsageRow
+	rowKeys          []UsageRow
+	selectedRow      int
+	combo            chat.ComboBoxState[UsageControl]
+	form             chat.Dialog[UsageControl]
 }
 
 func (d *DashboardState) beginSessionUsageReport(profile *string) {
@@ -93,10 +119,14 @@ func (d *DashboardState) beginSessionUsageReport(profile *string) {
 	form := chat.NewDialog[UsageControl]()
 	form.Focus(UsageControlProfile)
 	d.mode = ModeSessionUsageReport{&SessionUsageDialog{
-		generation: d.usageRequestGeneration,
-		query:      core.SessionUsageQuery{Profile: profile},
-		profiles:   slices.Sorted(maps.Keys(d.config.Get().Profiles)),
-		form:       form,
+		generation:        d.usageRequestGeneration,
+		query:             core.SessionUsageQuery{Profile: profile},
+		profiles:          slices.Sorted(maps.Keys(d.config.Get().Profiles)),
+		hourPitch:         1,
+		expandedProviders: map[string]struct{}{},
+		paceExpanded:      true,
+		expandedSessions:  map[string]struct{}{},
+		form:              form,
 	}}
 }
 
@@ -135,7 +165,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		return
 	}
 	if err != nil {
-		d.SetFailureNotice(fmt.Sprintf("Usage by session: %s", err))
+		d.SetFailureNotice(fmt.Sprintf("Usage Dashboard: %s", err))
 	}
 	dialog, ok := d.mode.(ModeSessionUsageReport)
 	if !ok {
@@ -181,7 +211,16 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		if selected := dialog.query.HourStartsMs; selected != nil {
 			before := len(*selected)
 			*selected = slices.DeleteFunc(*selected, func(hour int64) bool { return !inGraph(hour) })
-			if len(*selected) != before {
+			if len(*selected) == 0 {
+				dialog.query.HourStartsMs = nil
+				dialog.hourAnchor = nil
+				dialog.hourCursor = nil
+			}
+			remaining := 0
+			if dialog.query.HourStartsMs != nil {
+				remaining = len(*dialog.query.HourStartsMs)
+			}
+			if remaining != before || dialog.query.HourStartsMs == nil {
 				d.usageRequestGeneration++
 				dialog.generation = d.usageRequestGeneration
 				dialog.report = nil
@@ -192,15 +231,174 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 	dialog.report = result
 }
 
-func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog SessionUsageDialog) DashboardAction {
-	var modifiers tea.KeyMod
-	if mouse, ok := event.(tea.MouseMsg); ok {
-		modifiers = mouse.Mouse().Mod
+// usageKeyModifiers is a key or mouse event's modifiers as crossterm's
+// KeyModifiers carries them: without the lock states.
+func usageKeyModifiers(mod tea.KeyMod) tea.KeyMod {
+	return mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
+}
+
+// usageHoursBetween is the start of every hour whose index lies between a
+// and b, both included.
+func usageHoursBetween(hours []core.HourlyUsage, a, b int) core.UsageHours {
+	var starts []int64
+	for index, hour := range hours {
+		if min(a, b) <= index && index <= max(a, b) {
+			starts = append(starts, hour.StartMs)
+		}
 	}
+	return core.NewUsageHours(starts...)
+}
+
+func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog SessionUsageDialog) DashboardAction {
+	var modifiers *tea.KeyMod
+	switch msg := event.(type) {
+	case tea.MouseMsg:
+		mod := usageKeyModifiers(msg.Mouse().Mod)
+		modifiers = &mod
+	case tea.KeyMsg:
+		mod := usageKeyModifiers(msg.Key().Mod)
+		modifiers = &mod
+	}
+	dragged := false
+	if mouse, ok := event.(tea.MouseMsg); ok {
+		pointer := mouse.Mouse()
+		mod := usageKeyModifiers(pointer.Mod)
+		index := -1
+		if rect := dialog.hourGeometry; uv.Pos(pointer.X, pointer.Y).In(rect) {
+			index = (pointer.X - rect.Min.X) / dialog.hourPitch
+		}
+		switch mouse.(type) {
+		case tea.MouseClickMsg:
+			if pointer.Button == tea.MouseLeft && index >= 0 {
+				dialog.hourPress = &usageHourPress{index: index, modifiers: mod}
+			}
+		case tea.MouseMotionMsg:
+			if pointer.Button == tea.MouseLeft && dialog.hourPress != nil && index >= 0 {
+				press := *dialog.hourPress
+				press.moved = press.moved || press.index != index
+				dialog.hourPress = &press
+				if press.moved {
+					hidden := dialog.hiddenHours
+					// A drag previews its range without touching the query:
+					// the report stays put until the release commits, and a
+					// release outside the chart commits nothing.
+					preview := usageHoursBetween(dialog.hours, press.index+hidden, index+hidden)
+					dialog.hourDragPreview = &preview
+				}
+			}
+		case tea.MouseReleaseMsg:
+			if pointer.Button == tea.MouseLeft {
+				dialog.hourDragPreview = nil
+			}
+			if pointer.Button == tea.MouseLeft && dialog.hourPress != nil {
+				press := *dialog.hourPress
+				dialog.hourPress = nil
+				combined := mod | press.modifiers
+				modifiers = &combined
+				if press.moved && index >= 0 {
+					hidden := dialog.hiddenHours
+					a, b := press.index+hidden, index+hidden
+					selected := usageHoursBetween(dialog.hours, a, b)
+					dialog.query.HourStartsMs = &selected
+					dialog.hourAnchor, dialog.hourCursor = nil, nil
+					if a < len(dialog.hours) {
+						anchor := dialog.hours[a].StartMs
+						dialog.hourAnchor = &anchor
+					}
+					if b < len(dialog.hours) {
+						cursor := dialog.hours[b].StartMs
+						dialog.hourCursor = &cursor
+					}
+					dialog.query.HourStartMs = nil
+					dragged = true
+				}
+			}
+		}
+	}
+	hoursFocused := dialog.form.IsFocused(UsageControlHours)
+	rowsFocused := dialog.form.IsFocused(UsageControlRows)
+	providersFocused := dialog.form.IsFocused(UsageControlProviders)
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	action := dialog.combo.Route(result.Action)
-	reload := false
+	if key, ok := event.(tea.KeyPressMsg); ok && usageKeyModifiers(key.Mod) == tea.ModShift &&
+		(key.Code == tea.KeyLeft || key.Code == tea.KeyRight) && hoursFocused {
+		hidden := dialog.hiddenHours
+		count := max(len(dialog.hours)-hidden, 0)
+		current := -1
+		if dialog.hourCursor != nil {
+			current = slices.IndexFunc(dialog.hours[min(hidden, len(dialog.hours)):], func(hour core.HourlyUsage) bool {
+				return hour.StartMs == *dialog.hourCursor
+			})
+		}
+		if current < 0 {
+			current = max(count-1, 0)
+		}
+		if dialog.hourAnchor == nil && hidden+current < len(dialog.hours) {
+			anchor := dialog.hours[hidden+current].StartMs
+			dialog.hourAnchor = &anchor
+		}
+		next := min(current+1, max(count-1, 0))
+		if key.Code == tea.KeyLeft {
+			next = max(current-1, 0)
+		}
+		dialog.form.SetSelected(UsageControlHours, next)
+		action = chat.InteractionSelect[UsageControl]{ID: UsageControlHours, Index: next}
+	}
+	if key, ok := event.(tea.KeyPressMsg); ok && usageKeyModifiers(key.Mod) == 0 &&
+		(key.Code == tea.KeyLeft || key.Code == tea.KeyRight || key.Code == tea.KeySpace) && providersFocused {
+		dialog.form.Focus(UsageControlProviders)
+		action = chat.InteractionActivate[UsageControl]{ID: UsageControlProviders}
+	}
+	// sessionHasModels reports a session of the loaded report with model
+	// rows to disclose.
+	sessionHasModels := func(id string) bool {
+		if dialog.report == nil || dialog.report.Error != nil {
+			return false
+		}
+		return slices.ContainsFunc(dialog.report.Report.Sessions, func(session core.SessionUsageEstimate) bool {
+			return session.SessionID == id && len(session.Models) > 0
+		})
+	}
+	setSessionExpanded := func(id string, expanded bool) {
+		sessions := maps.Clone(dialog.expandedSessions)
+		if sessions == nil {
+			sessions = map[string]struct{}{}
+		}
+		if expanded {
+			sessions[id] = struct{}{}
+		} else {
+			delete(sessions, id)
+		}
+		dialog.expandedSessions = sessions
+	}
+	sessionExpanded := func(id string) bool {
+		_, ok := dialog.expandedSessions[id]
+		return ok
+	}
+	if key, ok := event.(tea.KeyPressMsg); ok && usageKeyModifiers(key.Mod) == 0 && rowsFocused &&
+		(key.Code == tea.KeyLeft || key.Code == tea.KeyRight || key.Code == tea.KeyEnter || key.Code == tea.KeySpace) &&
+		dialog.selectedKey != nil {
+		row := *dialog.selectedKey
+		id := row.sessionID
+		if sessionHasModels(id) {
+			switch {
+			case key.Code == tea.KeyLeft:
+				setSessionExpanded(id, false)
+				dialog.selectedKey = &UsageRow{kind: usageRowSession, sessionID: id}
+			case key.Code == tea.KeyRight:
+				setSessionExpanded(id, true)
+			case row.kind == usageRowSession:
+				// Rust's `!expanded_sessions.remove(&id)` then insert.
+				setSessionExpanded(id, !sessionExpanded(id))
+			}
+		}
+		action = nil
+	}
+	if dragged {
+		action = nil
+	}
+	reload := dragged
 	profileIndex := func() int {
 		if dialog.query.Profile != nil {
 			if index := slices.Index(dialog.profiles, *dialog.query.Profile); index >= 0 {
@@ -208,6 +406,47 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			}
 		}
 		return 0
+	}
+	toggleProvider := func(key string) {
+		expanded := maps.Clone(dialog.expandedProviders)
+		if expanded == nil {
+			expanded = map[string]struct{}{}
+		}
+		if _, ok := expanded[key]; ok {
+			delete(expanded, key)
+		} else {
+			expanded[key] = struct{}{}
+		}
+		dialog.expandedProviders = expanded
+	}
+	selectChange := func() {
+		index, _ := dialog.form.Selected(UsageControlChanges)
+		if dialog.report == nil || dialog.report.Error != nil {
+			return
+		}
+		changes := dialog.report.Report.RoleChanges
+		if index < 0 || index >= len(changes) {
+			return
+		}
+		start := core.HourStartMs(changes[index].ChangedAtMs)
+		dialog.query.HourStartMs = nil
+		var starts []int64
+		for _, hour := range dialog.hours {
+			if hour.StartMs >= start {
+				starts = append(starts, hour.StartMs)
+			}
+		}
+		dialog.query.HourStartsMs, dialog.hourAnchor, dialog.hourCursor = nil, nil, nil
+		if len(starts) > 0 {
+			selected := core.NewUsageHours(starts...)
+			dialog.query.HourStartsMs = &selected
+			dialog.hourAnchor = &start
+			if len(dialog.hours) > 0 {
+				cursor := dialog.hours[len(dialog.hours)-1].StartMs
+				dialog.hourCursor = &cursor
+			}
+		}
+		reload = true
 	}
 	switch action := action.(type) {
 	case chat.InteractionCancel[UsageControl]:
@@ -229,8 +468,27 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			dialog.hourAnchor = nil
 			dialog.hourCursor = nil
 			dialog.form.SetSelected(UsageControlHours, max(len(dialog.hours)-(dialog.hiddenHours+1), 0))
+		case UsageControlChanges:
+			selectChange()
 		case UsageControlRefresh:
 			reload = true
+		case UsageControlProviders:
+			if index, ok := dialog.form.Selected(UsageControlProviders); ok && index >= 0 && index < len(dialog.providerKeys) {
+				if key := dialog.providerKeys[index]; key != nil {
+					toggleProvider(*key)
+				} else {
+					expanded := !dialog.paceExpanded
+					if press, ok := event.(tea.KeyPressMsg); ok {
+						switch press.Code {
+						case tea.KeyLeft:
+							expanded = false
+						case tea.KeyRight:
+							expanded = true
+						}
+					}
+					dialog.paceExpanded = expanded
+				}
+			}
 		}
 	case chat.InteractionComboBoxCommit[UsageControl]:
 		if action.ID == UsageControlProfile {
@@ -246,8 +504,12 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		case UsageControlHours:
 			if position := dialog.hiddenHours + action.Index; position >= 0 && position < len(dialog.hours) {
 				hour := dialog.hours[position].StartMs
-				shift := modifiers.Contains(tea.ModShift)
-				ctrl := modifiers.Contains(tea.ModCtrl)
+				var held tea.KeyMod
+				if modifiers != nil {
+					held = *modifiers
+				}
+				shift := held.Contains(tea.ModShift)
+				ctrl := held.Contains(tea.ModCtrl)
 				// The current selection, or every hour the graph shows.
 				current := func() []int64 {
 					if dialog.query.HourStartsMs != nil {
@@ -259,8 +521,14 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 					}
 					return every
 				}
+				release, isRelease := event.(tea.MouseReleaseMsg)
+				singleClick := !shift && !ctrl && isRelease && release.Button == tea.MouseLeft &&
+					dialog.query.HourStartsMs != nil && len(*dialog.query.HourStartsMs) == 1 &&
+					slices.Contains(*dialog.query.HourStartsMs, hour)
 				var selected core.UsageHours
 				switch {
+				case singleClick:
+					selected = core.UsageHours{}
 				case shift:
 					if dialog.hourAnchor == nil {
 						anchor := hour
@@ -294,9 +562,17 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 				cursor := hour
 				dialog.hourCursor = &cursor
 				dialog.query.HourStartMs = nil
-				dialog.query.HourStartsMs = &selected
+				if len(selected) == 0 {
+					dialog.query.HourStartsMs = nil
+					dialog.hourAnchor = nil
+					dialog.hourCursor = nil
+				} else {
+					dialog.query.HourStartsMs = &selected
+				}
 				reload = true
 			}
+		case UsageControlChanges:
+			selectChange()
 		case UsageControlRows:
 			dialog.selectedKey = nil
 			if action.Index >= 0 && action.Index < len(dialog.rowKeys) {
@@ -304,6 +580,21 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 				dialog.selectedKey = &key
 			}
 			dialog.selectedRow = action.Index
+			if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft &&
+				action.Index >= 0 && action.Index < len(dialog.rowKeys) {
+				if row := dialog.rowKeys[action.Index]; row.kind == usageRowSession && sessionHasModels(row.sessionID) {
+					setSessionExpanded(row.sessionID, !sessionExpanded(row.sessionID))
+				}
+			}
+		case UsageControlProviders:
+			if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft &&
+				action.Index >= 0 && action.Index < len(dialog.providerKeys) {
+				if key := dialog.providerKeys[action.Index]; key != nil {
+					toggleProvider(*key)
+				} else {
+					dialog.paceExpanded = !dialog.paceExpanded
+				}
+			}
 		}
 	case chat.InteractionToggle[UsageControl]:
 		if action.ID == UsageControlSuspended {
@@ -337,125 +628,909 @@ func dollars(cost core.CostUsdTicks, partial bool) string {
 	return fmt.Sprintf("$%.3f%s", float64(ticks)/10_000_000_000.0, plus)
 }
 
-// providerTotals uses the same provider snapshot as quota pools; file-backed
-// profiles can remain unresolved until background discovery finishes.
-func providerTotals(dashboard *DashboardState, report *core.SessionUsageReport, width int) []string {
-	type quotaShare struct {
-		used  *uint64
-		price *uint32
+// formatTokens is a token count with thousands separators, e.g. `1,100,000`.
+func formatTokens(tokens uint64) string {
+	digits := strconv.FormatUint(tokens, 10)
+	var out strings.Builder
+	for index, character := range digits {
+		if index > 0 && (len(digits)-index)%3 == 0 {
+			out.WriteByte(',')
+		}
+		out.WriteRune(character)
 	}
-	type providerTotal struct {
-		cost         core.CostUsdTicks
-		partial      bool
-		quotaPartial bool
-		quotas       []quotaShare
+	return out.String()
+}
+
+// sessionTable is the shared column layout of the pinned sessions-table
+// header, the session rows, and their model sub-rows, so all three align
+// cell for cell. An absent column is nil.
+type sessionTable struct {
+	session  int
+	profile  *int
+	est      int
+	tokens   *int
+	coverage *int
+}
+
+const (
+	sessionTableMinEst     = 9
+	sessionTableMinSession = 16
+	sessionTableGap        = 2
+)
+
+// sessionTableFor lays the table out for width, with the Est $ and Tokens
+// columns as wide as the sessions' widest values (byte lengths, as Rust's
+// String::len).
+func sessionTableFor(width int, sessions []core.SessionUsageEstimate) sessionTable {
+	est := sessionTableMinEst
+	maxTokens := 11
+	for index := range sessions {
+		session := &sessions[index]
+		est = max(est, len(dollars(session.CostUsdTicks, session.IsPartial())))
+		maxTokens = max(maxTokens, len(sessionTokens(session)))
+		for _, model := range session.Models {
+			est = max(est, len(dollars(model.CostUsdTicks, model.UnreportedTurns > 0)))
+			if counter, ok := model.Totals["total_tokens"]; ok {
+				maxTokens = max(maxTokens, len(formatTokens(counter.Tokens)))
+			}
+		}
 	}
+	fixedWidth := func(profile, tokens, coverage *int) int {
+		extra, sum := 0, 0
+		for _, width := range []*int{profile, tokens, coverage} {
+			if width != nil {
+				extra++
+				sum += *width
+			}
+		}
+		return est + sum + sessionTableGap*(extra+1)
+	}
+	fits := func(profile, tokens, coverage *int) bool {
+		return max(width-fixedWidth(profile, tokens, coverage), 0) >= sessionTableMinSession
+	}
+	column := func(width int) *int { return &width }
+	var profile, tokens, coverage *int
+	switch {
+	case width >= 84 && fits(column(12), column(max(maxTokens, 12)), column(18)):
+		profile, tokens, coverage = column(12), column(max(maxTokens, 12)), column(18)
+	case width >= 72 && fits(column(9), column(maxTokens), column(14)):
+		// Standard 80-column terminals keep every column including
+		// Coverage.
+		profile, tokens, coverage = column(9), column(maxTokens), column(14)
+	case width >= 58 && fits(column(9), column(maxTokens), nil):
+		profile, tokens = column(9), column(maxTokens)
+	}
+	return sessionTable{
+		session:  max(width-fixedWidth(profile, tokens, coverage), 0),
+		profile:  profile,
+		est:      est,
+		tokens:   tokens,
+		coverage: coverage,
+	}
+}
+
+// tableCell is one cell of the sessions table, truncated to its column and
+// padded with cells (not bytes) so wide titles never shift the columns
+// after it; right aligns it.
+func tableCell(text string, width int, right bool, options Truncate) string {
+	text = truncateToCells(text, width, options)
+	fill := strings.Repeat(" ", max(width-chat.RawLine(text).Width(), 0))
+	if right {
+		return fill + text
+	}
+	return text + fill
+}
+
+// tableRow is one row of the unified sessions table, as text and styles
+// per column.
+type tableRow struct {
+	name      string
+	nameStyle chat.Style
+	restStyle chat.Style
+	profile   string
+	est       string
+	tokens    string
+	coverage  string
+}
+
+// tableLine is one row of the unified sessions table: header, session, or
+// model sub-row. The name cell is plain-truncated so a model row's tree
+// indent survives.
+func tableLine(table *sessionTable, row tableRow) chat.Line {
+	gap := func() chat.Span { return chat.RawSpan(strings.Repeat(" ", sessionTableGap)) }
+	spans := []chat.Span{chat.StyledSpan(tableCell(row.name, table.session, false, TruncatePlain), row.nameStyle)}
+	if table.profile != nil {
+		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.profile, *table.profile, false, TruncatePlain), row.restStyle))
+	}
+	spans = append(spans, gap(), chat.StyledSpan(tableCell(row.est, table.est, true, TruncatePlain), row.restStyle))
+	if table.tokens != nil {
+		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.tokens, *table.tokens, true, TruncatePlain), row.restStyle))
+	}
+	if table.coverage != nil {
+		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.coverage, *table.coverage, false, TruncatePlain), row.restStyle))
+	}
+	return chat.LineFrom(spans...)
+}
+
+// tableHeader is the sessions table's pinned header row.
+func tableHeader(table *sessionTable) chat.Line {
+	return tableLine(table, tableRow{
+		name:      "Session / Model",
+		nameStyle: chat.Muted(),
+		restStyle: chat.Muted(),
+		profile:   "Profile",
+		est:       "Est $",
+		tokens:    "Tokens",
+		coverage:  "Coverage",
+	})
+}
+
+// sessionTokens is the Tokens cell of a session row: the sum of the
+// models' `total_tokens`, `+` when any model reported none or has
+// unreported turns, `—` when no model reported tokens at all.
+func sessionTokens(session *core.SessionUsageEstimate) string {
+	total := uint64(0)
+	reported, partial := false, session.IsPartial()
+	for _, model := range session.Models {
+		counter, ok := model.Totals["total_tokens"]
+		if !ok {
+			partial = true
+			continue
+		}
+		reported = true
+		total = usageSaturatingAdd(total, counter.Tokens)
+		partial = partial || model.UnreportedTurns > 0
+	}
+	if !reported {
+		return "—"
+	}
+	if partial {
+		return formatTokens(total) + "+"
+	}
+	return formatTokens(total)
+}
+
+// usageProvider is one provider row's accumulated usage.
+type usageProvider struct {
+	profiles    map[string]struct{}
+	quota       []core.ProfileQuotaUsage
+	cost        uint64
+	unknownCost bool
+	partial     bool
+	roles       map[core.UsageAgentRole]*usageRole
+}
+
+// usageRole is one role's usage on a provider.
+type usageRole struct {
+	cost        uint64
+	unknownCost bool
+	tokens      uint64
+	subCost     uint64
+	subTokens   uint64
+	models      map[string]uint64
+	unreported  uint64
+}
+
+// usageSaturatingAdd is u64::saturating_add.
+func usageSaturatingAdd(a, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+// usageF64ToU64 is Rust's `f64 as u64`: saturating, with NaN as zero.
+func usageF64ToU64(value float64) uint64 {
+	switch {
+	case math.IsNaN(value) || value <= 0:
+		return 0
+	case value >= math.MaxUint64:
+		return math.MaxUint64
+	}
+	return uint64(value)
+}
+
+// allocations splits total over values in proportion, by largest
+// remainder: the parts always sum to total, and ties go to the earlier
+// value.
+func allocations(values []uint64, total uint64) []uint64 {
+	sum := new(big.Int)
+	for _, value := range values {
+		sum.Add(sum, new(big.Int).SetUint64(value))
+	}
+	out := make([]uint64, len(values))
+	if sum.Sign() == 0 {
+		return out
+	}
+	remainders := make([]*big.Int, len(values))
+	for index, value := range values {
+		product := new(big.Int).Mul(new(big.Int).SetUint64(value), new(big.Int).SetUint64(total))
+		quotient, remainder := new(big.Int).QuoRem(product, sum, new(big.Int))
+		// Rust's `as u64` keeps the low 64 bits.
+		out[index] = quotient.Uint64()
+		remainders[index] = remainder
+	}
+	order := make([]int, len(values))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Or(remainders[b].Cmp(remainders[a]), cmp.Compare(a, b))
+	})
+	allocated := uint64(0)
+	for _, part := range out {
+		allocated += part
+	}
+	extra := uint64(0)
+	if total > allocated {
+		extra = total - allocated
+	}
+	for _, index := range order[:min(uint64(len(order)), extra)] {
+		out[index]++
+	}
+	return out
+}
+
+// pace is the providers' weekly quota pace in percent of the sustainable
+// rate, weighted by plan price (equally when any price is unknown), and
+// whether some of it rests on partial coverage.
+func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
+	equal := false
+	for _, q := range quota {
+		if q.MonthlyPriceUsd == nil || *q.MonthlyPriceUsd == 0 {
+			equal = true
+		}
+	}
+	weight, sum := 0.0, 0.0
+	partial := false
+	for _, q := range quota {
+		elapsed := duration
+		if q.CoveredSeconds != nil {
+			elapsed = *q.CoveredSeconds
+		}
+		if q.ConsumedBasisPoints == nil || elapsed < 60 {
+			partial = true
+			continue
+		}
+		used := *q.ConsumedBasisPoints
+		w := 1.0
+		if !equal {
+			w = 0
+			if q.MonthlyPriceUsd != nil {
+				w = float64(*q.MonthlyPriceUsd)
+			}
+		}
+		weight += w
+		sum += w * float64(used) / 10_000.0 * 604_800.0 / float64(elapsed)
+		partial = partial || q.Partial || elapsed < duration
+	}
+	if !(weight > 0.0) {
+		return nil, partial
+	}
+	value := usageF64ToU64(math.Round(100.0 * sum / weight))
+	return &value, partial
+}
+
+// usageForecastAccount is one account in a forecast: percent left, next
+// reset (nil when none is known), and share of the pool.
+type usageForecastAccount struct {
+	left   float64
+	reset  *int64
+	weight float64
+	// refilled is set once the account's first reset in the simulation
+	// has refilled it.
+	refilled bool
+}
+
+// rustF64Max is f64::max, which ignores a NaN operand.
+func rustF64Max(a, b float64) float64 {
+	switch {
+	case math.IsNaN(a):
+		return b
+	case math.IsNaN(b):
+		return a
+	}
+	return math.Max(a, b)
+}
+
+// rustF64Min is f64::min, which ignores a NaN operand.
+func rustF64Min(a, b float64) float64 {
+	switch {
+	case math.IsNaN(a):
+		return b
+	case math.IsNaN(b):
+		return a
+	}
+	return math.Min(a, b)
+}
+
+// forecast says how the week ends at this pace for the accounts' pooled
+// balances, each refilled at its own reset.
+func forecast(pace uint64, projections []usageForecastAccount, now int64) string {
+	if pace == 0 {
+		return "idle"
+	}
+	if len(projections) > 0 {
+		totalWeight := 0.0
+		for _, projection := range projections {
+			totalWeight += projection.weight
+		}
+		if totalWeight > 0.0 {
+			tank := 0.0
+			for _, projection := range projections {
+				tank += projection.left * projection.weight
+			}
+			tank /= totalWeight
+			actualUnused := 0.0
+			accounts := make([]usageForecastAccount, 0, len(projections))
+			for _, projection := range projections {
+				var reset *int64
+				if projection.reset != nil {
+					value := *projection.reset
+					reset = &value
+				}
+				accounts = append(accounts, usageForecastAccount{
+					left:   projection.left * projection.weight / totalWeight,
+					reset:  reset,
+					weight: projection.weight / totalWeight,
+				})
+			}
+			rate := float64(pace) / 168.0
+			end := now + 604_800
+			t := float64(now)
+			for t < float64(end) {
+				for index := range accounts {
+					account := &accounts[index]
+					for account.reset != nil && float64(*account.reset) <= t {
+						if !account.refilled {
+							actualUnused += account.left
+							account.refilled = true
+						}
+						account.left = 100.0 * account.weight
+						*account.reset += 604_800
+					}
+				}
+				next := end
+				for _, account := range accounts {
+					if account.reset != nil {
+						next = min(next, *account.reset)
+					}
+				}
+				nextAt := float64(min(next, end))
+				hours := (nextAt - t) / 3600.0
+				for hours > 0.0 {
+					activeWeight := 0.0
+					for _, account := range accounts {
+						if account.left > 1e-9 {
+							activeWeight += account.weight
+						}
+					}
+					if activeWeight == 0.0 {
+						minutes := usageF64ToU64(math.Ceil((t - float64(now)) / 60.0))
+						switch {
+						case minutes == 0:
+							return "dry now"
+						case minutes >= 1440:
+							return fmt.Sprintf("dry in %dd %dh", minutes/1440, minutes%1440/60)
+						}
+						return fmt.Sprintf("dry in %dh %dm", minutes/60, minutes%60)
+					}
+					depletion := math.Inf(1)
+					for _, account := range accounts {
+						if account.left > 1e-9 {
+							depletion = rustF64Min(depletion, account.left*activeWeight/(rate*account.weight))
+						}
+					}
+					step := rustF64Min(hours, depletion)
+					for index := range accounts {
+						account := &accounts[index]
+						if account.left > 1e-9 {
+							account.left = rustF64Max(account.left-rate*account.weight/activeWeight*step, 0.0)
+						}
+					}
+					t += step * 3600.0
+					hours -= step
+				}
+				t = nextAt
+			}
+			for _, account := range accounts {
+				if !account.refilled {
+					actualUnused += account.left
+				}
+			}
+			unused := min(usageF64ToU64(math.Round(actualUnused)), usageF64ToU64(math.Round(tank)))
+			switch {
+			case pace > 105:
+				return "tight · safe 7d"
+			case unused >= 20 || (pace < 80 && unused > 0):
+				return fmt.Sprintf("slack · ~%d%% unused", unused)
+			}
+			return "on pace · safe"
+		}
+	}
+	switch {
+	case pace < 80:
+		return fmt.Sprintf("slack · ~%d%% unused", 100-pace)
+	case pace <= 105:
+		return "on pace · safe"
+	case len(projections) == 0:
+		return "over pace"
+	}
+	return "tight · safe 7d"
+}
+
+// meridian is a pace gauge width cells wide whose middle is 100%, filled up
+// to pct (capped at 200%); thin draws a role's lighter gauge.
+func meridian(pct *uint64, width int, thin bool) string {
+	if width == 0 {
+		return ""
+	}
+	if pct == nil {
+		return strings.Repeat("┄", width)
+	}
+	mid := width / 2
+	filled := min(int(usageF64ToU64(math.Round(float64(min(*pct, 200))/100.0*float64(mid)))), width-1)
+	reach := filled
+	if filled >= mid {
+		reach++
+	}
+	var gauge strings.Builder
+	for index := range width {
+		switch {
+		case index == mid:
+			switch {
+			case thin:
+				gauge.WriteRune('┆')
+			case *pct > 100:
+				gauge.WriteRune('┼')
+			default:
+				gauge.WriteRune('│')
+			}
+		case index < reach:
+			if thin {
+				gauge.WriteRune('─')
+			} else {
+				gauge.WriteRune('━')
+			}
+		default:
+			gauge.WriteRune('·')
+		}
+	}
+	return gauge.String()
+}
+
+// isWeeklyProjection reports a projection of the unscoped weekly window;
+// a projection from an older daemon without the flag is judged by its label.
+func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
+	if projection.IsWeeklyWindow != nil {
+		return *projection.IsWeeklyWindow
+	}
+	if projection.IsShortWindow {
+		return false
+	}
+	switch strings.TrimSpace(strings.ToLower(projection.WindowLabel)) {
+	case "week", "weekly", "7d":
+		return true
+	}
+	return false
+}
+
+// providerRows is the Provider Pace section: its lines, the provider index
+// of each line (nil for a heading or a role), and the provider keys.
+func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
 	config := dashboard.config.Get()
-	labelFor := func(id string) string {
+	label := func(id string) string {
 		profile, ok := config.Profiles[id]
 		if !ok {
 			return id + " (unconfigured)"
 		}
 		return profileProvider(id, &profile, &dashboard.quotaProviders).DisplayName()
 	}
-	totals := map[string]*providerTotal{}
-	entry := func(label string) *providerTotal {
-		total, ok := totals[label]
+	providers := map[string]*usageProvider{}
+	entry := func(name string) *usageProvider {
+		provider, ok := providers[name]
 		if !ok {
-			total = &providerTotal{cost: core.KnownCost(0)}
-			totals[label] = total
+			provider = &usageProvider{profiles: map[string]struct{}{}, roles: map[core.UsageAgentRole]*usageRole{}}
+			providers[name] = provider
 		}
-		return total
+		return provider
+	}
+	for _, q := range report.QuotaUsage {
+		provider := entry(label(q.Profile))
+		provider.profiles[q.Profile] = struct{}{}
+		provider.quota = append(provider.quota, q)
+	}
+	for index := range report.QuotaProjections {
+		if projection := &report.QuotaProjections[index]; isWeeklyProjection(projection) {
+			entry(label(projection.ProfileID)).profiles[projection.ProfileID] = struct{}{}
+		}
+	}
+	keyOf := func(profile *string) string {
+		if profile == nil {
+			return "Unattributed profile"
+		}
+		return label(*profile)
 	}
 	for index := range report.ProfileUsage {
 		usage := &report.ProfileUsage[index]
-		label := "Unattributed profile"
+		provider := entry(keyOf(usage.Profile))
+		if !usage.CostUsdTicks.Unknown {
+			provider.cost = usageSaturatingAdd(provider.cost, usage.CostUsdTicks.Ticks)
+		}
+		provider.unknownCost = provider.unknownCost || usage.CostUsdTicks.Unknown
+		provider.partial = provider.partial || usage.Coverage.IsPartial()
+	}
+	for _, usage := range report.ProfileRoleUsage {
+		provider := entry(keyOf(usage.Profile))
+		subscription := false
 		if usage.Profile != nil {
-			label = labelFor(*usage.Profile)
+			_, subscription = provider.profiles[*usage.Profile]
 		}
-		total := entry(label)
-		// Overflow is an unknown estimate, never a wrapped dollar total.
-		cost, err := core.AddCost(total.cost, usage.CostUsdTicks)
-		if err != nil {
-			cost = core.CostUsdTicks{Unknown: true}
+		role, ok := provider.roles[usage.Role]
+		if !ok {
+			role = &usageRole{models: map[string]uint64{}}
+			provider.roles[usage.Role] = role
 		}
-		total.cost = cost
-		total.partial = total.partial || usage.Coverage.IsPartial()
-	}
-	// The report owns account membership: idle and unreadable weekly
-	// accounts are included; API accounts have no weekly capacity to pool.
-	for _, quota := range report.QuotaUsage {
-		total := entry(labelFor(quota.Profile))
-		total.quotaPartial = total.quotaPartial || quota.Partial
-		total.quotas = append(total.quotas, quotaShare{used: quota.ConsumedBasisPoints, price: quota.MonthlyPriceUsd})
-	}
-	labels := slices.Sorted(maps.Keys(totals))
-	slices.SortStableFunc(labels, func(a, b string) int {
-		if order := core.DescendingCost(totals[a].cost, totals[b].cost); order != 0 {
-			return order
-		}
-		return strings.Compare(a, b)
-	})
-	lines := []string{}
-	for _, label := range labels {
-		total := totals[label]
-		unweighted := false
-		unread := len(total.quotas) == 0
-		for _, share := range total.quotas {
-			if share.price == nil || *share.price == 0 {
-				unweighted = true
+		for _, model := range usage.Models {
+			amount := uint64(0)
+			if !model.CostUsdTicks.Unknown {
+				amount = model.CostUsdTicks.Ticks
 			}
-			if share.used == nil {
-				unread = true
+			role.cost = usageSaturatingAdd(role.cost, amount)
+			role.unknownCost = role.unknownCost || model.CostUsdTicks.Unknown
+			tokens := uint64(0)
+			if total, ok := model.Totals["total_tokens"]; ok {
+				tokens = total.Tokens
+			}
+			if subscription {
+				role.subCost = usageSaturatingAdd(role.subCost, amount)
+				role.subTokens = usageSaturatingAdd(role.subTokens, tokens)
+			}
+			role.tokens = usageSaturatingAdd(role.tokens, tokens)
+			name := "Unknown model"
+			if model.Model != nil {
+				name = *model.Model
+			}
+			role.models[name] = usageSaturatingAdd(role.models[name], amount)
+			role.unreported += model.UnreportedTurns
+		}
+	}
+	duration := uint64(0)
+	for _, interval := range dialog.query.SelectedIntervals(report.UntilMs) {
+		// (end - start).saturating_add(1).max(0)
+		span := interval[1] - interval[0]
+		if span < math.MaxInt64 {
+			span++
+		}
+		duration += uint64(max(span, 0)) / 1000
+	}
+	gaugeWidth := 0
+	switch {
+	case width >= 95:
+		gaugeWidth = 25
+	case width >= 75:
+		gaugeWidth = 17
+	}
+	scale := ""
+	switch gaugeWidth {
+	case 25:
+		scale = "0%        100%      200%+"
+	case 17:
+		scale = "0%    100%  200%+"
+	}
+	lines := []chat.Line{chat.StyledLine(
+		fmt.Sprintf("%-26s%s   Pace      Tank    Est $   Forecast / Models", "▾ Provider Pace", scale),
+		chat.Muted(),
+	)}
+	heading := 0
+	rowMap := []*int{&heading}
+	keys := []*string{nil}
+	type overPace struct {
+		pct     uint64
+		name    string
+		partial bool
+	}
+	var over []overPace
+	for _, name := range slices.Sorted(maps.Keys(providers)) {
+		provider := providers[name]
+		index := len(keys)
+		providerName := name
+		keys = append(keys, &providerName)
+		profiles := slices.Sorted(maps.Keys(provider.profiles))
+		quota := slices.Clone(provider.quota)
+		for _, profile := range profiles {
+			if !slices.ContainsFunc(quota, func(q core.ProfileQuotaUsage) bool { return q.Profile == profile }) {
+				quota = append(quota, core.ProfileQuotaUsage{Profile: profile})
 			}
 		}
-		quota := "quota n/a"
-		if !unread {
-			// Match quota pools: if any plan weight is unknown, use equal
-			// weights for every member rather than mixing incompatible
-			// units.
-			weighted, weights := 0.0, 0.0
-			for _, share := range total.quotas {
-				weight := 1.0
-				if !unweighted {
-					weight = float64(*share.price)
+		pct, partial := pace(quota, duration)
+		if pct != nil && *pct > 100 {
+			over = append(over, overPace{*pct, name, partial})
+		}
+		priceOf := func(profile string) *uint32 {
+			for _, q := range provider.quota {
+				if q.Profile == profile {
+					return q.MonthlyPriceUsd
 				}
-				weighted += float64(*share.used) * weight
-				weights += weight
 			}
-			partial := ""
-			if total.quotaPartial {
-				partial = " (partial)"
-			}
-			suffix := ""
-			if unweighted {
-				suffix = " unweighted"
-			}
-			quota = fmt.Sprintf("~%.1f%%%s%s", weighted/weights/100, partial, suffix)
+			return nil
 		}
-		amount := fmt.Sprintf("%s · %s", dollars(total.cost, total.partial), quota)
-		labelWidth := max(width-(chat.RawLine(amount).Width()+1), 0)
-		item := truncateToCells(label, labelWidth, TruncateSummary) + " " + amount
-		if len(lines) > 0 && chat.RawLine(lines[len(lines)-1]).Width()+3+chat.RawLine(item).Width() <= width {
-			lines[len(lines)-1] += " · " + item
+		equal := slices.ContainsFunc(profiles, func(profile string) bool {
+			price := priceOf(profile)
+			return price == nil || *price == 0
+		})
+		type weeklyProjection struct {
+			projection *core.ProfileQuotaProjection
+			weight     float64
+		}
+		var weekly []weeklyProjection
+		for _, profile := range profiles {
+			var projection *core.ProfileQuotaProjection
+			for candidate := range report.QuotaProjections {
+				p := &report.QuotaProjections[candidate]
+				if p.ProfileID != profile || !isWeeklyProjection(p) {
+					continue
+				}
+				if projection == nil || len(p.WindowLabel) < len(projection.WindowLabel) {
+					projection = p
+				}
+			}
+			if projection != nil {
+				weight := 1.0
+				if !equal {
+					if price := priceOf(profile); price != nil && *price > 0 {
+						weight = float64(*price)
+					}
+				}
+				weekly = append(weekly, weeklyProjection{projection, weight})
+			}
+		}
+		weight := 0.0
+		for _, entry := range weekly {
+			weight += entry.weight
+		}
+		var tank string
+		switch {
+		case weight > 0.0:
+			left := 0.0
+			for _, entry := range weekly {
+				left += float64(entry.projection.RemainingPercent) * entry.weight
+			}
+			tank = fmt.Sprintf("%.0f%% left", left/weight)
+		case len(provider.quota) == 0:
+			tank = "∞"
+		default:
+			tank = "?"
+		}
+		now := int64(core.EpochSeconds())
+		var live []usageForecastAccount
+		for _, entry := range weekly {
+			var reset *int64
+			if value := entry.projection.ResetsAtEpochSeconds; value != nil && *value > now {
+				reset = value
+			}
+			live = append(live, usageForecastAccount{left: float64(entry.projection.RemainingPercent), reset: reset, weight: entry.weight})
+		}
+		billed := len(provider.quota) == 0 && len(weekly) == 0
+		var note string
+		switch {
+		case pct != nil:
+			note = forecast(*pct, live, now)
+		case billed:
+			note = "usage-billed"
+		default:
+			note = "unmeasured"
+		}
+		gauge := meridian(pct, gaugeWidth, false)
+		_, expanded := dialog.expandedProviders[name]
+		arrow := '▸'
+		if expanded {
+			arrow = '▾'
+		}
+		providerCost := core.KnownCost(provider.cost)
+		if provider.unknownCost {
+			providerCost = core.CostUsdTicks{Unknown: true}
+		}
+		amount := dollars(providerCost, provider.partial)
+		var paceText string
+		switch {
+		case pct != nil:
+			approximate := ""
+			if partial {
+				approximate = "~"
+			}
+			paceText = fmt.Sprintf("%s%d%%", approximate, *pct)
+		case billed:
+			paceText = "payg"
+		default:
+			paceText = "?"
+		}
+		palette := chat.ThemePalette()
+		var color chat.Color
+		switch {
+		case pct == nil:
+			color = palette.Secondary
+		case *pct < 80:
+			color = chat.PinColor(0)
+		case *pct <= 105:
+			color = palette.Success
+		case *pct <= 130:
+			color = palette.Warning
+		default:
+			color = palette.Error
+		}
+		// A dry forecast overrides the pace band's "safe" reading:
+		// exhaustion is a warning below the error band and an error inside
+		// it.
+		noteStyle := chat.Actionable()
+		if strings.HasPrefix(note, "dry") {
+			noteColor := palette.Warning
+			if pct != nil && *pct > 130 {
+				noteColor = palette.Error
+			}
+			noteStyle = chat.Style{}.Foreground(noteColor)
+		}
+		lines = append(lines, chat.LineFrom(
+			chat.StyledSpan(fmt.Sprintf("%c %-23s ", arrow, truncateToCells(name, 23, TruncatePlain)), chat.Actionable()),
+			chat.StyledSpan(gauge, chat.Style{}.Foreground(color)),
+			chat.StyledSpan(fmt.Sprintf(" %6s %9s %8s  ", paceText, tank, amount), chat.Actionable()),
+			chat.StyledSpan(note, noteStyle),
+		))
+		providerIndex := index
+		rowMap = append(rowMap, &providerIndex)
+		if !expanded {
+			continue
+		}
+		roles := slices.SortedFunc(maps.Keys(provider.roles), core.UsageAgentRole.Compare)
+		costSum := uint64(0)
+		for _, role := range roles {
+			costSum += provider.roles[role].cost
+		}
+		values := make([]uint64, 0, len(roles))
+		for _, role := range roles {
+			if costSum > 0 {
+				values = append(values, provider.roles[role].cost)
+			} else {
+				values = append(values, provider.roles[role].tokens)
+			}
+		}
+		subCostSum := uint64(0)
+		for _, role := range roles {
+			subCostSum += provider.roles[role].subCost
+		}
+		subValues := make([]uint64, 0, len(roles))
+		for _, role := range roles {
+			if subCostSum > 0 {
+				subValues = append(subValues, provider.roles[role].subCost)
+			} else {
+				subValues = append(subValues, provider.roles[role].subTokens)
+			}
+		}
+		pctOrZero := uint64(0)
+		if pct != nil {
+			pctOrZero = *pct
+		}
+		if !slices.ContainsFunc(subValues, func(value uint64) bool { return value != 0 }) && pctOrZero > 0 {
+			lines = append(lines, chat.StyledLine(
+				fmt.Sprintf("  └─ %-20s %s %5d%% 100%% share", "External / untracked", meridian(pct, gaugeWidth, true), pctOrZero),
+				chat.Muted(),
+			))
+			rowMap = append(rowMap, nil)
+			continue
+		}
+		shares := allocations(values, 100)
+		var paces []uint64
+		if pct != nil {
+			paces = allocations(subValues, *pct)
+		}
+		unknownPace := "?"
+		if billed {
+			unknownPace = "payg"
+		}
+		for i, role := range roles {
+			data := provider.roles[role]
+			type modelCost struct {
+				name string
+				cost uint64
+			}
+			var models []modelCost
+			for name, cost := range data.models {
+				models = append(models, modelCost{name, cost})
+			}
+			slices.SortFunc(models, func(a, b modelCost) int {
+				return cmp.Or(cmp.Compare(b.cost, a.cost), strings.Compare(a.name, b.name))
+			})
+			var names []string
+			for _, model := range models[:min(len(models), 2)] {
+				names = append(names, model.name)
+			}
+			extra := ""
+			if data.unreported > 0 {
+				extra = fmt.Sprintf(" · %d unreported", data.unreported)
+			}
+			branch := "├─"
+			if i+1 == len(roles) {
+				branch = "└─"
+			}
+			roleCost := core.KnownCost(data.cost)
+			if data.unknownCost {
+				roleCost = core.CostUsdTicks{Unknown: true}
+			}
+			var rolePace *uint64
+			paceCell := fmt.Sprintf("%6s", unknownPace)
+			if paces != nil {
+				value := paces[i]
+				rolePace = &value
+				paceCell = fmt.Sprintf("%5d%%", value)
+			}
+			lines = append(lines, chat.StyledLine(
+				fmt.Sprintf("  %s %-20s %s %s %3d%% share %8s  %s%s",
+					branch,
+					truncateToCells(role.Label(), 20, TruncatePlain),
+					meridian(rolePace, gaugeWidth, true),
+					paceCell,
+					shares[i],
+					dollars(roleCost, data.unreported > 0),
+					strings.Join(names, ", "),
+					extra,
+				),
+				chat.Muted(),
+			))
+			rowMap = append(rowMap, nil)
+		}
+	}
+	if !dialog.paceExpanded {
+		slices.SortStableFunc(over, func(a, b overPace) int {
+			return cmp.Or(cmp.Compare(b.pct, a.pct), strings.Compare(a.name, b.name))
+		})
+		type styledText struct {
+			text  string
+			style chat.Style
+		}
+		parts := []styledText{{"▸ Provider Pace · ", chat.Actionable()}}
+		if len(over) == 0 {
+			parts = append(parts, styledText{"No providers over 100%", chat.Muted()})
 		} else {
-			lines = append(lines, item)
+			parts = append(parts, styledText{"Over 100%: ", chat.Muted()})
+			palette := chat.ThemePalette()
+			for i, entry := range over {
+				separator, approximate := "", ""
+				if i > 0 {
+					separator = ", "
+				}
+				if entry.partial {
+					approximate = "~"
+				}
+				color := palette.Warning
+				if entry.pct > 130 {
+					color = palette.Error
+				}
+				parts = append(parts, styledText{
+					fmt.Sprintf("%s%s %s%d%%", separator, entry.name, approximate, entry.pct),
+					chat.Style{}.Foreground(color),
+				})
+			}
 		}
+		remaining := width
+		spans := make([]chat.Span, 0, len(parts))
+		for _, part := range parts {
+			text := truncateToCells(part.text, remaining, TruncatePlain)
+			remaining = max(remaining-chat.RawLine(text).Width(), 0)
+			spans = append(spans, chat.StyledSpan(text, part.style))
+		}
+		return []chat.Line{chat.LineFrom(spans...)}, []*int{&heading}, []*string{nil}
 	}
-	if len(lines) > 0 {
-		lines = append(lines, "Weekly quota consumed in window · all account use")
-	}
-	return lines
+	return lines, rowMap, keys
 }
 
 // sessionUsageReportRender is the module's render (named apart from
 // render.go's).
 func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SessionUsageDialog, surfaces *chat.FrameSurfaces) {
-	popup := centeredModal(frame, surfaces, 92, 32, area)
+	popup := centeredModal(frame, surfaces, 110, 34, area)
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Usage by session", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, "Usage Dashboard", chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	if inner.Dy() < 9 {
 		form.EndFrame(UsageControlClose)
@@ -494,7 +1569,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	switch hours := dialog.query.HourStartsMs; {
 	case hours == nil:
 	case len(*hours) == 0:
-		window = "no hours selected"
+		window = "last 24 clock hours"
 	case len(*hours) > 1:
 		window = fmt.Sprintf("%d hours selected", len(*hours))
 	default:
@@ -513,37 +1588,86 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	headerHeight := ifCompact(3, 5)
 	// The chart label row occupies one of these rows; normal mode adds a
 	// gap.
-	rowGap := ifCompact(1, 2)
+	var changes []core.RoleAssignmentChange
+	if dialog.report != nil && dialog.report.Error == nil {
+		changes = dialog.report.Report.RoleChanges
+	}
+	changesHeight := 0
+	if !compact && len(changes) > 0 {
+		changesHeight = min(len(changes)+1, 4)
+	}
+	rowGap := ifCompact(2, 3)
 	hints := []string{
 		"Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all",
 		"Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates",
 	}
 	shownHints := hints[ifCompact(1, 0):]
 	footerHeight := len(shownHints) + 1
-	var providerLines []string
+	var providerLines []chat.Line
+	var providerMap []*int
+	var providerKeys []*string
 	if dialog.report != nil && dialog.report.Error == nil {
-		providerLines = providerTotals(dashboard, &dialog.report.Report, inner.Dx())
+		providerLines, providerMap, providerKeys = providerRows(dashboard, dialog, &dialog.report.Report, inner.Dx())
 	}
-	// Keep the chart and at least one selectable detail row on short
-	// screens.
-	providerHeight := min(len(providerLines), max(inner.Dy()-(headerHeight+barRows+rowGap+footerHeight+1), 0))
-	if len(providerLines) > providerHeight && providerHeight > 0 {
-		explanation := providerLines[len(providerLines)-1]
-		visible := max(providerHeight-2, 0)
-		hidden := len(providerLines) - 1 - visible
-		providerLines = providerLines[:visible]
-		providerLines = append(providerLines, fmt.Sprintf("… %d more provider rows (enlarge terminal)", hidden))
-		if providerHeight > 1 {
-			providerLines = append(providerLines, explanation)
+	baseSummaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+1), 0)
+	minPaceRows := min(len(providerLines), 2)
+	sectionGap := 0
+	if !compact && baseSummaryBudget >= minPaceRows+2 {
+		sectionGap = 1
+	}
+	summaryBudget := max(baseSummaryBudget-2*sectionGap, 0)
+	providerHeight := min(len(providerLines), summaryBudget)
+	chartY := inner.Min.Y + headerHeight - 1
+	changesY := chartY + barRows + rowGap
+	totalY := changesY + changesHeight
+	providerY := totalY + 1 + sectionGap
+	providerCount := len(providerKeys)
+	dialog.providerKeys = providerKeys
+	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+2), dialog, barRows, form)
+	if changesHeight > 0 {
+		frame.RenderWidget(
+			chat.NewParagraph(chat.RawText("Role changes on timeline")).WithStyle(chat.Title(false)),
+			uv.Rect(inner.Min.X, changesY, inner.Dx(), 1),
+		)
+		lines := make([]chat.Line, 0, len(changes))
+		rowMap := make([]*int, 0, len(changes))
+		for index, change := range changes {
+			local := time.UnixMilli(change.ChangedAtMs).In(displayZone())
+			lines = append(lines, chat.RawLine(fmt.Sprintf("%c %s  %s", changeBadge(index), local.Format("15:04"), change.Summary)))
+			row := index
+			rowMap = append(rowMap, &row)
 		}
+		selected, _ := form.Selected(UsageControlChanges)
+		selected = min(selected, max(len(lines)-1, 0))
+		chat.ChoiceListRenderWithRows(
+			frame,
+			uv.Rect(inner.Min.X, changesY+1, inner.Dx(), changesHeight-1),
+			lines,
+			selected,
+			rowMap,
+			nil,
+			&form.Form,
+			UsageControlChanges,
+		)
 	}
-	chartY := inner.Min.Y + headerHeight + providerHeight
-	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText(strings.Join(providerLines, "\n"))),
-		uv.Rect(inner.Min.X, chartY-providerHeight, inner.Dx(), providerHeight),
-	)
-	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+1), dialog, barRows, form)
-	rowsY := chartY + barRows + rowGap
+	if providerHeight > 0 {
+		selected, _ := form.Selected(UsageControlProviders)
+		selected = min(selected, max(providerCount-1, 0))
+		chat.ChoiceListRenderWithRows(
+			frame,
+			uv.Rect(inner.Min.X, providerY, inner.Dx(), providerHeight),
+			providerLines,
+			selected,
+			providerMap,
+			nil,
+			&form.Form,
+			UsageControlProviders,
+		)
+	}
+	rowsY := totalY + 1
+	if providerHeight > 0 {
+		rowsY = providerY + providerHeight + sectionGap
+	}
 	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
 	switch {
 	case dialog.report == nil:
@@ -566,8 +1690,27 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(fmt.Sprintf("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
-			uv.Rect(inner.Min.X, inner.Min.Y+headerHeight-1, inner.Dx(), 1),
+			uv.Rect(inner.Min.X, totalY, inner.Dx(), 1),
 		)
+		if len(report.Sessions) == 0 {
+			frame.RenderWidget(
+				chat.NewParagraph(chat.RawText("No sessions match these filters.")).WithStyle(chat.Muted()),
+				rowsArea,
+			)
+			break
+		}
+		table := sessionTableFor(inner.Dx(), report.Sessions)
+		// The column header is pinned above the list; only the session and
+		// model rows scroll under it. A one-row area keeps the row and drops
+		// the header.
+		listArea := rowsArea
+		if rowsArea.Dy() >= 2 {
+			frame.RenderWidget(
+				chat.NewParagraph(chat.TextFrom(tableHeader(&table))),
+				uv.Rect(rowsArea.Min.X, rowsArea.Min.Y, rowsArea.Dx(), 1),
+			)
+			listArea = uv.Rect(rowsArea.Min.X, rowsArea.Min.Y+1, rowsArea.Dx(), rowsArea.Dy()-1)
+		}
 		var lines []chat.Line
 		var rowMap []*int
 		dialog.rowKeys = dialog.rowKeys[:0]
@@ -581,97 +1724,90 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			rowMap = append(rowMap, &index)
 			dialog.rowKeys = append(dialog.rowKeys, *key)
 		}
-		modelName := func(model *string) string {
-			if model == nil {
-				return "Unknown model"
-			}
-			return *model
-		}
-		usageModel := func(model *string) (string, bool) {
-			if model == nil {
-				return "", false
-			}
-			return *model, true
-		}
-		if len(report.Sessions) > 0 {
-			for _, agents := range report.AgentUsage {
-				rolePartial := partial
-				for _, model := range agents.Models {
-					if model.UnreportedTurns > 0 {
-						rolePartial = true
-						break
-					}
-				}
-				pushRow(
-					chat.StyledLine(fmt.Sprintf("%s  %s", agents.Role.Label(), dollars(agents.CostUsdTicks, rolePartial)), chat.Title(false)),
-					&UsageRow{kind: usageRowRole, role: agents.Role},
-				)
-				for _, model := range agents.Models {
-					cost := dollars(model.CostUsdTicks, partial || model.UnreportedTurns > 0)
-					detail := cost
-					if model.UnreportedTurns > 0 {
-						detail = fmt.Sprintf("%s · %d %s unreported", cost, model.UnreportedTurns, usageTurnNoun(model.UnreportedTurns))
-					}
-					name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+4), 0), TruncatePlain)
-					modelID, hasModel := usageModel(model.Model)
-					pushRow(
-						chat.RawLine(fmt.Sprintf("  %s  %s", name, detail)),
-						&UsageRow{kind: usageRowModelTotal, role: agents.Role, model: modelID, hasModel: hasModel},
-					)
-				}
-				pushRow(chat.Line{}, nil)
-			}
-		}
 		for index := range report.Sessions {
 			session := &report.Sessions[index]
-			cost := dollars(session.CostUsdTicks, session.IsPartial())
+			coverage := fmt.Sprintf("%d sub · %d/%d",
+				session.SubagentCount,
+				session.Coverage.FullTurnReports,
+				session.Coverage.RecordedTurns)
+			if session.Coverage.UnfinishedTurns > 0 {
+				coverage += fmt.Sprintf(" +%d", session.Coverage.UnfinishedTurns)
+			}
+			_, expanded := dialog.expandedSessions[session.SessionID]
+			disclosure := "▸"
+			switch {
+			case len(session.Models) == 0:
+				disclosure = " "
+			case expanded:
+				disclosure = "▾"
+			}
+			title := disclosure + " " + session.Title
+			if table.profile == nil {
+				title += fmt.Sprintf(" [%s]", session.Profile)
+			}
 			if session.Suspended {
-				cost += " · suspended"
+				title += " [suspended]"
 			}
-			name := fmt.Sprintf("%s  [%s]", session.Title, session.Profile)
-			name = truncateToCells(name, max(inner.Dx()-(len(cost)+2), 0), TruncateSummary)
-			pushRow(
-				chat.LineFrom(chat.StyledSpan(name, chat.Title(false)), chat.RawSpan("  "+cost)),
-				&UsageRow{kind: usageRowSession, sessionID: session.SessionID},
-			)
-			for _, model := range session.Models {
-				unreported := model.UnreportedTurns
-				total, hasTotal := model.Totals["total_tokens"]
-				var tokens string
-				switch {
-				case hasTotal && unreported == 0:
-					tokens = fmt.Sprintf("%d tokens", total.Tokens)
-				case hasTotal:
-					tokens = fmt.Sprintf("%d tokens · %d %s unreported", total.Tokens, unreported, usageTurnNoun(unreported))
-				case unreported == 0:
-					tokens = "tokens unknown"
-				default:
-					tokens = fmt.Sprintf("%d %s unreported", unreported, usageTurnNoun(unreported))
+			if table.coverage == nil {
+				title += " · " + coverage
+			}
+			title = tableCell(title, table.session, false, TruncatePlain)
+			// The title carries the suspended marker; when truncation cut it
+			// off, the coverage column keeps it visible.
+			if session.Suspended && table.coverage != nil &&
+				!strings.HasSuffix(strings.TrimRightFunc(title, unicode.IsSpace), "[suspended]") {
+				coverage += " · susp"
+			}
+			pushRow(tableLine(&table, tableRow{
+				name:      title,
+				nameStyle: chat.Title(false),
+				restStyle: chat.Style{},
+				profile:   session.Profile,
+				est:       dollars(session.CostUsdTicks, session.IsPartial()),
+				tokens:    sessionTokens(session),
+				coverage:  coverage,
+			}), &UsageRow{kind: usageRowSession, sessionID: session.SessionID})
+			for modelIndex, model := range session.Models {
+				if !expanded {
+					break
 				}
-				detail := fmt.Sprintf("%s  %s", dollars(model.CostUsdTicks, unreported > 0), tokens)
-				name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+6), 0), TruncatePlain)
-				modelID, hasModel := usageModel(model.Model)
-				pushRow(
-					chat.RawLine(fmt.Sprintf("    %s  %s", name, detail)),
-					&UsageRow{kind: usageRowModel, sessionID: session.SessionID, model: modelID, hasModel: hasModel},
-				)
+				branch := "  ├─ "
+				if modelIndex+1 == len(session.Models) {
+					branch = "  └─ "
+				}
+				name := "Unknown model"
+				if model.Model != nil {
+					name = *model.Model
+				}
+				tokens := "—"
+				if counter, ok := model.Totals["total_tokens"]; ok {
+					tokens = formatTokens(counter.Tokens)
+				}
+				unreported := ""
+				if model.UnreportedTurns > 0 {
+					unreported = fmt.Sprintf("%d unreported", model.UnreportedTurns)
+				}
+				name = branch + name
+				if table.tokens == nil && tokens != "—" {
+					name += fmt.Sprintf(" · %s tok", tokens)
+				}
+				if table.coverage == nil && unreported != "" {
+					name += " · " + unreported
+				}
+				key := UsageRow{kind: usageRowModel, sessionID: session.SessionID}
+				if model.Model != nil {
+					key.model, key.hasModel = *model.Model, true
+				}
+				pushRow(tableLine(&table, tableRow{
+					name:      name,
+					nameStyle: chat.Muted(),
+					restStyle: chat.Style{},
+					profile:   "",
+					est:       dollars(model.CostUsdTicks, model.UnreportedTurns > 0),
+					tokens:    tokens,
+					coverage:  unreported,
+				}), &key)
 			}
-			coverage := &session.Coverage
-			unfinished := ""
-			if coverage.UnfinishedTurns > 0 {
-				unfinished = fmt.Sprintf(" · %d unfinished", coverage.UnfinishedTurns)
-			}
-			pushRow(
-				chat.StyledLine(fmt.Sprintf(
-					"    %d sub-agents · %d/%d turns reported%s",
-					session.SubagentCount,
-					coverage.FullTurnReports,
-					coverage.RecordedTurns,
-					unfinished,
-				), chat.Muted()),
-				&UsageRow{kind: usageRowCoverage, sessionID: session.SessionID},
-			)
-			pushRow(chat.Line{}, nil)
 		}
 		selected := -1
 		if dialog.selectedKey != nil {
@@ -686,13 +1822,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			key := dialog.rowKeys[selected]
 			dialog.selectedKey = &key
 		}
-		chat.ChoiceListRenderWithRows(frame, rowsArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
-		if len(lines) == 0 {
-			frame.RenderWidget(
-				chat.NewParagraph(chat.RawText("No sessions match these filters.")).WithStyle(chat.Muted()),
-				rowsArea,
-			)
-		}
+		chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
 	}
 	for row := range shownHints {
 		hint := shownHints[len(shownHints)-1-row]
@@ -764,6 +1894,16 @@ func axisLabel(dollars float64) string {
 	return "$" + strings.TrimRight(strings.TrimRight(text, "0"), ".")
 }
 
+// changeBadge is the circled number that marks a role change on the
+// timeline and in its list.
+func changeBadge(index int) rune {
+	badges := []rune{'①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'}
+	if index < len(badges) {
+		return badges[index]
+	}
+	return '*'
+}
+
 // renderHourChart draws one bar per hour in the report, tallest at the axis
 // top. Each is a column of the Hours control, so a click or arrow selects
 // that hour.
@@ -788,8 +1928,12 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 	hidden := len(dialog.hours) - shown
 	dialog.hiddenHours = hidden
 	hours := dialog.hours[hidden:]
+	highlighted := dialog.hourDragPreview
+	if highlighted == nil {
+		highlighted = dialog.query.HourStartsMs
+	}
 	selected := func(hour core.HourlyUsage) bool {
-		return dialog.query.HourStartsMs != nil && slices.Contains(*dialog.query.HourStartsMs, hour.StartMs)
+		return highlighted != nil && slices.Contains(*highlighted, hour.StartMs)
 	}
 	cursor := -1
 	if dialog.hourCursor != nil {
@@ -855,6 +1999,28 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		}
 		lines = append(lines, chat.LineFrom(spans...))
 	}
+	var changes []core.RoleAssignmentChange
+	if dialog.report != nil && dialog.report.Error == nil {
+		changes = dialog.report.Report.RoleChanges
+	}
+	axisRow := []chat.Span{chat.RawSpan(strings.Repeat(" ", gutter))}
+	for _, hour := range hours {
+		var marker strings.Builder
+		for index, change := range changes {
+			if core.HourStartMs(change.ChangedAtMs) == hour.StartMs {
+				fmt.Fprintf(&marker, "▲%c", changeBadge(index))
+			}
+		}
+		text := truncateToCells(marker.String(), pitch, TruncatePlain)
+		remaining := max(pitch-chat.RawLine(text).Width(), 0)
+		axisRow = append(axisRow, chat.StyledSpan(text, chat.Style{}.Foreground(chat.PinColor(5))))
+		rule, style := "─", chat.Muted()
+		if selected(hour) {
+			rule, style = "━", chat.ActiveControl()
+		}
+		axisRow = append(axisRow, chat.StyledSpan(strings.Repeat(rule, remaining), style))
+	}
+	lines = append(lines, chat.LineFrom(axisRow...))
 	// A two-digit hour needs two cells; with one-cell bars, label every
 	// other bar.
 	stride := 1
@@ -882,6 +2048,8 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		start := area.Min.X + gutter + index*pitch
 		columns[index] = [2]int{start, start + pitch}
 	}
+	dialog.hourGeometry = uv.Rect(area.Min.X+gutter, area.Min.Y, shown*pitch, barRows)
+	dialog.hourPitch = pitch
 	form.RegisterColumns(
 		UsageControlHours,
 		uv.Rect(area.Min.X+gutter, area.Min.Y, shown*pitch, area.Dy()),
@@ -889,12 +2057,4 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		columns,
 		shown > 0,
 	)
-}
-
-// usageTurnNoun is "turn" for one unreported turn and "turns" otherwise.
-func usageTurnNoun(count uint64) string {
-	if count == 1 {
-		return "turn"
-	}
-	return "turns"
 }

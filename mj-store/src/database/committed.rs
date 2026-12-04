@@ -797,22 +797,29 @@ mod tests {
         save_session_to(&path, &super::super::tests::session("mirror", "project")).unwrap();
         let owner = start_database_writer_at(&path, false).unwrap();
         assert!(
-            !owner.writer.committed_state().unwrap().state.sessions["mirror"].has_published_mirror
+            owner.writer.committed_state().unwrap().state.sessions["mirror"]
+                .published_mirror_at_ms
+                .is_none()
         );
         owner
             .writer
             .execute("publish mirror", |connection| {
                 connection.execute(
-                    "INSERT INTO session_mirrors VALUES ('mirror', 1, 1, 'now', 'build', '{}')",
+                    "INSERT INTO session_mirrors VALUES ('mirror', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')",
                     [],
                 )?;
                 Ok(())
             })
             .unwrap();
-        assert!(
-            owner.writer.committed_state().unwrap().state.sessions["mirror"].has_published_mirror
+        assert_eq!(
+            owner.writer.committed_state().unwrap().state.sessions["mirror"].published_mirror_at_ms,
+            Some(1_767_225_600_000)
         );
-        assert!(load_state_from(&path).unwrap().sessions["mirror"].has_published_mirror);
+        assert!(
+            load_state_from(&path).unwrap().sessions["mirror"]
+                .published_mirror_at_ms
+                .is_some()
+        );
         owner
             .writer
             .execute("remove mirror", |connection| {
@@ -821,7 +828,9 @@ mod tests {
             })
             .unwrap();
         assert!(
-            !owner.writer.committed_state().unwrap().state.sessions["mirror"].has_published_mirror
+            owner.writer.committed_state().unwrap().state.sessions["mirror"]
+                .published_mirror_at_ms
+                .is_none()
         );
         owner.shutdown().unwrap();
     }

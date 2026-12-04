@@ -28,7 +28,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/mail"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -280,8 +279,8 @@ func parseRetryAfter(value string, now time.Time) *time.Duration {
 			return &wait
 		}
 	}
-	at, err := mail.ParseDate(value)
-	if err != nil {
+	at, ok := core.ParseChronoRFC2822(value)
+	if !ok {
 		return nil
 	}
 	wait := at.Sub(now)
@@ -385,7 +384,7 @@ type museLogin struct {
 }
 
 func (l *museLogin) refreshDue(now int64) bool {
-	return l.expiresAt != nil && quotaSaturatingSubInt64(*l.expiresAt, now) < int64(refreshAhead/time.Second)
+	return l.expiresAt != nil && core.SaturatingSubInt64(*l.expiresAt, now) < int64(refreshAhead/time.Second)
 }
 
 // freshAccessToken hands back an access token to query with, refreshing the
@@ -533,7 +532,7 @@ func saveLogin(home string, document any, grant *tokenGrant, now int64) error {
 		meta.Set("refresh_token", *grant.refreshToken)
 	}
 	if grant.expiresIn != nil {
-		meta.Set("expires_at", museSaturatingAddInt64(now, *grant.expiresIn))
+		meta.Set("expires_at", core.SaturatingAddInt64(now, *grant.expiresIn))
 	} else {
 		// A stale expiry would ask for a refresh on every poll. serde_json's
 		// order-preserving map removes by swapping in the last member.
@@ -567,18 +566,6 @@ func museMarshalPretty(value any) ([]byte, error) {
 		return nil, err
 	}
 	return pretty.Bytes(), nil
-}
-
-// museSaturatingAddInt64 is Rust's i64::saturating_add.
-func museSaturatingAddInt64(a, b int64) int64 {
-	sum := a + b
-	if b > 0 && sum < a {
-		return math.MaxInt64
-	}
-	if b < 0 && sum > a {
-		return math.MinInt64
-	}
-	return sum
 }
 
 func readLogin(ctx context.Context, home string) (museLogin, error) {

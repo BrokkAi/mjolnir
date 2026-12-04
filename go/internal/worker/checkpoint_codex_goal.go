@@ -248,7 +248,8 @@ func codexGoalOpen(path string, readOnly bool, immediate bool) (*sql.DB, error) 
 	if readOnly {
 		mode = "ro"
 	}
-	query := "mode=" + mode + "&_pragma=busy_timeout(5000)"
+	// Foreign keys are enforced, as Rust's bundled SQLite does.
+	query := "mode=" + mode + "&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	if immediate {
 		query += "&_txlock=immediate"
 	}

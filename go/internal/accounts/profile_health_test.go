@@ -3,6 +3,8 @@
 package accounts
 
 import (
+	"math"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +31,57 @@ func healthUntil(t *testing.T, health *ProfileHealth, profileID, model string, a
 		t.Fatalf("no mark on %s/%s", profileID, model)
 	}
 	return mark.Until
+}
+
+func TestRetryDelaysAndObserversApplyToFailedTurns(t *testing.T) {
+	now := healthEpoch(1_700_000_000)
+	d := healthDiagnostic("too many requests", nil, nil)
+	if fault, ok := ProfileFaultOf(&d); !ok || fault != ProfileFaultRateLimited {
+		t.Fatalf("fault = %v, %v", fault, ok)
+	}
+	seconds := uint64(123)
+	d.RetryAfterSeconds = &seconds
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(now.Add(123*time.Second)) {
+		t.Fatalf("reset = %v, %v", at, ok)
+	}
+	date := "Wed, 21 Oct 2026 07:28:00 GMT"
+	d.ResetAt = &date
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(time.Date(2026, time.October, 21, 7, 28, 0, 0, time.UTC)) {
+		t.Fatalf("reset = %v, %v", at, ok)
+	}
+	// Not in the Rust test: chrono reads RFC 2822's named zones as fixed
+	// offsets whatever the local zone is; EST is -0500 (review of batch 35).
+	eastern := "Wed, 21 Oct 2026 07:28:00 EST"
+	d.ResetAt = &eastern
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(time.Date(2026, time.October, 21, 12, 28, 0, 0, time.UTC)) {
+		t.Fatalf("reset = %v, %v", at, ok)
+	}
+	d.ResetAt = &date
+	d.Message = "server is busy"
+	if fault, ok := ProfileFaultOf(&d); !ok || fault != ProfileFaultProviderError {
+		t.Fatalf("fault = %v, %v", fault, ok)
+	}
+	var calls atomic.Int64
+	shared := ProfileHealthShared()
+	shared.Lock()
+	shared.Health.RegisterFaultObserver(func(id string, _ ProfileFault, _ uint64) bool {
+		if id != "observer-test-profile" {
+			return true
+		}
+		if !shared.TryLock() {
+			t.Error("the observer ran under the health lock")
+		} else {
+			shared.Unlock()
+		}
+		calls.Add(1)
+		return false
+	})
+	shared.Unlock()
+	ObserveSharedProfileHealth("observer-test-profile", "model", TurnHealthFailed{Fault: ProfileFaultRateLimited, Diagnostic: d}, now)
+	ObserveSharedProfileHealth("observer-test-profile", "model", TurnHealthFailed{Fault: ProfileFaultRateLimited, Diagnostic: d}, now)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d", got)
+	}
 }
 
 // The diagnostics are the ones codex-acp's `sessionFailure` produced in the
@@ -310,5 +363,23 @@ func TestRateLimitIgnoresStoredQuotaWindows(t *testing.T) {
 	health.Record("codex2", "sol", ProfileFaultRateLimited, &failure, now)
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {
 		t.Fatalf("until %v", until)
+	}
+
+	// Out-of-range Retry-After values (both calendar and TimeDelta bounds)
+	// must fall back to normal backoff without panicking under the lock.
+	for _, c := range []struct {
+		profile string
+		seconds uint64
+	}{
+		{"codex3", 10_000_000_000_000},
+		{"codex4", math.MaxInt64},
+	} {
+		hugeRetry := healthDiagnostic("429", nil, healthStatus(429))
+		huge := c.seconds
+		hugeRetry.RetryAfterSeconds = &huge
+		health.Record(c.profile, "sol", ProfileFaultRateLimited, &hugeRetry, now)
+		if until := healthUntil(t, health, c.profile, "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {
+			t.Fatalf("%s: huge retry until %v", c.profile, until)
+		}
 	}
 }

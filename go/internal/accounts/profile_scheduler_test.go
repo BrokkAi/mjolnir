@@ -281,7 +281,6 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 	ctx := SchedulingContext{
 		Placement:    PlacementChild,
 		Category:     schedulerText("subtle"),
-		Prefer:       []string{},
 		Telemetry:    &telemetry,
 		PowerRanking: ranking,
 		NowSeconds:   now,
@@ -332,11 +331,20 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 	if scores[0].item.ProfileID != "cheap" || scores[0].tier != 0 {
 		t.Fatalf("first = (%s, %d)", scores[0].item.ProfileID, scores[0].tier)
 	}
-	if scores[1].item.ProfileID != "pricey" || scores[1].tier != 1 {
+	if scores[1].item.ProfileID != "pricey" || scores[1].tier != 3 {
 		t.Fatalf("second = (%s, %d)", scores[1].item.ProfileID, scores[1].tier)
 	}
-	if tier := prepareScoredPools(schedulerCloneCandidates(candidates[:1]), &ctx)[0].tier; tier != 1 {
+	if tier := prepareScoredPools(schedulerCloneCandidates(candidates[:1]), &ctx)[0].tier; tier != 3 {
 		t.Fatalf("cheap alone: tier %d", tier)
+	}
+}
+
+func TestCalibrationWeightsCheapAndExpensiveSamplesEqually(t *testing.T) {
+	cheap := store.CellCostObservation{TotalAPIUsd: 45.6, SampleCount: 100}
+	expensive := store.CellCostObservation{TotalAPIUsd: 97.0, SampleCount: 2}
+	scale := calibratedPriorScale(1.0, []priorCell{{bench: 0.456, observation: &cheap}, {bench: 24.25, observation: &expensive}})
+	if !(math.Abs(scale-104.0/102.0) < 1e-10) {
+		t.Fatalf("scale = %v", scale)
 	}
 }
 
@@ -379,7 +387,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 	for index, candidate := range candidates {
 		benchmarks[index] = schedulerValue(t, benchmarkTaskUsd(schedulerLookup(t, ranking, candidate)))
 	}
-	scale := (1.41 + 16.0) / (benchmarks[0] + benchmarks[1])
+	scale := (1.41/benchmarks[0] + 16.0/benchmarks[1]) / 2.0
 	expected := []float64{
 		(3.0*scale*benchmarks[0] + 141.0) / 103.0,
 		(3.0*scale*benchmarks[1] + 1600.0) / 103.0,
@@ -388,7 +396,6 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		return prepareScoredPools(schedulerCloneCandidates(candidates), &SchedulingContext{
 			Placement:    PlacementChild,
 			Category:     schedulerText("subtle"),
-			Prefer:       []string{},
 			Telemetry:    &telemetry,
 			PowerRanking: powerRanking,
 			NowSeconds:   now,
@@ -417,7 +424,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		fallbackLookups[index] = schedulerLookup(t, &rankingWithoutBudgets, candidate)
 		apiBenchmarks[index] = 200.0 / schedulerValue(t, fallbackLookups[index].TasksPer200API)
 	}
-	fallbackScale := (1.41 + 16.0) / (apiBenchmarks[0] + apiBenchmarks[1])
+	fallbackScale := (1.41/apiBenchmarks[0] + 16.0/apiBenchmarks[1]) / 2.0
 	for index, observedMean := range []float64{1.41, 16.0} {
 		prior := fallbackScale * apiBenchmarks[index]
 		estimate := (3.0*prior + 100.0*observedMean) / 103.0
@@ -444,9 +451,9 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		placement    bool
 		expectedTier uint8
 	}{
-		{0.99 * expected[1], false, 1},
+		{0.99 * expected[1], false, 3},
 		{1.01 * expected[1], false, 0},
-		{1.99 * expected[1], true, 1},
+		{1.99 * expected[1], true, 3},
 		{2.01 * expected[1], true, 0},
 	} {
 		ratio := 0.10 * kimiBudget / c.headroomUsd
@@ -478,7 +485,7 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		headroomUsd  float64
 		expectedTier uint8
 	}{
-		{expected[0] + crossCategoryUsd - 0.01, 1},
+		{expected[0] + crossCategoryUsd - 0.01, 3},
 		{expected[0] + crossCategoryUsd + 0.01, 0},
 	} {
 		ratio := 0.10 * solBudget / c.headroomUsd
@@ -527,6 +534,7 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	// and 30 burst `subtle` placements since then.
 	telemetry.Windows[NewWindowKey("codex-hot", "id-codex-hot", WindowKindLong, nil)] = WindowTelemetry{
 		Trailing60mPctPerHour: 1.0,
+		HasTrailingInterval:   true,
 		SecondToLastCleanTs:   schedulerI64(now - 600),
 	}
 	burst := []RecentPlacement{}
@@ -554,6 +562,156 @@ func TestBurstPlacementsOnStaleReadingTripRunwayGateAndDivertToPeer(t *testing.T
 	}
 }
 
+func TestElapsedResetExcludesPriorPlacementsAndRetainsBurstAcrossStaleWindow(t *testing.T) {
+	now := int64(1_000_000)
+	reset := now - 300
+	window := weekWindow(0, reset)
+	window.Label = "5h"
+	window.DurationSeconds = schedulerI64(5 * 3600)
+	eval := evaluateApplyingWindows([]client.QuotaWindow{window}, "gpt-6.1-sol", now)
+	if eval[0].cycleStart == nil || *eval[0].cycleStart != reset {
+		t.Fatalf("cycle start = %v", eval[0].cycleStart)
+	}
+	if !(math.Abs(eval[0].tLeftHours-(5.0-300.0/3600.0)) < 1e-9) {
+		t.Fatalf("t_left_hours = %v", eval[0].tLeftHours)
+	}
+	ranking := PowerRankingSnapshotBaseline()
+	ratio := 1.0
+	telemetry := QuotaTelemetrySnapshot{
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("codex", "id-codex", WindowKindShort5h, nil): {
+				FiveHourToWeeklyRatio: &ratio,
+				SecondToLastCleanTs:   schedulerI64(reset - 100),
+			},
+		},
+		RecentPlacements: map[string][]RecentPlacement{},
+	}
+	placement := func(ts int64) RecentPlacement {
+		return RecentPlacement{Category: "subtle", CreatedAtEpochSeconds: ts}
+	}
+	placements := func(ts int64) []RecentPlacement {
+		burst := make([]RecentPlacement, 500)
+		for index := range burst {
+			burst[index] = placement(ts)
+		}
+		return burst
+	}
+	telemetry.RecentPlacements["codex"] = placements(reset - 1)
+	candidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{window}, nil, false)
+	tier := func(candidate *ScheduledCandidate, telemetry *QuotaTelemetrySnapshot) uint8 {
+		return prepareScoredPools(schedulerCloneCandidates([]*ScheduledCandidate{candidate}), &SchedulingContext{
+			Placement:    PlacementChild,
+			Category:     schedulerText("subtle"),
+			Telemetry:    telemetry,
+			PowerRanking: ranking,
+			NowSeconds:   now,
+		})[0].tier
+	}
+	if got := tier(candidate, &telemetry); got != 0 {
+		t.Fatalf("tier before the reset-second burst = %d", got)
+	}
+	telemetry.RecentPlacements["codex"] = append(telemetry.RecentPlacements["codex"], placements(reset)...)
+	if got := tier(candidate, &telemetry); got != 3 {
+		t.Fatalf("tier after the reset-second burst = %d", got)
+	}
+	paid := schedulerCloneCandidates([]*ScheduledCandidate{candidate})[0]
+	paid.ProfileID = "paid"
+	paid.Quota = CandidateQuota{Kind: CandidateQuotaUsagePriced}
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	candidates := schedulerCloneCandidates([]*ScheduledCandidate{candidate, paid})
+	decision := OrderScheduledCandidatesByDrawWithDecision(&candidates, []float64{0.1, 1.0}, &ctx)
+	if decision == nil {
+		t.Fatal("no decision")
+	}
+	if candidates[0].ProfileID != "paid" {
+		t.Fatalf("%v", scheduledIDs(candidates))
+	}
+	if decision.BindingWindow == nil || *decision.BindingWindow != WindowKindShort5h {
+		t.Fatalf("binding window = %v", decision.BindingWindow)
+	}
+
+	// When probes fail for longer than one full 5h window, never
+	// extrapolate an unobserved reset that would discard placements made
+	// shortly before the invented boundary.
+	staleReset := now - 5*3600 - 300
+	staleWindow := weekWindow(0, staleReset)
+	staleWindow.Label = "5h"
+	staleWindow.DurationSeconds = schedulerI64(5 * 3600)
+	staleEval := evaluateApplyingWindows([]client.QuotaWindow{staleWindow}, "gpt-6.1-sol", now)
+	if staleEval[0].cycleStart == nil || *staleEval[0].cycleStart != staleReset {
+		t.Fatalf("stale cycle start = %v", staleEval[0].cycleStart)
+	}
+	if !(math.Abs(staleEval[0].tLeftHours-5.0) < 1e-9) {
+		t.Fatalf("stale t_left_hours = %v", staleEval[0].tLeftHours)
+	}
+	staleTelemetry := QuotaTelemetrySnapshot{
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("codex", "id-codex", WindowKindShort5h, nil): {
+				FiveHourToWeeklyRatio: &ratio,
+				SecondToLastCleanTs:   nil,
+			},
+		},
+		// Placed 10m ago (before an extrapolated staleReset + 5h = now -
+		// 300).
+		RecentPlacements: map[string][]RecentPlacement{"codex": placements(now - 600)},
+	}
+	staleCandidate := scheduledSub("codex", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{staleWindow}, nil, false)
+	if got := tier(staleCandidate, &staleTelemetry); got != 3 {
+		t.Fatalf("stale tier = %d", got)
+	}
+}
+
+func TestPaidSpillReportsFailing5hWindowInsteadOfLowerSafeWeeklyWindow(t *testing.T) {
+	now := int64(1_000_000)
+	ranking := PowerRankingSnapshotBaseline()
+	telemetry := QuotaTelemetrySnapshot{
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("sub", "id-sub", WindowKindShort5h, nil): {Trailing60mPctPerHour: 120.0},
+		},
+	}
+	fiveHour := client.QuotaWindow{
+		Label:                "5h",
+		RemainingPercent:     schedulerU8(60),
+		ResetsAtEpochSeconds: schedulerI64(now + 4*3600),
+		DurationSeconds:      schedulerI64(5 * 3600),
+	}
+	weekly := weekWindow(20, now+5*86_400)
+	sub := scheduledSub("sub", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{fiveHour, weekly}, nil, false)
+	paid := schedulerCloneCandidates([]*ScheduledCandidate{sub})[0]
+	paid.ProfileID = "dsf"
+	paid.Quota = CandidateQuota{Kind: CandidateQuotaUsagePriced}
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	candidates := []*ScheduledCandidate{sub, paid}
+	decision := OrderScheduledCandidatesByDrawWithDecision(&candidates, []float64{0.5, 0.5}, &ctx)
+	if decision == nil {
+		t.Fatal("no decision")
+	}
+	if decision.ChosenProfile != "dsf" {
+		t.Fatalf("chosen = %s", decision.ChosenProfile)
+	}
+	if decision.BindingProfile == nil || *decision.BindingProfile != "sub" {
+		t.Fatalf("binding profile = %v", decision.BindingProfile)
+	}
+	if decision.BindingWindow == nil || *decision.BindingWindow != WindowKindShort5h {
+		t.Fatalf("binding window = %v", decision.BindingWindow)
+	}
+	if decision.BindingRemainingPct == nil || *decision.BindingRemainingPct != 60.0 {
+		t.Fatalf("binding remaining = %v", decision.BindingRemainingPct)
+	}
+}
+
 func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 	now := int64(1_000_000)
 	float := func(value float64) *float64 { return &value }
@@ -565,7 +723,7 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 				Model:           "cheap-model",
 				Effort:          schedulerText("high"),
 				TasksPer200Sub:  float(100.0),
-				TasksPer200API:  float(80.0),
+				TasksPer200API:  float(200.0 / 0.12),
 				PlanUsdPerMonth: float(200.0),
 				Basis:           "test",
 			},
@@ -574,7 +732,7 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 				Model:           "expensive-model",
 				Effort:          schedulerText("high"),
 				TasksPer200Sub:  float(20.0),
-				TasksPer200API:  float(10.0),
+				TasksPer200API:  float(200.0 / 15.0),
 				PlanUsdPerMonth: float(200.0),
 				Basis:           "test",
 			},
@@ -606,9 +764,61 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 		scheduledSub("paid-small", core.HarnessKindClaude, "expensive-model", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(0, now+3600)}, client.NewPaidCreditsLimited(5.0), true),
 		scheduledSub("paid-large", core.HarnessKindClaude, "cheap-model", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{weekWindow(0, now+3600)}, client.NewPaidCreditsLimited(50.0), true),
 	}
+	for _, units := range [][]float64{
+		{schedulerMinPositive, 1.0, 1.0, 1.0},
+		{1.0, 1.0, schedulerMinPositive, 1.0},
+		{1.0, 1.0, 1.0, 1.0},
+	} {
+		drawn := schedulerCloneCandidates(candidates)
+		OrderScheduledCandidatesByDraw(&drawn, units, &ctx)
+		ids := scheduledIDs(drawn)
+		cheap, small := slices.Index(ids, "api-cheap"), slices.Index(ids, "paid-small")
+		if cheap < 0 || small < 0 || cheap >= small {
+			t.Fatalf("units %v: %v", units, ids)
+		}
+	}
 	RankScheduledCandidates(&candidates, &ctx)
-	if ids := scheduledIDs(candidates); !slices.Equal(ids, []string{"paid-large", "paid-small", "api-cheap", "api-expensive"}) {
+	if ids := scheduledIDs(candidates); !slices.Equal(ids, []string{"paid-large", "api-cheap", "paid-small", "api-expensive"}) {
 		t.Fatalf("%v", ids)
+	}
+	unknown := schedulerCloneCandidates(candidates[:1])[0]
+	unknown.ProfileID = "unknown"
+	unknown.Quota = CandidateQuota{Kind: CandidateQuotaUnknown}
+	candidates = append(candidates, unknown)
+	OrderScheduledCandidatesByDraw(&candidates, []float64{1.0, 1.0, 1.0, 1.0, 1.0}, &ctx)
+	if candidates[0].ProfileID != "unknown" {
+		t.Fatalf("%v", scheduledIDs(candidates))
+	}
+
+	// The same paid profile offering two models where live cost
+	// observations reverse benchmark throughput must keep the empirically
+	// cheaper model.
+	learnedTelemetry := QuotaTelemetrySnapshot{
+		CellCosts: map[store.CellCostKey]store.CellCostObservation{
+			{Category: "subtle", Model: "cheap-model", Effort: "high", HasEffort: true}:     {TotalAPIUsd: 500.0 * 2.0, SampleCount: 500},
+			{Category: "subtle", Model: "expensive-model", Effort: "high", HasEffort: true}: {TotalAPIUsd: 500.0 * 0.05, SampleCount: 500},
+		},
+	}
+	learnedCtx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &learnedTelemetry,
+		PowerRanking: &ranking,
+		NowSeconds:   now,
+	}
+	paidEntry := func(model string) *ScheduledCandidate {
+		return &ScheduledCandidate{
+			ProfileID: "dsh",
+			Harness:   core.HarnessKindDsh,
+			Model:     model,
+			Effort:    schedulerText("high"),
+			Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
+		}
+	}
+	sameProfile := []*ScheduledCandidate{paidEntry("cheap-model"), paidEntry("expensive-model")}
+	OrderScheduledCandidatesByDraw(&sameProfile, []float64{0.5, 0.5}, &learnedCtx)
+	if len(sameProfile) != 1 || sameProfile[0].Model != "expensive-model" {
+		t.Fatalf("same paid profile = %+v", sameProfile)
 	}
 }
 

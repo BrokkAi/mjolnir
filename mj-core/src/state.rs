@@ -1843,12 +1843,23 @@ pub struct SessionRecord {
     pub checkpoint: Option<Box<CheckpointMetadata>>,
     /// Committed mirror publication, loaded from the store and never persisted in session JSON.
     #[serde(skip)]
-    pub has_published_mirror: bool,
+    pub published_mirror_at_ms: Option<i64>,
 }
 
 impl SessionRecord {
     pub fn has_recovery_copy(&self) -> bool {
-        self.checkpoint.is_some() || self.has_published_mirror
+        self.checkpoint.is_some() || self.published_mirror_at_ms.is_some()
+    }
+
+    /// Time of the newest recovery copy, the published mirror generation or
+    /// the legacy archive, whichever is later; Resume selects the same one.
+    pub fn latest_recovery_copy_at_ms(&self) -> Option<i64> {
+        let archive = self.checkpoint.as_ref().and_then(|checkpoint| {
+            chrono::DateTime::parse_from_rfc3339(&checkpoint.created_at)
+                .ok()
+                .map(|created| created.timestamp_millis())
+        });
+        self.published_mirror_at_ms.max(archive)
     }
 }
 

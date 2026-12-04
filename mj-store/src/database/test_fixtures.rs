@@ -135,7 +135,7 @@ pub fn retire_test_harness(session_id: &str) -> Result<()> {
 
 pub fn checkpoint_test_session(session_id: &str) -> SessionRecord {
     SessionRecord {
-        has_published_mirror: false,
+        published_mirror_at_ms: None,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

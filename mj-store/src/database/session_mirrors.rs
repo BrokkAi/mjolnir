@@ -12,7 +12,11 @@ pub struct SessionMirrorRecord {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PublishOutcome {
-    Published { replaced_build_dir: Option<String> },
+    Published {
+        replaced_build_dir: Option<String>,
+        generation: i64,
+        published_at_ms: i64,
+    },
     Stale,
 }
 
@@ -57,10 +61,16 @@ fn publish_with(
     if previous.as_ref().is_some_and(|(old, _)| *old >= generation) {
         return Ok(PublishOutcome::Stale);
     }
-    tx.execute("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation", params![session_id, generation, capture_ordinal, Utc::now().to_rfc3339(), build_dir, manifest_json])?;
+    let published_at_ms = Utc::now().timestamp_millis();
+    let published_at = chrono::DateTime::from_timestamp_millis(published_at_ms)
+        .context("mirror publication timestamp out of range")?
+        .to_rfc3339();
+    tx.execute("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation", params![session_id, generation, capture_ordinal, published_at, build_dir, manifest_json])?;
     tx.commit()?;
     Ok(PublishOutcome::Published {
         replaced_build_dir: previous.map(|(_, dir)| dir),
+        generation,
+        published_at_ms,
     })
 }
 
@@ -113,21 +123,37 @@ mod tests {
         let session = super::super::tests::session("mirror", "project");
         super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
         let mut connection = open(&path).unwrap();
+        let first = publish_with(&mut connection, "mirror", 1, 2, "first", "{}").unwrap();
+        let PublishOutcome::Published {
+            replaced_build_dir,
+            generation,
+            published_at_ms,
+        } = first
+        else {
+            panic!("first publication was stale");
+        };
+        assert_eq!(replaced_build_dir, None);
+        assert_eq!(generation, 1);
+        let stored: String = connection
+            .query_row(
+                "SELECT published_at FROM session_mirrors WHERE session_id='mirror'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(
-            publish_with(&mut connection, "mirror", 1, 2, "first", "{}").unwrap(),
-            PublishOutcome::Published {
-                replaced_build_dir: None
-            }
+            chrono::DateTime::parse_from_rfc3339(&stored)
+                .unwrap()
+                .timestamp_millis(),
+            published_at_ms
         );
         assert_eq!(
             publish_with(&mut connection, "mirror", 1, 3, "stale", "{}").unwrap(),
             PublishOutcome::Stale
         );
-        assert_eq!(
-            publish_with(&mut connection, "mirror", 2, 4, "second", "{}").unwrap(),
-            PublishOutcome::Published {
-                replaced_build_dir: Some("first".into())
-            }
+        let second = publish_with(&mut connection, "mirror", 2, 4, "second", "{}").unwrap();
+        assert!(
+            matches!(second, PublishOutcome::Published { replaced_build_dir: Some(ref dir), generation: 2, .. } if dir == "first")
         );
         assert!(has_checkpoint_with(&connection, "mirror").unwrap());
         connection

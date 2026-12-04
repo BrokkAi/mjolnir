@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -69,9 +68,8 @@ func paneControlsRenderMenu(d *DashboardState, width, height int) (*uv.Buffer, [
 	return buffer, chat.BufferLines(buffer)
 }
 
-// Right-clicking a Quota profile row offers Refresh, Usage…, Prefer and
-// Clear; Clear is disabled while no preference is set.
-func TestQuotaRowRightClickOffersLoadBalancingPreferenceAndClear(t *testing.T) {
+// Right-clicking a Quota profile row offers Refresh and Usage….
+func TestQuotaRowRightClickOffersRefreshAndUsage(t *testing.T) {
 	d := dashboardWithSession(runningSession())
 	openAI := slices.IndexFunc(d.quotaRows(), func(row QuotaRow) bool {
 		return row == QuotaRow(QuotaRowProviderText{Provider: core.QuotaProviderOpenAI{}})
@@ -94,12 +92,7 @@ func TestQuotaRowRightClickOffersLoadBalancingPreferenceAndClear(t *testing.T) {
 	if action := d.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, at)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 		t.Fatalf("right click = %#v, want None", action)
 	}
-	if labels := paneControlsMenuLabels(t, d); !slices.Equal(labels, []string{
-		"Refresh",
-		"Usage…",
-		"Prefer codex-1 in load balancing",
-		"Clear load balancing preferences",
-	}) {
+	if labels := paneControlsMenuLabels(t, d); !slices.Equal(labels, []string{"Refresh", "Usage…"}) {
 		t.Fatalf("labels = %q", labels)
 	}
 	// Refresh probes just this profile.
@@ -121,39 +114,6 @@ func TestQuotaRowRightClickOffersLoadBalancingPreferenceAndClear(t *testing.T) {
 		t.Fatalf("usage profile = %v, want codex-1", usage.query.Profile)
 	}
 	d.CancelModal()
-	// Prefer runs from the row's menu.
-	d.beginQuotaRowMenu(profile, at)
-	d.handlePaneMenuEvent(key(tea.KeyDown))
-	d.handlePaneMenuEvent(key(tea.KeyDown))
-	want = DashboardActionPreferLoadBalancingProfile{ProfileID: "codex-1"}
-	if action := d.handlePaneMenuEvent(key(tea.KeyEnter)); !reflect.DeepEqual(action, want) {
-		t.Fatalf("Prefer = %#v, want %#v", action, want)
-	}
-	// With nothing preferred, Clear is disabled: clicking it keeps the menu.
-	d.beginQuotaRowMenu(profile, at)
-	_, rows := paneControlsRenderMenu(d, 140, 40)
-	clearY := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, "Clear load balancing preferences") })
-	if clearY < 0 {
-		t.Fatal("Clear row")
-	}
-	clearX := utf8.RuneCountInString(rows[clearY][:strings.Index(rows[clearY], "Clear")])
-	for _, kind := range []tea.MouseMsg{tea.MouseClickMsg{Button: tea.MouseLeft}, tea.MouseReleaseMsg{Button: tea.MouseLeft}} {
-		if action := d.handlePaneMenuEvent(mouseAt(kind, uv.Pos(clearX, clearY))); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
-			t.Fatalf("Clear with no preference set = %#v, want None", action)
-		}
-	}
-	if d.paneMenu == nil {
-		t.Fatal("the menu stayed open")
-	}
-	// With a preference set, Clear empties it.
-	d.config.Mut().Quota.Prefer = []string{"codex-1"}
-	d.beginQuotaRowMenu(profile, at)
-	for range 3 {
-		d.handlePaneMenuEvent(key(tea.KeyDown))
-	}
-	if action := d.handlePaneMenuEvent(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionClearLoadBalancingPreferences{})) {
-		t.Fatalf("Clear = %#v, want ClearLoadBalancingPreferences", action)
-	}
 }
 
 // Launch campaign finding D-10: the empty-pane chooser opens in the empty

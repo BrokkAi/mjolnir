@@ -4836,6 +4836,27 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
 			return err
 		}
 	}
+	// Revision 166 is compatible: additive sidecar tables are ignored by 165
+	// readers and writers; creation is O(1) DDL.
+	if version < 166 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS role_assignment_state (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS role_assignment_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, changed_at_ms INTEGER NOT NULL, summary TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_changes (changed_at_ms);
+            INSERT INTO schema_migrations(version, applied_at) VALUES (166, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version=166;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

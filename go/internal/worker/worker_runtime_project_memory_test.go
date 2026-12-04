@@ -489,8 +489,10 @@ func TestDeliveryVerifiesReplicaAfterAliasingWrites(t *testing.T) {
 	handout := memoryRecordHandout(t, &memory, canonical)
 	state := memoryRecordMust(core.ReadCanonicalState(canonical))(t)
 	incoming := memoryRecordClone(state.Tree)
-	incoming.Files["/Alias.md"] = "first"
-	incoming.Files["/alias.md"] = "second"
+	// Distinct names keep this simulated alias portable to
+	// case-insensitive filesystems.
+	incoming.Files["/dropped-alias.md"] = "first"
+	incoming.Files["/surviving-alias.md"] = "second"
 	if got := memoryRecordMust(core.CommitCanonical(canonical, &state, "other", &incoming, nil))(t); got != core.SwapOutcomeSwapped {
 		t.Fatalf("commit outcome = %v", got)
 	}
@@ -502,7 +504,7 @@ func TestDeliveryVerifiesReplicaAfterAliasingWrites(t *testing.T) {
 				return core.MemoryApplyResult{}, err
 			}
 			// Simulate a filesystem where both writes address the same file.
-			if err := os.Remove(filepath.Join(root, "Alias.md")); err != nil {
+			if err := os.Remove(filepath.Join(root, "dropped-alias.md")); err != nil {
 				return core.MemoryApplyResult{}, err
 			}
 			return result, nil
@@ -511,14 +513,14 @@ func TestDeliveryVerifiesReplicaAfterAliasingWrites(t *testing.T) {
 		t.Fatalf("outcome = %v", outcome)
 	}
 	record := memoryRecordMust(loadMemoryRecord(&memory))(t)
-	if _, ok := record.Base.Files["/Alias.md"]; ok {
+	if _, ok := record.Base.Files["/dropped-alias.md"]; ok {
 		t.Fatal("the base claims the aliased note")
 	}
-	if got := record.Base.Files["/alias.md"]; got != "second" {
-		t.Fatalf("alias.md = %q", got)
+	if got := record.Base.Files["/surviving-alias.md"]; got != "second" {
+		t.Fatalf("surviving-alias.md = %q", got)
 	}
 	next := memoryRecordHandout(t, &memory, canonical)
-	if _, ok := next.tree.Files["/Alias.md"]; ok {
+	if _, ok := next.tree.Files["/dropped-alias.md"]; ok {
 		t.Fatal("the replica holds the aliased note")
 	}
 	if merged := memoryRecordCommit(t, canonical, &next.base, next.id, &next.tree); !maps.Equal(merged.Files, incoming.Files) {

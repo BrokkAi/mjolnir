@@ -1617,8 +1617,9 @@ impl DashboardState {
     /// `mj go` starts in, or a session just imported.
     pub fn remember_stopped_record(
         &mut self,
-        session: mj_client::daemon::SessionRecordWithVerdict,
+        mut session: mj_client::daemon::SessionRecordWithVerdict,
     ) {
+        session.record.published_mirror_at_ms = session.verdict.published_mirror_at_ms;
         self.stopped_records
             .insert(session.record.id.clone(), session);
     }

@@ -16,6 +16,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var errConfinedLink = errors.New("refusing to follow a link")
@@ -87,7 +90,8 @@ func removeAt(dir *os.File, name string, directory bool) error {
 	}
 	if directory != info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
 		if directory {
-			return &os.PathError{Op: "remove", Path: path, Err: fmt.Errorf("not a directory")}
+			// What RemoveDirectoryW reports for a file (Rust's NotADirectory).
+			return &os.PathError{Op: "remove", Path: path, Err: windows.ERROR_DIRECTORY}
 		}
 		return &os.PathError{Op: "remove", Path: path, Err: fmt.Errorf("is a directory")}
 	}
@@ -98,22 +102,55 @@ func removeAt(dir *os.File, name string, directory bool) error {
 func syncDir(*os.File, string) error { return nil }
 
 // setFileReadonly sets or clears a regular file's read-only attribute,
-// refusing a link instead of following it.
+// refusing a link instead of following it. As Rust's set_file_readonly does,
+// it opens the file without following a reparse point and changes the
+// attribute through that handle, so a link swapped in after the check is
+// never followed.
 func (d *ConfinedDir) setFileReadonly(name string, readonly bool) error {
 	path := confinedName(d.dir, name)
-	info, err := os.Lstat(path)
+	utf16, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return err
+		return &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	// FILE_FLAG_BACKUP_SEMANTICS lets a directory open, so it is refused
+	// below as not a regular file.
+	handle, err := windows.CreateFile(utf16,
+		windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer windows.CloseHandle(handle)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return &os.PathError{Op: "open", Path: path, Err: errConfinedLink}
 	}
-	if !info.Mode().IsRegular() {
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 		return errors.New("rendered memory entry is not a regular file")
 	}
-	mode := fs.FileMode(0o666)
+	attributes := info.FileAttributes &^ windows.FILE_ATTRIBUTE_READONLY
 	if readonly {
-		mode = 0o444
+		attributes |= windows.FILE_ATTRIBUTE_READONLY
 	}
-	return os.Chmod(path, mode)
+	// Rust's File::set_permissions: FILE_BASIC_INFO with zero times, which
+	// leaves them unchanged, and the new attributes.
+	basic := fileBasicInfo{FileAttributes: attributes}
+	if err := windows.SetFileInformationByHandle(handle, windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+		return &os.PathError{Op: "chmod", Path: path, Err: err}
+	}
+	return nil
+}
+
+// fileBasicInfo is Windows' FILE_BASIC_INFO, which x/sys/windows does not
+// declare.
+type fileBasicInfo struct {
+	CreationTime, LastAccessTime, LastWriteTime, ChangeTime int64
+	FileAttributes                                          uint32
+	_                                                       uint32
 }

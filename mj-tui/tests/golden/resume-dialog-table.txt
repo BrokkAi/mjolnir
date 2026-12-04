@@ -470,6 +470,41 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 │                                                                                                                      │
 ╰───────                                                                                                        ───────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
+=== mirror-only recovery (120x34) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ defaul                                                                                                               │
+╰───────                                                                                                               │
+╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│ Create  │                                                                                                  │         │
+│No sess  │  Live   Suspended   Import   Archived                                                            │         │
+│Create   │                                                                                                  │         │
+│         │ Search:                                                                                          │         │
+│         │                                                                                                  │  ───────╯
+│         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │     ⋯───╮
+│         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
+│         │ │codex-1         podman                    Nov 14, 2023    ? ACP pretty name                   │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │  ───────╯
+│         │ │                                                                                              │ │  ───────╮
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │         │
+│         │ │                                                                                              │ │  ───────╯
+│         │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │   ▁   ▄ ╮
+│         │                                                                                                  │         │
+│         │                                                                                                  │  ───────╯
+│         │                                 hel · Publication status unknown                                 │   ▁   ▄ ╮
+│         │                                                                                                  │         │
+│         │   Cancel     Destroy     Resume                                                                  │         │
+│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                                                                                                                      │
+╰───────                                                                                                        ───────╯
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === select resumable Hel row (120x34) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
 │ defaul                                                                                                               │

@@ -14,6 +14,7 @@ package accounts
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,26 +51,13 @@ const (
 // categories (`limit` for a rate limit, `service` for a provider error);
 // other bridges may report an HTTP status instead.
 func ProfileFaultOf(diagnostic *core.TurnDiagnostic) (ProfileFault, bool) {
-	if diagnostic.IsUsageLimit() {
+	if diagnostic.IsUsageLimit() || (diagnostic.HTTPStatus != nil && *diagnostic.HTTPStatus == 402) {
 		return ProfileFaultQuotaExhausted, true
 	}
-	if diagnostic.Code != nil {
-		switch *diagnostic.Code {
-		case "limit":
-			return ProfileFaultRateLimited, true
-		case "service":
-			return ProfileFaultProviderError, true
-		}
-	}
-	if diagnostic.HTTPStatus == nil {
-		return 0, false
-	}
-	switch *diagnostic.HTTPStatus {
-	case 429:
+	if diagnostic.IsRateLimit() {
 		return ProfileFaultRateLimited, true
-	case 402:
-		return ProfileFaultQuotaExhausted, true
-	case 500, 502, 503, 504, 529:
+	}
+	if diagnostic.IsOverload() {
 		return ProfileFaultProviderError, true
 	}
 	return 0, false
@@ -132,8 +120,65 @@ type healthKey struct {
 // ProfileHealth is the daemon's one record of profile health, keyed by
 // profile and model. The zero value is empty and ready to use.
 type ProfileHealth struct {
-	marks        map[healthKey]*healthMark
-	quotaWindows map[string][]client.QuotaWindow
+	faultObservers []*faultObserver
+	marks          map[healthKey]*healthMark
+	quotaWindows   map[string][]client.QuotaWindow
+}
+
+// FaultObserver hears of a rate-limited or exhausted turn: the profile, the
+// fault, and the time in epoch seconds. It returns false once it no longer
+// listens, and is then removed.
+type FaultObserver func(profileID string, fault ProfileFault, epochSeconds uint64) bool
+
+// faultObserver gives a registered observer the identity Rust's Arc
+// pointer gives it.
+type faultObserver struct {
+	observe FaultObserver
+}
+
+// RegisterFaultObserver adds an observer of rate-limited and exhausted
+// turns recorded through ObserveSharedProfileHealth.
+func (h *ProfileHealth) RegisterFaultObserver(observer FaultObserver) {
+	h.faultObservers = append(h.faultObservers, &faultObserver{observe: observer})
+}
+
+// ObserveSharedProfileHealth records a turn in the shared health and
+// notifies fault observers after releasing its lock (Rust:
+// `profile_health::observe_shared`).
+func ObserveSharedProfileHealth(profileID, model string, turn TurnHealth, now time.Time) {
+	var fault *ProfileFault
+	if failed, ok := turn.(TurnHealthFailed); ok &&
+		(failed.Fault == ProfileFaultRateLimited || failed.Fault == ProfileFaultQuotaExhausted) {
+		fault = &failed.Fault
+	}
+	shared := ProfileHealthShared()
+	shared.Lock()
+	shared.Health.Observe(profileID, model, turn, now)
+	var observers []*faultObserver
+	if fault != nil {
+		observers = slices.Clone(shared.Health.faultObservers)
+	}
+	shared.Unlock()
+	if fault == nil {
+		return
+	}
+	seconds := uint64(0)
+	if unix := now.Unix(); unix > 0 {
+		seconds = uint64(unix)
+	}
+	var dead []*faultObserver
+	for _, observer := range observers {
+		if !observer.observe(profileID, *fault, seconds) {
+			dead = append(dead, observer)
+		}
+	}
+	if len(dead) > 0 {
+		shared.Lock()
+		shared.Health.faultObservers = slices.DeleteFunc(shared.Health.faultObservers, func(observer *faultObserver) bool {
+			return slices.Contains(dead, observer)
+		})
+		shared.Unlock()
+	}
 }
 
 // LockedProfileHealth is Rust's `Mutex<ProfileHealth>`.
@@ -288,10 +333,30 @@ func profileHealthQuotaReset(windows []client.QuotaWindow, model string, explici
 // profileHealthProviderReset is the provider's reset time, when it gave one
 // in a supported form.
 func profileHealthProviderReset(diagnostic *core.TurnDiagnostic, now time.Time) (time.Time, bool) {
-	if diagnostic.ResetAt == nil {
-		return time.Time{}, false
+	if diagnostic.ResetAt != nil {
+		if at, ok := profileHealthResetAt(strings.TrimSpace(*diagnostic.ResetAt), now); ok {
+			return at, true
+		}
 	}
-	value := strings.TrimSpace(*diagnostic.ResetAt)
+	// Otherwise the provider's retry delay, when it gave a positive one
+	// that lands inside chrono's calendar.
+	if seconds := diagnostic.RetryAfterSeconds; seconds != nil && *seconds > 0 && *seconds <= math.MaxInt64 {
+		secs := int64(*seconds)
+		// chrono's TimeDelta::try_seconds refuses more than i64::MAX
+		// milliseconds.
+		if secs <= math.MaxInt64/1000 {
+			if at, ok := core.ChronoCheckedAddSeconds(now, secs); ok {
+				return at, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// profileHealthResetAt reads a provider reset value: epoch seconds or
+// milliseconds, an RFC 2822 date, or a reset phrase in local time; only a
+// future time counts.
+func profileHealthResetAt(value string, now time.Time) (time.Time, bool) {
 	var at time.Time
 	if number, ok := profileHealthParseU64(value); ok {
 		millis := number
@@ -302,6 +367,8 @@ func profileHealthProviderReset(diagnostic *core.TurnDiagnostic, now time.Time) 
 			millis = number * 1000
 		}
 		at = time.Unix(int64(millis/1000), int64(millis%1000)*int64(time.Millisecond))
+	} else if date, ok := core.ParseChronoRFC2822(value); ok {
+		at = date
 	} else {
 		_, offset := now.Local().Zone()
 		localNow := now.In(time.FixedZone("", offset))

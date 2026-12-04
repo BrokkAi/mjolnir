@@ -5,6 +5,7 @@
 package core
 
 import (
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ type TurnDiagnostic struct {
 	// ResetAt is the provider-supplied reset value, without guessing a
 	// timezone or deadline.
 	ResetAt *string `json:"reset_at,omitempty"`
+	// RetryAfterSeconds is the provider-supplied retry delay in seconds
+	// (from HTTP `Retry-After` or provider JSON `retryAfter`/`retry_after`),
+	// when numeric.
+	RetryAfterSeconds *uint64 `json:"retry_after_seconds,omitempty"`
 }
 
 // TurnDiagnosticFromACP is the diagnostic of an ACP error response.
@@ -118,6 +123,125 @@ func (d *TurnDiagnostic) enrich(data any) {
 			}
 		}
 	}
+	d.enrichRetryAfter(data)
+}
+
+// enrichRetryAfter reads a retry delay from the provider's details, error
+// body, top level, or a Retry-After header; the first usable value wins.
+func (d *TurnDiagnostic) enrichRetryAfter(data any) {
+	var objects []any
+	if details, ok := jvGet(data, "details"); ok {
+		objects = append(objects, details)
+	}
+	if errorValue, ok := jvGet(data, "error"); ok {
+		objects = append(objects, errorValue)
+	}
+	objects = append(objects, data)
+	keys := []string{"retryAfter", "retry_after", "retryAfterSeconds", "retry_after_seconds", "retryAfterMs", "retry_after_ms"}
+	for _, object := range objects {
+		for _, key := range keys {
+			if value, ok := jvGet(object, key); ok {
+				d.applyRetryAfter(value, strings.HasSuffix(key, "Ms") || strings.HasSuffix(key, "_ms"))
+			}
+		}
+		headerValue, _ := jvGet(object, "headers")
+		if headers, ok := headerValue.(jsonvalue.Object); ok {
+			// serde_json is built with preserve_order here, so its map holds
+			// each key once, at its first position, with its last value;
+			// Keys and Get read it the same way.
+			for _, name := range headers.Keys() {
+				if strings.EqualFold(name, "retry-after") {
+					value, _ := headers.Get(name)
+					d.applyRetryAfter(value, false)
+				}
+			}
+		}
+	}
+}
+
+// applyRetryAfter takes a delay in seconds (or milliseconds, rounded up)
+// from a number or numeric string; any other string is a reset time.
+func (d *TurnDiagnostic) applyRetryAfter(value any, millis bool) {
+	text, isText := value.(string)
+	if n, ok := jvUint64(value, true); ok {
+		d.setRetryAfter(n, millis)
+		return
+	}
+	if isText {
+		if n, ok := parseRustUnsigned(strings.TrimSpace(text)); ok {
+			d.setRetryAfter(n, millis)
+			return
+		}
+	}
+	var numeric float64
+	hasNumeric := false
+	switch number := value.(type) {
+	case int64:
+		numeric, hasNumeric = float64(number), true
+	case uint64:
+		numeric, hasNumeric = float64(number), true
+	case float64:
+		numeric, hasNumeric = number, true
+	case string:
+		numeric, hasNumeric = parseRustF64(strings.TrimSpace(number))
+	}
+	switch {
+	case hasNumeric:
+		if !math.IsInf(numeric, 0) && !math.IsNaN(numeric) && numeric > 0 && d.RetryAfterSeconds == nil {
+			seconds := math.Ceil(numeric)
+			if millis {
+				seconds = math.Ceil(numeric / 1000.0)
+			}
+			if seconds <= float64(math.MaxUint64) {
+				// Rust's `as u64` saturates at the top of the range.
+				converted := uint64(math.MaxUint64)
+				if seconds < float64(math.MaxUint64) {
+					converted = uint64(seconds)
+				}
+				d.RetryAfterSeconds = &converted
+			}
+		}
+	case d.ResetAt == nil && isText:
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			d.ResetAt = &trimmed
+		}
+	}
+}
+
+func (d *TurnDiagnostic) setRetryAfter(n uint64, millis bool) {
+	if n == 0 || d.RetryAfterSeconds != nil {
+		return
+	}
+	if millis {
+		n = n/1000 + min(n%1000, 1)
+	}
+	d.RetryAfterSeconds = &n
+}
+
+// parseRustF64 is Rust's `str::parse::<f64>`: an optional sign, decimal
+// digits with an optional point and exponent, or inf, infinity or nan in
+// any case. Out-of-range values are infinite rather than refused.
+func parseRustF64(text string) (float64, bool) {
+	if strings.ContainsAny(text, "xX_pP") {
+		return 0, false
+	}
+	// Rust takes a sign before nan; strconv.ParseFloat does not.
+	unsigned := text
+	if unsigned != "" && (unsigned[0] == '+' || unsigned[0] == '-') {
+		unsigned = unsigned[1:]
+	}
+	if strings.EqualFold(unsigned, "nan") {
+		return math.NaN(), true
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		var numError *strconv.NumError
+		if errors.As(err, &numError) && errors.Is(numError.Err, strconv.ErrRange) {
+			return value, true
+		}
+		return 0, false
+	}
+	return value, true
 }
 
 // IsTypedUsageLimitCode recognizes an explicit provider code for an
@@ -152,6 +276,74 @@ func (d *TurnDiagnostic) IsUsageLimit() bool {
 	}
 	for _, word := range []string{"exceeded", "exhausted", "reached", "used up"} {
 		if strings.Contains(message, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsRateLimit reports a provider rate limit. Only apply to trusted
+// failed-turn diagnostics, never chat or tool text.
+func (d *TurnDiagnostic) IsRateLimit() bool {
+	// An explicit 429 wins even over a request or login category.
+	if d.HTTPStatus != nil && *d.HTTPStatus == 429 {
+		return true
+	}
+	if (d.Code != nil && (*d.Code == "request" || *d.Code == AuthFailureKind)) ||
+		(d.HTTPStatus != nil && *d.HTTPStatus < 500) {
+		return false
+	}
+	if d.Code != nil {
+		switch *d.Code {
+		case "limit", "rate_limit", "rate_limit_exceeded", "rateLimitExceeded",
+			"too_many_requests", "tooManyRequests", "resource_exhausted", "RESOURCE_EXHAUSTED":
+			return true
+		}
+	}
+	if d.HTTPStatus == nil && !d.IsUsageLimit() {
+		message := asciiLowercase(d.Message)
+		for _, phrase := range []string{
+			"too many requests", "rate limit", "rate-limit", "ratelimit",
+			"http 429", "status 429", "status: 429", "error 429", "code 429", "(429)",
+			"throttl", "requests per minute", "tokens per minute",
+			"concurrency limit", "concurrent request",
+		} {
+			if strings.Contains(message, phrase) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// IsOverload reports a provider overload or service error. Only apply to
+// trusted failed-turn diagnostics, never chat or tool text.
+func (d *TurnDiagnostic) IsOverload() bool {
+	// An explicit overload status wins even over a request or login
+	// category.
+	if d.HTTPStatus != nil {
+		switch *d.HTTPStatus {
+		case 500, 502, 503, 504, 529:
+			return true
+		}
+	}
+	if (d.Code != nil && (*d.Code == "request" || *d.Code == AuthFailureKind)) ||
+		(d.HTTPStatus != nil && *d.HTTPStatus < 500) {
+		return false
+	}
+	if d.Code != nil {
+		switch *d.Code {
+		case "service", "overloaded", "overloaded_error", "capacity_exceeded", "server_overloaded":
+			return true
+		}
+	}
+	// Any status left here is 5xx.
+	message := asciiLowercase(d.Message)
+	for _, phrase := range []string{
+		"overloaded", "at capacity", "server is busy", "service unavailable",
+		"http 529", "status 529", "status: 529", "http 503", "status 503", "status: 503",
+	} {
+		if strings.Contains(message, phrase) {
 			return true
 		}
 	}
@@ -238,17 +430,20 @@ func TurnDiagnosticFromSessionFailure(failure *SessionFailure) TurnDiagnostic {
 	}
 	diagnostic := TurnDiagnostic{Message: failure.Title, Code: &code}
 	if body, err := jsonvalue.Parse([]byte(failure.Title)); err == nil {
+		diagnostic.enrichRetryAfter(body)
 		message, ok := jvPointer(body, "/error/message")
 		if !ok {
 			message, ok = jvGet(body, "message")
 		}
 		if text, isString := jvString(message, ok); isString {
 			diagnostic.Message = text
-			diagnostic.HTTPStatus = nil
-			if status, isU64 := jvUint64(jvGet(body, "status")); isU64 && status <= math.MaxUint16 {
-				narrowed := uint16(status)
-				diagnostic.HTTPStatus = &narrowed
-			}
+		}
+		// The status is read whenever the title is JSON, with or without a
+		// message.
+		diagnostic.HTTPStatus = nil
+		if status, isU64 := jvUint64(jvGet(body, "status")); isU64 && status <= math.MaxUint16 {
+			narrowed := uint16(status)
+			diagnostic.HTTPStatus = &narrowed
 		}
 	}
 	if failure.Details != nil {

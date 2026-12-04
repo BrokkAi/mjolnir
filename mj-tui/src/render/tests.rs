@@ -4215,6 +4215,32 @@ fn golden_dashboard_session_render() {
         &mut dashboard,
     );
 
+    let mut mirror = stopped_session();
+    mirror.state = SessionState::Error;
+    mirror.acp_session_title = Some("M".into());
+    mirror.checkpoint = None;
+    mirror.target = None;
+    mirror.last_error = Some("checkpoint failed".into());
+    mirror.last_checkpoint_error = Some("sync failed".into());
+    mirror.published_mirror_at_ms = Some((now_seconds() as i64 - 9_000) * 1_000);
+    let wire_record = serde_json::to_value(&mirror).unwrap();
+    let mut dashboard = dashboard_with_session(mirror);
+    let mut state = dashboard.state.clone();
+    state.sessions.insert(
+        "session-1".into(),
+        serde_json::from_value(wire_record).unwrap(),
+    );
+    dashboard.set_state(state);
+    append_dashboard_golden(&mut output, "mirror recovery age", 120, 30, &mut dashboard);
+    dashboard.handle_key(key(KeyCode::Enter));
+    append_dashboard_golden(
+        &mut output,
+        "mirror recovery dialog",
+        120,
+        30,
+        &mut dashboard,
+    );
+
     mj_core::golden::assert_golden(
         env!("CARGO_MANIFEST_DIR"),
         "dashboard-session-render",

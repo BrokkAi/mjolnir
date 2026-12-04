@@ -71,6 +71,10 @@ pub struct SessionVerdict {
     pub change_workspace: SessionOffer,
     pub container_settings: SessionOffer,
     pub resume: SessionOffer,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_mirror_at_ms: Option<i64>,
     pub working_children: usize,
     #[serde(default)]
     pub working_descendants: usize,

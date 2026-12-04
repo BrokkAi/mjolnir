@@ -25,4 +25,19 @@ func TestAttachmentAndLegacyEntriesKeepTheirMigrationSemantics(t *testing.T) {
 			t.Fatalf("%s: %+v, want %+v", entry.path, got, entry.expected)
 		}
 	}
+	// Not in the Rust test: classify_config_entry reads the first two names
+	// through leading_names, so a second component that is not a normal
+	// UTF-8 name makes a known entry Unknown (review of batch 34).
+	for _, entry := range []struct {
+		path     string
+		expected Classification
+	}{
+		{"config.toml", knownClassification(MigrateActionCopy)},
+		{"config.toml/..", Classification{Kind: ClassificationUnknown}},
+		{"config.toml/\xff", Classification{Kind: ClassificationUnknown}},
+	} {
+		if got := ClassifyConfigEntry(entry.path); got != entry.expected {
+			t.Fatalf("%q: %+v, want %+v", entry.path, got, entry.expected)
+		}
+	}
 }

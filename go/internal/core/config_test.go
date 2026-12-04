@@ -806,7 +806,7 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 func TestASaveKeepsSettingsWrittenAtTheirDefaultAndRemovesRetiredKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	kept := fmt.Sprintf("version = %d\ntheme = \"auto\"\n\n[daemon]\nruntime = \"host\"\n\n[phone]\nenabled = false\n", ConfigVersion)
-	configTestWrite(t, path, kept+"\n[subagents]\nmax_concurrent = 6\nenabled = true\n\n[sessionwiki]\nenabled = true\n")
+	configTestWrite(t, path, kept+"\n[subagents]\nmax_concurrent = 6\nenabled = true\n\n[quota]\nprefer = [\"codex\"]\n\n[sessionwiki]\nenabled = true\n")
 	configTestSave(t, configTestLoad(t, path), path)
 	// The written default stays beside the removed key; a table that held
 	// only a retired key goes with it.
@@ -3491,4 +3491,41 @@ func unmarshalJSONGeneric(data []byte, value any) error {
 		return errors.New(err.Error())
 	}
 	return nil
+}
+
+func TestRoleDiffDescribesOrderAndMultipleChanges(t *testing.T) {
+	choice := func(model string) SubagentChoice { return SubagentChoice{Model: model} }
+	defaults := DefaultConfig()
+	old := RoleAssignmentSnapshotFromConfig(&defaults)
+	diff := func(old, new RoleAssignmentSnapshot) *string {
+		if summary, ok := DiffRoleAssignments(&old, &new); ok {
+			return &summary
+		}
+		return nil
+	}
+	check := func(got *string, want string) {
+		t.Helper()
+		if got == nil || *got != want {
+			t.Fatalf("got %v, want %q", got, want)
+		}
+	}
+	if got := diff(old, old); got != nil {
+		t.Fatalf("got %q, want none", *got)
+	}
+	a := old
+	a.Primary = []SubagentChoice{choice("a")}
+	check(diff(old, a), "Primary: off → a")
+	b := a
+	b.Primary = []SubagentChoice{choice("b")}
+	check(diff(a, b), "Primary: a → b")
+	a.Subtle = []SubagentChoice{choice("a"), choice("b")}
+	b = a
+	b.Subtle = []SubagentChoice{choice("b"), choice("c")}
+	check(diff(a, b), "Subtle: +c, -a")
+	b.Subtle = []SubagentChoice{choice("b"), choice("a")}
+	check(diff(a, b), "Subtle: reordered (b, a)")
+	writer := choice("writer")
+	b.BriefWriter = &writer
+	check(diff(a, b), "Subtle: reordered (b, a); Brief writer: off → writer")
+	check(diff(b, a), "Subtle: reordered (a, b); Brief writer: writer → off")
 }

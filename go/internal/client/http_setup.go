@@ -66,7 +66,7 @@ func (v *SaveSpinnerStyleRequest) UnmarshalJSON(data []byte) error {
 }
 
 type SetQuotaPreferencesRequest struct {
-	Prefer []string `json:"prefer"`
+	Prefer []string `json:"prefer" serde:"default"`
 }
 
 func (v SetQuotaPreferencesRequest) MarshalJSON() ([]byte, error) {

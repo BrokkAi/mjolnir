@@ -1711,7 +1711,7 @@ pub(crate) fn runtime_test_session(
     state: SessionState,
 ) -> SessionRecord {
     SessionRecord {
-        has_published_mirror: false,
+        published_mirror_at_ms: None,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

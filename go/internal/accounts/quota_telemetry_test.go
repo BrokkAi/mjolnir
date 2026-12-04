@@ -3,10 +3,12 @@
 package accounts
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -273,7 +275,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	// 1. Uncommitted reservation is released immediately on Drop.
 	{
 		candidates := []*ScheduledCandidate{makeCandidate("p1", 80)}
-		reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, nil, ranking, now)
+		reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, ranking, now)
 		if err != nil || reservation == nil {
 			t.Fatalf("reservation: %v %v", reservation, err)
 		}
@@ -301,7 +303,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 			candidates := []*ScheduledCandidate{makeCandidate("p1", 3), makeCandidate("p2", 80)}
 			barrier.Done()
 			barrier.Wait()
-			reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, nil, PowerRankingSnapshotBaseline(), now)
+			reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, PowerRankingSnapshotBaseline(), now)
 			if err != nil || reservation == nil {
 				t.Errorf("reservation: %v %v", reservation, err)
 				return
@@ -338,7 +340,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	// source, and rows with an older session creation timestamp.
 	moved := NewQuotaTelemetryStore()
 	candidates := []*ScheduledCandidate{makeCandidate("profile-b", 80)}
-	reservation, err := DrawAndReserve(moved, &candidates, PlacementChild, schedulerText("primary"), nil, nil, ranking, now)
+	reservation, err := DrawAndReserve(moved, &candidates, PlacementChild, schedulerText("primary"), nil, ranking, now)
 	if err != nil || reservation == nil {
 		t.Fatalf("reservation: %v %v", reservation, err)
 	}
@@ -369,6 +371,237 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	}}, now-7200)
 	if got := len(moved.Snapshot().RecentPlacements["profile-b"]); got != 1 {
 		t.Fatalf("placements %d", got)
+	}
+}
+
+func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.T) {
+	const now int64 = 1_000_000
+	row := func(at int64, remaining uint8) client.ProfileQuota {
+		return telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{remaining, schedulerI64(now + 86400)})
+	}
+	current := row(now, 20)
+	telemetryStore := NewQuotaTelemetryStore()
+	reports := []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: current}}
+	loader := func(history []client.ProfileQuota) func(string, string, uint64) ([]client.ProfileQuota, error) {
+		return func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }
+	}
+	// Two readings over one hour cannot establish either weekly rate.
+	sparse := []client.ProfileQuota{row(now-3600, 30), row(now, 20)}
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(sparse)); err != nil {
+		t.Fatal(err)
+	}
+	if observed := telemetryStore.Snapshot().Projections[0].ObservedPctPerHour; observed != nil {
+		t.Fatalf("observed = %v", *observed)
+	}
+	// A high final-hour rate must not be extrapolated across the week.
+	covered := []client.ProfileQuota{row(now-24*3600, 44), row(now-3600, 30), row(now, 20)}
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(covered)); err != nil {
+		t.Fatal(err)
+	}
+	projection := telemetryStore.Snapshot().Projections[0]
+	if projection.IsShortWindow {
+		t.Fatal("a weekly projection is marked short")
+	}
+	if projection.IsWeeklyWindow == nil || !*projection.IsWeeklyWindow {
+		t.Fatalf("is_weekly_window = %v, want Some(true)", projection.IsWeeklyWindow)
+	}
+	if projection.ObservedPctPerHour == nil || !(math.Abs(*projection.ObservedPctPerHour-1.0) < 1e-9) {
+		t.Fatalf("observed = %v", projection.ObservedPctPerHour)
+	}
+	if projection.PaceRatio == nil || !(math.Abs(*projection.PaceRatio-1.2) < 1e-9) {
+		t.Fatalf("pace = %v", projection.PaceRatio)
+	}
+
+	// A scoped window must use its own rate, not the shared week's rate.
+	scopedRow := func(at int64, shared, scoped uint8) client.ProfileQuota {
+		report := row(at, shared)
+		window := report.Windows[0]
+		window.Label = "Week (scoped)"
+		window.ModelScope = schedulerText("opus")
+		window.RemainingPercent = schedulerU8(scoped)
+		report.Windows = append(report.Windows, window)
+		return report
+	}
+	history := []client.ProfileQuota{scopedRow(now-24*3600, 44, 80), scopedRow(now, 20, 68)}
+	reports = []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: history[1]}}
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
+		t.Fatal(err)
+	}
+	both := telemetrySampleReport("p", uint64(now),
+		&telemetryRemaining{70, schedulerI64(now + 3600)},
+		&telemetryRemaining{50, schedulerI64(now + 86400)})
+	if err := telemetryStore.RefreshProjectionsWithLoader(
+		[]QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: both}}, now, loader(nil)); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []bool
+	for _, projection := range telemetryStore.Snapshot().Projections {
+		kinds = append(kinds, projection.IsShortWindow)
+	}
+	if !slices.Equal(kinds, []bool{true, false}) {
+		t.Fatalf("kinds = %v", kinds)
+	}
+	weeklyFlag := func(projection core.ProfileQuotaProjection) string {
+		if projection.IsWeeklyWindow == nil {
+			return "None"
+		}
+		return fmt.Sprintf("Some(%v)", *projection.IsWeeklyWindow)
+	}
+	var weeklyKinds []string
+	for _, projection := range telemetryStore.Snapshot().Projections {
+		weeklyKinds = append(weeklyKinds, weeklyFlag(projection))
+	}
+	if !slices.Equal(weeklyKinds, []string{"Some(false)", "Some(true)"}) {
+		t.Fatalf("weekly kinds = %v", weeklyKinds)
+	}
+	daily := telemetrySampleReport("p", uint64(now), nil, &telemetryRemaining{50, nil})
+	dailySeconds := int64(86_400)
+	daily.Windows[0].DurationSeconds = &dailySeconds
+	daily.Windows[0].Label = "Daily"
+	if err := telemetryStore.RefreshProjectionsWithLoader(
+		[]QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: daily}}, now, loader(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := weeklyFlag(telemetryStore.Snapshot().Projections[0]); got != "Some(false)" {
+		t.Fatalf("daily is_weekly_window = %s", got)
+	}
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
+		t.Fatal(err)
+	}
+	projections := telemetryStore.Snapshot().Projections
+	if got := weeklyFlag(projections[1]); got != "Some(false)" {
+		t.Fatalf("scoped is_weekly_window = %s", got)
+	}
+	if projections[0].ObservedPctPerHour == nil || !(math.Abs(*projections[0].ObservedPctPerHour-1.0) < 1e-9) {
+		t.Fatalf("shared observed = %v", projections[0].ObservedPctPerHour)
+	}
+	if projections[1].ObservedPctPerHour == nil || !(math.Abs(*projections[1].ObservedPctPerHour-0.5) < 1e-9) {
+		t.Fatalf("scoped observed = %v", projections[1].ObservedPctPerHour)
+	}
+}
+
+func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t *testing.T) {
+	const observedAt int64 = 1_000_000
+	reset := observedAt + 10*3600
+	row := func(at int64, remaining uint8) client.ProfileQuota {
+		return telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{remaining, schedulerI64(reset)})
+	}
+	// 10% left at observedAt with 5%/hr over the prior 10h: exhausts at
+	// observedAt + 2h.
+	history := []client.ProfileQuota{row(observedAt-10*3600, 60), row(observedAt, 10)}
+	staleReport := []QuotaProjectionInput{{ProfileID: "p", Identity: "acct-a", Report: history[1]}}
+	telemetryStore := NewQuotaTelemetryStore()
+	loader := func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }
+
+	// 30m later, exhaustion stays anchored to observedAt + 2h (never
+	// pushed to now + 2h).
+	if err := telemetryStore.RefreshProjectionsWithLoader(staleReport, observedAt+1800, loader); err != nil {
+		t.Fatal(err)
+	}
+	projection := telemetryStore.Snapshot().Projections[0]
+	if projection.ProjectedExhaustionEpochSeconds == nil || *projection.ProjectedExhaustionEpochSeconds != observedAt+2*3600 {
+		t.Fatalf("exhaustion = %v", projection.ProjectedExhaustionEpochSeconds)
+	}
+	// Only the exact (cache_identity, refreshed_at) stamp matches.
+	if got := telemetryStore.ProjectionsMatching(map[string]ProjectionStamp{"p": {"acct-a", uint64(observedAt)}}); len(got) != 1 {
+		t.Fatalf("matching = %v", got)
+	}
+	if got := telemetryStore.ProjectionsMatching(map[string]ProjectionStamp{"p": {"acct-a", uint64(observedAt + 600)}}); len(got) != 0 {
+		t.Fatalf("a later refresh matched: %v", got)
+	}
+	if got := telemetryStore.ProjectionsMatching(map[string]ProjectionStamp{"p": {"acct-b", uint64(observedAt)}}); len(got) != 0 {
+		t.Fatalf("another identity matched: %v", got)
+	}
+
+	// 3h later (past observedAt + 2h), the stale forecast is suppressed
+	// rather than drifted.
+	if err := telemetryStore.RefreshProjectionsWithLoader(staleReport, observedAt+3*3600, loader); err != nil {
+		t.Fatal(err)
+	}
+	stale := telemetryStore.Snapshot().Projections[0]
+	if stale.ProjectedExhaustionEpochSeconds != nil || stale.PaceRatio != nil {
+		t.Fatalf("stale forecast = %+v", stale)
+	}
+
+	// Count-based headroom below 0.5% (rounds to 0% for display) must keep
+	// fractional headroom in forecast math instead of dropping the warning.
+	countRow := func(at int64, used int64) client.ProfileQuota {
+		report := telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{0, schedulerI64(reset)})
+		report.Windows[0].RemainingPercent = nil
+		report.Windows[0].Used = &used
+		limit := int64(1000)
+		report.Windows[0].Limit = &limit
+		return report
+	}
+	countHistory := []client.ProfileQuota{countRow(observedAt-10*3600, 900), countRow(observedAt, 998)}
+	countLoader := func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(countHistory), nil }
+	if err := telemetryStore.RefreshProjectionsWithLoader([]QuotaProjectionInput{{ProfileID: "p", Identity: "acct-a", Report: countHistory[1]}}, observedAt, countLoader); err != nil {
+		t.Fatal(err)
+	}
+	fractional := telemetryStore.Snapshot().Projections[0]
+	if fractional.RemainingPercent != 0 {
+		t.Fatalf("remaining percent = %d", fractional.RemainingPercent)
+	}
+	if fractional.SustainablePctPerHour == nil || !(*fractional.SustainablePctPerHour > 0) {
+		t.Fatalf("sustainable = %v", fractional.SustainablePctPerHour)
+	}
+	if fractional.PaceRatio == nil || !(*fractional.PaceRatio > 1.0) {
+		t.Fatalf("pace = %v", fractional.PaceRatio)
+	}
+	if fractional.ProjectedExhaustionEpochSeconds == nil {
+		t.Fatal("no projected exhaustion")
+	}
+
+	// Antigravity forecasts include the pool name from
+	// ProfileQuota.WindowLabel.
+	agy := telemetrySampleReport("agy", uint64(observedAt), nil, &telemetryRemaining{20, schedulerI64(reset)})
+	agy.Harness = core.HarnessKindAntigravity
+	agy.Windows[0].ModelScope = schedulerText("gemini")
+	agyLoader := func(string, string, uint64) ([]client.ProfileQuota, error) { return []client.ProfileQuota{agy}, nil }
+	if err := telemetryStore.RefreshProjectionsWithLoader([]QuotaProjectionInput{{ProfileID: "agy", Identity: "acct-agy", Report: agy}}, observedAt, agyLoader); err != nil {
+		t.Fatal(err)
+	}
+	if label := telemetryStore.Snapshot().Projections[0].WindowLabel; label != "Week (Ge)" {
+		t.Fatalf("label = %q", label)
+	}
+}
+
+func TestDroppedPaidReservationDoesNotIncrementPaidSpillCounters(t *testing.T) {
+	telemetryStore := NewQuotaTelemetryStore()
+	ranking := PowerRankingSnapshotBaseline()
+	paid := ScheduledCandidate{
+		ProfileID: "dsf",
+		Harness:   core.HarnessKindDsh,
+		Model:     "deepseek-v4",
+		Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
+	}
+	subtle := schedulerText("subtle")
+
+	first := paid
+	candidates := []*ScheduledCandidate{&first}
+	dropped, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, ranking, 1_000)
+	if err != nil || dropped == nil {
+		t.Fatalf("reservation = %v, %v", dropped, err)
+	}
+	dropped.Release()
+	afterDrop := telemetryStore.Snapshot().PaidSpillCounters
+	if afterDrop.TotalDraws != 0 || afterDrop.PaidSpillExhaustedOrAbsent != 0 {
+		t.Fatalf("after drop = %+v", afterDrop)
+	}
+
+	second := paid
+	candidates = []*ScheduledCandidate{&second}
+	accepted, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, ranking, 1_001)
+	if err != nil || accepted == nil {
+		t.Fatalf("reservation = %v, %v", accepted, err)
+	}
+	session := "sess-1"
+	accepted.Commit(&session)
+	// Repeated commits stay idempotent.
+	accepted.Commit(&session)
+	afterCommit := telemetryStore.Snapshot().PaidSpillCounters
+	if afterCommit.TotalDraws != 1 || afterCommit.PaidSpillExhaustedOrAbsent != 1 {
+		t.Fatalf("after commit = %+v", afterCommit)
 	}
 }
 
@@ -430,6 +663,43 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	empty := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1", CacheIdentity: nil, MonthlyPriceUsd: nil}}, nil)
 	if empty[0].ConsumedBasisPoints == nil || *empty[0].ConsumedBasisPoints != 0 {
 		t.Fatalf("an empty selection consumed %v", empty[0].ConsumedBasisPoints)
+	}
+	if empty[0].CoveredSeconds == nil || *empty[0].CoveredSeconds != 0 {
+		t.Fatalf("an empty selection covered %v", empty[0].CoveredSeconds)
+	}
+	identity := "id"
+	get := func(spans [][2]int64) []core.ProfileQuotaUsage {
+		profiles := []QuotaUsageProfile{{ProfileID: "p1", CacheIdentity: &identity, MonthlyPriceUsd: nil}}
+		return weeklyQuotaUsageWithLoader(profiles, spans, func(string, string, uint64, uint64) ([]client.ProfileQuota, error) {
+			return slices.Clone(history), nil
+		})
+	}
+	for _, entry := range []struct {
+		spans [][2]int64
+		want  *uint64
+	}{
+		{[][2]int64{{(T + 1800) * 1000, (T+9000)*1000 - 1}}, telemetryU64(7200)},
+		{[][2]int64{{(T - 1800) * 1000, (T+3600)*1000 - 1}}, telemetryU64(3600)},
+		{[][2]int64{{(T - 10000) * 1000, (T-5000)*1000 - 1}}, nil},
+	} {
+		got := get(entry.spans)[0].CoveredSeconds
+		if (got == nil) != (entry.want == nil) || (got != nil && *got != *entry.want) {
+			t.Fatalf("%v: covered %v, want %v", entry.spans, got, entry.want)
+		}
+	}
+	for _, entry := range []struct {
+		since, until, want int64
+	}{
+		{T + 1800, T + 9000, 7200},
+		{T - 1800, T + 3600, 3600},
+	} {
+		_, covered, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{entry.since, entry.until}})
+		if !ok || covered != entry.want {
+			t.Fatalf("%d..%d: covered %d (%v), want %d", entry.since, entry.until, covered, ok, entry.want)
+		}
+	}
+	if _, _, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{T - 10000, T - 5000}}); ok {
+		t.Fatal("a span before every reading measured coverage")
 	}
 	if empty[0].Partial {
 		t.Fatal("an empty selection is not partial")
@@ -540,5 +810,85 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	weekly := week(0, 10, steady)
 	if !HasWeeklyReading(&weekly) {
 		t.Fatal("a weekly window did not read as weekly")
+	}
+}
+
+func telemetryU64(value uint64) *uint64 { return &value }
+
+func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
+	now := int64(1_795_860_635)
+	reset := now + 4*86_400
+	antigravityProbe := func(ts uint64, geminiScope string, geminiRemaining, claudeRemaining uint8) client.ProfileQuota {
+		return client.ProfileQuota{
+			ProfileID: "gemini",
+			Harness:   core.HarnessKindAntigravity,
+			Windows: []client.QuotaWindow{
+				{
+					Label:                "Week",
+					RemainingPercent:     schedulerU8(claudeRemaining),
+					DurationSeconds:      schedulerI64(client.WeeklyPeriodSeconds),
+					ModelScope:           schedulerText("claude"),
+					ResetsAtEpochSeconds: schedulerI64(reset),
+				},
+				{
+					Label:                "Week",
+					RemainingPercent:     schedulerU8(geminiRemaining),
+					DurationSeconds:      schedulerI64(client.WeeklyPeriodSeconds),
+					ModelScope:           schedulerText(geminiScope),
+					ResetsAtEpochSeconds: schedulerI64(reset),
+				},
+				{
+					Label:                "5H",
+					RemainingPercent:     schedulerU8(95),
+					DurationSeconds:      schedulerI64(18_000),
+					ModelScope:           schedulerText(geminiScope),
+					ResetsAtEpochSeconds: schedulerI64(now + 3*3600),
+				},
+			},
+			RefreshedAtEpochSeconds: ts,
+		}
+	}
+	for _, scope := range []string{"gemini", "gemini,!argon"} {
+		history := []client.ProfileQuota{
+			antigravityProbe(uint64(now-3600), scope, 80, 90),
+			antigravityProbe(uint64(now), scope, 70, 50),
+		}
+		if !HasWeeklyReading(&history[0]) {
+			t.Fatal("the gemini-scoped week is no weekly reading")
+		}
+		usage, covered, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{now - 3600, now}})
+		if !ok || usage.BasisPoints != 1_000 || covered != 3600 {
+			t.Fatalf("usage %+v, covered %d, %v", usage, covered, ok)
+		}
+
+		telemetryStore := NewQuotaTelemetryStore()
+		if err := telemetryStore.RefreshProjectionsWithLoader(
+			[]QuotaProjectionInput{{ProfileID: "gemini", Identity: "id-gemini", Report: history[1]}}, now,
+			func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }); err != nil {
+			t.Fatal(err)
+		}
+		projections := telemetryStore.Snapshot().Projections
+		find := func(name string, match func(core.ProfileQuotaProjection) bool) core.ProfileQuotaProjection {
+			t.Helper()
+			index := slices.IndexFunc(projections, match)
+			if index < 0 {
+				t.Fatalf("%s projection missing: %+v", name, projections)
+			}
+			return projections[index]
+		}
+		geminiWeek := find("Week (Ge)", func(p core.ProfileQuotaProjection) bool { return p.WindowLabel == "Week (Ge)" })
+		claudeWeek := find("claude weekly", func(p core.ProfileQuotaProjection) bool {
+			return strings.HasPrefix(p.WindowLabel, "Week") && p.WindowLabel != "Week (Ge)"
+		})
+		gemini5h := find("5H (Ge)", func(p core.ProfileQuotaProjection) bool { return p.WindowLabel == "5H (Ge)" })
+		for _, entry := range []struct {
+			name       string
+			projection core.ProfileQuotaProjection
+			want       bool
+		}{{"Week (Ge)", geminiWeek, true}, {"claude week", claudeWeek, false}, {"5H (Ge)", gemini5h, false}} {
+			if entry.projection.IsWeeklyWindow == nil || *entry.projection.IsWeeklyWindow != entry.want {
+				t.Fatalf("%s is_weekly_window = %v, want Some(%v)", entry.name, entry.projection.IsWeeklyWindow, entry.want)
+			}
+		}
 	}
 }

@@ -1936,6 +1936,51 @@ fn a_plain_project_directory_is_recorded_but_never_captured_or_restored() {
         "a plain folder contributes no Git payload content"
     );
 
+    // The same persisted repository record must survive mirror synthesis.
+    let mirror = crate::mirror::Manifest {
+        repositories_covered: vec![],
+        primary_repository: None,
+        files: vec![],
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: mj_core::relay::GitCapture::Captured,
+        git_ordinal: None,
+        git_ordinals: Default::default(),
+        git_capture_times: Some(Default::default()),
+        git_notices: vec![],
+    };
+    let synthesized = crate::mirror::synthesize_mirror_archive(
+        temp.path(),
+        &mirror,
+        spec.canonical_session.clone(),
+        spec.session.clone(),
+        spec.target.clone(),
+        spec.bundle.clone(),
+        vec![repository.metadata.clone()],
+        temp.path(),
+    )
+    .unwrap();
+    let synthesized_archive = read_archive_verified(&synthesized.path).unwrap();
+    assert_eq!(
+        synthesized_archive.manifest.repositories[0].metadata,
+        repository.metadata
+    );
+    restore_checkpoint(
+        &CheckpointRestoreSpec {
+            archive_path: synthesized.path.clone(),
+            workspace_root: spec.workspace_root.clone(),
+            report_root: None,
+            relay_root: temp.path().join("mirror-relay"),
+            harness_home: temp.path().join("mirror-home"),
+            restore_repositories: true,
+            restore_native: true,
+            queue_policy: QueueRestorePolicy::Restore,
+            primary_repository_root: Some(plain.clone()),
+        },
+        &NoGit,
+    )
+    .unwrap();
+
     // The user keeps working in the folder, and a restore must leave it alone:
     // no checkout, no overwrite, no removal of anything added since.
     fs::write(plain.join("todo.md"), b"# todo\n\nnew work\n").unwrap();

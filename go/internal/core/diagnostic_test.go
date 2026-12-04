@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -81,6 +82,91 @@ func TestOnlyExplicitExhaustionIsQuotaAndDetailsSurvive(t *testing.T) {
 		if ordinary.IsUsageLimit() {
 			t.Fatal(message)
 		}
+	}
+}
+
+func TestRetryMetadataAndFailureClassification(t *testing.T) {
+	for _, c := range []struct {
+		body    string
+		seconds uint64
+	}{
+		{`{"retryAfter": "45"}`, 45},
+		{`{"details": {"retryAfterMs": 1001}}`, 2},
+		{`{"headers": {"ReTrY-AfTeR": "1.2"}}`, 2},
+		// Not in the Rust test: serde_json keeps the headers in document
+		// order here (preserve_order), and the first spelling read is the
+		// one kept (review of batch 35).
+		{`{"headers": {"retry-after": "20", "Retry-After": "10"}}`, 20},
+		{`{"headers": {"Retry-After": "10", "retry-after": "20"}}`, 10},
+	} {
+		d := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
+		if d == nil {
+			t.Fatal("no diagnostic")
+		}
+		d.enrichRetryAfter(diagnosticParse(t, c.body))
+		if d.RetryAfterSeconds == nil || *d.RetryAfterSeconds != c.seconds {
+			t.Fatalf("%s: retry after = %v", c.body, d.RetryAfterSeconds)
+		}
+	}
+	// Not in the Rust test: Rust's str::parse::<f64> reads a signed nan, a
+	// number that is not finite, so it is neither a delay nor a reset time
+	// (review of batch 35).
+	for _, text := range []string{"-nan", "+NaN"} {
+		signed := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
+		signed.enrichRetryAfter(diagnosticParse(t, `{"retryAfter": "`+text+`"}`))
+		if signed.RetryAfterSeconds != nil || signed.ResetAt != nil {
+			t.Fatalf("%s: retry after %v, reset at %v", text, signed.RetryAfterSeconds, signed.ResetAt)
+		}
+	}
+	d := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil,
+		`{"message":"too many requests","headers":{"retry-after":"Wed, 21 Oct 2026 07:28:00 GMT"}}`))
+	if d.ResetAt == nil || *d.ResetAt != "Wed, 21 Oct 2026 07:28:00 GMT" {
+		t.Fatalf("reset at = %v", d.ResetAt)
+	}
+	if !d.IsRateLimit() {
+		t.Fatal("too many requests is a rate limit")
+	}
+	// Not in the Rust test: since f2ce39d42 the status is read whenever the
+	// title is JSON, even without a message (review of batch 35).
+	statusOnly := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil, `{"status":429}`))
+	if statusOnly.HTTPStatus == nil || *statusOnly.HTTPStatus != 429 {
+		t.Fatalf("status = %v", statusOnly.HTTPStatus)
+	}
+	if !statusOnly.IsRateLimit() {
+		t.Fatal("a 429 body without a message is a rate limit")
+	}
+	var busy TurnDiagnostic
+	if err := json.Unmarshal([]byte(`{"message":"server is busy"}`), &busy); err != nil {
+		t.Fatal(err)
+	}
+	if busy.RetryAfterSeconds != nil {
+		t.Fatalf("retry after = %v", *busy.RetryAfterSeconds)
+	}
+	if !busy.IsOverload() {
+		t.Fatal("server is busy is an overload")
+	}
+	status := uint16(400)
+	busy.HTTPStatus = &status
+	if busy.IsOverload() || busy.IsRateLimit() {
+		t.Fatal("a 400 is neither an overload nor a rate limit")
+	}
+	busy.HTTPStatus = nil
+	request := "request"
+	busy.Code = &request
+	busy.Message = "rate limit and overloaded"
+	if busy.IsOverload() || busy.IsRateLimit() {
+		t.Fatal("a request failure is neither an overload nor a rate limit")
+	}
+	// An explicit HTTP 429 or 5xx status wins even when categorized as
+	// `request`.
+	status = 429
+	busy.HTTPStatus = &status
+	if !busy.IsRateLimit() || busy.IsOverload() {
+		t.Fatal("a 429 is a rate limit")
+	}
+	status = 503
+	if !busy.IsOverload() || busy.IsRateLimit() {
+		t.Fatal("a 503 is an overload")
 	}
 }
 

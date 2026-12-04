@@ -2754,8 +2754,8 @@ func (c *DaemonClient) RecordAbandonedPrompt(ctx context.Context, sessionID, bun
 	return api.RecordAbandonedPrompt(ctx, sessionID, request)
 }
 
-// SetQuotaPreferences writes the load-balancing preference order, most
-// preferred first.
+// SetQuotaPreferences is a compatibility no-op for older servers and
+// clients.
 func (c *DaemonClient) SetQuotaPreferences(ctx context.Context, prefer []string) error {
 	api, err := c.HTTP(ctx)
 	if err != nil {

@@ -29,12 +29,16 @@ func removeTreeExists(path string) bool {
 	return err == nil
 }
 
-func removeTreeMust(t *testing.T, outcome RemoveOutcome, err error) RemoveOutcome {
+// removeTreeMust unwraps a removal result, failing the test on an error.
+func removeTreeMust(t *testing.T) func(RemoveOutcome, error) RemoveOutcome {
 	t.Helper()
-	if err != nil {
-		t.Fatal(err)
+	return func(outcome RemoveOutcome, err error) RemoveOutcome {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outcome
 	}
-	return outcome
 }
 
 // Hard-won: #1712: fuse-overlayfs shifted readdir offsets when the same
@@ -60,7 +64,7 @@ func TestRemovalSnapshotsEachDirectoryOnceBeforeUnlinkingAnyEntry(t *testing.T) 
 		}
 		return names, nil
 	}
-	if outcome := removeTreeMust(t, removeDirAllWith(root, list)); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(removeDirAllWith(root, list)); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if removeTreeExists(root) {
@@ -83,13 +87,13 @@ func TestAnEntryCreatedAfterTheSnapshotIsLeftForTheNextSweep(t *testing.T) {
 		removeTreeWrite(t, filepath.Join(root, "late.md"))
 		return names, nil
 	}
-	if outcome := removeTreeMust(t, removeDirAllWith(root, list)); !outcome.IsLeftovers() {
+	if outcome := removeTreeMust(t)(removeDirAllWith(root, list)); !outcome.IsLeftovers() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(root, "late.md")) {
 		t.Fatal("late.md is gone")
 	}
-	if outcome := removeTreeMust(t, RemoveDirAll(root)); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(RemoveDirAll(root)); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if removeTreeExists(root) {
@@ -120,7 +124,7 @@ func TestAFileThatBecomesADirectoryIsLeftForTheNextSweep(t *testing.T) {
 		}
 		return entries, nil
 	}
-	if outcome := removeTreeMust(t, removeDirAllWith(root, list)); !outcome.IsLeftovers() {
+	if outcome := removeTreeMust(t)(removeDirAllWith(root, list)); !outcome.IsLeftovers() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(root, "changing/late.md")) {
@@ -150,7 +154,7 @@ func TestALeftoverSubtreeDoesNotStopSiblingCleanup(t *testing.T) {
 		}
 		return entries, nil
 	}
-	if outcome := removeTreeMust(t, removeDirAllWith(root, list)); !outcome.IsLeftovers() {
+	if outcome := removeTreeMust(t)(removeDirAllWith(root, list)); !outcome.IsLeftovers() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(leftover, "late.md")) {
@@ -194,7 +198,7 @@ func TestAStrayFileIsRemovedThroughADirectoryHandle(t *testing.T) {
 	}
 	defer parent.Close()
 	removeTreeWrite(t, filepath.Join(directory, "stray"))
-	if outcome := removeTreeMust(t, RemoveEntryIn(parent, "stray")); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(RemoveEntryIn(parent, "stray")); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if removeTreeExists(filepath.Join(directory, "stray")) {
@@ -219,13 +223,13 @@ func TestAChildRemovedThroughADirectoryHandleStaysConfined(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(parentPath, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if outcome := removeTreeMust(t, RemoveDirAllIn(parent, "candidate")); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(RemoveDirAllIn(parent, "candidate")); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if removeTreeExists(filepath.Join(parentPath, "candidate")) {
 		t.Fatal("the candidate survived")
 	}
-	if outcome := removeTreeMust(t, RemoveDirAllIn(parent, "link")); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(RemoveDirAllIn(parent, "link")); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(outside, "keep.md")) {
@@ -241,7 +245,7 @@ func TestASymlinkIsUnlinkedWithoutFollowingIt(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if outcome := removeTreeMust(t, RemoveDirAll(link)); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(RemoveDirAll(link)); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(target, "keep.md")) {
@@ -260,7 +264,7 @@ func TestADirectorySymlinkInsideTheTreeIsUnlinkedNotFollowed(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(tree, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if outcome := removeTreeMust(t, RemoveDirAll(tree)); !outcome.IsRemoved() {
+	if outcome := removeTreeMust(t)(RemoveDirAll(tree)); !outcome.IsRemoved() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(outside, "keep.md")) {
@@ -294,7 +298,7 @@ func TestARootSwappedForASymlinkDuringTheWalkIsNotFollowed(t *testing.T) {
 		}
 		return names, nil
 	}
-	if outcome := removeTreeMust(t, removeDirAllWith(root, list)); !outcome.IsLeftovers() {
+	if outcome := removeTreeMust(t)(removeDirAllWith(root, list)); !outcome.IsLeftovers() {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if !removeTreeExists(filepath.Join(outside, "keep.md")) {

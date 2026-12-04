@@ -716,15 +716,6 @@ type DashboardActionSetSessionNotificationsIgnored struct {
 	Ignored   bool
 }
 
-// DashboardActionPreferLoadBalancingProfile moves a profile to the front of
-// `[quota] prefer`.
-type DashboardActionPreferLoadBalancingProfile struct {
-	ProfileID string
-}
-
-// DashboardActionClearLoadBalancingPreferences empties `[quota] prefer`.
-type DashboardActionClearLoadBalancingPreferences struct{}
-
 // DashboardActionProbeQuotaProfile probes one profile's quota now, even a
 // disabled profile's.
 type DashboardActionProbeQuotaProfile struct {
@@ -1007,8 +998,6 @@ func (DashboardActionMarkAllRead) isDashboardAction()                    {}
 func (DashboardActionDismissNotification) isDashboardAction()            {}
 func (DashboardActionDismissNotifications) isDashboardAction()           {}
 func (DashboardActionSetSessionNotificationsIgnored) isDashboardAction() {}
-func (DashboardActionPreferLoadBalancingProfile) isDashboardAction()     {}
-func (DashboardActionClearLoadBalancingPreferences) isDashboardAction()  {}
 func (DashboardActionProbeQuotaProfile) isDashboardAction()              {}
 func (DashboardActionOpenResumeDialog) isDashboardAction()               {}
 func (DashboardActionOpenFilteredResumeDialog) isDashboardAction()       {}

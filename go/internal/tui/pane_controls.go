@@ -62,17 +62,10 @@ type PaneOperationInformation struct{}
 
 type PaneOperationWorkspace string
 
-// PaneOperationPreferProfile moves a profile to the front of
-// [quota] prefer.
-type PaneOperationPreferProfile string
-
-// PaneOperationClearLoadBalancing empties [quota] prefer.
-type PaneOperationClearLoadBalancing struct{}
-
 // PaneOperationRefreshProfile probes this profile's quota now.
 type PaneOperationRefreshProfile string
 
-// PaneOperationProfileUsage opens Usage by session filtered to this
+// PaneOperationProfileUsage opens Usage Dashboard filtered to this
 // profile.
 type PaneOperationProfileUsage string
 
@@ -100,8 +93,6 @@ func (PaneOperationClose) isPaneOperation()                       {}
 func (PaneOperationCommand) isPaneOperation()                     {}
 func (PaneOperationInformation) isPaneOperation()                 {}
 func (PaneOperationWorkspace) isPaneOperation()                   {}
-func (PaneOperationPreferProfile) isPaneOperation()               {}
-func (PaneOperationClearLoadBalancing) isPaneOperation()          {}
 func (PaneOperationRefreshProfile) isPaneOperation()              {}
 func (PaneOperationProfileUsage) isPaneOperation()                {}
 func (PaneOperationSessionCommand) isPaneOperation()              {}
@@ -244,7 +235,7 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 		index, title = 2, "Profiles"
 		settings = []setting{
 			{"Settings…", CommandIdManageProfiles},
-			{"Usage by session…", CommandIdSessionUsageReport},
+			{"Usage Dashboard…", CommandIdSessionUsageReport},
 		}
 	default:
 		return
@@ -269,13 +260,11 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 }
 
 // beginQuotaRowMenu is the right-click menu on a Quota profile row: refresh
-// and usage for that profile, then the load-balancing preference.
+// and usage for that profile.
 func (d *DashboardState) beginQuotaRowMenu(profileID string, at uv.Position) {
 	entries := []paneMenuEntry{
 		{"Refresh", PaneOperationRefreshProfile(profileID)},
 		{"Usage…", PaneOperationProfileUsage(profileID)},
-		{fmt.Sprintf("Prefer %s in load balancing", profileID), PaneOperationPreferProfile(profileID)},
-		{"Clear load balancing preferences", PaneOperationClearLoadBalancing{}},
 	}
 	d.showPaneMenu(profileID, entries, false)
 	if d.paneMenu != nil {
@@ -341,10 +330,6 @@ func (d *DashboardState) beginWorkspaceRowMenu(workspaceID string, at uv.Positio
 // be run from the keyboard, a digit or the mouse.
 func (d *DashboardState) paneOperationEnabled(operation PaneOperation) bool {
 	switch operation := operation.(type) {
-	case PaneOperationClearLoadBalancing:
-		// Clearing an empty preference list does nothing, so the row says so
-		// by being disabled.
-		return len(d.config.Get().Quota.Prefer) > 0
 	case PaneOperationSessionCommand:
 		switch operation.ID {
 		case CommandIdDismissNotification:
@@ -550,13 +535,6 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 		return d.runAvailableCommand(CommandId(operation))
 	case PaneOperationInformation:
 		return DashboardActionNone{}
-	case PaneOperationPreferProfile:
-		return DashboardActionPreferLoadBalancingProfile{ProfileID: string(operation)}
-	case PaneOperationClearLoadBalancing:
-		if len(d.config.Get().Quota.Prefer) == 0 {
-			return DashboardActionNone{}
-		}
-		return DashboardActionClearLoadBalancingPreferences{}
 	case PaneOperationRefreshProfile:
 		return DashboardActionProbeQuotaProfile{ProfileID: string(operation)}
 	case PaneOperationProfileUsage:

@@ -1141,3 +1141,65 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  │─ Targets ▾ ── none configured ───────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
 ╰──────────────────╯─ Profiles ▾ ── Anthropic ~96%, OpenAI ~82% ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
+=== mirror recovery age (120x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · M  ! Recovery copy 2h old     ◇ ⋯ ││                                                                              │
+│  Error  podman  codex-1              ││                                                                              │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                              │
+│                                      ││ The session's target failed, so there is no conversation to open.            │
+│                                      ││                                                                              │
+│                                      ││ checkpoint failed                                                            │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Session failed ──────────────────────────────────────────────────────────────╮
+│                                      ││Enter in Sessions opens its transcript or recovers it on a fresh target.      │
+│                                      ││ctrl+b : then Delete session removes it for good.                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
+=== mirror recovery dialog (120x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                             │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│hel ──────────                                                                                                        │
+│› · M  ! Recov                                                                                                        │
+│  Error  podma  ╭ × Session failed ──────────────────────────────────────────────────────────────────╮                │
+│  │ No message  │Session: M                                                                          │  ──────────────╯
+│  │             │                                                                                    │  ───── ◇   ⋯───╮
+│                │Failed: checkpoint failed                                                           │                │
+│                │                                                                                    │  n.            │
+│                │Recover repairs the existing environment, or restores its recovery copy if absent.  │                │
+│                │Its transcript is readable either way; opening it changes nothing.                  │                │
+│                │                                                                                    │                │
+│                │c Cancel  ·  o Open transcript  ·  r Recover                                        │  ──────────────╯
+│                │                                                                                    │  ──────────────╮
+│                │                                                                                    │   target.      │
+│                │                                                                                    │                │
+│                │                                                                                    │  ──────────────╯
+│                │  Cancel     Open transcript     Recover                                            │  ─────── ▁   ▄ ╮
+│                ╰────────────────────────────────────────────────────────────────────────────────────╯                │
+│                                                                                                        ──────────────╯
+│                                                                                                        ─────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette

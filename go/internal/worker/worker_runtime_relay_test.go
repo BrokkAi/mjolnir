@@ -2042,7 +2042,9 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		if !strings.HasPrefix(retry.RequestID, "auth-retry-") {
 			t.Fatalf("retry request = %q", retry.RequestID)
 		}
-		if !reflect.DeepEqual(retry.Prompt, core.PromptBlocks()) {
+		expected := []acpschema.ContentBlock{runtimeRelayTextBlock(core.QuotaReplayNote), runtimeRelayTextBlock("finish this task")}
+		expected = append(expected, core.PromptBlocks()...)
+		if !reflect.DeepEqual(retry.Prompt, expected) {
 			t.Fatalf("retry prompt = %#v", retry.Prompt)
 		}
 		if got := runtimeRelayOperationalState(relay).Continuation.UserCommandID; !runtimeRelayIs(got, "user-request") {

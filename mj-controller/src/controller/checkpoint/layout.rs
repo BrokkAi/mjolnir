@@ -2,7 +2,9 @@ use super::*;
 
 /// Whether a bare session's project is a plain folder rather than a Git
 /// checkout, as recorded when the project was accepted.
-fn is_plain_project_directory(session: &mj_core::state::SessionRecord) -> bool {
+pub(in crate::controller) fn is_plain_project_directory(
+    session: &mj_core::state::SessionRecord,
+) -> bool {
     session
         .project
         .as_ref()
@@ -62,6 +64,7 @@ impl Controller {
         Ok(layout
             .repositories
             .into_iter()
+            .filter(|repository| repository.capture != CheckpointRepositoryCapture::PlainDirectory)
             .map(|repository| {
                 let primary = repository.id == layout.primary_repository;
                 let cutoff = match repository.capture {

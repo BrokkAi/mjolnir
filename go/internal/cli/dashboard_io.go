@@ -246,8 +246,6 @@ type dashboardIoUpdateNotificationsIgnored struct {
 	err     error
 }
 
-type dashboardIoUpdateQuotaPreferencesSaved struct{ err error }
-
 type dashboardIoUpdateChangeWorkspace struct {
 	sessionID     string
 	workspaceName string
@@ -710,7 +708,6 @@ func (dashboardIoUpdateGoPrepared) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateRemotePreflight) isDashboardIoUpdate()               {}
 func (dashboardIoUpdateRenameSession) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateNotificationsIgnored) isDashboardIoUpdate()          {}
-func (dashboardIoUpdateQuotaPreferencesSaved) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateChangeWorkspace) isDashboardIoUpdate()               {}
 func (dashboardIoUpdateMoveOriginPrepared) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateStartupPromptOutcomes) isDashboardIoUpdate()         {}

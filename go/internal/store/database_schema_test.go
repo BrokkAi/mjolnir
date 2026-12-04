@@ -668,6 +668,23 @@ func TestMemoryKeySidecarUpgrades163AndRaisesCompatibilityFloor(t *testing.T) {
 	expectKey(nil)
 }
 
+func TestRoleAssignmentMigration166Preserves165Compatibility(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "upgrade.sqlite3")
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	stampSchemaVersion(t, path, 165)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "DROP TABLE role_assignment_state; DROP TABLE role_assignment_changes;")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, 166, 165)
+	schemaTestMust(t, state.ensureSupportedBy(165))
+	schemaTestExec(t, connection, "INSERT INTO role_assignment_state VALUES (1, '{}', 1)")
+	if count := schemaTestInt(t, connection, "SELECT count(*) FROM sessions WHERE session_id='kept'"); count != 1 {
+		t.Fatalf("count = %d", count)
+	}
+}
+
 func TestReportTriggerRemovalAt165RaisesTheCompatibilityFloor(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "upgrade.sqlite3")
@@ -692,7 +709,7 @@ func TestReportTriggerRemovalAt165RaisesTheCompatibilityFloor(t *testing.T) {
 	}
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	schemaTestMustFail(t, state.ensureSupportedBy(schemaVersion-1), "a previous-revision build")
+	schemaTestMustFail(t, state.ensureSupportedBy(164), "a 164 build")
 	schemaTestMust(t, state.ensureSupportedBy(schemaVersion))
 }
 

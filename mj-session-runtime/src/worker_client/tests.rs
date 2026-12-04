@@ -7060,13 +7060,13 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
+async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
     const CHILD: &str = "MJ_TEST_LIVE_SYNC_REAL_WORKER";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
         crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
             module_path!(),
-            "multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
+            "final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
         ))
         .env(CHILD, "1")
         .env("MJ_INSTANCE", "live-sync-real-worker")
@@ -7245,6 +7245,7 @@ while True:
                         repositories,
                     )
                     .await
+                    .map(|_| ())
                 },
             );
             let _cancel_on_drop = cancel.unwrap().drop_guard();
@@ -7252,10 +7253,18 @@ while True:
             std::future::pending::<()>().await;
         }
     });
-    let task = task_rx.await.unwrap();
-    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
-        .await
-        .unwrap();
+    let mut task = task_rx.await.unwrap();
+    let mut started = mj_core::runtime::spawn_blocking(move || started_rx.recv());
+    tokio::select! {
+        result = &mut task => {
+            // If sync fails before reaching the hook, drop its sender so the
+            // blocking receiver can exit instead of hanging the test process.
+            crate::session_manager::live_sync_run::PUBLISH_HOOK.lock().unwrap().take();
+            started.await.unwrap().unwrap_err();
+            panic!("live sync ended before publication: {result:?}");
+        }
+        result = &mut started => result.unwrap().unwrap(),
+    }
     actor.abort();
     assert!(actor.await.unwrap_err().is_cancelled());
     assert!(slot.start_turn().is_none());
@@ -7314,8 +7323,7 @@ while True:
             .iter()
             .any(|file| file.path == "git/primary/pack" && file.len > 64 * 1024)
     );
-    // If the daemon cannot resolve the bundle, native sync continues and the
-    // last complete multi-repository Git state remains published.
+    // An empty repository list publishes only native state.
     crate::session_manager::run_live_sync(
         &target,
         &guard,
@@ -7329,8 +7337,9 @@ while True:
         .unwrap()
         .unwrap();
     let next: mj_checkpoint::mirror::Manifest = serde_json::from_str(&next.manifest_json).unwrap();
-    assert_eq!(next.repositories_covered, manifest.repositories_covered);
-    assert_eq!(next.git_ordinals, manifest.git_ordinals);
+    assert!(next.repositories_covered.is_empty());
+    assert!(next.git_ordinals.is_empty());
+    assert!(next.files.iter().all(|file| !file.path.starts_with("git/")));
     let mut client = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
     let RelayResponsePayload::SyncPrepared { prepare_id, .. } = client
         .call(RelayRequest::PrepareSync {
@@ -7388,7 +7397,258 @@ while True:
     })
     .await
     .unwrap();
+    {
+        // A failed projection rendezvous must leave the published generation alone.
+        let before = crate::database::load_published_generation(SESSION_ID)
+            .unwrap()
+            .unwrap()
+            .generation;
+        let (projection, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let final_run = crate::session_manager::live_sync_run::run_final_live_sync(
+            &target,
+            &guard,
+            "projection-test".into(),
+            tokio_util::sync::CancellationToken::new(),
+            vec![],
+            projection,
+        );
+        tokio::pin!(final_run);
+        let (ordinal, reply) = tokio::select! {
+            request = requests.recv() => request.unwrap(),
+            result = &mut final_run => panic!("published before projection rendezvous: {result:?}"),
+        };
+        assert!(ordinal > 0);
+        assert_eq!(
+            crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap()
+                .generation,
+            before
+        );
+        reply
+            .send(Err(anyhow::anyhow!(
+                "projection cannot reach required ordinal"
+            )))
+            .unwrap();
+        let error = final_run.await.unwrap_err();
+        assert!(format!("{error:#}").contains("projection cannot reach required ordinal"));
+        assert_eq!(
+            crate::database::load_published_generation(SESSION_ID)
+                .unwrap()
+                .unwrap()
+                .generation,
+            before
+        );
+    }
     drop(guard);
+    // Hold the actor's sync slot until its final request has been processed.
+    use crate::session_manager::test_internals::ActorCommand;
+    use crate::session_manager::{ManagedSessionView, coalesced_update_channel};
+    let (updates, _updates_rx) = coalesced_update_channel();
+    updates
+        .sync_repositories
+        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .ok()
+        .unwrap();
+    let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
+    let hold = actor_slot.checkpoint().await;
+    let (commands, command_rx) = tokio::sync::mpsc::channel(4);
+    let (_returns, return_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (retirement, retired) = tokio::sync::watch::channel(false);
+    let (view, mut views) = tokio::sync::watch::channel(ManagedSessionView::default());
+    let recovery = tokio::sync::watch::channel(None).1;
+    let actor = mj_core::runtime::spawn(crate::session_manager::actor::run_session_actor(
+        target.clone(),
+        command_rx,
+        return_rx,
+        retired,
+        view,
+        updates,
+        recovery,
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !views.borrow().connected {
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::session_manager::live_sync_run::PUBLISH_HOOK
+        .lock()
+        .unwrap() = Some((started_tx, release_rx));
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "final-test",
+            reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    drop(hold);
+    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let current = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let outcome = crate::database::publish_generation(
+        SESSION_ID,
+        current.generation + 1,
+        current.capture_ordinal,
+        &current.build_dir,
+        &current.manifest_json,
+    )
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        crate::database::PublishOutcome::Published { .. }
+    ));
+    release_tx.send(()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("publication was stale"),
+        "{error:#}"
+    );
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+
+    // A request arriving during the initial periodic sync needs a later run.
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::session_manager::live_sync_run::PUBLISH_HOOK
+        .lock()
+        .unwrap() = Some((started_tx, release_rx));
+    let before = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap()
+        .generation;
+    let (updates, _updates_rx) = coalesced_update_channel();
+    updates
+        .sync_repositories
+        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .ok()
+        .unwrap();
+    let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
+    let (commands, command_rx) = tokio::sync::mpsc::channel(4);
+    let (returns, return_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (retirement, retired) = tokio::sync::watch::channel(false);
+    let (view, _views) = tokio::sync::watch::channel(ManagedSessionView::default());
+    let recovery = tokio::sync::watch::channel(None).1;
+    let actor = mj_core::runtime::spawn(crate::session_manager::actor::run_session_actor(
+        target.clone(),
+        command_rx,
+        return_rx,
+        retired,
+        view,
+        updates,
+        recovery,
+    ));
+    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "after-periodic",
+            reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    release_tx.send(()).unwrap();
+    let receipt = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        receipt.generation > before + 1,
+        "final receipt must follow the in-flight publication"
+    );
+    let current = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.generation, receipt.generation);
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&current.manifest_json).unwrap();
+    assert_eq!(manifest.trigger, "after-periodic");
+
+    // Return a freshly attached connection after a final request was queued.
+    // Its ordinary attach trigger must not displace the final trigger.
+    let hold = actor_slot.checkpoint().await;
+    let (lease_reply, lease_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Lease {
+            admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
+            returns: returns.clone(),
+            idle_replacement: None,
+            reply: lease_reply,
+        })
+        .await
+        .unwrap();
+    let mut lease = lease_response.await.unwrap().unwrap();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "survives-attach",
+            reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    assert!(sync_response.await.unwrap().is_err());
+    lease.replace_connection(
+        crate::session_manager::StandaloneSession::connect(&target)
+            .await
+            .unwrap(),
+    );
+    lease.release();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    drop(hold);
+    let receipt = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.generation, receipt.generation);
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert_eq!(manifest.trigger, "survives-attach");
+    let (projection, _) = crate::database::load_materialized_actor_projection(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert!(projection.applied_event_ordinal >= receipt.worker_fields_ordinal);
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
 }
@@ -7715,4 +7975,172 @@ while True:
     drop(guard);
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
+}
+
+#[cfg(unix)]
+fn live_sync_protocol_104_peer(failed: bool) -> crate::session_manager::RelaySessionTarget {
+    let script = r#"import json,sys
+failed = sys.argv[1] == 'failed'
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
+    elif method == 'prepare_sync':
+        repos = req['request']['params']['repositories']
+        if failed:
+            assert [r['id'] for r in repos] == ['primary', 'broken']
+            git = [{'id':'primary','capture':{'type':'borrowed'}},{'id':'broken','capture':{'type':'failed','error':'capture exploded'}}]
+        else:
+            assert repos == []
+            git = [{'id':'','capture':{'type':'borrowed'}}]
+        files = [] if failed else [{'path':'git/metadata.json','sync_type':'whole_file','inode':None,'delta':{'type':'unchanged'}}]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':files,'worker_fields_ordinal':1,'git':git}}
+    elif method == 'release_sync':
+        payload = {'type':'sync_released'}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({'request_id':req['request_id'],'protocol_version':104,'result':'ok','payload':payload}),flush=True)
+"#;
+    crate::session_manager::RelaySessionTarget {
+        session_id: SESSION_ID.into(),
+        spec: CommandSpec::new(
+            "python3",
+            [
+                "-u",
+                "-c",
+                script,
+                if failed { "failed" } else { "legacy" },
+                SESSION_ID,
+            ],
+        ),
+        worker_recovery: None,
+        project_memory: None,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_sync_protocol_104_legacy_empty_repository_capture() {
+    const CHILD: &str = "MJ_TEST_LIVE_SYNC_LEGACY_104";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "live_sync_protocol_104_legacy_empty_repository_capture",
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "live-sync-legacy-104")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    crate::database::save_session(&crate::database::test_fixtures::checkpoint_test_session(
+        SESSION_ID,
+    ))
+    .unwrap();
+    let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+    let guard = slot.checkpoint().await;
+    crate::session_manager::run_live_sync(
+        &live_sync_protocol_104_peer(false),
+        &guard,
+        "legacy".into(),
+        tokio_util::sync::CancellationToken::new(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert!(manifest.repositories_covered.is_empty());
+    assert!(manifest.git_ordinals.is_empty());
+    assert!(
+        manifest
+            .files
+            .iter()
+            .all(|file| !file.path.starts_with("git/"))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn final_live_sync_failed_repository_does_not_publish() {
+    const CHILD: &str = "MJ_TEST_FINAL_SYNC_FAILED_CAPTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "final_live_sync_failed_repository_does_not_publish",
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "final-sync-failed-capture")
+        .isolated_store(root.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    crate::database::save_session(&crate::database::test_fixtures::checkpoint_test_session(
+        SESSION_ID,
+    ))
+    .unwrap();
+    let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+    let guard = slot.checkpoint().await;
+    crate::session_manager::run_live_sync(
+        &live_sync_protocol_104_peer(false),
+        &guard,
+        "initial".into(),
+        tokio_util::sync::CancellationToken::new(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let before = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap()
+        .generation;
+    let repositories = ["primary", "broken"]
+        .into_iter()
+        .map(|id| mj_core::relay::SyncRepository {
+            id: id.into(),
+            checkout: id.into(),
+            primary: id == "primary",
+            origin_override: None,
+            cutoff: None,
+        })
+        .collect();
+    let (projection, mut requests) = tokio::sync::mpsc::unbounded_channel::<
+        crate::session_manager::live_sync_run::ProjectionRequest,
+    >();
+    let responder = mj_core::runtime::spawn(async move {
+        if let Some((_, reply)) = requests.recv().await {
+            let _ = reply.send(Ok(()));
+        }
+    });
+    let error = crate::session_manager::live_sync_run::run_final_live_sync(
+        &live_sync_protocol_104_peer(true),
+        &guard,
+        "final".into(),
+        tokio_util::sync::CancellationToken::new(),
+        repositories,
+        projection,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("broken"), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("capture exploded"),
+        "{error:#}"
+    );
+    assert_eq!(
+        crate::database::load_published_generation(SESSION_ID)
+            .unwrap()
+            .unwrap()
+            .generation,
+        before
+    );
+    responder.abort();
 }

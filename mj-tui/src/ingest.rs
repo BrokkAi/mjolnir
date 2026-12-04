@@ -758,6 +758,15 @@ impl DashboardState {
     }
 
     pub fn set_state(&mut self, mut state: State) {
+        for (id, verdict) in self.session_verdicts.iter() {
+            if let Some(record) = state.sessions.get(id)
+                && record.published_mirror_at_ms != verdict.published_mirror_at_ms
+            {
+                let mut record = record.clone();
+                record.published_mirror_at_ms = verdict.published_mirror_at_ms;
+                state.sessions.insert(id.clone(), record);
+            }
+        }
         let stopped_by_suspend = self.subagents_stopped_by_suspend(&state);
         let mut changed_ids = self
             .durable_records

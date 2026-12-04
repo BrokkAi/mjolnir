@@ -1384,6 +1384,15 @@ fn golden_resume_dialog_table() {
     dashboard.handle_key(key(KeyCode::Left));
     append_resume_golden(&mut output, "Left returns to Hel", 120, 34, &mut dashboard);
 
+    let mut mirror = stopped_session();
+    mirror.checkpoint = None;
+    mirror.published_mirror_at_ms = Some(1_700_000_000_000);
+    let mut dashboard = DashboardState::new(config(), state_with(vec![mirror]), BTreeMap::new());
+    crate::test_support::publish_fixture_verdicts(&mut dashboard);
+    open_resume_dialog(&mut dashboard, 1, Vec::new());
+    switch_to_hel(&mut dashboard);
+    append_resume_golden(&mut output, "mirror-only recovery", 120, 34, &mut dashboard);
+
     let mut dashboard = DashboardState::new(
         config(),
         state_with(vec![stopped_session()]),
