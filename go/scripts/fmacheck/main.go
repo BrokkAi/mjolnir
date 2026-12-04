@@ -141,7 +141,9 @@ func collect(p *packages.Package, f *ast.File, found map[string]site) {
 		}
 		start := p.Fset.Position(product.Pos())
 		end := p.Fset.Position(product.End())
-		key := fmt.Sprintf("%s:%d", start.Filename, start.Offset)
+		// Nested products can start at one offset (a*b*c is (a*b)*c), so a
+		// product is its start and its end.
+		key := fmt.Sprintf("%s:%d:%d", start.Filename, start.Offset, end.Offset)
 		found[key] = site{
 			file:     start.Filename,
 			start:    start.Offset,
