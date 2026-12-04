@@ -346,13 +346,20 @@ func TestConcurrentMemorySeedTransfersSerializeThroughPublication(t *testing.T) 
 	releaseGate := make(chan struct{})
 	executor := memorySeedTransfer{paused: &memorySeedPause{reached: reached, release: releaseGate}}
 	lock := filepath.Join(parent, ".memory-seed.lock")
-	// A failing assertion still releases the transfer instead of leaving it
-	// blocked (Rust's ReleaseOnDrop).
+	// A failing assertion still releases the transfers instead of leaving
+	// them blocked (Rust's ReleaseOnDrop), and both are joined before the
+	// temporary directory goes, as Rust's thread::scope joins them: the
+	// owner stops first, its files go second. Registered after t.TempDir, so
+	// it runs before the directory's removal.
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseGate) }) }
-	defer release()
+	var transfers sync.WaitGroup
+	t.Cleanup(func() {
+		release()
+		transfers.Wait()
+	})
 	firstWork := make(chan error, 1)
-	go func() { firstWork <- InstallMemorySeed(executor, &locator, "session-1", first, destination) }()
+	transfers.Go(func() { firstWork <- InstallMemorySeed(executor, &locator, "session-1", first, destination) })
 	select {
 	case <-reached:
 	case <-time.After(10 * time.Second):
@@ -367,9 +374,9 @@ func TestConcurrentMemorySeedTransfersSerializeThroughPublication(t *testing.T) 
 		t.Fatal("the first transfer holds the target lock while extracting")
 	}
 	secondWork := make(chan error, 1)
-	go func() {
+	transfers.Go(func() {
 		secondWork <- InstallMemorySeed(core.ProcessExecutor{}, &locator, "session-1", second, destination)
-	}()
+	})
 	time.Sleep(time.Second)
 	if len(secondWork) != 0 {
 		t.Fatal("the second transfer waits for the first to publish")
@@ -425,11 +432,17 @@ func TestInstallMemorySeedLocksThroughPerlWhenFlockIsUnavailable(t *testing.T) {
 	releaseGate := make(chan struct{})
 	executor := memorySeedTransfer{paused: &memorySeedPause{reached: reached, release: releaseGate, restrictedPath: &bin}}
 	lock := filepath.Join(parent, ".memory-seed.lock")
+	// Released and joined before the temporary directory goes (see
+	// TestConcurrentMemorySeedTransfersSerializeThroughPublication).
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseGate) }) }
-	defer release()
+	var transfers sync.WaitGroup
+	t.Cleanup(func() {
+		release()
+		transfers.Wait()
+	})
 	work := make(chan error, 1)
-	go func() { work <- InstallMemorySeed(executor, &locator, "session-1", seed, destination) }()
+	transfers.Go(func() { work <- InstallMemorySeed(executor, &locator, "session-1", seed, destination) })
 	select {
 	case <-reached:
 	case <-time.After(10 * time.Second):
