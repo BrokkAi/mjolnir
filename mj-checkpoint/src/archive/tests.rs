@@ -103,6 +103,10 @@ pub(super) fn initialize_repository(path: &Path) {
     git(path, &["init", "-q", "-b", "main"]);
     git(path, &["config", "user.name", "Hel Test"]);
     git(path, &["config", "user.email", "hel@example.test"]);
+    // Git runs auto maintenance detached after commits; its writes (for
+    // example objects/maintenance.lock) race tests that snapshot objects.
+    git(path, &["config", "maintenance.auto", "false"]);
+    git(path, &["config", "gc.auto", "0"]);
 }
 
 pub(super) fn clone_repository(parent: &Path, origin: &Path, name: &str) -> PathBuf {
