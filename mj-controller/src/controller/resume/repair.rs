@@ -6,6 +6,104 @@ use crate::controller::worker_restart::{InstalledWorkerRestart, WorkerRestartMes
 use mj_core::targets::SshTrafficClass;
 use sha2::Digest;
 
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+    use crate::controller::test_support::{
+        IsolatedTest, checkpoint_test_session, local_bundle, test_name,
+    };
+    use mj_core::relay::{GitCapture, SyncType};
+
+    #[test]
+    fn mirror_restore_native_repair_resynthesizes_after_failure() {
+        const CHILD: &str = "MJ_MIRROR_REPAIR_SYNTHESIS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mirror_restore_native_repair_resynthesizes_after_failure",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(dir.path())
+            .run();
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let session = checkpoint_test_session("mirror-repair-synthesis");
+        let mut config = mj_core::config::Config::default();
+        config.bundles.insert(
+            session.bundle_id.clone(),
+            local_bundle(std::path::Path::new("/project")),
+        );
+        let mut state = mj_core::state::State::default();
+        state
+            .environment_owners
+            .insert(session.id.clone(), session.id.clone());
+        state.sessions.insert(session.id.clone(), session.clone());
+        let controller = Controller { config, state };
+        let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let data = b"complete\npartial";
+        let file = mj_checkpoint::mirror::ManifestFile {
+            path: "native/session.jsonl".into(),
+            sync_type: SyncType::AppendLog,
+            inode: None,
+            storage: "log".into(),
+            len: data.len() as u64,
+            sha256: None,
+            chunk_hashes: vec![mj_core::hex::lower_hex(sha2::Sha256::digest(data))],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        };
+        let manifest = mj_checkpoint::mirror::Manifest {
+            files: vec![file],
+            repositories_covered: vec![],
+            worker_fields_ordinal: 0,
+            trigger: "test".into(),
+            git: GitCapture::Borrowed,
+            git_ordinal: None,
+            git_notices: vec![],
+        };
+        let generation = crate::database::SessionMirrorRecord {
+            session_id: session.id.clone(),
+            generation: 1,
+            capture_ordinal: 0,
+            published_at: "2026-01-01T00:00:00Z".into(),
+            build_dir: "one".into(),
+            manifest_json: serde_json::to_string(&manifest).unwrap(),
+        };
+        assert!(
+            controller
+                .mirror_repair_archive(&session, &generation, false)
+                .is_err()
+        );
+        std::fs::write(root.join("log"), data).unwrap();
+        let first = controller
+            .mirror_repair_archive(&session, &generation, false)
+            .unwrap();
+        let first_path = first.path.clone();
+        let archive = mj_checkpoint::archive::read_archive_verified(&first_path).unwrap();
+        assert_eq!(archive.payloads["native/session.jsonl"], b"complete\n");
+        drop(first);
+        assert!(!first_path.exists());
+        let second = controller
+            .mirror_repair_archive(&session, &generation, false)
+            .unwrap();
+        assert_ne!(first_path, second.path);
+        assert_eq!(
+            mj_checkpoint::archive::read_archive_verified(&second.path)
+                .unwrap()
+                .payloads["native/session.jsonl"],
+            b"complete\n"
+        );
+        let second_path = second.path.clone();
+        drop(second);
+        assert!(!second_path.exists());
+    }
+}
+
 /// Installation is a completed action under the lifecycle owner, not another
 /// platform/build probe against a second snapshot of the same target.
 pub(in crate::controller) enum RetainedWorker {

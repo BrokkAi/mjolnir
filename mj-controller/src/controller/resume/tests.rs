@@ -132,6 +132,19 @@ fn mirror_restore_selects_newest_complete_source() {
         mirror_missing_repositories(&session, &config, &generation).unwrap(),
         vec!["second"]
     );
+
+    let mut legacy = checkpoint_test_session("legacy-only-select");
+    legacy.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+        archive_path: "legacy-archive".into(),
+        sha256: "b".repeat(64),
+        created_at: "2000-01-01T00:00:00Z".into(),
+        event_frontier: 0,
+    }));
+    let RestoreSource::LegacyArchive(selected) = select_restore_source(&legacy, &config).unwrap()
+    else {
+        panic!("legacy-only session must select its archive")
+    };
+    assert_eq!(selected.archive_path, PathBuf::from("legacy-archive"));
 }
 
 fn antigravity_prior_snapshot() -> Arc<CanonicalSessionSnapshot> {
