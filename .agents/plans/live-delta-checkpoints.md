@@ -134,7 +134,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - Decision: restoring from a mirror generation adds three steps before the seed is written, all in the daemon:
   1. **Settle the active turn.** If the projection has an active user turn, apply a synthetic `CommandInterrupted` for it through the projection's own transition, the same transition an interrupted turn takes, and persist it. Then build the canonical session from the settled projection; the shelved commit 8632213cf shows the technique.
   2. **Native-use evidence.** If F > S, set native_use_evidence to Unknown.
-  3. **Mail.** Re-offer every outbox row accepted for the session whose key is in neither the seed's pending set nor its delivered set, by clearing its acceptance so the outbox delivers it again. The worker dedupes on delivered keys.
+  3. **Mail.** Re-offer outbox rows accepted after S (`accepted_ordinal > S`) whose keys are in neither the seed's pending set nor its delivered set, by clearing all three acceptance columns so the outbox delivers them again. Rows with a NULL `accepted_ordinal` (they predate the column) and terminal failures are never re-offered. Restricting by ordinal matters because the worker keeps only 512 delivered keys, so an older delivered key absent from the seed doesn't mean it was undelivered.
   For mirror seeds, the archive checks that reject a Running execution or streaming items are skipped; the settled projection and the worker's `restarting` start handle them.
   Rationale: Prototype A's three gaps. Each fix uses an existing mechanism: projection transitions, Unknown evidence, and outbox delivery with worker dedup.
   Date/Author: 2026-12-03, plan author.
@@ -444,3 +444,5 @@ Revision note (2026-12-03, mirror paths): recorded the `native/` mirror prefix a
 Revision note (2026-12-03, Milestone 2): recorded Milestone 2's landing and validation.
 
 Revision note (2026-12-03, no marker): mirror restores settle all in-flight state so existing archive validation passes unchanged, avoiding an archive schema bump (raised by the transient-archive slice).
+
+Revision note (2026-12-03, mail re-offer): re-offer is restricted to rows accepted after S, because the worker's delivered-key retention is capped at 512 (raised by the integration slice).
