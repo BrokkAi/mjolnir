@@ -232,7 +232,7 @@ impl RuntimeState {
     ) -> Result<mj_controller::controller::ParkOutcome> {
         let result = self
             .run_lifecycle(
-                child_session_id,
+                child_session_id.clone(),
                 LifecycleKind::Park,
                 move |state, session_id, _cancelled, session_admission| async move {
                     // A park is short and not cancellable: a close that asks for
@@ -298,7 +298,17 @@ impl RuntimeState {
                     Ok(DaemonLifecycleResult::Park(outcome))
                 },
             )
-            .await?;
+            .await;
+        let result = match result {
+            Err(error) if error.is::<super::lifecycle::ParkDeferred>() => {
+                tracing::debug!(
+                    session_id = child_session_id,
+                    "parking deferred while worker lifecycle is busy"
+                );
+                return Ok(mj_controller::controller::ParkOutcome::Busy);
+            }
+            result => result?,
+        };
         self.publish_revision();
         match result {
             DaemonLifecycleResult::Park(outcome) => Ok(outcome),

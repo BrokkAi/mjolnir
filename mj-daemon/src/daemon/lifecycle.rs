@@ -3,6 +3,16 @@ use mj_controller::recovery_gate::SessionAdmission;
 
 pub(super) use mj_controller::recovery_gate::LifecycleOrigin;
 
+#[derive(Debug)]
+pub(super) struct ParkDeferred;
+
+impl std::fmt::Display for ParkDeferred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("worker lifecycle is busy")
+    }
+}
+impl std::error::Error for ParkDeferred {}
+
 pub(super) struct LifecycleStart {
     pub(super) origin: LifecycleOrigin,
     pub(super) resume_workspace_id: Option<String>,
@@ -282,6 +292,15 @@ impl RuntimeState {
                 let mut owner = self.owner();
                 owner.ensure_available()?;
                 if start.origin == LifecycleOrigin::Automatic {
+                    if kind == LifecycleKind::Park
+                        && (owner.lifecycle_intents.contains_key(&session_id)
+                            || owner
+                                .lifecycle
+                                .get(&session_id)
+                                .is_some_and(|active| active.is_running()))
+                    {
+                        return Err(ParkDeferred.into());
+                    }
                     ensure!(
                         !owner.lifecycle_intents.contains_key(&session_id),
                         "a person's lifecycle request is waiting for session {session_id}"
@@ -592,6 +611,25 @@ impl RuntimeState {
                     destroy_admission,
                 )
             } else {
+                // The registry lock and gate decision together serialize Park
+                // against both lifecycle operations and worker replacement.
+                let park_admission = if kind == LifecycleKind::Park {
+                    let admission = self
+                        .session_gate
+                        .try_enter_foreground(&session_id, "park", origin)
+                        .map_err(|_| ParkDeferred)?;
+                    if mj_controller::database::load_worker_restart(&session_id)?.is_some() {
+                        return Err(ParkDeferred.into());
+                    }
+                    let memory = self
+                        .session_gate
+                        .project_memory_sync_slot(&session_id)
+                        .try_exclusive()
+                        .ok_or(ParkDeferred)?;
+                    Some((admission, memory))
+                } else {
+                    None
+                };
                 // A destroy is waited for by a stop or handoff, up to a bound;
                 // other lifecycles hold the handoff until they finish.
                 // The operation's own id is also what a failure reports as its
@@ -734,7 +772,14 @@ impl RuntimeState {
                         operation_state.clone(),
                         operation_id.clone(),
                     );
+                    let (park_admission, _park_memory_guard) = match park_admission {
+                        Some((admission, guard)) => (Some(admission), Some(guard)),
+                        None => (None, None),
+                    };
                     let foreground = async {
+                        if let Some(admission) = park_admission {
+                            return Ok(admission);
+                        }
                         if kind == LifecycleKind::Unpark {
                             executor.begin_resumable_work()?;
                         }

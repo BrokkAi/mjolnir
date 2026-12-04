@@ -4938,6 +4938,112 @@ async fn a_create_watches_each_stream_for_byte_progress() {
     ));
 }
 
+// Hard-won: #1738: parking interrupted a replacement and failed against its absent socket.
+#[cfg(unix)]
+#[tokio::test]
+async fn park_declines_active_startup_and_worker_replacement_without_cancelling_them() {
+    use mj_controller::recovery_gate::BackgroundWork;
+    if !in_isolated_parked_test(
+        "park_declines_active_startup_and_worker_replacement_without_cancelling_them",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Park admission").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let parent = "0123456789abcdef0123456789abcdef";
+    let child = "55555555555555555555555555555555";
+    mj_controller::database::save_session(&runtime_test_session(
+        parent,
+        &workspace.id,
+        SessionState::Running,
+    ))
+    .unwrap();
+    parked_child(root.path(), child, parent, &workspace.id);
+    let (state, recovery, mut upgrades) = test_runtime_state_loading_the_store_with_live_recovery();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+    let startup = state
+        .start_or_join_lifecycle(
+            child.into(),
+            LifecycleKind::Unpark,
+            move |_, _, _, _| async move {
+                started_tx.send(()).unwrap();
+                finish_rx.await.unwrap();
+                Ok(DaemonLifecycleResult::Done)
+            },
+        )
+        .await
+        .unwrap();
+    started_rx.await.unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(
+        state
+            .owner()
+            .lifecycle
+            .get(child)
+            .is_some_and(|active| active.kind == LifecycleKind::Unpark)
+    );
+    finish_tx.send(()).unwrap();
+    RuntimeState::wait_lifecycle_result(startup).await.unwrap();
+    let replacement = state
+        .session_gate()
+        .try_start(child, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(!replacement.cancellation().load(Ordering::Acquire));
+    assert!(
+        !state
+            .owner()
+            .lifecycle
+            .get(child)
+            .is_some_and(|active| active.kind == LifecycleKind::Park)
+    );
+    drop(replacement);
+    let slot = state.session_gate().project_memory_sync_slot(child);
+    let (turn_sync, cancel) = slot.start_turn().unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert!(!cancel.is_cancelled());
+    drop(turn_sync);
+    let (park_started, parked) = tokio::sync::oneshot::channel();
+    let (park_finish, release_park) = tokio::sync::oneshot::channel();
+    let park = state
+        .start_or_join_lifecycle(
+            child.into(),
+            LifecycleKind::Park,
+            move |_, _, _, _| async move {
+                park_started.send(()).unwrap();
+                release_park.await.unwrap();
+                Ok(DaemonLifecycleResult::Park(
+                    mj_controller::controller::ParkOutcome::Busy,
+                ))
+            },
+        )
+        .await
+        .unwrap();
+    parked.await.unwrap();
+    assert!(slot.start_turn().is_none());
+    assert!(
+        state
+            .session_gate()
+            .try_start(child, BackgroundWork::WorkerReplacement)
+            .is_err()
+    );
+    park_finish.send(()).unwrap();
+    RuntimeState::wait_lifecycle_result(park).await.unwrap();
+    recovery.close();
+    upgrades.shutdown().await.unwrap();
+}
+
 // Hard-won: #1571: removing the transfer deadline left an unattended wake unable to end when its stream stopped.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
