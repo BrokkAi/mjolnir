@@ -264,8 +264,10 @@ Nothing leaves the machine until the user says yes.
 
 1. Look for an existing report:
    `gh issue list -R BrokkAi/mjolnir --state all --search "<keywords>"`.
-   If one matches, tell the user and offer to add a comment to it instead,
-   following the same steps.
+   The search reaches GitHub before the user has approved anything, so use
+   only generic words for the Mjolnir feature and the symptom, never raw error
+   text, paths, hostnames, or repository names. If one matches, tell the user
+   and offer to add a comment to that issue instead of opening a new one.
 2. Write the body to a new file, for example
    `body=$(mktemp "${TMPDIR:-/tmp}/mj-bug-report.XXXXXX")`. Include what
    happened, what you expected, steps to reproduce, the exact error text,
@@ -279,20 +281,24 @@ Nothing leaves the machine until the user says yes.
    key, or password. Include conversation or project content only if the user
    asks for it.
 4. Ask with your structured question tool (an elicitation), not a plain-text
-   question. Show the proposed title verbatim and the path of the body file,
-   and ask the user to read the file and say whether to send it. Do not paste
-   the body into the question. The user may edit the file before answering.
-5. Only after an explicit yes, send it with
-   `gh issue create -R BrokkAi/mjolnir --title "<title>" --body-file "$body"`
-   (`--body-file` picks up the user's edits), and give the user the issue URL.
-   Never file without that yes, and never send the same report twice.
+   question. For a new issue, show the proposed title verbatim; for a comment,
+   name the issue number and title it goes on. Give the path of the body file
+   and ask the user to read it and say whether to send it. Do not paste the
+   body into the question. The user may edit the file before answering.
+5. Only after an explicit yes, send exactly what was approved. A new issue:
+   `gh issue create -R BrokkAi/mjolnir --title "<title>" --body-file "$body"`.
+   A comment: `gh issue comment <number> -R BrokkAi/mjolnir --body-file "$body"`.
+   `--body-file` picks up the user's edits. Give the user the resulting URL.
+   Never send without that yes, and never send the same report twice.
 
-If `gh` is missing or not signed in, give the user a link that opens a
-prefilled form instead:
+If `gh` is missing or not signed in, give the user a link instead and let them
+review and submit it themselves. For a new issue, the link opens a prefilled
+form:
 `https://github.com/BrokkAi/mjolnir/issues/new?title=<title>&body=<body>`,
 with both values URL-encoded. If the body is too long for a URL, prefill only
-the title and ask the user to paste the file's contents into the form. The
-user reviews the form and submits it themselves.
+the title and ask the user to paste the file's contents into the form. For a
+comment, link to the existing issue and ask the user to paste the file's
+contents as a comment.
 
 ## A delegation, end to end
 
