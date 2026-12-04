@@ -219,19 +219,30 @@ async fn run_live_sync_inner(
                 move || -> Result<String> {
                     let session = crate::database::load_session_record(&session_id)?
                         .context("mirror session disappeared")?;
-                    if let Some(project) = &session.project {
-                        return Ok(project.bundle.primary_repo.clone());
-                    }
-                    let config = mj_core::config::Config::load()?;
-                    Ok(session
-                        .project_bundle(&config)
-                        .context("mirror session bundle is missing")?
-                        .primary_repo
-                        .clone())
+                    let primary = if let Some(project) = &session.project {
+                        project.bundle.primary_repo.clone()
+                    } else {
+                        let config = mj_core::config::Config::load()?;
+                        session.project_bundle(&config)
+                            .context("mirror session bundle is missing")?
+                            .primary_repo.clone()
+                    };
+                    anyhow::ensure!(!primary.is_empty(), "mirror primary repository ID is empty");
+                    Ok(primary)
                 }
             })
-            .await??;
-            built.manifest.repositories_covered = vec![primary];
+            .await;
+            match primary {
+                Ok(Ok(primary)) => built.manifest.repositories_covered = vec![primary],
+                Ok(Err(error)) => {
+                    tracing::debug!(%error, "live sync repository coverage unavailable; using primary-only coverage");
+                    built.manifest.repositories_covered.clear();
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "live sync repository coverage unavailable; using primary-only coverage");
+                    built.manifest.repositories_covered.clear();
+                }
+            }
         }
         let build_name = built
             .build_dir
