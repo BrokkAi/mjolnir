@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -68,7 +69,7 @@ func (p *preparedSync) drop() {
 // prepareLiveSync stages a sync. It owns permit: on any failure, including a
 // panic, the staging is removed and the lock released, as Rust drops what the
 // function holds.
-func prepareLiveSync(root string, known []core.KnownFile, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit) (*preparedSync, core.RelayResponsePayload, error) {
+func prepareLiveSync(root string, known []core.KnownFile, repositories []core.SyncRepository, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit) (*preparedSync, core.RelayResponsePayload, error) {
 	id := fmt.Sprintf("%d-%d", os.Getpid(), nextPrepare.Add(1))
 	directory := filepath.Join(root, "sync-staging", id)
 	if err := os.MkdirAll(directory, 0o777); err != nil {
@@ -82,7 +83,7 @@ func prepareLiveSync(root string, known []core.KnownFile, fields core.SyncWorker
 			prepared.drop()
 		}
 	}()
-	payload, err := prepared.stage(root, known, fields, nativeID)
+	payload, err := prepared.stage(root, known, repositories, fields, nativeID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -91,7 +92,7 @@ func prepareLiveSync(root string, known []core.KnownFile, fields core.SyncWorker
 }
 
 // stage fills the staging directory and describes it.
-func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
+func (prepared *preparedSync) stage(root string, known []core.KnownFile, repositories []core.SyncRepository, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
 	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
 	if err != nil {
 		return nil, err
@@ -161,52 +162,77 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 			}
 		}
 	}
-	var git core.GitCapture
-	if launch.IsManagedSubagent() {
-		git = core.GitCaptureBorrowed{}
-	} else {
-		pack := filepath.Join(prepared.directory, "capture.pack")
-		// Git is captured from the checkout's root, not from a directory
-		// inside it.
-		var snapshot checkpoint.WorkspaceSnapshot
-		checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(checkpoint.SystemGit{}, launch.Cwd)
-		if captureErr == nil {
-			snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, pack, nil, &launch.SessionID)
+	if len(repositories) == 0 {
+		repositories = []core.SyncRepository{{
+			ID:       "",
+			Checkout: launch.Cwd,
+			Primary:  true,
+		}}
+	}
+	git := []core.RepositoryGitCapture{}
+	for _, repository := range repositories {
+		id := repository.ID
+		if id != "" && !singleNormalComponent(id) {
+			return nil, errors.New("invalid repository id")
 		}
-		if captureErr != nil {
-			git = core.GitCaptureFailed{Error: captureErr.Error()}
+		prefix := "git"
+		if id != "" {
+			prefix = "git/" + id
+		}
+		var capture core.GitCapture
+		if launch.IsManagedSubagent() {
+			capture = core.GitCaptureBorrowed{}
 		} else {
-			metadata := filepath.Join(prepared.directory, "capture.json")
-			encoded, err := core.SerdeJSON(snapshot.Metadata)
-			if err != nil {
-				return nil, err
+			base := filepath.Join(prepared.directory, fmt.Sprintf("capture-%d", len(git)))
+			captureRoot := repository.Checkout
+			if repository.Primary && core.PathStartsWith(launch.Cwd, repository.Checkout) {
+				captureRoot = launch.Cwd
 			}
-			if err := os.WriteFile(metadata, encoded, 0o666); err != nil {
-				return nil, err
+			pack := base + ".pack"
+			// Git is captured from the checkout's root, not from a
+			// directory inside it.
+			var snapshot checkpoint.WorkspaceSnapshot
+			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(checkpoint.SystemGit{}, captureRoot)
+			if captureErr == nil {
+				snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(checkpoint.SystemGit{}, checkout, pack,
+					repository.OriginOverride, &launch.SessionID, repository.Cutoff)
 			}
-			if err := prepared.addFile(&files, known, "git/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
-				return nil, err
-			}
-			checkoutPath := filepath.Join(prepared.directory, "checkout.json")
-			checkoutJSON, err := core.SerdeJSON(struct {
-				CheckoutSubdirectory *string `json:"checkout_subdirectory"`
-			}{subdirectory})
-			if err != nil {
-				return nil, err
-			}
-			if err := os.WriteFile(checkoutPath, checkoutJSON, 0o666); err != nil {
-				return nil, err
-			}
-			if err := prepared.addFile(&files, known, "git/checkout.json", checkoutPath, core.SyncTypeWholeFile); err != nil {
-				return nil, err
-			}
-			if snapshot.Pack != nil {
-				if err := prepared.addFile(&files, known, "git/pack", *snapshot.Pack, core.SyncTypeWholeFile); err != nil {
+			if captureErr != nil {
+				capture = core.GitCaptureFailed{Error: captureErr.Error()}
+			} else {
+				metadata := base + ".json"
+				encoded, err := core.SerdeJSON(snapshot.Metadata)
+				if err != nil {
 					return nil, err
 				}
+				if err := os.WriteFile(metadata, encoded, 0o666); err != nil {
+					return nil, err
+				}
+				if err := prepared.addFile(&files, known, prefix+"/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
+					return nil, err
+				}
+				checkoutFile := base + ".checkout.json"
+				checkoutJSON, err := core.SerdeJSON(struct {
+					CheckoutSubdirectory *string `json:"checkout_subdirectory"`
+				}{subdirectory})
+				if err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(checkoutFile, checkoutJSON, 0o666); err != nil {
+					return nil, err
+				}
+				if err := prepared.addFile(&files, known, prefix+"/checkout.json", checkoutFile, core.SyncTypeWholeFile); err != nil {
+					return nil, err
+				}
+				if snapshot.Pack != nil {
+					if err := prepared.addFile(&files, known, prefix+"/pack", *snapshot.Pack, core.SyncTypeWholeFile); err != nil {
+						return nil, err
+					}
+				}
+				capture = core.GitCaptureCaptured{}
 			}
-			git = core.GitCaptureCaptured{}
 		}
+		git = append(git, core.RepositoryGitCapture{ID: id, Capture: capture})
 	}
 	return core.RelayResponsePayloadSyncPrepared{
 		PrepareID:           prepared.id,
@@ -274,6 +300,25 @@ func (p *preparedSync) addFile(files *[]core.SyncFile, known []core.KnownFile, p
 	p.paths[path] = file.ReadPath
 	*files = append(*files, file.File)
 	return nil
+}
+
+// singleNormalComponent is whether id, as a Rust path, is exactly one normal
+// component: not empty, not rooted, not "." or "..", and not several
+// components. Rust's Path::components drops empty and interior "." parts.
+func singleNormalComponent(id string) bool {
+	if strings.HasPrefix(id, "/") {
+		return false
+	}
+	components := []string{}
+	for index, part := range strings.Split(id, "/") {
+		switch {
+		case part == "":
+		case part == "." && index != 0:
+		default:
+			components = append(components, part)
+		}
+	}
+	return len(components) == 1 && components[0] != "." && components[0] != ".."
 }
 
 // readLiveSync serves len bytes at offset of one prepared file, base64

@@ -1319,15 +1319,17 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 	add("native/sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl", "native", core.SyncTypeAppendLog)
 	mirror := Manifest{
 		RepositoriesCovered: []string{},
+		PrimaryRepository:   nil,
 		Files:               files,
 		WorkerFieldsOrdinal: 0,
 		Trigger:             "test",
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
 		GitNotices:          []string{},
 	}
 	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
-		spec.Target, spec.Bundle, &repository, temp))(t)
+		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository}, temp))(t)
 	workspace := filepath.Join(temp, "restored")
 	checkpointMkdirAll(t, workspace)
 	primary := filepath.Join(workspace, "app")
@@ -1433,14 +1435,16 @@ func TestMultiRepoLiveMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testi
 	add("native/sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl", "native", core.SyncTypeAppendLog)
 	mirror := Manifest{
 		RepositoriesCovered: []string{repository.ID, "second"},
+		PrimaryRepository:   nil,
 		Files:               files,
 		WorkerFieldsOrdinal: 0,
 		Trigger:             "test",
 		Git:                 core.GitCaptureCaptured{},
 		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
 		GitNotices:          []string{},
 	}
-	archive := checkpointMust(SynthesizeMirrorArchiveRepositories(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
+	archive := checkpointMust(SynthesizeMirrorArchive(mirrorDir, &mirror, spec.CanonicalSession, spec.Session,
 		spec.Target, spec.Bundle, []core.RepositoryMetadata{repository, secondRepository}, temp))(t)
 	workspace := filepath.Join(temp, "restored")
 	checkpointMkdirAll(t, workspace)

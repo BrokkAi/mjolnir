@@ -11,9 +11,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,7 +52,7 @@ func liveSyncFile(t *testing.T, files []core.SyncFile, suffix string) core.SyncF
 	return core.SyncFile{}
 }
 
-func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
+func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker")
 	home := filepath.Join(temp, "home")
@@ -72,6 +74,24 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	testSupportGit(repo, "add", "file")
 	testSupportGit(repo, "commit", "-m", "initial")
 	testSupportGit(repo, "push", "origin", "main")
+	secondRepo := filepath.Join(temp, "second-repo")
+	testSupportGit(temp, "clone", "--branch", "main", origin, secondRepo)
+	testSupportGit(secondRepo, "config", "user.email", "test@example.org")
+	testSupportGit(secondRepo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(secondRepo, "second"), []byte("new work"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(secondRepo, "add", "second")
+	testSupportGit(secondRepo, "commit", "-m", "second")
+	if err := os.WriteFile(filepath.Join(repo, "committed"), []byte("new work"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(repo, "add", "committed")
+	testSupportGit(repo, "commit", "-m", "primary")
+	repositories := []core.SyncRepository{
+		{ID: "primary", Checkout: repo, Primary: true, OriginOverride: nil, Cutoff: nil},
+		{ID: "second", Checkout: secondRepo, Primary: false, OriginOverride: nil, Cutoff: nil},
+	}
 	subdirectory := filepath.Join(repo, "nested")
 	if err := os.MkdirAll(subdirectory, 0o777); err != nil {
 		t.Fatal(err)
@@ -131,10 +151,10 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	}
 	ordinal := fields.Ordinal
 	lock := &sync.Mutex{}
-	prepare := func(known []core.KnownFile) (*preparedSync, core.RelayResponsePayloadSyncPrepared) {
+	prepare := func(known []core.KnownFile, repositories []core.SyncRepository) (*preparedSync, core.RelayResponsePayloadSyncPrepared) {
 		t.Helper()
 		lock.Lock()
-		prepared, reply, err := prepareLiveSync(root, known, fields, &id, newLiveSyncPermit(lock))
+		prepared, reply, err := prepareLiveSync(root, known, repositories, fields, &id, newLiveSyncPermit(lock))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,15 +164,24 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		}
 		return prepared, syncPrepared
 	}
-	first, reply := prepare([]core.KnownFile{})
+	first, reply := prepare([]core.KnownFile{}, slices.Clone(repositories))
 	prepareID, files := reply.PrepareID, reply.Files
 	if reply.WorkerFieldsOrdinal != ordinal {
 		t.Fatalf("worker fields ordinal %d, want %d", reply.WorkerFieldsOrdinal, ordinal)
 	}
-	if _, ok := reply.Git.(core.GitCaptureCaptured); !ok {
-		t.Fatalf("git %#v", reply.Git)
+	for _, capture := range reply.Git {
+		if _, ok := capture.Capture.(core.GitCaptureCaptured); !ok {
+			t.Fatalf("git %#v", reply.Git)
+		}
 	}
-	checkoutData, err := os.ReadFile(first.paths["git/checkout.json"])
+	for _, id := range []string{"primary", "second"} {
+		for _, name := range []string{"metadata.json", "checkout.json", "pack"} {
+			if _, present := first.paths["git/"+id+"/"+name]; !present {
+				t.Fatalf("no git/%s/%s among %v", id, name, slices.Sorted(maps.Keys(first.paths)))
+			}
+		}
+	}
+	checkoutData, err := os.ReadFile(first.paths["git/primary/checkout.json"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +194,7 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if checkout.CheckoutSubdirectory != "nested" {
 		t.Fatalf("checkout subdirectory %q", checkout.CheckoutSubdirectory)
 	}
-	metadataData, err := os.ReadFile(first.paths["git/metadata.json"])
+	metadataData, err := os.ReadFile(first.paths["git/primary/metadata.json"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +283,7 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if err := appended.Close(); err != nil {
 		t.Fatal(err)
 	}
-	second, reply := prepare([]core.KnownFile{known})
+	second, reply := prepare([]core.KnownFile{known}, []core.SyncRepository{})
 	secondID, files := reply.PrepareID, reply.Files
 	if _, err := readLiveSync(second, prepareID, "fields.json", 0, 0); err == nil {
 		t.Fatal("a stale prepare id read a file")
@@ -269,8 +298,8 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	second.drop()
 	launch["environment"] = map[string]string{core.SessionManagedSubagentEnv: "1"}
 	writeLaunch()
-	third, reply := prepare([]core.KnownFile{})
-	if _, ok := reply.Git.(core.GitCaptureBorrowed); !ok {
+	third, reply := prepare([]core.KnownFile{}, []core.SyncRepository{})
+	if _, ok := reply.Git[0].Capture.(core.GitCaptureBorrowed); !ok {
 		t.Fatalf("git %#v", reply.Git)
 	}
 	third.drop()
@@ -292,7 +321,7 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	envelope := func(request core.RelayRequest) core.RelayRequestEnvelope {
 		return core.RelayRequestEnvelope{RequestID: "test", ProtocolVersion: core.RelayProtocolVersion, Request: request}
 	}
-	answer := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}}), &active)
+	answer := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active)
 	ok2, isOk := answer.Body.(core.RelayResponseBodyOk)
 	if !isOk {
 		t.Fatalf("%#v", answer)
@@ -301,7 +330,7 @@ func TestLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if !isPrepared {
 		t.Fatalf("%#v", answer)
 	}
-	rejected := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}}), &other)
+	rejected := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other)
 	if _, isError := rejected.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a second prepare was accepted: %#v", rejected)
 	}

@@ -87,7 +87,7 @@ func prepareLiveSyncRequest(relay *RelayCell, request core.RelayRequestPrepareSy
 	// The permit and the staging belong to the blocking task from here:
 	// it releases them itself when it fails.
 	result, err := core.SpawnBlocking(func() prepared {
-		sync, payload, err := prepareLiveSync(root, request.Known, fields, nativeID, permit)
+		sync, payload, err := prepareLiveSync(root, request.Known, request.Repositories, fields, nativeID, permit)
 		return prepared{sync, payload, err}
 	}).Join(context.Background())
 	if err != nil {

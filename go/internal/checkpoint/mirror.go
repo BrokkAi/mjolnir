@@ -23,11 +23,15 @@ type Manifest struct {
 	// RepositoriesCovered: older manifests covered only the primary
 	// repository.
 	RepositoriesCovered []string        `json:"repositories_covered" serde:"default"`
+	PrimaryRepository   *string         `json:"primary_repository" serde:"default"`
 	WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
 	Trigger             string          `json:"trigger"`
 	Git                 core.GitCapture `json:"git"`
 	GitOrdinal          *uint64         `json:"git_ordinal"`
-	GitNotices          []string        `json:"git_notices"`
+	// GitOrdinals is the relay ordinal of each repository's Git capture, by
+	// repository ID.
+	GitOrdinals map[string]uint64 `json:"git_ordinals" serde:"default"`
+	GitNotices  []string          `json:"git_notices"`
 }
 
 // MarshalJSON writes empty lists as [], as serde does.
@@ -40,6 +44,9 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 	if value.RepositoriesCovered == nil {
 		value.RepositoriesCovered = []string{}
 	}
+	if value.GitOrdinals == nil {
+		value.GitOrdinals = map[string]uint64{}
+	}
 	if value.GitNotices == nil {
 		value.GitNotices = []string{}
 	}
@@ -47,17 +54,20 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON decodes as serde's derive does: every field but
-// repositories_covered (which defaults) and git_ordinal (an Option) is
-// required, and git goes through its variant decoder.
+// repositories_covered, primary_repository and git_ordinals (which default)
+// and git_ordinal (an Option) is required, and git goes through its variant
+// decoder.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Files               []ManifestFile  `json:"files"`
-		RepositoriesCovered []string        `json:"repositories_covered" serde:"default"`
-		WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
-		Trigger             string          `json:"trigger"`
-		Git                 json.RawMessage `json:"git"`
-		GitOrdinal          *uint64         `json:"git_ordinal"`
-		GitNotices          []string        `json:"git_notices"`
+		Files               []ManifestFile    `json:"files"`
+		RepositoriesCovered []string          `json:"repositories_covered" serde:"default"`
+		PrimaryRepository   *string           `json:"primary_repository" serde:"default"`
+		WorkerFieldsOrdinal uint64            `json:"worker_fields_ordinal"`
+		Trigger             string            `json:"trigger"`
+		Git                 json.RawMessage   `json:"git"`
+		GitOrdinal          *uint64           `json:"git_ordinal"`
+		GitOrdinals         map[string]uint64 `json:"git_ordinals" serde:"default"`
+		GitNotices          []string          `json:"git_notices"`
 	}
 	if err := core.SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
@@ -69,10 +79,12 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 	*m = Manifest{
 		Files:               decoded.Files,
 		RepositoriesCovered: decoded.RepositoriesCovered,
+		PrimaryRepository:   decoded.PrimaryRepository,
 		WorkerFieldsOrdinal: decoded.WorkerFieldsOrdinal,
 		Trigger:             decoded.Trigger,
 		Git:                 git,
 		GitOrdinal:          decoded.GitOrdinal,
+		GitOrdinals:         decoded.GitOrdinals,
 		GitNotices:          decoded.GitNotices,
 	}
 	return nil
@@ -446,33 +458,13 @@ func (a *TransientArchive) Close() error {
 	return os.RemoveAll(a.directory)
 }
 
-// SynthesizeMirrorArchive synthesizes the existing archive format from a
-// published generation of a session with at most one repository: see
-// SynthesizeMirrorArchiveRepositories. The caller closes the result.
-func SynthesizeMirrorArchive(
-	sessionMirrorDir string,
-	manifest *Manifest,
-	canonical core.CanonicalSessionSnapshot,
-	session core.SessionManifest,
-	target core.TargetManifest,
-	bundle core.BundleManifest,
-	repository *core.RepositoryMetadata,
-	outDir string,
-) (*TransientArchive, error) {
-	var templates []core.RepositoryMetadata
-	if repository != nil {
-		templates = []core.RepositoryMetadata{*repository}
-	}
-	return SynthesizeMirrorArchiveRepositories(sessionMirrorDir, manifest, canonical, session, target, bundle, templates, outDir)
-}
-
-// SynthesizeMirrorArchiveRepositories synthesizes the existing archive format
+// SynthesizeMirrorArchive synthesizes the existing archive format
 // from a published generation: the native files (append logs trimmed to whole
 // records or frames), and, for each repository template, the Git capture the
 // mirror holds for the repository of that ID. The primary repository's files
 // are git/metadata.json, git/checkout.json and git/pack; another's are
 // git/<id>/... The caller closes the result.
-func SynthesizeMirrorArchiveRepositories(
+func SynthesizeMirrorArchive(
 	sessionMirrorDir string,
 	manifest *Manifest,
 	canonical core.CanonicalSessionSnapshot,

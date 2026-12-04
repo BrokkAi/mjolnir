@@ -203,6 +203,62 @@ func (f *SyncFile) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// SyncRepository is a daemon-owned repository location and capture policy
+// on the worker target.
+type SyncRepository struct {
+	ID             string    `json:"id"`
+	Checkout       string    `json:"checkout"`
+	Primary        bool      `json:"primary"`
+	OriginOverride *string   `json:"origin_override"`
+	Cutoff         *[]string `json:"cutoff"`
+}
+
+// MarshalJSON writes a present empty cutoff as [], as serde does.
+func (r SyncRepository) MarshalJSON() ([]byte, error) {
+	type plain SyncRepository
+	if r.Cutoff != nil && *r.Cutoff == nil {
+		empty := []string{}
+		r.Cutoff = &empty
+	}
+	return relayMarshalJSON(plain(r))
+}
+
+// UnmarshalJSON decodes as serde's derive does: id, checkout and primary are
+// required; origin_override and cutoff are Options.
+func (r *SyncRepository) UnmarshalJSON(data []byte) error {
+	type plain SyncRepository
+	var decoded plain
+	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
+		return err
+	}
+	*r = SyncRepository(decoded)
+	return nil
+}
+
+// RepositoryGitCapture is the outcome of capturing one repository.
+type RepositoryGitCapture struct {
+	ID      string     `json:"id"`
+	Capture GitCapture `json:"capture"`
+}
+
+// UnmarshalJSON decodes as serde's derive does: both fields are required and
+// the capture goes through its variant decoder.
+func (c *RepositoryGitCapture) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		ID      string          `json:"id"`
+		Capture json.RawMessage `json:"capture"`
+	}
+	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
+		return err
+	}
+	capture, err := UnmarshalGitCaptureJSON(decoded.Capture)
+	if err != nil {
+		return err
+	}
+	*c = RepositoryGitCapture{ID: decoded.ID, Capture: capture}
+	return nil
+}
+
 // GitCapture is the outcome of capturing this worker's checkout. Failed
 // captures inherit the previously published Git part; an initial owned
 // capture must succeed. Internally tagged by "type".
@@ -1856,7 +1912,8 @@ type RelayRequest interface {
 // RelayRequestPrepareSync asks the worker for the changes to its live sync
 // files since what the daemon mirror already holds. Protocol 103.
 type RelayRequestPrepareSync struct {
-	Known []KnownFile `json:"known"`
+	Known        []KnownFile      `json:"known"`
+	Repositories []SyncRepository `json:"repositories"`
 }
 
 func (RelayRequestPrepareSync) isRelayRequest() {}
@@ -1865,6 +1922,7 @@ func (RelayRequestPrepareSync) isRelayRequest() {}
 func (v RelayRequestPrepareSync) MarshalJSON() ([]byte, error) {
 	type plain RelayRequestPrepareSync
 	v.Known = relayNonNil(v.Known)
+	v.Repositories = relayNonNil(v.Repositories)
 	return relayAdjacentJSON("method", "params", "prepare_sync", plain(v))
 }
 
@@ -3281,36 +3339,22 @@ type RelayResponsePayload interface {
 
 // RelayResponsePayloadSyncPrepared answers PrepareSync.
 type RelayResponsePayloadSyncPrepared struct {
-	PrepareID           string     `json:"prepare_id"`
-	Files               []SyncFile `json:"files"`
-	WorkerFieldsOrdinal uint64     `json:"worker_fields_ordinal"`
-	Git                 GitCapture `json:"git"`
+	PrepareID           string                 `json:"prepare_id"`
+	Files               []SyncFile             `json:"files"`
+	WorkerFieldsOrdinal uint64                 `json:"worker_fields_ordinal"`
+	Git                 []RepositoryGitCapture `json:"git"`
 }
 
 func (RelayResponsePayloadSyncPrepared) isRelayResponsePayload() {}
 
-// UnmarshalJSON decodes as serde's derive does: every field is required and
-// git goes through its variant decoder.
+// UnmarshalJSON decodes as serde's derive does: every field is required.
 func (v *RelayResponsePayloadSyncPrepared) UnmarshalJSON(data []byte) error {
-	var decoded struct {
-		PrepareID           string          `json:"prepare_id"`
-		Files               []SyncFile      `json:"files"`
-		WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
-		Git                 json.RawMessage `json:"git"`
-	}
+	type plain RelayResponsePayloadSyncPrepared
+	var decoded plain
 	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
 	}
-	git, err := UnmarshalGitCaptureJSON(decoded.Git)
-	if err != nil {
-		return err
-	}
-	*v = RelayResponsePayloadSyncPrepared{
-		PrepareID:           decoded.PrepareID,
-		Files:               decoded.Files,
-		WorkerFieldsOrdinal: decoded.WorkerFieldsOrdinal,
-		Git:                 git,
-	}
+	*v = RelayResponsePayloadSyncPrepared(decoded)
 	return nil
 }
 
@@ -3318,6 +3362,7 @@ func (v *RelayResponsePayloadSyncPrepared) UnmarshalJSON(data []byte) error {
 func (v RelayResponsePayloadSyncPrepared) MarshalJSON() ([]byte, error) {
 	type plain RelayResponsePayloadSyncPrepared
 	v.Files = relayNonNil(v.Files)
+	v.Git = relayNonNil(v.Git)
 	return relayAdjacentJSON("type", "data", "sync_prepared", plain(v))
 }
 
