@@ -84,8 +84,16 @@ func presentationManagedView(operational core.RelayOperationalState, connected b
 			Materialized: materialized,
 			Operational:  core.NewSharedSnapshot(operational),
 		},
-		Connected: connected,
+		Connected:            connected,
+		ConnectionGeneration: presentationConnectionGeneration(connected),
 	}
+}
+
+func presentationConnectionGeneration(connected bool) uint64 {
+	if connected {
+		return 1
+	}
+	return 0
 }
 
 // presentationDashboardText draws the dashboard with the Sessions pane

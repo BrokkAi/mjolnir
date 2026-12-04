@@ -277,7 +277,11 @@ const (
 	// notices for non-creator watched items.
 	RelayParticipantCommentProtocol uint32 = 100
 	RelayColocatedP2PProtocol       uint32 = 101
-	RelayProtocolVersion            uint32 = RelayColocatedP2PProtocol
+	// RelayHeldQuotaRetryProtocol: 102 admits ordinal child quota retries
+	// ahead of held Move input and atomically withdraws queued retries when
+	// their turn is handed back.
+	RelayHeldQuotaRetryProtocol uint32 = 102
+	RelayProtocolVersion        uint32 = RelayHeldQuotaRetryProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -1339,6 +1339,7 @@ func (d *DashboardState) SetQuotas(quotas map[string]client.ProfileQuota) {
 func (d *DashboardState) SetQuotaSnapshot(snapshot client.QuotaSnapshot) {
 	d.quotas = snapshot.Reports
 	d.quotaRefreshing = snapshot.Probing
+	d.QuotaPreferred = snapshot.PreferredProfiles
 	d.clampSelections()
 	d.refreshReviewChoices()
 }

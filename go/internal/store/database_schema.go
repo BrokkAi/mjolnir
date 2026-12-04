@@ -4942,6 +4942,52 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 			return err
 		}
 	}
+	// Revision 169 is breaking: session_moves.operation_json may include
+	// `in_place_destination_committed` when a cross-harness in-place Move
+	// commits on disk before transcript handoff completes. Older daemons
+	// reject that field via `deny_unknown_fields` and would skip the
+	// unresolved Move and lose dispatch-fence ownership.
+	// O(1): only compatibility metadata changes; no Move rows are scanned.
+	if version < 169 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`UPDATE schema_compatibility SET minimum_compatible_version = 169 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (169, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=169;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 170 is compatible: an additive preference table that older
+	// readers and writers leave untouched.
+	if version < 170 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS quota_preferred_profiles (
+                 profile_id TEXT PRIMARY KEY NOT NULL
+             );
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (170, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=170;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

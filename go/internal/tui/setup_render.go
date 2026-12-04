@@ -92,32 +92,6 @@ func setupWarning() chat.Style {
 
 // renderSetup draws the Settings dialog.
 func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SetupDialog, surfaces *chat.FrameSurfaces) {
-	renderSetupBackground(frame, area, dashboard, dialog, surfaces)
-	if warning := dialog.warningModal; warning != nil {
-		width := min(area.Dx(), 60)
-		textWidth := max(width-4, 1)
-		paragraph := chat.NewParagraph(chat.RawText(*warning)).WithWrap(chat.Wrap{Trim: false})
-		// Rust's u16::try_from(..).unwrap_or(u16::MAX).saturating_add(5).
-		height := min(min(paragraph.LineCount(textWidth), math.MaxUint16)+5, math.MaxUint16)
-		height = min(height, area.Dy())
-		modal := uv.Rect(
-			area.Min.X+max(area.Dx()-width, 0)/2,
-			area.Min.Y+max(area.Dy()-height, 0)/2,
-			width,
-			height,
-		)
-		frame.RenderWidget(chat.Clear{}, modal)
-		frame.RenderWidget(chat.Modal().WithTitle(chat.RawLine(" Warning ")).WithTitleBottom(chat.RawLine(" Enter / Esc dismiss ")), modal)
-		inner := chat.RectInner(modal, chat.Margin{Horizontal: 2, Vertical: 1})
-		frame.RenderWidget(paragraph, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-2, 0)))
-		if inner.Dy() > 0 {
-			frame.RenderWidget(chat.NewParagraph(chat.RawText("[ OK ]")).WithAlignment(chat.AlignmentCenter),
-				uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1))
-		}
-	}
-}
-
-func renderSetupBackground(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *SetupDialog, surfaces *chat.FrameSurfaces) {
 	popup := centeredModalFixed(frame, surfaces, dialog.preferredWidth, dialog.preferredHeight, area)
 	if review := dialog.reviewEditor; review != nil {
 		renderReviewSettings(frame, popup, review, dialog.saving)

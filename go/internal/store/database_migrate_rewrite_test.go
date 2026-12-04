@@ -50,7 +50,7 @@ func assertRecordedTarget(t *testing.T, connection Queryer, id, expectedKind str
 func rewriteFixture(t *testing.T) (string, string, MigrationRewriteSpec) {
 	t.Helper()
 	root := t.TempDir()
-	old := filepath.Join(root, "old-data")
+	old := "/old-data"
 	oldConfig := filepath.Join(root, "old-home/config")
 	newConfig := filepath.Join(root, "new-home/config")
 	staged := filepath.Join(root, "staged")

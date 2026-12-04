@@ -31,6 +31,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -327,9 +329,11 @@ func (args *daemonStopArgs) bind(cmd *cobra.Command, run func() error) {
 // the checkout) plus scratch in `$MJ_KEEP_DIR`. Untracked files are lost
 // unless you `git add` them first; Git-ignored files are never kept.
 //
-// The group "destination" requires at least one of target, profile and
-// cpus.
+// The group "destination" holds target, profile and cpus.
 type moveArgs struct {
+	// cancel cancels a dormant Move whose lifecycle is no longer running. A
+	// Move that already released dispatch finishes rather than cancelling.
+	cancel bool
 	// subagents is the destination delegation policy: native, mjolnir, or
 	// none (no delegation tools). Omit to retain the session's policy, or
 	// the recorded policy when retrying a sealed Move.
@@ -406,6 +410,7 @@ type moveArgs struct {
 // bind declares the move options and the destination group on cmd.
 func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
+	meta.flag(&args.cancel, "cancel", "Cancel a dormant Move whose lifecycle is no longer running. A Move that already released dispatch finishes rather than cancelling", conflictsWith("destination"))
 	meta.option("subagents", "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move", storeOptional(&args.subagents))
 	meta.option("oracle", "Oracle availability for this session", storeOptional(&args.oracle), possibleValues("enabled", "disabled"))
 	meta.flag(&args.orchestrators, "orchestrators", "Enable orchestrators (requires Mjolnir delegation)")
@@ -434,7 +439,7 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.yes, "yes", "Confirm interruption and run without an interactive prompt")
 	meta.flag(&args.json, "json", "Print exactly one structured outcome to stdout")
 	meta.flag(&args.clearResources, "clear_resources", "Remove inherited container sizing: use a fixed host's resources, or the destination's default size for a container")
-	meta.group("destination", true, true, "target", "profile", "cpus")
+	meta.group("destination", false, true, "target", "profile", "cpus")
 	leaf(cmd, run)
 }
 
@@ -1407,6 +1412,32 @@ func moveFailure(args *moveArgs, message string) core.MoveOutcome {
 // admitted, a lost CLI connection does not cancel the daemon operation; only
 // an explicit Ctrl-C does.
 func moveSession(ctx context.Context, args moveArgs) error {
+	if args.cancel {
+		daemon, err := ConnectOrStart(ctx)
+		if err != nil {
+			return fmt.Errorf("connect to move daemon: %w", err)
+		}
+		defer daemon.Close()
+		if err := daemon.CancelMove(ctx, args.session, nil); err != nil {
+			return err
+		}
+		if args.json {
+			encoded, err := jsonvalue.Marshal(jsonvalue.Object{
+				{Key: "session_id", Value: args.session},
+				{Key: "outcome", Value: "cancel-requested"},
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(encoded))
+		} else {
+			fmt.Printf("Move cancellation requested for %s. If its dispatch release was already committed, the Move is finishing rather than cancelling.\n", args.session)
+		}
+		return nil
+	}
+	if args.target == nil && args.profile == nil && args.cpus == nil {
+		return errors.New("name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move")
+	}
 	subagents, err := subagentPolicy(args.subagents, args.subagentStraightforward, args.subagentStraightforwardEffort,
 		args.subagentSubtle, args.subagentSubtleEffort, args.subagentModel, args.subagentEffort, args.orchestrators)
 	if err != nil {
@@ -2092,6 +2123,17 @@ func printMoveHuman(outcome *core.MoveOutcome) {
 	case "unchanged":
 		fmt.Printf("%s is already on %s; unchanged. (operation %s)\n", outcome.SessionID, destination, outcome.OperationID)
 	case "interrupted":
+		if outcome.Error != nil || outcome.Recovery != nil {
+			detail, recovery := "", ""
+			if outcome.Error != nil {
+				detail = ": " + *outcome.Error
+			}
+			if outcome.Recovery != nil {
+				recovery = " Recovery: " + *outcome.Recovery
+			}
+			fmt.Printf("Move interrupted for %s (operation %s)%s%s\n", outcome.SessionID, outcome.OperationID, detail, recovery)
+			return
+		}
 		fmt.Printf("Move for %s will continue after daemon upgrade. (operation %s)\n", outcome.SessionID, outcome.OperationID)
 	default:
 		detail, recovery := "", ""

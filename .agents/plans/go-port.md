@@ -235,6 +235,9 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
   Rationale: the writers' transcripts showed a third of each batch in `go build ./...` (29 builds of about 67 s in a 96-minute, 24-commit stretch) and another third in per-commit `go test` runs, against about a fifth in the model; almost every commit touches `go/internal/core`, which every package imports, so each build recompiles most of the module. The owner judged building per commit far too many builds.
   Date/Author: 2026-12-03, agent with the owner.
 
+- Decision (2026-12-04, owner): from batch 43 the writing agent runs on Claude Sonnet 5.5 at xhigh effort and stays there; the per-batch reviewer stays on Claude Opus 5.5 at high effort. Batch 42, already running, finishes on Opus.
+  Rationale: the owner's choice. Building once per batch removed the build time that made the earlier Sonnet batches slow, and the Opus review still checks every batch against Rust.
+  Date/Author: 2026-12-04, agent with the owner.
 
 ## Outcomes & Retrospective
 

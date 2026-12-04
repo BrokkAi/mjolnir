@@ -3,7 +3,11 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -92,7 +96,7 @@ func TestQuotaRowRightClickOffersRefreshAndUsage(t *testing.T) {
 	if action := d.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, at)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 		t.Fatalf("right click = %#v, want None", action)
 	}
-	if labels := paneControlsMenuLabels(t, d); !slices.Equal(labels, []string{"Refresh", "Usage…"}) {
+	if labels := paneControlsMenuLabels(t, d); !slices.Equal(labels, []string{"Refresh", "Usage…", "Pin as preferred"}) {
 		t.Fatalf("labels = %q", labels)
 	}
 	// Refresh probes just this profile.
@@ -114,6 +118,89 @@ func TestQuotaRowRightClickOffersRefreshAndUsage(t *testing.T) {
 		t.Fatalf("usage profile = %v, want codex-1", usage.query.Profile)
 	}
 	d.CancelModal()
+}
+
+func TestQuotaPreferenceMenuEmitsPinAndUnpinActions(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	for _, preferred := range []bool{false, true} {
+		snapshot := client.QuotaSnapshot{}
+		if preferred {
+			snapshot.PreferredProfiles = map[string]struct{}{"codex-1": {}}
+		}
+		d.SetQuotaSnapshot(snapshot)
+		d.beginQuotaRowMenu("codex-1", uv.Pos(10, 10))
+		label := "Pin as preferred"
+		if preferred {
+			label = "Unpin preferred"
+		}
+		if labels := paneControlsMenuLabels(t, d); !slices.Equal(labels, []string{"Refresh", "Usage…", label}) {
+			t.Fatalf("labels = %q", labels)
+		}
+		want := DashboardAction(DashboardActionSetQuotaPreferredProfile{ProfileID: "codex-1", Preferred: !preferred})
+		if action := d.handlePaneMenuEvent(key('3')); !reflect.DeepEqual(action, want) {
+			t.Fatalf("action = %#v, want %#v", action, want)
+		}
+	}
+}
+
+func TestQuotaPreferenceMenuExcludesIneligibleProfilesButAlwaysAllowsUnpin(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "tests", "fixtures", "quota-provider-readings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports map[string]client.ProfileQuota
+	if err := json.Unmarshal(data, &reports); err != nil {
+		t.Fatal(err)
+	}
+	d := dashboardWithSession(runningSession())
+	report := reports["claude"]
+	report.ProfileID = "codex-1"
+	report.Harness = core.HarnessKindCodex
+	report.Windows = report.Windows[:1]
+	reset := int64(math.MaxInt64)
+	report.Windows[0].ResetsAtEpochSeconds = &reset
+	for _, name := range []string{"usage", "floor", "empty", "exact floor", "disabled"} {
+		quota := report
+		quota.Windows = slices.Clone(report.Windows)
+		fifty := uint8(50)
+		quota.Windows[0].RemainingPercent = &fifty
+		switch name {
+		case "usage":
+			quota.Windows = []client.QuotaWindow{}
+			apiLabel := client.APILabel
+			quota.Extra = &apiLabel
+		case "floor":
+			one := uint8(1)
+			quota.Windows[0].RemainingPercent = &one
+		case "empty":
+			zero := uint8(0)
+			quota.Windows[0].RemainingPercent = &zero
+		case "exact floor":
+			used, limit := int64(990), int64(1000)
+			quota.Windows[0].Used, quota.Windows[0].Limit = &used, &limit
+		case "disabled":
+		default:
+			t.Fatal("unreachable")
+		}
+		profile := d.config.Get().Profiles["codex-1"]
+		profile.Enabled = name != "disabled"
+		d.config.Mut().Profiles["codex-1"] = profile
+		d.quotas["codex-1"] = quota
+		d.QuotaPreferred = map[string]struct{}{}
+		d.beginQuotaRowMenu("codex-1", uv.Pos(10, 10))
+		if labels := paneControlsMenuLabels(t, d); !slices.Equal(labels, []string{"Refresh", "Usage…"}) {
+			t.Fatalf("%s: labels = %q", name, labels)
+		}
+		d.QuotaPreferred["codex-1"] = struct{}{}
+		d.beginQuotaRowMenu("codex-1", uv.Pos(10, 10))
+		if labels := paneControlsMenuLabels(t, d); labels[2] != "Unpin preferred" {
+			t.Fatalf("%s: labels = %q", name, labels)
+		}
+		want := DashboardAction(DashboardActionSetQuotaPreferredProfile{ProfileID: "codex-1", Preferred: false})
+		if action := d.handlePaneMenuEvent(key('3')); !reflect.DeepEqual(action, want) {
+			t.Fatalf("%s: action = %#v, want %#v", name, action, want)
+		}
+	}
 }
 
 // Launch campaign finding D-10: the empty-pane chooser opens in the empty

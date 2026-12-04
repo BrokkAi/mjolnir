@@ -26,8 +26,10 @@ func StripNormalPrefix(path, root string) (string, bool) {
 // RelocateEc2Path moves a path under the old configuration's `ec2`
 // directory to the same place under the new one.
 func RelocateEc2Path(path *string, oldConfig, newConfig string) {
-	if relative, ok := StripNormalPrefix(*path, rustPathPush(oldConfig, "ec2")); ok {
-		*path = rustPathPush(rustPathPush(newConfig, "ec2"), relative)
+	oldEc2 := Join(oldConfig, "ec2")
+	if relative, ok := StripNormalPrefix(*path, oldEc2); ok {
+		newEc2 := Join(newConfig, "ec2")
+		*path = Join(newEc2, relative)
 	}
 }
 
@@ -36,9 +38,9 @@ func RelocateEc2Path(path *string, oldConfig, newConfig string) {
 // else one under the old home to the new home.
 func RelocateSSHIdentityPath(path *string, oldConfig, newConfig, oldHome, newHome string) {
 	if relative, ok := StripNormalPrefix(*path, oldConfig); ok && !pathStartsWith(relative, "instances") {
-		*path = rustPathPush(newConfig, relative)
+		*path = Join(newConfig, relative)
 	} else if relative, ok := StripNormalPrefix(*path, oldHome); ok {
-		*path = rustPathPush(newHome, relative)
+		*path = Join(newHome, relative)
 	}
 }
 

@@ -105,6 +105,10 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        if git log -1 --format=%B HEAD | grep -Fq '[release-preflight]'; then
+          printf 'Not releasing: HEAD is a preflight-only preparation merge.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
         source="$(git log --first-parent --format='%H%x09%an' HEAD |
           awk -F '\t' '!found && $2 != "github-actions[bot]" { print $1; found = 1 }')"
         latest="$(gh release view --json tagName --jq .tagName)"

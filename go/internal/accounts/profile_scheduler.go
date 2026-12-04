@@ -299,8 +299,8 @@ type SubagentCandidates struct {
 
 // ReserveFloorPct is the reserve floor in percentage points: usable
 // remaining fraction `H_w` is `(remaining_pct - RESERVE_FLOOR_PCT).max(0.0)
-// / 100.0`.
-const ReserveFloorPct float64 = 1.0
+// / 100.0`. The client owns it (Rust's `pub use`).
+const ReserveFloorPct = client.ReserveFloorPct
 
 // PaceExponentAlpha is the pace exponent locked from the 2026-11-21 20-seed
 // offline simulation.
@@ -497,6 +497,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 	slices.SortStableFunc(keyed, func(left, right keyedPool) int {
 		return cmp.Or(
 			cmp.Compare(left.pool.tier, right.pool.tier),
+			telemetryCompareBool(right.pool.isPreferred, left.pool.isPreferred),
 			schedulerTotalCmp(paidCostOrInfinity(left.pool.paidCostUsd), paidCostOrInfinity(right.pool.paidCostUsd)),
 			schedulerTotalCmp(right.key, left.key),
 			telemetryCompareBool(right.pool.isAnchor, left.pool.isAnchor),
@@ -577,6 +578,7 @@ func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *Sche
 func compareScoredPools[T ScheduledCandidateRef](left, right scoredPool[T]) int {
 	return cmp.Or(
 		cmp.Compare(left.tier, right.tier),
+		telemetryCompareBool(right.isPreferred, left.isPreferred),
 		schedulerTotalCmp(paidCostOrInfinity(left.paidCostUsd), paidCostOrInfinity(right.paidCostUsd)),
 		schedulerTotalCmp(right.weight, left.weight),
 		telemetryCompareBool(right.isAnchor, left.isAnchor),
@@ -657,6 +659,7 @@ type scoredPool[T ScheduledCandidateRef] struct {
 	tier             uint8
 	weight           float64
 	isAnchor         bool
+	isPreferred      bool
 	paidCostUsd      *float64
 	estimatedCostUsd *float64
 	bindingFailure   *bindingWindowFailure
@@ -678,20 +681,7 @@ type windowEval struct {
 }
 
 func windowRemainingPct(window *client.QuotaWindow) (float64, bool) {
-	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
-		// i64::saturating_sub: plain subtraction clamped at the type's bounds.
-		rem := *window.Limit - *window.Used
-		if *window.Used < 0 && rem < *window.Limit {
-			rem = math.MaxInt64
-		} else if *window.Used > 0 && rem > *window.Limit {
-			rem = math.MinInt64
-		}
-		return min(max(float64(100.0*float64(rem))/float64(*window.Limit), 0.0), 100.0), true
-	}
-	if window.RemainingPercent != nil {
-		return float64(*window.RemainingPercent), true
-	}
-	return 0, false
+	return window.RemainingPct()
 }
 
 func evaluateApplyingWindows(windows []client.QuotaWindow, model string, nowSeconds int64) []windowEval {
@@ -1165,6 +1155,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	for _, pool := range poolItems {
 		item, lookup := pool.item, pool.lookup
 		candidate := item.AsScheduledCandidate()
+		_, isPreferred := ctx.Telemetry.PreferredProfiles[candidate.ProfileID]
 		isAnchor := ctx.RankingAnchor != nil && *ctx.RankingAnchor == candidate.ProfileID
 		subscriptionRate := func() float64 {
 			if rate, ok := usable(tasksPer200(lookup, false)); ok {
@@ -1230,6 +1221,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					catStats:             catStats,
 					canonicalCategory:    canonicalCategory,
 					callerMembership:     callerMembership,
+					isPreferred:          isPreferred,
 				}
 				tier, weight, bindingFailure, crossRoleReserved = scoring.score(evals)
 			}
@@ -1250,6 +1242,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			tier:              tier,
 			weight:            weight,
 			isAnchor:          isAnchor,
+			isPreferred:       isPreferred,
 			paidCostUsd:       paidCostUsd,
 			estimatedCostUsd:  estimatedCostUsd,
 			bindingFailure:    bindingFailure,
@@ -1291,6 +1284,13 @@ func googleAccountKey(profileID string, reserves *CrossRoleReservePlan) string {
 		return profileID
 	}
 	return reserves.ProfileToPool[*found].AccountKey
+}
+
+// PrimaryWeeklyAtFloor is true when the report's primary weekly allowance
+// is at or below ReserveFloorPct with its reset still ahead (or unknown),
+// meaning a load-balancing preference on this profile should expire.
+func PrimaryWeeklyAtFloor(report *client.ProfileQuota, nowSeconds int64) bool {
+	return report.PrimaryWeeklyAtFloor(nowSeconds)
 }
 
 // googlePoolAtFloor is true when the subscription has no usable headroom
@@ -1418,17 +1418,29 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 		accounts[index] = googleAccountKey(pool.item.AsScheduledCandidate().ProfileID, reserves)
 	}
 
-	// 1. Follow the in-memory store-latched active Google account while it
+	// 1. Prefer a pinned account only when it shares the best available tier
+	//    in this group so an unknown-quota (tier 1) or 5h-limited (tier 3)
+	//    pin never displaces a healthy tier-0 Google subscription.
+	// 2. Follow the in-memory store-latched active Google account while it
 	//    remains in this group (resolving through the current reserve plan
 	//    so refreshes never drift keys).
-	// 2. Across a daemon restart (when ActiveGoogleProfile is unset),
+	// 3. Across a daemon restart (when ActiveGoogleProfile is unset),
 	//    reconstruct the active account from the most recent durable
 	//    placement in Telemetry.RecentPlacements (rebuilt from SQLite on
 	//    startup).
-	// 3. Otherwise fall back to the most-drained account.
+	// 4. Otherwise fall back to the most-drained account.
+	bestTier := uint8(math.MaxUint8)
+	for _, pool := range group {
+		bestTier = min(bestTier, pool.tier)
+	}
 	activeAccount := ""
 	latched := false
-	if profileID := ctx.Telemetry.ActiveGoogleProfile; profileID != nil {
+	for index, pool := range group {
+		if pool.isPreferred && pool.tier == bestTier && (!latched || accounts[index] < activeAccount) {
+			activeAccount, latched = accounts[index], true
+		}
+	}
+	if profileID := ctx.Telemetry.ActiveGoogleProfile; !latched && profileID != nil {
 		if active := googleAccountKey(*profileID, reserves); slices.Contains(accounts, active) {
 			activeAccount, latched = active, true
 		}
@@ -1465,14 +1477,20 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 
 	// Within the active physical account, elect one canonical profile so
 	// shared-login aliases also draw from a single profile.
+	// Iterator::min_by_key over (tier, !is_preferred, profile_id): the best
+	// tier, a pinned profile first, then the smallest id.
 	activeProfile := ""
+	activeTier := uint8(0)
+	activePreferred := false
 	found := false
 	for index, pool := range group {
 		if accounts[index] != activeAccount {
 			continue
 		}
-		if profileID := pool.item.AsScheduledCandidate().ProfileID; !found || profileID < activeProfile {
-			activeProfile, found = profileID, true
+		profileID := pool.item.AsScheduledCandidate().ProfileID
+		if !found || cmp.Or(cmp.Compare(pool.tier, activeTier), telemetryCompareBool(!pool.isPreferred, !activePreferred),
+			strings.Compare(profileID, activeProfile)) < 0 {
+			activeProfile, activeTier, activePreferred, found = profileID, pool.tier, pool.isPreferred, true
 		}
 	}
 
@@ -1557,6 +1575,7 @@ type subscriptionScoring struct {
 	catStats             CategoryBurnStats
 	canonicalCategory    string
 	callerMembership     RoleReserveMembership
+	isPreferred          bool
 }
 
 // placementCost is the estimated USD cost of a recent placement: the
@@ -1727,14 +1746,14 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	// it: it must sit above the floor and pass its own weekly runway
 	// unaided.
 	weeklySafe := unreservedWeeklySafe && !crossRoleReserveFailed
-	crossRoleReserved := allAboveReserve && unreservedWeeklySafe && crossRoleReserveFailed
+	crossRoleReserved := !s.isPreferred && allAboveReserve && unreservedWeeklySafe && crossRoleReserveFailed
 	// Tier 2 (unified paid) intentionally precedes tier 3/4 single-task
 	// runway-unsafe and 1%-floor subscriptions so bursts spill before
-	// stranding turns. A pool whose only failure is the cross-role reserve
-	// is demoted below Paid (Tier 4) so flexible roles route to unreserved
-	// subscriptions and paid API first.
+	// stranding turns. An unpinned pool whose only failure is the
+	// cross-role reserve is demoted below Paid (Tier 4) so flexible roles
+	// route to unreserved subscriptions and paid API first.
 	switch {
-	case !allAboveReserve || !weeklySafe:
+	case !allAboveReserve || (!weeklySafe && !s.isPreferred):
 		return 4, weight, failingTier4, crossRoleReserved
 	case fiveHourSafe:
 		return 0, weight, nil, crossRoleReserved

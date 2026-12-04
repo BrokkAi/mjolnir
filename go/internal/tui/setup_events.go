@@ -367,17 +367,6 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 	// The dialog is out of the mode while its event is handled; every way
 	// out puts back the mode it leaves.
 	d.mode = ModeDashboard{}
-	if dialog.warningModal != nil {
-		key, isKey := event.(tea.KeyPressMsg)
-		click, isClick := event.(tea.MouseClickMsg)
-		if (isKey && (key.Code == tea.KeyEnter || key.Code == tea.KeyEscape || key.Code == tea.KeySpace)) ||
-			(isClick && click.Button == tea.MouseLeft) {
-			dialog.warningModal = nil
-		}
-		d.lastEventConsumed = true
-		d.mode = ModeSetup{dialog}
-		return DashboardActionNone{}
-	}
 	if dialog.saving {
 		d.mode = ModeSetup{dialog}
 		return DashboardActionNone{}
@@ -743,15 +732,7 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 			if choices, isChoices := control.kind.(SettingKindChoices); isChoices && commit.Index >= 0 && commit.Index < len(choices.values) {
 				value := setupValueClone(choices.values[commit.Index])
 				path := slices.Clone(control.path)
-				dialog.notice = nil
-				if err := dialog.applyValue(path, nil, &value); err != nil {
-					message := err.Error()
-					if message == client.GeminiSubagentTosWarning {
-						dialog.warningModal = &message
-					} else {
-						dialog.notice = &message
-					}
-				}
+				dialog.notice = setupErrorNotice(dialog.applyValue(path, nil, &value))
 			}
 		}
 	case isSetupComboDismissRow(interaction):
@@ -871,9 +852,6 @@ func isSetupComboDismissRow(interaction chat.Interaction[SetupControl]) bool {
 }
 
 func syncSubagentDiscoveryNotice(dialog *SetupDialog, unreachable *string) {
-	if dialog.warningModal != nil {
-		return
-	}
 	if len(dialog.path) == 0 || dialog.path[0] != "subagents" {
 		return
 	}
