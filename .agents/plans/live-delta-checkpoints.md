@@ -318,6 +318,12 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the race in review rounds 3 and 4 existed only because abort released the guard while blocking work continued. Abort-on-drop was added to keep a writer from outliving its actor, a concern the runtime's shutdown semantics and the startup-only sweep already rule out. Two attempts at the two-phase refactor stalled on its size; not aborting makes the race impossible by construction with a small change.
   Date/Author: 2026-12-04, plan author.
 
+- Decision (tracked follow-ups from review round 5, overridden for the Milestones 1-3.5 push):
+  - **Before Milestone 4 lands (required):** sessions attached to a plain, non-Git directory must publish native-only generations with no Git part. Today live sync converts `PlainDirectory` (`mj-controller/src/controller/checkpoint/layout.rs` around lines 67–74) into a required Git checkout and never publishes for them. That's not a regression while suspend still writes archives, but Milestone 4 can't drop archives until it's fixed.
+  - **Follow-up:** Resume preflight should pin or re-read the generation if a concurrent publication removes the build it is reading (`mj-controller/src/controller/resume.rs` around lines 576–588). Today it fails transiently, a retry succeeds, and the locked restore re-verifies.
+  Rationale: per AGENTS.md, after several review rounds with only P2 edge cases left, push the reviewed checkpoint and track the rest.
+  Date/Author: 2026-12-04, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
