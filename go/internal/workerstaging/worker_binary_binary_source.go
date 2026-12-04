@@ -137,17 +137,9 @@ func SelectNativeWorker(controller string, isFile func(path string) bool) (path 
 	if !ok {
 		return "", "", false
 	}
-	profile, hasProfile := pathFileName(directory)
-	targetDir, hasTargetDir := pathParent(directory)
-	if hasProfile && hasTargetDir {
-		development := pathJoin(targetDir, "worker", profile, "mj-worker")
-		if isFile(development) {
-			return development, "isolated native development worker", true
-		}
-	}
-	packaged := pathJoin(directory, "mj-worker")
-	if isFile(packaged) {
-		return packaged, "native worker beside mj", true
+	worker := pathJoin(directory, "mj-worker")
+	if isFile(worker) {
+		return worker, "native worker beside mj", true
 	}
 	return "", "", false
 }

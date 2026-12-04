@@ -65,6 +65,23 @@ func requireErrorContains(t *testing.T, err error, expected ...string) {
 	}
 }
 
+func TestNativeWorkerBesideControllerTakesPrecedenceOverStaleIsolatedWorker(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "target")
+	sibling := filepath.Join(target, "debug", "mj-worker")
+	stale := filepath.Join(target, "worker", "debug", "mj-worker")
+	for _, file := range []string{sibling, stale} {
+		writeFixture(t, file, []byte("worker"))
+	}
+	controller := filepath.Join(target, "debug", "mj")
+	path, source, ok := SelectNativeWorker(controller, func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular()
+	})
+	if !ok || path != sibling || source != "native worker beside mj" {
+		t.Fatalf("selected %q (%q, %v), want %q", path, source, ok, sibling)
+	}
+}
+
 func TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment(t *testing.T) {
 	const child = "MJ_TEST_DAEMON_IMAGE_RUNTIME"
 	if _, ok := os.LookupEnv(child); !ok {
