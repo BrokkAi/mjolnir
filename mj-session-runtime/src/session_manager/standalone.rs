@@ -1306,6 +1306,7 @@ impl StandaloneSession {
                             event.previous_digest.clone(),
                             event.digest.clone(),
                             mutation.clone(),
+                            mj_core::relay::SteeringEvent::of(event),
                         ));
                         apply_committed_projection_event_indexed(
                             &mut projection,
@@ -1332,7 +1333,7 @@ impl StandaloneSession {
                         }
                     }
                     apply_projection_page(&session_id, move |committed| {
-                        for (ordinal, previous_digest, digest, mutation) in prepared {
+                        for (ordinal, previous_digest, digest, mutation, steering) in prepared {
                             match committed.apply(ordinal, &previous_digest, &digest, &mutation)? {
                                 ProjectionApplyOutcome::Applied => {}
                                 ProjectionApplyOutcome::AlreadyApplied => {
@@ -1342,6 +1343,7 @@ impl StandaloneSession {
                                     .into());
                                 }
                             }
+                            committed.apply_steering(steering.as_ref());
                         }
                         window.trim(&mut projection, crate::database::PROJECTION_TAIL_ITEMS);
                         committed.set_resolved_title(window.resolved_title(&projection).as_deref())?;

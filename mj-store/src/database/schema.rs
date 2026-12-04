@@ -4092,6 +4092,27 @@ PRAGMA user_version=171;"#)?;
         PRAGMA user_version={MIRROR_SEAL_REVISION};"))?;
         transaction.commit()?;
     }
+    // Revision 174 is compatible: an additive sidecar that records the
+    // worker-owned steering state at the projection frontier, so a dead
+    // worker's uncertain hold is known without re-deriving its state machine.
+    // Older writers leave it untouched; a stale frontier falls back.
+    if version < 174 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_steering (
+                 session_id TEXT PRIMARY KEY REFERENCES materialized_sessions(session_id) ON DELETE CASCADE,
+                 through_ordinal INTEGER NOT NULL CHECK(through_ordinal >= 0),
+                 through_digest TEXT NOT NULL
+                     CHECK(length(through_digest) = 64 AND through_digest NOT GLOB '*[^0-9a-f]*'),
+                 steering_json TEXT NOT NULL
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (174, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=174;",
+        )?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9105,7 +9126,7 @@ mod reader_tests {
         stamp_schema_version(&path, 172);
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, MIRROR_SEAL_REVISION);
+        assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
         assert!(state.ensure_supported_by(172).is_err());
         let stored: (i64, String) = connection

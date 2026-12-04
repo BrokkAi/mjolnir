@@ -734,6 +734,41 @@ fn native_replay_does_not_publish_provisional_work_or_lose_retained_agents() {
     assert_eq!(relay.operational_state().native_agent_count, 0);
 }
 
+/// Replays the journal through the daemon-style steering projection and
+/// requires it to match the worker-owned snapshot at every event.
+fn assert_steering_projection_matches(relay: &DurableRelay) {
+    let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+    let mut replayed = RelaySnapshot::new(SESSION.into());
+    let mut projected = None;
+    for event in &events {
+        if let Some(stateful) = event.observation.stateful() {
+            replayed
+                .apply_stateful_observation(
+                    stateful,
+                    event.ordinal,
+                    event.recorded_at_ms,
+                    &event.digest,
+                )
+                .unwrap();
+        }
+        replayed.advance_frontier(event.ordinal, event.digest.clone());
+        if let Some(transition) = SteeringEvent::of(event) {
+            transition.apply(&mut projected);
+        }
+        let queued: Vec<String> = replayed
+            .queued_prompts
+            .iter()
+            .map(|queued| queued.command_id.clone())
+            .collect();
+        SteeringEvent::finalize(&mut projected, &queued);
+        assert_eq!(
+            projected, replayed.steering,
+            "steering projection diverged at ordinal {}",
+            event.ordinal
+        );
+    }
+}
+
 #[test]
 fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
     let temp = tempfile::tempdir().unwrap();
@@ -865,6 +900,52 @@ fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
     let claimed = relay.claim_pending_commands(true).unwrap();
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].command_id, "prompt-queued");
+    assert_steering_projection_matches(&relay);
+}
+
+#[test]
+fn steering_projection_matches_the_snapshot_when_a_steer_is_applied_or_returned() {
+    for (outcome, expected) in [
+        ("applied", SteeringStatus::Applied),
+        ("returned", SteeringStatus::Resolved),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+        submit_relay(&mut relay, "prompt-first", prompt("first"));
+        relay.claim_pending_commands(true).unwrap();
+        submit_relay(&mut relay, "prompt-queued", prompt("queued"));
+        submit_relay(
+            &mut relay,
+            "steer-first",
+            RelayCommand::Steer {
+                active_prompt_id: "prompt-first".into(),
+                queued_prompt_id: "prompt-queued".into(),
+            },
+        );
+        assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+        let completed = if outcome == "applied" {
+            RelayCommandOutcome::Steered {
+                queued_command_id: "prompt-queued".into(),
+            }
+        } else {
+            RelayCommandOutcome::SteeringReturned {
+                queued_command_id: "prompt-queued".into(),
+            }
+        };
+        relay
+            .record_command_completed("steer-first", completed)
+            .unwrap();
+        assert_eq!(
+            relay
+                .snapshot
+                .steering
+                .as_ref()
+                .map(|steering| steering.status),
+            Some(expected),
+            "{outcome}"
+        );
+        assert_steering_projection_matches(&relay);
+    }
 }
 
 #[test]
