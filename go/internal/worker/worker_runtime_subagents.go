@@ -338,6 +338,27 @@ func configureKimiSubagentMCP(root string, sessionID string, home string, role *
 // staged harness file.
 const managedMCPServersFile = "mj-managed-mcp-servers.json"
 
+// decodeServerNameList is serde_json::from_slice::<Vec<String>>: a JSON array
+// of strings. `null` is no list and a `null` element is no string, which
+// encoding/json would read as an empty list and an empty string.
+func decodeServerNameList(body []byte) ([]string, error) {
+	var elements *[]*string
+	if err := json.Unmarshal(body, &elements); err != nil {
+		return nil, err
+	}
+	if elements == nil {
+		return nil, errors.New("invalid type: null, expected a sequence")
+	}
+	names := make([]string, 0, len(*elements))
+	for _, element := range *elements {
+		if element == nil {
+			return nil, errors.New("invalid type: null, expected a string")
+		}
+		names = append(names, *element)
+	}
+	return names, nil
+}
+
 // configureExtraMCPProfile registers the person-configured `[mcp.servers]`
 // entries in the staged profiles of the two harnesses that read MCP servers
 // from disk.
@@ -364,7 +385,7 @@ func configureExtraMCPProfile(root string, sessionID string, home string, harnes
 	var previous []string
 	switch body, err := os.ReadFile(managedPath); {
 	case err == nil:
-		if err := json.Unmarshal(body, &previous); err != nil {
+		if previous, err = decodeServerNameList(body); err != nil {
 			slog.Warn("ignoring an unreadable MCP server record; previously configured servers may remain",
 				"path", managedPath, "error", err.Error())
 			previous = nil
