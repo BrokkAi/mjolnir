@@ -218,12 +218,30 @@ fn read_legacy(
     let files = scan_journal_files(root, needed_floor)?;
     let retained_through = snapshot.retained_through();
     let retained_digest = snapshot.retained_digest().to_owned();
+    for (name, ordinal, digest) in [
+        ("snapshot", snapshot.latest_ordinal, &snapshot.latest_digest),
+        (
+            "acknowledgement",
+            snapshot.acknowledged_through,
+            &snapshot.acknowledged_digest,
+        ),
+        (
+            "recovery floor",
+            snapshot.recovery_floor_ordinal,
+            &snapshot.recovery_floor_digest,
+        ),
+    ] {
+        if ordinal == retained_through && digest != &retained_digest {
+            anyhow::bail!("relay {name} digest conflicts with retained frontier");
+        }
+    }
     let last = files
         .iter()
         .map(|(_, _, end)| *end)
         .max()
         .unwrap_or(retained_through)
         .max(retained_through);
+    let mut recovered_questions = BTreeMap::new();
     let (ordinal, _) =
         walk_journal_range(&files, retained_through, &retained_digest, last, |event| {
             if event.ordinal == original_ordinal {
@@ -231,6 +249,9 @@ fn read_legacy(
                     event.digest == snapshot.latest_digest,
                     "snapshot frontier digest conflicts"
                 );
+            }
+            if let RelayObservation::ElicitationRequested { request } = &event.observation {
+                recovered_questions.insert(request.id.clone(), request.clone());
             }
             if event.ordinal > original_ordinal {
                 if observation_changes_state(&event.observation)
@@ -269,7 +290,11 @@ fn read_legacy(
             .native_session_opened_ordinal
             .is_some_and(|opened| opened > snapshot.recovery_floor_ordinal);
     let missing_questions = native_history::missing_legacy_elicitations(&snapshot);
-    if needs_native_scan || !missing_questions.is_empty() {
+    recovered_questions.retain(|id, _| missing_questions.contains(id));
+    let still_missing_questions = missing_questions
+        .iter()
+        .any(|id| !recovered_questions.contains_key(id));
+    if needs_native_scan || still_missing_questions {
         let start_ordinal = snapshot
             .acknowledged_through
             .min(snapshot.recovery_floor_ordinal);
@@ -279,18 +304,19 @@ fn read_legacy(
             snapshot.recovery_floor_digest.clone()
         };
         let mut evidence = native_history::NativeHistoryEvidence::default();
-        let mut recovered_questions = BTreeMap::new();
         let scan_result = walk_journal_range(
             &files,
             start_ordinal,
             &start_digest,
             snapshot.latest_ordinal,
             |event| {
-                if !missing_questions.is_empty()
+                if still_missing_questions
                     && let RelayObservation::ElicitationRequested { request } = &event.observation
                     && missing_questions.contains(&request.id)
                 {
-                    recovered_questions.insert(request.id.clone(), request.clone());
+                    recovered_questions
+                        .entry(request.id.clone())
+                        .or_insert_with(|| request.clone());
                 }
                 if needs_native_scan {
                     evidence.observe(event, &snapshot.dispatches);
@@ -311,7 +337,7 @@ fn read_legacy(
             if let Err(error) = &scan_result {
                 tracing::warn!(
                     session_id = %snapshot.session_id,
-                    "could not read legacy pending question history; preserving unavailable IDs: {error:#}"
+                    "could not read legacy pending question history; preserving recovered and unavailable IDs: {error:#}"
                 );
             }
             native_history::apply_recovered_pending_elicitations(
@@ -320,11 +346,20 @@ fn read_legacy(
                 recovered_questions,
             );
         }
-    } else if snapshot.native_session_id.is_some() && snapshot.native_use_evidence.is_none() {
-        native_history::apply_recovered_native_history_evidence(
-            &mut snapshot,
-            Ok(native_history::NativeHistoryEvidence::default()),
-        );
+    } else {
+        if !missing_questions.is_empty() {
+            native_history::apply_recovered_pending_elicitations(
+                &mut snapshot,
+                missing_questions,
+                recovered_questions,
+            );
+        }
+        if snapshot.native_session_id.is_some() && snapshot.native_use_evidence.is_none() {
+            native_history::apply_recovered_native_history_evidence(
+                &mut snapshot,
+                Ok(native_history::NativeHistoryEvidence::default()),
+            );
+        }
     }
     validate_relay_snapshot_frontiers(&snapshot)?;
     Ok(snapshot)

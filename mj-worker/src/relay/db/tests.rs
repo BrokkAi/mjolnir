@@ -1379,3 +1379,112 @@ fn open_or_migrate_assigns_durable_store_id_and_preserves_existing() {
         Some("0123456789abcdef0123456789abcdef")
     );
 }
+
+#[test]
+fn legacy_import_rejects_snapshot_digest_mismatch_at_retained_frontier() {
+    use mj_core::relay::RELAY_STATE_FILE;
+    let root = tempfile::tempdir().unwrap();
+    let mut snap = RelaySnapshot::new("test".into());
+    snap.latest_ordinal = 5;
+    snap.latest_digest = "a".repeat(64);
+    snap.acknowledged_through = 5;
+    snap.acknowledged_digest = "b".repeat(64);
+    snap.recovery_floor_ordinal = 5;
+    snap.recovery_floor_digest = "b".repeat(64);
+    std::fs::write(
+        root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&snap).unwrap(),
+    )
+    .unwrap();
+    let err = RelayDb::open_or_migrate(root.path(), "test")
+        .err()
+        .expect("conflicting snapshot and retained digests must fail");
+    assert!(
+        format!("{err:#}").contains("conflicts with retained frontier"),
+        "unexpected error: {err:#}"
+    );
+    // Legacy state must stay untouched on rejection.
+    assert!(!root.path().join(mj_core::relay::RELAY_DB_FILE).exists());
+}
+
+#[test]
+fn legacy_import_recovers_retained_pending_question_despite_damaged_older_history() {
+    use mj_core::elicitation::ElicitationRequest;
+    use mj_core::relay::{
+        RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_JOURNAL_DIR, RELAY_STATE_FILE,
+        RelayEvent, RelayObservation, apply_relay_event, relay_event_digest,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut snap = RelaySnapshot::new("test".into());
+    let mut events = Vec::new();
+    let request = ElicitationRequest {
+        id: "q-retained".into(),
+        message: "Proceed?".into(),
+        title: None,
+        description: None,
+        fields: Vec::new(),
+        tool_permission: None,
+    };
+    for (i, obs) in [
+        RelayObservation::Warning {
+            message: "old".into(),
+        },
+        RelayObservation::Warning {
+            message: "ack-point".into(),
+        },
+        RelayObservation::ElicitationRequested {
+            request: request.clone(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ordinal = (i + 1) as u64;
+        let mut ev = RelayEvent {
+            ordinal,
+            format: RELAY_EVENT_FORMAT_V1,
+            previous_digest: snap.latest_digest.clone(),
+            digest: String::new(),
+            recorded_at_ms: ordinal as i64,
+            command_id: None,
+            observation: obs,
+        };
+        ev.digest = relay_event_digest(&ev).unwrap();
+        apply_relay_event(&mut snap, &ev).unwrap();
+        events.push(ev);
+    }
+    // Simulate a pre-pending-elicitations legacy snapshot where `assessment_questions`
+    // records both an older missing ID and a retained ID, while `pending_elicitations`
+    // is empty and the older segment between recovery_floor (0) and ack (2) is damaged.
+    snap.recovery_floor_ordinal = 0;
+    snap.recovery_floor_digest = RelaySnapshot::new("test".into()).latest_digest;
+    snap.acknowledged_through = 2;
+    snap.acknowledged_digest = events[1].digest.clone();
+    snap.assessment_questions.insert("q-old".into());
+    snap.assessment_questions.insert("q-retained".into());
+    snap.pending_elicitations.clear();
+    let journal = root.path().join(RELAY_JOURNAL_DIR);
+    std::fs::create_dir_all(&journal).unwrap();
+    std::fs::write(journal.join("segment-1-2.jsonl.gz"), b"damaged gzip bytes").unwrap();
+    std::fs::write(
+        journal.join(RELAY_ACTIVE_SEGMENT),
+        format!("{}\n", serde_json::to_string(&events[2]).unwrap()),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&snap).unwrap(),
+    )
+    .unwrap();
+    let (_db, imported) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(
+        imported.pending_elicitations.get("q-retained"),
+        Some(&Some(request)),
+        "retained pending question body must be recovered even when older segment is damaged"
+    );
+    assert_eq!(
+        imported.pending_elicitations.get("q-old"),
+        Some(&None),
+        "genuinely unrecoverable older ID stays marked unavailable"
+    );
+}
