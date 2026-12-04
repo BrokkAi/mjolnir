@@ -203,9 +203,12 @@ func emitTerminalNotice(message string) {
 		state.mu.Unlock()
 		return
 	case sink != nil:
-		notices := *sink.dashboard
+		// The router's lock stays held across Set, so live delivery stays
+		// serialized with routeNoticesToDashboard's backlog drain. chat's
+		// Notices only locks its own leaf slot and cannot call back into
+		// this package.
+		sink.dashboard.Set(message)
 		state.mu.Unlock()
-		notices.Set(message)
 		return
 	case state.terminalOwned:
 		slog.Info("terminal notice buffered", "notice", message)
@@ -264,13 +267,14 @@ func (o *terminalNoticeOwnership) Close() {
 // one, to the dashboard's notices bar.
 func routeNoticesToDashboard(notices chat.Notices) {
 	terminalNotices.mu.Lock()
-	buffered := terminalNotices.buffered
-	terminalNotices.buffered = nil
-	terminalNotices.sink = &terminalNoticeSink{dashboard: &notices}
-	terminalNotices.mu.Unlock()
-	for _, message := range buffered {
+	defer terminalNotices.mu.Unlock()
+	// The lock is held across the drain, so a notice emitted meanwhile cannot
+	// land ahead of the older buffered ones.
+	for _, message := range terminalNotices.buffered {
 		notices.Set(message)
 	}
+	terminalNotices.buffered = nil
+	terminalNotices.sink = &terminalNoticeSink{dashboard: &notices}
 }
 
 // startupNoticeRoute sends startup notices to the receiver
