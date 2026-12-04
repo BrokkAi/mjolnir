@@ -451,8 +451,8 @@ impl Controller {
                 repositories: Vec::new(),
             };
             if describe_conversion && plan == ResumePlan::RawToWorkspace {
-                let preview =
-                    raw_conversion_preview_for(session, &checkout, &self.config, executor)?;
+                let preview = raw_conversion_preview_for(session, &checkout, &self.config, executor)
+                    .context("Cannot preview this raw-checkout conversion without the original checkout; resume it while that checkout is reachable")?;
                 return Ok(ResumeRepositorySourcePreflight::ConvertingRawCheckout {
                     receipt,
                     preview: Box::new(preview),
@@ -2663,7 +2663,9 @@ impl Controller {
         let history_host = mount_history_host(&target_template);
         let history_mounts = additional_mounts.clone();
         let mut resume_notices = Vec::new();
-        if let RestoreSource::Mirror(generation) = &selected_source {
+        if transient_archive.is_some()
+            && let RestoreSource::Mirror(generation) = &selected_source
+        {
             let missing = mirror_missing_repositories(&previous, &self.config, generation)?;
             resume_notices.extend(mirror_missing_repositories_notice(&missing));
         }
