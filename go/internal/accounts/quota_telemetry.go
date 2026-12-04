@@ -1579,53 +1579,37 @@ type quotaTelemetryStoreInner struct {
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
 	roleDemand        RoleDemandCache
 	weeklyReserves    *CrossRoleReservePlan
-	// committedGoogleProfile is Rust's `committed_google_profile`.
-	committedGoogleProfile *string
+	// committedGoogleProfile is the last committed Google subscription
+	// `(reservation_id, profile_id)`. Storing the monotonic reservation ID
+	// prevents an older in-flight reservation from eclipsing or
+	// overwriting a newer committed rollover.
+	committedGoogleProfile *committedGoogleProfile
 	nextReservationID      uint64
 	inFlight               map[uint64]pendingReservation
 	committedPending       map[committedPlacementKey]profilePlacement
 }
 
+// committedGoogleProfile is Rust's `(u64, String)` committed latch.
+type committedGoogleProfile struct {
+	reservationID uint64
+	profileID     string
+}
+
 // activeGoogleProfile is the newest in-flight reservation's provisional
-// Google profile, else the committed one.
+// Google profile that is newer than the committed latch, else the
+// committed one.
 func (i *quotaTelemetryStoreInner) activeGoogleProfile() *string {
 	ids := slices.Sorted(maps.Keys(i.inFlight))
 	for index := len(ids) - 1; index >= 0; index-- {
-		if profile := i.inFlight[ids[index]].googleProfile; profile != nil {
+		profile := i.inFlight[ids[index]].googleProfile
+		if profile != nil && (i.committedGoogleProfile == nil || ids[index] > i.committedGoogleProfile.reservationID) {
 			return cloneOptionalString(profile)
 		}
 	}
-	return cloneOptionalString(i.committedGoogleProfile)
-}
-
-func (i *quotaTelemetryStoreInner) googleProfileHasKnownRemainingQuota(profileID string) bool {
-	account := googleAccountKey(profileID, i.weeklyReservePlan())
-	sawLong, anyLongLive, anyShortLive := false, false, false
-	for _, entry := range i.projections {
-		if googleAccountKey(entry.projection.ProfileID, i.weeklyReservePlan()) != account {
-			continue
-		}
-		live := float64(entry.projection.RemainingPercent) > ReserveFloorPct
-		if entry.projection.IsShortWindow {
-			anyShortLive = anyShortLive || live
-		} else {
-			sawLong = true
-			anyLongLive = anyLongLive || live
-		}
+	if i.committedGoogleProfile == nil {
+		return nil
 	}
-	if sawLong {
-		return anyLongLive
-	}
-	return anyShortLive
-}
-
-// weeklyReservePlan is the store's plan, an empty one when none is set
-// (Rust's default Arc).
-func (i *quotaTelemetryStoreInner) weeklyReservePlan() *CrossRoleReservePlan {
-	if i.weeklyReserves == nil {
-		return &CrossRoleReservePlan{}
-	}
-	return i.weeklyReserves
+	return cloneOptionalString(&i.committedGoogleProfile.profileID)
 }
 
 func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
@@ -1736,8 +1720,8 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 			counters.UnsafeSubFallbackByCategory[pending.placement.Category]++
 		}
 	}
-	if pending.googleProfile != nil {
-		r.store.inner.committedGoogleProfile = cloneOptionalString(pending.googleProfile)
+	if pending.googleProfile != nil && (r.store.inner.committedGoogleProfile == nil || r.reservationID > r.store.inner.committedGoogleProfile.reservationID) {
+		r.store.inner.committedGoogleProfile = &committedGoogleProfile{reservationID: r.reservationID, profileID: *pending.googleProfile}
 	}
 	entry := profilePlacement{profileID: pending.profileID, placement: pending.placement}
 	key := committedPlacementKey{profileID: entry.profileID}
@@ -1842,18 +1826,6 @@ func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, c
 func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	currentActiveGoogle := s.inner.activeGoogleProfile()
-	inputHadActiveGoogle := false
-	if currentActiveGoogle != nil {
-		activeAccount := googleAccountKey(*currentActiveGoogle, s.inner.weeklyReservePlan())
-		for _, item := range *candidates {
-			candidate := item.AsScheduledCandidate()
-			if candidate.Harness == core.HarnessKindAntigravity && googleAccountKey(candidate.ProfileID, s.inner.weeklyReservePlan()) == activeAccount {
-				inputHadActiveGoogle = true
-				break
-			}
-		}
-	}
 	snapshot := s.inner.buildSnapshot()
 	ctx := SchedulingContext{
 		Placement:     placement,
@@ -1905,21 +1877,13 @@ func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candid
 	}
 	first := (*candidates)[0].AsScheduledCandidate()
 	// Tentatively bind the chosen Google subscription to this in-flight
-	// reservation so concurrent draws share it and an abandoned reservation
-	// rolls back on release. When another Google account is already latched
-	// and was merely absent from this request's candidate subset while still
-	// holding known remaining quota, keep the existing latch instead of
-	// oscillating across disjoint subsets.
+	// reservation so concurrent draws share it, an abandoned reservation
+	// rolls back on release, and Commit updates committedGoogleProfile
+	// monotonically by reservation ID.
 	var googleProfile *string
 	if first.Harness == core.HarnessKindAntigravity && (decision == nil || decision.ChosenTier != 2) {
 		chosenID := first.ProfileID
-		preserveExisting := currentActiveGoogle != nil &&
-			googleAccountKey(*currentActiveGoogle, s.inner.weeklyReservePlan()) != googleAccountKey(chosenID, s.inner.weeklyReservePlan()) &&
-			!inputHadActiveGoogle &&
-			s.inner.googleProfileHasKnownRemainingQuota(*currentActiveGoogle)
-		if !preserveExisting {
-			googleProfile = &chosenID
-		}
+		googleProfile = &chosenID
 	}
 	reservationID := s.inner.nextReservationID
 	if s.inner.nextReservationID != math.MaxUint64 {
