@@ -60,6 +60,77 @@ func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.
 	}
 }
 
+func TestSessionMirrorLossWritersPreserveCheckpoints(t *testing.T) {
+	for _, kind := range []string{"none", "mirror", "legacy"} {
+		path := filepath.Join(t.TempDir(), "store.sqlite")
+		record := session("session", "project")
+		record.State = core.SessionStateDisconnected
+		record.NativeSessionID = nil
+		record.Checkpoint = nil
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+		connection, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connection.Close()
+		exec := func(query string) {
+			t.Helper()
+			if _, err := connection.Exec(query); err != nil {
+				t.Fatalf("%s: %v\n%s", kind, err, query)
+			}
+		}
+		if kind == "mirror" {
+			exec("INSERT INTO session_mirrors VALUES ('session', 1, 1, 'now', 'build', '{}')")
+		} else if kind == "legacy" {
+			exec("INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('session', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1)")
+		}
+		lost := record
+		lost.State = core.SessionStateLost
+		lost.Target = nil
+		saved, err := saveLostIfNoCheckpointWith(connection, &lost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved != (kind == "none") {
+			t.Fatalf("%s: saved %v", kind, saved)
+		}
+		var state string
+		if err := connection.QueryRow("SELECT state FROM sessions WHERE session_id='session'").Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		wantState := "disconnected"
+		if kind == "none" {
+			wantState = "lost"
+		}
+		if state != wantState {
+			t.Fatalf("%s: state %q, want %q", kind, state, wantState)
+		}
+		exec("UPDATE sessions SET state='disconnected' WHERE session_id='session'")
+		expected := core.SessionStateError
+		if kind == "none" {
+			expected = core.SessionStateLost
+		}
+		marked, changed, err := markSessionTargetMissingTo(path, "session", "absent", "now")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !changed || marked != expected {
+			t.Fatalf("%s: marked %q (changed %v), want %q", kind, marked, changed, expected)
+		}
+		exec("UPDATE sessions SET state='disconnected' WHERE session_id='session'")
+		current := loadedSession(loadSessionWith(connection, "session", configuredSessionsRoot()))
+		refused, err := refuseAdoptionWith(connection, &current, "absent", "now")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused.State != expected {
+			t.Fatalf("%s: refused state %q, want %q", kind, refused.State, expected)
+		}
+	}
+}
+
 // Hard-won: b8acf76: a legacy refusal rewrote concurrent title/notification edits from a stale record.
 func TestLegacyAdoptionRefusalPreservesConcurrentEditsAndResourceOwnership(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy-adoption.sqlite3")

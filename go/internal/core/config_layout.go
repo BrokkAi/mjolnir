@@ -76,6 +76,7 @@ const (
 	layoutDatabaseSHM            = "mj.sqlite3-shm"
 	layoutToolDetails            = "tool-details"
 	layoutSessions               = "sessions"
+	layoutSessionMirrors         = "session-mirrors"
 	layoutProjects               = "projects"
 	layoutConfigRenameJournal    = "config-rename.json"
 	layoutInstanceIdentity       = "instance-identity"
@@ -121,6 +122,10 @@ const (
 	layoutInstances    = instanceDir
 )
 
+// SessionMirrorLiveDir is the reserved directory of shared files that
+// published mirror manifests reference.
+const SessionMirrorLiveDir = "live"
+
 // Configuration directory names.
 const (
 	layoutConfigTOML     = "config.toml"
@@ -153,6 +158,7 @@ var dataEntries = []layoutEntry{
 	{layoutDatabaseSHM, MigrateActionSkip},
 	{layoutToolDetails, MigrateActionCopy},
 	{layoutProjects, MigrateActionCopy},
+	{layoutSessionMirrors, MigrateActionCopy},
 	{layoutConfigRenameJournal, MigrateActionCopy},
 	{layoutInstanceIdentity, MigrateActionCopy},
 	{layoutAPIToken, MigrateActionCopy},
@@ -366,6 +372,11 @@ func (l DataLayout) SessionsDir() string { return l.entry(layoutSessions) }
 
 func (l DataLayout) SessionAttachmentsDir(sessionID string) string {
 	return filepath.Join(l.SessionsDir(), sessionID, AttachmentDir)
+}
+
+// SessionMirrorBuildDir is one published build of a session's live mirror.
+func (l DataLayout) SessionMirrorBuildDir(sessionID string, buildDir string) string {
+	return filepath.Join(l.entry(layoutSessionMirrors), sessionID, buildDir)
 }
 func (l DataLayout) ProjectsDir() string            { return l.entry(layoutProjects) }
 func (l DataLayout) ConfigRenameJournal() string    { return l.entry(layoutConfigRenameJournal) }
