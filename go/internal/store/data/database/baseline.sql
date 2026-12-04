@@ -427,12 +427,15 @@ CREATE TABLE IF NOT EXISTS quota_preferred_profiles (
 
 CREATE TABLE IF NOT EXISTS guardian_reviews (
     id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL,
     harness TEXT NOT NULL,
     stage TEXT NOT NULL,
     outcome TEXT NOT NULL,
     stage1_status TEXT NOT NULL,
-    stage1_elapsed_ms INTEGER
+    stage1_elapsed_ms INTEGER,
+    UNIQUE(session_id, request_id)
 );
 CREATE INDEX IF NOT EXISTS idx_guardian_reviews_harness ON guardian_reviews(harness);
 CREATE INDEX IF NOT EXISTS idx_guardian_reviews_created ON guardian_reviews(created_at_ms);

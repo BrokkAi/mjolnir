@@ -34,8 +34,8 @@ func RecordGuardianReviewAt(path string, record *core.GuardianReviewRecord) erro
 		elapsed = &converted
 	}
 	_, err = connection.Exec(
-		"INSERT INTO guardian_reviews(created_at_ms,harness,stage,outcome,stage1_status,stage1_elapsed_ms) VALUES (?1,?2,?3,?4,?5,?6)",
-		record.CreatedAtMs, record.Harness.ID(), string(record.Stage), string(record.Outcome), string(record.Stage1Status), elapsed)
+		"INSERT OR IGNORE INTO guardian_reviews(session_id,request_id,created_at_ms,harness,stage,outcome,stage1_status,stage1_elapsed_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+		record.SessionID, record.RequestID, record.CreatedAtMs, record.Harness.ID(), string(record.Stage), string(record.Outcome), string(record.Stage1Status), elapsed)
 	return err
 }
 

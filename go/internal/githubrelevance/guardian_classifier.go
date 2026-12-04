@@ -166,6 +166,12 @@ type GuardianClassifier struct {
 	supervisor   *core.JoinHandle[struct{}]
 }
 
+// DiscoverGpuDevices lists the host's CUDA devices by the ordinals ONNX
+// Runtime's CUDA provider uses.
+func DiscoverGpuDevices() []core.GuardianGpuDevice {
+	return discoverGPUDevices()
+}
+
 func NewGuardianClassifier(dataDirectory string, useGPU bool, gpuDevice *uint32) *GuardianClassifier {
 	owner := &guardianClassifierInner{
 		wake:    make(chan struct{}, 1),

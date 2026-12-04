@@ -21,16 +21,12 @@ package core
 
 import (
 	"bytes"
-	"cmp"
-	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -104,6 +100,8 @@ func (s *GuardianStage1Status) UnmarshalText(text []byte) error {
 
 // GuardianReviewRecord is one finished daemon review, as the store keeps it.
 type GuardianReviewRecord struct {
+	SessionID       string                    `json:"session_id"`
+	RequestID       string                    `json:"request_id"`
 	CreatedAtMs     int64                     `json:"created_at_ms"`
 	Harness         HarnessKind               `json:"harness"`
 	Stage           GuardianReviewStage       `json:"stage"`
@@ -119,7 +117,7 @@ func (v GuardianReviewRecord) MarshalJSON() ([]byte, error) {
 
 func (v *GuardianReviewRecord) UnmarshalJSON(data []byte) error {
 	type plain GuardianReviewRecord
-	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "created_at_ms", "harness", "stage", "outcome", "stage1_status"); err != nil {
+	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "session_id", "request_id", "created_at_ms", "harness", "stage", "outcome", "stage1_status"); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(v))
@@ -238,95 +236,6 @@ func (v *GuardianStatsResponse) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	return json.Unmarshal(data, (*plain)(v))
-}
-
-// ParseNvidiaSmiGpus reads the host's GPUs as every process sees them.
-func ParseNvidiaSmiGpus(output string) []GuardianGpuDevice {
-	return ParseNvidiaSmiGpusWithVisibleDevices(output, nil)
-}
-
-// ParseNvidiaSmiGpusWithVisibleDevices reads `nvidia-smi
-// --query-gpu=index,uuid,name --format=csv,noheader` as CUDA numbers the
-// devices a process may use: the picker's index is the CUDA logical ordinal,
-// which CUDA_VISIBLE_DEVICES (cudaVisibleDevices, nil when unset) reorders and
-// narrows by physical index or UUID. A line without a numeric index, a UUID
-// or a name is skipped; the list ends at the first entry that names no
-// device, a device twice or a negative index.
-func ParseNvidiaSmiGpusWithVisibleDevices(output string, cudaVisibleDevices *string) []GuardianGpuDevice {
-	type physicalGpu struct {
-		index      uint32
-		uuid, name string
-	}
-	var physical []physicalGpu
-	for _, line := range rustLines(output) {
-		fields := strings.SplitN(line, ",", 3)
-		if len(fields) < 3 {
-			continue
-		}
-		index, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(fields[0]), "+"), 10, 32)
-		uuid, name := strings.TrimSpace(fields[1]), strings.TrimSpace(fields[2])
-		if err != nil || uuid == "" || name == "" {
-			continue
-		}
-		physical = append(physical, physicalGpu{uint32(index), uuid, name})
-	}
-	slices.SortStableFunc(physical, func(a, b physicalGpu) int { return cmp.Compare(a.index, b.index) })
-	selected := physical
-	if cudaVisibleDevices != nil {
-		raw := strings.TrimSpace(*cudaVisibleDevices)
-		if raw == "" || asciiEqualFold(raw, "NoDevFiles") || strings.HasPrefix(raw, "-1") {
-			return nil
-		}
-		selected = nil
-		for _, entry := range strings.Split(raw, ",") {
-			entry = strings.TrimSpace(entry)
-			if entry == "" {
-				continue
-			}
-			if signed, err := strconv.ParseInt(entry, 10, 64); err == nil && signed < 0 {
-				break
-			}
-			var matches []physicalGpu
-			unsigned, parseErr := strconv.ParseUint(strings.TrimPrefix(entry, "+"), 10, 32)
-			for _, gpu := range physical {
-				if parseErr == nil {
-					if uint64(gpu.index) == unsigned {
-						matches = append(matches, gpu)
-					}
-					continue
-				}
-				uuid, lowered := ASCIILowercase(gpu.uuid), ASCIILowercase(entry)
-				if uuid == lowered || ((strings.HasPrefix(lowered, "gpu-") || strings.HasPrefix(lowered, "mig-")) && strings.HasPrefix(uuid, lowered)) {
-					matches = append(matches, gpu)
-				}
-			}
-			if len(matches) != 1 || slices.Contains(selected, matches[0]) {
-				break
-			}
-			selected = append(selected, matches[0])
-		}
-	}
-	var gpus []GuardianGpuDevice
-	for ordinal, gpu := range selected {
-		gpus = append(gpus, GuardianGpuDevice{Index: uint32(ordinal), Name: gpu.name})
-	}
-	return gpus
-}
-
-// DiscoverGpuDevices lists the host's NVIDIA GPUs as CUDA numbers them. Call
-// it from a blocking goroutine; the absence of NVIDIA tooling is normal and
-// gives none.
-func DiscoverGpuDevices() []GuardianGpuDevice {
-	command := exec.Command("nvidia-smi", "--query-gpu=index,uuid,name", "--format=csv,noheader")
-	output, err := RunBounded(context.Background(), command, math.MaxInt, 2*time.Second)
-	if err != nil || output.Status == nil || !output.Status.Success() {
-		return nil
-	}
-	var visible *string
-	if value, ok := os.LookupEnv("CUDA_VISIBLE_DEVICES"); ok {
-		visible = &value
-	}
-	return ParseNvidiaSmiGpusWithVisibleDevices(string(output.Stdout), visible)
 }
 
 // GuardianReviewTimeout is the synchronous Codex guardian's 90-second review

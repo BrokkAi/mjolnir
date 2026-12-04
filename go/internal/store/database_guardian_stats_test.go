@@ -4,6 +4,7 @@ package store
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -35,7 +36,7 @@ func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
 		t.Fatalf("providers = %+v", empty.Providers)
 	}
 	latency := func(ms uint64) *uint64 { return &ms }
-	for _, review := range []struct {
+	for index, review := range []struct {
 		harness core.HarnessKind
 		stage   core.GuardianReviewStage
 		latency *uint64
@@ -46,6 +47,8 @@ func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
 		{core.HarnessKindClaude, core.GuardianReviewStageStage2, nil},
 	} {
 		schemaTestMust(t, RecordGuardianReviewAt(path, &core.GuardianReviewRecord{
+			SessionID:       "session",
+			RequestID:       strconv.Itoa(index),
 			CreatedAtMs:     5,
 			Harness:         review.harness,
 			Stage:           review.stage,
@@ -86,5 +89,36 @@ func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
 	}
 	if codex == nil || codex.P50LocalLatencyMs == nil || *codex.P50LocalLatencyMs != 25 {
 		t.Fatalf("codex = %+v", codex)
+	}
+}
+
+func TestGuardianStatsDeduplicatesRequestsPerSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	ten := uint64(10)
+	record := core.GuardianReviewRecord{
+		SessionID:       "first",
+		RequestID:       "request",
+		CreatedAtMs:     1,
+		Harness:         core.HarnessKindCodex,
+		Stage:           core.GuardianReviewStageLocal,
+		Outcome:         core.GuardianReviewOutcomeKindAllow,
+		Stage1Status:    core.GuardianStage1StatusAllow,
+		Stage1ElapsedMs: &ten,
+	}
+	schemaTestMust(t, RecordGuardianReviewAt(path, &record))
+	hundred := uint64(100)
+	record.Stage1ElapsedMs = &hundred
+	schemaTestMust(t, RecordGuardianReviewAt(path, &record))
+	stats, err := LoadGuardianStatsFrom(path)
+	schemaTestMust(t, err)
+	if stats.TotalReviews != 1 || stats.LocalScored != 1 || stats.AvgLocalLatencyMs == nil || *stats.AvgLocalLatencyMs != 10.0 {
+		t.Fatalf("one session's retried request counted twice: %+v", stats)
+	}
+	record.SessionID = "second"
+	schemaTestMust(t, RecordGuardianReviewAt(path, &record))
+	stats, err = LoadGuardianStatsFrom(path)
+	schemaTestMust(t, err)
+	if stats.TotalReviews != 2 || stats.LocalScored != 2 || stats.AvgLocalLatencyMs == nil || *stats.AvgLocalLatencyMs != 55.0 {
+		t.Fatalf("another session's request must count: %+v", stats)
 	}
 }
