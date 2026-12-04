@@ -3,7 +3,7 @@ Reviewer 2 (session reviewer-two)
 second defect
 1 of 2 reviewers are still running. Independent reviewer reports may overlap. Start investigating and fixing findings you agree with now instead of idling until all reviewers finish. Wait for the final result before committing, pushing, calling override_review, or requesting another review.
 
-Review of commits basecom..headcom in /workspace/app found:
+Review of commits basecom..headcom in /workspace/app (round 1 since last clean review or set_baseline) found:
 Independent reviewer reports may overlap. Check each finding against the source.
 
 Reviewer 1 (session reviewer-one)
@@ -13,3 +13,46 @@ Reviewer 2 (session reviewer-two)
 second defect
 For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
 Review finished; this is the final result. No reviewers are still running.
+
+Review of commits basecom..headcom in /workspace/app (round 1 since last clean review or set_baseline) found:
+Reviewer 1 (session reviewer)
+A recurring finding
+For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Review finished; this is the final result. No reviewers are still running.
+
+Review of commits basecom..headcom in /workspace/app (round 2 since last clean review or set_baseline) found:
+Reviewer 1 (session reviewer)
+A recurring finding
+For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Review finished; this is the final result. No reviewers are still running.
+
+Review of commits basecom..headcom in /workspace/app (round 3 since last clean review or set_baseline) found:
+Reviewer 1 (session reviewer)
+A recurring finding
+STOP — Round 3 of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for /workspace/app are paused until the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds, report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).
+Review finished; this is the final result. No reviewers are still running.
+
+Override refusal: Review paused for /workspace/app (round 3); follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent.
+Review refusal: Review paused for /workspace/app (round 3); follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent.
+Supervisor check-in released the gate after restart; override reached capture.
+
+Review of commits basecom..headcom in /workspace/app (round 4 since last clean review or set_baseline) found:
+Reviewer 1 (session reviewer)
+A recurring finding
+For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Review finished; this is the final result. No reviewers are still running.
+
+Review of commits basecom..headcom in /workspace/app (round 5 since last clean review or set_baseline) found:
+Reviewer 1 (session reviewer)
+A recurring finding
+For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.
+Review finished; this is the final result. No reviewers are still running.
+
+Review of commits basecom..headcom in /workspace/app (round 6 since last clean review or set_baseline) found:
+Reviewer 1 (session reviewer)
+A recurring finding
+STOP — Round 6 of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for /workspace/app are paused until the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds, report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).
+Review finished; this is the final result. No reviewers are still running.
+
+Override refusal: Review paused for /workspace/app (round 6); follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent.
+Review refusal: Review paused for /workspace/app (round 6); follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent.

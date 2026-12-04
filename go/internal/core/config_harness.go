@@ -1503,6 +1503,11 @@ func ParseHarnessKind(value string) (HarnessKind, error) {
 type QuotaProvider interface {
 	isQuotaProvider()
 	DisplayName() string
+	// LaunchPreferenceKey is a launch preference key in the existing store
+	// and feed: profile IDs cannot contain a colon, and the serialized
+	// provider distinguishes named companies from custom endpoints with the
+	// same display name. False for a provider still resolving or unavailable.
+	LaunchPreferenceKey() (string, bool)
 }
 
 type QuotaProviderAnthropic struct{}
@@ -1524,6 +1529,46 @@ func (QuotaProviderDeepSeek) isQuotaProvider()  {}
 func (QuotaProviderZai) isQuotaProvider()       {}
 func (QuotaProviderMeta) isQuotaProvider()      {}
 func (QuotaProviderOther) isQuotaProvider()     {}
+
+func (p QuotaProviderAnthropic) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderOpenAI) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderGoogle) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderXAI) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderMoonshot) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderDeepSeek) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderZai) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderMeta) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+func (p QuotaProviderOther) LaunchPreferenceKey() (string, bool) {
+	return quotaProviderLaunchPreferenceKey(p)
+}
+
+func quotaProviderLaunchPreferenceKey(provider QuotaProvider) (string, bool) {
+	if other, ok := provider.(QuotaProviderOther); ok &&
+		(strings.HasSuffix(other.Value, " (resolving)") || strings.HasSuffix(other.Value, " (provider unavailable)")) {
+		return "", false
+	}
+	encoded, err := SerdeJSON(provider)
+	if err != nil {
+		panic(fmt.Sprintf("provider serializes: %v", err))
+	}
+	return "provider:" + string(encoded), true
+}
 
 func (QuotaProviderAnthropic) DisplayName() string { return "Anthropic" }
 func (QuotaProviderOpenAI) DisplayName() string    { return "OpenAI" }

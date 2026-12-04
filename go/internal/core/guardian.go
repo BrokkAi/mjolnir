@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -38,6 +39,204 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
+
+// GuardianReviewStage is the stage that decided a review.
+type GuardianReviewStage string
+
+const (
+	GuardianReviewStageLocal  GuardianReviewStage = "local"
+	GuardianReviewStageStage2 GuardianReviewStage = "stage2"
+)
+
+func (s *GuardianReviewStage) UnmarshalText(text []byte) error {
+	switch GuardianReviewStage(text) {
+	case GuardianReviewStageLocal, GuardianReviewStageStage2:
+		*s = GuardianReviewStage(text)
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "local", "stage2")
+}
+
+// GuardianReviewOutcomeKind is how a review ended.
+type GuardianReviewOutcomeKind string
+
+const (
+	GuardianReviewOutcomeKindAllow       GuardianReviewOutcomeKind = "allow"
+	GuardianReviewOutcomeKindDeny        GuardianReviewOutcomeKind = "deny"
+	GuardianReviewOutcomeKindAcpFallback GuardianReviewOutcomeKind = "acp_fallback"
+	GuardianReviewOutcomeKindError       GuardianReviewOutcomeKind = "error"
+)
+
+func (o *GuardianReviewOutcomeKind) UnmarshalText(text []byte) error {
+	switch GuardianReviewOutcomeKind(text) {
+	case GuardianReviewOutcomeKindAllow, GuardianReviewOutcomeKindDeny, GuardianReviewOutcomeKindAcpFallback, GuardianReviewOutcomeKindError:
+		*o = GuardianReviewOutcomeKind(text)
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "allow", "deny", "acp_fallback", "error")
+}
+
+// GuardianStage1Status is what the local classifier did with a review.
+type GuardianStage1Status string
+
+const (
+	GuardianStage1StatusAllow          GuardianStage1Status = "allow"
+	GuardianStage1StatusEscalatedScore GuardianStage1Status = "escalated_score"
+	GuardianStage1StatusSkipped        GuardianStage1Status = "skipped"
+	GuardianStage1StatusOverflow       GuardianStage1Status = "overflow"
+	GuardianStage1StatusUnavailable    GuardianStage1Status = "unavailable"
+	GuardianStage1StatusDisabled       GuardianStage1Status = "disabled"
+)
+
+func (s *GuardianStage1Status) UnmarshalText(text []byte) error {
+	switch GuardianStage1Status(text) {
+	case GuardianStage1StatusAllow, GuardianStage1StatusEscalatedScore, GuardianStage1StatusSkipped,
+		GuardianStage1StatusOverflow, GuardianStage1StatusUnavailable, GuardianStage1StatusDisabled:
+		*s = GuardianStage1Status(text)
+		return nil
+	}
+	return serdeUnknownVariant(string(text), "allow", "escalated_score", "skipped", "overflow", "unavailable", "disabled")
+}
+
+// GuardianReviewRecord is one finished daemon review, as the store keeps it.
+type GuardianReviewRecord struct {
+	SessionID       string                    `json:"session_id"`
+	RequestID       string                    `json:"request_id"`
+	CreatedAtMs     int64                     `json:"created_at_ms"`
+	Harness         HarnessKind               `json:"harness"`
+	Stage           GuardianReviewStage       `json:"stage"`
+	Outcome         GuardianReviewOutcomeKind `json:"outcome"`
+	Stage1Status    GuardianStage1Status      `json:"stage1_status"`
+	Stage1ElapsedMs *uint64                   `json:"stage1_elapsed_ms"`
+}
+
+func (v GuardianReviewRecord) MarshalJSON() ([]byte, error) {
+	type plain GuardianReviewRecord
+	return SerdeJSON(plain(v))
+}
+
+func (v *GuardianReviewRecord) UnmarshalJSON(data []byte) error {
+	type plain GuardianReviewRecord
+	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "session_id", "request_id", "created_at_ms", "harness", "stage", "outcome", "stage1_status"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// GuardianGpuDevice is one GPU the host reports.
+type GuardianGpuDevice struct {
+	Index uint32 `json:"index"`
+	Name  string `json:"name"`
+}
+
+func (v GuardianGpuDevice) MarshalJSON() ([]byte, error) {
+	type plain GuardianGpuDevice
+	return SerdeJSON(plain(v))
+}
+
+func (v *GuardianGpuDevice) UnmarshalJSON(data []byte) error {
+	type plain GuardianGpuDevice
+	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "index", "name"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// GuardianProviderStats is one provider's share of the daemon's reviews.
+type GuardianProviderStats struct {
+	Harness           string   `json:"harness"`
+	DisplayName       string   `json:"display_name"`
+	TotalReviews      uint64   `json:"total_reviews"`
+	LocalReviews      uint64   `json:"local_reviews"`
+	Stage2Reviews     uint64   `json:"stage2_reviews"`
+	LocalScored       uint64   `json:"local_scored"`
+	AvgLocalLatencyMs *float64 `json:"avg_local_latency_ms,omitempty"`
+	P50LocalLatencyMs *uint64  `json:"p50_local_latency_ms,omitempty"`
+}
+
+func (v GuardianProviderStats) MarshalJSON() ([]byte, error) {
+	var object serdeObject
+	object.field("harness", v.Harness)
+	object.field("display_name", v.DisplayName)
+	object.field("total_reviews", v.TotalReviews)
+	object.field("local_reviews", v.LocalReviews)
+	object.field("stage2_reviews", v.Stage2Reviews)
+	object.field("local_scored", v.LocalScored)
+	guardianLatencyFields(&object, v.AvgLocalLatencyMs, v.P50LocalLatencyMs)
+	return object.finish()
+}
+
+func (v *GuardianProviderStats) UnmarshalJSON(data []byte) error {
+	type plain GuardianProviderStats
+	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "harness", "display_name", "total_reviews", "local_reviews", "stage2_reviews", "local_scored"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// GuardianStats is the daemon's recorded reviews: totals, then each provider
+// with a review, busiest first.
+type GuardianStats struct {
+	Providers         []GuardianProviderStats `json:"providers"`
+	TotalReviews      uint64                  `json:"total_reviews"`
+	LocalReviews      uint64                  `json:"local_reviews"`
+	Stage2Reviews     uint64                  `json:"stage2_reviews"`
+	LocalScored       uint64                  `json:"local_scored"`
+	AvgLocalLatencyMs *float64                `json:"avg_local_latency_ms,omitempty"`
+	P50LocalLatencyMs *uint64                 `json:"p50_local_latency_ms,omitempty"`
+}
+
+func (v GuardianStats) MarshalJSON() ([]byte, error) {
+	var object serdeObject
+	object.field("providers", relayNonNil(v.Providers))
+	object.field("total_reviews", v.TotalReviews)
+	object.field("local_reviews", v.LocalReviews)
+	object.field("stage2_reviews", v.Stage2Reviews)
+	object.field("local_scored", v.LocalScored)
+	guardianLatencyFields(&object, v.AvgLocalLatencyMs, v.P50LocalLatencyMs)
+	return object.finish()
+}
+
+func (v *GuardianStats) UnmarshalJSON(data []byte) error {
+	type plain GuardianStats
+	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "providers", "total_reviews", "local_reviews", "stage2_reviews", "local_scored"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(v))
+}
+
+// guardianLatencyFields writes the optional latency members serde writes
+// when present: an f64 always carries a decimal point.
+func guardianLatencyFields(object *serdeObject, average *float64, p50 *uint64) {
+	if average != nil {
+		text := strconv.FormatFloat(*average, 'f', -1, 64)
+		if !strings.ContainsAny(text, ".") {
+			text += ".0"
+		}
+		object.field("avg_local_latency_ms", json.RawMessage(text))
+	}
+	object.fieldUnless(p50 == nil, "p50_local_latency_ms", p50)
+}
+
+// GuardianStatsResponse is what GET /api/v1/guardian/stats answers.
+type GuardianStatsResponse struct {
+	Stats         GuardianStats       `json:"stats"`
+	AvailableGpus []GuardianGpuDevice `json:"available_gpus"`
+}
+
+func (v GuardianStatsResponse) MarshalJSON() ([]byte, error) {
+	type plain GuardianStatsResponse
+	v.AvailableGpus = relayNonNil(v.AvailableGpus)
+	return SerdeJSON(plain(v))
+}
+
+func (v *GuardianStatsResponse) UnmarshalJSON(data []byte) error {
+	type plain GuardianStatsResponse
+	if err := relayRequireKeys(data, reflect.TypeFor[plain](), "stats", "available_gpus"); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(v))
+}
 
 // GuardianReviewTimeout is the synchronous Codex guardian's 90-second review
 // budget, adopted for Mjolnir permission reviews. See the Mjolnir guardian

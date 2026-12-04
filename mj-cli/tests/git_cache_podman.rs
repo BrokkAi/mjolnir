@@ -236,7 +236,7 @@ enabled = false
             mounts.iter().any(|mount| {
                 mount["Destination"] == "/run/hel/git-cache" && mount["RW"] == false
             }),
-            "the session should mount its Git bundle read-only"
+            "the session should mount its Git snapshot read-only"
         );
         output(
             Command::new("podman")
@@ -251,11 +251,11 @@ test "$(git rev-parse HEAD)" = "$1"
 test "$(git rev-parse refs/mj/base)" = "$2"
 test "$(git for-each-ref --format='%(refname)')" = refs/mj/base
 test -z "$(git remote)"
-test ! -e .git/objects/info/alternates
+case "$(cat .git/objects/info/alternates)" in /run/hel/git-cache/*.git/objects) ;; *) exit 1;; esac
 if git cat-file -e "$3^{commit}" 2>/dev/null; then exit 1; fi
 set -- /run/hel/git-cache/*
 test "$#" = 1
-case "$1" in *.bundle) test -f "$1";; *) exit 1;; esac
+case "$1" in *.git) test -d "$1";; *) exit 1;; esac
 "#,
                     "verify-cutoff",
                     at,

@@ -8,6 +8,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -125,6 +127,149 @@ func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, event
 		&taskMonitors{kimi: kimiTasks}, verdict, capture, nil, nil, nil)
 }
 
+// refMonitor serializes cheap Git ref probes and coalesces tool completions
+// while one is running. Its output is connection-only and never enters the
+// journal.
+type refMonitor struct {
+	// trigger counts tool completions; the loop probes once per change it has
+	// not yet seen, however many completions that is.
+	trigger *core.Watch[uint64]
+	stop    context.CancelFunc
+	done    chan struct{}
+}
+
+// gitRefProbe is the exit status and output of one of git_refs's commands.
+type gitRefProbe struct {
+	status int
+	stdout []byte
+}
+
+func gitRefsEqual(left, right []gitRefProbe) bool {
+	return slices.EqualFunc(left, right, func(a, b gitRefProbe) bool {
+		return a.status == b.status && bytes.Equal(a.stdout, b.stdout)
+	})
+}
+
+// startRefMonitor probes root's refs now and after every tool completion
+// reported to it, and bumps the relay's ref-change count when they differ
+// from the previous probe. stop ends it and waits: Rust ends the task by
+// dropping the trigger and its runtime joins what is left, Go has no drop.
+func startRefMonitor(root string, relay *RelayCell) *refMonitor {
+	ctx, cancel := context.WithCancel(context.Background())
+	monitor := &refMonitor{trigger: core.NewWatch[uint64](0), stop: cancel, done: make(chan struct{})}
+	changes := relay.gitRefChanges
+	go func() {
+		defer close(monitor.done)
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Warn("git ref monitor stopped unexpectedly", "error", recovered)
+			}
+		}()
+		var previous []gitRefProbe
+		havePrevious := false
+		first := true
+		reportedFirstCompletion := false
+		// seen is the last trigger value this loop took: the receiver's mark.
+		var seen uint64
+		for {
+			if !first {
+				for {
+					changed := monitor.trigger.Changed()
+					if monitor.trigger.Borrow() != seen {
+						break
+					}
+					select {
+					case <-changed:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+			seen = monitor.trigger.Borrow()
+			requested := seen
+			current, err := gitRefs(root)
+			if err != nil {
+				slog.Warn("git ref observation failed", "error", err)
+			} else {
+				// The initial probe can overlap the first tool call. Report
+				// that boundary once even when the probe saw the new refs
+				// before the tool completed.
+				completionSeen := requested != 0 || monitor.trigger.Borrow() != 0
+				if (havePrevious && !gitRefsEqual(previous, current)) || (completionSeen && !reportedFirstCompletion) {
+					changes.SendModify(func(value *uint64) { *value++ })
+				}
+				reportedFirstCompletion = reportedFirstCompletion || completionSeen
+				previous, havePrevious = current, true
+			}
+			first = false
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}()
+	return monitor
+}
+
+// toolFinished reports a completed tool call.
+func (m *refMonitor) toolFinished() {
+	m.trigger.SendModify(func(value *uint64) { *value++ })
+}
+
+// close stops the monitor and waits for its loop to end.
+func (m *refMonitor) close() {
+	m.stop()
+	<-m.done
+}
+
+func gitRefs(root string) ([]gitRefProbe, error) {
+	result := []gitRefProbe{}
+	for _, args := range [][]string{
+		{"symbolic-ref", "-q", "HEAD"},
+		{"rev-parse", "--verify", "-q", "HEAD"},
+		{"for-each-ref", "--format=%(refname) %(objectname)"},
+	} {
+		output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{Arguments: args})
+		if err != nil {
+			return nil, err
+		}
+		if output.Status != 0 && !(args[0] != "for-each-ref" && output.Status == 1) {
+			return nil, fmt.Errorf("git %s failed: %s", args[0], fromUTF8Lossy(output.Stderr))
+		}
+		result = append(result, gitRefProbe{status: output.Status, stdout: output.Stdout})
+	}
+	return result, nil
+}
+
+// toolCallFinished is whether event reports a tool call that completed or
+// failed.
+func toolCallFinished(event core.RuntimeEvent) bool {
+	sessionUpdate, ok := event.(core.RuntimeEventSessionUpdate)
+	if !ok {
+		return false
+	}
+	var tag struct {
+		SessionUpdate *string `json:"sessionUpdate"`
+	}
+	if json.Unmarshal(sessionUpdate.Update, &tag) != nil || tag.SessionUpdate == nil ||
+		(*tag.SessionUpdate != "tool_call" && *tag.SessionUpdate != "tool_call_update") {
+		return false
+	}
+	var update acpschema.SessionUpdate
+	if json.Unmarshal(sessionUpdate.Update, &update) != nil {
+		return false
+	}
+	finished := func(status *acpschema.ToolCallStatus) bool {
+		return status != nil && (*status == acpschema.ToolCallStatusCompleted || *status == acpschema.ToolCallStatusFailed)
+	}
+	switch {
+	case update.ToolCall != nil:
+		return finished(update.ToolCall.Status)
+	case update.ToolCallUpdate != nil:
+		return finished(update.ToolCallUpdate.Status)
+	}
+	return false
+}
+
 // recordedRuntimeEvent is what recording one runtime event decided: whether
 // the worker must stop, and the turn (if any) that may report itself to a
 // colocated parent.
@@ -142,13 +287,25 @@ type taskMonitors struct {
 	// projectMemoryEndpoint, which supplies Rust's default endpoint when the
 	// field was never set.
 	projectMemory *projectMemoryEndpoint
-	kimi          *KimiTaskMonitor
-	antigravity   *AntigravityTaskMonitor
+	// refMonitor reports Git ref changes after tool calls, kept across
+	// reloads.
+	refMonitor  *refMonitor
+	kimi        *KimiTaskMonitor
+	antigravity *AntigravityTaskMonitor
 	// abandonedScans are the scans of Antigravity monitors a reload
 	// replaced, still running. Rust aborts them and never waits; Go has no
 	// drop, so they stay here until a poll tick finds them finished, and
 	// close joins the rest.
 	abandonedScans []*core.JoinHandle[antigravityScan]
+}
+
+// watchGitRefs starts reporting root's Git ref changes, in place of any
+// earlier root's.
+func (m *taskMonitors) watchGitRefs(root string, relay *RelayCell) {
+	if m.refMonitor != nil {
+		m.refMonitor.close()
+	}
+	m.refMonitor = startRefMonitor(root, relay)
 }
 
 // newTaskMonitors are the monitors a harness needs, reading the home of its
@@ -171,6 +328,10 @@ func newTaskMonitors(harness core.HarnessKind, credentials credentialEndpointRes
 // those of replaced monitors, as the runtime joins Rust's blocking tasks
 // when the worker exits.
 func (m *taskMonitors) close() {
+	if m.refMonitor != nil {
+		m.refMonitor.close()
+		m.refMonitor = nil
+	}
 	if m.antigravity != nil {
 		m.antigravity.close()
 	}
@@ -190,9 +351,11 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 	}
 	claudeMCP := m.claudeMCP
 	projectMemory := m.projectMemory
+	refMonitor := m.refMonitor
 	*m = *next
 	m.claudeMCP = claudeMCP
 	m.projectMemory = projectMemory
+	m.refMonitor = refMonitor
 	m.abandonedScans = append(m.abandonedScans, abandoned...)
 }
 
@@ -1177,6 +1340,9 @@ func settleAntigravityTurn(ctx context.Context, relay *RelayCell, inFlight map[s
 }
 
 func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, events <-chan core.RuntimeEvent, deferred *[]core.RuntimeEvent, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
+	if toolCallFinished(event) && monitors.refMonitor != nil {
+		monitors.refMonitor.toolFinished()
+	}
 	_, finishingPrompt := event.(core.RuntimeEventPromptFinished)
 	if !finishingPrompt {
 		guard := relay.Lock()
@@ -1302,6 +1468,7 @@ func reloadFailureResolution(relay *RelayCell, message string) (ReloadResolution
 // after this returns; the runtime it returns is what that bridge runs with,
 // nil without a commit action.
 func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitors *taskMonitors, transition *HarnessReloadTransition) (*AppliedReloadRuntime, error) {
+	var nextRefRoot *string
 	var runtime *AppliedReloadRuntime
 	if action := transition.commit; action != nil {
 		transition.commit = nil
@@ -1382,6 +1549,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		if err != nil {
 			return nil, err
 		}
+		nextRefRoot = &launchConfig.Cwd
 		transition.boundaryMailboxHookAvailable = boundary
 		transition.mailboxDeliveryMode = mailbox
 		claudeMCPActive := false
@@ -1427,6 +1595,9 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		loginIdentity.observeFile(nil)
 	}
 	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))
+	if nextRefRoot != nil {
+		monitors.watchGitRefs(*nextRefRoot, relay)
+	}
 	return runtime, nil
 }
 

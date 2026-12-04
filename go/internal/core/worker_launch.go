@@ -206,6 +206,10 @@ const SessionRawLaunchRecordEnv = "MJ_SESSION_RAW_LAUNCH_RECORD"
 // demand a registration that was never staged.
 const SessionMessageMCPEnv = "MJ_SESSION_MESSAGE_MCP"
 
+// MemoryMcpServer is the project-history server's name. It is also a reserved
+// name for a person-configured server in `[mcp.servers]`.
+const MemoryMcpServer = "mj-memory"
+
 // SessionProjectToolsRoots is controller-authored JSON checkout roots for
 // container-only project tool installation. The worker consumes this
 // directive before starting a harness.
@@ -295,6 +299,9 @@ type WorkerLaunchConfig struct {
 	// IDs.
 	InitialCommands []InitialWorkerCommand
 	ReviewerLaunch  *ReviewerLaunchConfig
+	// McpServers are the MCP servers from the global `[mcp]` configuration,
+	// in name order.
+	McpServers []ReviewMcpServer
 	// GoalResumeRequest is the unique intent for a user-requested
 	// Resume/Restart; recovery preserves it in the relay.
 	GoalResumeRequest *string
@@ -423,6 +430,7 @@ type workerLaunchConfigWireOut struct {
 	NoGithubCredentials       bool                       `json:"no_github_credentials,omitempty"`
 	InitialCommands           []InitialWorkerCommand     `json:"initial_commands,omitempty"`
 	ReviewerLaunch            *ReviewerLaunchConfig      `json:"reviewer_launch,omitempty"`
+	McpServers                []ReviewMcpServer          `json:"mcp_servers,omitempty"`
 	GoalResumeRequest         *string                    `json:"goal_resume_request,omitempty"`
 	RunMode                   WorkerRunMode              `json:"run_mode"`
 	SuspendCapture            *SuspendCapture            `json:"suspend_capture,omitempty"`
@@ -464,6 +472,7 @@ func (c WorkerLaunchConfig) MarshalJSON() ([]byte, error) {
 		NoGithubCredentials:       c.NoGithubCredentials,
 		InitialCommands:           c.InitialCommands,
 		ReviewerLaunch:            c.ReviewerLaunch,
+		McpServers:                c.McpServers,
 		GoalResumeRequest:         c.GoalResumeRequest,
 		RunMode:                   c.RunMode,
 		SuspendCapture:            c.SuspendCapture,
@@ -520,6 +529,7 @@ type workerLaunchConfigWireIn struct {
 	NoGithubCredentials       bool                       `json:"no_github_credentials"`
 	InitialCommands           []InitialWorkerCommand     `json:"initial_commands"`
 	ReviewerLaunch            *ReviewerLaunchConfig      `json:"reviewer_launch"`
+	McpServers                []ReviewMcpServer          `json:"mcp_servers"`
 	GoalResumeRequest         *string                    `json:"goal_resume_request"`
 	RunMode                   WorkerRunMode              `json:"run_mode"`
 	SuspendCapture            *SuspendCapture            `json:"suspend_capture"`
@@ -648,6 +658,7 @@ func (c *WorkerLaunchConfig) UnmarshalJSON(data []byte) error {
 		NoGithubCredentials:       in.NoGithubCredentials,
 		InitialCommands:           in.InitialCommands,
 		ReviewerLaunch:            in.ReviewerLaunch,
+		McpServers:                in.McpServers,
 		GoalResumeRequest:         in.GoalResumeRequest,
 		RunMode:                   in.RunMode,
 		SuspendCapture:            in.SuspendCapture,
@@ -958,17 +969,22 @@ func (c *ReviewerLaunchConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReviewMcpServer is one stdio MCP server a reviewing agent is given.
+// ReviewMcpServer is one stdio MCP server a session or reviewing agent is
+// given.
 //
 // How it reaches the harness depends on the harness: most accept a server in
 // the ACP `session/new` request, while Claude and Kimi read their own
-// configuration files, which the controller patches while staging the
-// reviewer's profile. ReviewMcpDelivery is the single place that decides.
+// configuration files, which the controller or worker patches in a staged
+// profile. ReviewMcpDelivery is the single place that decides.
 // Serialized with deny_unknown_fields.
 type ReviewMcpServer struct {
 	Name    string   `json:"name"`
 	Command string   `json:"command"`
 	Args    []string `json:"args"`
+	// Env is the resolved environment entries. Secrets are already
+	// substituted, so a launch file that carries this map is as sensitive as
+	// the credential itself.
+	Env map[string]string `json:"env,omitempty"`
 }
 
 func (s ReviewMcpServer) MarshalJSON() ([]byte, error) {

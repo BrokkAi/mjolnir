@@ -22,8 +22,8 @@
 │                                                   ││Press ctrl+b c to create a session or ctrl+b g to find one.                                              │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                                   ││  Host / fleet  Targets                                       CPU          RAM                           │
-│                                                   ││  local         localhost [G], podman, sandbox (unavailable)  unavailable                                │
+│                                                   ││  Host / fleet  Targets                                           CPU          RAM                       │
+│                                                   ││  local         localhost [G], podman [Y], sandbox (unavailable)  unavailable                            │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                                   ││Add an agent profile in Settings.                                                                        │
@@ -60,8 +60,8 @@
 │                                      ││Press ctrl+b c to create a session or ctrl+b g to find one.                   │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets                CPU  RAM                               │
-│                                      ││  local         podman, mac-container  37%  75%                               │
+│                                      ││  Host / fleet  Targets                    CPU  RAM                           │
+│                                      ││  local         podman [Y], mac-container  37%  75%                           │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -100,8 +100,8 @@
 │                                      ││Press ctrl+b c to create a session or ctrl+b g to find    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets                CPU  RAM                                                   │
-│  local         podman, mac-container  37%  75%                                                   │
+│  Host / fleet  Targets                    CPU  RAM                                               │
+│  local         podman [Y], mac-container  37%  75%                                               │
 │                stale: probe timed out after twenty seconds                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮

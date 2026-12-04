@@ -85,93 +85,149 @@ type HostContainerSizeChoice struct {
 	Size core.HostContainerSize
 }
 
-func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, rememberLaunchChoices bool, rememberContainerSize bool) error {
-	return SaveNewSessionWithPreferences(session, containerSize, NewSessionPreferences{
-		RememberLaunchChoices:  rememberLaunchChoices,
-		RememberContainerSize:  rememberContainerSize,
-		RememberSubagentPolicy: rememberLaunchChoices,
-	})
-}
-
-type NewSessionPreferences struct {
-	RememberLaunchChoices  bool
-	RememberContainerSize  bool
-	RememberSubagentPolicy bool
-}
-
-func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) error {
-	sessionCopy := *session
-	_, err := submitDatabaseWrite("save_new_session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
+// SaveNewSession saves a new session record. A non-nil preferenceKey (a
+// provider key, or a profile ID for a legacy caller) is the key the launch's
+// delegation and Oracle choices are remembered under.
+func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferenceKey *string, rememberContainerSize bool) error {
+	var key *string
+	if preferenceKey != nil {
+		copied := *preferenceKey
+		key = &copied
+	}
+	_, err := SaveNewSessionWithPreferences(session, containerSize, NewSessionPreferences{
+		RememberLaunchChoices: preferenceKey != nil,
+		RememberContainerSize: rememberContainerSize,
+		SubagentPolicy:        SubagentPreferenceWriteReplace,
+		ReplaceOracle:         true,
+		PreferenceKey:         key,
 	})
 	return err
 }
 
-// saveNewSessionTo is test-only in Rust.
-func saveNewSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, rememberLaunchChoices bool, rememberContainerSize bool) error {
-	return saveNewSessionWithPreferencesTo(path, session, containerSize, NewSessionPreferences{
-		RememberLaunchChoices:  rememberLaunchChoices,
-		RememberContainerSize:  rememberContainerSize,
-		RememberSubagentPolicy: rememberLaunchChoices,
+// SubagentPreferenceWrite is how a launch may update the provider's
+// delegation default.
+type SubagentPreferenceWrite int
+
+const (
+	// SubagentPreferenceWriteSkip leaves the saved default alone.
+	SubagentPreferenceWriteSkip SubagentPreferenceWrite = iota
+	// SubagentPreferenceWriteIfAbsent writes the default only when none is
+	// saved.
+	SubagentPreferenceWriteIfAbsent
+	// SubagentPreferenceWriteReplace overwrites the saved default.
+	SubagentPreferenceWriteReplace
+)
+
+type NewSessionPreferences struct {
+	RememberLaunchChoices bool
+	RememberContainerSize bool
+	SubagentPolicy        SubagentPreferenceWrite
+	ReplaceOracle         bool
+	PreferenceKey         *string
+}
+
+// SavedLaunchPreferences is which of the launch's preferences the writer
+// stored: an implicit choice was read before validation, so the writer tests
+// at commit time whether an explicit choice already owns the key.
+type SavedLaunchPreferences struct {
+	SubagentPolicy bool
+	Oracle         bool
+}
+
+func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
+	sessionCopy := *session
+	return submitDatabaseWrite("save_new_session", func(*Connection) (SavedLaunchPreferences, error) {
+		return saveNewSessionWithPreferencesTo(DatabasePath(), &sessionCopy, containerSize, preferences)
 	})
 }
 
-func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) error {
+// saveNewSessionTo is test-only in Rust.
+func saveNewSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, rememberLaunchChoices bool, rememberContainerSize bool) error {
+	var preferenceKey *string
+	if rememberLaunchChoices {
+		key := session.LastProfile
+		preferenceKey = &key
+	}
+	_, err := saveNewSessionWithPreferencesTo(path, session, containerSize, NewSessionPreferences{
+		RememberLaunchChoices: rememberLaunchChoices,
+		RememberContainerSize: rememberContainerSize,
+		SubagentPolicy:        SubagentPreferenceWriteReplace,
+		ReplaceOracle:         true,
+		PreferenceKey:         preferenceKey,
+	})
+	return err
+}
+
+func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
+	var saved SavedLaunchPreferences
 	connection, err := open(path)
 	if err != nil {
-		return err
+		return saved, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return saved, err
 	}
 	defer tx.Rollback()
 	if err := validateSessionRecord(session); err != nil {
-		return err
+		return saved, err
 	}
 	if session.LastProfile == "" {
-		return errors.New("a session profile id cannot use the reserved legacy preference key")
+		return saved, errors.New("a session profile id cannot use the reserved legacy preference key")
 	}
 	if err := insertSession(tx, session, sessionsRootFor(path)); err != nil {
-		return err
+		return saved, err
 	}
 	if _, err := insertCreateIntent(tx, session, preferences.RememberLaunchChoices); err != nil {
-		return err
+		return saved, err
 	}
 	if containerSize != nil && preferences.RememberContainerSize {
 		if err := writeHostContainerSize(tx, containerSize.Host, containerSize.Size); err != nil {
-			return err
+			return saved, err
 		}
 	}
 	var policy core.SubagentPolicy
 	if session.Subagents != nil {
 		policy = *session.Subagents
 	}
-	if preferences.RememberSubagentPolicy && policy.UpdatesRememberedChoice(session.HarnessKind) {
-		if err := saveSubagentPreference(tx, session.LastProfile, policy); err != nil {
-			return err
+	if key := preferences.PreferenceKey; key != nil {
+		if preferences.SubagentPolicy != SubagentPreferenceWriteSkip && policy.UpdatesRememberedChoice(session.HarnessKind) {
+			encoded, err := databaseMarshalJSON(policy)
+			if err != nil {
+				return saved, err
+			}
+			// An implicit choice was read before validation. The writer tests
+			// whether any explicit choice already owns this key at commit
+			// time.
+			result, err := tx.Exec(`INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
+                 ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy WHERE ?3`,
+				*key, string(encoded), preferences.SubagentPolicy == SubagentPreferenceWriteReplace)
+			if err != nil {
+				return saved, err
+			}
+			changed, err := result.RowsAffected()
+			if err != nil {
+				return saved, err
+			}
+			saved.SubagentPolicy = changed != 0
 		}
-	}
-	if preferences.RememberLaunchChoices {
-		if _, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
-             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled`,
-			session.LastProfile, session.Oracle); err != nil {
-			return err
+		result, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
+             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled WHERE ?3`,
+			*key, session.Oracle, preferences.ReplaceOracle)
+		if err != nil {
+			return saved, err
 		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return saved, err
+		}
+		saved.Oracle = changed != 0
 	}
-	return tx.Commit()
-}
-
-func saveSubagentPreference(tx *sql.Tx, profile string, policy core.SubagentPolicy) error {
-	encoded, err := databaseMarshalJSON(policy)
-	if err != nil {
-		return err
+	if err := tx.Commit(); err != nil {
+		return SavedLaunchPreferences{}, err
 	}
-	_, err = tx.Exec(`INSERT INTO subagent_preference(profile_id, policy) VALUES(?1, ?2)
-         ON CONFLICT(profile_id) DO UPDATE SET policy = excluded.policy`,
-		profile, string(encoded))
-	return err
+	return saved, nil
 }
 
 // SetPublicationAssessmentIfCurrent updates publication evidence only while
@@ -1415,7 +1471,15 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 		return core.SessionRecord{}, err
 	}
 	current.Target = nil
-	current.State = core.SessionStateLost
+	hasCheckpoint, err := hasCheckpointWith(tx, current.ID)
+	if err != nil {
+		return core.SessionRecord{}, err
+	}
+	if hasCheckpoint {
+		current.State = core.SessionStateError
+	} else {
+		current.State = core.SessionStateLost
+	}
 	lastError := detail
 	if current.LastError != nil {
 		lastError = *current.LastError + "\n" + detail
@@ -2055,20 +2119,18 @@ func markSessionTargetMissingIfCurrentTo(path string, sessionID string, detail s
 	if err != nil {
 		return "", false, err
 	}
+	hasCheckpoint, err := hasCheckpointWith(tx, sessionID)
+	if err != nil {
+		return "", false, err
+	}
 	changed, err := changedRows(tx.Exec(`UPDATE sessions
-         SET state = CASE
-                 WHEN EXISTS(
-                     SELECT 1 FROM session_checkpoints
-                     WHERE session_checkpoints.session_id = sessions.session_id
-                 ) THEN 'error'
-                 ELSE 'lost'
-             END,
+         SET state = CASE WHEN ?5 THEN 'error' ELSE 'lost' END,
              last_error = ?2,
              updated_at = ?3
          WHERE session_id = ?1
            AND (?4 IS NULL OR updated_at = ?4)
            AND state IN ('running', 'disconnected')`,
-		sessionID, detail, updatedAt, observedUpdatedAt))
+		sessionID, detail, updatedAt, observedUpdatedAt, hasCheckpoint))
 	if err != nil {
 		return "", false, err
 	}
@@ -2538,6 +2600,40 @@ func saveLifecycleSessionTo(path string, session *core.SessionRecord) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// SaveLostIfNoCheckpoint marks an absent session lost only if neither
+// checkpoint form exists at commit.
+func SaveLostIfNoCheckpoint(session *core.SessionRecord) (bool, error) {
+	sessionCopy := *session
+	return submitDatabaseWrite("mark absent session lost", func(connection *Connection) (bool, error) {
+		return saveLostIfNoCheckpointWith(connection, &sessionCopy)
+	})
+}
+
+func saveLostIfNoCheckpointWith(connection *Connection, session *core.SessionRecord) (bool, error) {
+	if err := validateSessionRecord(session); err != nil {
+		return false, err
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	hasCheckpoint, err := hasCheckpointWith(tx, session.ID)
+	if err != nil {
+		return false, err
+	}
+	if hasCheckpoint {
+		return false, nil
+	}
+	if err := updateLifecycleFields(tx, session); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SaveStartupCleanupOutcome settles teardown and archives failed children in

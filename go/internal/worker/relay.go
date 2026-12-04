@@ -238,6 +238,13 @@ type RelayCell struct {
 	// across relay connections. Rust keeps it on Unix only, where the live
 	// guardian relay is served.
 	guardian *GuardianEndpoint
+	// gitRefChanges counts the coalesced Git ref changes the ref monitor
+	// observed (connection-only, never journaled). Rust keeps it on Unix
+	// only.
+	gitRefChanges *core.Watch[uint64]
+	// liveSync is the lock of the one prepared live sync a relay serves at a
+	// time. Rust keeps it on Unix only.
+	liveSync sync.Mutex
 }
 
 // relayReleaseWatch is the Go form of the tokio watch channel carrying the
@@ -262,6 +269,7 @@ func NewRelayCell(relay *DurableRelay) *RelayCell {
 		released:          &relayReleaseWatch{changed: make(chan struct{})},
 		preparationWriter: &preparationGate{},
 		guardian:          &GuardianEndpoint{},
+		gitRefChanges:     core.NewWatch[uint64](0),
 	}
 }
 

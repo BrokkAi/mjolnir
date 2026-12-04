@@ -125,7 +125,8 @@ func TestLayeredSymlinksAndHarnessOwnedEntries(t *testing.T) {
 }
 
 func TestCanonicalHomeSourcesCoverAllHarnesses(t *testing.T) {
-	home, xdg := "/users/alice", "/other/config"
+	temp := t.TempDir()
+	home, xdg := filepath.Join(temp, "users/alice"), filepath.Join(temp, "other/config")
 	relative := "relative"
 	for _, kind := range HarnessKindAll {
 		sources := CanonicalSkillSourcesIn(kind, &home, &xdg)
@@ -885,6 +886,11 @@ func TestNonDirectorySkillRootsLeaveTheOtherLayerAvailable(t *testing.T) {
 func TestNonUtf8SkillsEntriesAreSkippedWithoutLosingValidSkills(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a file name that is not UTF-8 needs Unix")
+	}
+	// macOS filesystems reject non-UTF-8 names with EILSEQ, so the names this
+	// test needs can only exist where the platform allows arbitrary bytes.
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS rejects a file name that is not UTF-8")
 	}
 	root := t.TempDir()
 	shared := filepath.Join(root, "shared")

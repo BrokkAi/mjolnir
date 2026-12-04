@@ -7,12 +7,15 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -654,11 +657,25 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 		139, 15, 128, 60, 104, 116, 109, 108, 62, 60, 104, 49, 62, 67, 111, 109, 112, 114, 101,
 		115, 115, 101, 100, 60, 47, 104, 49, 62, 60, 47, 104, 116, 109, 108, 62, 3,
 	}
+	// reqwest decodes the first gzip member or brotli stream and ignores what
+	// follows it: trailing bytes are not an error, and a second member is not
+	// read.
+	var secondMember bytes.Buffer
+	secondWriter := gzip.NewWriter(&secondMember)
+	if _, err := secondWriter.Write([]byte("<html><h1>Second</h1></html>")); err != nil || secondWriter.Close() != nil {
+		t.Fatal("compress the second member")
+	}
+	withTrailer := func(body []byte, trailer ...byte) []byte {
+		return append(slices.Clone(body), trailer...)
+	}
 	markdown := []byte("<html Markdown remains unchanged")
 	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{
 		{"200 OK\r\nContent-Type: text/markdown", markdown},
 		{"200 OK\r\nContent-Type: TEXT/HTML; charset=utf-8\r\nContent-Encoding: gzip", gzipBody},
 		{"200 OK\r\nContent-Type: text/html\r\nContent-Encoding: br", brotliBody},
+		{"200 OK\r\nContent-Type: TEXT/HTML; charset=utf-8\r\nContent-Encoding: gzip", withTrailer(gzipBody, 'j', 'u', 'n', 'k')},
+		{"200 OK\r\nContent-Type: text/html\r\nContent-Encoding: br", withTrailer(brotliBody, 'j')},
+		{"200 OK\r\nContent-Type: TEXT/HTML; charset=utf-8\r\nContent-Encoding: gzip", withTrailer(gzipBody, secondMember.Bytes()...)},
 		{"200 OK\r\nContent-Type: text/plain", []byte("raw")},
 	})
 	cache := newClaudeMCPFetchCache()
@@ -666,7 +683,7 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 	if got := claudeMCPTestField(t, first, "content"); got != string(markdown) {
 		t.Fatalf("%q", got)
 	}
-	for range 2 {
+	for range 5 {
 		result := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}})
 		if content := claudeMCPTestField(t, result, "content").(string); !strings.Contains(content, "# Compressed") {
 			t.Fatalf("%q", content)
@@ -677,7 +694,7 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 	}
 	claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "format", Value: "raw"}})
 	requests := claudeMCPTestFinish(t, served)
-	if len(requests) != 4 {
+	if len(requests) != 7 {
 		t.Fatalf("%d requests", len(requests))
 	}
 	if !strings.Contains(requests[0], "accept: text/markdown, text/html;q=0.9") {
@@ -686,11 +703,11 @@ func TestClaudeMcpHttpNegotiationAndDecoding(t *testing.T) {
 	if !strings.Contains(requests[0], "accept-language: en-us,en;q=0.9") {
 		t.Fatal(requests[0])
 	}
-	if !strings.Contains(requests[3], "accept: text/html, application/xhtml+xml") {
-		t.Fatal(requests[3])
+	if !strings.Contains(requests[6], "accept: text/html, application/xhtml+xml") {
+		t.Fatal(requests[6])
 	}
-	if strings.Contains(requests[3], "text/markdown") {
-		t.Fatal(requests[3])
+	if strings.Contains(requests[6], "text/markdown") {
+		t.Fatal(requests[6])
 	}
 }
 

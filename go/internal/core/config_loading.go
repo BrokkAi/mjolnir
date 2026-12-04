@@ -21,7 +21,7 @@ import (
 )
 
 // ConfigVersion is the config.toml schema version this build reads and writes.
-const ConfigVersion = 24
+const ConfigVersion = 25
 
 // ProductDir is the directory name under the platform configuration and data roots.
 const ProductDir = "mjolnir"

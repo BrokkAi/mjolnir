@@ -89,6 +89,7 @@ func DraftOpen(config *core.Config) (original, draft any) {
 func ConfigFromDraft(draft any) (core.Config, error) {
 	draft = settingsClone(draft)
 	root := draft.(jsonvalue.Object)
+	root.SwapDelete("__guardian_gpus")
 	root.SwapDelete("_subagent_options")
 	root.SwapDelete("_reviewer_options")
 	root.SwapDelete("_review_action_reason")

@@ -3658,13 +3658,11 @@ pub struct RepositorySpec {
     pub git_ref: Option<String>,
     /// Read-only bare repository mounted into the target for Git object reuse.
     /// For a host-only source the snapshot is required and serves the clone.
-    /// With `history_cutoff`, it is instead a Git bundle in the target that
-    /// holds only the cutoff history, and the checkout fetches from it.
+    /// With `history_cutoff`, it holds only the cutoff commits and ancestors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     /// Start the checkout with these commits and their ancestors only. It is
-    /// created by `git init` and a fetch by object ID instead of a clone, so
-    /// it has no `origin` remote and no other refs.
+    /// has no `origin` remote and retains the base ref when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_cutoff: Option<HistoryCutoff>,
 }
@@ -3684,10 +3682,8 @@ pub struct HistoryCutoff {
 
 impl HistoryCutoff {
     /// The ref the checkout keeps the base at, which is also the base's name
-    /// in a clone-cache cutoff bundle.
+    /// in a clone-cache cutoff repository.
     pub const BASE_REF: &str = "refs/mj/base";
-    /// The head's name in a clone-cache cutoff bundle.
-    pub const BUNDLE_HEAD_REF: &str = "refs/mj/head";
 
     /// `head`, then the base when there is one.
     pub fn commits(&self) -> impl Iterator<Item = &str> {

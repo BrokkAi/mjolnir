@@ -305,6 +305,35 @@ func TestColocatedP2PVariantsRefuseNullAndMissingFields(t *testing.T) {
 	}
 }
 
+func TestLiveSyncProtocolRequiresNewWorker(t *testing.T) {
+	for _, request := range []RelayRequest{
+		RelayRequestPrepareSync{Known: []KnownFile{}},
+		RelayRequestReadSyncRange{PrepareID: "p", File: "f", Offset: 0, Len: 1},
+		RelayRequestReleaseSync{PrepareID: "p"},
+	} {
+		if got := RelayRequestMinimumProtocol(request); got != RelayLiveSyncProtocol {
+			t.Fatalf("%T: minimum protocol %d, want %d", request, got, RelayLiveSyncProtocol)
+		}
+		if RelayRequestSupportedAt(request, RelayLiveSyncProtocol-1) {
+			t.Fatalf("%T: supported before protocol %d", request, RelayLiveSyncProtocol)
+		}
+		if !RelayRequestSupportedAt(request, RelayLiveSyncProtocol) {
+			t.Fatalf("%T: unsupported at protocol %d", request, RelayLiveSyncProtocol)
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := UnmarshalRelayRequestJSON(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded, request) {
+			t.Fatalf("%s decoded as %#v, want %#v", encoded, decoded, request)
+		}
+	}
+}
+
 // Not a Rust test: serde requires every field of the project memory turn
 // sync variants that is not an Option, so a body missing one is refused
 // (review of batch 34).
@@ -339,5 +368,28 @@ func TestProjectMemoryTurnSyncVariantsRequireTheirFields(t *testing.T) {
 	}
 	if want := (ProjectMemoryTransferActionBeginTurnSnapshot{HeadVersion: "v"}); action != want {
 		t.Fatalf("%+v, want %+v", action, want)
+	}
+}
+
+// The expected texts are what a compiled Rust 1.99.1 prints for
+// `format!("{:?}", text)`: the space separators, the spacing marks and
+// default-ignorable letters its escape_debug does not consider printable or
+// grapheme-extending, and the characters it prints as they are.
+func TestRustDebugStringMatchesWhatRustPrints(t *testing.T) {
+	for _, test := range []struct{ text, want string }{
+		{"no\u00a0break", `"no\u{a0}break"`},
+		{"ogham\u1680space", `"ogham\u{1680}space"`},
+		{"en\u2000quad em\u2003space hair\u200aspace", `"en\u{2000}quad em\u{2003}space hair\u{200a}space"`},
+		{"narrow\u202fnbsp medium\u205fmath ideographic\u3000space", `"narrow\u{202f}nbsp medium\u{205f}math ideographic\u{3000}space"`},
+		{"line\u2028sep para\u2029sep", `"line\u{2028}sep para\u{2029}sep"`},
+		{"zero\u200bwidth bom\ufeff soft\u00adhyphen", `"zero\u{200b}width bom\u{feff} soft\u{ad}hyphen"`},
+		{"fill\u3164er \u115f\u1160 half\uffa0", `"fill\u{3164}er \u{115f}\u{1160} half\u{ffa0}"`},
+		{"bengali\u09be musical\U0001d165", `"bengali\u{9be} musical\u{1d165}"`},
+		{"kana\uff9e\uff9f cafe\u0301 \U0001F600 it's \"q\" back\\slash tab\t nul\x00", "\"kana\uff9e\uff9f cafe\\u{301} \U0001F600 it's \\\"q\\\" back\\\\slash tab\\t nul\\0\""},
+		{"\ue000private \u0378unassigned", `"\u{e000}private \u{378}unassigned"`},
+	} {
+		if got := RustDebugString(test.text); got != test.want {
+			t.Errorf("%q: %s, want %s", test.text, got, test.want)
+		}
 	}
 }

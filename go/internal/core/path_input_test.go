@@ -35,3 +35,24 @@ func TestExpandsOnlyTheLeadingHomeComponent(t *testing.T) {
 		t.Fatal("expanded onto a relative home")
 	}
 }
+
+// The expected texts are what a compiled Rust 1.99.1 prints for
+// `format!("{:?}", OsStr::from_bytes(bytes))`.
+func TestRustOsStrDebugMatchesWhatRustPrints(t *testing.T) {
+	for _, test := range []struct{ name, raw, want string }{
+		{"a single quote", "it's", `"it's"`},
+		{"invalid bytes around a quote and a double quote", "\xff'\xfe\"", `"\xFF'\xFE\""`},
+		{"a backslash", `back\slash`, `"back\\slash"`},
+		{"controls", "tab\tnl\ncr\rnul\x00esc\x1b", `"tab\tnl\ncr\rnul\0esc\u{1b}"`},
+		{"an emoji and a joiner", "emoji \U0001F600 \U0001F468\u200d\U0001F469", "\"emoji \U0001F600 \U0001F468\\u{200d}\U0001F469\""},
+		{"a truncated sequence", "\xe2\x82", `"\xE2\x82"`},
+		{"an overlong sequence", "\xc0\xaf", `"\xC0\xAF"`},
+		{"a surrogate", "\xed\xa0\x80", `"\xED\xA0\x80"`},
+		{"a value above U+10FFFF", "\xf4\x90\x80\x80", `"\xF4\x90\x80\x80"`},
+		{"a combining mark", "a\u0301b", `"a\u{301}b"`},
+	} {
+		if got := RustOsStrDebug(test.raw); got != test.want {
+			t.Errorf("%s: %s, want %s", test.name, got, test.want)
+		}
+	}
+}

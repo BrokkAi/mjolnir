@@ -262,3 +262,72 @@ func TestReviewersCanBeEditedAndNoTriggerIsOffered(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardianGpuEditsAndDiscoverySurviveWireAndSave(t *testing.T) {
+	config := core.DefaultConfig()
+	_, draft := DraftOpen(&config)
+	page := []string{"guardian"}
+	path := []string{"guardian", "gpu_device"}
+	render := func() SettingsControl {
+		rendered, err := RenderPage(draft, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range rendered.Groups {
+			for _, row := range group.Rows {
+				if slices.Equal(row.Path, path) {
+					return row.Control
+				}
+			}
+		}
+		t.Fatal("no GPU device row")
+		return nil
+	}
+	if text, ok := render().(SettingsControlText); !ok || !text.Number {
+		t.Fatalf("control = %#v", render())
+	}
+	set := func(text string) SettingsEdit { return SettingsEditSet{Path: path, Text: &text} }
+	for _, bad := range []string{"-1", "1.2", "2147483648"} {
+		if _, err := Apply(&draft, page, set(bad)); err == nil {
+			t.Fatalf("%q applied", bad)
+		}
+	}
+	if _, err := Apply(&draft, page, set("7")); err != nil {
+		t.Fatal(err)
+	}
+	SetGuardianGpus(&draft, []core.GuardianGpuDevice{{Index: 0, Name: "Test"}})
+	choice, ok := render().(SettingsControlChoice)
+	if !ok {
+		t.Fatalf("expected choices, got %#v", render())
+	}
+	has := func(label string) bool {
+		return slices.ContainsFunc(choice.Choices, func(c SettingsChoice) bool { return c.Label == label })
+	}
+	if !has("GPU 0: Test") || !has("GPU 7 (not currently detected)") {
+		t.Fatalf("choices = %+v", choice.Choices)
+	}
+	clear, err := UnmarshalSettingsEditJSON([]byte(`{"kind":"set","path":["guardian","gpu_device"],"choice":null}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(&draft, page, clear); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsPath(draft, "guardian", "gpu_device"); got != nil {
+		t.Fatalf("gpu_device = %#v", got)
+	}
+	guardian := any("guardian")
+	if _, err := Apply(&draft, page, SettingsEditSet{Path: []string{"guardian", "container_permissions"}, Choice: &guardian}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := ConfigFromDraft(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Guardian.ContainerPermissions != core.PermissionModeGuardian {
+		t.Fatalf("container_permissions = %q", saved.Guardian.ContainerPermissions)
+	}
+	if saved.Guardian.GpuDevice != nil {
+		t.Fatalf("gpu_device = %d", *saved.Guardian.GpuDevice)
+	}
+}

@@ -5244,6 +5244,7 @@ enabled = false
             request_id: id.into(),
             created_at_ms: 1,
             action: SubagentToolAction::Spawn {
+                spawn_worktree: None,
                 no_github_credentials: false,
                 task_name: "upgrade-probe".into(),
                 instructions: "do the work".into(),
@@ -5266,6 +5267,7 @@ enabled = false
 
         let mutations = [
             SubagentToolAction::Spawn {
+                spawn_worktree: None,
                 no_github_credentials: false,
                 task_type: mj_core::subagent::SubagentTaskType::Straightforward,
                 task_name: "task".into(),
@@ -9028,6 +9030,7 @@ mod local_handback_retry_tests {
 
     /// A handback that already fell through to the daemon queue keeps that
     /// binding: a retry must not answer it locally when the review closes.
+    // Hard-won: 47391324352: fixed yields let the test inspect the queue before insertion.
     #[tokio::test]
     async fn a_queued_handback_retry_stays_with_the_daemon_queue() {
         let pair = WorkerPair::new(INSTANCE);
@@ -9050,18 +9053,20 @@ mod local_handback_retry_tests {
             let mut body = serde_json::to_vec(&handback_request("report-1", "done")).unwrap();
             body.push(b'\n');
             write.write_all(&body).await.unwrap();
-            for _ in 0..200 {
-                if endpoint
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !endpoint
                     .snapshot()
                     .0
                     .iter()
                     .any(|request| request.request_id == "report-1")
                 {
-                    break;
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
+            })
+            .await
+            .expect("the handback reaches the daemon queue");
             served.abort();
+            let _ = served.await;
         }
         relay
             .write(move |owner| {
@@ -9072,36 +9077,51 @@ mod local_handback_retry_tests {
                 );
             })
             .await;
-        // Retry the same request id while its queued copy waits for the daemon.
-        use tokio::io::AsyncWriteExt;
-        let (client, server) = UnixStream::pair().unwrap();
-        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
-        let (_read, mut write) = client.into_split();
-        let mut body = serde_json::to_vec(&handback_request("report-1", "done")).unwrap();
-        body.push(b'\n');
-        write.write_all(&body).await.unwrap();
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
-        served.abort();
+        // Poll the retry through admission until it waits for the daemon.
+        // The gate is held through the local decision and enqueue, so an
+        // unlocked gate and a registered waiter establish that boundary.
+        let retry = execute_request(handback_request("report-1", "done"), &endpoint);
+        tokio::pin!(retry);
+        let polled = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(retry.as_mut(), cx))
+        })
+        .await;
+        assert!(polled.is_pending(), "the retry must wait for the daemon");
+        assert!(endpoint.handback_gate.try_lock().is_ok());
+        assert_eq!(
+            endpoint.state.lock().unwrap().live_waiters.get("report-1"),
+            Some(&1)
+        );
         let (queued, completions) = endpoint.snapshot();
         assert!(
             queued
                 .iter()
-                .any(|request| request.request_id == "report-1"),
-            "the retried request stays in the daemon queue"
+                .any(|request| request.request_id == "report-1")
         );
         assert!(
             !completions
                 .iter()
-                .any(|result| result.request_id == "report-1"),
-            "a queued handback retry must not be answered locally"
+                .any(|result| result.request_id == "report-1")
         );
         assert!(
             relay
                 .read(|relay| relay.recorded_handbacks().is_empty())
                 .await
         );
+
+        endpoint
+            .complete(SubagentToolResult {
+                request_id: "report-1".into(),
+                completed_at_ms: 1,
+                is_error: false,
+                message: "daemon reply".into(),
+            })
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), retry)
+            .await
+            .expect("the retry receives the daemon reply")
+            .unwrap();
+        assert_eq!(reply.result.unwrap().message, "daemon reply");
     }
 
     /// The review-open decision and the journal submit happen under one relay
@@ -9375,6 +9395,7 @@ mod colocated_lifecycle_tests {
             request_id: id.into(),
             created_at_ms: 1,
             action: SubagentToolAction::Spawn {
+                spawn_worktree: None,
                 no_github_credentials: false,
                 task_name: "colocated-probe".into(),
                 instructions: "do the work".into(),

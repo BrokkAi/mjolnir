@@ -1472,10 +1472,10 @@ func TestRevision170PreferencesAreAdditiveAndSurviveReopening(t *testing.T) {
 	path := filepath.Join(directory, "170.sqlite3")
 	connection, err := openWriter(path)
 	schemaTestMust(t, err)
-	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DELETE FROM schema_migrations WHERE version=170; PRAGMA user_version=169;")
+	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=170; PRAGMA user_version=169;")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, 170, 169)
+	schemaTestExpectState(t, state, schemaVersion, 169)
 	schemaTestMust(t, state.ensureSupportedBy(169))
 	schemaTestExec(t, connection, "INSERT INTO quota_preferred_profiles(profile_id) VALUES (?1)", "pinned")
 	schemaTestMust(t, connection.Close())
@@ -3520,6 +3520,27 @@ func TestCreateIntentMigrationKeepsOlderWritersWorkingAndSettlesWithTheSession(t
 	schemaTestMust(t, saveLifecycleSessionTo(path, &failed))
 	if found := intents(path); len(found) != 0 {
 		t.Fatalf("intents %v", found)
+	}
+}
+
+func TestSessionMirrorMigrationPreservesOlderWrites(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "store.sqlite")
+	record := session("mirror-migration", "project")
+	schemaTestSaveSession(t, path, record)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "DROP TABLE session_mirrors")
+	schemaTestMust(t, connection.Close())
+	stampSchemaVersion(t, path, 171)
+	connection = schemaTestWriter(t, path)
+	schemaTestMust(t, schemaTestState(t, connection).ensureSupportedBy(171))
+	schemaTestExec(t, connection, "INSERT INTO session_mirrors VALUES ('mirror-migration', 1, 2, 'now', 'build', '{}')")
+	schemaTestExec(t, connection, "UPDATE sessions SET title='old writer' WHERE session_id='mirror-migration'")
+	if title := schemaTestText(t, connection, "SELECT title FROM sessions WHERE session_id='mirror-migration'"); title != "old writer" {
+		t.Fatalf("title %q", title)
+	}
+	if build := schemaTestText(t, connection, "SELECT build_dir FROM session_mirrors WHERE session_id='mirror-migration'"); build != "build" {
+		t.Fatalf("build %q", build)
 	}
 }
 

@@ -2030,6 +2030,8 @@ impl SubagentBackend for FakeBackend {
     ) -> BoxFuture<'_, AnyResult<mj_core::subagent::SubagentRecord>> {
         Box::pin(async move {
             Ok(mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Worker,
                 reviewer_launch: None,
@@ -9096,6 +9098,8 @@ async fn the_subagent_list_api_excludes_reviewer_children() {
     let child = mj_store::database::test_fixtures::checkpoint_test_session("review-child");
     mj_store::database::save_session(&parent).unwrap();
     let relation = mj_core::subagent::SubagentRecord {
+        task_type: None,
+        spawn_worktree: None,
         resume_with_parent: false,
         kind: mj_core::subagent::SubagentKind::Reviewer,
         reviewer_launch: None,

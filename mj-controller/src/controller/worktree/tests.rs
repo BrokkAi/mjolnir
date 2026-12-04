@@ -3079,6 +3079,20 @@ fn commit_on_session_branch(worktree: &ManagedWorktree) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "#1292: local managed worktrees require POSIX paths")]
+fn archive_recognizes_only_the_session_worktree_and_branch() {
+    let repository = committed_repository();
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().join("repository with trailing space ");
+    std::fs::rename(repository.path(), &path).unwrap();
+    let session = managed_worktree_session(&path, "0123456789abcdef0123456789abcdef");
+    let worktree = session.managed_worktree.unwrap();
+    assert!(archive_has_session_checkout(&ProcessExecutor, &worktree).unwrap());
+    test_git(&worktree.worktree_root, &["checkout", "--detach"]);
+    assert!(!archive_has_session_checkout(&ProcessExecutor, &worktree).unwrap());
+}
+
+#[test]
 #[cfg_attr(
     windows,
     ignore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"

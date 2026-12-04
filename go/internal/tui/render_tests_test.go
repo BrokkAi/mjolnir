@@ -3916,11 +3916,16 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	// workers.
 	targetConfig.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	sandbox := core.DefaultConfig().WithLocalTargets().Targets["docker"]
-	if local, ok := sandbox.(core.TargetTemplateLocalDocker); ok {
-		local.ContainerTemplate.Image = "example.test/own:latest"
-		sandbox = local
+	local, ok := sandbox.(core.TargetTemplateLocalDocker)
+	if !ok {
+		panic("docker is a local Docker target")
 	}
-	targetConfig.Targets["sandbox"] = sandbox
+	local.ContainerTemplate.Image = "example.test/own:latest"
+	container := local.ContainerTemplate
+	// macOS omits podman from the default targets, but the capacity target
+	// below still lists it; pin it so its permission badge renders everywhere.
+	targetConfig.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	targetConfig.Targets["sandbox"] = local
 	dashboard := NewDashboardState(targetConfig.WithLocalTargets(), core.NewStateState(), map[string]client.ProfileQuota{})
 	target := testCapacityTarget()
 	target.TargetIDs = []string{"docker", "localhost", "podman", "sandbox"}
@@ -4353,5 +4358,24 @@ func TestFailedTransitionSummaryDoesNotRenderControls(t *testing.T) {
 	}
 	if strings.IndexFunc(text.String(), unicode.IsControl) >= 0 {
 		t.Fatalf("the transition summary carries a control character: %q", text.String())
+	}
+}
+
+func TestContainerSessionBadgeUsesRecordedPolicyAfterSettingChanges(t *testing.T) {
+	testConfig := config()
+	session := stoppedSession()
+	session.TargetTemplateID = "podman"
+	runtime := core.TargetRuntimeSettingsFromTemplate(testConfig.Targets["podman"])
+	runtime.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
+	session.TargetRuntime = &runtime
+	if badge := sessionPermissionBadge(&session, nil, &testConfig); badge == nil || badge.Content != "[G]" {
+		t.Fatalf("badge = %+v", badge)
+	}
+	testConfig.Guardian.ContainerPermissions = core.PermissionModeGuardian
+	changed := *session.TargetRuntime
+	changed.ExecutionPolicy = core.ExecutionPolicyUnconstrained
+	session.TargetRuntime = &changed
+	if badge := sessionPermissionBadge(&session, nil, &testConfig); badge != nil {
+		t.Fatalf("badge = %+v", badge)
 	}
 }

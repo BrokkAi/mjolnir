@@ -85,21 +85,27 @@ pub(super) fn turn_review_state_in(path: &Path, session_id: &str) -> Result<Turn
     let connection = open_reader(path)?;
     let row = connection
         .query_row(
-            "SELECT open_reviews, push_findings, declined_findings FROM turn_review_state WHERE session_id = ?1",
+            "SELECT open_reviews, push_findings, declined_findings, review_chains FROM turn_review_state WHERE session_id = ?1",
             [session_id],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((open_reviews, push_findings, declined_findings)) = row else {
+    let Some((open_reviews, push_findings, declined_findings, review_chains)) = row else {
         return Ok(TurnReviewState::default());
     };
     Ok(TurnReviewState {
+        review_chains: review_chains
+            .map(|v| serde_json::from_str(&v))
+            .transpose()
+            .context("parse stored review chains")?
+            .unwrap_or_default(),
         open_reviews: serde_json::from_str(&open_reviews).context("parse stored open reviews")?,
         push_findings: push_findings
             .map(|value| serde_json::from_str(&value))
@@ -588,8 +594,8 @@ fn save_turn_review_state_with(
         "INSERT INTO turn_review_state(
              session_id, baselines, reviewed_through_ordinal, open_reviews,
              pending_forward, child_session_id, push_findings, pending_followup, forward_attempts,
-             declined_findings
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             declined_findings, review_chains
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(session_id) DO UPDATE SET
              baselines = excluded.baselines,
              reviewed_through_ordinal = excluded.reviewed_through_ordinal,
@@ -599,7 +605,8 @@ fn save_turn_review_state_with(
              push_findings = excluded.push_findings,
              pending_followup = 0,
              forward_attempts = excluded.forward_attempts,
-             declined_findings = excluded.declined_findings",
+             declined_findings = excluded.declined_findings,
+             review_chains = excluded.review_chains",
         params![
             session_id,
             "{}",
@@ -614,6 +621,9 @@ fn save_turn_review_state_with(
             0,
             (!state.declined_findings.is_empty())
                 .then(|| serde_json::to_string(&state.declined_findings))
+                .transpose()?,
+            (!state.review_chains.is_empty())
+                .then(|| serde_json::to_string(&state.review_chains))
                 .transpose()?,
         ],
     )?;

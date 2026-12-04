@@ -1,0 +1,320 @@
+// Port of mj-worker/src/worker_runtime/unix/live_sync.rs.
+//
+// One prepared live checkpoint sync: the worker's restore fields, the native
+// files, the supplemental files and the Git capture, staged under the
+// worker's root and served range by range to the connection that prepared
+// it.
+
+//go:build unix
+
+package worker
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// nextPrepare numbers the syncs this process prepares, from 1.
+var nextPrepare atomic.Uint64
+
+// liveSyncPermit is the ownership of the relay's one-sync lock: held from
+// preparation until the prepared sync is released or dropped. Rust's owned
+// mutex guard; a sync.Mutex may be unlocked by another goroutine.
+type liveSyncPermit struct {
+	mutex *sync.Mutex
+	once  sync.Once
+}
+
+func newLiveSyncPermit(mutex *sync.Mutex) *liveSyncPermit {
+	return &liveSyncPermit{mutex: mutex}
+}
+
+func (p *liveSyncPermit) release() {
+	p.once.Do(p.mutex.Unlock)
+}
+
+// preparedSync is the sync a bulk connection owns until it releases it or
+// disconnects. Its staging directory and the relay's sync lock go together.
+type preparedSync struct {
+	id        string
+	directory string
+	// paths are the sources of each file's bytes, by sync path; SQLite
+	// pages keep logical offsets.
+	paths  map[string]string
+	permit *liveSyncPermit
+}
+
+// drop removes the staging directory and releases the sync lock, as Rust's
+// Drop and then its fields' drops do. Calling it again does nothing more.
+func (p *preparedSync) drop() {
+	// The lock goes even if the removal panics, as a struct's fields drop
+	// after its Drop.
+	defer p.permit.release()
+	if err := removeDirAll(p.directory); err != nil {
+		slog.Warn("remove live sync staging", "error", err, "path", p.directory)
+	}
+}
+
+// prepareLiveSync stages a sync. It owns permit: on any failure, including a
+// panic, the staging is removed and the lock released, as Rust drops what the
+// function holds.
+func prepareLiveSync(root string, known []core.KnownFile, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit) (*preparedSync, core.RelayResponsePayload, error) {
+	id := fmt.Sprintf("%d-%d", os.Getpid(), nextPrepare.Add(1))
+	directory := filepath.Join(root, "sync-staging", id)
+	if err := os.MkdirAll(directory, 0o777); err != nil {
+		permit.release()
+		return nil, nil, err
+	}
+	prepared := &preparedSync{id: id, directory: directory, paths: map[string]string{}, permit: permit}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			prepared.drop()
+		}
+	}()
+	payload, err := prepared.stage(root, known, fields, nativeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	succeeded = true
+	return prepared, payload, nil
+}
+
+// stage fills the staging directory and describes it.
+func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+	if err != nil {
+		return nil, err
+	}
+	currentDirectory, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	initializeLaunchEnvironment(&launch, currentDirectory)
+	endpoint, err := credentialEndpoint(&launch)
+	if err != nil {
+		return nil, err
+	}
+	launch.HarnessHome = endpoint.Home
+	files := []core.SyncFile{}
+	ordinal := fields.Ordinal
+	fieldsPath := filepath.Join(prepared.directory, "fields-source.json")
+	encodedFields, err := core.SerdeJSON(fields)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(fieldsPath, encodedFields, 0o666); err != nil {
+		return nil, err
+	}
+	if err := prepared.addFile(&files, known, "fields.json", fieldsPath, core.SyncTypeWholeFile); err != nil {
+		return nil, err
+	}
+	derived := filepath.Join(prepared.directory, "derived")
+	if err := os.MkdirAll(derived, 0o777); err != nil {
+		return nil, err
+	}
+	if nativeID != nil {
+		selected, err := checkpoint.CollectNativeSyncArtifacts(launch.Harness, launch.HarnessHome, *nativeID, true, derived)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range selected {
+			if err := prepared.addArtifact(&files, known, item.Artifact, item.SyncType, item.Derived); err != nil {
+				return nil, err
+			}
+		}
+		if launch.Harness == core.HarnessKindCodex {
+			goal, found, err := codexGoalCollect(launch.HarnessHome, *nativeID)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				if err := prepared.addArtifact(&files, known, goal, core.SyncTypeWholeFile, true); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	supplemental, _, err := checkpoint.CollectCheckpointSupplementalArtifacts(root, launch.HarnessHome, launch.Cwd, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, artifact := range supplemental {
+		text, err := core.ArchivePathText(artifact.RelativePath)
+		if err != nil {
+			return nil, err
+		}
+		path := core.LiveSyncNativePrefix + text
+		if _, present := prepared.paths[path]; !present {
+			if err := prepared.addArtifact(&files, known, artifact, core.SyncTypeWholeFile, true); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var git core.GitCapture
+	if launch.IsManagedSubagent() {
+		git = core.GitCaptureBorrowed{}
+	} else {
+		pack := filepath.Join(prepared.directory, "capture.pack")
+		snapshot, captureErr := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, launch.Cwd, pack, nil, &launch.SessionID)
+		if captureErr != nil {
+			git = core.GitCaptureFailed{Error: captureErr.Error()}
+		} else {
+			metadata := filepath.Join(prepared.directory, "capture.json")
+			encoded, err := core.SerdeJSON(snapshot.Metadata)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(metadata, encoded, 0o666); err != nil {
+				return nil, err
+			}
+			if err := prepared.addFile(&files, known, "git/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
+				return nil, err
+			}
+			if snapshot.Pack != nil {
+				if err := prepared.addFile(&files, known, "git/pack", *snapshot.Pack, core.SyncTypeWholeFile); err != nil {
+					return nil, err
+				}
+			}
+			git = core.GitCaptureCaptured{}
+		}
+	}
+	return core.RelayResponsePayloadSyncPrepared{
+		PrepareID:           prepared.id,
+		Files:               files,
+		WorkerFieldsOrdinal: ordinal,
+		Git:                 git,
+	}, nil
+}
+
+func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFile, artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
+	text, err := core.ArchivePathText(artifact.RelativePath)
+	if err != nil {
+		return err
+	}
+	path := core.LiveSyncNativePrefix + text
+	var source string
+	switch data := artifact.Data.(type) {
+	case core.NativeArtifactDataFile:
+		source = string(data)
+	case core.NativeArtifactDataBytes:
+		source = filepath.Join(p.directory, fmt.Sprintf("source-%d", len(*files)))
+		if err := os.WriteFile(source, data, 0o666); err != nil {
+			return err
+		}
+	default:
+		return errors.New("native artifact has no data")
+	}
+	if syncType == core.SyncTypeSqlitePages && !derived {
+		// A database the sync does not transform is read straight from its
+		// source, in one read transaction.
+		if _, present := p.paths[path]; present {
+			return fmt.Errorf("duplicate live sync path %s", path)
+		}
+		staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
+		file, err := checkpoint.PrepareSqliteDirect(path, source, staged, knownFor(known, path))
+		if err != nil {
+			return err
+		}
+		p.paths[path] = file.ReadPath
+		*files = append(*files, file.File)
+		return nil
+	}
+	return p.addFile(files, known, path, source, syncType)
+}
+
+// knownFor is the known file at path, if the mirror holds one.
+func knownFor(known []core.KnownFile, path string) *core.KnownFile {
+	for index := range known {
+		if known[index].Path == path {
+			return &known[index]
+		}
+	}
+	return nil
+}
+
+func (p *preparedSync) addFile(files *[]core.SyncFile, known []core.KnownFile, path string, source string, syncType core.SyncType) error {
+	if _, present := p.paths[path]; present {
+		return fmt.Errorf("duplicate live sync path %s", path)
+	}
+	staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
+	file, err := checkpoint.PrepareFile(path, source, staged, syncType, knownFor(known, path))
+	if err != nil {
+		return err
+	}
+	p.paths[path] = file.ReadPath
+	*files = append(*files, file.File)
+	return nil
+}
+
+// readLiveSync serves len bytes at offset of one prepared file, base64
+// encoded.
+func readLiveSync(prepared *preparedSync, id string, file string, offset uint64, length uint64) (core.RelayResponsePayload, error) {
+	if prepared.id != id {
+		return nil, errors.New("unknown prepare id")
+	}
+	if length > core.RelayReplayByteBudget {
+		return nil, errors.New("range exceeds relay frame budget")
+	}
+	path, ok := prepared.paths[file]
+	if !ok {
+		return nil, errors.New("unknown sync file")
+	}
+	input, err := core.NativeArtifactDataOpenFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer input.Close()
+	end := offset + length
+	if end < offset {
+		return nil, errors.New("range overflow")
+	}
+	info, err := input.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if end > uint64(info.Size()) {
+		return nil, errors.New("range exceeds file")
+	}
+	if _, err := input.Seek(int64(offset), io.SeekStart); err != nil {
+		return nil, err
+	}
+	data := make([]byte, length)
+	if err := readFully(input, data); err != nil {
+		return nil, err
+	}
+	return core.RelayResponsePayloadSyncRange{Data: base64.StdEncoding.EncodeToString(data)}, nil
+}
+
+// readFully is std::io::Read::read_exact.
+func readFully(input io.Reader, buffer []byte) error {
+	if _, err := io.ReadFull(input, buffer); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return errors.New("failed to fill whole buffer")
+		}
+		return err
+	}
+	return nil
+}
+
+// releaseLiveSync removes the prepared sync's staging. The caller drops the
+// sync itself.
+func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePayload, error) {
+	if prepared.id != id {
+		return nil, errors.New("unknown prepare id")
+	}
+	if err := removeDirAllStrict(prepared.directory); err != nil {
+		return nil, fmt.Errorf("remove live sync staging: %w", err)
+	}
+	return core.RelayResponsePayloadSyncReleased{}, nil
+}

@@ -110,12 +110,27 @@ impl ReviewEnvironment for ControllerEnvironment {
         session_id: &str,
         event: &mj_core::mailbox::MailboxEvent,
     ) -> Result<(), String> {
-        let json = serde_json::to_string(event).map_err(|error| error.to_string())?;
-        // A sub-agent that handed back and parked while its review ran is
-        // woken by the verdict; a top-level session is never parked.
-        let unpark = mj_controller::database::load_subagent(session_id)
-            .map_err(|error| format!("{error:#}"))?
-            .is_some();
+        let subagent = mj_controller::database::load_subagent(session_id)
+            .map_err(|error| format!("{error:#}"))?;
+        let mut event = event.clone();
+        if let mj_core::mailbox::MailboxEventBody::ReviewVerdict {
+            verdict: mj_core::review::verdict::ReviewVerdict::Findings { evidence, .. },
+            ..
+        } = &mut event.body
+            && evidence.checkin.is_some()
+        {
+            use mj_core::review::verdict::ReviewCheckinTarget;
+            evidence.checkin = Some(
+                if subagent.as_ref().is_some_and(|record| record.handback_tool) {
+                    ReviewCheckinTarget::Parent
+                } else {
+                    ReviewCheckinTarget::User
+                },
+            );
+        }
+        let json = serde_json::to_string(&event).map_err(|error| error.to_string())?;
+        // A parked sub-agent is woken by the verdict.
+        let unpark = subagent.is_some();
         mj_controller::database::enqueue_mailbox_event(&event.key, session_id, &json, true, unpark)
             .map(|_| ())
             .map_err(|error| format!("{error:#}"))
@@ -204,6 +219,7 @@ impl ReviewEnvironment for ControllerEnvironment {
             controller
                 .register_subagent_with_manager(
                     mj_controller::controller::RegisterSubagentRequest {
+                        spawn_worktree: None,
                         no_github_credentials: false,
                         kind: mj_core::subagent::SubagentKind::Reviewer,
                         orchestrator: false,

@@ -1462,17 +1462,27 @@ impl RuntimeState {
     }
 
     pub(super) async fn resume_retained_cleanups(self: &Arc<Self>) {
-        let session_ids = self
-            .owner()
-            .controller()
-            .state
-            .sessions
-            .iter()
-            .filter(|(_, session)| {
-                session.state == SessionState::Stopped && session.target.is_some()
-            })
-            .map(|(session_id, _)| session_id.clone())
-            .collect::<Vec<_>>();
+        let session_ids = match blocking(|| {
+            let controller = Controller::load()?;
+            Ok(controller
+                .state
+                .sessions
+                .iter()
+                .filter(|(_, session)| {
+                    session.state == SessionState::Stopped && session.target.is_some()
+                })
+                .filter(|(id, _)| !controller.deferred_cleanup_failure_unchanged(id))
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>())
+        })
+        .await
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%error, "could not select retained cleanups at startup");
+                return;
+            }
+        };
         for session_id in session_ids {
             if mj_controller::controller::move_session::move_owns_session(&session_id) {
                 continue;

@@ -1940,6 +1940,65 @@ func changeWaitPass() (watcher string, parked bool) {
 	return watcher, parked
 }
 
+func TestLiveSyncRefChangeSurvivesBetweenWaitsPerConnection(t *testing.T) {
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	observer := relay.Observe()
+	state := observer.OperationalState()
+	observer.Unlock()
+	state.HarnessPreparation = nil
+	digest, err := core.RelayStateDigest(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := defaultSubagentFeed()
+	ctx := context.Background()
+	var guardian, firstConnection, secondConnection uint64
+	relay.gitRefChanges.SendModify(func(generation *uint64) { *generation++ })
+	gitRefsChanged := func(body core.RelayResponseBody) bool {
+		t.Helper()
+		ok, isOk := body.(core.RelayResponseBodyOk)
+		if !isOk {
+			t.Fatalf("expected an observed change, got %#v", body)
+		}
+		change, isChange := ok.Payload.(core.RelayResponsePayloadChangeObserved)
+		if !isChange {
+			t.Fatalf("expected an observed change, got %#v", body)
+		}
+		return change.GitRefsChanged
+	}
+	legacy, err := waitForChange(ctx, relay, nil, nil, &feed, &guardian, new(uint64), false, state.LatestOrdinal+1, &digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitRefsChanged(legacy) {
+		t.Fatalf("a controller that did not negotiate protocol 103 was told of a ref change: %#v", legacy)
+	}
+	for _, generation := range []*uint64{&firstConnection, &secondConnection} {
+		reply, err := waitForChange(ctx, relay, nil, nil, &feed, &guardian, generation, true, state.LatestOrdinal, &digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !gitRefsChanged(reply) {
+			t.Fatalf("a connection missed the ref change: %#v", reply)
+		}
+	}
+	if firstConnection != 1 || secondConnection != 1 {
+		t.Fatalf("generations %d and %d, want 1 and 1", firstConnection, secondConnection)
+	}
+	relay.gitRefChanges.SendModify(func(generation *uint64) { *generation++ })
+	reply, err := waitForChange(ctx, relay, nil, nil, &feed, &guardian, &firstConnection, true, state.LatestOrdinal, &digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gitRefsChanged(reply) {
+		t.Fatalf("the first connection missed the second ref change: %#v", reply)
+	}
+	if firstConnection != 2 {
+		t.Fatalf("first connection generation %d, want 2", firstConnection)
+	}
+}
+
 func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	root := t.TempDir()
 	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
@@ -1984,6 +2043,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 		t.Fatal("the empty generation is still unpolled")
 	}
 	guardianGeneration := uint64(0)
+	gitRefGeneration := uint64(0)
 	type waited struct {
 		body core.RelayResponseBody
 		err  error
@@ -1992,7 +2052,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	defer cancel()
 	result := make(chan waited, 1)
 	go func() {
-		body, err := waitForChange(ctx, relay, preparation, nil, &feed, &guardianGeneration, state.LatestOrdinal, &digest)
+		body, err := waitForChange(ctx, relay, preparation, nil, &feed, &guardianGeneration, &gitRefGeneration, false, state.LatestOrdinal, &digest)
 		result <- waited{body, err}
 	}()
 	var firstPass string

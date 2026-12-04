@@ -123,9 +123,9 @@ func FromGitBytes(raw []byte) (string, error) {
 }
 
 // RustOsStrDebug is Rust's Debug for an OsStr, and so a Path, on Unix: a
-// quoted string with the valid UTF-8 escaped as char::escape_debug escapes it
-// (so a single quote too, unlike str's Debug) and each invalid byte as
-// `\xNN`.
+// quoted string with the valid UTF-8 escaped as str's Debug escapes it (a
+// single quote is left as it is, as Rust 1.99.1 prints it) and each invalid
+// byte as `\xNN`.
 func RustOsStrDebug(text string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -134,8 +134,6 @@ func RustOsStrDebug(text string) string {
 		switch {
 		case r == utf8.RuneError && size == 1:
 			fmt.Fprintf(&b, "\\x%02X", text[0])
-		case r == '\'':
-			b.WriteString(`\'`)
 		default:
 			quoted := RustDebugString(text[:size])
 			b.WriteString(quoted[1 : len(quoted)-1])
