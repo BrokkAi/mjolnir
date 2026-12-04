@@ -407,9 +407,13 @@ func SessionUpdateIsCompactionBanner(update *schema.SessionUpdate) bool {
 }
 
 // ToolCallIsContextCompaction is whether this tool call is the adapter's
-// record of a context compaction, which AIR marks with
-// `_meta.jetbrains.air.contextCompaction`.
+// record of a context compaction. Claude's AIR bridge marks it with
+// `_meta.jetbrains.air.contextCompaction`; the Codex bridge and Muse put
+// `contextCompaction` directly in `_meta`.
 func ToolCallIsContextCompaction(call *unstable.ToolCall) bool {
+	if _, direct := call.Meta.Get("contextCompaction"); direct {
+		return true
+	}
 	jetbrains, ok := call.Meta.Get("jetbrains")
 	if !ok {
 		return false
