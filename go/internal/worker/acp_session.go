@@ -91,8 +91,10 @@ func mergeSegmentUsage(accumulated **core.TokenUsage, usage *core.TokenUsage) {
 }
 
 // settlePromptSteerResponse settles a steering prompt the harness answered:
-// a session failure leaves delivery unconfirmed, a cancelled prompt returns
-// the steer, and anything else applied it.
+// a session failure leaves delivery unconfirmed, and so does a cancelled
+// prompt (the cancel stops processing without proving the prompt never
+// started tools or side effects, so the queued input is held for review
+// rather than replayed), and anything else applied it.
 func (s *servedSession) settlePromptSteerResponse(requestID, queuedCommandID string, response promptAnswer) error {
 	switch {
 	case promptReportsFailure(response.Meta):
@@ -102,7 +104,11 @@ func (s *servedSession) settlePromptSteerResponse(requestID, queuedCommandID str
 			Message:   "Steering delivery is unconfirmed: the harness reported a session failure",
 		})
 	case schema.StopReason(response.StopReason) == schema.StopReasonCancelled:
-		return s.emit(core.RuntimeEventSteerReturned{RequestID: requestID, QueuedCommandID: queuedCommandID})
+		return s.emit(core.RuntimeEventCommandInterrupted{
+			RequestID: requestID,
+			Reason:    core.OutcomeReasonRequestedCancellation,
+			Message:   "Steering delivery is unconfirmed: the steering prompt was cancelled; queued input is held for review",
+		})
 	}
 	return s.emit(core.RuntimeEventSteerApplied{RequestID: requestID, QueuedCommandID: queuedCommandID})
 }

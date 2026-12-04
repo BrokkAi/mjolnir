@@ -825,7 +825,8 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				case core.RuntimeEventSteerApplied, core.RuntimeEventPromptFinished:
 					t.Fatalf("unexpected %#v", event)
 				}
-				if returned, ok := event.(core.RuntimeEventSteerReturned); ok && returned.RequestID == id {
+				if interrupted, ok := event.(core.RuntimeEventCommandInterrupted); ok && interrupted.RequestID == id &&
+					interrupted.Reason == core.OutcomeReasonRequestedCancellation {
 					break
 				}
 			}
@@ -846,7 +847,8 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
 					t.Fatalf("premature application: %#v", event)
 				}
-				if returned, ok := event.(core.RuntimeEventSteerReturned); ok && scenario == 3 && returned.RequestID == id {
+				if interrupted, ok := event.(core.RuntimeEventCommandInterrupted); ok && scenario == 3 &&
+					interrupted.RequestID == id && interrupted.Reason == core.OutcomeReasonRequestedCancellation {
 					break
 				}
 				if rejected, ok := event.(core.RuntimeEventCommandRejected); ok && scenario == 4 &&
