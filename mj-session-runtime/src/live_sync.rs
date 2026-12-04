@@ -516,6 +516,7 @@ pub(crate) async fn materialize_generation(
                         hashes[*page as usize] = transfer(
                             source,
                             &item.path,
+                            item.sync_type,
                             offset,
                             u64::from(*page_size),
                             &mut out,

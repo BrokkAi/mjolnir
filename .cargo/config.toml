@@ -2,6 +2,10 @@
 # without a `--target` override. Linux CLI releases select a glibc baseline
 # through zigbuild; portable worker builds select their musl target explicitly.
 
+[env]
+# Live SQLite page capture needs sqlite_dbpage in the bundled SQLite build.
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_DBPAGE_VTAB"
+
 # rust-lld ships with the toolchain and links the static musl binary in a
 # fraction of GNU ld's time (measured: edit-to-binary 13.6s -> 6.0s).
 [target.x86_64-unknown-linux-musl]

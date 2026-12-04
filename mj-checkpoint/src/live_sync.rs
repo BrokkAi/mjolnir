@@ -19,6 +19,81 @@ pub struct PreparedFile {
     pub read_path: PathBuf,
 }
 
+/// Capture SQLite pages from one read transaction, including committed WAL pages.
+pub fn prepare_sqlite_direct(
+    path: String,
+    source: &Path,
+    staged: &Path,
+    known: Option<&KnownFile>,
+) -> Result<PreparedFile> {
+    prepare_sqlite_direct_with_snapshot(path, source, staged, known, || {})
+}
+
+fn prepare_sqlite_direct_with_snapshot(
+    path: String,
+    source: &Path,
+    staged: &Path,
+    known: Option<&KnownFile>,
+    snapshot: impl FnOnce(),
+) -> Result<PreparedFile> {
+    let db = rusqlite::Connection::open_with_flags(
+        source,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("open SQLite database {}", source.display()))?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    db.execute_batch("BEGIN")?;
+    let page_size: u32 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    let page_count: u32 = db.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+    snapshot();
+    let old = known
+        .filter(|k| k.path == path && k.sync_type == SyncType::SqlitePages)
+        .and_then(|k| match &k.state {
+            KnownFileState::Pages {
+                page_size: size,
+                page_hashes,
+            } if *size == page_size => Some(page_hashes),
+            _ => None,
+        });
+    let mut output = File::create(staged)?;
+    output.set_len(u64::from(page_size) * u64::from(page_count))?;
+    let mut statement = db
+        .prepare("SELECT pgno, data FROM sqlite_dbpage WHERE schema = 'main' ORDER BY pgno")
+        .context("sqlite_dbpage unavailable: build bundled SQLite with SQLITE_ENABLE_DBPAGE_VTAB (include -DSQLITE_ENABLE_DBPAGE_VTAB in LIBSQLITE3_FLAGS)")?;
+    let mut rows = statement.query([])?;
+    let mut changed = Vec::new();
+    let mut index = 0u32;
+    while let Some(row) = rows.next()? {
+        let pgno: u32 = row.get(0)?;
+        let page = row.get_ref(1)?.as_blob()?;
+        ensure!(
+            pgno == index + 1 && page.len() == page_size as usize,
+            "invalid SQLite page stream"
+        );
+        let hash = lower_hex(Sha256::digest(page));
+        if old.and_then(|hashes| hashes.get(index as usize)) != Some(&hash) {
+            output.seek(SeekFrom::Start(u64::from(index) * u64::from(page_size)))?;
+            output.write_all(page)?;
+            changed.push(index);
+        }
+        index += 1;
+    }
+    ensure!(index == page_count, "incomplete SQLite page stream");
+    Ok(PreparedFile {
+        file: SyncFile {
+            path,
+            sync_type: SyncType::SqlitePages,
+            inode: None,
+            delta: SyncFileDelta::Pages {
+                page_size,
+                page_count,
+                changed,
+            },
+        },
+        read_path: staged.to_path_buf(),
+    })
+}
+
 fn hash_range(file: &mut (impl Read + Seek), offset: u64, len: u64) -> Result<String> {
     file.seek(SeekFrom::Start(offset))?;
     let mut input = file.take(len);
@@ -433,6 +508,72 @@ pub fn replace_whole(source: &Path, destination: &Path) -> Result<()> {
 mod sqlite_tests {
     use super::*;
     use mj_core::config::HarnessKind;
+
+    #[test]
+    fn live_sync_sqlite_direct_holds_snapshot_during_wal_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("live.db");
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('before');").unwrap();
+        let base = dir.path().join("base");
+        let first = prepare_sqlite_direct("db".into(), &db, &base, None).unwrap();
+        let SyncFileDelta::Pages { page_size, .. } = first.file.delta else {
+            panic!("expected pages")
+        };
+        let known = KnownFile {
+            path: "db".into(),
+            sync_type: SyncType::SqlitePages,
+            inode: None,
+            state: KnownFileState::Pages {
+                page_size,
+                page_hashes: fs::read(&base)
+                    .unwrap()
+                    .chunks_exact(page_size as usize)
+                    .map(|p| lower_hex(Sha256::digest(p)))
+                    .collect(),
+            },
+        };
+        connection
+            .execute("INSERT INTO t VALUES ('middle')", [])
+            .unwrap();
+        let expected = dir.path().join("expected");
+        prepare_sqlite_direct("db".into(), &db, &expected, None).unwrap();
+        let (go, receive) = std::sync::mpsc::channel();
+        let (done, wait) = std::sync::mpsc::channel();
+        let writer_db = db.clone();
+        let writer = std::thread::spawn(move || {
+            let writer = rusqlite::Connection::open(writer_db).unwrap();
+            receive.recv().unwrap();
+            writer
+                .execute("INSERT INTO t VALUES ('after')", [])
+                .unwrap();
+            done.send(()).unwrap();
+        });
+        let actual = dir.path().join("actual");
+        let prepared =
+            prepare_sqlite_direct_with_snapshot("db".into(), &db, &actual, Some(&known), || {
+                go.send(()).unwrap();
+                wait.recv().unwrap();
+            })
+            .unwrap();
+        writer.join().unwrap();
+        let SyncFileDelta::Pages {
+            page_size,
+            page_count,
+            changed,
+        } = prepared.file.delta
+        else {
+            panic!("expected pages")
+        };
+        apply_pages(&base, &actual, page_size, page_count, &changed).unwrap();
+        assert_eq!(fs::read(expected).unwrap(), fs::read(base).unwrap());
+        assert_eq!(
+            connection
+                .query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+    }
 
     #[test]
     fn live_sync_sqlite_page_delta_reconstructs_a_live_wal_snapshot() {

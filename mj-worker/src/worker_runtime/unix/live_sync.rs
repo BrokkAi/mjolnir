@@ -78,13 +78,21 @@ pub(super) fn prepare(
                 &known,
                 item.artifact,
                 item.sync_type,
+                item.derived,
             )?;
         }
         if launch.harness == HarnessKind::Codex
             && let Some(goal) =
                 crate::checkpoint::codex_goal::collect(&launch.harness_home, &native_id)?
         {
-            add_artifact(&mut prepared, &mut files, &known, goal, SyncType::WholeFile)?;
+            add_artifact(
+                &mut prepared,
+                &mut files,
+                &known,
+                goal,
+                SyncType::WholeFile,
+                true,
+            )?;
         }
     }
     let (supplemental, _omissions) =
@@ -107,6 +115,7 @@ pub(super) fn prepare(
                 &known,
                 artifact,
                 SyncType::WholeFile,
+                true,
             )?;
         }
     }
@@ -166,6 +175,7 @@ fn add_artifact(
     known: &[KnownFile],
     artifact: NativeArtifact,
     sync_type: SyncType,
+    derived: bool,
 ) -> Result<()> {
     let path = format!(
         "{}{}",
@@ -180,7 +190,24 @@ fn add_artifact(
             path
         }
     };
-    add_file(prepared, files, known, path, &source, sync_type)
+    if sync_type == SyncType::SqlitePages && !derived {
+        anyhow::ensure!(
+            !prepared.paths.contains_key(&path),
+            "duplicate live sync path {path}"
+        );
+        let staged = prepared.directory.join(format!("file-{}", files.len()));
+        let file = mj_checkpoint::live_sync::prepare_sqlite_direct(
+            path.clone(),
+            &source,
+            &staged,
+            known.iter().find(|k| k.path == path),
+        )?;
+        prepared.paths.insert(path, file.read_path);
+        files.push(file.file);
+        Ok(())
+    } else {
+        add_file(prepared, files, known, path, &source, sync_type)
+    }
 }
 
 fn add_file(
