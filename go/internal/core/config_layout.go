@@ -77,6 +77,7 @@ const (
 	layoutToolDetails            = "tool-details"
 	layoutSessions               = "sessions"
 	layoutSessionMirrors         = "session-mirrors"
+	layoutMirrorArchiveTemp      = "mirror-archive-temp"
 	layoutProjects               = "projects"
 	layoutConfigRenameJournal    = "config-rename.json"
 	layoutInstanceIdentity       = "instance-identity"
@@ -159,6 +160,7 @@ var dataEntries = []layoutEntry{
 	{layoutToolDetails, MigrateActionCopy},
 	{layoutProjects, MigrateActionCopy},
 	{layoutSessionMirrors, MigrateActionCopy},
+	{layoutMirrorArchiveTemp, MigrateActionSkip},
 	{layoutConfigRenameJournal, MigrateActionCopy},
 	{layoutInstanceIdentity, MigrateActionCopy},
 	{layoutAPIToken, MigrateActionCopy},
@@ -378,6 +380,10 @@ func (l DataLayout) SessionAttachmentsDir(sessionID string) string {
 func (l DataLayout) SessionMirrorBuildDir(sessionID string, buildDir string) string {
 	return filepath.Join(l.entry(layoutSessionMirrors), sessionID, buildDir)
 }
+
+// MirrorArchiveTempDir holds the transient archives synthesized from session
+// mirrors; never carried to another host.
+func (l DataLayout) MirrorArchiveTempDir() string   { return l.entry(layoutMirrorArchiveTemp) }
 func (l DataLayout) ProjectsDir() string            { return l.entry(layoutProjects) }
 func (l DataLayout) ConfigRenameJournal() string    { return l.entry(layoutConfigRenameJournal) }
 func (l DataLayout) InstanceIdentity() string       { return l.entry(layoutInstanceIdentity) }

@@ -5,12 +5,14 @@
 package checkpoint
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -184,6 +186,14 @@ func KnownFiles(published *Manifest) []core.KnownFile {
 // OpenPublishedFile opens the logical file, limited to the length recorded
 // by the manifest. The caller closes it.
 func OpenPublishedFile(sessionDir string, file *ManifestFile) (io.ReadCloser, error) {
+	if _, err := core.ArchivePathText(file.Storage); err != nil {
+		return nil, err
+	}
+	for _, patch := range file.Patches {
+		if _, err := core.ArchivePathText(patch.Storage); err != nil {
+			return nil, err
+		}
+	}
 	if file.SyncType != core.SyncTypeSqlitePages {
 		opened, err := os.Open(filepath.Join(sessionDir, file.Storage))
 		if err != nil {
@@ -226,6 +236,90 @@ func OpenPublishedFile(sessionDir string, file *ManifestFile) (io.ReadCloser, er
 		return nil, errors.New("incomplete SQLite page layers")
 	}
 	return &pageReader{sources: sources, pages: pages, pageSize: size}, nil
+}
+
+// ValidatePublishedFiles verifies the logical bytes and paths a published
+// generation records: each path is a valid, unique archive path, each file
+// reads to its recorded length, and its chunk, page or whole-file hashes match
+// what it holds.
+func ValidatePublishedFiles(sessionDir string, manifest *Manifest) error {
+	paths := map[string]struct{}{}
+	for index := range manifest.Files {
+		if err := validatePublishedFile(sessionDir, &manifest.Files[index], paths); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePublishedFile(sessionDir string, file *ManifestFile, paths map[string]struct{}) error {
+	if _, err := core.ArchivePathText(file.Path); err != nil {
+		return err
+	}
+	if _, duplicate := paths[file.Path]; duplicate {
+		return fmt.Errorf("duplicate mirror path '%s'", file.Path)
+	}
+	paths[file.Path] = struct{}{}
+	reader, err := OpenPublishedFile(sessionDir, file)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	var unit uint64
+	switch file.SyncType {
+	case core.SyncTypeAppendLog, core.SyncTypeCompressedAppendLog:
+		unit = 1024 * 1024
+	case core.SyncTypeSqlitePages:
+		if file.PageSize == nil {
+			return errors.New("SQLite page size missing")
+		}
+		unit = uint64(*file.PageSize)
+	case core.SyncTypeWholeFile:
+		unit = 64 * 1024
+	}
+	if unit == 0 || unit > 1024*1024 {
+		return errors.New("invalid mirror hash unit")
+	}
+	buffer := make([]byte, unit)
+	remaining := file.Len
+	whole := sha256.New()
+	index := 0
+	for remaining > 0 {
+		count := min(remaining, unit)
+		if err := readExact(reader, buffer[:count]); err != nil {
+			return err
+		}
+		whole.Write(buffer[:count])
+		if file.SyncType != core.SyncTypeWholeFile {
+			var expected []string
+			if file.SyncType == core.SyncTypeSqlitePages {
+				expected = file.PageHashes
+			} else {
+				expected = file.ChunkHashes
+			}
+			sum := sha256.Sum256(buffer[:count])
+			if index >= len(expected) || expected[index] != core.LowerHex(sum[:]) {
+				return fmt.Errorf("mirror hash mismatch for '%s'", file.Path)
+			}
+		}
+		remaining -= count
+		index++
+	}
+	switch file.SyncType {
+	case core.SyncTypeWholeFile:
+		if file.Sha256 == nil || *file.Sha256 != core.LowerHex(whole.Sum(nil)) {
+			return fmt.Errorf("mirror hash mismatch for '%s'", file.Path)
+		}
+	case core.SyncTypeAppendLog, core.SyncTypeCompressedAppendLog:
+		if index != len(file.ChunkHashes) {
+			return errors.New("invalid mirror chunk count")
+		}
+	case core.SyncTypeSqlitePages:
+		if index != len(file.PageHashes) {
+			return errors.New("invalid mirror page count")
+		}
+	}
+	return nil
 }
 
 // resizePages is Vec::resize(count, None): it truncates, or extends with
@@ -326,4 +420,178 @@ func (r *pageReader) Close() error {
 	err := r.current.Close()
 	r.current = nil
 	return err
+}
+
+// TransientArchive is an archive and its staging files, removed when the
+// restore finishes: Close is Rust's drop.
+type TransientArchive struct {
+	Path     string
+	Sha256   string
+	Manifest core.ArchiveManifest
+	// directory holds the archive and every file staged for it.
+	directory string
+}
+
+// Close removes the archive and its staging.
+func (a *TransientArchive) Close() error {
+	return os.RemoveAll(a.directory)
+}
+
+// SynthesizeMirrorArchive synthesizes the existing archive format from a
+// published generation: the native files (append logs trimmed to whole
+// records or frames), and, for a repository, the Git capture the mirror
+// holds. The caller closes the result.
+func SynthesizeMirrorArchive(
+	sessionMirrorDir string,
+	manifest *Manifest,
+	canonical core.CanonicalSessionSnapshot,
+	session core.SessionManifest,
+	target core.TargetManifest,
+	bundle core.BundleManifest,
+	repository *core.RepositoryMetadata,
+	outDir string,
+) (*TransientArchive, error) {
+	if err := ValidatePublishedFiles(sessionMirrorDir, manifest); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(outDir, 0o777); err != nil {
+		return nil, err
+	}
+	directory, err := os.MkdirTemp(outDir, "mirror-")
+	if err != nil {
+		return nil, err
+	}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			os.RemoveAll(directory)
+		}
+	}()
+	native := []core.NativeArtifact{}
+	var gitMetadata, gitCheckout, gitPack *string
+	for index := range manifest.Files {
+		file := &manifest.Files[index]
+		isNative := strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
+		if !isNative && file.Path != "git/metadata.json" && file.Path != "git/checkout.json" && file.Path != "git/pack" {
+			continue
+		}
+		path := filepath.Join(directory, fmt.Sprintf("payload-%d", index))
+		if err := copyPublishedFile(sessionMirrorDir, file, path); err != nil {
+			return nil, err
+		}
+		switch {
+		case isNative:
+			switch file.SyncType {
+			case core.SyncTypeAppendLog:
+				if err := TrimAppendLog(path); err != nil {
+					return nil, err
+				}
+			case core.SyncTypeCompressedAppendLog:
+				if err := TrimCompressedAppendLog(path); err != nil {
+					return nil, err
+				}
+			}
+			native = append(native, core.NativeArtifact{
+				RelativePath: strings.TrimPrefix(file.Path, core.LiveSyncNativePrefix),
+				Data:         core.NativeArtifactDataFile(path),
+				Mode:         0o600,
+			})
+		case file.Path == "git/metadata.json":
+			duplicate := gitMetadata != nil
+			gitMetadata = &path
+			if duplicate {
+				return nil, errors.New("duplicate mirror Git metadata")
+			}
+		case file.Path == "git/checkout.json":
+			duplicate := gitCheckout != nil
+			gitCheckout = &path
+			if duplicate {
+				return nil, errors.New("duplicate mirror checkout metadata")
+			}
+		default:
+			duplicate := gitPack != nil
+			gitPack = &path
+			if duplicate {
+				return nil, errors.New("duplicate mirror Git pack")
+			}
+		}
+	}
+	repositories := []RepositorySnapshotOf[stagedPayload]{}
+	if repository != nil {
+		metadata := *repository
+		if gitCheckout == nil {
+			return nil, errors.New("mirror Git checkout metadata missing")
+		}
+		data, err := os.ReadFile(*gitCheckout)
+		if err != nil {
+			return nil, err
+		}
+		var checkout struct {
+			CheckoutSubdirectory *string `json:"checkout_subdirectory"`
+		}
+		if err := core.SerdeDecodeStruct(data, &checkout, false); err != nil {
+			return nil, err
+		}
+		metadata.CheckoutSubdirectory = checkout.CheckoutSubdirectory
+		if gitMetadata == nil {
+			return nil, errors.New("mirror Git metadata missing")
+		}
+		data, err = os.ReadFile(*gitMetadata)
+		if err != nil {
+			return nil, err
+		}
+		var workspace core.WorkspaceSnapshotMetadata
+		if err := json.Unmarshal(data, &workspace); err != nil {
+			return nil, err
+		}
+		metadata.Origin = ""
+		if workspace.OriginURL != nil {
+			metadata.Origin = *workspace.OriginURL
+		}
+		metadata.HeadCommit = workspace.Head.Commit
+		metadata.Branch = nil
+		if workspace.Head.Kind == core.SnapshotHeadBranch {
+			name := workspace.Head.Name
+			metadata.Branch = &name
+		}
+		metadata.OriginDelta = &workspace
+		repositories = append(repositories, RepositorySnapshotOf[stagedPayload]{
+			Metadata:        metadata,
+			OriginDeltaPack: gitPack,
+		})
+	} else if gitMetadata != nil || gitPack != nil || gitCheckout != nil {
+		return nil, errors.New("mirror has Git data without a repository")
+	}
+	path := filepath.Join(directory, "archive.hel.zip")
+	digest, archiveManifest, err := writeArchiveHashedRepositoryPayloads(path, &session, &target, &bundle, &canonical, native, repositories)
+	if err != nil {
+		return nil, err
+	}
+	succeeded = true
+	return &TransientArchive{Path: path, Sha256: digest, Manifest: archiveManifest, directory: directory}, nil
+}
+
+// copyPublishedFile writes a published file's logical bytes to destination,
+// which must come out exactly the recorded length.
+func copyPublishedFile(sessionMirrorDir string, file *ManifestFile, destination string) error {
+	output, err := os.Create(destination)
+	if err != nil {
+		return err
+	}
+	reader, err := OpenPublishedFile(sessionMirrorDir, file)
+	if err != nil {
+		output.Close()
+		return err
+	}
+	copied, err := io.Copy(output, reader)
+	reader.Close()
+	if err != nil {
+		output.Close()
+		return err
+	}
+	if uint64(copied) != file.Len {
+		output.Close()
+		return fmt.Errorf("mirror file '%s' is truncated", file.Path)
+	}
+	return output.Close()
 }

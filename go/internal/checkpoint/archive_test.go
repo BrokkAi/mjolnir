@@ -8,6 +8,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -27,6 +29,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -4416,4 +4420,127 @@ func TestOlderArchivesWithoutTerminalDetailMetadataStillRestoreFullOutput(t *tes
 
 	archive := archiveMust[VerifiedArchiveMetadata](t)(VerifyArchiveStreaming(path))
 	archiveAssertSameJSON(t, legacy.CanonicalSession.Transcript[2], archive.CanonicalSession.Transcript[2])
+}
+
+func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
+	root := t.TempDir()
+	log := bytes.Repeat([]byte{'a'}, 100*1024)
+	log = append(log, "\npartial"...)
+	checkpointNoError(t, os.WriteFile(filepath.Join(root, "log"), log, 0o644))
+	encoder := archiveMust[*zstd.Encoder](t)(zstd.NewWriter(nil))
+	defer encoder.Close()
+	frame := encoder.EncodeAll([]byte("first\n"), nil)
+	second := encoder.EncodeAll([]byte("second\n"), nil)
+	compressed := append(append([]byte{}, frame...), second[:len(second)-2]...)
+	checkpointNoError(t, os.WriteFile(filepath.Join(root, "compressed"), compressed, 0o644))
+	sha := func(data []byte) string {
+		sum := sha256.Sum256(data)
+		return core.LowerHex(sum[:])
+	}
+	file := func(path, storage string, syncType core.SyncType, length uint64) ManifestFile {
+		return ManifestFile{
+			Path:        path,
+			SyncType:    syncType,
+			Inode:       nil,
+			Storage:     storage,
+			Len:         length,
+			Sha256:      nil,
+			ChunkHashes: []string{},
+			TailSha256:  nil,
+			PageSize:    nil,
+			PageHashes:  []string{},
+			Patches:     []SqlitePatch{},
+		}
+	}
+	mirror := Manifest{
+		Files: []ManifestFile{
+			file("native/log", "log", core.SyncTypeAppendLog, uint64(len(log))),
+			file("native/compressed", "compressed", core.SyncTypeCompressedAppendLog, uint64(len(compressed))),
+		},
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureBorrowed{},
+		GitOrdinal:          nil,
+		GitNotices:          []string{},
+	}
+	mirror.Files[0].ChunkHashes = []string{sha(log)}
+	mirror.Files[1].ChunkHashes = []string{sha(compressed)}
+	dbPath := filepath.Join(root, "db")
+	db := archiveMust[*sql.DB](t)(sql.Open("sqlite", sqliteURI(dbPath, "")))
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err := db.Exec("CREATE TABLE data (value TEXT); INSERT INTO data VALUES ('base');")
+	checkpointNoError(t, err)
+	base := archiveMust[[]byte](t)(os.ReadFile(dbPath))
+	checkpointNoError(t, os.WriteFile(filepath.Join(root, "base"), base, 0o644))
+	pageSize := int(binary.BigEndian.Uint16(base[16:18]))
+	previous := base
+	patches := []SqlitePatch{}
+	for _, value := range []string{"one", "two"} {
+		_, err := db.Exec("INSERT INTO data VALUES (?1)", value)
+		checkpointNoError(t, err)
+		current := archiveMust[[]byte](t)(os.ReadFile(dbPath))
+		patchBytes := []byte{}
+		pages := []uint32{}
+		for index := 0; (index+1)*pageSize <= len(current); index++ {
+			page := current[index*pageSize : (index+1)*pageSize]
+			if (index+1)*pageSize > len(previous) || !bytes.Equal(previous[index*pageSize:(index+1)*pageSize], page) {
+				pages = append(pages, uint32(index))
+				patchBytes = append(patchBytes, page...)
+			}
+		}
+		name := "patch-" + value
+		checkpointNoError(t, os.WriteFile(filepath.Join(root, name), patchBytes, 0o644))
+		patches = append(patches, SqlitePatch{
+			Storage:    name,
+			Pages:      pages,
+			PageCount:  uint32(len(current) / pageSize),
+			DataOffset: 0,
+		})
+		previous = current
+	}
+	checkpointNoError(t, db.Close())
+	sqlite := file("native/database", "base", core.SyncTypeSqlitePages, uint64(len(previous)))
+	size := uint32(pageSize)
+	sqlite.PageSize = &size
+	sqlite.PageHashes = []string{}
+	for index := 0; (index+1)*pageSize <= len(previous); index++ {
+		sqlite.PageHashes = append(sqlite.PageHashes, sha(previous[index*pageSize:(index+1)*pageSize]))
+	}
+	sqlite.Patches = patches
+	mirror.Files = append(mirror.Files, sqlite)
+	checkpointNoError(t, os.WriteFile(filepath.Join(root, "whole"), []byte("whole"), 0o644))
+	whole := file("native/whole", "whole", core.SyncTypeWholeFile, 5)
+	wholeHash := sha([]byte("whole"))
+	whole.Sha256 = &wholeHash
+	mirror.Files = append(mirror.Files, whole)
+	source := input()
+	archive := archiveMust[*TransientArchive](t)(SynthesizeMirrorArchive(root, &mirror, source.CanonicalSession,
+		source.Session, source.Target, source.Bundle, nil, root))
+	verified := archiveMust[VerifiedArchive](t)(ReadArchiveVerified(archive.Path))
+	if got := len(verified.Payloads["native/log"]); got != 100*1024+1 {
+		t.Fatalf("the log kept %d bytes", got)
+	}
+	if !bytes.Equal(verified.Payloads["native/compressed"], frame) {
+		t.Fatal("the compressed log kept more than its whole frame")
+	}
+	restoredDB := filepath.Join(root, "restored-db")
+	checkpointNoError(t, os.WriteFile(restoredDB, verified.Payloads["native/database"], 0o644))
+	restored := archiveMust[*sql.DB](t)(sql.Open("sqlite", sqliteURI(restoredDB, "")))
+	defer restored.Close()
+	var count int64
+	checkpointNoError(t, restored.QueryRow("SELECT count(*) FROM data").Scan(&count))
+	if count != 3 {
+		t.Fatalf("%d rows were restored", count)
+	}
+	if string(verified.Payloads["native/whole"]) != "whole" {
+		t.Fatalf("whole file %q", verified.Payloads["native/whole"])
+	}
+	checkpointNoError(t, os.WriteFile(filepath.Join(root, "whole"), []byte("wrong"), 0o644))
+	if err := ValidatePublishedFiles(root, &mirror); err == nil {
+		t.Fatal("a changed mirror file validated")
+	}
+	path := archive.Path
+	checkpointNoError(t, archive.Close())
+	archiveAssertNotExists(t, path)
 }
