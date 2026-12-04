@@ -3,6 +3,8 @@
 package accounts
 
 import (
+	"net/mail"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +31,53 @@ func healthUntil(t *testing.T, health *ProfileHealth, profileID, model string, a
 		t.Fatalf("no mark on %s/%s", profileID, model)
 	}
 	return mark.Until
+}
+
+func TestRetryDelaysAndObserversApplyToFailedTurns(t *testing.T) {
+	now := healthEpoch(1_700_000_000)
+	d := healthDiagnostic("too many requests", nil, nil)
+	if fault, ok := ProfileFaultOf(&d); !ok || fault != ProfileFaultRateLimited {
+		t.Fatalf("fault = %v, %v", fault, ok)
+	}
+	seconds := uint64(123)
+	d.RetryAfterSeconds = &seconds
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(now.Add(123*time.Second)) {
+		t.Fatalf("reset = %v, %v", at, ok)
+	}
+	date := "Wed, 21 Oct 2026 07:28:00 GMT"
+	d.ResetAt = &date
+	want, err := mail.ParseDate(date)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := profileHealthProviderReset(&d, now); !ok || !at.Equal(want) {
+		t.Fatalf("reset = %v, %v", at, ok)
+	}
+	d.Message = "server is busy"
+	if fault, ok := ProfileFaultOf(&d); !ok || fault != ProfileFaultProviderError {
+		t.Fatalf("fault = %v, %v", fault, ok)
+	}
+	var calls atomic.Int64
+	shared := ProfileHealthShared()
+	shared.Lock()
+	shared.Health.RegisterFaultObserver(func(id string, _ ProfileFault, _ uint64) bool {
+		if id != "observer-test-profile" {
+			return true
+		}
+		if !shared.TryLock() {
+			t.Error("the observer ran under the health lock")
+		} else {
+			shared.Unlock()
+		}
+		calls.Add(1)
+		return false
+	})
+	shared.Unlock()
+	ObserveSharedProfileHealth("observer-test-profile", "model", TurnHealthFailed{Fault: ProfileFaultRateLimited, Diagnostic: d}, now)
+	ObserveSharedProfileHealth("observer-test-profile", "model", TurnHealthFailed{Fault: ProfileFaultRateLimited, Diagnostic: d}, now)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d", got)
+	}
 }
 
 // The diagnostics are the ones codex-acp's `sessionFailure` produced in the

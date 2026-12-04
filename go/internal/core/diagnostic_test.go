@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -81,6 +82,56 @@ func TestOnlyExplicitExhaustionIsQuotaAndDetailsSurvive(t *testing.T) {
 		if ordinary.IsUsageLimit() {
 			t.Fatal(message)
 		}
+	}
+}
+
+func TestRetryMetadataAndFailureClassification(t *testing.T) {
+	for _, c := range []struct {
+		body    string
+		seconds uint64
+	}{
+		{`{"retryAfter": "45"}`, 45},
+		{`{"details": {"retryAfterMs": 1001}}`, 2},
+		{`{"headers": {"ReTrY-AfTeR": "1.2"}}`, 2},
+	} {
+		d := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
+		if d == nil {
+			t.Fatal("no diagnostic")
+		}
+		d.enrichRetryAfter(diagnosticParse(t, c.body))
+		if d.RetryAfterSeconds == nil || *d.RetryAfterSeconds != c.seconds {
+			t.Fatalf("%s: retry after = %v", c.body, d.RetryAfterSeconds)
+		}
+	}
+	d := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil,
+		`{"message":"too many requests","headers":{"retry-after":"Wed, 21 Oct 2026 07:28:00 GMT"}}`))
+	if d.ResetAt == nil || *d.ResetAt != "Wed, 21 Oct 2026 07:28:00 GMT" {
+		t.Fatalf("reset at = %v", d.ResetAt)
+	}
+	if !d.IsRateLimit() {
+		t.Fatal("too many requests is a rate limit")
+	}
+	var busy TurnDiagnostic
+	if err := json.Unmarshal([]byte(`{"message":"server is busy"}`), &busy); err != nil {
+		t.Fatal(err)
+	}
+	if busy.RetryAfterSeconds != nil {
+		t.Fatalf("retry after = %v", *busy.RetryAfterSeconds)
+	}
+	if !busy.IsOverload() {
+		t.Fatal("server is busy is an overload")
+	}
+	status := uint16(400)
+	busy.HTTPStatus = &status
+	if busy.IsOverload() || busy.IsRateLimit() {
+		t.Fatal("a 400 is neither an overload nor a rate limit")
+	}
+	busy.HTTPStatus = nil
+	request := "request"
+	busy.Code = &request
+	busy.Message = "rate limit and overloaded"
+	if busy.IsOverload() || busy.IsRateLimit() {
+		t.Fatal("a request failure is neither an overload nor a rate limit")
 	}
 }
 
