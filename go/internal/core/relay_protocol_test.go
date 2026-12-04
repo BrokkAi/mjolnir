@@ -275,6 +275,36 @@ func TestRetiredLoginWireTypesRefuseWhatSerdeRefuses(t *testing.T) {
 	}
 }
 
+// Not a Rust test: the protocol 101 variants refuse a null for a field serde
+// requires, and a missing body by serde's content key (review 41).
+func TestColocatedP2PVariantsRefuseNullAndMissingFields(t *testing.T) {
+	for _, refused := range []struct {
+		text   string
+		decode func([]byte) (any, error)
+	}{
+		{`{"type":"peer_mailbox_accepted","data":{"command_id":null,"ordinal":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayResponsePayloadJSON(data)
+		}},
+		{`{"type":"subagent_requests_claimed","data":{"claimed":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayResponsePayloadJSON(data)
+		}},
+		{`{"method":"claim_subagent_requests","params":{"request_ids":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayRequestJSON(data)
+		}},
+		{`{"type":"set_review_open","data":{"open":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayCommandJSON(data)
+		}},
+	} {
+		if value, err := refused.decode([]byte(refused.text)); err == nil {
+			t.Fatalf("accepted %s as %+v", refused.text, value)
+		}
+	}
+	if value, err := UnmarshalRelayResponsePayloadJSON([]byte(`{"type":"subagent_requests_claimed"}`)); err == nil ||
+		!strings.Contains(err.Error(), "missing field `data`") {
+		t.Fatalf("%+v, %v; want missing field `data`", value, err)
+	}
+}
+
 // Not a Rust test: serde requires every field of the project memory turn
 // sync variants that is not an Option, so a body missing one is refused
 // (review of batch 34).
