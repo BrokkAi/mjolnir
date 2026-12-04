@@ -1012,6 +1012,7 @@ fn golden_dashboard_dialogs() {
     let mut targets = dashboard_with_session(running_session());
     targets.cycle_focus(false);
     targets.cycle_focus(false);
+    targets.cycle_focus(false);
     let action = targets.handle_key(key(KeyCode::Char('e')));
     writeln!(output, "action: {action:?}").unwrap();
     let lines = drawn(&mut targets, 120, 34);

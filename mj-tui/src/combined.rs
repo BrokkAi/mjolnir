@@ -1,9 +1,9 @@
 //! The combined conversation surface.
 //!
 //! One screen holds all of Hel's terminal UI: a Sessions pane, the transcript
-//! of the conversation on screen, the Prompt composer, and Targets and Quota
-//! summaries under it, with a shared one-row footer. There is no second screen
-//! to switch to, so nothing is ever hidden behind a navigation step.
+//! of the conversation on screen, and the Prompt composer. Notifications sit
+//! above the conversation, with Targets and Quota summaries and a shared
+//! one-row footer below it.
 
 use std::collections::BTreeMap;
 
@@ -123,8 +123,7 @@ impl CombinedHeights {
     }
 }
 
-/// What the band above the support panes needs besides the transcript's own
-/// minimum.
+/// What the conversation needs besides the transcript's own minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UpperNeeds {
     /// The composer's preferred height.
@@ -153,7 +152,7 @@ enum CombinedAllocation {
 /// Every band starts at its minimum, and the surplus is then spent in a fixed
 /// order: the composer first, because it is where the user is typing; then
 /// workspace growth in the stacked Sessions band; then the one maximized pane;
-/// then Standard Sessions, Targets, Quota and Notifications in screen order. The transcript
+/// then Standard Sessions, Targets, Quota and Notifications. The transcript
 /// takes whatever is left. Focus never participates.
 fn allocate_combined_heights(
     frame_height: u16,
@@ -640,8 +639,8 @@ fn render_combined_themed(
         }
         return Vec::new();
     }
-    // Below the sidebar width the Sessions list stacks above the
-    // conversation in its compact form, and the support panes go under it.
+    // Below the sidebar width the compact Sessions list stacks above
+    // Notifications and the conversation.
     let narrow = area.width < MINIMUM_TERMINAL_WIDTH;
     dashboard.narrow_layout.set(narrow);
     dashboard.resume_sessions_area = match &dashboard.mode {
@@ -800,11 +799,7 @@ fn render_combined_themed(
     // The Sessions pane is as wide as the sidebar; its rows are laid out
     // once, for both the sizes asked here and the draw below.
     let sessions_layout = SessionsLayout::new(dashboard, sidebar_area.width.saturating_sub(2));
-    let notification_width = if support_panes_fit(content_area.width, dashboard) {
-        content_area.width
-    } else {
-        area.width
-    };
+    let notification_width = content_area.width;
     let notification_entries = dashboard.notification_entries();
     dashboard.sync_notification_selection(notification_entries.first());
     let notification_text = notification_entries
@@ -898,13 +893,12 @@ fn render_combined_themed(
             cap: 0,
         }
     };
-    // Keep the support panes stacked together, using the space left by the
-    // current sidebar size to decide whether they fit beside Sessions.
+    // Keep Targets and Quota stacked together, beside Sessions if they fit.
     let supports_adjacent = !narrow && support_panes_fit(content_area.width, dashboard);
     let upper = UpperNeeds {
         desired_prompt,
         // Wide but with the support panes below the sidebar: the sidebar is
-        // only as tall as the transcript and composer, and keeps the
+        // only as tall as Notifications and the conversation, and keeps the
         // workspace pane and one Sessions row (see `sessions_floor` below).
         sidebar_floor: if narrow || supports_adjacent {
             0
@@ -961,13 +955,28 @@ fn render_combined_themed(
         }
     };
 
-    let upper_content_height = heights.transcript.saturating_add(heights.prompt);
+    let stacked_sessions_height = if narrow { heights.sessions } else { 0 };
+    let notifications_area = Rect::new(
+        content_area.x,
+        content_area.y.saturating_add(stacked_sessions_height),
+        content_area.width,
+        heights.notifications,
+    );
+    // The whole conversation band, before it is divided into a transcript
+    // and a prompt. The tiled panes are laid out in this rectangle, so it is
+    // what a split or a directional pane move is measured against.
+    let conversation_area = Rect::new(
+        content_area.x,
+        notifications_area.bottom(),
+        content_area.width,
+        heights.transcript.saturating_add(heights.prompt),
+    );
     let sidebar_height = if narrow {
-        heights.sessions
+        stacked_sessions_height
     } else if supports_adjacent {
-        area.height.saturating_sub(FOOTER_HEIGHT)
+        sidebar_area.height
     } else {
-        upper_content_height
+        conversation_area.bottom().saturating_sub(sidebar_area.y)
     };
     let workspace_height = if narrow {
         sidebar_height.saturating_sub(dimensions[0].1.minimized)
@@ -996,17 +1005,6 @@ fn render_combined_themed(
         sidebar_area.y.saturating_add(workspace_height),
         sidebar_area.width,
         sidebar_height.saturating_sub(workspace_height),
-    );
-    // Stacked, everything below the sidebar band moves down by its height.
-    let stacked_band = if narrow { heights.sessions } else { 0 };
-    // The whole conversation band, before it is divided into a transcript
-    // and a prompt. The tiled panes are laid out in this rectangle, so it is
-    // what a split or a directional pane move is measured against.
-    let conversation_area = Rect::new(
-        content_area.x,
-        content_area.y.saturating_add(stacked_band),
-        content_area.width,
-        upper_content_height,
     );
     dashboard.conversation_area = Some(conversation_area);
     let panes = dashboard.conversation_panes(conversation_area);
@@ -1044,31 +1042,24 @@ fn render_combined_themed(
         } else {
             area.x
         },
-        area.y
-            .saturating_add(stacked_band)
-            .saturating_add(upper_content_height),
+        conversation_area.bottom(),
         if supports_adjacent {
             content_area.width
         } else {
             area.width
         },
-        heights
-            .targets
-            .saturating_add(heights.quota)
-            .saturating_add(heights.notifications),
+        heights.targets.saturating_add(heights.quota),
     );
     let support_bands = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(heights.targets),
             Constraint::Length(heights.quota),
-            Constraint::Length(heights.notifications),
         ])
         .split(support_area);
     let (targets_area, quota_area) = (support_bands[0], support_bands[1]);
     render_workspace_tabs(frame, workspace_area, dashboard);
     let footer_area = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
-    let notifications_area = support_bands[2];
     dashboard.notifications_area = Some(notifications_area);
     let notification_chat = dashboard
         .notification_form_session()
@@ -2114,7 +2105,8 @@ mod tests {
                 })
                 .unwrap();
             let lines = buffer_lines(terminal.backend().buffer());
-            let row = &lines[0];
+            let transcript = dashboard.focused_transcript_area().unwrap();
+            let row = &lines[usize::from(transcript.y)];
             let title = row
                 .split_once("| Conversation")
                 .map(|(_, title)| title)

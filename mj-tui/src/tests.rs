@@ -232,10 +232,10 @@ fn escape_never_quits_the_combined_surface() {
 
     for expected in [
         Focus::Sessions,
+        Focus::Notifications,
         Focus::Prompt,
         Focus::Targets,
         Focus::Quota,
-        Focus::Notifications,
         Focus::Workspaces,
     ] {
         assert_eq!(dashboard.focus, expected);

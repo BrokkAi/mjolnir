@@ -1,11 +1,20 @@
 === Top-level Sessions (108x26) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                                  │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                                 │
 ╰──────────────────────────────────────╯│                                                                  │
-╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────────────╮
-│hel ──────────────────────────────────││No conversation open.                                             │
-│› · Root                          ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.            │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                  │
+│ Create   Open   Filter: _____________││                                                                  │
+│hel ──────────────────────────────────││                                                                  │
+│› · Root                          ◇ ⋯ ││                                                                  │
+│  Idle  podman  codex-1               ││                                                                  │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                  │
+│                                      ││                                                                  │
+│                                      │╰──────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────╮
+│                                      ││No conversation open.                                             │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                         │
@@ -14,25 +23,25 @@
 │ANTHROPIC                                                                                                 ▐
 │ + refreshing…                                                                                            ▐
 │OPENAI                                                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                         │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
 === Depth-two sub-agents (108x26) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
-│ Root › Orchestrator               [X]││                                                                  │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────── ▁   ▄ ╮
+│ Root › Orchestrator               [X]││Nothing needs you                                                 │
 ╰──────────────────────────────────────╯│                                                                  │
-╭ Sessions · not idle × ──── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────────────╮
-│hel ──────────────────────────────────││No conversation open.                                             │
-│› ◐ Worker                        ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.            │
+╭ Sessions · not idle × ──── ▁   ▄   □ ╮│                                                                  │
+│ Create   Open   Filter: _____________││                                                                  │
+│hel ──────────────────────────────────││                                                                  │
+│› ◐ Worker                        ◇ ⋯ ││                                                                  │
+│  Idle  podman  codex-1               ││                                                                  │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                  │
+│                                      ││                                                                  │
+│                                      │╰──────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────╮
+│                                      ││No conversation open.                                             │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                         │
@@ -41,25 +50,25 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ANTHROPIC                                                                                                 ▐
 │ + refreshing…                                                                                            ▐
 │OPENAI                                                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                         │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
 === Depth-two reviewers (108x26) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
-│ Root › Reviewers · Orchestrator   [X]││                                                                  │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────── ▁   ▄ ╮
+│ Root › Reviewers · Orchestrator   [X]││Nothing needs you                                                 │
 ╰──────────────────────────────────────╯│                                                                  │
-╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────────────╮
-│hel ──────────────────────────────────││No conversation open.                                             │
-│› ◐ Reviewer                      ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.            │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                  │
+│ Create   Open   Filter: _____________││                                                                  │
+│hel ──────────────────────────────────││                                                                  │
+│› ◐ Reviewer                      ◇ ⋯ ││                                                                  │
+│  Idle  podman  codex-1               ││                                                                  │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
+│                                      ││                                                                  │
+│                                      ││                                                                  │
+│                                      │╰──────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────╮
+│                                      ││No conversation open.                                             │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                         │
@@ -68,14 +77,5 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ANTHROPIC                                                                                                 ▐
 │ + refreshing…                                                                                            ▐
 │OPENAI                                                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                         │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette

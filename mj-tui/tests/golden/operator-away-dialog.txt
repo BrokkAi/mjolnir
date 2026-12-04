@@ -1,133 +1,133 @@
 === AFK (100x32) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ default ?2                         ≡ ││                                                          │
-╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (3) ──────────────────────────── ▁   ▄   □ ╮
+│ default ?2                         ≡ ││? Classifier failure · hel · <age>                        │
+╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
 │hel ───  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│  ? Exp  │                                                                              │         │
-│  Quest  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│  ? Exp  │                                                                              │    Send │
+│  Quest  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │  on     │
 │  │ Cho  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
-│  │      │                       ║     ██████  █████   █████     ╱━━                    │  ───────╮
+│  │      │                       ║     ██████  █████   █████     ╱━━                    │     ⋯───╮
 │         │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│  ? Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
+│  ? Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│  Quest  │                                                                              │         │
+│  │ I n  │   While you are away, an agent that asks a question or needs permission is   │         │
+│  │      │  told that you are away and asked to do other useful work first. If it asks  │         │
+│         │               the same thing again, the request waits for you.               │         │
+│  ○ Ord  │                                                                              │         │
+│  Idle   │                             Waiting for you:                                 │  ───────╯
+│  │ I n  │                               Explicit question                              │  ───────╮
+│  │      │                               Classifier failure                             │         │
+│         │                               Classifier question                            │  en.    │
 ╰───────  │                                                                              │  ───────╯
-╭ Target  │   While you are away, an agent that asks a question or needs permission is   │   ▁   ▄ ╮
-│  Host   │  told that you are away and asked to do other useful work first. If it asks  │         │
-╰───────  │               the same thing again, the request waits for you.               │  ───────╯
-╭ Profil  │                                                                              │   ▁   ▄ ╮
-│ANTHROP  │                             Waiting for you:                                 │         │
-│ + refr  │                               Explicit question                              │         │
-│OPENAI   │                               Classifier failure                             │         │
-│ + 2 re  │                               Classifier question                            │         │
+╭ Target  │                        Close this window to come back.                       │   ▁   ▄ ╮
+│  Host   │                                                                              │         │
 ╰───────  │                                                                              │  ───────╯
-╭ Notifi  │                        Close this window to come back.                       │   ▄   □ ╮
-│? Class  │                                                                              │         │
-│         │                                                                              │         │
-│ I need  ╰──────────────────────────────────────────────────────────────────────────────╯         │
-│                                                                                                  │
-│                                                                                                  │
-│Quick reply:                                                                                 Send │
-│ Go to Session   Clear & Next   Skip   Ignore Session                                             │
+╭ Profil  ╰──────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
+│ANTHROP                                                                                           │
+│ + refr                                                                                           │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === AFK classifier intervention only (100x32) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ default ?1                         ≡ ││                                                          │
-╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (2) ──────────────────────────── ▁   ▄   □ ╮
+│ default ?1                         ≡ ││? Classifier failure · hel · <age>                        │
+╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
 │hel ───  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│  ○ Exp  │                                                                              │         │
-│  Idle   │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│  ○ Exp  │                                                                              │    Send │
+│  Idle   │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │  on     │
 │  │ I n  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
-│  │      │                       ║     ██████  █████   █████     ╱━━                    │  ───────╮
+│  │      │                       ║     ██████  █████   █████     ╱━━                    │     ⋯───╮
 │         │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│  ? Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
-╰───────  │                                                                              │  ───────╯
-╭ Target  │   While you are away, an agent that asks a question or needs permission is   │   ▁   ▄ ╮
-│  Host   │  told that you are away and asked to do other useful work first. If it asks  │         │
-╰───────  │               the same thing again, the request waits for you.               │  ───────╯
-╭ Profil  │                                                                              │   ▁   ▄ ╮
-│ANTHROP  │                             Waiting for you:                                 │         │
-│ + refr  │                               Classifier failure                             │         │
-│OPENAI   │                               Classifier question                            │         │
-│ + 2 re  │                                                                              │         │
+│  ? Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│  Quest  │                                                                              │         │
+│  │ I n  │   While you are away, an agent that asks a question or needs permission is   │         │
+│  │      │  told that you are away and asked to do other useful work first. If it asks  │         │
+│         │               the same thing again, the request waits for you.               │         │
+│  ○ Ord  │                                                                              │         │
+│  Idle   │                             Waiting for you:                                 │  ───────╯
+│  │ I n  │                               Classifier failure                             │  ───────╮
+│  │      │                               Classifier question                            │         │
+│         │                                                                              │  en.    │
 ╰───────  │                        Close this window to come back.                       │  ───────╯
-╭ Notifi  │                                                                              │   ▄   □ ╮
-│? Class  │                                                                              │         │
-│         │                                                                              │         │
-│ I need  ╰──────────────────────────────────────────────────────────────────────────────╯         │
-│                                                                                                  │
-│                                                                                                  │
-│Quick reply:                                                                                 Send │
-│ Go to Session   Clear & Next   Skip   Ignore Session                                             │
+╭ Target  │                                                                              │   ▁   ▄ ╮
+│  Host   │                                                                              │         │
+╰───────  │                                                                              │  ───────╯
+╭ Profil  ╰──────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
+│ANTHROP                                                                                           │
+│ + refr                                                                                           │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === AFK waiting requests cleared (100x32) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│ default                            ≡ ││                                                          │
-╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
+│ default                            ≡ ││Nothing needs you                                         │
+╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
 │hel ───  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
 │  ○ Exp  │                                                                              │         │
 │  Idle   │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
 │  │ I n  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │  ───────╯
-│  │      │                       ║     ██████  █████   █████     ╱━━                    │  ───────╮
+│  │      │                       ║     ██████  █████   █████     ╱━━                    │     ⋯───╮
 │         │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│  ○ Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │  en.    │
+│  ○ Cla  │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
+│  Idle   │                                                                              │         │
+│  │ I n  │   While you are away, an agent that asks a question or needs permission is   │         │
+│  │      │  told that you are away and asked to do other useful work first. If it asks  │         │
+│         │               the same thing again, the request waits for you.               │         │
+│  ○ Ord  │                                                                              │         │
+│  Idle   │                       No sessions are waiting for you.                       │  ───────╯
+│  │ I n  │                                                                              │  ───────╮
+│  │      │                        Close this window to come back.                       │         │
+│         │                                                                              │  en.    │
 ╰───────  │                                                                              │  ───────╯
-╭ Target  │   While you are away, an agent that asks a question or needs permission is   │   ▁   ▄ ╮
-│  Host   │  told that you are away and asked to do other useful work first. If it asks  │         │
-╰───────  │               the same thing again, the request waits for you.               │  ───────╯
-╭ Profil  │                                                                              │   ▁   ▄ ╮
-│ANTHROP  │                       No sessions are waiting for you.                       │         │
-│ + refr  │                                                                              │         │
-│OPENAI   │                        Close this window to come back.                       │         │
-│ + 2 re  │                                                                              │         │
+╭ Target  │                                                                              │   ▁   ▄ ╮
+│  Host   │                                                                              │         │
 ╰───────  │                                                                              │  ───────╯
-╭ Notifi  │                                                                              │   ▁   ▄ ╮
-│Nothing  │                                                                              │         │
-│         │                                                                              │         │
-│         ╰──────────────────────────────────────────────────────────────────────────────╯         │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
+╭ Profil  ╰──────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
+│ANTHROP                                                                                           │
+│ + refr                                                                                           │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === AFK ASCII (100x32) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z ++ Browse | Conversation -------------------------- +   .---+
-| default ?2                         = ||                                                          |
-+--------------------------------------+|                     *  M J O L N I R                     |
++ Workspaces -------- * MJOLNIR vX.Y.Z ++ Notifications (3) ---------------------------- -   =   + +
+| default ?2                         = ||? Classifier failure - hel - <age>                        |
++--------------------------------------+|                                                          |
 + Sessio                                                                                           |
 | Create                                                                                           |
 |hel ---  + x  AFK  ---------------------------------------------------------------------+         |
-|  ? Exp  |                                                                              |         |
-|  Quest  |                    .=====.  /####\  ######  ##   ##     //                   |         |
+|  ? Exp  |                                                                              |    Send |
+|  Quest  |                    .=====.  /####\  ######  ##   ##     //                   |  on     |
 |  | Cho  |                    '==+=='  ##  ##  ##      ##  ##     //                    |  -------+
-|  |      |                       |     ######  #####   #####     /==                    |  -------+
+|  |      |                       |     ######  #####   #####     /==                    |     .---+
 |         |                       |     ##  ##  ##      ##  ##     //                    |         |
-|  ? Cla  |                      [_]    ##  ##  ##      ##   ##   //                     |  en.    |
+|  ? Cla  |                      [_]    ##  ##  ##      ##   ##   //                     |         |
+|  Quest  |                                                                              |         |
+|  | I n  |   While you are away, an agent that asks a question or needs permission is   |         |
+|  |      |  told that you are away and asked to do other useful work first. If it asks  |         |
+|         |               the same thing again, the request waits for you.               |         |
+|  - Ord  |                                                                              |         |
+|  Idle   |                             Waiting for you:                                 |  -------+
+|  | I n  |                               Explicit question                              |  -------+
+|  |      |                               Classifier failure                             |         |
+|         |                               Classifier question                            |  en.    |
 +-------  |                                                                              |  -------+
-+ Target  |   While you are away, an agent that asks a question or needs permission is   |   -   = +
-|  Host   |  told that you are away and asked to do other useful work first. If it asks  |         |
-+-------  |               the same thing again, the request waits for you.               |  -------+
-+ Profil  |                                                                              |   -   = +
-|ANTHROP  |                             Waiting for you:                                 |         |
-| + refr  |                               Explicit question                              |         |
-|OPENAI   |                               Classifier failure                             |         |
-| + 2 re  |                               Classifier question                            |         |
++ Target  |                        Close this window to come back.                       |   -   = +
+|  Host   |                                                                              |         |
 +-------  |                                                                              |  -------+
-+ Notifi  |                        Close this window to come back.                       |   =   + +
-|? Class  |                                                                              |         |
-|         |                                                                              |         |
-| I need  +------------------------------------------------------------------------------+         |
-|                                                                                                  |
-|                                                                                                  |
-|Quick reply:                                                                                 Send |
-| Go to Session   Clear & Next   Skip   Ignore Session                                             |
++ Profil  +------------------------------------------------------------------------------+   -   = +
+|ANTHROP                                                                                           |
+| + refr                                                                                           |
+|OPENAI                                                                                            |
+| + 2 refreshing..                                                                                 |
 +--------------------------------------------------------------------------------------------------+
 / search (filter a/b/w/i/d) - Tab pane | ctrl+b then c create - g sessions - a read - : / ? palette
 === AFK small (32x12) ===
