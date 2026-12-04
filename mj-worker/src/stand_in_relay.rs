@@ -34,8 +34,11 @@ struct StandInPeerConfig {
     max_protocol: Option<u32>,
     startup_delay_ms: u64,
     reject_release: bool,
+    #[cfg(unix)]
     late_write: Option<String>,
+    #[cfg(unix)]
     running: bool,
+    #[cfg(unix)]
     answer_prompts: bool,
     fresh_native: Option<String>,
     replaced_unused: Option<String>,
@@ -54,8 +57,11 @@ impl StandInPeerConfig {
                 .map(|v| v.parse().unwrap())
                 .unwrap_or(0),
             reject_release: std::env::var_os(LATCH_RELAY_REJECT_RELEASE).is_some(),
+            #[cfg(unix)]
             late_write: std::env::var(LATCH_RELAY_JOURNALS_BEFORE_CLOSE).ok(),
+            #[cfg(unix)]
             running: std::env::var_os(LATCH_RELAY_RUNNING).is_some(),
+            #[cfg(unix)]
             answer_prompts: std::env::var_os(LATCH_RELAY_ANSWER_PROMPTS).is_some(),
             fresh_native: std::env::var(LATCH_RELAY_FRESH_NATIVE).ok(),
             replaced_unused: std::env::var(LATCH_RELAY_REPLACED_UNUSED).ok(),
@@ -1037,7 +1043,11 @@ fn run_latch_relay_daemon(root: PathBuf) {
                 };
                 {
                     let (guard, _) = &*peer_guard.peers;
-                    guard.lock().unwrap_or_else(|e| e.into_inner()).seen_any = true;
+                    let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
+                    if status.shutting_down {
+                        return;
+                    }
+                    status.seen_any = true;
                 }
                 let ready_at = Instant::now() + Duration::from_millis(peer_cfg.startup_delay_ms);
                 if peer_writer
@@ -1088,9 +1098,7 @@ fn run_latch_relay_daemon(root: PathBuf) {
     let started = Instant::now();
     let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if (status.seen_any && status.active == 0)
-            || (!status.seen_any && started.elapsed() >= Duration::from_secs(10))
-        {
+        if status.active == 0 && (status.seen_any || started.elapsed() >= Duration::from_secs(10)) {
             status.shutting_down = true;
             let _ = std::fs::remove_file(&sock_path);
             break;
