@@ -84,11 +84,33 @@ const (
 	kimiNativeTurnOwnerPrompt kimiNativeTurnOwner = iota
 	// kimiNativeTurnOwnerHarness: the turn is open as a harness turn.
 	kimiNativeTurnOwnerHarness
-	// kimiNativeTurnOwnerConsumed: the turn's boundary has been journaled,
-	// or it is history: the same identity must never open or settle another
-	// harness turn.
-	kimiNativeTurnOwnerConsumed
+	// kimiNativeTurnOwnerConsumedAtPromptBoundary: the prompt boundary
+	// consumed the turn. Kimi can announce one turn first as a plain
+	// `turn.started` and only later as its notification `turn.prompt`; a
+	// split origin that arrives after the boundary reveals the turn was
+	// Kimi's own work, so it may still be classified as live.
+	kimiNativeTurnOwnerConsumedAtPromptBoundary
+	// kimiNativeTurnOwnerConsumedSettled: a harness-turn boundary was
+	// journaled for this identity. It is never reopened, whatever a later
+	// record says.
+	kimiNativeTurnOwnerConsumedSettled
+	// kimiNativeTurnOwnerConsumedHistory: a complete scan materialized this
+	// turn already ended: history from before this worker could observe it.
+	kimiNativeTurnOwnerConsumedHistory
 )
+
+// kimiTaskSettlement is one Kimi background task that settled without its
+// notification turn yet observed.
+type kimiTaskSettlement struct {
+	// taskID is the task that settled, when the scan named it. A
+	// notification turn consumes only its own termination when the journal
+	// identifies it.
+	taskID *string
+	// deadlineMs is when this settlement's covered gap expires. Nil while a
+	// turn is still running: the 60 s window starts only when the gap opens,
+	// so a termination never has to survive arbitrarily long work.
+	deadlineMs *int64
+}
 
 type kimiNativeTurnAttribution struct {
 	// turn is the last observed state of the native turn.
@@ -513,16 +535,23 @@ type DurableRelay struct {
 	// the first baseline scan reports the journalled turn without replaying
 	// an old boundary.
 	kimiNativeTurn *kimiNativeTurnAttribution
-	// kimiHeldNativeTurn is a successor native turn observed while a prompt
-	// still owned the boundary. It becomes a harness turn only after the
-	// prompt's terminal event, so the projection sees Completion before the
-	// start.
-	kimiHeldNativeTurn *KimiNativeTurn
-	// kimiTaskSettledPending: a Kimi background task settled while a prompt
-	// ran. noteTaskSettled cannot publish the gap while a prompt is in
-	// flight; the prompt boundary applies it when no held successor covers
-	// the promised turn.
-	kimiTaskSettledPending bool
+	// kimiHeldNativeTurns are the successor native turns observed while a
+	// prompt still owned the boundary, in journal order. They become harness
+	// turns only after the prompt's terminal event, so the projection sees
+	// Completion before the starts.
+	kimiHeldNativeTurns []KimiNativeTurn
+	// kimiTaskSettlementsPending are the Kimi background tasks that settled
+	// and whose notification turn this worker has not observed yet. The
+	// running turn covers the gap while it lasts; the first settle or prompt
+	// boundary after it opens a bounded window (ImminentTurnWindowMs) per
+	// settlement, and an unmatched settlement expires instead of re-arming
+	// on every later turn.
+	kimiTaskSettlementsPending []kimiTaskSettlement
+	// kimiNotificationTasksThisScan are the notification task ids observed
+	// in the current monitor scan, so a task termination in the same scan is
+	// not counted after its successor turn already answered it. The monitor
+	// feeds turns before the task level.
+	kimiNotificationTasksThisScan map[string]struct{}
 	// kimiActiveTaskIDs are the native task ids active at the previous scan,
 	// so a task that vanished from Kimi's task level is a termination rather
 	// than a first level.
@@ -1236,38 +1265,39 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	}
 	workerBuild := core.WorkerBuildID()
 	relay := &DurableRelay{
-		operatorAway:           &OperatorAway{},
-		root:                   root,
-		relayVersion:           relayVersion,
-		workerBuild:            &workerBuild,
-		harnessReadyMs:         new(atomic.Int64),
-		checkpointOnly:         checkpointOnly,
-		pendingParkedMove:      pendingParkedMove,
-		reviewerAdmissions:     map[uint64]string{},
-		initialCommands:        startupCommands,
-		steeringDeliveryMode:   steeringDeliveryMode,
-		snapshot:               snapshot,
-		journalSpans:           journalSpans,
-		hotEvents:              hotEvents,
-		journalCleanupPending:  true,
-		acpActivity:            core.NewAcpActivityClock(),
-		stepClock:              &core.StepClock{},
-		foregroundTools:        &core.ToolsInFlight{},
-		turnContext:            &transcript.TurnContext{},
-		acceptedConfig:         NewShared(core.AcceptedSessionConfig{}),
-		jevDisabled:            core.DisabledByEnvironment(),
-		loginIdentity:          &ClaudeLoginIdentity{},
-		airTasks:               map[string]*AirTaskEntry{},
-		claudePendingStops:     map[string]map[string]struct{}{},
-		kimiBackgroundTasks:    map[string]KimiTaskEntry{},
-		kimiProvisionalTasks:   map[string]KimiProvisionalTask{},
-		kimiObservedTaskIDs:    map[string]struct{}{},
-		kimiObservedToolIDs:    map[string]struct{}{},
-		kimiActiveTaskIDs:      map[string]struct{}{},
-		activeAgentTerminals:   map[string]core.ActiveAgentTerminal{},
-		closedAgentTerminals:   map[string]struct{}{},
-		agentTerminalToolCalls: map[string]string{},
-		knownBackgroundWork:    map[string]struct{}{},
+		operatorAway:                  &OperatorAway{},
+		root:                          root,
+		relayVersion:                  relayVersion,
+		workerBuild:                   &workerBuild,
+		harnessReadyMs:                new(atomic.Int64),
+		checkpointOnly:                checkpointOnly,
+		pendingParkedMove:             pendingParkedMove,
+		reviewerAdmissions:            map[uint64]string{},
+		initialCommands:               startupCommands,
+		steeringDeliveryMode:          steeringDeliveryMode,
+		snapshot:                      snapshot,
+		journalSpans:                  journalSpans,
+		hotEvents:                     hotEvents,
+		journalCleanupPending:         true,
+		acpActivity:                   core.NewAcpActivityClock(),
+		stepClock:                     &core.StepClock{},
+		foregroundTools:               &core.ToolsInFlight{},
+		turnContext:                   &transcript.TurnContext{},
+		acceptedConfig:                NewShared(core.AcceptedSessionConfig{}),
+		jevDisabled:                   core.DisabledByEnvironment(),
+		loginIdentity:                 &ClaudeLoginIdentity{},
+		airTasks:                      map[string]*AirTaskEntry{},
+		claudePendingStops:            map[string]map[string]struct{}{},
+		kimiBackgroundTasks:           map[string]KimiTaskEntry{},
+		kimiProvisionalTasks:          map[string]KimiProvisionalTask{},
+		kimiObservedTaskIDs:           map[string]struct{}{},
+		kimiObservedToolIDs:           map[string]struct{}{},
+		kimiActiveTaskIDs:             map[string]struct{}{},
+		kimiNotificationTasksThisScan: map[string]struct{}{},
+		activeAgentTerminals:          map[string]core.ActiveAgentTerminal{},
+		closedAgentTerminals:          map[string]struct{}{},
+		agentTerminalToolCalls:        map[string]string{},
+		knownBackgroundWork:           map[string]struct{}{},
 	}
 	recoveredNativeHistory := missingNativeHistory && relay.recoverNativeHistoryEvidence()
 	recoveredQuestions := upgradingQuestions && relay.recoverPendingElicitations()
@@ -2572,8 +2602,6 @@ func (r *DurableRelay) openHarnessTurnIfAllowed() error {
 	}
 	if r.canOpenHarnessTurn() {
 		r.taskSettledAtMs = nil
-		// A task settle's promised turn is here when the harness opened it.
-		r.kimiTaskSettledPending = false
 		if _, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()}); err != nil {
 			return err
 		}
@@ -2596,85 +2624,122 @@ func (r *DurableRelay) KimiNativeTurnsChanged(turns []KimiNativeTurn) error {
 		r.snapshot.Execution == core.RelayExecutionStateClosed {
 		return nil
 	}
+	clear(r.kimiNotificationTasksThisScan)
 	for index := range turns {
-		if err := r.applyKimiNativeTurn(&turns[index]); err != nil {
+		if err := r.applyKimiNativeTurn(&turns[index], false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *DurableRelay) applyKimiNativeTurn(turn *KimiNativeTurn) error {
+func (r *DurableRelay) applyKimiNativeTurn(turn *KimiNativeTurn, heldAlreadyCounted bool) error {
+	// A held successor can change state (for example it ends) before the
+	// prompt boundary applies it; keep that state for the held start.
+	for index := range r.kimiHeldNativeTurns {
+		if r.kimiHeldNativeTurns[index].IsSameTurn(turn) {
+			r.kimiHeldNativeTurns[index] = turn.clone()
+			return nil
+		}
+	}
+
+	reclassifyAsLive := false
 	if r.kimiNativeTurn != nil {
 		attribution := *r.kimiNativeTurn
 		if attribution.turn.IsSameTurn(turn) {
+			// Kimi can announce one turn first as a plain `turn.started` and
+			// only later as its notification `turn.prompt`. The follower
+			// merges the origin onto the same identity.
+			originUpgraded := turn.Notification && !attribution.turn.Notification
+			switch {
+			case attribution.owner == kimiNativeTurnOwnerPrompt && originUpgraded:
+				if r.snapshot.ActivePrompt != nil {
+					// The prompt still owns the boundary, but the turn is
+					// Kimi's own work: hold the successor for the boundary
+					// instead of leaving it prompt-owned.
+					r.kimiNativeTurn = nil
+					r.holdKimiSuccessor(turn)
+					return nil
+				}
+				// The boundary passed between the split records; classify
+				// the now-known notification turn as live.
+				r.kimiNativeTurn = nil
+				reclassifyAsLive = true
+			case attribution.owner == kimiNativeTurnOwnerPrompt:
+				r.kimiNativeTurn.turn = turn.clone()
+				return nil
+			case attribution.owner == kimiNativeTurnOwnerHarness:
+				if turn.Ended {
+					return r.settleKimiNativeTurn(turn)
+				}
+				r.kimiNativeTurn.turn = turn.clone()
+				return nil
+			case attribution.owner == kimiNativeTurnOwnerConsumedAtPromptBoundary && originUpgraded:
+				// The split origin reveals that the turn the prompt boundary
+				// consumed was Kimi's notification turn. The boundary has
+				// passed, so treat it as a live opener.
+				r.kimiNativeTurn = nil
+				reclassifyAsLive = true
+			default:
+				return nil
+			}
+		} else {
 			switch attribution.owner {
 			case kimiNativeTurnOwnerPrompt:
-				r.kimiNativeTurn.turn = turn.clone()
-			case kimiNativeTurnOwnerHarness:
-				if turn.Ended {
-					if err := r.settleKimiNativeTurn(turn); err != nil {
-						return err
-					}
-				} else {
-					r.kimiNativeTurn.turn = turn.clone()
+				// The prompt owns the boundary. A newer turn while it runs is
+				// a successor: hold it until the prompt's terminal event. A
+				// baseline turn is history from a complete scan, not a
+				// successor of this prompt.
+				if !turn.Baseline {
+					r.holdKimiSuccessor(turn)
 				}
+				return nil
+			case kimiNativeTurnOwnerHarness:
+				// Never leave a harness turn open past its native end. A batch
+				// carries its final record first and settles it with its own
+				// reason.
+				replaced := attribution.turn
+				if err := r.settleKimiNativeTurn(&replaced); err != nil {
+					return err
+				}
+			default:
+				r.kimiNativeTurn = nil
+			}
+		}
+	}
+
+	if !reclassifyAsLive {
+		// Replayed relay state can hold a harness turn with no native
+		// attribution (worker restart): adopt this scan's turn as its
+		// identity first, then settle it if the journal says it ended.
+		if r.snapshot.HarnessTurn != nil {
+			r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerHarness}
+			if turn.Ended {
+				return r.settleKimiNativeTurn(turn)
 			}
 			return nil
 		}
-		switch attribution.owner {
-		case kimiNativeTurnOwnerPrompt:
-			// The prompt owns the boundary. A newer turn while it runs is a
-			// successor: hold it until the prompt's terminal event. A
-			// baseline turn is history from a complete scan, not a successor
-			// of this prompt.
-			if !turn.Baseline {
-				held := turn.clone()
-				r.kimiHeldNativeTurn = &held
-			}
+
+		if turn.Baseline && turn.Ended {
+			// A complete scan's ended turn is history: it happened before
+			// this worker could observe it, so it must not publish a finish.
+			r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerConsumedHistory}
 			return nil
-		case kimiNativeTurnOwnerHarness:
-			// Never leave a harness turn open past its native end. The
-			// replacement proves the old turn ended; a batch carries its
-			// final record first and settles it with its own reason.
-			replaced := attribution.turn
-			if err := r.settleKimiNativeTurn(&replaced); err != nil {
-				return err
-			}
-		case kimiNativeTurnOwnerConsumed:
-			r.kimiNativeTurn = nil
 		}
 	}
 
-	// Replayed relay state can hold a harness turn with no native
-	// attribution (worker restart): adopt this scan's turn as its identity
-	// first, then settle it if the journal says it ended.
-	if r.snapshot.HarnessTurn != nil {
-		r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerHarness}
-		if turn.Ended {
-			return r.settleKimiNativeTurn(turn)
-		}
-		return nil
-	}
-
-	if turn.Baseline && turn.Ended {
-		// A complete scan's ended turn is history: it happened before this
-		// worker could observe it, so it must not publish a finish.
-		r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerConsumed}
-		return nil
-	}
-
-	// A baseline turn that is still open is handled exactly like an
-	// incremental opener. In particular the first scan after a monitor
-	// attach can find Kimi's notification turn already open while a prompt
-	// of ours is in flight; that opener must be held for the boundary, not
-	// offered to openHarnessTurnIfAllowed, which refuses while the prompt
-	// owns the turn.
+	// An opener that is still open is handled identically whether it came
+	// from a complete scan or an incremental append. In particular the first
+	// scan after a monitor attach can find Kimi's notification turn already
+	// open while a prompt of ours is in flight; that opener must be held for
+	// the boundary, not offered to openHarnessTurnIfAllowed, which refuses
+	// while the prompt owns the turn.
 	if r.snapshot.ActivePrompt != nil {
-		if turn.Notification {
-			// Kimi's own follow-up work: hold it until the prompt boundary.
-			held := turn.clone()
-			r.kimiHeldNativeTurn = &held
+		// A turn observed after a held successor is itself a successor in
+		// journal order, even when it is a normal deferred-wake opener; it
+		// must never be attributed to the running prompt.
+		if turn.Notification || len(r.kimiHeldNativeTurns) > 0 {
+			r.holdKimiSuccessor(turn)
 		} else {
 			// The prompt's own native turn, even when `turn.ended` trailed
 			// the ACP prompt response. The prompt boundary owns it.
@@ -2683,14 +2748,19 @@ func (r *DurableRelay) applyKimiNativeTurn(turn *KimiNativeTurn) error {
 		return nil
 	}
 
-	if turn.Baseline {
+	if turn.Notification && !heldAlreadyCounted {
+		r.noteKimiNotificationTurn(turn)
+	}
+
+	if turn.Baseline && !reclassifyAsLive {
 		// An open baseline turn is the design's restart-resume case.
 		return r.openKimiHarnessTurn(turn)
 	}
 
 	if turn.Ended {
-		// It opened and ended between scans: journal the boundary once so
-		// its outcome (and a child's finish) is published exactly once.
+		// It opened and ended between scans (or its origin arrived after the
+		// prompt boundary): journal the boundary once so its outcome (and a
+		// child's finish) is published exactly once.
 		if err := r.openKimiHarnessTurn(turn); err != nil {
 			return err
 		}
@@ -2717,7 +2787,7 @@ func (r *DurableRelay) settleKimiNativeTurn(turn *KimiNativeTurn) error {
 	if r.snapshot.HarnessTurn == nil {
 		// Nothing is open for this native turn; remember it so a retained
 		// feed cannot open one later.
-		r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerConsumed}
+		r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerConsumedSettled}
 		return nil
 	}
 	// The existing stop reasons, chosen by the same native diagnostic the
@@ -2734,10 +2804,13 @@ func (r *DurableRelay) settleKimiNativeTurn(turn *KimiNativeTurn) error {
 	if err := r.settleHarnessTurn(&origin, stopReason); err != nil {
 		return err
 	}
-	r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerConsumed}
-	if r.kimiTaskSettledPending {
-		r.kimiTaskSettledPending = false
-		r.noteTaskSettled()
+	r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerConsumedSettled}
+	if len(r.kimiTaskSettlementsPending) > 0 {
+		// An unmatched termination remains: its notification turn has not
+		// opened yet, so keep the gap covered after this settle. The deadline
+		// was fixed when the gap first opened; an expired termination is
+		// dropped here instead of re-arming forever.
+		r.armKimiTaskSettlementWindow()
 		if err := r.persistActivityTransition(); err != nil {
 			return err
 		}
@@ -2749,18 +2822,73 @@ func (r *DurableRelay) settleKimiNativeTurn(turn *KimiNativeTurn) error {
 // retained feed of the same identity must not open a harness turn later.
 func (r *DurableRelay) consumeKimiPromptTurn() {
 	if r.kimiNativeTurn != nil && r.kimiNativeTurn.owner == kimiNativeTurnOwnerPrompt {
-		r.kimiNativeTurn.owner = kimiNativeTurnOwnerConsumed
+		r.kimiNativeTurn.owner = kimiNativeTurnOwnerConsumedAtPromptBoundary
 	}
 }
 
-// applyPendingKimiTaskSettle: a task settled while a prompt ran and no
-// successor turn arrived. The prompt boundary now applies the gap the settle
-// promised.
-func (r *DurableRelay) applyPendingKimiTaskSettle() {
-	if r.kimiTaskSettledPending {
-		r.kimiTaskSettledPending = false
-		r.noteTaskSettled()
+// holdKimiSuccessor queues a successor observed before the prompt boundary,
+// keeping journal order and updating a repeated identity in place.
+func (r *DurableRelay) holdKimiSuccessor(turn *KimiNativeTurn) {
+	for index := range r.kimiHeldNativeTurns {
+		if r.kimiHeldNativeTurns[index].IsSameTurn(turn) {
+			r.kimiHeldNativeTurns[index] = turn.clone()
+			return
+		}
 	}
+	if turn.Notification {
+		r.noteKimiNotificationTurn(turn)
+	}
+	held := turn.clone()
+	held.Baseline = false
+	r.kimiHeldNativeTurns = append(r.kimiHeldNativeTurns, held)
+}
+
+// noteKimiNotificationTurn: one Kimi notification turn now answers one
+// settled background task.
+//
+// When the journal names the task, only that termination is consumed: a
+// notification for a task this worker never saw settle must not hide an
+// unrelated termination. Older records without the identity fall back to
+// consuming the oldest matched settlement.
+func (r *DurableRelay) noteKimiNotificationTurn(turn *KimiNativeTurn) {
+	if taskID := turn.NotificationTaskID; taskID != nil {
+		if r.kimiNotificationTasksThisScan == nil {
+			r.kimiNotificationTasksThisScan = map[string]struct{}{}
+		}
+		r.kimiNotificationTasksThisScan[*taskID] = struct{}{}
+		index := slices.IndexFunc(r.kimiTaskSettlementsPending, func(settlement kimiTaskSettlement) bool {
+			return settlement.taskID != nil && *settlement.taskID == *taskID
+		})
+		if index >= 0 {
+			r.kimiTaskSettlementsPending = slices.Delete(r.kimiTaskSettlementsPending, index, index+1)
+		}
+		return
+	}
+	if len(r.kimiTaskSettlementsPending) > 0 {
+		r.kimiTaskSettlementsPending = slices.Delete(r.kimiTaskSettlementsPending, 0, 1)
+	}
+}
+
+// armKimiTaskSettlementWindow opens the bounded notification-gap window for
+// every settlement that has not been answered yet. A settlement's deadline
+// is fixed when its gap first opens; later settles only re-arm while that
+// deadline is still ahead, so a failed or cancelled task whose notification
+// turn never arrives cannot keep extending the guard indefinitely.
+func (r *DurableRelay) armKimiTaskSettlementWindow() {
+	now := core.EpochMillis()
+	r.kimiTaskSettlementsPending = slices.DeleteFunc(r.kimiTaskSettlementsPending, func(settlement kimiTaskSettlement) bool {
+		return settlement.deadlineMs != nil && *settlement.deadlineMs <= now
+	})
+	if len(r.kimiTaskSettlementsPending) == 0 {
+		return
+	}
+	for index := range r.kimiTaskSettlementsPending {
+		if r.kimiTaskSettlementsPending[index].deadlineMs == nil {
+			deadline := core.SaturatingAddInt64(now, core.ImminentTurnWindowMs)
+			r.kimiTaskSettlementsPending[index].deadlineMs = &deadline
+		}
+	}
+	r.noteTaskSettled()
 }
 
 func (r *DurableRelay) digestAt(ordinal uint64) (string, bool, error) {

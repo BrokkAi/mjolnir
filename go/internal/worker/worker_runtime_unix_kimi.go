@@ -37,6 +37,25 @@ type KimiTaskMonitor struct {
 	consecutiveFailures uint32
 	retryAt             time.Time
 	lastWarning         *string
+	// startupTurns are the native turn changes observed before the relay
+	// recorded SessionOpened. Feeding them earlier lets sessionSetup refuse
+	// the start and lose the turn, so they wait for the first event after
+	// the session opens. Nil is Rust's None.
+	startupTurns *[]KimiNativeTurn
+	// promptTracking is the native turn the active prompt owns and the final
+	// usage/diagnostic observed for it, retained after a successor replaces
+	// it.
+	promptTracking *promptNativeTurn
+}
+
+// promptNativeTurn is the prompt-owned native turn while a prompt runs or
+// its boundary is decided.
+type promptNativeTurn struct {
+	commandID   string
+	startedAtMs int64
+	turn        *KimiNativeTurn
+	usage       *core.TokenUsage
+	diagnostic  *core.TurnDiagnostic
 }
 
 func newKimiTaskMonitor(home kimiHome) *KimiTaskMonitor {
@@ -57,12 +76,103 @@ func (m *KimiTaskMonitor) promptTurnSince(startedAtMs int64) *KimiNativeTurn {
 	return turn
 }
 
+// trackPrompt starts (or keeps) tracking the native turn the active prompt
+// owns.
+func (m *KimiTaskMonitor) trackPrompt(commandID string, startedAtMs int64) {
+	same := m.promptTracking != nil && m.promptTracking.commandID == commandID && m.promptTracking.startedAtMs == startedAtMs
+	if !same {
+		m.promptTracking = &promptNativeTurn{commandID: commandID, startedAtMs: startedAtMs}
+	}
+	m.capturePromptTurnData()
+}
+
+// capturePromptTurnData reads the current or just-replaced prompt turn's
+// final data from the follower. Called after every successful scan, so the
+// data survives the successor opener that replaces the turn before the
+// boundary refresh.
+func (m *KimiTaskMonitor) capturePromptTurnData() {
+	follower := m.follower
+	tracking := m.promptTracking
+	if follower == nil || tracking == nil {
+		return
+	}
+	if tracking.turn == nil {
+		tracking.turn = follower.LastScanPromptTurnSince(tracking.startedAtMs)
+		if tracking.turn == nil {
+			if current := follower.CurrentTurn(); current != nil && current.StartedAtMs >= tracking.startedAtMs && !current.Notification {
+				tracking.turn = current
+			}
+		}
+	}
+	if tracking.turn == nil {
+		return
+	}
+	identity := tracking.turn.clone()
+	if current := follower.CurrentTurn(); current != nil && identity.IsSameTurn(current) {
+		tracking.turn = current
+	}
+	if usage := follower.TurnUsageFor(&identity); usage != nil {
+		tracking.usage = usage
+	}
+	if tracking.turn != nil && tracking.turn.Diagnostic != nil {
+		diagnostic := *tracking.turn.Diagnostic
+		tracking.diagnostic = &diagnostic
+	}
+}
+
+func (m *KimiTaskMonitor) promptTurn() *KimiNativeTurn {
+	if m.promptTracking == nil || m.promptTracking.turn == nil {
+		return nil
+	}
+	turn := m.promptTracking.turn.clone()
+	return &turn
+}
+
+func (m *KimiTaskMonitor) promptDiagnostic() *core.TurnDiagnostic {
+	if m.promptTracking == nil || m.promptTracking.diagnostic == nil {
+		return nil
+	}
+	diagnostic := *m.promptTracking.diagnostic
+	return &diagnostic
+}
+
+// takePromptTurnData takes the prompt's final native data, but only for the
+// prompt that just reached its boundary.
+func (m *KimiTaskMonitor) takePromptTurnData(commandID string) *promptNativeTurn {
+	if m.promptTracking != nil && m.promptTracking.commandID == commandID {
+		tracking := m.promptTracking
+		m.promptTracking = nil
+		return tracking
+	}
+	return nil
+}
+
+// flushStartupTurns publishes native turns held back until the relay had
+// recorded the opened session. Called before the event that records
+// readiness and releases queued prompts, so a startup notification turn is
+// open first.
+func (m *KimiTaskMonitor) flushStartupTurns(relay *RelayCell) error {
+	if m.startupTurns == nil {
+		return nil
+	}
+	turns := *m.startupTurns
+	m.startupTurns = nil
+	if len(turns) > 0 {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		return guard.KimiNativeTurnsChanged(turns)
+	}
+	return nil
+}
+
 func (m *KimiTaskMonitor) detach() {
 	m.nativeSessionID = nil
 	m.follower = nil
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now()
 	m.lastWarning = nil
+	m.startupTurns = nil
+	m.promptTracking = nil
 }
 
 func (m *KimiTaskMonitor) attach(ctx context.Context, nativeSessionID string, relay *RelayCell) error {
@@ -70,6 +180,8 @@ func (m *KimiTaskMonitor) attach(ctx context.Context, nativeSessionID string, re
 	m.follower = nil
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now()
+	m.startupTurns = &[]KimiNativeTurn{}
+	m.promptTracking = nil
 	return m.refresh(ctx, relay, true)
 }
 
@@ -140,15 +252,32 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	// driverless opener and the task termination that caused it can be in
 	// one snapshot, and no reader may observe "background tasks empty, no
 	// turn" between them.
-	guard := relay.Lock()
-	defer guard.Unlock()
-	if err := guard.KimiNativeTurnsChanged(nativeTurns); err != nil {
+	activePrompt, err := func() (*core.ActiveRelayPrompt, error) {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		if m.startupTurns != nil {
+			// The relay has not recorded SessionOpened yet, so its
+			// sessionSetup gate would refuse a harness turn and the scan's
+			// opener would be lost. Hold the batch.
+			*m.startupTurns = append(*m.startupTurns, nativeTurns...)
+		} else if err := guard.KimiNativeTurnsChanged(nativeTurns); err != nil {
+			return nil, err
+		}
+		if err := guard.KimiNativeAgentsChanged(agents); err != nil {
+			return nil, err
+		}
+		if err := guard.KimiBackgroundTasksChanged(scanned.snapshot.Tasks, scanned.snapshot.ProviderToolIDs, scanned.snapshot.ObservedTaskIDs); err != nil {
+			return nil, err
+		}
+		return guard.OperationalState().ActivePrompt, nil
+	}()
+	if err != nil {
 		return err
 	}
-	if err := guard.KimiNativeAgentsChanged(agents); err != nil {
-		return err
+	if activePrompt != nil {
+		m.trackPrompt(activePrompt.CommandID, activePrompt.StartedAtMs)
 	}
-	return guard.KimiBackgroundTasksChanged(scanned.snapshot.Tasks, scanned.snapshot.ProviderToolIDs, scanned.snapshot.ObservedTaskIDs)
+	return nil
 }
 
 // recordFailure backs off and reports, once per distinct message, that
@@ -186,14 +315,15 @@ func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 // failure, such as a refused login, is exactly when the whole turn can still
 // be in flight (#1132).
 //
-// promptTurn is the turn an earlier poll already saw this prompt open. Once
-// a different turn replaces it the prompt's turn ended, and a successor is
-// already visible; there is deliberately no wait for a successor that has
-// not appeared, because Kimi opens it only after the background task ends.
-func awaitTurnEnd(ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCell, started int64, evenIfUnjournalled bool, promptTurn *KimiNativeTurn) error {
+// The tracked prompt turn is the identity an earlier poll (or the boundary
+// refresh) already saw this prompt own. Once a different turn replaces it
+// the prompt's turn ended, and a successor is already visible; there is
+// deliberately no wait for a successor that has not appeared, because Kimi
+// opens it only after the background task ends.
+func awaitTurnEnd(ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCell, started int64, evenIfUnjournalled bool) error {
 	for range kimiTurnEndPolls {
 		current := monitor.promptTurnSince(started)
-		if promptTurn != nil && (current == nil || !promptTurn.IsSameTurn(current)) {
+		if tracked := monitor.promptTurn(); tracked != nil && (current == nil || !tracked.IsSameTurn(current)) {
 			break
 		}
 		if (current != nil && current.Ended) || (current == nil && !evenIfUnjournalled) {
@@ -229,6 +359,16 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 		defer guard.Unlock()
 		return guard.OperationalState().ActivePrompt
 	}
+	// A turn batch observed before SessionOpened is held back. The next
+	// event is prepared after the relay recorded SessionOpened, and before
+	// that event can release queued prompts, so flush it now.
+	switch (*event).(type) {
+	case core.RuntimeEventSessionStarted, core.RuntimeEventHarnessRestarting, core.RuntimeEventStopped:
+	default:
+		if err := monitor.flushStartupTurns(relay); err != nil {
+			return err
+		}
+	}
 	switch current := (*event).(type) {
 	case core.RuntimeEventSessionStarted:
 		return monitor.attach(ctx, current.NativeSessionID, relay)
@@ -247,34 +387,23 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 			return nil
 		}
 		started := prompt.StartedAtMs
-		// The turn this prompt opened, when an earlier poll already saw it;
-		// captured before the boundary refresh so an opener that replaces it
-		// there is recognized as the successor.
-		promptTurn := monitor.promptTurnSince(started)
+		monitor.trackPrompt(prompt.CommandID, started)
 		if err := monitor.refresh(ctx, relay, true); err != nil {
 			return err
 		}
-		if err := awaitTurnEnd(ctx, monitor, relay, started, true, promptTurn); err != nil {
+		if err := awaitTurnEnd(ctx, monitor, relay, started, true); err != nil {
 			return err
 		}
-		if monitor.follower != nil {
-			if native := monitor.follower.TurnDiagnosticSince(started); native != nil {
-				current.Message = "prompt failed: " + native.Message
-				*event = current
-			}
+		if native := monitor.promptDiagnostic(); native != nil {
+			current.Message = "prompt failed: " + native.Message
+			*event = current
 		}
 		return nil
 	case core.RuntimeEventPromptFinished:
 		var started *int64
 		if prompt := activePrompt(); prompt != nil && prompt.CommandID == current.RequestID {
 			started = &prompt.StartedAtMs
-		}
-		// The turn this prompt opened, when an earlier poll already saw it;
-		// captured before the boundary refresh so an opener that replaces it
-		// there is recognized as the successor.
-		var promptTurn *KimiNativeTurn
-		if started != nil {
-			promptTurn = monitor.promptTurnSince(*started)
+			monitor.trackPrompt(prompt.CommandID, prompt.StartedAtMs)
 		}
 		if err := monitor.refresh(ctx, relay, true); err != nil {
 			return err
@@ -283,26 +412,26 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 		// response arrives; the turn end follows every record of the turn.
 		if started != nil {
 			unanswered := current.StopReason == core.PromptUnansweredStopReason
-			if err := awaitTurnEnd(ctx, monitor, relay, *started, unanswered, promptTurn); err != nil {
+			if err := awaitTurnEnd(ctx, monitor, relay, *started, unanswered); err != nil {
 				return err
 			}
 		}
+		// Usage and a provider failure belong to the native turn this prompt
+		// owned, never to the notification successor that may have replaced
+		// it before the boundary refresh.
+		native := monitor.takePromptTurnData(current.RequestID)
 		// The ACP prompt response carries no usage, so the native records are
 		// the only report of what the turn spent (#1064).
-		if current.Usage == nil && started != nil && monitor.follower != nil {
-			if native := monitor.follower.TurnUsageSince(*started); native != nil {
-				current.Usage = native
-			}
+		if current.Usage == nil && native != nil && native.usage != nil {
+			current.Usage = native.usage
 		}
-		if started != nil && monitor.follower != nil {
-			if native := monitor.follower.TurnDiagnosticSince(*started); native != nil {
-				if native.IsUsageLimit() {
-					current.StopReason = core.QuotaStopReason
-				} else {
-					current.StopReason = "error"
-				}
-				current.Diagnostic = native
+		if native != nil && native.diagnostic != nil {
+			if native.diagnostic.IsUsageLimit() {
+				current.StopReason = core.QuotaStopReason
+			} else {
+				current.StopReason = "error"
 			}
+			current.Diagnostic = native.diagnostic
 		}
 		*event = current
 		return nil

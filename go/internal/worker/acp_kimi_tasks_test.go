@@ -629,6 +629,9 @@ func TestCurrentTurnReportsTheIssueTurnSequenceAndItsNotificationSuccessor(t *te
 	if turn.Notification {
 		t.Fatal("the prompt turn is not a notification")
 	}
+	if turn.NotificationTaskID != nil {
+		t.Fatalf("task id %v", *turn.NotificationTaskID)
+	}
 	if usage := follower.TurnUsageSince(1000); usage == nil || usage.OutputTokens != 5 {
 		t.Fatalf("usage attribution is unchanged: %#v", usage)
 	}
@@ -643,6 +646,9 @@ func TestCurrentTurnReportsTheIssueTurnSequenceAndItsNotificationSuccessor(t *te
 	turn = kimiCurrentTurn(t, follower, "the notification turn")
 	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(1)) || turn.StartedAtMs != 1019 || turn.Ended || !turn.Notification {
 		t.Fatalf("turn %#v", turn)
+	}
+	if turn.NotificationTaskID == nil || *turn.NotificationTaskID != "bash-r5ae" {
+		t.Fatalf("task id %v", turn.NotificationTaskID)
 	}
 	if turn.Baseline {
 		t.Fatal("an incremental append opened this turn")
@@ -675,6 +681,9 @@ func TestCurrentTurnReportsTheIssueTurnSequenceAndItsNotificationSuccessor(t *te
 	turn = kimiCurrentTurn(t, follower, "the unparsed failure")
 	if !reflect.DeepEqual(turn.ID, KimiNativeTurnNumber(2)) || !turn.Ended || !turn.Failed || turn.Diagnostic != nil {
 		t.Fatalf("turn %#v", turn)
+	}
+	if turn.NotificationTaskID != nil {
+		t.Fatalf("task id %v", *turn.NotificationTaskID)
 	}
 	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
 }
@@ -890,8 +899,110 @@ func TestRepeatedStringTurnIDKeepsTheTurnAndMergesTheNotification(t *testing.T) 
 	if turn.Ended || !turn.Notification {
 		t.Fatalf("turn %#v", turn)
 	}
+	if turn.NotificationTaskID == nil || *turn.NotificationTaskID != "bash-r5ae" {
+		t.Fatalf("task id %v", turn.NotificationTaskID)
+	}
 	if usage := follower.TurnUsageSince(100); usage == nil || usage.OutputTokens != 5 {
 		t.Fatalf("usage %#v", usage)
 	}
 	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+}
+
+// The boundary scan can end a prompt's turn and open its successor in the
+// same append. The successor replaces CurrentTurn, so the prompt's final
+// usage and diagnostic must be readable from the scan that materialized
+// them.
+func TestRetainedScanReportsTheReplacedPromptTurnsFinalUsageAndDiagnostic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	follower := kimiOpen(t, path)
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_prompt","turnId":1,"time":1000}`))
+	kimiRefresh(t, follower)
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	// One append: the prompt's turn ends, then Kimi's notification turn
+	// opens. CurrentTurn moves to the notification turn before the monitor
+	// can read the prompt turn again.
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}`,
+		`{"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"message":"prompt provider failure"},"time":1002}`,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":2,"trigger":"notify","time":1003}`,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":700,"output":70,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1004}`))
+	kimiRefresh(t, follower)
+	if got := len(follower.TakeTurnBatch()); got != 2 {
+		t.Fatalf("batch %d", got)
+	}
+	current := kimiCurrentTurn(t, follower, "the notification turn")
+	if !reflect.DeepEqual(current.ID, KimiNativeTurnNumber(2)) || !current.Notification {
+		t.Fatalf("current %#v", current)
+	}
+
+	issued := follower.LastScanPromptTurnSince(1000)
+	if issued == nil {
+		t.Fatal("the prompt-owned turn from the boundary scan")
+	}
+	if !reflect.DeepEqual(issued.ID, KimiNativeTurnNumber(1)) || !issued.Ended || !issued.Failed {
+		t.Fatalf("issued %#v", issued)
+	}
+	if issued.Diagnostic == nil || issued.Diagnostic.Message != "prompt provider failure" {
+		t.Fatalf("diagnostic %#v", issued.Diagnostic)
+	}
+	usage := follower.TurnUsageFor(issued)
+	if usage == nil || usage.InputTokens != 10 || usage.OutputTokens != 2 || usage.Scope != core.UsageScopeTurn {
+		t.Fatalf("usage %#v", usage)
+	}
+	// The successor's own usage is not the prompt's.
+	successor := follower.TurnUsageFor(&current)
+	if successor == nil || successor.InputTokens != 700 || successor.OutputTokens != 70 {
+		t.Fatalf("successor usage %#v", successor)
+	}
+
+	// A scan with no turn change keeps the boundary scan's final data.
+	kimiRefresh(t, follower)
+	if len(follower.TakeTurnBatch()) != 0 {
+		t.Fatal("no change")
+	}
+	retained := follower.LastScanPromptTurnSince(1000)
+	if retained == nil || retained.Diagnostic == nil || retained.Diagnostic.Message != "prompt provider failure" {
+		t.Fatalf("retained %#v", retained)
+	}
+	if usage := follower.TurnUsageFor(issued); usage == nil || usage.OutputTokens != 2 {
+		t.Fatalf("usage %#v", usage)
+	}
+}
+
+func TestNotificationTaskIdentityMergesAndFallsBackToTheNotificationID(t *testing.T) {
+	temp := t.TempDir()
+	path := filepath.Join(temp, "wire.jsonl")
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.started","agentId":"main","turnId":"turn-n","time":100}`,
+		// No `origin.taskId`; the notification id states the task.
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","notificationId":"task:agent-7:completed"},"trigger":"notify","promptId":"task:agent-7:completed","turnId":"turn-n","time":101}`))
+	turn := kimiCurrentTurn(t, kimiOpen(t, path), "the split turn")
+	if !turn.Notification || turn.NotificationTaskID == nil || *turn.NotificationTaskID != "agent-7" {
+		t.Fatalf("turn %#v", turn)
+	}
+
+	// The prompt id is the last fallback when the opener has no origin task
+	// identity at all.
+	fallback := filepath.Join(temp, "fallback.jsonl")
+	kimiAppendJSONL(t, fallback, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task"},"trigger":"notify","promptId":"task:bash-9:completed","turnId":9,"time":200}`))
+	if turn := kimiCurrentTurn(t, kimiOpen(t, fallback), "the fallback turn"); turn.NotificationTaskID == nil || *turn.NotificationTaskID != "bash-9" {
+		t.Fatalf("turn %#v", turn)
+	}
+
+	// A non-notification turn never gets a task identity, even with a
+	// task-shaped prompt id.
+	user := filepath.Join(temp, "user.jsonl")
+	kimiAppendJSONL(t, user, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"trigger":"normal","promptId":"task:fake:completed","turnId":10,"time":300}`))
+	if turn := kimiCurrentTurn(t, kimiOpen(t, user), "the user turn"); turn.NotificationTaskID != nil {
+		t.Fatalf("turn %#v", turn)
+	}
 }

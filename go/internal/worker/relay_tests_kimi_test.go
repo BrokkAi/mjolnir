@@ -380,3 +380,362 @@ func TestKimiTaskTerminationDuringAPromptWaitsForTheBoundary(t *testing.T) {
 		t.Fatal("the prompt boundary applies the deferred settle")
 	}
 }
+
+func kimiSettledCount(relay *DurableRelay) int {
+	count := 0
+	for _, event := range kimiHarnessTurnEvents(relay) {
+		if _, ok := event.observation.(core.RelayObservationHarnessTurnSettled); ok {
+			count++
+		}
+	}
+	return count
+}
+
+func kimiBuildTask(id string) KimiBackgroundTask {
+	return KimiBackgroundTask{TaskID: id, Description: "background build", StartedAtMs: 500}
+}
+
+func kimiIDSet(ids ...string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set
+}
+
+func TestKimiNativeSplitStartedThenNotificationPromptIsHeldWhileThePromptRuns(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	// A split announcement: a plain `turn.started` first, the notification
+	// `turn.prompt` for the same identity later.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
+	if relay.snapshot.HarnessTurn != nil || relay.hasHeldHarnessTurn() {
+		t.Fatal("the plain opener is the prompt's")
+	}
+	notification := kimiPromptTurn(1, 1_000, false)
+	notification.Notification = true
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{notification}))
+	if relay.snapshot.HarnessTurn != nil || !relay.hasHeldHarnessTurn() {
+		t.Fatal("the notification is held for the boundary")
+	}
+
+	finishPrompt(relay, "wake-prompt")
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 1)
+	if !kimiIsStarted(events[0].observation) {
+		t.Fatalf("events %#v", events)
+	}
+
+	ended := notification
+	ended.Ended = true
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{ended}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("the turn settled")
+	}
+	rtEqual(t, kimiSettledCount(relay), 1)
+}
+
+func TestKimiNativeSplitOriginAfterTheBoundaryReopensTheConsumedTurn(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	// The prompt's turn ends and the boundary consumes it before the split
+	// notification origin arrives.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, true)}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("the prompt owns the turn")
+	}
+	finishPrompt(relay, "wake-prompt")
+	rtEqual(t, len(kimiHarnessTurnEvents(relay)), 0)
+
+	notification := kimiPromptTurn(1, 1_000, false)
+	notification.Notification = true
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{notification}))
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 1)
+	if !kimiIsStarted(events[0].observation) {
+		t.Fatalf("events %#v", events)
+	}
+
+	ended := notification
+	ended.Ended = true
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{ended}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("the turn settled")
+	}
+	rtEqual(t, kimiSettledCount(relay), 1)
+}
+
+func TestKimiNativeNormalSplitKeepsPromptOwnership(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
+	// The later record for the same identity stays a normal user turn.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, true)}))
+	if relay.hasHeldHarnessTurn() {
+		t.Fatal("nothing is held")
+	}
+	finishPrompt(relay, "wake-prompt")
+	rtEqual(t, len(kimiHarnessTurnEvents(relay)), 0)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, true)}))
+	if len(kimiHarnessTurnEvents(relay)) != 0 {
+		t.Fatal("a normal split keeps the prompt's ownership after the boundary")
+	}
+}
+
+func TestKimiNativeHeldSuccessorEndingBeforeTheBoundarySettlesAtTheBoundary(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
+	if !relay.hasHeldHarnessTurn() {
+		t.Fatal("the notification is held")
+	}
+	// It ends before the ACP prompt response, still while the prompt owns
+	// the boundary. The held state must carry the end.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
+	if !relay.hasHeldHarnessTurn() {
+		t.Fatal("the ended notification is still held")
+	}
+	finishPrompt(relay, "wake-prompt")
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 2)
+	if !kimiIsStarted(events[0].observation) || !kimiSettledFrom(events[1].observation, events[0].ordinal) {
+		t.Fatalf("events %#v", events)
+	}
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("the turn settled at the boundary")
+	}
+}
+
+func TestKimiNativeBoundaryBatchKeepsNotificationAndDeferredSuccessorsInOrder(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	// One scan before the ACP completion carries the finished notification
+	// turn and the deferred wake input's normal opener. Neither is
+	// attributed to the prompt; both are applied in journal order after the
+	// boundary.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true), kimiPromptTurn(2, 2_000, false)}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("both are held")
+	}
+	rtEqual(t, len(relay.kimiHeldNativeTurns), 2)
+	finishPrompt(relay, "wake-prompt")
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 3)
+	if !kimiIsStarted(events[0].observation) || !kimiSettledFrom(events[1].observation, events[0].ordinal) || !kimiIsStarted(events[2].observation) {
+		t.Fatalf("events %#v", events)
+	}
+	open := relay.snapshot.HarnessTurn
+	if open == nil {
+		t.Fatal("the deferred turn is open")
+	}
+	rtEqual(t, open.FirstOrdinal, events[2].ordinal)
+	rtEqual(t, len(relay.kimiHeldNativeTurns), 0)
+}
+
+func TestKimiNativeMultipleTaskTerminationsKeepTheGapUntilEachTurnAppears(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
+	if relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the gap is open")
+	}
+
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("the open turn covers the gap")
+	}
+
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	if relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the unmatched termination keeps the gap covered")
+	}
+
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, 2_000, false)}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 0)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, 2_000, true)}))
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("no unmatched termination remains")
+	}
+}
+
+func TestKimiNativeTerminationDuringATurnSurvivesAnUnrelatedSuccessor(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-held")}, kimiIDSet(), kimiIDSet("bash-held")))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-held")))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("the autonomous turn itself covers the termination")
+	}
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
+	if relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the settle opens the gap")
+	}
+
+	// A normal deferred opener is unrelated to the termination: it must not
+	// consume the pending successor.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(2, 2_000, false)}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("the open turn covers the gap")
+	}
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(2, 2_000, true)}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	if relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the gap is still owed after the unrelated turn")
+	}
+
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(3, 3_000, false)}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 0)
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("the notification turn answered the gap")
+	}
+}
+
+func TestKimiNativeNotificationIdentityConsumesOnlyItsOwnTermination(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
+
+	// A notification for an unrelated task consumes nothing.
+	unrelated := kimiNotificationTurn(1, 1_000, false)
+	unseen := "bash-unseen"
+	unrelated.NotificationTaskID = &unseen
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{unrelated}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
+
+	second := kimiNotificationTurn(2, 2_000, false)
+	named := "bash-b"
+	second.NotificationTaskID = &named
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{second}))
+	var remaining []string
+	for _, settlement := range relay.kimiTaskSettlementsPending {
+		if settlement.taskID != nil {
+			remaining = append(remaining, *settlement.taskID)
+		}
+	}
+	if !slices.Equal(remaining, []string{"bash-a"}) {
+		t.Fatalf("only the named task's termination is consumed: %v", remaining)
+	}
+}
+
+func followUpFor(completion *core.TurnCompletion) core.RelayCommand {
+	return core.RelayCommandHoldFollowUp{
+		CompletedCommandID: completion.CommandID,
+		CompletedOrdinal:   completion.CompletedOrdinal,
+		Kind:               core.HoldFollowUpKindProcessesExited,
+		Running:            []string{},
+	}
+}
+
+// The daemon's own observation can predate the worker's task-settle fact,
+// so a processes-exited wake may arrive while the notification turn is
+// still imminent. The worker rechecks its own view and refuses it as
+// retryable, so the daemon retries the same id instead of reporting the old
+// turn; once the window is over the same id is accepted.
+func TestAProcessesExitedWakeWaitsOutAnImminentNotificationTurn(t *testing.T) {
+	relay := rtMust(DurableRelayOpen(t.TempDir(), session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil}))
+	submitRelay(relay, "held-task", prompt("work"))
+	rtMust(relay.ClaimPendingCommands(true))
+	finishPrompt(relay, "held-task")
+	completion := relay.OperationalState().TurnCompletion
+	if completion == nil {
+		t.Fatal("the prompt completion is current")
+	}
+	rtEqual(t, completion.CommandID, "held-task")
+	relay.noteTaskSettled()
+	facts := relay.ActivityFacts()
+	if !core.TurnImminent(&facts, core.EpochMillis()) {
+		t.Fatal("the settle must make a turn imminent for this test")
+	}
+	_, refused, err := relay.submitCommand("hold-wake-probe", followUpFor(completion))
+	rtNoErr(err)
+	if refused == nil || refused.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("refused %#v", refused)
+	}
+	if !refused.Retryable {
+		t.Fatal("an imminent turn is not a stale completion")
+	}
+
+	// The same command id is still free: the refusal accepted nothing.
+	expired := core.EpochMillis() - core.ImminentTurnWindowMs - 1
+	relay.taskSettledAtMs = &expired
+	submitRelay(relay, "hold-wake-probe", followUpFor(completion))
+
+	// A later harness ordinal is permanent: it can never become current
+	// again, so it takes the non-retryable stale path even after that turn
+	// settles.
+	relay = rtMust(DurableRelayOpen(t.TempDir(), session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil}))
+	submitRelay(relay, "held-task", prompt("work"))
+	rtMust(relay.ClaimPendingCommands(true))
+	finishPrompt(relay, "held-task")
+	completion = relay.OperationalState().TurnCompletion
+	if completion == nil {
+		t.Fatal("the prompt completion is current")
+	}
+	rtNoErr(relay.openHarnessTurnIfAllowed())
+	_, refused, err = relay.submitCommand("hold-wake-after-open", followUpFor(completion))
+	rtNoErr(err)
+	if refused == nil || refused.Code != core.RelayErrorCodeInvalidState || refused.Retryable {
+		t.Fatalf("a later harness turn makes the old completion permanently stale: %#v", refused)
+	}
+	rtNoErr(relay.settleHarnessTurn(nil, "end_turn"))
+	_, refused, err = relay.submitCommand("hold-wake-after-settle", followUpFor(completion))
+	rtNoErr(err)
+	if refused == nil || refused.Code != core.RelayErrorCodeInvalidState || refused.Retryable {
+		t.Fatalf("a later harness ordinal can never become current again: %#v", refused)
+	}
+}
+
+func TestKimiNativeTerminationAnsweredByTheSameScanDoesNotArmAWindow(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-same-scan")}, kimiIDSet(), kimiIDSet("bash-same-scan")))
+	// The monitor feeds the notification opener before the task level; the
+	// task termination in the same scan is already answered.
+	turn := kimiNotificationTurn(1, 1_000, false)
+	named := "bash-same-scan"
+	turn.NotificationTaskID = &named
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{turn}))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-same-scan")))
+	if len(relay.kimiTaskSettlementsPending) != 0 {
+		t.Fatal("the opener in this scan already answered the termination")
+	}
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("no stale window is armed after the answered turn settles")
+	}
+}
+
+func TestKimiNativeUnmatchedTerminationExpiresInsteadOfRearming(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-never-notified")}, kimiIDSet(), kimiIDSet("bash-never-notified")))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-never-notified")))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	if relay.kimiTaskSettlementsPending[0].deadlineMs == nil || relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the gap is open with a deadline")
+	}
+
+	// No notification turn ever arrives. Age its only window past the
+	// bound: a later unrelated turn must not re-arm the guard.
+	expired := core.EpochMillis() - core.ImminentTurnWindowMs - 1
+	relay.kimiTaskSettlementsPending[0].deadlineMs = &expired
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, true)}))
+	if len(relay.kimiTaskSettlementsPending) != 0 {
+		t.Fatal("the expired settlement is dropped")
+	}
+	if relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("an expired unmatched termination must not re-arm on a later completion")
+	}
+}

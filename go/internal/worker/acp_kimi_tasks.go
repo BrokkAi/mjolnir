@@ -155,6 +155,10 @@ type KimiNativeTurn struct {
 	// Notification: the opener was Kimi's own notification turn: `trigger:
 	// "notify"` or `origin.kind: "task"`.
 	Notification bool
+	// NotificationTaskID is the native task this notification turn answers,
+	// when the opener names one: `origin.taskId`, else the task id in
+	// `origin.notificationId` or `promptId` shaped `task:<id>:<status>`.
+	NotificationTaskID *string
 }
 
 // kimiSameTurnID is Rust's match on two optional turn ids: equal `turnId`s
@@ -184,6 +188,10 @@ func (t KimiNativeTurn) clone() KimiNativeTurn {
 		diagnostic := *t.Diagnostic
 		t.Diagnostic = &diagnostic
 	}
+	if t.NotificationTaskID != nil {
+		taskID := *t.NotificationTaskID
+		t.NotificationTaskID = &taskID
+	}
 	return t
 }
 
@@ -195,7 +203,13 @@ type KimiWireFollower struct {
 	partial        []byte
 	tracker        TaskTracker
 	turnChanges    []KimiNativeTurn
-	stamp          *FileStamp
+	// lastScanTurns is the full turns materialized by the most recent
+	// successful scan, including a turn that scan replaced. Retained with
+	// the usage and diagnostic that KimiNativeTurn does not carry, so a
+	// caller can still read the final data of a turn after CurrentTurn has
+	// moved on to its successor.
+	lastScanTurns []NativeTurn
+	stamp         *FileStamp
 }
 
 // NewKimiWireFollower constructs an unopened follower. The first Refresh
@@ -232,6 +246,62 @@ func (f *KimiWireFollower) CurrentTurn() *KimiNativeTurn {
 	}
 	view := f.tracker.turn.view()
 	return &view
+}
+
+// LastScanPromptTurnSince is the newest prompt-owned turn at or after
+// startedAtMs that the most recent successful scan materialized.
+//
+// Unlike CurrentTurn, this still finds a turn the scan replaced with a
+// successor, which is how a prompt's own final state survives the
+// notification turn that opened after it. Kimi's own notification turns are
+// never prompt-owned.
+func (f *KimiWireFollower) LastScanPromptTurnSince(startedAtMs int64) *KimiNativeTurn {
+	candidates := slices.Clone(f.lastScanTurns)
+	if f.tracker.turn != nil {
+		candidates = append(candidates, *f.tracker.turn)
+	}
+	var newest *NativeTurn
+	for index := range candidates {
+		turn := &candidates[index]
+		if turn.startedAtMs < startedAtMs || turn.notification {
+			continue
+		}
+		// Iterator::max_by_key keeps the last of equal maxima.
+		if newest == nil || turn.startedAtMs >= newest.startedAtMs {
+			newest = turn
+		}
+	}
+	if newest == nil {
+		return nil
+	}
+	view := newest.view()
+	return &view
+}
+
+// TurnUsageFor is the token usage Kimi journalled for a turn the latest scan
+// materialized.
+//
+// This reads the retained scan, not only the current turn, so callers can
+// attribute usage to the prompt's turn after a successor replaced it.
+func (f *KimiWireFollower) TurnUsageFor(turn *KimiNativeTurn) *core.TokenUsage {
+	scanned := f.scanTurn(turn)
+	if scanned == nil || len(scanned.usage) == 0 {
+		return nil
+	}
+	usage := turnTokenUsage(scanned.usage, scanned.usageUnreadable)
+	return &usage
+}
+
+func (f *KimiWireFollower) scanTurn(identity *KimiNativeTurn) *NativeTurn {
+	for index := range f.lastScanTurns {
+		if f.lastScanTurns[index].matchesView(identity) {
+			return &f.lastScanTurns[index]
+		}
+	}
+	if f.tracker.turn != nil && f.tracker.turn.matchesView(identity) {
+		return f.tracker.turn
+	}
+	return nil
 }
 
 // TakeTurnBatch drains the main-agent turn changes materialized since the
@@ -378,6 +448,11 @@ func (f *KimiWireFollower) Refresh() (KimiWireRefresh, error) {
 	for index := range changes.turns {
 		f.turnChanges = append(f.turnChanges, changes.turns[index].view())
 	}
+	// A scan that reports no turn change must not erase the final data of
+	// the prompt turn the boundary scan just reported.
+	if len(changes.turns) > 0 {
+		f.lastScanTurns = changes.turns
+	}
 	return KimiWireRefreshUpdated{Value: f.Snapshot()}, nil
 }
 
@@ -412,6 +487,10 @@ func (f *KimiWireFollower) Rescan() (KimiTaskSnapshot, error) {
 	f.stamp = &stamp
 	if f.tracker.turn != nil {
 		f.turnChanges = append(f.turnChanges, f.tracker.turn.view())
+	}
+	f.lastScanTurns = nil
+	if f.tracker.turn != nil {
+		f.lastScanTurns = []NativeTurn{f.tracker.turn.clone()}
 	}
 	return f.Snapshot(), nil
 }
@@ -550,6 +629,8 @@ type NativeTurn struct {
 	baseline bool
 	// notification: this turn's opener was Kimi's own notification turn.
 	notification bool
+	// notificationTaskID is the native task a notification turn answers.
+	notificationTaskID *string
 	// usage is the turn-scoped consumption per model, as Kimi journalled it.
 	usage map[string]NativeUsage
 	// usageUnreadable: a usage record this build cannot read; the turn total
@@ -570,24 +651,33 @@ func (t *NativeTurn) clone() NativeTurn {
 		diagnostic := *t.diagnostic
 		turn.diagnostic = &diagnostic
 	}
+	if t.notificationTaskID != nil {
+		taskID := *t.notificationTaskID
+		turn.notificationTaskID = &taskID
+	}
 	return turn
 }
 
 func (t *NativeTurn) view() KimiNativeTurn {
 	turn := KimiNativeTurn{
-		ID:           t.id,
-		StartedAtMs:  t.startedAtMs,
-		Ended:        t.ended,
-		Failed:       t.failed,
-		Diagnostic:   t.diagnostic,
-		Baseline:     t.baseline,
-		Notification: t.notification,
+		ID:                 t.id,
+		StartedAtMs:        t.startedAtMs,
+		Ended:              t.ended,
+		Failed:             t.failed,
+		Diagnostic:         t.diagnostic,
+		Baseline:           t.baseline,
+		Notification:       t.notification,
+		NotificationTaskID: t.notificationTaskID,
 	}
 	return turn.clone()
 }
 
 func (t *NativeTurn) sameTurn(other *NativeTurn) bool {
 	return kimiSameTurnID(t.id, other.id, t.startedAtMs, other.startedAtMs)
+}
+
+func (t *NativeTurn) matchesView(turn *KimiNativeTurn) bool {
+	return kimiSameTurnID(t.id, turn.ID, t.startedAtMs, turn.StartedAtMs)
 }
 
 // NativeUsage is one Kimi `usage.record` payload.
@@ -989,6 +1079,47 @@ func isNotificationTurn(record any) bool {
 	return ok && kind == "task"
 }
 
+// notificationTaskID is the native task a notification turn answers.
+func notificationTaskID(record any) *string {
+	if !isNotificationTurn(record) {
+		return nil
+	}
+	origin, hasOrigin := acpFeaturesGet(record, "origin")
+	if hasOrigin {
+		if taskID, ok := acpFeaturesString(origin, "taskId"); ok && taskID != "" {
+			return &taskID
+		}
+		if notification, ok := acpFeaturesString(origin, "notificationId"); ok {
+			if taskID, ok := taskIDFromNotification(notification); ok {
+				return &taskID
+			}
+		}
+	}
+	if promptID, ok := acpFeaturesString(record, "promptId"); ok {
+		if taskID, ok := taskIDFromNotification(promptID); ok {
+			return &taskID
+		}
+	}
+	return nil
+}
+
+// taskIDFromNotification is `task:<id>:<status>` -> `<id>`.
+func taskIDFromNotification(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, "task:")
+	if !ok {
+		return "", false
+	}
+	index := strings.LastIndexByte(rest, ':')
+	if index < 0 {
+		return "", false
+	}
+	taskID, status := rest[:index], rest[index+1:]
+	if taskID == "" || status == "" {
+		return "", false
+	}
+	return taskID, true
+}
+
 func parseLine(tracker *TaskTracker, line []byte, lineNumber uint64, path string, changes *turnChanges) error {
 	if kimiAllASCIIWhitespace(line) {
 		return nil
@@ -1019,6 +1150,7 @@ func parseLine(tracker *TaskTracker, line []byte, lineNumber uint64, path string
 			id = nativeTurnID(value)
 		}
 		notification := isNotificationTurn(record)
+		taskID := notificationTaskID(record)
 		if eventType != "turn.ended" {
 			// A second opener of the turn already open adds nothing, but a
 			// later record may carry the notification origin the first one
@@ -1027,6 +1159,11 @@ func parseLine(tracker *TaskTracker, line []byte, lineNumber uint64, path string
 			if id != nil && tracker.turn != nil && !tracker.turn.ended && tracker.turn.id != nil && *tracker.turn.id == *id {
 				if notification && !tracker.turn.notification {
 					tracker.turn.notification = true
+					changes.changed = true
+				}
+				if tracker.turn.notificationTaskID == nil && taskID != nil {
+					taskID := *taskID
+					tracker.turn.notificationTaskID = &taskID
 					changes.changed = true
 				}
 				return nil
@@ -1044,10 +1181,11 @@ func parseLine(tracker *TaskTracker, line []byte, lineNumber uint64, path string
 			if value, present := acpFeaturesGet(record, "time"); present {
 				if time, ok := acpFeaturesAsI64(value); ok {
 					tracker.turn = &NativeTurn{
-						id:           id,
-						startedAtMs:  time,
-						notification: notification,
-						usage:        map[string]NativeUsage{},
+						id:                 id,
+						startedAtMs:        time,
+						notification:       notification,
+						notificationTaskID: taskID,
+						usage:              map[string]NativeUsage{},
 					}
 				}
 			}

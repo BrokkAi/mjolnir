@@ -599,7 +599,7 @@ func (r *DurableRelay) hasHeldClaudeTurn() bool {
 // hasHeldHarnessTurn is whether any harness has a successor turn held for
 // the prompt boundary.
 func (r *DurableRelay) hasHeldHarnessTurn() bool {
-	return r.kimiHeldNativeTurn != nil || r.hasHeldClaudeTurn()
+	return len(r.kimiHeldNativeTurns) > 0 || r.hasHeldClaudeTurn()
 }
 
 // promoteHeldHarnessTurn restores adapter order before queue promotion,
@@ -637,18 +637,23 @@ func (r *DurableRelay) promoteHeldHarnessTurn() error {
 	// queued work until the successor settles.
 	if r.harnessTurns == HarnessTurnPolicyKimiNative {
 		r.consumeKimiPromptTurn()
-		if held := r.kimiHeldNativeTurn; held != nil {
-			r.kimiHeldNativeTurn = nil
-			if err := r.applyKimiNativeTurn(held); err != nil {
+		held := r.kimiHeldNativeTurns
+		r.kimiHeldNativeTurns = nil
+		for index := range held {
+			// A notification successor already consumed its termination when
+			// it was queued.
+			if err := r.applyKimiNativeTurn(&held[index], held[index].Notification); err != nil {
 				return err
 			}
-			// A successor that already ended settled inside the apply.
-			r.kimiTaskSettledPending = false
-		} else {
-			// A task settled while the prompt ran and nothing covers the
-			// notification turn it promises: publish the gap at the boundary
-			// now that no prompt is in flight.
-			r.applyPendingKimiTaskSettle()
+		}
+		if len(r.kimiTaskSettlementsPending) > 0 && r.snapshot.HarnessTurn == nil {
+			// A task settled while the prompt ran and no successor covers the
+			// notification turn it promises: open the bounded gap now that no
+			// prompt is in flight.
+			r.armKimiTaskSettlementWindow()
+			if err := r.persistActivityTransition(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -715,24 +720,31 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 	for _, task := range tasks {
 		activeTaskIDs[task.TaskID] = struct{}{}
 	}
-	terminated := false
-	for id := range r.kimiActiveTaskIDs {
-		if _, active := activeTaskIDs[id]; !active {
-			terminated = true
-			break
+	// The monitor feeds native turns before the task level. A termination
+	// whose notification turn was already applied in this scan is answered,
+	// and counting it would arm a stale 60 s window.
+	answered := r.kimiNotificationTasksThisScan
+	r.kimiNotificationTasksThisScan = map[string]struct{}{}
+	var terminatedIDs []string
+	for _, id := range slices.Sorted(maps.Keys(r.kimiActiveTaskIDs)) {
+		if _, active := activeTaskIDs[id]; active {
+			continue
 		}
+		if _, done := answered[id]; done {
+			continue
+		}
+		terminatedIDs = append(terminatedIDs, id)
 	}
 	r.kimiActiveTaskIDs = activeTaskIDs
-	if terminated && r.harnessTurns == HarnessTurnPolicyKimiNative {
-		if r.snapshot.ActivePrompt != nil {
-			// The prompt owns the boundary. A held successor already covers
-			// the turn the termination promises; otherwise the prompt
-			// boundary applies the settle.
-			if r.kimiHeldNativeTurn == nil {
-				r.kimiTaskSettledPending = true
-			}
-		} else {
-			r.noteTaskSettled()
+	if len(terminatedIDs) > 0 && r.harnessTurns == HarnessTurnPolicyKimiNative {
+		for _, id := range terminatedIDs {
+			taskID := id
+			r.kimiTaskSettlementsPending = append(r.kimiTaskSettlementsPending, kimiTaskSettlement{taskID: &taskID})
+		}
+		if r.snapshot.ActivePrompt == nil && r.snapshot.HarnessTurn == nil {
+			// Nothing is running that could answer the terminations; open
+			// their bounded gap until the notification turns arrive.
+			r.armKimiTaskSettlementWindow()
 		}
 	}
 	r.kimiObservedTaskIDs = observedTaskIDs
@@ -1254,8 +1266,9 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	clear(r.kimiObservedTaskIDs)
 	clear(r.kimiObservedToolIDs)
 	r.kimiNativeTurn = nil
-	r.kimiHeldNativeTurn = nil
-	r.kimiTaskSettledPending = false
+	r.kimiHeldNativeTurns = nil
+	r.kimiTaskSettlementsPending = nil
+	clear(r.kimiNotificationTasksThisScan)
 	clear(r.kimiActiveTaskIDs)
 	clear(r.agentTerminalToolCalls)
 	r.foregroundTools.Clear()

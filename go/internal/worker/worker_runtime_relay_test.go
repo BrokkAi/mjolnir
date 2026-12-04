@@ -10811,6 +10811,17 @@ func kimiWirePromptTurn(turnID uint64, time int64) any {
 	}
 }
 
+// kimiWireStartedTurn is a turn opener that carries no origin, as
+// `turn.started` does.
+func kimiWireStartedTurn(turnID uint64, time int64) any {
+	return jsonvalue.Object{
+		{Key: "type", Value: "turn.started"},
+		{Key: "agentId", Value: "main"},
+		{Key: "turnId", Value: turnID},
+		{Key: "time", Value: time},
+	}
+}
+
 // kimiWireNotificationTurn is Kimi's own notification turn, which no ACP
 // prompt owns.
 func kimiWireNotificationTurn(turnID uint64, time int64) any {
@@ -10861,6 +10872,15 @@ func kimiNativeTestRelay(t *testing.T, root string) *DurableRelay {
 	return durable
 }
 
+// flushKimiStartupTurns releases the native turns a monitor buffers until
+// the relay records the opened session, exactly as the first non-startup
+// prepared event does.
+func flushKimiStartupTurns(t *testing.T, ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCell) {
+	t.Helper()
+	var event core.RuntimeEvent = core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
+}
+
 func kimiStartedOrdinals(events []core.RelayEvent) []uint64 {
 	var ordinals []uint64
 	for _, event := range events {
@@ -10889,6 +10909,7 @@ func TestKimiNativeWireTurnOpensAndSettlesTheRelayTurn(t *testing.T) {
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	guard := relay.Lock()
 	open := guard.OperationalState().HarnessTurn != nil
 	guard.Unlock()
@@ -10941,6 +10962,7 @@ func TestKimiNativeWireFailureSettlesWithTheErrorStopReason(t *testing.T) {
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
 	appendKimiRuntimeWire(t, wire, kimiWireTurnEnd(1, true, 1_100))
@@ -10966,6 +10988,7 @@ func TestKimiNativeWireReplacementBatchSettlesThenOpensInOrder(t *testing.T) {
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
 	starts := kimiStartedOrdinals(runtimeRelayLockedEvents(t, relay))
@@ -11075,6 +11098,58 @@ func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
 	}
 }
 
+func TestKimiNativeWireSplitStartedThenOriginIsHeld(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	durable := kimiNativeTestRelay(t, filepath.Join(temp, "relay"))
+	runtimeRelayTestsSubmit(t, durable, "wake-prompt", runtimeRelayTestsPrompt("wake"))
+	claimed, err := durable.ClaimPendingCommands(true)
+	runtimeRelayMust(t, err)
+	if len(claimed) != 1 {
+		t.Fatalf("claimed %d", len(claimed))
+	}
+	started := durable.OperationalState().ActivePrompt.StartedAtMs
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	noStart := func(what string) {
+		t.Helper()
+		guard := relay.Lock()
+		defer guard.Unlock()
+		if guard.OperationalState().HarnessTurn != nil || len(kimiStartedOrdinals(runtimeRelayEvents(t, guard.DurableRelay))) != 0 {
+			t.Fatalf("no harness turn may start: %s", what)
+		}
+	}
+	// The turn is announced first with no origin (normal ownership).
+	appendKimiRuntimeWire(t, wire, kimiWireStartedTurn(1, started))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	noStart("the plain opener")
+	// The notification `turn.prompt` for the same identity upgrades the
+	// split announcement; it must be held, not left prompt-owned.
+	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, started))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	noStart("the upgraded opener")
+	var event core.RuntimeEvent = core.RuntimeEventPromptFinished{RequestID: "wake-prompt", StopReason: "end_turn"}
+	runtimeRelayMust(t, prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
+	_, err = recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event)
+	runtimeRelayMust(t, err)
+	guard := relay.Lock()
+	defer guard.Unlock()
+	if guard.OperationalState().HarnessTurn == nil {
+		t.Fatal("the split notification turn opens after the boundary")
+	}
+	events := runtimeRelayEvents(t, guard.DurableRelay)
+	completed := kimiCompletedOrdinal(t, events, "wake-prompt")
+	starts := kimiStartedOrdinals(events)
+	if len(starts) == 0 {
+		t.Fatal("the held successor started")
+	}
+	if !(starts[len(starts)-1] > completed) {
+		t.Fatalf("started %v, completed %d", starts, completed)
+	}
+}
+
 func TestKimiNativeFirstScanHoldsAnAlreadyOpenNotificationTurn(t *testing.T) {
 	temp := t.TempDir()
 	home, wire := kimiWireRuntimeFixture(t, temp)
@@ -11140,6 +11215,7 @@ func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	guard := relay.Lock()
 	commands := len(guard.OperationalState().BackgroundCommands)
 	guard.Unlock()

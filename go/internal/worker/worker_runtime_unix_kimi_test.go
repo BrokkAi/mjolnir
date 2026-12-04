@@ -1,0 +1,257 @@
+// Port of the tests in mj-worker/src/worker_runtime/unix/kimi.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+const kimiMonitorTestSession = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+
+type kimiMonitorFixture struct {
+	temp string
+	home string
+	wire string
+}
+
+func kimiMonitorTestFixture(t *testing.T, wire string) kimiMonitorFixture {
+	t.Helper()
+	temp := t.TempDir()
+	home := filepath.Join(temp, "kimi")
+	session := filepath.Join(home, "sessions/workspace", kimiMonitorTestSession)
+	wirePath := filepath.Join(session, "agents/main/wire.jsonl")
+	if err := os.MkdirAll(filepath.Dir(wirePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(session, "state.json"), []byte(fmt.Sprintf(`{"id":%q}`, kimiMonitorTestSession)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := fmt.Sprintf("{\"sessionId\":%q,\"sessionDir\":%q}\n", kimiMonitorTestSession, session)
+	if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(index), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wirePath, []byte(wire), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return kimiMonitorFixture{temp: temp, home: home, wire: wirePath}
+}
+
+func kimiMonitorAppend(t *testing.T, wire string, records ...string) {
+	t.Helper()
+	file, err := os.OpenFile(wire, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, record := range records {
+		if _, err := file.WriteString(record + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func kimiMonitorPromptTurn(id uint64, time int64) string {
+	return fmt.Sprintf(`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_%d","turnId":%d,"trigger":"normal","time":%d}`, id, id, time)
+}
+
+func kimiMonitorNotificationTurn(id uint64, time int64) string {
+	return fmt.Sprintf(`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":%d,"trigger":"notify","time":%d}`, id, time)
+}
+
+func kimiMonitorTurnEnded(id uint64, time int64) string {
+	return fmt.Sprintf(`{"type":"turn.ended","agentId":"main","turnId":%d,"reason":"completed","time":%d}`, id, time)
+}
+
+func kimiMonitorTurnFailed(id uint64, time int64, message string) string {
+	return fmt.Sprintf(`{"type":"turn.ended","agentId":"main","turnId":%d,"reason":"failed","error":{"message":%q},"time":%d}`, id, message, time)
+}
+
+func kimiMonitorTurnUsage(time int64, input, output uint64) string {
+	return fmt.Sprintf(`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":%d,"output":%d,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":%d}`, input, output, time)
+}
+
+func kimiMonitorPromptCommand(text string) core.RelayCommand {
+	return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText(text)}}
+}
+
+func kimiMonitorEventCount(t *testing.T, relay *RelayCell, predicate func(core.RelayObservation) bool) int {
+	t.Helper()
+	guard := relay.Lock()
+	defer guard.Unlock()
+	events, err := guard.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range events {
+		if predicate(event.Observation) {
+			count++
+		}
+	}
+	return count
+}
+
+func kimiMonitorIsStarted(observation core.RelayObservation) bool {
+	_, ok := observation.(core.RelayObservationHarnessTurnStarted)
+	return ok
+}
+
+func kimiMonitorHarnessTurnOpen(relay *RelayCell) bool {
+	guard := relay.Lock()
+	defer guard.Unlock()
+	return guard.OperationalState().HarnessTurn != nil
+}
+
+func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, kimiMonitorNotificationTurn(1, 1_000)+"\n")
+	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	if _, err := durable.RecordObservation(rtAgentInitialized(nil)); err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+
+	// The monitor attaches while the relay is still setting the session up.
+	var started core.RuntimeEvent = core.RuntimeEventSessionStarted{NativeSessionID: kimiMonitorTestSession}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
+		t.Fatal(err)
+	}
+	if monitor.startupTurns == nil || len(*monitor.startupTurns) != 1 {
+		t.Fatalf("the startup scan captured the notification opener: %v", monitor.startupTurns)
+	}
+	if got := kimiMonitorEventCount(t, relay, kimiMonitorIsStarted); got != 0 {
+		t.Fatalf("a batch fed during session setup must not be drained by a refused admission: %d", got)
+	}
+	if kimiMonitorHarnessTurnOpen(relay) {
+		t.Fatal("no turn is open during setup")
+	}
+
+	// The coordinator records the event (SessionOpened), then prepares
+	// readiness; the held opener must be open before queued work can run.
+	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, started); err != nil {
+		t.Fatal(err)
+	}
+	var configured core.RuntimeEvent = core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &configured); err != nil {
+		t.Fatal(err)
+	}
+	if monitor.startupTurns != nil {
+		t.Fatal("the readiness event flushed the startup batch")
+	}
+	if got := kimiMonitorEventCount(t, relay, kimiMonitorIsStarted); got != 1 {
+		t.Fatalf("starts %d", got)
+	}
+	if !kimiMonitorHarnessTurnOpen(relay) {
+		t.Fatal("the startup notification turn is open")
+	}
+	// A prompt submitted after the flush cannot become the active prompt:
+	// the startup notification turn already owns the boundary.
+	guard := relay.Lock()
+	submitRelay(guard.DurableRelay, "startup-prompt", kimiMonitorPromptCommand("startup"))
+	claimed, err := guard.ClaimPendingCommands(true)
+	guard.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 0 {
+		t.Fatal("the startup notification turn holds the queued prompt")
+	}
+
+	kimiMonitorAppend(t, fixture.wire, kimiMonitorTurnEnded(1, 1_010))
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	guard = relay.Lock()
+	claimed, err = guard.ClaimPendingCommands(true)
+	guard.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 1 || claimed[0].CommandID != "startup-prompt" {
+		t.Fatalf("claimed %#v", claimed)
+	}
+}
+
+func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	if _, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}); err != nil {
+		t.Fatal(err)
+	}
+	submitRelay(durable, "boundary-prompt", kimiMonitorPromptCommand("work"))
+	claimed, err := durable.ClaimPendingCommands(true)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claimed %d, %v", len(claimed), err)
+	}
+	started := durable.OperationalState().ActivePrompt.StartedAtMs
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
+		t.Fatal(err)
+	}
+
+	// The boundary scan ends the prompt's turn and opens (and ends) Kimi's
+	// notification successor in the same append. Its different usage and
+	// failure must not become the prompt's.
+	kimiMonitorAppend(t, fixture.wire,
+		kimiMonitorPromptTurn(1, started+1),
+		kimiMonitorTurnUsage(started+2, 10, 2),
+		kimiMonitorTurnFailed(1, started+3, "prompt provider failure"),
+		kimiMonitorNotificationTurn(2, started+4),
+		kimiMonitorTurnUsage(started+5, 700, 70),
+		kimiMonitorTurnFailed(2, started+6, "successor provider failure"))
+	var event core.RuntimeEvent = core.RuntimeEventPromptFinished{RequestID: "boundary-prompt", StopReason: "end_turn"}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &event); err != nil {
+		t.Fatal(err)
+	}
+	finished, ok := event.(core.RuntimeEventPromptFinished)
+	if !ok {
+		t.Fatal("prepare must keep the prompt event")
+	}
+	if finished.StopReason != "error" {
+		t.Fatalf("stop reason %q", finished.StopReason)
+	}
+	if finished.Usage == nil || finished.Usage.OutputTokens != 2 {
+		t.Fatalf("usage %#v", finished.Usage)
+	}
+	if finished.Diagnostic == nil || finished.Diagnostic.Message != "prompt provider failure" {
+		t.Fatalf("diagnostic %#v", finished.Diagnostic)
+	}
+
+	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event); err != nil {
+		t.Fatal(err)
+	}
+	if got := kimiMonitorEventCount(t, relay, func(observation core.RelayObservation) bool {
+		completed, ok := observation.(core.RelayObservationCommandCompleted)
+		if !ok {
+			return false
+		}
+		outcome, ok := completed.Outcome.(core.RelayCommandOutcomePrompt)
+		return ok && outcome.Usage != nil && outcome.Diagnostic != nil &&
+			outcome.Usage.OutputTokens == 2 && outcome.Diagnostic.Message == "prompt provider failure"
+	}); got == 0 {
+		t.Fatal("the completion carries the prompt's own usage and failure")
+	}
+}
