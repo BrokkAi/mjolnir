@@ -127,6 +127,62 @@ func mailboxTestEnqueue(t *testing.T, connection Queryer, sessionID, key string)
 	}
 }
 
+func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "store.sqlite3")
+	record := session("child", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	for _, key := range []string{"pending-in-seed", "delivered-in-seed", "after-seed", "failed"} {
+		mailboxTestEnqueue(t, connection, record.ID, key)
+		if err := markMailboxEventAcceptedWith(connection, key, "receipt", 42); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure='terminal' WHERE event_key='failed'")
+	retained := map[string]struct{}{"pending-in-seed": {}, "delivered-in-seed": {}}
+	if err := reofferMirrorMailboxEventsWith(connection, record.ID, retained); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []struct {
+		key      string
+		accepted bool
+	}{
+		{"pending-in-seed", true},
+		{"delivered-in-seed", true},
+		{"after-seed", false},
+		{"failed", true},
+	} {
+		var acceptedAt, commandID *string
+		var ordinal *uint64
+		if err := connection.QueryRow("SELECT accepted_at, accepted_command_id, accepted_ordinal FROM mailbox_outbox WHERE event_key=?1", expected.key).
+			Scan(&acceptedAt, &commandID, &ordinal); err != nil {
+			t.Fatal(err)
+		}
+		if (acceptedAt != nil) != expected.accepted {
+			t.Fatalf("%s: accepted_at set = %v, want %v", expected.key, acceptedAt != nil, expected.accepted)
+		}
+		if (commandID != nil) != expected.accepted {
+			t.Fatalf("%s: accepted_command_id set = %v, want %v", expected.key, commandID != nil, expected.accepted)
+		}
+		if (ordinal != nil) != expected.accepted {
+			t.Fatalf("%s: accepted_ordinal set = %v, want %v", expected.key, ordinal != nil, expected.accepted)
+		}
+	}
+	if err := markMailboxEventAcceptedWith(connection, "after-seed", "new-receipt", 43); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, connection, record.ID, "after-seed"); state != (MailboxDeliveryStateAccepted{Value: 43}) {
+		t.Fatalf("state after the new receipt: %#v", state)
+	}
+}
+
 func mailboxTestEnqueueQuestion(t *testing.T, connection Queryer, parent, child, key string) {
 	t.Helper()
 	event := core.MailboxEvent{

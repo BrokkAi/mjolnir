@@ -301,6 +301,51 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 		})
 }
 
+// ReofferMirrorMailboxEvents re-offers receipts absent from the mailbox
+// captured in a mirror seed. Terminal failures are not receipts and must
+// remain terminal.
+func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox) error {
+	retained := map[string]struct{}{}
+	for index := range mailbox.PendingEvents {
+		retained[mailbox.PendingEvents[index].Key] = struct{}{}
+	}
+	for key := range mailbox.DeliveredEventKeys {
+		retained[key] = struct{}{}
+	}
+	_, err := submitDatabaseWrite("re-offer mirror mailbox", func(connection *Connection) (struct{}, error) {
+		return struct{}{}, reofferMirrorMailboxEventsWith(connection, sessionID, retained)
+	})
+	return err
+}
+
+func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	keys, err := valuesQueryMap(tx, `SELECT event_key FROM mailbox_outbox WHERE target_session_id=?1
+             AND accepted_at IS NOT NULL AND failure IS NULL`, []any{sessionID},
+		func(rows *sql.Rows) (string, error) {
+			var key string
+			err := rows.Scan(&key)
+			return key, err
+		})
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if _, kept := retained[key]; kept {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL,
+             accepted_ordinal=NULL WHERE event_key=?1`, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func MailboxEventExists(eventKey string) (bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
