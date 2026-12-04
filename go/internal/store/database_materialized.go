@@ -57,26 +57,34 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 		return nil, err
 	}
 	defer tx.Rollback()
-	bodies, err := valuesQueryMap(tx,
-		"SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
-		[]any{sessionID, int64(accepted)}, func(rows *sql.Rows) (string, error) {
-			var body string
-			err := rows.Scan(&body)
-			return body, err
-		})
-	if err != nil {
-		return nil, err
-	}
-	keys := []string{}
-	for _, text := range bodies {
-		body, err := core.DecodeTranscriptBody([]byte(text))
+	keysFor := func(ordinal uint64) ([]string, error) {
+		bodies, err := valuesQueryMap(tx,
+			"SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
+			[]any{sessionID, int64(ordinal)}, func(rows *sql.Rows) (string, error) {
+				var body string
+				err := rows.Scan(&body)
+				return body, err
+			})
 		if err != nil {
 			return nil, err
 		}
-		if message, ok := body.(core.TranscriptBodyMessage); ok && message.Event != nil {
-			keys = append(keys, message.Event.Key)
+		keys := []string{}
+		for _, text := range bodies {
+			body, err := core.DecodeTranscriptBody([]byte(text))
+			if err != nil {
+				return nil, err
+			}
+			if message, ok := body.(core.TranscriptBodyMessage); ok && message.Event != nil {
+				keys = append(keys, message.Event.Key)
+			}
 		}
+		return keys, nil
 	}
+	first, err := keysFor(accepted)
+	if err != nil {
+		return nil, err
+	}
+	keyBatches := [][]string{first}
 	turnBodies, err := valuesQueryMap(tx,
 		"SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal<?2 ORDER BY completed_ordinal DESC",
 		[]any{sessionID, int64(wake.CompletedOrdinal)}, func(rows *sql.Rows) (string, error) {
@@ -109,6 +117,13 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 			}
 			if !hasOutput {
 				if unansweredOutcome(&turn) {
+					if turn.AcceptedOrdinal != nil {
+						keys, err := keysFor(*turn.AcceptedOrdinal)
+						if err != nil {
+							return nil, err
+						}
+						keyBatches = append(keyBatches, keys)
+					}
 					continue
 				}
 				break
@@ -126,9 +141,25 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 		if !spanPresent {
 			break
 		}
-		return &UnansweredWakeReport{Turn: &turn, MessageKeys: keys}, nil
+		return &UnansweredWakeReport{Turn: &turn, MessageKeys: orderedMessageKeys(keyBatches)}, nil
 	}
-	return &UnansweredWakeReport{Turn: nil, MessageKeys: keys}, nil
+	return &UnansweredWakeReport{Turn: nil, MessageKeys: orderedMessageKeys(keyBatches)}, nil
+}
+
+// orderedMessageKeys is the batches' keys, oldest batch first, each key
+// once.
+func orderedMessageKeys(batches [][]string) []string {
+	seen := map[string]struct{}{}
+	keys := []string{}
+	for index := len(batches) - 1; index >= 0; index-- {
+		for _, key := range batches[index] {
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
 }
 
 // LoadMaterializedSession loads a session's whole projection, transcript and

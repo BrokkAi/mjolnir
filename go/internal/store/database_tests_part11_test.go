@@ -1441,6 +1441,23 @@ func unansweredWakeTurn(id string, accepted, start, end uint64, reason string) c
 	}
 }
 
+// unansweredWakeMessage is a parent's wake message at position.
+func unansweredWakeMessage(key string, position uint64, text string) core.TranscriptMutation {
+	return core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+		StableID:        "message:" + key,
+		Position:        position,
+		CreatedAtMs:     int64(position),
+		LastChangedAtMs: int64(position),
+		Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
+			Key:         key,
+			Source:      "parent",
+			Wake:        true,
+			CreatedAtMs: position,
+			Body:        core.MailboxEventBodyParentMessage{Text: text},
+		}},
+	}}
+}
+
 // Hard-won: #1705: an unanswered mailbox wake replaced the child's earlier report.
 func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T) {
 	directory := t.TempDir()
@@ -1519,6 +1536,8 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 		case 9:
 			ordinaryCopy := ordinary
 			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &ordinaryCopy}
+		case 10:
+			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{unansweredWakeMessage("parent-3", 10, "third")}}
 		case 12:
 			laterCopy := laterWake
 			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &laterCopy}
@@ -1530,6 +1549,24 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 		t.Fatalf("found %+v", found)
 	}
 	dtEqual(t, found.Turn.CommandID, ordinary.CommandID, "an ordinary failed input remains the real turn")
+	nextWake := unansweredWakeTurn("mailbox-wake-next-12345", 13, 14, 15, core.PromptUnansweredStopReason)
+	for ordinal := uint64(13); ordinal <= 15; ordinal++ {
+		var mutation core.MaterializedSessionMutation
+		switch ordinal {
+		case 13:
+			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{unansweredWakeMessage("parent-4", 13, "fourth")}}
+		case 15:
+			nextCopy := nextWake
+			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &nextCopy}
+		}
+		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+	}
+	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &nextWake))
+	if found == nil || found.Turn == nil {
+		t.Fatalf("found %+v", found)
+	}
+	dtEqual(t, found.Turn.CommandID, ordinary.CommandID)
+	dtEqual(t, found.MessageKeys, []string{"parent-3", "parent-4"})
 	connection := dtRaw(t, database)
 	_, err := connection.Exec("DELETE FROM materialized_transcript_items WHERE session_id=?1 AND position=8", "session-1")
 	dtOK(t, err)
