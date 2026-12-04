@@ -1308,29 +1308,40 @@ impl DurableRelay {
         } else {
             command
         };
-        if let Some(handled) = self.snapshot.handled_commands.get(command_id) {
-            let accepted_ordinal = {
-                let live_command = self.snapshot.dispatches.get(command_id).map(|d| &d.command);
-                if !handled.matches_command(live_command, &command)? {
-                    return Ok(Err(relay_protocol_error(
-                        RelayErrorCode::InvalidRequest,
-                        "command ID was already used for a different command",
-                        false,
-                        None,
-                    )));
-                }
-                handled.accepted_ordinal
-            };
-            // A journal append can succeed before snapshot persistence reports
-            // an error. Retrying the durable command must resume any remaining
-            // relay-local transition instead of merely echoing its first ACK.
-            if command.is_relay_local() || self.is_relay_local_interrupt(command_id) {
-                self.finish_relay_local_command(command_id)?;
-            }
-            return Ok(Ok(RelayResponsePayload::Accepted {
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, SubmitResult, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::Submit {
                 command_id: command_id.to_owned(),
-                ordinal: accepted_ordinal,
-            }));
+                command: command.clone(),
+            },
+        );
+        let Some(DispatchEffect::Reply(result)) = effects.pop() else {
+            unreachable!("submit decision must reply");
+        };
+        match result? {
+            SubmitResult::Conflict => {
+                return Ok(Err(relay_protocol_error(
+                    RelayErrorCode::InvalidRequest,
+                    "command ID was already used for a different command",
+                    false,
+                    None,
+                )));
+            }
+            SubmitResult::Duplicate(accepted_ordinal) => {
+                // Resume relay-local work if a previous commit reported an error.
+                if command.is_relay_local() || self.is_relay_local_interrupt(command_id) {
+                    self.finish_relay_local_command(command_id)?;
+                }
+                return Ok(Ok(RelayResponsePayload::Accepted {
+                    command_id: command_id.to_owned(),
+                    ordinal: accepted_ordinal,
+                }));
+            }
+            SubmitResult::New => {}
         }
         if let RelayCommand::DeliverMailboxEvent { event } = &command
             && (self
