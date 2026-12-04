@@ -1432,4 +1432,59 @@ func TestGoogleActiveAccountHoldsStandbyAcrossTiersWhenReserved(t *testing.T) {
 	if pacingCandidates[0].ProfileID != "dsh" {
 		t.Fatalf("weekly-runway Tier 4 on agy-1 (25%% left) must spill to paid instead of opening agy-2: %v", scheduledIDs(pacingCandidates))
 	}
+
+	// Paid spill attribution must blame active agy-1, never a standby
+	// Google sub with a lower margin.
+	standbyLower := scheduledSub("agy-2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(1, reset, schedulerText("gemini,!argon"))}, nil, false)
+	standbyLower.CacheIdentity = schedulerText("id-agy-2")
+	agy1HotAgain := scheduledSub("agy-1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+		[]client.QuotaWindow{scopedWeekWindow(25, reset, schedulerText("gemini,!argon"))}, nil, false)
+	agy1HotAgain.CacheIdentity = schedulerText("id-agy-1")
+	spillCandidates := []*ScheduledCandidate{
+		agy1HotAgain,
+		standbyLower,
+		{
+			ProfileID:         "dsh",
+			Harness:           core.HarnessKindDsh,
+			Model:             "gemini-4-neon",
+			Quota:             CandidateQuota{Kind: CandidateQuotaUsagePriced},
+			MayConsumeCredits: true,
+		},
+	}
+	spillDecision := OrderScheduledCandidatesByDrawWithDecision(&spillCandidates, []float64{0.5, 0.5}, &pacingCtx)
+	if spillDecision == nil {
+		t.Fatal("decision")
+	}
+	if spillCandidates[0].ProfileID != "dsh" {
+		t.Fatalf("spill %v", scheduledIDs(spillCandidates))
+	}
+	if spillDecision.BindingProfile == nil || *spillDecision.BindingProfile != "agy-1" {
+		t.Fatalf("paid spill must report the active Google sub, not a standby sub: %v", spillDecision.BindingProfile)
+	}
+
+	// Across a daemon restart (`active_google_profile == None`), the active
+	// Google subscription is reconstructed from durable recent placements
+	// even when another subscription has a lower quota reading.
+	restartTelemetry := QuotaTelemetrySnapshot{RecentPlacements: map[string][]RecentPlacement{
+		"agy-2": {{Category: "reviewer", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now - 120}},
+		"agy-1": {{Category: "reviewer", Model: schedulerText("gemini-4-neon"), CreatedAtEpochSeconds: now - 600}},
+	}}
+	restartCtx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("reviewer"),
+		Telemetry:    &restartTelemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	restartCandidates := []*ScheduledCandidate{
+		scheduledSub("agy-1", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(40, reset, schedulerText("gemini,!argon"))}, nil, false),
+		scheduledSub("agy-2", core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(80, reset, schedulerText("gemini,!argon"))}, nil, false),
+	}
+	OrderScheduledCandidatesByDraw(&restartCandidates, []float64{0.5}, &restartCtx)
+	if restartCandidates[0].ProfileID != "agy-2" {
+		t.Fatalf("post-restart draw must reconstruct the most recently placed Google sub: %v", scheduledIDs(restartCandidates))
+	}
 }

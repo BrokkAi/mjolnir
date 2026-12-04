@@ -456,6 +456,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			exhausted++
 		}
 	}
+	scored, standby := collapseGooglePools(scored, ctx)
 	// The failing window with the least margin among the unsafe
 	// subscriptions; the first minimum wins, as Iterator::min_by keeps it.
 	type profileFailure struct {
@@ -476,7 +477,6 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			spillBinding = &candidate
 		}
 	}
-	scored, standby := collapseGooglePools(scored, ctx)
 	type keyedPool struct {
 		key  float64
 		pool scoredPool[T]
@@ -1418,14 +1418,37 @@ func collapseGoogleGroup[T ScheduledCandidateRef](group []scoredPool[T], ctx *Sc
 		accounts[index] = googleAccountKey(pool.item.AsScheduledCandidate().ProfileID, reserves)
 	}
 
-	// Follow the store-latched active Google account while it remains in
-	// this group (resolving through the current reserve plan so refreshes
-	// never drift keys); otherwise fall back to the most-drained account.
+	// 1. Follow the in-memory store-latched active Google account while it
+	//    remains in this group (resolving through the current reserve plan
+	//    so refreshes never drift keys).
+	// 2. Across a daemon restart (when ActiveGoogleProfile is unset),
+	//    reconstruct the active account from the most recent durable
+	//    placement in Telemetry.RecentPlacements (rebuilt from SQLite on
+	//    startup).
+	// 3. Otherwise fall back to the most-drained account.
 	activeAccount := ""
 	latched := false
 	if profileID := ctx.Telemetry.ActiveGoogleProfile; profileID != nil {
 		if active := googleAccountKey(*profileID, reserves); slices.Contains(accounts, active) {
 			activeAccount, latched = active, true
+		}
+	}
+	if !latched {
+		// Iterator::max_by keeps the last maximum: latest placement first,
+		// then the smallest account key.
+		var bestTs int64
+		for index, pool := range group {
+			placements := ctx.Telemetry.RecentPlacements[pool.item.AsScheduledCandidate().ProfileID]
+			if len(placements) == 0 {
+				continue
+			}
+			latest := placements[0].CreatedAtEpochSeconds
+			for _, placement := range placements[1:] {
+				latest = max(latest, placement.CreatedAtEpochSeconds)
+			}
+			if !latched || cmp.Or(cmp.Compare(latest, bestTs), strings.Compare(activeAccount, accounts[index])) >= 0 {
+				bestTs, activeAccount, latched = latest, accounts[index], true
+			}
 		}
 	}
 	if !latched {
