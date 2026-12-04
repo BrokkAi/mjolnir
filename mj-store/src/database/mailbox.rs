@@ -94,26 +94,49 @@ pub(super) fn clear_mailbox_with(
             params![session_id, ordinal],
         )?;
         github_watch::clear_github_subscriptions_with(connection, session_id, ordinal)?;
-        connection.execute(
-            "UPDATE mailbox_delivery_state SET discarded_reason=?2
-             WHERE session_id=?1 AND carrier_command_id IS NULL
-               AND explicitly_acknowledged=0 AND discarded_reason IS NULL",
-            params![session_id, MAILBOX_CLEARED_REASON],
-        )?;
-        let candidates = {
-            let mut statement = connection.prepare("SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL UNION ALL SELECT o.event_key, 1, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason FROM mailbox_delivery_attempts a JOIN mailbox_outbox o ON o.event_key=a.event_key WHERE o.target_session_id=?1 AND a.uncertain_reason IS NOT NULL AND o.accepted_at IS NOT NULL")?;
+        let projection = {
+            let mut statement = connection.prepare("SELECT event_key, carrier_command_id IS NOT NULL, explicitly_acknowledged FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL")?;
             let rows = statement.query_map([session_id], |row| {
-                Ok((row.get::<_, String>(0)?, outbox_row(row, 1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for (key, row) in candidates {
+        let discard_keys: Vec<_> = projection
+            .into_iter()
+            .filter_map(|(key, carrier, acknowledged)| {
+                mj_core::mailbox::delivery_machine::clear_discards(carrier, acknowledged)
+                    .then_some(key)
+            })
+            .collect();
+        if !discard_keys.is_empty() {
+            connection.execute("UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?3))", params![session_id, MAILBOX_CLEARED_REASON, serde_json::to_string(&discard_keys)?])?;
+        }
+        let candidates = {
+            let mut statement = connection.prepare("SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.carrier_command_id IS NOT NULL, COALESCE(d.explicitly_acknowledged,0) FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL UNION ALL SELECT o.event_key, 1, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.carrier_command_id IS NOT NULL, COALESCE(d.explicitly_acknowledged,0) FROM mailbox_delivery_attempts a JOIN mailbox_outbox o ON o.event_key=a.event_key LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key WHERE o.target_session_id=?1 AND a.uncertain_reason IS NOT NULL AND o.accepted_at IS NOT NULL")?;
+            let rows = statement.query_map([session_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    outbox_row(row, 1)?,
+                    row.get::<_, bool>(8)?,
+                    row.get::<_, bool>(9)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (key, row, carrier_present, explicitly_acknowledged) in candidates {
             write_row_decision(
                 connection,
                 &key,
                 mj_core::mailbox::delivery_machine::apply_row(
                     &row,
-                    mj_core::mailbox::delivery_machine::RowEvent::Clear,
+                    mj_core::mailbox::delivery_machine::RowEvent::Clear {
+                        carrier_present,
+                        explicitly_acknowledged,
+                    },
                 ),
             )?;
         }
@@ -1024,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn final_refusal_with_an_outstanding_attempt_is_uncertain() {
+    fn final_refusal_distinguishes_worker_answer_from_daemon_finality() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("store.sqlite3");
         let session = super::super::tests::session("child", "project");
@@ -1051,23 +1074,41 @@ mod tests {
             .unwrap();
             let (state, reason) =
                 mailbox_delivery_state_and_uncertainty_with(&tx, &session.id, key).unwrap();
-            assert_eq!(state, MailboxDeliveryState::Pending);
-            assert_eq!(reason.as_deref(), Some("worker refused"));
-            apply_row_event(
-                &tx,
-                key,
-                mj_core::mailbox::delivery_machine::RowEvent::Accepted {
-                    command_id: "command".into(),
-                    ordinal: 1,
-                    attempt_id: "attempt".into(),
-                },
-            )
-            .unwrap();
-            assert_eq!(
-                mailbox_delivery_state_with(&tx, &session.id, key).unwrap(),
-                MailboxDeliveryState::Accepted(1)
-            );
+            if refusal_attempt.is_some() {
+                assert_eq!(state, MailboxDeliveryState::Failed("worker refused".into()));
+                assert_eq!(reason, None);
+            } else {
+                assert_eq!(state, MailboxDeliveryState::Pending);
+                assert_eq!(reason.as_deref(), Some("worker refused"));
+                apply_row_event(
+                    &tx,
+                    key,
+                    mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+                        command_id: "command".into(),
+                        ordinal: 1,
+                        attempt_id: "attempt".into(),
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    mailbox_delivery_state_with(&tx, &session.id, key).unwrap(),
+                    MailboxDeliveryState::Accepted(1)
+                );
+            }
             tx.commit().unwrap();
+            if refusal_attempt.is_some() {
+                reoffer_mirror_mailbox_events_with(
+                    &mut connection,
+                    &session.id,
+                    &Default::default(),
+                    0,
+                )
+                .unwrap();
+                assert_eq!(
+                    mailbox_delivery_state_with(&connection, &session.id, key).unwrap(),
+                    MailboxDeliveryState::Failed("worker refused".into())
+                );
+            }
         }
     }
 
@@ -1088,7 +1129,7 @@ mod tests {
             "uncertain",
             mj_core::mailbox::delivery_machine::RowEvent::Failed {
                 reason: "worker refused".into(),
-                attempt_id: Some("attempt".into()),
+                attempt_id: None,
             },
         )
         .unwrap();
@@ -1114,6 +1155,50 @@ mod tests {
             MailboxDeliveryState::Discarded
         );
         tx.commit().unwrap();
+    }
+
+    #[test]
+    fn clear_preserves_uncertain_mail_consumed_in_projection() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let session = super::super::tests::session("child", "project");
+        save_session_to(&path, &session).unwrap();
+        let mut connection = open(&path).unwrap();
+        for (key, carrier, acknowledged) in [
+            ("carrier", Some("carrier-command"), false),
+            ("ack", None, true),
+            ("pending", None, false),
+        ] {
+            enqueue(&connection, &session.id, key);
+            assert!(begin_mailbox_attempt_with(&connection, key, "command", "attempt").unwrap());
+            apply_row_event(
+                &connection,
+                key,
+                mj_core::mailbox::delivery_machine::RowEvent::Failed {
+                    reason: "unavailable".into(),
+                    attempt_id: None,
+                },
+            )
+            .unwrap();
+            connection.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,explicitly_acknowledged,updated_at_ms) VALUES (?1,?2,?3,?4,1)", params![session.id, key, carrier, acknowledged]).unwrap();
+        }
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        clear_mailbox_with(&tx, &session.id, 1).unwrap();
+        tx.commit().unwrap();
+        for key in ["carrier", "ack"] {
+            let (state, reason) =
+                mailbox_delivery_state_and_uncertainty_with(&connection, &session.id, key).unwrap();
+            assert_eq!(state, MailboxDeliveryState::Pending);
+            assert_eq!(reason.as_deref(), Some("unavailable"));
+            let discarded: Option<String> = connection.query_row("SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", params![session.id, key], |r| r.get(0)).unwrap();
+            assert_eq!(discarded, None);
+        }
+        assert_eq!(
+            mailbox_delivery_state_with(&connection, &session.id, "pending").unwrap(),
+            MailboxDeliveryState::Discarded
+        );
     }
 
     #[test]
