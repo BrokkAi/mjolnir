@@ -54,7 +54,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - [x] (2026-12-04) End-to-end driver `tests/e2e/live_checkpoint_restore.py` passes real loss (restored onto local), retained volume (same-target recovery) and container-to-local Move. Fixes: per-repository preflight (32c618b12); valid relay IDs for recovery notices (e50d020e7); shared bare-destination settings for Move and Resume with a transcript notice (1b3b2dfcc, 2f965360c); debug-only 8 MiB daemon worker stack for the pre-existing deep debug poll frames (2f965360c).
 - [x] (2026-12-04) Merged origin/master (deafadf87). The live-sync relay protocol was renumbered to 104, since upstream shipped 103 for uncertain steering; the `session_mirrors` migration stays 172, after upstream's 171. Everything was revalidated on the merged tree, including all three end-to-end scenarios.
 - [x] (2026-12-04) Master CI red after the push of de2b1f5fc; fixed in e0e363e11, merged and pushed as 6bb3f4668 (CI 47277708689 and nightly 47277718132 dispatched). Causes: restart settlement started at ordinal 0 when idle and failed pending tools of completed turns (b9bd2dbf0); the controller tests' stand-in relay opened a second journal owner for `PrepareSync`; a store fixture still expected Lost although a recovery copy now means Error; two Unix-only helpers were dead code on Windows; `.cargo/config.toml` was missing from the daemon-image publish filter. Post-fix validation: projection 73, store ownership 5, controller checkpoint 88, daemon accepted_suspend 20 of 20 repeats, worker relay 471, worker_runtime 477, mailbox_hook 8, release-workflow node tests 23; clippy on worker, controller, store and transcript.
-- [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
+- [ ] Milestone 4 (in progress, started 2026-12-04). Switchover reconnaissance done (`.mj/agents/6d93bf8b5ecf7357bf33d2f313517047/m4-switchover-map.md`). Independent slices running in detached worktrees `.mj/wt-m4-*`: plain-directory generations (`plain`), removed-host and AWS-terminated classification (`loss`), server availability and container upgrade (`readers`), Git and bundle export with the shared mirror-to-archive function (`export`), SessionWiki (`wiki`), awaitable final sync (`final`). Remaining: the suspend and Move switchover, the resume notice with the seal, capture retirement and the floor raise to 173 in one landing.
 - [ ] Milestone 5: keep directory to S3 on EC2 through presigned URLs; spot interruption trigger.
 - [ ] Milestone 6: end-to-end scenarios.
 
@@ -328,6 +328,34 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: per AGENTS.md, after several review rounds with only P2 edge cases left, push the reviewed checkpoint and track the rest.
   Date/Author: 2026-12-04, plan author.
 
+- Decision (Milestone 4 structure, from the switchover reconnaissance `.mj/agents/6d93bf8b5ecf7357bf33d2f313517047/m4-switchover-map.md`): Milestone 4 lands as independent slices first, then the switchover, then retirement with the floor raise in one landing. The independent slices are plain-directory native-only generations; removed-host and AWS-terminated classification; server availability, container-upgrade admission and in-place container recovery; checkpoint Git export, bundle export and the provisioning network-Git helpers; SessionWiki discovery and transcripts; and an awaitable final live sync. The switchover slice then makes suspend (including automatic close and parking, which share its path) and cross-target Move take a final sync instead of the latched capture. The last landing removes capture-only code and raises the floor to 173 together with the first mirror-only suspend.
+  Rationale: the single latched-capture call site (`lifecycle.rs` around line 1546) also serves Restart, session handoff, automatic close and recovery, and the checkpoint barrier doubles as the idle workspace lease for worker replacement, container upgrade, sub-agent parking, child closure and a server API. Deleting the quiesced path wholesale would break those, so retirement waits until every caller is switched or deliberately kept.
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: the final live sync is an awaitable request to the existing sync owner, not a second capture path. `SessionManagerControl::final_live_sync(session_id, trigger) -> Result<FinalSyncReceipt { generation, worker_fields_ordinal, published_at_ms }>` runs through the session actor's slot and `live_sync_run.rs`. The satisfying run must start after the request (an in-flight periodic run is awaited, never aborted, and later ordinary triggers can't displace the final trigger). In a final run, a repository-provider error fails the sync, an old worker fails clearly, publication waits until the daemon's projection has applied the worker's journal through S, a Stale outcome is an error, and a cleanup failure after the row commits still returns the receipt.
+  Rationale: the reconnaissance found no awaitable request; `schedule_live_sync` is fire-and-forget, coalesces into whatever run is in flight, and turns provider errors into an empty repository list. A final generation that predates the stop, covers fewer repositories or lacks projected events would lose work at teardown.
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: the old-worker upgrade keeps today's position in suspend, after cancelling the active turn and before requesting stop (`lifecycle.rs` around lines 1340–1370). The plan's earlier wording ("stop processes, then upgrade") is superseded.
+  Rationale: reordering would need proof that a stopped worker can still be idly reserved and replaced; keeping the existing order reuses a tested path, and the replacement worker supports `PrepareSync`.
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: retirement keeps every non-capture use of the checkpoint barrier (the idle workspace lease in `checkpoint/workspace_lease.rs` and its worker, relay, journal and protocol backing) and the worker protocol variants that old workers and persisted replay need. It removes capture-only prestage and packing once no caller remains, and `install_rsync_plan` (`mj-targets/src/targets/bootstrap.rs` around line 409), which has no production caller. Restart, session handoff and history-only layouts switch to a final sync plus mirror restore when the restore side can consume a synthesized archive for that layout; any caller that can't is reported before its capture code is removed.
+  Rationale: reconnaissance caller audit.
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: the resume notice "Restored from the live checkpoint taken at <published_at>; work after that time isn't included" is suppressed only when the restored generation is sealed: the store marks it in the same transaction that completes the suspend or Move teardown after that generation, and any later publication replaces the row and so the seal. The seal column is added in the breaking revision 173. A manifest trigger of `suspend` or `move` alone does not suppress the notice.
+  Rationale: a failed suspend that restarted the session, followed by failed periodic syncs, would leave a `suspend`-triggered generation that no longer covers the session's work (reconnaissance).
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: AWS instance state is queried only in the user-initiated Resume or Move classification, never from periodic target observation or retirement. A session whose EC2 instance terminated keeps an active stored state, so the dashboard won't offer Resume by itself; `mj resume <id> --target <other>` and `mj move` must still reach classification and proceed from the mirror. The dashboard offer for reclaimed Spot instances comes from Milestone 5's interruption watcher, which reports the notice to the daemon.
+  Rationale: background AWS polling would add credential, cost and rate-limit exposure to every daemon, and the user ruled classification only (verdict gap reported by the classification slice: `mj-daemon/src/daemon/verdicts.rs` around lines 355–370 return Active for an active stored state before recovery checks).
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: one controller function prepares a restorable archive from a mirror generation (canonical session from the store, repository templates, `synthesize_mirror_archive`), taking the sync-slot proof token so exclusion spans selection and reading. Resume, in-place container recovery, the stopped-session Git export and bundle export all call it.
+  Rationale: three slices independently needed the block in `resume.rs` around lines 2631–2652; copies would be the same interpretation in several places.
+  Date/Author: 2026-12-04, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
@@ -507,3 +535,5 @@ Revision note (2026-12-03, mail re-offer): re-offer is restricted to rows accept
 Revision note (2026-12-03, spot): recorded that Spot instance support exists upstream; local master must merge origin/master before pushing.
 
 Revision note (2026-12-04): recorded the post-landing CI breakage and its fix in Progress and Surprises, and widened the pre-landing suite list in Concrete Steps, because filters named after the feature missed regressions in neighbouring suites that share its code paths.
+
+Revision note (2026-12-04, Milestone 4 structure): recorded the slice structure, the final-sync contract, the unchanged upgrade position, what retirement keeps, the sealed-generation notice rule, the AWS query scope and the shared mirror-to-archive function, from the switchover reconnaissance and implementer findings.
