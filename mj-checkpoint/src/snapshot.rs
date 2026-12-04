@@ -2586,6 +2586,25 @@ pub fn capture_live_workspace_snapshot(
     origin_override: Option<String>,
     session_id: Option<&str>,
 ) -> Result<WorkspaceSnapshot> {
+    capture_live_workspace_snapshot_with_cutoff(
+        runner,
+        checkout,
+        pack_path,
+        origin_override,
+        session_id,
+        None,
+    )
+}
+
+/// Capture a live checkout with the same history boundary used by suspend.
+pub fn capture_live_workspace_snapshot_with_cutoff(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    pack_path: &Path,
+    origin_override: Option<String>,
+    session_id: Option<&str>,
+    cutoff: Option<Vec<String>>,
+) -> Result<WorkspaceSnapshot> {
     let capture = CaptureGit::new(runner);
     let runner: &dyn GitCommandRunner = &capture;
     let launch = session_id
@@ -2596,14 +2615,21 @@ pub fn capture_live_workspace_snapshot(
     let configured = config_values(runner, checkout, "remote.origin.url")?
         .into_iter()
         .next();
-    let origin = configured
-        .clone()
-        .or(origin_override)
-        .context("live capture requires an origin")?;
-    let remote = if configured.is_some() {
-        "origin".to_owned()
+    let history_cutoff = cutoff.is_some();
+    let origin = if history_cutoff {
+        None
     } else {
-        absolute_config_url(checkout, &origin)?
+        Some(
+            configured
+                .clone()
+                .or(origin_override)
+                .context("live capture requires an origin")?,
+        )
+    };
+    let remote = match &origin {
+        Some(_) if configured.is_some() => "origin".to_owned(),
+        Some(origin) => absolute_config_url(checkout, origin)?,
+        None => String::new(),
     };
     let cut = pin_workspace_cut(runner, checkout, &ownership)?;
     let refs = selected_refs(runner, checkout, &cut, &ownership)?;
@@ -2611,8 +2637,19 @@ pub fn capture_live_workspace_snapshot(
         .iter()
         .map(|entry| tracked_stash(runner, checkout, entry))
         .collect::<Result<Vec<_>>>()?;
-    let skip = shared_source_skip_refs(runner, checkout, &remote, &refs)?;
-    let exclusions = origin_exclusions(runner, checkout, &remote, &cut.refs, &skip, false)?;
+    let exclusions = if let Some(commits) = cutoff {
+        snapshot_exclusions(
+            runner,
+            checkout,
+            &remote,
+            &cut.refs,
+            &refs,
+            &ExclusionSource::Commits(commits),
+        )?
+    } else {
+        let skip = shared_source_skip_refs(runner, checkout, &remote, &refs)?;
+        origin_exclusions(runner, checkout, &remote, &cut.refs, &skip, false)?
+    };
     let mut notices: Vec<String> = exclusions.notice.clone().into_iter().collect();
     if exclusions.stale {
         notices
@@ -2703,10 +2740,14 @@ pub fn capture_live_workspace_snapshot(
     let pack = owned.as_ref().map(|path| path.to_path_buf());
     let metadata = WorkspaceSnapshotMetadata {
         object_format: git_text(runner, checkout, ["rev-parse", "--show-object-format"])?,
-        origin_url: Some(redact_snapshot_url(&origin)?),
+        origin_url: origin.as_deref().map(redact_snapshot_url).transpose()?,
         notices,
         head: cut.head.clone(),
-        branch_tracking: branch_tracking(runner, checkout, &refs, &cut)?,
+        branch_tracking: if history_cutoff {
+            Default::default()
+        } else {
+            branch_tracking(runner, checkout, &refs, &cut)?
+        },
         refs,
         stash,
         has_uncommitted_state: working.is_some() || skipped,
@@ -2717,7 +2758,7 @@ pub fn capture_live_workspace_snapshot(
         index_gitlinks: Vec::new(),
         remote_refs_stale: exclusions.stale,
         prerequisites,
-        history_cutoff: false,
+        history_cutoff,
     };
     if let Some(path) = &mut owned {
         path.disable_cleanup(true);
@@ -8423,6 +8464,45 @@ mod tests {
         assert_ne!(origin_check.status, 0);
         let later_check = run_git(&FileGit, &fresh, ["cat-file", "-e", &later], &[]).unwrap();
         assert_ne!(later_check.status, 0);
+
+        // Live capture obeys the same cutoff even if the agent added an origin.
+        let live = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &cutoff_checkout,
+            &r.temp.path().join("live-cutoff.pack"),
+            Some(origin_url),
+            None,
+            Some(vec![cutoff.clone()]),
+        )
+        .unwrap();
+        assert!(live.metadata.history_cutoff);
+        assert!(live.metadata.origin_url.is_none());
+        assert!(live.metadata.branch_tracking.is_empty());
+        let live_fresh = r.temp.path().join("live-cutoff-fresh");
+        fs::create_dir_all(&live_fresh).unwrap();
+        git(&live_fresh, &["init", "-b", "main"]);
+        git(&live_fresh, &["config", "user.name", "Test"]);
+        git(&live_fresh, &["config", "user.email", "test@example.com"]);
+        git(&live_fresh, &["fetch", r.origin.to_str().unwrap(), &cutoff]);
+        git(&live_fresh, &["checkout", "-B", "main", "FETCH_HEAD"]);
+        restore_workspace_snapshot(&FileGit, &live, &live_fresh).unwrap();
+        assert_eq!(git(&live_fresh, &["rev-parse", "HEAD"]), work_head);
+        assert_eq!(
+            fs::read_to_string(live_fresh.join("a.txt")).unwrap(),
+            "unstaged change\n"
+        );
+        assert_ne!(
+            run_git(&FileGit, &live_fresh, ["cat-file", "-e", &later], &[])
+                .unwrap()
+                .status,
+            0
+        );
+        assert_ne!(
+            run_git(&FileGit, &live_fresh, ["remote", "get-url", "origin"], &[])
+                .unwrap()
+                .status,
+            0
+        );
     }
 
     #[test]
