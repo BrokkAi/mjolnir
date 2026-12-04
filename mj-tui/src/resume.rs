@@ -39,7 +39,7 @@ use mj_core::state::{MoveOperation, PublicationState, SessionRecord, SessionStat
 use mj_chat::selection::{FrameSurfaces, SurfaceFrame, SurfaceId};
 use mj_chat::text_input::TextInput;
 
-use crate::dialogs::{ConfirmDialog, Confirmation, ImportProfileOption};
+use crate::dialogs::{ConfirmDialog, Confirmation, ImportProfileOption, ImportScan};
 use crate::render::render_session_scrollbar;
 use crate::render::sessions::session_scrollbar_geometry;
 use crate::widgets::{
@@ -505,18 +505,22 @@ impl ResumeDialog {
 
     pub(crate) fn is_scanning(&self) -> bool {
         self.profiles.iter().any(|profile| {
-            profile.error.is_none()
-                && profile
-                    .scan_progress
-                    .is_none_or(|(scanned, total)| scanned < total)
+            matches!(
+                profile.scan,
+                ImportScan::Pending | ImportScan::Running { .. }
+            )
         })
     }
 
-    /// Scanned and total counts summed across every profile still loading.
+    /// Scanned and total counts across running and completed profiles.
     pub(crate) fn scan_progress(&self) -> (usize, usize) {
         self.profiles
             .iter()
-            .filter_map(|profile| profile.scan_progress)
+            .filter_map(|profile| match profile.scan {
+                ImportScan::Running { scanned, total } => Some((scanned, total)),
+                ImportScan::Done { total } => Some((total, total)),
+                ImportScan::Pending | ImportScan::Failed(_) => None,
+            })
             .fold(
                 (0, 0),
                 |(scanned, total), (profile_scanned, profile_total)| {
@@ -590,11 +594,9 @@ impl ResumeDialog {
     pub(crate) fn errors(&self) -> Vec<String> {
         self.profiles
             .iter()
-            .filter_map(|profile| {
-                profile
-                    .error
-                    .as_ref()
-                    .map(|error| format!("{}: {error}", profile.profile_id))
+            .filter_map(|profile| match &profile.scan {
+                ImportScan::Failed(error) => Some(format!("{}: {error}", profile.profile_id)),
+                _ => None,
             })
             .collect()
     }
@@ -1458,10 +1460,10 @@ impl DashboardState {
         let dialog_animates = match &self.mode {
             Mode::Importing(_) => true,
             Mode::TargetActions(dialog) => dialog.testing.is_some(),
-            // The scan notice lives on the Import tab, so it animates only
-            // while that tab is the one on screen.
+            // The Import tab label carries a scan spinner whichever tab is
+            // on screen.
             Mode::ResumeDialog(dialog) => {
-                (dialog.is_scanning() && dialog.tab == ResumeTab::Import)
+                dialog.is_scanning()
                     || dialog.sync.scanning()
                     || matches!(
                         dialog.wiki_search,
@@ -2931,12 +2933,10 @@ pub(crate) fn render_resume_dialog(
     form.end_frame(ResumeFocus::Sessions);
 }
 
-/// The tab labels, carrying the scan progress on Import and, while a query is
-/// active, how many rows each tab matched.
+/// Tab labels show an Import spinner and, during a query, match counts.
 fn resume_tab_labels(dashboard: &DashboardState, dialog: &ResumeDialog) -> Vec<String> {
     let hits = dashboard.resume_hit_counts;
     let searching = !dialog.search.is_empty();
-    let (scanned, total) = dialog.scan_progress();
     [
         (ResumeTab::Live, "Live"),
         (ResumeTab::Hel, "Mjolnir"),
@@ -2961,7 +2961,14 @@ fn resume_tab_labels(dashboard: &DashboardState, dialog: &ResumeDialog) -> Vec<S
             }
         }
         if tab == ResumeTab::Import && dialog.is_scanning() {
-            label.push_str(&format!(" · scanning {scanned}/{total}"));
+            label.push(' ');
+            label.push_str(
+                &mj_chat::spinner::compact_span(
+                    dashboard.config.spinner,
+                    dialog.opened_at.elapsed().as_millis(),
+                )
+                .content,
+            );
         }
         label.push(' ');
         label
@@ -3116,7 +3123,13 @@ fn resume_list_title(
             dashboard.config.spinner,
             dialog.opened_at.elapsed().as_millis(),
         ));
-        spans.push(Span::raw(format!(" scanning {scanned}/{total}")));
+        // Counts only while they show work left. Before a profile or its next
+        // native home reports a total, n/n would look finished.
+        spans.push(Span::raw(if scanned < total {
+            format!(" scanning {scanned}/{total}")
+        } else {
+            " scanning…".to_owned()
+        }));
     }
     if dashboard.resume_build_in_flight.is_some() || dashboard.resume_build_dirty {
         spans.push(Span::raw(" · Updating…"));
@@ -3433,8 +3446,7 @@ pub fn resume_profile_placeholders(
             profile_id,
             harness_kind,
             sessions: Vec::new(),
-            scan_progress: None,
-            error: None,
+            scan: ImportScan::Pending,
         })
         .collect()
 }

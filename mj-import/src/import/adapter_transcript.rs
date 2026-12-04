@@ -12,8 +12,11 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
-pub(super) fn import_adapter(harness: HarnessKind, home: Option<&Path>) -> Box<dyn Adapter> {
-    match harness {
+pub(super) fn import_adapter(
+    harness: HarnessKind,
+    home: Option<&Path>,
+) -> Option<Box<dyn Adapter>> {
+    Some(match harness {
         HarnessKind::Claude => Box::new(ClaudeCode::default()),
         HarnessKind::Codex => Box::new(Codex::default()),
         HarnessKind::Kimi => Box::new(KimiCode::default()),
@@ -26,7 +29,8 @@ pub(super) fn import_adapter(harness: HarnessKind, home: Option<&Path>) -> Box<d
         HarnessKind::OpenCode => {
             sessionwiki::adapters::by_name("opencode").expect("SessionWiki includes OpenCode")
         }
-    }
+        HarnessKind::Mcode => return None,
+    })
 }
 
 pub fn read_claude_transcript(path: &Path) -> Result<ClaudeTranscript> {
@@ -78,7 +82,7 @@ pub(super) fn read_projection(
     key: &Path,
     source: &Path,
 ) -> Result<ClaudeTranscript> {
-    let adapter = import_adapter(harness, None);
+    let adapter = import_adapter(harness, None).context("native import unsupported")?;
     let session = if harness == HarnessKind::OpenCode && opencode::database_key(key).is_some() {
         opencode::parse_database(adapter.as_ref(), key)
     } else {

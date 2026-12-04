@@ -28,7 +28,7 @@ impl UtilMcpCapabilities {
         use UtilMcpCapability::*;
         let mut result = Self {
             capabilities: match harness {
-                HarnessKind::Claude => vec![],
+                HarnessKind::Claude | HarnessKind::Mcode => vec![],
                 HarnessKind::Codex => vec![WebFetch, Monitor, Cron, ScheduleWakeup],
                 HarnessKind::Antigravity => vec![WebFetch, Monitor],
                 HarnessKind::OpenCode | HarnessKind::Dsh | HarnessKind::Grok => {
@@ -116,6 +116,7 @@ mod tests {
             HarnessKind::Grok,
             HarnessKind::Kimi,
             HarnessKind::Muse,
+            HarnessKind::Mcode,
         ] {
             let without = UtilMcpCapabilities::for_launch(harness, false);
             let with = UtilMcpCapabilities::for_launch(harness, true);

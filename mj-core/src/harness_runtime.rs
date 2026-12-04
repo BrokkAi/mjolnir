@@ -177,6 +177,8 @@ pub const ANTIGRAVITY_VERSION: &str = "1.5.16";
 pub const fn harness_node_minimum_version(kind: HarnessKind) -> &'static str {
     match kind {
         HarnessKind::Dsh => DSH_ACP_MINIMUM_NODE_VERSION,
+        // @minimax-ai/code 0.8.2 requires 22.19+ and excludes Node 23 and 27+.
+        HarnessKind::Mcode => "22.19.0",
         _ => NODE_MINIMUM_VERSION,
     }
 }
@@ -449,6 +451,7 @@ pub fn fallback_launch(
     policy: crate::config::ExecutionPolicy,
 ) -> (String, Vec<String>) {
     match harness {
+        HarnessKind::Mcode => ("mcode".into(), vec!["acp".into()]),
         HarnessKind::Antigravity => {
             let flag = harness.launch_flag_for(policy).unwrap_or("");
             ("sh".into(), vec!["-c".into(), format!("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry {flag}")])
@@ -619,7 +622,11 @@ pub const fn npm_bridge(kind: HarnessKind) -> Option<NpmBridge> {
 pub const fn harness_uses_node_runtime(kind: HarnessKind) -> bool {
     matches!(
         kind,
-        HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Muse | HarnessKind::Dsh
+        HarnessKind::Codex
+            | HarnessKind::Claude
+            | HarnessKind::Muse
+            | HarnessKind::Dsh
+            | HarnessKind::Mcode
     )
 }
 
@@ -687,6 +694,12 @@ pub struct HarnessPin {
 
 pub const fn pin(kind: HarnessKind) -> HarnessPin {
     match kind {
+        HarnessKind::Mcode => HarnessPin {
+            install_id: "mcode-0.8.2",
+            display_version: "MiniMax Code 0.8.2",
+            entrypoint: "node_modules/.bin/mcode",
+            cli_entrypoint: "node_modules/.bin/mcode",
+        },
         HarnessKind::Antigravity => HarnessPin {
             install_id: "antigravity-1.5.16",
             display_version: ANTIGRAVITY_VERSION,

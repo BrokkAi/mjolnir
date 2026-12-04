@@ -1409,7 +1409,7 @@ fn native_adapters(config: &mj_core::config::Config) -> Vec<Box<dyn Adapter>> {
             HarnessKind::Dsh => {
                 adapters.push(Box::new(sessionwiki::adapters::Dsh::in_home(home)));
             }
-            HarnessKind::OpenCode => {}
+            HarnessKind::OpenCode | HarnessKind::Mcode => {}
             HarnessKind::Antigravity => {
                 adapters.push(Box::new(sessionwiki::adapters::Antigravity::cli_in_home(
                     home,

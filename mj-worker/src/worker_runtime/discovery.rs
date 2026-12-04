@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::acp::{self, AcceptedSessionConfig, CommandRequest, LaunchSpec, RuntimeEvent};
 use crate::relay::NativeSessionHistory;
 use anyhow::{Context, Result, bail};
-use mj_core::config::ExecutionPolicy;
+use mj_core::config::{ExecutionPolicy, HarnessKind};
 use mj_core::worker_launch::{ProfileConfig, ProfileProbeSpec};
 use std::path::Path;
 use tokio::sync::mpsc;
@@ -107,9 +107,8 @@ pub async fn discover_profile_config(spec: ProfileProbeSpec) -> Result<ProfileCo
             supervisor.to_string_lossy().into_owned(),
         ],
         environment: session_environment,
-        // Discovery opens a throwaway session that never accepts a selector,
-        // so there is nothing to pin into its spec.
-        bridge_spec_path: None,
+        // mcode needs its instruction-file argument on the supervised CLI.
+        bridge_spec_path: (spec.harness == HarnessKind::Mcode).then_some(supervisor.clone()),
         cwd: spec.cwd,
         additional_directories: vec![],
         project_memory: None,

@@ -3656,7 +3656,7 @@ async fn apply_profile_configuration(
             .context("prepare DSH profile")?;
             false // DSH receives its MCP servers through ACP.
         }
-        HarnessKind::Grok | HarnessKind::Muse => false,
+        HarnessKind::Grok | HarnessKind::Muse | HarnessKind::Mcode => false,
     };
     let mut cache_environment = base_environment.clone();
     cache_environment.extend(config.environment.clone());

@@ -5495,28 +5495,15 @@ impl SubagentBackend for ApiBackend {
                     .map_err(|_| anyhow!("profile quota reports lock poisoned"))?;
                 config
                     .enabled_profiles()
-                    .filter(|(id, _)| query.profile.as_deref().is_none_or(|wanted| wanted == *id))
                     .filter_map(|(id, _)| {
                         mj_controller::quota_telemetry::quota_usage_profile(id, reports.get(id))
                     })
                     .collect()
             };
             let models = mj_controller::profile_config::advertised_models();
-            let projections: Vec<_> = self
-                .exports
-                .published_quota_projections()
-                .into_iter()
-                .filter(|p| {
-                    query
-                        .profile
-                        .as_deref()
-                        .is_none_or(|wanted| wanted == p.profile_id)
-                })
-                .collect();
+            let projections = self.exports.published_quota_projections();
             mj_core::runtime::spawn_blocking(move || {
-                let mut report =
-                    mj_controller::database::load_session_usage_report(&query, models)?;
-                report.profile_providers = config
+                let profile_providers = config
                     .profiles
                     .iter()
                     .map(|(id, profile)| {
@@ -5526,10 +5513,23 @@ impl SubagentBackend for ApiBackend {
                         )
                     })
                     .collect();
-                report.quota_projections = projections;
+                let mut report = mj_controller::database::load_session_usage_report(
+                    &query,
+                    models,
+                    profile_providers,
+                )?;
+                let includes_profile =
+                    |id: &str| query.includes_profile(Some(id), &report.profile_providers);
+                report.quota_projections = projections
+                    .into_iter()
+                    .filter(|p| includes_profile(&p.profile_id))
+                    .collect();
                 // The store clipped the last selected interval to its snapshot time.
                 report.quota_usage = mj_controller::quota_telemetry::weekly_quota_usage(
-                    profiles,
+                    profiles
+                        .into_iter()
+                        .filter(|p| includes_profile(&p.profile_id))
+                        .collect(),
                     &query.selected_intervals(report.until_ms),
                 );
                 Ok::<_, anyhow::Error>(report)

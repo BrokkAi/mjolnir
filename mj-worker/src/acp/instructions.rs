@@ -77,7 +77,10 @@ pub(super) async fn deliver(
     text: String,
     events: &mpsc::Sender<RuntimeEvent>,
 ) -> Result<Option<SystemPromptAppend>> {
-    if mj_core::session_instructions::delivered_by_staging(spec.harness) || text.is_empty() {
+    if spec.harness == HarnessKind::Mcode
+        || mj_core::session_instructions::delivered_by_staging(spec.harness)
+        || text.is_empty()
+    {
         return Ok(None);
     }
     if capabilities.session_capabilities.system_prompt.is_some() {

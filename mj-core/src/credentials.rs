@@ -401,7 +401,7 @@ impl HarnessKind {
                 .max(),
             // OpenCode's logins live in its database, which no copy orders,
             // and DSH has no login.
-            Self::OpenCode | Self::Dsh => None,
+            Self::OpenCode | Self::Dsh | Self::Mcode => None,
         }
     }
 
@@ -417,7 +417,7 @@ impl HarnessKind {
             Self::Muse => muse_login_expiry_ms(json),
             // None of these has a proactive-refresh path, so none reports an
             // expiry Hel would act on: each refreshes its own tokens on demand.
-            Self::Grok | Self::OpenCode | Self::Dsh | Self::Antigravity => None,
+            Self::Grok | Self::OpenCode | Self::Dsh | Self::Antigravity | Self::Mcode => None,
         }
     }
 
@@ -433,7 +433,7 @@ impl HarnessKind {
             Self::Codex | Self::Kimi | Self::Grok | Self::Muse => vec!["login".to_owned()],
             // dsh-acp has no login; its profiles authenticate with an API
             // key, so `login_command` refuses before this is reached.
-            Self::Dsh => Vec::new(),
+            Self::Dsh | Self::Mcode => Vec::new(),
             Self::Antigravity => vec!["acp".into(), "--login".into(), "--disable-telemetry".into()],
         };
         (self.cli_binary_name().to_owned(), arguments)

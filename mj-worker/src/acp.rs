@@ -884,10 +884,63 @@ async fn run_bridge(
         .await
         .context("finalize ACP bridge launch task failed")??;
     }
+    let instruction_file = if spec.harness == HarnessKind::Mcode {
+        use std::io::Write;
+        let mut text = instructions::compose(&spec, true, events).await?;
+        if let Some(home) = spec.environment.get(spec.harness.home_env()) {
+            let path = PathBuf::from(home).join("AGENTS.md");
+            match tokio::fs::read_to_string(&path).await {
+                Ok(staged) => {
+                    text.insert_str(0, &format!("{staged}\n\n"));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("read mcode session instructions"),
+            }
+        }
+        if text.trim().is_empty() {
+            None
+        } else {
+            let parent = spec
+                .subagent_mcp_socket
+                .as_ref()
+                .and_then(|socket| socket.path.parent());
+            let mut file = match parent {
+                Some(parent) => tempfile::NamedTempFile::new_in(parent)?,
+                None => tempfile::NamedTempFile::new()?,
+            };
+            file.write_all(text.as_bytes())?;
+            Some(file)
+        }
+    } else {
+        None
+    };
     let spec = &spec;
     let mut command = Command::new(&spec.command);
+    command.args(&spec.args);
+    if spec.harness == HarnessKind::Mcode {
+        if let Some(supervisor_path) = &spec.bridge_spec_path {
+            let mut supervisor = crate::worker_runtime::AcpSupervisorSpec::read(supervisor_path)?;
+            if let Some(index) = supervisor
+                .args
+                .iter()
+                .position(|arg| arg == "--append-system-prompt-file")
+            {
+                supervisor
+                    .args
+                    .drain(index..(index + 2).min(supervisor.args.len()));
+            }
+            if let Some(file) = &instruction_file {
+                supervisor.args.push("--append-system-prompt-file".into());
+                supervisor
+                    .args
+                    .push(file.path().to_string_lossy().into_owned());
+            }
+            supervisor.write_spec(supervisor_path)?;
+        } else if let Some(file) = &instruction_file {
+            command.arg("--append-system-prompt-file").arg(file.path());
+        }
+    }
     command
-        .args(&spec.args)
         .env_clear()
         .envs(&spec.environment)
         .current_dir(&spec.cwd)

@@ -21,6 +21,9 @@ pub const fn graph_start_ms(now_ms: i64) -> i64 {
 /// `period`, and the report it gets back is the graph's 24 hours.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUsageQuery {
+    /// Counts only turns on profiles attributed to this provider display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// Counts only turns recorded on this profile, anywhere in a parent's
     /// sub-agent tree; None counts every turn. Rows remain whole parents.
     pub profile: Option<String>,
@@ -75,6 +78,18 @@ fn deserialize_hours<'de, D: Deserializer<'de>>(
 }
 
 impl SessionUsageQuery {
+    pub fn includes_profile(
+        &self,
+        profile: Option<&str>,
+        providers: &BTreeMap<String, String>,
+    ) -> bool {
+        self.profile.as_deref().is_none_or(|id| Some(id) == profile)
+            && self
+                .provider
+                .as_ref()
+                .is_none_or(|name| profile.and_then(|id| providers.get(id)) == Some(name))
+    }
+
     /// Inclusive selected intervals, clipped to now. Adjacent clock hours are
     /// merged so their shared boundary is not treated as missing coverage.
     pub fn selected_intervals(&self, now_ms: i64) -> Vec<(i64, i64)> {

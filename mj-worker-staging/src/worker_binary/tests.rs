@@ -4253,7 +4253,8 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
             | HarnessKind::Muse
             | HarnessKind::OpenCode
             | HarnessKind::Dsh
-            | HarnessKind::Antigravity => &[],
+            | HarnessKind::Antigravity
+            | HarnessKind::Mcode => &[],
         };
         let home = tempfile::tempdir().unwrap();
         let skill = format!("{}/review/SKILL.md", kind.synced_skill_dirs()[0]);
@@ -6310,6 +6311,14 @@ fn fixture_home_entries(kind: HarnessKind) -> &'static [(&'static str, bool)] {
             ("antigravity-cli/conversations/old.db", false),
             ("settings.json", false),
         ],
+        HarnessKind::Mcode => &[
+            ("config.yaml", true),
+            ("preferences/mcode-region.json", true),
+            ("AGENTS.md", true),
+            ("skills/review/SKILL.md", true),
+            ("sessions/native/session.json", false),
+            ("auth/prod/en/mcode-public/auth.json", false),
+        ],
         // dsh-acp keeps only its sessions, written atomically through a
         // temporary file beside each record.
         HarnessKind::Dsh => &[
@@ -6393,6 +6402,12 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             .filter(|(_, staged)| *staged)
             .map(|(path, _)| (*path).to_owned())
             .collect::<std::collections::BTreeSet<_>>();
+        if kind == HarnessKind::Mcode {
+            let config = std::fs::read_to_string(staged.path().join("config.yaml")).unwrap();
+            assert!(config.contains("minimaxModelSource: minimax_api_key"));
+            assert!(config.contains("${MINIMAX_API_KEY}"));
+            assert!(config.contains("defaultModel: minimax_api/MiniMax-M4"));
+        }
         if kind == HarnessKind::OpenCode {
             expected.insert(kind.credential_file_name().to_owned());
             let logins: serde_json::Value = serde_json::from_slice(

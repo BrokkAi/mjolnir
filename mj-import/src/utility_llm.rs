@@ -833,7 +833,7 @@ fn utility_family(profile: &HarnessProfile) -> Option<UtilityFamily> {
         HarnessKind::Claude => None,
         // OpenCode is a multi-provider aggregator with no inference client of
         // its own; it never serves Mjolnir's utility work.
-        HarnessKind::OpenCode | HarnessKind::Antigravity => None,
+        HarnessKind::OpenCode | HarnessKind::Antigravity | HarnessKind::Mcode => None,
         HarnessKind::Dsh => dsh_deepseek_base_url(profile).map(|_| UtilityFamily::DeepSeek),
     }
 }
@@ -961,7 +961,7 @@ fn backend_for_profile(profile: &HarnessProfile) -> Result<Option<Arc<dyn LlmBac
         // Claude exposes no direct utility inference client independent of its
         // coding-agent session.
         HarnessKind::Claude => Ok(None),
-        HarnessKind::OpenCode | HarnessKind::Antigravity => Ok(None),
+        HarnessKind::OpenCode | HarnessKind::Antigravity | HarnessKind::Mcode => Ok(None),
         // DSH reaches the same chat-completions endpoint with the key its
         // sessions read, when the profile has one.
         HarnessKind::Dsh => {
