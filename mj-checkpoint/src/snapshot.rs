@@ -2646,14 +2646,14 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         None
     } else {
         Some(
-            configured
+            origin_override
                 .clone()
-                .or(origin_override)
+                .or(configured.clone())
                 .context("live capture requires an origin")?,
         )
     };
     let remote = match &origin {
-        Some(_) if configured.is_some() => "origin".to_owned(),
+        Some(_) if origin_override.is_none() && configured.is_some() => "origin".to_owned(),
         Some(origin) => absolute_config_url(checkout, origin)?,
         None => String::new(),
     };
@@ -5489,6 +5489,40 @@ mod tests {
         fs::rename(&r.checkout, r.temp.path().join("retired")).unwrap();
         let restored = r.provision("relative-restored");
         restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+    }
+    #[test]
+    fn live_capture_uses_accepted_origin_after_remote_is_removed() {
+        let r = Repo::new();
+        r.commit("upstream");
+        git(&r.checkout, &["push", "origin", "main"]);
+        r.commit("local work");
+        let head = git(&r.checkout, &["rev-parse", "HEAD"]);
+        let accepted = r.origin.to_string_lossy().into_owned();
+        git(&r.checkout, &["remote", "remove", "origin"]);
+        let snapshot = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("accepted-origin.pack"),
+            Some(accepted),
+            None,
+        )
+        .unwrap();
+        let restored = r.provision("accepted-origin-restored");
+        restore_workspace_snapshot(&FileGit, &snapshot, &restored).unwrap();
+        assert_eq!(git(&restored, &["rev-parse", "HEAD"]), head);
+        git(
+            &r.checkout,
+            &["remote", "add", "origin", "/incorrect-origin"],
+        );
+        let changed = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("changed-origin.pack"),
+            Some(r.origin.to_string_lossy().into_owned()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(changed.origin_url.as_deref(), r.origin.to_str());
     }
     #[test]
     fn live_capture_writer_keeps_pinned_refs() {
