@@ -61,6 +61,16 @@ type localTurnReport struct {
 	// when it has one. A chunk naming a different id starts a new segment,
 	// exactly as the transcript projection starts a new item.
 	segmentMessageID *string
+	// seenMessageIDs is every explicit ACP message id this turn has seen. A
+	// repeated id means the canonical transcript item spans interleaved
+	// items (A -> B -> A or A -> tool -> A), so this turn's last segment is
+	// only a suffix.
+	seenMessageIDs map[string]struct{}
+	// resumedMessageID: an explicit ACP message id resumed after it was
+	// closed or interleaved. A local last-message report would carry only
+	// that suffix, so the daemon must report the canonical materialized
+	// message unless a handback names the report explicitly.
+	resumedMessageID bool
 	// lastSegment is the last closed non-empty assistant segment in this
 	// turn.
 	lastSegment string
@@ -191,10 +201,22 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 			// chunk without an id continues the open segment.
 			if update.AgentMessageChunk.MessageID != nil {
 				id := string(*update.AgentMessageChunk.MessageID)
-				if r.localTurn.segment != "" && (r.localTurn.segmentMessageID == nil || *r.localTurn.segmentMessageID != id) {
-					r.localTurn.closeSegment()
+				if r.localTurn.segmentMessageID == nil || *r.localTurn.segmentMessageID != id {
+					if r.localTurn.segment != "" {
+						r.localTurn.closeSegment()
+					}
+					if r.localTurn.seenMessageIDs == nil {
+						r.localTurn.seenMessageIDs = map[string]struct{}{}
+					}
+					if _, seen := r.localTurn.seenMessageIDs[id]; seen {
+						// The projection keeps updating the item this id
+						// opened earlier, so this segment is only a suffix
+						// of the message the parent will materialize.
+						r.localTurn.resumedMessageID = true
+					}
+					r.localTurn.seenMessageIDs[id] = struct{}{}
+					r.localTurn.segmentMessageID = &id
 				}
-				r.localTurn.segmentMessageID = &id
 			}
 			appendCapped(&r.localTurn.segment, localTurnChunkText(&update.AgentMessageChunk.Content), core.RelayMailboxByteBudget)
 		case update.AgentThoughtChunk != nil, update.ToolCall != nil:
@@ -379,6 +401,13 @@ func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uin
 	}
 	if r.handbackTool && handbackMessage == nil {
 		// The daemon owes this turn a reminder (and maybe a hold follow-up).
+		return nil
+	}
+	if handbackMessage == nil && r.localTurn.resumedMessageID {
+		// The transcript's canonical item resumed, so this segment is a
+		// suffix of it. The daemon reports the materialized message; a
+		// recorded handback does not use lastMessage() and still reports
+		// locally above.
 		return nil
 	}
 	lastAssistantMessage := r.localTurn.lastMessage()

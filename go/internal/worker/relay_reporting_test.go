@@ -427,6 +427,45 @@ func TestAnAutonomousSettleWhoseStartWasEvictedIsNotReported(t *testing.T) {
 	}
 }
 
+// ACP can reuse an explicit message id after another message or a tool call
+// interrupted it. The projection then keeps that id's earlier item, so the
+// current segment is only a suffix of the canonical message; without a
+// handback the daemon must report the whole materialized message.
+func TestAResumedMessageIDDefersToTheDaemonWithoutAHandback(t *testing.T) {
+	relay := reportingOpen(t)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	reportingRecordChunkWithID(relay, "first answer", "msg-1")
+	reportingRecordChunkWithID(relay, "second answer", "msg-2")
+	reportingRecordChunkWithID(relay, "resumed answer", "msg-1")
+	if reportingCompletePrompt(relay, "prompt-turn") != nil {
+		t.Fatal("a resumed message id must defer to the canonical materialized message")
+	}
+}
+
+// The resumed-id deferral protects lastMessage() only; a handback names the
+// report explicitly and still reports locally.
+func TestAResumedMessageIDStillReportsARecordedHandback(t *testing.T) {
+	relay := reportingOpen(t)
+	relay.setHandbackTool(true)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	reportingRecordChunkWithID(relay, "first answer", "msg-1")
+	reportingRecordChunkWithID(relay, "second answer", "msg-2")
+	reportingRecordChunkWithID(relay, "resumed answer", "msg-1")
+	submitRelay(relay, "local-handback-report", core.RelayCommandRecordLocalHandback{
+		Handback: core.SubagentHandback{CommandID: "prompt-turn", Message: "the explicit report", RecordedAtMs: 1},
+	})
+	finish := reportingCompletePrompt(relay, "prompt-turn")
+	if finish == nil {
+		t.Fatal("a handback reports despite the resume")
+	}
+	if finish.CommandID != "prompt-turn" {
+		t.Fatalf("command_id = %q", finish.CommandID)
+	}
+	reportingAssertMessage(t, finish.HandbackMessage, "the explicit report")
+	reportingAssertMessage(t, finish.LastAssistantMessage, "resumed answer",
+		"the handback wins even though the local segment is a suffix")
+}
+
 // pendingMailboxEvents are the mailbox events still waiting for delivery
 // (Rust's cfg(test) DurableRelay::pending_mailbox_events).
 func (r *DurableRelay) pendingMailboxEvents() []core.MailboxEvent {
