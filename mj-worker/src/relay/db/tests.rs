@@ -1,0 +1,1153 @@
+use super::*;
+use anyhow::anyhow;
+
+#[test]
+fn failed_operation_restores_its_own_snapshot_only() {
+    let mut snapshot = RelaySnapshot::new("test".into());
+    apply_op_with_rollback(&mut snapshot, |state| {
+        state.session_id = "first".into();
+        Ok(())
+    })
+    .unwrap();
+    let result: Result<()> = apply_op_with_rollback(&mut snapshot, |state| {
+        state.session_id = "second".into();
+        Err(anyhow!("failed"))
+    });
+    assert!(result.is_err());
+    assert_eq!(snapshot.session_id, "first");
+    apply_op_with_rollback(&mut snapshot, |state| {
+        state.session_id = "second".into();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(snapshot.session_id, "second");
+}
+
+#[test]
+fn exclusive_wal_blocks_other_connections_without_shm() {
+    let root = tempfile::tempdir().unwrap();
+    let conn = schema::open_connection(root.path()).unwrap();
+    schema::create_schema(&conn).unwrap();
+    let competing = rusqlite::Connection::open(root.path().join("relay.db")).unwrap();
+    let err = competing
+        .execute("CREATE TABLE other (x INTEGER)", [])
+        .unwrap_err();
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy)
+    );
+    assert!(!root.path().join("relay.db-shm").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(root.path().join("relay.db"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn snapshot_diff_preserves_option_state() {
+    let root = tempfile::tempdir().unwrap();
+    let mut conn = schema::open_connection(root.path()).unwrap();
+    schema::create_schema(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO meta VALUES(1,1,'complete',NULL,NULL,'test',0,'',0,'',0,'')",
+        [],
+    )
+    .unwrap();
+    let mut state = RelaySnapshot::new("test".into());
+    state.command_ledger_seal = Some("legacy-seal".into());
+    state
+        .retained_command_receipts
+        .insert("legacy-receipt".into());
+    state
+        .cancelled_command_admissions
+        .insert("legacy-cancel".into());
+    state.store_id = Some(String::new());
+    state.native_agent_replay = Some(Default::default());
+    state.pending_elicitations.insert("unknown".into(), None);
+    let tx = conn.transaction().unwrap();
+    diff::persist_snapshot_diff(&tx, None, &state).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(diff::load_snapshot(&conn).unwrap(), state);
+    let previous = state.clone();
+    state.native_agent_replay = None;
+    state.store_id = None;
+    state.pending_elicitations.clear();
+    let tx = conn.transaction().unwrap();
+    diff::persist_snapshot_diff(&tx, Some(&previous), &state).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(diff::load_snapshot(&conn).unwrap(), state);
+}
+
+#[test]
+fn batch_failure_preserves_committed_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let mut conn = schema::open_connection(root.path()).unwrap();
+    schema::create_schema(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO meta VALUES(1,1,'complete',NULL,NULL,'test',0,'',0,'',0,'')",
+        [],
+    )
+    .unwrap();
+    let initial = RelaySnapshot::new("test".into());
+    let tx = conn.transaction().unwrap();
+    diff::persist_snapshot_diff(&tx, None, &initial).unwrap();
+    tx.commit().unwrap();
+    let mut db = RelayDb {
+        root: root.path().to_owned(),
+        conn,
+        committed: Arc::new(initial.clone()),
+        fault: None,
+    };
+    let mut next = initial.clone();
+    next.session_id = "changed".into();
+    db.fault = Some(RelayCommitFault::Write);
+    assert!(matches!(
+        db.commit_batch(&next, &[], None),
+        Err(RelayCommitError::WriteRolledBack(_))
+    ));
+    assert_eq!(*db.committed_snapshot(), initial);
+    assert_eq!(diff::load_snapshot(&db.conn).unwrap(), initial);
+    db.fault = Some(RelayCommitFault::Sync);
+    assert!(matches!(
+        db.commit_batch(&next, &[], None),
+        Err(RelayCommitError::FsyncFatal(_))
+    ));
+    assert_eq!(*db.committed_snapshot(), initial);
+    assert_eq!(db.commit_batch(&next, &[], None).unwrap(), 0);
+    assert_eq!(*db.committed_snapshot(), next);
+    let page = db.read_outbox_page(0, &next.latest_digest, 0).unwrap();
+    assert!(page.events.is_empty());
+    assert_eq!(page.through_ordinal, 0);
+    assert_eq!(page.through_digest, next.latest_digest);
+    std::fs::remove_dir_all(root.path()).unwrap();
+    let err = db.commit_batch(&next, &[], None).unwrap_err();
+    assert!(matches!(err, RelayCommitError::WriteRolledBack(_)));
+    assert!(err.to_string().contains("worker root"));
+    assert_eq!(*db.committed_snapshot(), next);
+}
+
+#[test]
+fn migration_keeps_matching_legacy_and_reimports_different_legacy() {
+    let root = tempfile::tempdir().unwrap();
+    let state_path = root.path().join("relay-state.json");
+    let legacy = RelaySnapshot::new("test".into());
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&state_path, &legacy_bytes).unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    state.store_id = Some("newer".into());
+    db.commit_batch(&state, &[], None).unwrap();
+    drop(db);
+    std::fs::write(&state_path, &legacy_bytes).unwrap();
+    let (db, kept) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(kept, state);
+    drop(db);
+    let mut downgraded = legacy.clone();
+    downgraded.store_id = Some("downgraded".into());
+    std::fs::write(&state_path, serde_json::to_vec(&downgraded).unwrap()).unwrap();
+    let (db, imported) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(imported, downgraded);
+    drop(db);
+    std::fs::remove_file(root.path().join("relay.db")).unwrap();
+    assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
+}
+
+fn write_seed(root: &std::path::Path, value: &str) -> Vec<u8> {
+    let seed = mj_core::relay::RestoredRelaySeed {
+        uncertain_steering: None,
+        pending_prompt_context: Some(value.into()),
+        command_ledger: None,
+        assessment_state: None,
+        notification_stack: None,
+        event_frontier: 0,
+        event_frontier_digest: mj_core::relay::RELAY_EVENT_GENESIS_DIGEST.into(),
+        queued_prompts: Vec::new(),
+        accepted_config: Default::default(),
+        native_session_unused: false,
+        mailbox: None,
+        native_use_evidence: None,
+    };
+    let bytes = serde_json::to_vec(&seed).unwrap();
+    std::fs::write(root.join("relay-seed.json"), &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn seed_authority_and_interrupted_initialization() {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = write_seed(root.path(), "first");
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    state.store_id = Some("newer".into());
+    db.commit_batch(&state, &[], None).unwrap();
+    drop(db);
+    std::fs::write(root.path().join("relay-seed.json"), bytes).unwrap();
+    let (db, kept) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(kept, state);
+    drop(db);
+    write_seed(root.path(), "second");
+    let (db, restored) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(restored.pending_prompt_context.unwrap().text, "second");
+    drop(db);
+    std::fs::remove_file(root.path().join("relay.db")).unwrap();
+    write_seed(root.path(), "third");
+    let (db, restored) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(restored.pending_prompt_context.unwrap().text, "third");
+    drop(db);
+    std::fs::remove_file(root.path().join("relay-state.json")).unwrap();
+    let conn = schema::open_connection(root.path()).unwrap();
+    conn.execute("UPDATE meta SET migration_state='in_progress'", [])
+        .unwrap();
+    drop(conn);
+    let (db, fresh) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(fresh, RelaySnapshot::new("test".into()));
+    drop(db);
+}
+
+#[test]
+fn downgrade_fence_refuses_the_legacy_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    drop(db);
+    let stub = std::fs::read(root.path().join("relay-state.json")).unwrap();
+    let snapshot: RelaySnapshot = serde_json::from_slice(&stub).unwrap();
+    assert_eq!(snapshot.format_version, 1036);
+    let result = super::super::DurableRelay::open(root.path(), "test-session", "test");
+    let error = match result {
+        Ok(_) => panic!("legacy worker accepted downgrade fence"),
+        Err(error) => error,
+    };
+    assert!(
+        format!("{error:#}").contains("relay state schema 1036 is newer than supported schema"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn authority_recovers_partial_imports_and_refuses_missing_database() {
+    for has_source in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (db, _) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+        drop(db);
+        let conn = schema::open_connection(root.path()).unwrap();
+        conn.execute("UPDATE meta SET migration_state='in_progress'", [])
+            .unwrap();
+        drop(conn);
+        if has_source {
+            let mut legacy = RelaySnapshot::new("test".into());
+            legacy.store_id = Some("legacy".into());
+            std::fs::write(
+                root.path().join("relay-state.json"),
+                serde_json::to_vec(&legacy).unwrap(),
+            )
+            .unwrap();
+            let (db, loaded) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+            assert_eq!(loaded, legacy);
+            drop(db);
+        } else {
+            assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
+        }
+    }
+    for has_stub in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (db, _) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+        drop(db);
+        if !has_stub {
+            std::fs::remove_file(root.path().join("relay-state.json")).unwrap();
+        }
+        let conn = schema::open_connection(root.path()).unwrap();
+        conn.execute("UPDATE meta SET migration_state='in_progress'", [])
+            .unwrap();
+        drop(conn);
+        write_seed(root.path(), "restored");
+        let (db, loaded) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+        assert_eq!(loaded.pending_prompt_context.unwrap().text, "restored");
+        drop(db);
+    }
+}
+
+#[test]
+fn authority_restores_fence_and_rejects_unknown_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    drop(db);
+    std::fs::remove_file(root.path().join("relay-state.json")).unwrap();
+    let (db, reopened) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(state, reopened);
+    drop(db);
+    let journal = root.path().join("relay-journal");
+    std::fs::create_dir(&journal).unwrap();
+    std::fs::write(journal.join("leftover"), "old").unwrap();
+    let (db, _) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    drop(db);
+    assert!(!journal.exists());
+    let mut future = state;
+    future.format_version = 1037;
+    std::fs::write(
+        root.path().join("relay-state.json"),
+        serde_json::to_vec(&future).unwrap(),
+    )
+    .unwrap();
+    assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
+}
+
+#[test]
+fn mailbox_insert_remove_and_reorder_round_trip() {
+    use mj_core::mailbox::{MailboxEvent, MailboxEventBody};
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    let event = |key: &str| MailboxEvent {
+        key: key.into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 0,
+        body: MailboxEventBody::OperatorAway {
+            request: key.into(),
+        },
+    };
+    state.pending_mailbox_events = vec![event("b"), event("c")];
+    db.commit_batch(&state, &[], None).unwrap();
+    state.pending_mailbox_events.insert(0, event("a"));
+    db.commit_batch(&state, &[], None).unwrap();
+    state.pending_mailbox_events.remove(1);
+    db.commit_batch(&state, &[], None).unwrap();
+    state.pending_mailbox_events.reverse();
+    db.commit_batch(&state, &[], None).unwrap();
+    drop(db);
+    let (db, reloaded) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(state, reloaded);
+    drop(db);
+}
+
+#[test]
+fn committed_outbox_pages_and_pruning_survive_reopen() {
+    use mj_core::relay::{
+        RelayEvent, RelayObservation, apply_relay_event, relay_event_digest, relay_state_digest,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    let genesis = state.latest_digest.clone();
+    let mut first_digest = String::new();
+    for ordinal in 1..=2 {
+        let mut event = RelayEvent {
+            format: 1,
+            ordinal,
+            previous_digest: state.latest_digest.clone(),
+            digest: String::new(),
+            recorded_at_ms: 0,
+            command_id: None,
+            observation: RelayObservation::SessionOpened {
+                native_session_id: format!("native-{ordinal}"),
+                resumed: false,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            },
+        };
+        event.digest = relay_event_digest(&event).unwrap();
+        if ordinal == 1 {
+            first_digest = event.digest.clone();
+        }
+        apply_relay_event(&mut state, &event).unwrap();
+        db.commit_batch(&state, &[event], None).unwrap();
+    }
+    let page = db.read_outbox_page(0, &genesis, 1).unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.through_ordinal, 1);
+    let next = db.read_outbox_page(1, &first_digest, 1).unwrap();
+    assert_eq!(next.events.len(), 1);
+    assert_eq!(next.through_ordinal, 2);
+    state.acknowledged_through = 1;
+    state.acknowledged_digest = first_digest.clone();
+    db.commit_batch(&state, &[], Some(1)).unwrap();
+    let expected_digest = relay_state_digest(&state.operational_state()).unwrap();
+    drop(db);
+    let (db, reloaded) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(state, reloaded);
+    assert_eq!(
+        expected_digest,
+        relay_state_digest(&reloaded.operational_state()).unwrap()
+    );
+    let next = db.read_outbox_page(1, &first_digest, 1).unwrap();
+    assert_eq!(next.events.len(), 1);
+}
+
+#[test]
+fn legacy_import_replays_crash_tail_and_ignores_torn_record() {
+    use mj_core::relay::RelayObservation;
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = super::super::DurableRelay::open(root.path(), "test-session", "test").unwrap();
+    let path = root.path().join("relay-state.json");
+    let before = std::fs::read(&path).unwrap();
+    relay
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: "native".into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+    let mut expected = relay.snapshot.clone();
+    expected.idle_since_ms = None;
+    expected.activity_was_idle = None;
+    drop(relay);
+    std::fs::write(&path, before).unwrap();
+    let mut journal = std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.path().join("relay-journal/active.jsonl"))
+        .unwrap();
+    journal.write_all(b"{\"torn\":").unwrap();
+    drop(journal);
+    let (db, recovered) = RelayDb::open_or_migrate(root.path(), "test-session").unwrap();
+    assert_eq!(recovered, expected);
+    let page = db
+        .read_outbox_page(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST, 1024 * 1024)
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+}
+
+#[test]
+fn independent_keyed_rows_survive_diff_and_reload() {
+    use mj_core::native_agent::{
+        NativeAgent, NativeAgentAvailability, NativeAgentCapabilities, NativeAgentState,
+    };
+    use mj_core::relay::{
+        HandledRelayCommand, RelayCommand, RelayDispatchRecord, RelayDispatchState,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    let receipt = HandledRelayCommand {
+        terminal_identity: None,
+        accepted_ordinal: 0,
+        terminal_ordinal: None,
+        outcome: None,
+        failure: None,
+    };
+    let dispatch = RelayDispatchRecord {
+        command: RelayCommand::ClearQueuedPrompts,
+        state: RelayDispatchState::Queued,
+    };
+    state
+        .handled_commands
+        .insert("handled".into(), receipt.clone());
+    state.handled_commands.insert("both".into(), receipt);
+    state.dispatches.insert("dispatch".into(), dispatch.clone());
+    state.dispatches.insert("both".into(), dispatch);
+    state.pending_elicitations.insert("none".into(), None);
+    state.pending_elicitations.insert(
+        "some".into(),
+        Some(mj_core::elicitation::ElicitationRequest {
+            id: "some".into(),
+            message: "request".into(),
+            title: None,
+            description: None,
+            fields: vec![],
+            tool_permission: None,
+        }),
+    );
+    let agent = NativeAgent {
+        availability: NativeAgentAvailability::Unknown,
+        availability_reason: None,
+        stable_id: None,
+        owner_session_id: "owner".into(),
+        session_id: "agent".into(),
+        parent_session_id: None,
+        name: "name".into(),
+        task: "task".into(),
+        capabilities: NativeAgentCapabilities::default(),
+        state: NativeAgentState::Running,
+    };
+    state.native_agents.insert("live".into(), agent.clone());
+    state.native_agent_replay = Some([("replay".into(), agent)].into_iter().collect());
+    db.commit_batch(&state, &[], None).unwrap();
+    drop(db);
+    let (db, reloaded) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(state, reloaded);
+    drop(db);
+}
+
+#[test]
+fn sqlite_sync_errors_are_fatal_and_full_is_rolled_back() {
+    for code in [
+        rusqlite::ffi::SQLITE_IOERR_FSYNC,
+        rusqlite::ffi::SQLITE_IOERR_DIR_FSYNC,
+    ] {
+        let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        assert!(matches!(
+            commit_error(error.into()),
+            RelayCommitError::FsyncFatal(_)
+        ));
+    }
+    let error =
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None);
+    assert!(matches!(
+        commit_error(error.into()),
+        RelayCommitError::WriteRolledBack(_)
+    ));
+}
+
+#[test]
+fn snapshot_only_control_mutations_survive_each_commit() {
+    use mj_core::relay::{
+        AcceptedLaunch, HandledRelayCommand, InPlaceMoveHold, InPlaceReloadPhase,
+        PendingPromptContext, QueuedRelayPrompt, RelayCommand, RelayDispatchRecord,
+        RelayDispatchState,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    macro_rules! commit {
+        () => {
+            db.commit_batch(&state, &[], None).unwrap();
+        };
+    }
+    state.initial_command_ids.insert("initial".into());
+    commit!();
+    state.queued_prompts.push(QueuedRelayPrompt {
+        command_id: "queued".into(),
+        created_at_ms: 1,
+    });
+    commit!();
+    state.idle_since_ms = Some(11);
+    state.activity_was_idle = Some(true);
+    state.activity_turn_started_at_ms = Some(12);
+    commit!();
+    state.native_session_used = true;
+    state.native_session_id = Some("native".into());
+    commit!();
+    state.handled_commands.insert(
+        "move".into(),
+        HandledRelayCommand {
+            terminal_identity: None,
+            accepted_ordinal: 0,
+            terminal_ordinal: None,
+            outcome: None,
+            failure: None,
+        },
+    );
+    commit!();
+    state.config.insert("model".into(), "one".into());
+    state.pending_prompt_context = Some(PendingPromptContext {
+        text: "context".into(),
+        attached_command_id: None,
+    });
+    commit!();
+    state.accepted_launch = Some(AcceptedLaunch {
+        harness: mj_core::config::HarnessKind::Codex,
+        initial_model: Some("one".into()),
+    });
+    commit!();
+    state.in_place_move_hold = Some(InPlaceMoveHold {
+        operation_id: "move".into(),
+        captured_pending_command_ids: vec!["queued".into()],
+        harness_restarted: false,
+        reload_phase: None,
+    });
+    commit!();
+    state.in_place_move_hold.as_mut().unwrap().reload_phase = Some(InPlaceReloadPhase::Committed);
+    commit!();
+    state.in_place_move_hold.as_mut().unwrap().harness_restarted = true;
+    commit!();
+    state.in_place_move_hold.as_mut().unwrap().reload_phase = Some(InPlaceReloadPhase::Started);
+    commit!();
+    state.in_place_move_hold = None;
+    commit!();
+    state.dispatches.insert(
+        "queued".into(),
+        RelayDispatchRecord {
+            command: RelayCommand::ClearQueuedPrompts,
+            state: RelayDispatchState::Pending,
+        },
+    );
+    commit!();
+    state.dispatches.get_mut("queued").unwrap().state = RelayDispatchState::InFlight;
+    commit!();
+    state.dispatches.get_mut("queued").unwrap().state = RelayDispatchState::Pending;
+    commit!();
+    state.dispatches.remove("queued");
+    state.handled_commands.remove("move");
+    commit!();
+    state
+        .command_retention
+        .insert("move".into(), ["reason".into()].into_iter().collect());
+    state.legacy_command_retention = true;
+    commit!();
+    state.pending_prompt_context = None;
+    commit!();
+    state.acknowledged_through = 0;
+    state.acknowledged_digest = state.latest_digest.clone();
+    commit!();
+    drop(db);
+    let (db, reloaded) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(state, reloaded);
+    drop(db);
+}
+
+#[test]
+fn per_operation_rollback_preserves_prior_operation_in_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut working) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    apply_op_with_rollback(&mut working, |s| {
+        s.config.insert("key".into(), "value".into());
+        Ok(())
+    })
+    .unwrap();
+    let result: Result<()> = apply_op_with_rollback(&mut working, |s| {
+        s.config.remove("key");
+        Err(anyhow!("reject"))
+    });
+    assert!(result.is_err());
+    db.commit_batch(&working, &[], None).unwrap();
+    assert_eq!(
+        diff::load_snapshot(&db.conn)
+            .unwrap()
+            .config
+            .get("key")
+            .map(String::as_str),
+        Some("value")
+    );
+    apply_op_with_rollback(&mut working, |s| {
+        s.config.insert("another".into(), "value".into());
+        Ok(())
+    })
+    .unwrap();
+    apply_op_with_rollback(&mut working, |s| {
+        s.config.remove("key");
+        s.config.remove("another");
+        Ok(())
+    })
+    .unwrap();
+    db.commit_batch(&working, &[], None).unwrap();
+    assert!(
+        !diff::load_snapshot(&db.conn)
+            .unwrap()
+            .config
+            .contains_key("another")
+    );
+    assert!(
+        !diff::load_snapshot(&db.conn)
+            .unwrap()
+            .config
+            .contains_key("key")
+    );
+}
+
+#[test]
+fn newer_database_schema_is_not_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    drop(db);
+    let conn = schema::open_connection(root.path()).unwrap();
+    conn.execute("UPDATE meta SET schema_version=2", [])
+        .unwrap();
+    drop(conn);
+    assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
+    let conn = schema::open_connection(root.path()).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT schema_version FROM meta", [], |row| row
+            .get::<_, u32>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn rich_snapshot_round_trip_and_single_part_update() {
+    use mj_core::activity::verdict::{CompletionEvidence, TurnEvidence, TurnPhase};
+    use mj_core::assessment::{ContextHistory, InferredQuestion, OpenRequest, TurnAssessment};
+    use mj_core::attention::{
+        EntryMessage, NotificationKind, NotificationStack, NotificationStackEntry,
+    };
+    use mj_core::mailbox::{MailboxEvent, MailboxEventBody};
+    use mj_core::native_agent::{
+        NativeAgent, NativeAgentAvailability, NativeAgentCapabilities, NativeAgentState,
+    };
+    use mj_core::relay::{
+        AcceptedLaunch, CapacityRetry, HandledRelayCommand, HarnessTurnWork, InPlaceMoveHold,
+        InPlaceReloadPhase, NativeSessionUse, PendingPromptContext, RelayCommand,
+        RelayDispatchRecord, RelayDispatchState, RetryAssessment, SteeringOperation,
+        SteeringStatus,
+    };
+    use mj_core::subagent::{LocalFinishReceipt, SubagentFinishIdentity, SubagentHandback};
+    use mj_core::work_facts::{WorkFacts, WorkLiveness};
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut s) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    s.review_open = true;
+    s.managed_subagent = true;
+    s.completed_reply_message = Some("reply".into());
+    s.work_liveness = Some(WorkLiveness {
+        completed_ordinal: 7,
+        alive: 1,
+        checked_at_ms: 99,
+    });
+    s.harness_turn_work = Some(HarnessTurnWork {
+        completed_ordinal: 7,
+        facts: WorkFacts::unavailable("fixture"),
+    });
+    s.handback_checks.assignment_id = Some("assignment".into());
+    s.handback_checks.checked.insert("checked".into());
+    s.recorded_handbacks.push(SubagentHandback {
+        command_id: "cmd".into(),
+        message: "report".into(),
+        recorded_at_ms: 4,
+    });
+    s.locally_reported_finishes.push(LocalFinishReceipt {
+        completed_ordinal: 7,
+        command_id: "cmd".into(),
+        event_key: "finish".into(),
+        identity: SubagentFinishIdentity::Turn {
+            start_position: 2,
+            completed_ordinal: 7,
+            state: "done".into(),
+        },
+        parent_accepted_ordinal: Some(8),
+    });
+    s.latest_prompt_accepted_ordinal = Some(2);
+    s.assessment_questions.insert("question".into());
+    let request = mj_core::elicitation::ElicitationRequest {
+        id: "some".into(),
+        message: "request".into(),
+        title: Some("title".into()),
+        description: None,
+        fields: vec![],
+        tool_permission: None,
+    };
+    s.pending_elicitations.insert("unknown".into(), None);
+    s.pending_elicitations.insert("some".into(), Some(request));
+    let evidence = TurnEvidence {
+        authorization: None,
+        final_tool_calls: vec![],
+        background: vec![],
+        harness: mj_core::config::HarnessKind::Codex,
+        phase: TurnPhase::Replied,
+        silent_for_s: 3,
+        tools_in_flight: vec![],
+        transcript_summary: "summary".into(),
+        background_commands: 1,
+        queued_commands: 2,
+        user_prompt_tail: "input".into(),
+        assistant_text_tail: "output".into(),
+        completion: Some(CompletionEvidence::bounded("done", None)),
+    };
+    s.assessment = Some(Arc::new(TurnAssessment::pending(
+        "turn".into(),
+        7,
+        9,
+        CompletionEvidence::bounded("done", None),
+    )));
+    s.retry_assessment = Some(RetryAssessment {
+        command_id: "turn".into(),
+        ordinal: 7,
+        evidence,
+    });
+    s.request = Some(OpenRequest {
+        question: InferredQuestion {
+            turn_id: "turn".into(),
+            completed_ordinal: 7,
+        },
+        question_message: Some("message".into()),
+    });
+    s.notification_stack = Arc::new(NotificationStack {
+        revision: 7,
+        entries: vec![NotificationStackEntry {
+            completed_ordinal: 7,
+            completed_at_ms: 9,
+            kind: NotificationKind::NeedsInput,
+            message: EntryMessage::Found("question".into()),
+        }],
+    });
+    s.assessment_context = Some(Arc::new(ContextHistory {
+        open_assistant_id: Some("assistant".into()),
+        ..Default::default()
+    }));
+    s.steering = Some(SteeringOperation {
+        command_id: "steer".into(),
+        active_prompt_id: "active".into(),
+        queued_prompt_id: "queued".into(),
+        status: SteeringStatus::Unconfirmed,
+        message: Some("message".into()),
+    });
+    s.goal.known = true;
+    s.goal.answered_resume = Some("answer".into());
+    s.capacity_retry = Some(CapacityRetry::new(2, 7, 9));
+    s.store_id = Some(String::new());
+    s.initial_command_ids.insert("initial".into());
+    s.legacy_command_retention = true;
+    s.command_retention
+        .insert("cmd".into(), ["owner".into()].into_iter().collect());
+    s.native_session_id = Some("native".into());
+    s.native_session_used = true;
+    s.record_native_use(NativeSessionUse::Used);
+    s.accepted_launch = Some(AcceptedLaunch {
+        harness: mj_core::config::HarnessKind::Codex,
+        initial_model: Some("model".into()),
+    });
+    s.pending_prompt_context = Some(PendingPromptContext {
+        text: "context".into(),
+        attached_command_id: Some("cmd".into()),
+    });
+    s.in_place_move_hold = Some(InPlaceMoveHold {
+        operation_id: "move".into(),
+        captured_pending_command_ids: vec!["cmd".into()],
+        harness_restarted: true,
+        reload_phase: Some(InPlaceReloadPhase::Started),
+    });
+    let receipt = HandledRelayCommand {
+        terminal_identity: None,
+        accepted_ordinal: 1,
+        terminal_ordinal: None,
+        outcome: None,
+        failure: None,
+    };
+    let dispatch = RelayDispatchRecord {
+        command: RelayCommand::ClearQueuedPrompts,
+        state: RelayDispatchState::Pending,
+    };
+    s.handled_commands.insert("handled".into(), receipt.clone());
+    s.handled_commands.insert("both".into(), receipt);
+    s.dispatches.insert("dispatch".into(), dispatch.clone());
+    s.dispatches.insert("both".into(), dispatch);
+    let agent = NativeAgent {
+        availability: NativeAgentAvailability::Unknown,
+        availability_reason: Some("reason".into()),
+        stable_id: Some("stable".into()),
+        owner_session_id: "owner".into(),
+        session_id: "agent".into(),
+        parent_session_id: Some("parent".into()),
+        name: "name".into(),
+        task: "task".into(),
+        capabilities: NativeAgentCapabilities::default(),
+        state: NativeAgentState::Running,
+    };
+    s.native_agents.insert("live".into(), agent.clone());
+    s.native_agent_replay = Some([("replay".into(), agent)].into_iter().collect());
+    let event = |key: &str| MailboxEvent {
+        key: key.into(),
+        source: "source".into(),
+        wake: true,
+        created_at_ms: 3,
+        body: MailboxEventBody::OperatorAway {
+            request: key.into(),
+        },
+    };
+    s.pending_mailbox_events = vec![event("b"), event("a")];
+    s.delivered_mailbox_event_keys.insert("delivered".into(), 5);
+    s.notifications_read_through = 2;
+    s.person_input_through = 3;
+    s.trusted_user_inputs
+        .push(mj_core::guardian::TrustedUserInput {
+            id: "input".into(),
+            kind: mj_core::guardian::TrustedUserInputKind::UserAnswer,
+            title: Some("title".into()),
+            prompt: "prompt".into(),
+            action: "accept".into(),
+            answers: vec![],
+            legacy_reply: Some("reply".into()),
+        });
+    s.delegated_parent_instructions
+        .push(mj_core::guardian::DelegatedParentInstruction {
+            id: "instruction".into(),
+            kind: mj_core::guardian::DelegatedParentInstructionKind::ParentMessage,
+            text: "text".into(),
+        });
+    s.delegated_parent_instructions_omitted = true;
+    s.prior_guardian_reviews
+        .push(mj_core::guardian::PriorGuardianReview {
+            review_id: Some("review".into()),
+            tool: "tool".into(),
+            action_summary: "action".into(),
+            outcome: mj_core::guardian::Outcome::Allow,
+            risk_level: None,
+            user_authorization: None,
+            rationale: Some("reason".into()),
+        });
+    s.turn_completion = Some(mj_core::activity::verdict::TurnCompletion {
+        command_id: "cmd".into(),
+        completed_ordinal: 7,
+        decision: mj_core::activity::verdict::Decision::KeepCurrent,
+    });
+    s.continuation.attempts = 2;
+    s.cancel_steer_receivers
+        .insert("cancel".into(), "receiver".into());
+    s.cancelling_prompt_id = Some("prompt".into());
+    s.activity_turn_started_at_ms = Some(8);
+    s.idle_since_ms = Some(9);
+    s.activity_was_idle = Some(false);
+    s.execution = mj_core::relay::RelayExecutionState::Running;
+    s.latest_ordinal = 10;
+    s.latest_digest = "a".repeat(64);
+    s.acknowledged_through = 8;
+    s.acknowledged_digest = "b".repeat(64);
+    s.recovery_floor_ordinal = 7;
+    s.recovery_floor_digest = "c".repeat(64);
+    s.native_continuity_lost = true;
+    s.replaced_unused_native_session_id = Some("old".into());
+    s.native_session_opened_ordinal = Some(3);
+    s.restored_native_session_unused = true;
+    s.format_version = 35;
+    s.config_options = Arc::new(vec![
+        agent_client_protocol::v1::schema::SessionConfigOption::select(
+            "thinking",
+            "Thinking",
+            "on",
+            vec![agent_client_protocol::v1::schema::SessionConfigSelectOption::new("on", "On")],
+        ),
+    ]);
+    s.agent_capabilities = Some(Box::default());
+    s.agent_info =
+        Some(serde_json::from_value(serde_json::json!({"name":"agent","version":"1"})).unwrap());
+    s.runtime = Some(mj_core::harness_runtime::RuntimeReceipt {
+        identity: mj_core::harness_runtime::RuntimeIdentity {
+            id: Some("runtime".into()),
+            harness: mj_core::config::HarnessKind::Codex,
+            platform: "linux".into(),
+            provenance: mj_core::harness_runtime::RuntimeProvenance::ManagedInstallation,
+            components: vec![],
+            unavailable_reason: None,
+        },
+        event_ordinal: 3,
+        observed_at_ms: 4,
+    });
+    s.modes = Some(
+        serde_json::from_value(serde_json::json!({"currentModeId":"mode","availableModes":[]}))
+            .unwrap(),
+    );
+    s.available_commands = Arc::new(vec![
+        serde_json::from_value(serde_json::json!({"name":"help","description":"help"})).unwrap(),
+    ]);
+    s.config.insert("model".into(), "one".into());
+    s.active_prompt = Some(mj_core::relay::ActiveRelayPrompt {
+        command_id: "prompt".into(),
+        created_at_ms: 1,
+        started_at_ms: 2,
+    });
+    s.queued_prompts.push(mj_core::relay::QueuedRelayPrompt {
+        command_id: "queued".into(),
+        created_at_ms: 1,
+    });
+    s.pending_user_shell_contexts
+        .push(mj_core::relay::PendingUserShellContext {
+            shell_command_id: "shell".into(),
+            accepted_ordinal: 2,
+            text: "output".into(),
+            attached_command_id: Some("cmd".into()),
+        });
+    s.mailbox_hook_lease = Some(mj_core::relay::MailboxHookLease {
+        lease_id: "lease".into(),
+        events: vec![event("lease")],
+        hook_event: "hook".into(),
+        expires_at_ms: 30,
+        steering: None,
+    });
+    s.mailbox_prompt_contexts
+        .insert("cmd".into(), "mail".into());
+    s.quota_interrupted_input
+        .push(agent_client_protocol::v1::schema::ContentBlock::Text(
+            agent_client_protocol::v1::schema::TextContent::new("input"),
+        ));
+    s.quota_prompt_contexts
+        .insert("cmd".into(), s.quota_interrupted_input.clone());
+    s.steered_prompt_contexts
+        .insert("cmd".into(), s.quota_interrupted_input.clone());
+    s.frozen_prompt_contexts
+        .insert("cmd".into(), "frozen".into());
+    s.active_user_shells.insert(
+        "shell".into(),
+        mj_core::relay::ActiveUserShell {
+            command_id: "shell".into(),
+            command: "true".into(),
+            created_at_ms: 1,
+            started_at_ms: Some(2),
+        },
+    );
+    s.command_ledger_seal = Some("seal".into());
+    s.checkpoint_barrier = Some("barrier".into());
+    s.checkpoint_ready_through = Some(7);
+    s.checkpoint_ready_digest = Some("d".repeat(64));
+    s.harness_turn = Some(mj_core::relay::StoredHarnessTurn {
+        autonomous: true,
+        started_at_ms: 5,
+        first_ordinal: 4,
+    });
+    s.last_harness_turn_started_ordinal = Some(4);
+    s.cancelling_harness_turn = Some(mj_core::relay::HarnessTurnCancel {
+        first_ordinal: 4,
+        applied: true,
+    });
+    s.retained_command_receipts.insert("receipt".into());
+    s.cancelled_command_admissions.insert("cancelled".into());
+    let fixture_image = serde_json::to_value(&s).unwrap();
+    let fixture_fields = fixture_image.as_object().unwrap();
+    for field in [
+        "review_open",
+        "recorded_handbacks",
+        "locally_reported_finishes",
+        "completed_reply_message",
+        "managed_subagent",
+        "work_liveness",
+        "harness_turn_work",
+        "handback_checks",
+        "latest_prompt_accepted_ordinal",
+        "assessment_questions",
+        "pending_elicitations",
+        "assessment",
+        "request",
+        "notification_stack",
+        "notifications_read_through",
+        "person_input_through",
+        "assessment_context",
+        "trusted_user_inputs",
+        "delegated_parent_instructions",
+        "delegated_parent_instructions_omitted",
+        "prior_guardian_reviews",
+        "turn_completion",
+        "continuation",
+        "steering",
+        "cancel_steer_receivers",
+        "cancelling_prompt_id",
+        "native_agents",
+        "native_agent_replay",
+        "goal",
+        "capacity_retry",
+        "retry_assessment",
+        "activity_turn_started_at_ms",
+        "store_id",
+        "format_version",
+        "idle_since_ms",
+        "activity_was_idle",
+        "session_id",
+        "execution",
+        "latest_ordinal",
+        "latest_digest",
+        "acknowledged_through",
+        "acknowledged_digest",
+        "recovery_floor_ordinal",
+        "recovery_floor_digest",
+        "native_session_id",
+        "native_continuity_lost",
+        "replaced_unused_native_session_id",
+        "native_session_used",
+        "native_use_evidence",
+        "command_retention",
+        "initial_command_ids",
+        "legacy_command_retention",
+        "native_session_opened_ordinal",
+        "restored_native_session_unused",
+        "agent_capabilities",
+        "agent_info",
+        "runtime",
+        "config_options",
+        "modes",
+        "available_commands",
+        "config",
+        "accepted_launch",
+        "active_prompt",
+        "queued_prompts",
+        "pending_prompt_context",
+        "pending_user_shell_contexts",
+        "pending_mailbox_events",
+        "mailbox_hook_lease",
+        "delivered_mailbox_event_keys",
+        "mailbox_prompt_contexts",
+        "quota_interrupted_input",
+        "quota_prompt_contexts",
+        "steered_prompt_contexts",
+        "frozen_prompt_contexts",
+        "active_user_shells",
+        "command_ledger_seal",
+        "checkpoint_barrier",
+        "checkpoint_ready_through",
+        "checkpoint_ready_digest",
+        "harness_turn",
+        "last_harness_turn_started_ordinal",
+        "cancelling_harness_turn",
+        "retained_command_receipts",
+        "cancelled_command_admissions",
+        "handled_commands",
+        "dispatches",
+        "in_place_move_hold",
+    ] {
+        assert!(
+            fixture_fields.contains_key(field),
+            "fixture does not populate {field}"
+        );
+    }
+    db.commit_batch(&s, &[], None).unwrap();
+    let loaded = diff::load_snapshot(&db.conn).unwrap();
+    assert_eq!(s, loaded);
+    assert_eq!(
+        mj_core::relay::relay_state_digest(&s.operational_state()).unwrap(),
+        mj_core::relay::relay_state_digest(&loaded.operational_state()).unwrap()
+    );
+    let changes = db.conn.total_changes();
+    s.pending_prompt_context.as_mut().unwrap().text = "changed".into();
+    db.commit_batch(&s, &[], None).unwrap();
+    assert_eq!(
+        db.conn.total_changes() - changes,
+        1,
+        "one state part must be the only SQL row changed"
+    );
+    assert_eq!(diff::load_snapshot(&db.conn).unwrap(), s);
+}
+
+#[test]
+fn changing_one_keyed_column_does_not_serialize_the_other() {
+    #[derive(PartialEq)]
+    struct Unchanged;
+    impl serde::Serialize for Unchanged {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> std::result::Result<S::Ok, S::Error> {
+            panic!("unchanged value was serialized")
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut conn = schema::open_connection(root.path()).unwrap();
+    schema::create_schema(&conn).unwrap();
+    conn.execute("INSERT INTO commands VALUES('key','unchanged','1')", [])
+        .unwrap();
+    let unchanged = [("key".to_owned(), Unchanged)].into_iter().collect();
+    let old_b = [("key".to_owned(), 1)].into_iter().collect();
+    let new_b = [("key".to_owned(), 2)].into_iter().collect();
+    let tx = conn.transaction().unwrap();
+    diff::sync_pairs(
+        &tx,
+        ("commands", "command_id", "handled_json", "dispatch_json"),
+        Some(&unchanged),
+        &unchanged,
+        Some(&old_b),
+        &new_b,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let row: (String, String) = conn
+        .query_row(
+            "SELECT handled_json,dispatch_json FROM commands WHERE command_id='key'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("unchanged".into(), "2".into()));
+}
+
+#[test]
+fn corrupt_partial_db_reimports_from_legacy_but_fence_refuses_corrupt_db() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = RelaySnapshot::new("test".into());
+    std::fs::write(
+        root.path().join("relay-state.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(root.path().join("relay.db"), b"not a sqlite file").unwrap();
+    let (db, imported) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(imported, legacy);
+    drop(db);
+    // Now the downgrade fence is written and no recovery source exists: a
+    // corrupt relay.db must fail loudly rather than wiping state.
+    std::fs::write(root.path().join("relay.db"), b"not a sqlite file").unwrap();
+    assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
+}

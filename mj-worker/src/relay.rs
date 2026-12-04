@@ -31,6 +31,8 @@ pub(crate) enum InPlaceHarnessRestartDecision {
 #[cfg(test)]
 mod checkpoint_hold_tests;
 mod commands;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod db;
 #[cfg(test)]
 mod in_place_move_tests;
 pub mod inspect;
