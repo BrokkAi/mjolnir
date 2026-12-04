@@ -300,11 +300,16 @@ pub(super) fn configure_mcode_native_subagents(
     let Yaml::Hash(features) = node else {
         anyhow::bail!("mcode features must be a mapping")
     };
-    // Task control tools also manage background shell commands.
-    features.insert(
-        Yaml::String("delegation".into()),
-        Yaml::Boolean(!suppress_native),
-    );
+    // `delegation` gates task and task_append; `mavis` gates session_create,
+    // the assignment tools and cron/self_reminder scheduling, which start work
+    // outside Mjolnir's child lifecycle too. task_query, task_output and
+    // task_stop stay: they also manage background shell commands.
+    for feature in ["delegation", "mavis"] {
+        features.insert(
+            Yaml::String(feature.into()),
+            Yaml::Boolean(!suppress_native),
+        );
+    }
     let mut output = String::new();
     YamlEmitter::new(&mut output)
         .dump(&docs[0])

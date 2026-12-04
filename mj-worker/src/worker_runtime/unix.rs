@@ -5403,10 +5403,13 @@ mod preparation_tests {
                 config[0]["defaultModel"].as_str(),
                 Some("minimax_api/MiniMax-M4")
             );
-            assert_eq!(
-                config[0]["agents"]["default"]["features"]["delegation"].as_bool(),
-                Some(!policy.suppresses_native())
-            );
+            for feature in ["delegation", "mavis"] {
+                assert_eq!(
+                    config[0]["agents"]["default"]["features"][feature].as_bool(),
+                    Some(!policy.suppresses_native()),
+                    "{feature} under {policy:?}"
+                );
+            }
         }
     }
 
