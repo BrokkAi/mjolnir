@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = MIRROR_SEAL_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = SPAWN_WORKTREE_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4132,6 +4132,16 @@ PRAGMA user_version=171;"#)?;
                  VALUES (175, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=175;",
         )?;
+        transaction.commit()?;
+    }
+    // Breaking: older SubagentRecord and spawn-action readers reject the new
+    // provenance JSON field. No table rewrite or live data scan is needed.
+    if version < SPAWN_WORKTREE_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {SPAWN_WORKTREE_REVISION} WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES ({SPAWN_WORKTREE_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version={SPAWN_WORKTREE_REVISION};"))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -8293,6 +8303,8 @@ mod reader_tests {
         );
 
         let relation = mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -9127,6 +9139,33 @@ mod reader_tests {
     }
 
     #[test]
+    fn spawn_provenance_upgrade_preserves_historical_children_and_refuses_older_writers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("spawn-provenance.sqlite3");
+        let (_, child) = super::super::tests::subagent_pair(&path);
+        stamp_schema_version(&path, 175);
+        let connection = Connection::open(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        state.ensure_supported_by(175).unwrap();
+        migrate_schema(&connection, None).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SPAWN_WORKTREE_REVISION);
+        assert!(state.ensure_supported_by(175).is_err());
+        state.ensure_supported_by(SCHEMA_VERSION).unwrap();
+        let json: String = connection
+            .query_row(
+                "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1",
+                [&child.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let record: mj_core::subagent::SubagentRecord = serde_json::from_str(&json).unwrap();
+        assert!(record.spawn_worktree.is_none());
+        assert!(record.task_type.is_none());
+        assert_eq!(record.initial_prompt, "say ready");
+    }
+
+    #[test]
     fn mirror_only_stopped_session_survives_breaking_seal_migration() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite");
@@ -9148,7 +9187,7 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(state.ensure_supported_by(172).is_err());
         let stored: (i64, String) = connection
             .query_row(

@@ -1,0 +1,59 @@
+# Record child spawn provenance through the shared Git observer
+
+This living ExecPlan follows `.agents/PLANS.md`.
+
+## Purpose / Big Picture
+
+Child benchmark tasks need their starting checkout, not their parent's previous turn or their own finished checkout. Record HEAD, subject, branch, dirty counts, repository root, linked-worktree status and capture time, plus the resolved task type, before a spawn request leaves the parent's target. Failure must be explicit and must not fail spawning. No patch contents are saved.
+
+## Progress
+
+- [x] Read issue and traced worker collection, MCP spawn, controller registration and store compatibility.
+- [x] Extract shared Git reader and subprocess ownership into mj-core.
+- [x] Carry immutable capture and resolved task type through spawn request and durable child record.
+- [x] Validate Git fixtures (2), MCP serialization (41), controller registration (1), metadata preservation (1) and schema upgrades (78).
+- [ ] Finish final fixture/API reruns, request review and push.
+
+## Context and Orientation
+
+`mj-worker/src/work_facts.rs` collects turn-end facts using cancellable Git subprocesses. `mj-core/src/work_facts.rs` defines their serialized shape. `mj-worker-mcp/src/subagent_mcp.rs` resolves the requested child directory on the parent's target before sending a request. `mj-daemon/src/server_runtime/api.rs` converts it into `mj-session-types::RegisterSubagentRequest`; `mj-controller/src/controller/subagents.rs` stores `SubagentRecord` in `subagent_sessions.record_json`.
+
+## Plan of Work
+
+Move the existing reader and observer-child registry into `mj-core/src/worktree_observation.rs`, retaining worker process-scan exclusion. Reuse the exact reader for spawn, beside repository-location discovery, under a two-second total budget. Capture before submitting the durable request and retain it on retries. Add optional provenance fields to the spawn action, registration request and record. Missing capture from old workers is explicitly unavailable. Keep provenance out of mutable control-surface metadata so metadata edits preserve launch intent. Advance the store revision and compatibility floor because older strict JSON readers reject the added record field.
+
+## Milestones
+
+First share collection with turn-end observations and verify existing Git tests. Then wire capture from the MCP target into registration and test real Git repositories and persisted JSON. Finally commit, request review, address findings, push current branch to origin/master and inspect CI.
+
+## Concrete Steps
+
+From the repository root, use `mbx test -p brokk-mj-core worktree_observation` and targeted tests in brokk-mj-worker, brokk-mj-worker-mcp and brokk-mj-store outside the sandbox. Run format and compilation checks for changed crates. Never install or migrate the live instance.
+
+## Validation and Acceptance
+
+Real Git fixtures must show clean and dirty counts, a linked worktree's independent HEAD, and explicit non-repository failure. A deliberately stalled Git process must return timeout and be terminated. Existing turn-end Git tests must continue passing. Store tests must prove provenance survives registration and reload and older revisions are refused by the new compatibility floor.
+
+## Idempotence and Recovery
+
+Capture is read-only and skips optional Git index locks. Cancellation owns and terminates each subprocess. Existing records deserialize with absent provenance. Tests use temporary directories and isolated stores. No live installation is authorized.
+
+## Interfaces and Dependencies
+
+Use existing `Observed<WorktreeFacts>` and shared `run_bounded_observed`; `SpawnWorktree` adds capture time and `Observed<RepositoryFacts>`. Both worker and MCP depend on mj-core already. No crate is added.
+
+## Surprises & Discoveries
+
+The existing turn-end worktree structure has no repository root or linked-worktree flag. Preserve its format and put those extra facts in spawn provenance. Strict stored record decoding requires a breaking compatibility revision even without SQL table changes.
+
+## Decision Log
+
+Capture in the parent's MCP process because it has direct access to the child's requested directory on local, remote and container targets. The daemon's filesystem is not authoritative. The issue explicitly requires bounded capture; use a two-second spawn latency budget without changing unlimited turn-end observation.
+
+## Outcomes & Retrospective
+
+Implementation complete. Shared collection preserves turn-end behavior; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; final fixture/API reruns and review remain.
+
+Revision note: user additionally requested task type. Store the existing resolved accounting category in the immutable record, without a second classifier.
+
+Updated 2026-12-04T16:55:39.489210+00:00: record validation receipts and dispatcher-based fixture correction.

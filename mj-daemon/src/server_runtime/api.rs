@@ -1879,6 +1879,7 @@ impl ApiBackend {
                 anyhow::bail!("list_profiles is no longer available")
             }
             SubagentToolAction::Spawn {
+                spawn_worktree,
                 no_github_credentials,
                 task_name,
                 instructions,
@@ -1975,6 +1976,7 @@ impl ApiBackend {
                     };
                 let relation = self
                     .start_subagent(mj_controller::controller::RegisterSubagentRequest {
+                        spawn_worktree: spawn_worktree.clone(),
                         no_github_credentials: *no_github_credentials,
                         kind: mj_core::subagent::SubagentKind::Worker,
                         orchestrator: *task_type

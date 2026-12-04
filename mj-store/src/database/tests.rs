@@ -6957,6 +6957,8 @@ pub(super) fn subagent_pair(path: &Path) -> (SessionRecord, SessionRecord) {
 
 pub(super) fn test_subagent(parent_id: &str, child_id: &str) -> SubagentRecord {
     SubagentRecord {
+        task_type: None,
+        spawn_worktree: None,
         resume_with_parent: false,
         kind: mj_core::subagent::SubagentKind::Worker,
         reviewer_launch: None,
@@ -6992,6 +6994,10 @@ fn metadata_state_saves_preserve_complete_subagent_launch_intent() {
         .unwrap();
     let mut launch: mj_core::subagent::SubagentRecord = serde_json::from_str(&json).unwrap();
     launch.kind = mj_core::subagent::SubagentKind::Reviewer;
+    launch.task_type = Some("subtle".into());
+    launch.spawn_worktree = Some(mj_core::worktree_observation::SpawnWorktree::unavailable(
+        "fixture capture",
+    ));
     launch.initial_prompt = "private durable launch 🙂\n".repeat(10_000);
     launch.reviewer_launch = Some(mj_core::worker_launch::ReviewerLaunchConfig {
         role: mj_core::worker_launch::ReviewChildRole::Reviewer,

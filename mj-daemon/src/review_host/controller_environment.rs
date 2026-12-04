@@ -204,6 +204,7 @@ impl ReviewEnvironment for ControllerEnvironment {
             controller
                 .register_subagent_with_manager(
                     mj_controller::controller::RegisterSubagentRequest {
+                        spawn_worktree: None,
                         no_github_credentials: false,
                         kind: mj_core::subagent::SubagentKind::Reviewer,
                         orchestrator: false,
