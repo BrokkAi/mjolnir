@@ -117,6 +117,20 @@ func (groups usageModelGroups) add(model *string, cost *uint64, totals map[strin
 	return mergeTotals(group.Totals, totals)
 }
 
+// recordUnreportedTurn counts a completed turn whose usage cannot price this
+// model. The row keeps its known full-turn cost, so an unreported turn makes
+// it a lower bound rather than unknown.
+func (groups usageModelGroups) recordUnreportedTurn(model string) {
+	key := usageModelKeyOf(&model)
+	group := groups[key]
+	if group == nil {
+		name := model
+		group = &core.ModelUsageEstimate{Model: &name, Totals: map[string]core.UsageCounterTotal{}, CostUsdTicks: core.KnownCost(0)}
+		groups[key] = group
+	}
+	group.UnreportedTurns++
+}
+
 // sorted is the groups from the highest cost down, ties by model.
 func (groups usageModelGroups) sorted() []core.ModelUsageEstimate {
 	models := make([]core.ModelUsageEstimate, 0, len(groups))
@@ -374,6 +388,17 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		if inRows {
 			entry.estimate.Coverage.RecordedTurns++
 		}
+		var role *core.UsageAgentRole
+		if inRows {
+			value := core.UsageAgentRolePrimary
+			if row.member != entry.estimate.SessionID {
+				if value, err = childUsageRole(row.member, row.category, row.kind); err != nil {
+					return core.SessionUsageReport{}, err
+				}
+			}
+			role = &value
+		}
+		var unreportedModel *string
 		usage := turn.Usage
 		switch {
 		case usage != nil && usage.Scope == core.UsageScopeTurn:
@@ -382,16 +407,6 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			}
 			if group != nil {
 				group.Coverage.FullTurnReports++
-			}
-			var role *core.UsageAgentRole
-			if inRows {
-				value := core.UsageAgentRolePrimary
-				if row.member != entry.estimate.SessionID {
-					if value, err = childUsageRole(row.member, row.category, row.kind); err != nil {
-						return core.SessionUsageReport{}, err
-					}
-				}
-				role = &value
 			}
 			var attributed usageGroups
 			if err := attribute(usage, row.selection, &attributed); err != nil {
@@ -448,6 +463,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if group != nil {
 				group.Coverage.LastRequestReports++
 			}
+			unreportedModel = row.selection.Model
 		case usage != nil:
 			if inRows {
 				entry.estimate.Coverage.UnspecifiedReports++
@@ -455,12 +471,25 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			if group != nil {
 				group.Coverage.UnspecifiedReports++
 			}
+			unreportedModel = row.selection.Model
 		default:
 			if inRows {
 				entry.estimate.Coverage.MissingReports++
 			}
 			if group != nil {
 				group.Coverage.MissingReports++
+			}
+			unreportedModel = row.selection.Model
+		}
+		if role != nil && unreportedModel != nil {
+			model := catalogs.PricedModel(row.turnProfile, *unreportedModel)
+			roleGroup := roleGroups[*role]
+			if roleGroup == nil {
+				roleGroup = usageModelGroups{}
+				roleGroups[*role] = roleGroup
+			}
+			for _, groups := range []usageModelGroups{entry.models, roleGroup} {
+				groups.recordUnreportedTurn(model)
 			}
 		}
 	}

@@ -260,9 +260,14 @@ func DescendingCost(a, b CostUsdTicks) int {
 }
 
 type ModelUsageEstimate struct {
-	Model        *string                      `json:"model"`
-	Totals       map[string]UsageCounterTotal `json:"totals"`
-	CostUsdTicks CostUsdTicks                 `json:"cost_usd_ticks"`
+	Model  *string                      `json:"model"`
+	Totals map[string]UsageCounterTotal `json:"totals"`
+	// UnreportedTurns counts completed turns on this model whose usage was
+	// missing, unspecified, or last-request-only. Their cost is unknown, so
+	// CostUsdTicks is a lower bound: the known sum of full-turn reports,
+	// never poisoned to unknown by them.
+	UnreportedTurns uint64       `json:"unreported_turns" serde:"default"`
+	CostUsdTicks    CostUsdTicks `json:"cost_usd_ticks"`
 }
 
 func (e *ModelUsageEstimate) UnmarshalJSON(data []byte) error {
