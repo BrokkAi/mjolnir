@@ -609,6 +609,140 @@ fn daemon_waiter_records_sigkill_and_successor_reports_it_once() {
 }
 
 #[cfg(unix)]
+fn assert_stop_waits_for_waiter(storage: &common::DaemonStorage, daemon_pid: u32, waiter_pid: u32) {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    struct ResumeWaiter(u32);
+    impl Drop for ResumeWaiter {
+        fn drop(&mut self) {
+            // SAFETY: this is the waiter started by this isolated test.
+            unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGCONT) };
+        }
+    }
+    // SAFETY: this is the waiter started by this isolated test.
+    assert_eq!(
+        unsafe { libc::kill(waiter_pid as libc::pid_t, libc::SIGSTOP) },
+        0
+    );
+    let resume = ResumeWaiter(waiter_pid);
+    let log_path = storage.path().join("stop-client.log");
+    let log = fs::File::create(&log_path).unwrap();
+    let mut stop = upgrade_command(storage)
+        .args(["daemon", "stop"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let output = fs::read_to_string(&log_path).unwrap();
+        if output.contains("waiting for the daemon exit waiter") {
+            break;
+        }
+        assert!(
+            stop.try_wait().unwrap().is_none(),
+            "stop exited before waiting: {output}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "stop never reported waiting: {output}"
+        );
+        std::thread::yield_now();
+    }
+    assert!(!mj_client::daemon::process_is_alive(daemon_pid));
+    assert!(
+        stop.try_wait().unwrap().is_none(),
+        "stop returned before its waiter exited"
+    );
+    drop(resume);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while mj_client::daemon::process_is_alive(waiter_pid) {
+        assert!(Instant::now() < deadline, "waiter did not exit");
+        std::thread::yield_now();
+    }
+    let status = stop.wait().unwrap();
+    assert!(
+        status.success(),
+        "{}",
+        fs::read_to_string(log_path).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_startup_waits_for_previous_exit_record() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    struct ResumeWaiter(u32);
+    impl Drop for ResumeWaiter {
+        fn drop(&mut self) {
+            // SAFETY: the test created this waiter in its isolated instance.
+            unsafe { libc::kill(self.0 as libc::pid_t, libc::SIGCONT) };
+        }
+    }
+    let storage = upgrade_storage();
+    let previous = start_host_daemon(&storage);
+    let waiter = daemon_waiter_pid(previous.pid);
+    // SAFETY: both PIDs belong to the isolated daemon started by this test.
+    assert_eq!(
+        unsafe { libc::kill(waiter as libc::pid_t, libc::SIGSTOP) },
+        0
+    );
+    let resume = ResumeWaiter(waiter);
+    assert_eq!(
+        unsafe { libc::kill(previous.pid as libc::pid_t, libc::SIGKILL) },
+        0
+    );
+    wait_for_daemon_exit_test(
+        || !mj_client::daemon::process_is_alive(previous.pid),
+        "old daemon did not exit",
+    );
+    let log_path = storage.path().join("successor-client.log");
+    let log = fs::File::create(&log_path).unwrap();
+    let mut successor = upgrade_command(&storage)
+        .env("XDG_RUNTIME_DIR", storage.path())
+        .args(["daemon", "endpoint", "--json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let output = fs::read_to_string(&log_path).unwrap();
+        if output.contains("waiting for the daemon exit waiter") {
+            break;
+        }
+        assert!(
+            successor.try_wait().unwrap().is_none(),
+            "successor exited before waiting: {output}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "successor never reported waiting: {output}"
+        );
+        std::thread::yield_now();
+    }
+    assert!(successor.try_wait().unwrap().is_none());
+    drop(resume);
+    assert!(
+        successor.wait().unwrap().success(),
+        "{}",
+        fs::read_to_string(&log_path).unwrap()
+    );
+    let metadata: mj_client::daemon::DaemonMetadata =
+        serde_json::from_slice(&fs::read(storage.path().join("data/daemon.json")).unwrap())
+            .unwrap();
+    let log = fs::read_to_string(daemon_diagnostic_log(
+        &storage.path().join("data"),
+        metadata.pid,
+    ))
+    .unwrap();
+    assert!(log.contains("terminated by signal SIGKILL (9)"), "{log}");
+}
+
+#[cfg(unix)]
 #[test]
 fn clean_daemon_stop_writes_no_exit_record_or_successor_warning() {
     use mj_core::daemon_exit::daemon_exits_dir;
@@ -617,15 +751,7 @@ fn clean_daemon_stop_writes_no_exit_record_or_successor_warning() {
     let data = storage.path().join("data");
     let previous = start_host_daemon(&storage);
     let waiter_pid = daemon_waiter_pid(previous.pid);
-    let (status, output) = run_client_with_deadline(
-        upgrade_command(&storage).args(["daemon", "stop"]),
-        &storage.path().join("stop-client.log"),
-    );
-    assert!(status.success(), "{output}");
-    wait_for_daemon_exit_test(
-        || !mj_client::daemon::process_is_alive(waiter_pid),
-        "the waiter lingered after a clean daemon stop",
-    );
+    assert_stop_waits_for_waiter(&storage, previous.pid, waiter_pid);
     assert!(!daemon_exits_dir(&data).exists());
     let successor = start_host_daemon(&storage);
     let log = fs::read_to_string(daemon_diagnostic_log(&data, successor.pid)).unwrap();

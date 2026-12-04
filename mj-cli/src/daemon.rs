@@ -549,6 +549,11 @@ async fn connect_or_start_prepared(
         }
     }
 
+    // Wait before the launch readiness clock starts. The startup lock excludes
+    // competing successors, and the old waiter never needs that lock.
+    if !configured_container {
+        wait_for_exit_waiter().await?;
+    }
     let log_path = DataLayout::current().daemon_log();
     let launched = launch_daemon(&log_path, prior_unpublished.as_ref(), prepared).await?;
     let launched_at = Instant::now();
@@ -2377,21 +2382,76 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
     } else {
         StopFallback::Graceful
     };
-    let stopped = match read_metadata_any() {
-        Ok(metadata) => stop_daemon(startup, &metadata, fallback).await?,
+    let (stopped, container) = match read_metadata_any() {
+        Ok(metadata) => {
+            let container = metadata.pid == 0;
+            (stop_daemon(startup, &metadata, fallback).await?, container)
+        }
         Err(error) if daemon_not_running(&error).is_some() => match read_container_owner() {
-            Ok(Some(record)) => stop_pending_container(startup, &record, force).await?,
-            Ok(None) => false,
+            Ok(Some(record)) => (stop_pending_container(startup, &record, force).await?, true),
+            Ok(None) => (false, false),
             Err(_) if force => {
                 clear_unreadable_container_owner()?;
-                true
+                (true, true)
             }
             Err(error) => return Err(error.context(UNREADABLE_CONTAINER_OWNER_RECOVERY)),
         },
         Err(error) => return Err(error),
     };
+    if !container {
+        // Keep the startup lock: otherwise a successor's waiter could acquire
+        // the waiter lock first. Waiters never acquire the startup lock, so
+        // this ordering cannot deadlock.
+        wait_for_exit_waiter().await?;
+    }
+    // For containers, probe_container_daemon already waits for the waiter via
+    // the engine's process listing; its volume is not the host data directory.
     retire_legacy_node();
     Ok(stopped)
+}
+
+/// Older waiters never locked this file, so they retain the previous stop behavior.
+async fn wait_for_exit_waiter() -> Result<()> {
+    let path = DataLayout::current().daemon_waiter_lock();
+    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("open daemon exit waiter lock"),
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            mj_core::file_lock::FileLock::new(file).release()?;
+            return Ok(());
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(error).context("lock daemon exit waiter");
+        }
+    }
+    let pid = fs::read_to_string(&path).unwrap_or_default();
+    let pid = pid.trim();
+    if pid.is_empty() {
+        eprintln!("waiting for the daemon exit waiter to finish");
+    } else {
+        eprintln!("waiting for the daemon exit waiter (pid {pid}) to finish");
+    }
+    let cancel = CancellationToken::new();
+    let worker_cancel = cancel.clone();
+    let mut task = mj_core::runtime::spawn_blocking(move || {
+        mj_core::file_lock::FileLock::acquire_cancellable(file, &|| worker_cancel.is_cancelled())
+    });
+    tokio::select! {
+        result = &mut task => {
+            result.context("daemon exit waiter lock task failed")??.release()?;
+            Ok(())
+        }
+        signal = tokio::signal::ctrl_c() => {
+            cancel.cancel();
+            let _ = task.await;
+            signal.context("listen for Ctrl-C while waiting for the daemon exit waiter")?;
+            bail!("interrupted while waiting for the daemon exit waiter")
+        }
+    }
 }
 
 fn clear_unreadable_container_owner() -> Result<()> {
@@ -2490,6 +2550,12 @@ pub async fn restart_daemon() -> Result<RestartedDaemon> {
             // Keep restart's ability to stop an unresponsive tracked daemon.
             // Clearing an untracked container record requires explicit stop --force.
             stop_daemon(&held, &metadata, StopFallback::Restart).await?;
+        }
+        // The startup lock keeps a successor from winning the waiter lock;
+        // the waiter never takes the startup lock, so this cannot deadlock.
+        // Containers instead wait for the waiter in probe_container_daemon.
+        if !daemon_configured_for_container().await {
+            wait_for_exit_waiter().await?;
         }
         let mut client = connect_or_start_prepared(&held, &mut prepared).await?;
         let status = client.status().await?;

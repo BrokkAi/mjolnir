@@ -1,6 +1,7 @@
 //! Wait for one daemon process and record its abnormal exit.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -26,6 +27,29 @@ pub(crate) struct DaemonWaitExitArgs {
 const WAITER_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
 pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
+    let data_dir = args
+        .exit_dir
+        .parent()
+        .context("daemon exit directory has no parent")?;
+    mj_core::config::create_owner_only_directory(data_dir)?;
+    let path = mj_core::config::DataLayout::at(data_dir).daemon_waiter_lock();
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&path)
+        .context("open daemon exit waiter lock")?;
+    let lock = mj_core::file_lock::FileLock::acquire_cancellable(file, &|| false)
+        .context("lock daemon exit waiter")?;
+    lock.file()
+        .set_len(0)
+        .context("clear daemon exit waiter pid")?;
+    writeln!(&mut lock.file(), "{}", std::process::id()).context("write daemon exit waiter pid")?;
+
     let (program, child_args) = args
         .command
         .split_first()
@@ -146,7 +170,7 @@ mod tests {
         if let Some(root) = std::env::var_os(CHILD) {
             let root = PathBuf::from(root);
             run(DaemonWaitExitArgs {
-                exit_dir: root.clone(),
+                exit_dir: root.join("daemon-exits"),
                 clean_environment: true,
                 keep_env: vec!["HOME".into()],
                 command: vec![
@@ -179,6 +203,7 @@ mod tests {
     }
 
     fn root_has_exit_record(root: &std::ffi::OsStr) -> bool {
-        std::fs::read_dir(root).unwrap().next().is_some()
+        std::fs::read_dir(PathBuf::from(root).join("daemon-exits"))
+            .is_ok_and(|mut entries| entries.next().is_some())
     }
 }
