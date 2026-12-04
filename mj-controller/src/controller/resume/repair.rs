@@ -93,7 +93,7 @@ mod mirror_tests {
             .environment_owners
             .insert(session.id.clone(), session.id.clone());
         state.sessions.insert(session.id.clone(), session.clone());
-        let controller = Controller { config, state };
+        let mut controller = Controller { config, state };
         let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
         std::fs::create_dir_all(&root).unwrap();
         let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
@@ -134,6 +134,19 @@ mod mirror_tests {
                 patches: vec![],
             });
         }
+        files.push(mj_checkpoint::mirror::ManifestFile {
+            path: "native/corrupt".into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            storage: "missing-native".into(),
+            len: 1,
+            sha256: None,
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
         let manifest = mj_checkpoint::mirror::Manifest {
             files,
             repositories_covered: vec!["project".into()],
@@ -157,6 +170,19 @@ mod mirror_tests {
         let generation = crate::database::load_published_generation(&session.id)
             .unwrap()
             .unwrap();
+        assert!(
+            select_restore_source(&session, &controller.config)
+                .unwrap()
+                .into_source()
+                .is_err()
+        );
+        assert!(matches!(
+            select_restore_source_scope(&session, &controller.config, true)
+                .unwrap()
+                .into_source()
+                .unwrap(),
+            RestoreSource::Mirror(_)
+        ));
         let receipt = RestoreSource::Mirror(generation.clone())
             .id()
             .unwrap()
@@ -241,6 +267,88 @@ mod mirror_tests {
             std::fs::read_to_string(stage.join(".mj-checkouts-restored")).unwrap(),
             receipt
         );
+
+        // A manifest can report a repository whose Git files were never captured.
+        // Resume must synthesize and restore the captured repository and name the other.
+        let mut partial = manifest.clone();
+        partial.files.retain(|file| file.path.starts_with("git/"));
+        partial.repositories_covered.push("second".into());
+        let fields = mj_core::relay::SyncWorkerFields {
+            ordinal: 0,
+            assessment_state: None,
+            notification_stack: None,
+            mailbox: mj_core::relay::CheckpointMailboxRead {
+                mailbox: Default::default(),
+                wake_prompts: Default::default(),
+            },
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let bytes = serde_json::to_vec(&fields).unwrap();
+        std::fs::write(root.join("fields"), &bytes).unwrap();
+        partial.files.push(mj_checkpoint::mirror::ManifestFile {
+            path: "fields.json".into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            storage: "fields".into(),
+            len: bytes.len() as u64,
+            sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&bytes))),
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
+        let bundle = controller
+            .config
+            .bundles
+            .get_mut(&session.bundle_id)
+            .unwrap();
+        let mut second = bundle.repositories[0].clone();
+        second.id = "second".into();
+        second.destination = "second".into();
+        bundle.repositories.push(second);
+        crate::database::publish_generation(
+            &session.id,
+            2,
+            0,
+            "partial",
+            &serde_json::to_string(&partial).unwrap(),
+        )
+        .unwrap();
+        let selection = select_restore_source(&session, &controller.config).unwrap();
+        assert_eq!(selection.missing_repositories, ["second"]);
+        assert_eq!(
+            mirror_missing_repositories_notice(&selection.missing_repositories).as_deref(),
+            Some("The mirror did not restore these repositories: second.")
+        );
+        let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+        let guard = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(slot.checkpoint());
+        let prepared = controller
+            .prepare_mirror_archive(&session, &selection, &guard)
+            .unwrap();
+        let workspace = temp.path().join("partial-workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        git(&workspace, &["clone", origin.to_str().unwrap(), "project"]);
+        mj_checkpoint::checkpoint::restore_repositories(
+            &prepared.archive.path,
+            &workspace,
+            &SystemGit,
+        )
+        .unwrap();
+        assert_eq!(
+            git(&workspace.join("project"), &["rev-parse", "HEAD"]),
+            head
+        );
+        assert_eq!(
+            std::fs::read(workspace.join("project/tracked")).unwrap(),
+            b"edited\n"
+        );
+        assert!(!workspace.join("second").exists());
     }
 
     #[test]
@@ -1469,7 +1577,7 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         use mj_checkpoint::checkpoint::{CheckoutRecoveryPublication, CheckoutRecoverySpec};
         let record = self.state.sessions[session_id].clone();
-        let source = select_restore_source(&record, &self.config)?.into_source()?;
+        let source = select_restore_source_scope(&record, &self.config, true)?.into_source()?;
         let source_id = source.id().context("The parent history was kept but its checkout is missing and no recovery copy holds the files.")?.receipt_key();
         let mut _transient = None;
         let archive = match &source {

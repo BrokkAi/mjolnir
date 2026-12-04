@@ -430,6 +430,8 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
             ..primary
         });
     manifest.files = crate::controller::test_support::mirror_git_parts(&session.id, &["project"]);
+    manifest.repositories_covered = vec!["project".into(), "second".into()];
+    manifest.git = mj_core::relay::GitCapture::Captured;
     crate::database::publish_generation(
         &session.id,
         5,
@@ -441,6 +443,26 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
     let selected = select_restore_source(&session, &config).unwrap();
     assert!(matches!(selected.source, RestoreSource::Mirror(_)));
     assert_eq!(selected.missing_repositories, ["second"]);
+    let mut state = State::default();
+    state.sessions.insert(session.id.clone(), session.clone());
+    state
+        .environment_owners
+        .insert(session.id.clone(), session.id.clone());
+    let controller = Controller {
+        config: config.clone(),
+        state,
+    };
+    let (_, templates) = controller
+        .mirror_repository_templates(
+            &session,
+            selected.mirror.as_ref().unwrap().manifest(),
+            &selected.missing_repositories,
+        )
+        .unwrap();
+    assert_eq!(
+        templates.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["project"]
+    );
     assert_eq!(
         mirror_missing_repositories_notice(&selected.missing_repositories).as_deref(),
         Some("The mirror did not restore these repositories: second.")
@@ -4558,6 +4580,13 @@ fn history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin() 
         event_frontier: 0,
         created_at: "2026-11-21T00:00:00Z".into(),
     }));
+
+    assert!(
+        select_restore_source(&session, &Config::default())
+            .unwrap()
+            .missing_repositories
+            .is_empty()
+    );
 
     assert!(
         super::super::network_git::checkpoint_has_history_cutoff_origin_delta(&session).unwrap()

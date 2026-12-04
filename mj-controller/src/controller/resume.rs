@@ -277,8 +277,20 @@ pub(super) fn verify_published_mirror(
     session_id: &str,
     generation: &crate::database::SessionMirrorRecord,
 ) -> Result<mj_checkpoint::mirror::VerifiedPublishedMirror> {
-    let manifest = serde_json::from_str(&generation.manifest_json)
-        .context("decode published mirror manifest")?;
+    verify_published_mirror_scope(session_id, generation, false)
+}
+
+fn verify_published_mirror_scope(
+    session_id: &str,
+    generation: &crate::database::SessionMirrorRecord,
+    git_only: bool,
+) -> Result<mj_checkpoint::mirror::VerifiedPublishedMirror> {
+    let mut manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&generation.manifest_json)
+            .context("decode published mirror manifest")?;
+    if git_only {
+        manifest.files.retain(|file| file.path.starts_with("git/"));
+    }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
     mj_checkpoint::mirror::VerifiedPublishedMirror::verify(directory, manifest)
         .context("verify published mirror files")
@@ -306,6 +318,14 @@ pub(super) fn select_restore_source(
     session: &SessionRecord,
     config: &Config,
 ) -> Result<RestoreSelection> {
+    select_restore_source_scope(session, config, false)
+}
+
+fn select_restore_source_scope(
+    session: &SessionRecord,
+    config: &Config,
+    git_only: bool,
+) -> Result<RestoreSelection> {
     let mut candidates = Vec::new();
     let mut failures = Vec::new();
     if let Some(archive) = session.checkpoint.as_deref() {
@@ -316,13 +336,8 @@ pub(super) fn select_restore_source(
             let covered = |saved: &mj_core::archive::RepositoryManifest| {
                 saved.metadata.plain_directory
                     || (!saved.metadata.review_refs_metadata_only
-                        && (saved
-                            .metadata
-                            .origin_delta
-                            .as_ref()
-                            .is_some_and(|delta| !delta.history_cutoff)
-                            || (saved.metadata.origin_delta.is_none()
-                                && !saved.committed_bundle_path.is_empty())))
+                        && (saved.metadata.origin_delta.is_some()
+                            || !saved.committed_bundle_path.is_empty()))
             };
             let missing = if let Some(bundle) = session.project_bundle(config) {
                 bundle
@@ -372,7 +387,7 @@ pub(super) fn select_restore_source(
     }
     if let Some(mirror) = crate::database::load_published_generation(&session.id)? {
         let result = (|| -> Result<_> {
-            let verified = verify_published_mirror(&session.id, &mirror)?;
+            let verified = verify_published_mirror_scope(&session.id, &mirror, git_only)?;
             let missing = mirror_missing_repositories(session, config, &mirror)?;
             let time = chrono::DateTime::parse_from_rfc3339(&mirror.published_at)
                 .context("invalid mirror publication time")?;

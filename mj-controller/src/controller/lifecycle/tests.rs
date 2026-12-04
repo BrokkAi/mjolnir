@@ -3893,6 +3893,60 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
     assert_eq!(selected.unwrap().sha256, archive.sha256);
 }
 
+#[test]
+fn confirmed_suspend_keeps_verified_partial_archive() {
+    if !in_isolated_store("confirmed_suspend_keeps_verified_partial_archive") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let id = "partial-archive-suspend";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Running;
+    session.target_template_id = "local".into();
+    session.target = Some(Box::new(TargetLocator::LocalBare {
+        worker_root: PathBuf::from(format!("/workers/{id}")),
+    }));
+    let archive =
+        crate::controller::test_support::write_network_checkpoint_archive(directory.path(), id, 7);
+    session.checkpoint = Some(Box::new(archive.clone()));
+    let mut config = Config::default();
+    config
+        .targets
+        .insert("local".into(), TargetTemplate::LocalBare);
+    let mut bundle = crate::controller::test_support::local_bundle(directory.path());
+    let mut second = bundle.repositories[0].clone();
+    second.id = "second".into();
+    second.destination = "second".into();
+    bundle.repositories.push(second);
+    config.bundles.insert(session.bundle_id.clone(), bundle);
+    let mut controller = Controller {
+        config,
+        state: State {
+            sessions: [(id.into(), session)].into_iter().collect(),
+            ..State::default()
+        },
+    };
+    persist_controller_fixture(&mut controller);
+    assert!(
+        controller
+            .verify_existing_checkpoint_for_without_checkpoint(id, false, &FailingExecutor)
+            .is_err()
+    );
+    crate::controller::test_support::worker_test_scope(id, || {
+        controller.suspend_without_checkpoint_with(id, true, &FailingExecutor, |_| Ok(()))
+    })
+    .unwrap();
+    assert_eq!(
+        controller.state.sessions[id]
+            .checkpoint
+            .as_ref()
+            .unwrap()
+            .sha256,
+        archive.sha256
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn final_sync_failure_retains_the_stopped_checkout() {

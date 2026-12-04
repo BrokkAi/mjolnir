@@ -17,6 +17,7 @@ impl Controller {
         &self,
         session: &SessionRecord,
         manifest: &mj_checkpoint::mirror::Manifest,
+        missing: &[String],
     ) -> Result<(String, Vec<mj_core::archive::RepositoryMetadata>)> {
         let checkout = self.state.checkout(&session.id)?;
         let (primary, destinations) = if let Some(path) = checkout.project_directory() {
@@ -38,18 +39,25 @@ impl Controller {
                 .collect();
             (bundle.primary_repo.clone(), destinations)
         };
+        let primary_missing = session
+            .project_bundle(&self.config)
+            .is_some_and(|bundle| missing.contains(&bundle.primary_repo));
         let plain = super::layout::is_plain_project_directory(session);
         let borrowed = matches!(manifest.git, mj_core::relay::GitCapture::Borrowed);
         let repositories = destinations
             .into_iter()
             .filter(|(id, _, _)| {
-                plain
-                    || (!borrowed
-                        && if manifest.repositories_covered.is_empty() {
-                            id == &primary
-                        } else {
-                            manifest.repositories_covered.contains(id)
-                        })
+                !missing.contains(id)
+                    && !(id == super::HOST_CHECKOUT_REPOSITORY
+                        && primary_missing
+                        && checkout.project_directory().is_some())
+                    && (plain
+                        || (!borrowed
+                            && if manifest.repositories_covered.is_empty() {
+                                id == &primary
+                            } else {
+                                manifest.repositories_covered.contains(id)
+                            }))
             })
             .map(
                 |(id, relative_destination, base_commit)| mj_core::archive::RepositoryMetadata {
@@ -95,7 +103,8 @@ impl Controller {
             &session_dir,
             manifest,
         )?;
-        let (primary, repositories) = self.mirror_repository_templates(record, manifest)?;
+        let (primary, repositories) =
+            self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
             title: record.title.clone(),
@@ -160,7 +169,7 @@ impl Controller {
                     .starts_with(mj_core::relay::LIVE_SYNC_NATIVE_PREFIX)
             });
         }
-        let (primary, repositories) = self.mirror_repository_templates(record, &manifest)?;
+        let (primary, repositories) = self.mirror_repository_templates(record, &manifest, &[])?;
         let canonical = CanonicalSessionSnapshot {
             command_ledger: None,
             assessment_state: None,

@@ -3023,20 +3023,20 @@ impl Controller {
         );
         let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
         let selection = super::resume::select_restore_source(session, &self.config)?;
-        let source = if selection.missing_repositories.is_empty() {
-            selection.source
-        } else {
-            super::resume::RestoreSource::None
-        };
-        let has_verified_source = !matches!(source, super::resume::RestoreSource::None);
-        let (verified_checkpoint, clone_prerequisite) = match source {
+        let complete = selection.missing_repositories.is_empty();
+        let has_verified_source =
+            complete && !matches!(selection.source, super::resume::RestoreSource::None);
+        let (verified_checkpoint, clone_prerequisite) = match selection.source {
             super::resume::RestoreSource::Mirror(_) => (
                 session.checkpoint.as_deref().cloned(),
                 super::worktree::CloneRetirementPrerequisite::None,
             ),
             super::resume::RestoreSource::LegacyArchive(checkpoint) => {
-                let prereq =
-                    super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint);
+                let prereq = if complete {
+                    super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint)
+                } else {
+                    super::worktree::CloneRetirementPrerequisite::None
+                };
                 (Some(checkpoint), prereq)
             }
             super::resume::RestoreSource::None => {
