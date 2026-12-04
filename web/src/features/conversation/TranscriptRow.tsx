@@ -319,6 +319,51 @@ function ErrorRow({
   );
 }
 
+/**
+ * A plan step's glyph is its status, so the viewer splits it off before showing
+ * the text. Each step is its own row: a single Markdown paragraph would let
+ * CommonMark fold every step into one run-on sentence on a phone.
+ */
+const PLAN_STEP = /^([✓●○]) /;
+
+const PLAN_STEP_STATE: Record<string, { tone: string; label: string }> = {
+  '✓': { tone: 'text-ok', label: 'Completed' },
+  '●': { tone: 'text-warn', label: 'In progress' },
+  '○': { tone: 'text-muted', label: 'Pending' },
+};
+
+function PlanSteps({ lines }: { lines: string[] }) {
+  return (
+    <ul role="list" className="list-none space-y-1.5 text-[13px] leading-snug">
+      {lines.map((line, index) => {
+        const match = PLAN_STEP.exec(line);
+        const state = match ? PLAN_STEP_STATE[match[1]] : undefined;
+        return (
+          <li key={index} className="flex gap-1.5">
+            {state && (
+              <>
+                <span aria-hidden className={`w-3.5 shrink-0 text-center ${state.tone}`}>
+                  {match?.[1]}
+                </span>
+                <span className="sr-only">{state.label}: </span>
+              </>
+            )}
+            {match ? (
+              <MarkdownContent
+                text={line.slice(match[0].length)}
+                compact
+                className="min-w-0 flex-1 [&_p]:my-0"
+              />
+            ) : (
+              <span className="min-w-0 break-words text-fg">{line}</span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function PlanRow({
   entry,
   onBeforeExpand,
@@ -335,7 +380,11 @@ function PlanRow({
         <span className="font-medium">{roleLabel(entry)}</span>
         <TranscriptTimestamp ms={entry.recorded_at_ms} />
       </header>
-      <MarkdownContent text={entryText(entry)} compact />
+      {entry.role === 'plan' ? (
+        <PlanSteps lines={entry.lines} />
+      ) : (
+        <MarkdownContent text={entryText(entry)} compact />
+      )}
       <Disclosures disclosures={entry.disclosures ?? []} onBeforeExpand={onBeforeExpand} />
     </article>
   );
