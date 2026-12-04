@@ -98,6 +98,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: Vec::new(),
     };
     crate::database::publish_generation(
@@ -331,6 +332,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: Vec::new(),
     };
     // A checksum-valid mirror without seed fields must never outrank the archive
@@ -1090,6 +1092,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 git_ordinal: None,
                 git_ordinals: Default::default(),
                 git_capture_times: None,
+                history_only: false,
                 git_notices: vec![],
             };
             crate::database::publish_generation(
@@ -5663,6 +5666,7 @@ fn resume_missing_checkout_rejects_a_new_mirror_after_preflight() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     let json = serde_json::to_string(&manifest).unwrap();
@@ -5901,6 +5905,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     let mut config = resume_compatibility_config();

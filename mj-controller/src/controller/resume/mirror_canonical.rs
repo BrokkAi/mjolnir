@@ -389,6 +389,7 @@ mod tests {
                 git_ordinal: None,
                 git_ordinals: Default::default(),
                 git_capture_times: None,
+                history_only: false,
                 git_notices: vec![],
             };
             let result = prepare_mirror_canonical(id, dir.path(), &manifest).unwrap();

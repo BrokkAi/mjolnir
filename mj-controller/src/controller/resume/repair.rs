@@ -167,6 +167,7 @@ mod mirror_tests {
             git_ordinal: None,
             git_ordinals: Default::default(),
             git_capture_times: None,
+            history_only: false,
             git_notices: vec![],
         };
         crate::database::publish_generation(
@@ -522,6 +523,7 @@ mod mirror_tests {
             git_ordinal: None,
             git_ordinals: Default::default(),
             git_capture_times: None,
+            history_only: false,
             git_notices: vec![],
         };
         let generation = crate::database::SessionMirrorRecord {
@@ -2365,6 +2367,7 @@ fn mirror_restore_preflight_reads_repository_parts() {
         git_ordinal: Some(1),
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     validate_mirror_git_preflight(dir.path(), &manifest).unwrap();

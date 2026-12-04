@@ -3785,6 +3785,7 @@ fn phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears() {
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     mj_controller::database::publish_generation(

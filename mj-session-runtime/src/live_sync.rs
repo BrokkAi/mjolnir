@@ -746,6 +746,7 @@ pub(crate) async fn materialize_generation(
         git_ordinal,
         git_ordinals,
         git_capture_times: Some(git_capture_times),
+        history_only: false,
         git_notices,
     };
     sync_dir(live.clone()).await?;

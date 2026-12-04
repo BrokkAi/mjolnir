@@ -3877,6 +3877,7 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: Vec::new(),
     };
     crate::database::publish_generation(
@@ -4321,6 +4322,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: Vec::new(),
     };
     let manager = crate::session_manager::spawn_session_manager().unwrap();

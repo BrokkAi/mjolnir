@@ -2069,6 +2069,7 @@ fn a_plain_project_directory_is_recorded_but_never_captured_or_restored() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: Some(Default::default()),
+        history_only: false,
         git_notices: vec![],
     };
     let synthesized = crate::mirror::synthesize_mirror_archive(
@@ -6535,6 +6536,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     let archive = synthesize_mirror_archive(
@@ -6722,6 +6724,7 @@ fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
         git_ordinal: None,
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     let archive = synthesize_mirror_archive(

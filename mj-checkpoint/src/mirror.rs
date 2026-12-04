@@ -24,6 +24,9 @@ pub struct Manifest {
     /// Capture times remain unchanged when Git parts are inherited. None denotes a legacy manifest.
     #[serde(default)]
     pub git_capture_times: Option<std::collections::BTreeMap<String, String>>,
+    /// This generation contains only native session history, with no Git capture.
+    #[serde(default)]
+    pub history_only: bool,
     pub git_notices: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
