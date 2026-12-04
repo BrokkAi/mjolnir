@@ -2887,6 +2887,37 @@ func TestLiveRecoveryPrefersASelectableProviderModelOverThePreviousSelection(t *
 			t.Fatalf("restored model = %#v", restored.Configuration.Values["model"])
 		}
 	}
+
+	// Non-select options carrying a canonical category (such as a boolean
+	// thought_level toggle) keep their raw provider value during live
+	// recovery.
+	replay := core.MaterializedSessionEmpty("boolean-effort-recovery")
+	worker := core.NewRelaySnapshot("boolean-effort-recovery")
+	update := projectionRawJSON(t, jsonvalue.Object{
+		{Key: "sessionUpdate", Value: "config_option_update"},
+		{Key: "configOptions", Value: []any{jsonvalue.Object{
+			{Key: "id", Value: "thinking"},
+			{Key: "name", Value: "Thinking"},
+			{Key: "category", Value: "thought_level"},
+			{Key: "type", Value: "boolean"},
+			{Key: "currentValue", Value: true},
+		}}},
+	})
+	next := projectionEvent(t, &replay, projectionUpdateJSON(t, string(update)))
+	if err := core.ApplyRelayEvent(&worker, &next); err != nil {
+		t.Fatal(err)
+	}
+	baseline := core.LiveSessionBaseline{State: worker.OperationalState()}
+	recovered, err := MaterializedSessionFromLiveBaseline(&baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Configuration.Values["thinking"] != true {
+		t.Fatalf("thinking = %#v", recovered.Configuration.Values["thinking"])
+	}
+	if recovered.Configuration.Values["effort"] != true {
+		t.Fatalf("effort = %#v", recovered.Configuration.Values["effort"])
+	}
 }
 
 // Hard-won: e06c07a69: mailbox wakes have an active owner but no user row to mark their interruption.

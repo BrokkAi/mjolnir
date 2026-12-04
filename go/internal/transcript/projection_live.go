@@ -39,12 +39,16 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		if option == nil {
 			continue
 		}
-		if selector.value != nil {
-			values[string(option.ID)] = *selector.value
-			values[selector.canonical] = *selector.value
-		} else {
-			delete(values, string(option.ID))
-			delete(values, selector.canonical)
+		if option.Select != nil {
+			if selector.value != nil {
+				values[string(option.ID)] = *selector.value
+				values[selector.canonical] = *selector.value
+			} else {
+				delete(values, string(option.ID))
+				delete(values, selector.canonical)
+			}
+		} else if value, ok := values[string(option.ID)]; ok {
+			values[selector.canonical] = value
 		}
 	}
 	// CurrentModeUpdate changes the legacy mode without reissuing the option
