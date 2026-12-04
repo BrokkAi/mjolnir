@@ -120,9 +120,24 @@ fn inspect_export_reads_sealed_and_active_events_in_order_with_receipts() {
         })
         .unwrap();
     drop(relay);
+    // Reconstruct a legacy root to exercise inspection of both sealed and
+    // active JSONL segments, using the relay's authoritative state and events.
+    let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(root.path()).unwrap();
+    let events = mj_worker::stand_in_relay::read_relay_events(root.path()).unwrap();
+    fs::remove_file(root.path().join("relay.db")).unwrap();
+    fs::write(
+        root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&snapshot).unwrap(),
+    )
+    .unwrap();
     let journal = root.path().join(RELAY_JOURNAL_DIR);
+    fs::create_dir_all(&journal).unwrap();
     let active = journal.join("active.jsonl");
-    let bytes = fs::read(&active).unwrap();
+    let mut bytes = Vec::new();
+    for event in events {
+        serde_json::to_writer(&mut bytes, &event).unwrap();
+        bytes.push(b'\n');
+    }
     let expected: Vec<serde_json::Value> = bytes
         .split(|b| *b == b'\n')
         .filter(|line| !line.is_empty())

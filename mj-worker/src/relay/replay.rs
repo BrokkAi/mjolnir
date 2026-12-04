@@ -36,29 +36,42 @@ impl RawRelayAttach {
     }
 
     #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn finish(self) -> RelayResponseEnvelope {
+    pub(crate) fn finish(self) -> Result<RelayResponseEnvelope> {
         let request_id = self.request_id.clone();
         let protocol_version = self.protocol_version;
-        let body = match self.finish_payload() {
-            Ok(payload) => RelayResponseBody::Ok { payload },
-            Err(error) => RelayResponseBody::Error {
-                error: RelayProtocolError {
-                    code: RelayErrorCode::Internal,
-                    message: format!("{error:#}"),
-                    retryable: true,
-                    detail: None,
-                },
-            },
-        };
-        RelayResponseEnvelope {
+        let payload = self.finish_payload()?;
+        Ok(RelayResponseEnvelope {
             request_id,
             protocol_version,
-            body,
-        }
+            body: RelayResponseBody::Ok { payload },
+        })
     }
 }
 
 impl DurableRelay {
+    pub(crate) fn desynchronized_after_unreadable_outbox(
+        &self,
+        after_ordinal: u64,
+        after_digest: &str,
+        recover_after: u64,
+        message: String,
+    ) -> Result<RelayProtocolError> {
+        let (earliest_available, earliest_digest) = self.db.recovery_cursor_after(recover_after)?;
+        Ok(relay_protocol_error(
+            RelayErrorCode::Desynchronized,
+            message,
+            false,
+            Some(RelayErrorDetail::Desynchronized {
+                requested_after: after_ordinal,
+                requested_digest: after_digest.to_owned(),
+                earliest_available,
+                earliest_digest,
+                latest: self.snapshot.latest_ordinal,
+                latest_digest: self.snapshot.latest_digest.clone(),
+            }),
+        ))
+    }
+
     pub(super) fn prepare_raw_attach(
         &self,
         request_id: String,

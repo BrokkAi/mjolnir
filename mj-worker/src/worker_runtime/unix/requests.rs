@@ -198,6 +198,7 @@ pub(crate) async fn handle_request_with_gate(
         });
     }
 
+    let attach_envelope = envelope.clone();
     let lock_started = std::time::Instant::now();
     let (lock_wait_us, raw, response, before, after) = relay
         .write(move |guard| {
@@ -210,31 +211,91 @@ pub(crate) async fn handle_request_with_gate(
                         guard.handle_with_preparation(envelope, None, harness_preparation);
                     (waited_us, None, Some(response), before, guard.timing)
                 }
-                Err(error) => (
-                    waited_us,
-                    None,
-                    Some(RelayResponseEnvelope {
-                        request_id: envelope.request_id,
-                        protocol_version: envelope.protocol_version,
-                        body: RelayResponseBody::Error {
-                            error: RelayProtocolError {
-                                code: RelayErrorCode::Internal,
-                                message: format!("{error:#}"),
-                                retryable: true,
-                                detail: None,
-                            },
+                Err(error) => {
+                    let protocol_error = if let (
+                        Some(corrupt),
+                        RelayRequest::Attach {
+                            after_ordinal,
+                            after_digest,
+                            ..
                         },
-                    }),
-                    before,
-                    guard.timing,
-                ),
+                    ) = (
+                        error.downcast_ref::<crate::relay::db::UnreadableRelayOutbox>(),
+                        &envelope.request,
+                    ) {
+                        guard
+                            .desynchronized_after_unreadable_outbox(
+                                *after_ordinal,
+                                after_digest,
+                                corrupt.recover_after,
+                                corrupt.detail.clone(),
+                            )
+                            .unwrap_or_else(internal_relay_error)
+                    } else {
+                        internal_relay_error(error)
+                    };
+                    (
+                        waited_us,
+                        None,
+                        Some(RelayResponseEnvelope {
+                            request_id: envelope.request_id,
+                            protocol_version: envelope.protocol_version,
+                            body: RelayResponseBody::Error {
+                                error: protocol_error,
+                            },
+                        }),
+                        before,
+                        guard.timing,
+                    )
+                }
             }
         })
         .await;
     let response = match raw {
-        Some(raw) => mj_core::runtime::spawn_blocking(move || raw.finish())
+        Some(raw) => match mj_core::runtime::spawn_blocking(move || raw.finish())
             .await
-            .context("assemble relay replay page")?,
+            .context("assemble relay replay page")?
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let protocol_error = if let (
+                    Some(corrupt),
+                    RelayRequest::Attach {
+                        after_ordinal,
+                        after_digest,
+                        ..
+                    },
+                ) = (
+                    error.downcast_ref::<crate::relay::db::UnreadableRelayOutbox>(),
+                    &attach_envelope.request,
+                ) {
+                    let recover_after = corrupt.recover_after;
+                    let detail = corrupt.detail.clone();
+                    let after_ordinal = *after_ordinal;
+                    let after_digest = after_digest.clone();
+                    relay
+                        .read(move |r| {
+                            r.desynchronized_after_unreadable_outbox(
+                                after_ordinal,
+                                &after_digest,
+                                recover_after,
+                                detail,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(internal_relay_error)
+                } else {
+                    internal_relay_error(error)
+                };
+                RelayResponseEnvelope {
+                    request_id: attach_envelope.request_id,
+                    protocol_version: attach_envelope.protocol_version,
+                    body: RelayResponseBody::Error {
+                        error: protocol_error,
+                    },
+                }
+            }
+        },
         None => response.expect("raw attach or direct response"),
     };
     let total_us = started.elapsed().as_micros() as u64;
@@ -1371,6 +1432,15 @@ pub(crate) async fn write_logged_response(
         );
     }
     write_response(writer, response).await
+}
+
+fn internal_relay_error(error: anyhow::Error) -> RelayProtocolError {
+    RelayProtocolError {
+        code: RelayErrorCode::Internal,
+        message: format!("{error:#}"),
+        retryable: true,
+        detail: None,
+    }
 }
 
 #[cfg(test)]

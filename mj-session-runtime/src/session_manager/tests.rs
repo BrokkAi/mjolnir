@@ -3291,9 +3291,7 @@ fn relay_recording_peer(
 #[cfg(unix)]
 #[tokio::test]
 async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
-    use mj_core::relay::{
-        RELAY_STATE_BYTE_BUDGET, RelayErrorCode, RelayObservation, RelaySnapshot,
-    };
+    use mj_core::relay::{RELAY_STATE_BYTE_BUDGET, RelayErrorCode, RelayObservation};
 
     const CHILD: &str = "MJ_TEST_WIRE_BUDGET_QUEUE_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -3353,9 +3351,7 @@ async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
                 value: "z".repeat(32 * 1024),
             })
             .unwrap();
-        let path = root.path().join(mj_core::relay::RELAY_STATE_FILE);
-        let mut snapshot: RelaySnapshot =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut snapshot = mj_worker::stand_in_relay::read_relay_snapshot(root.path()).unwrap();
         let key = "wire-budget-fixture".to_owned();
         snapshot.config.insert(key.clone(), String::new());
         let used = serde_json::to_vec(&snapshot.operational_state())

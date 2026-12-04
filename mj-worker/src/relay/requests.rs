@@ -777,15 +777,30 @@ impl DurableRelay {
                 Some(self.db_desynchronized_detail(after_ordinal, after_digest)),
             )));
         }
-        let raw = self.prepare_raw_attach(
-            String::new(),
-            0,
-            after_ordinal,
-            after_digest,
-            known_state_digest,
-            harness_preparation,
-        )?;
-        Ok(Ok(raw.finish_payload()?))
+        let result = self
+            .prepare_raw_attach(
+                String::new(),
+                0,
+                after_ordinal,
+                after_digest,
+                known_state_digest,
+                harness_preparation,
+            )
+            .and_then(|raw| raw.finish_payload());
+        match result {
+            Ok(payload) => Ok(Ok(payload)),
+            Err(error) => {
+                if let Some(corrupt) = error.downcast_ref::<db::UnreadableRelayOutbox>() {
+                    return Ok(Err(self.desynchronized_after_unreadable_outbox(
+                        after_ordinal,
+                        after_digest,
+                        corrupt.recover_after,
+                        corrupt.detail.clone(),
+                    )?));
+                }
+                Err(error)
+            }
+        }
     }
 
     fn acknowledge(

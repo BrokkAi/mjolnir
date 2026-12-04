@@ -147,33 +147,52 @@ pub(crate) struct RelayOutboxPage {
 }
 
 pub(crate) struct RawRelayOutboxPage {
-    pub(crate) payloads: Vec<Vec<u8>>,
+    pub(crate) payloads: Vec<(u64, String, Vec<u8>)>,
     pub(crate) through_ordinal: u64,
     pub(crate) through_digest: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct UnreadableRelayOutbox {
+    pub(crate) recover_after: u64,
+    pub(crate) detail: String,
+}
+
+impl std::fmt::Display for UnreadableRelayOutbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.detail)
+    }
+}
+impl std::error::Error for UnreadableRelayOutbox {}
+
 impl RawRelayOutboxPage {
     pub(crate) fn decode(self, after_ordinal: u64, after_digest: &str) -> Result<RelayOutboxPage> {
-        use anyhow::{Context, ensure};
         let mut ordinal = after_ordinal;
         let mut digest = after_digest.to_owned();
         let mut events = Vec::with_capacity(self.payloads.len());
-        for payload in self.payloads {
-            let event: RelayEvent = serde_json::from_slice(&payload)?;
-            mj_core::relay::validate_relay_event(ordinal, &digest, &event)
-                .context("validate outbox event")?;
+        for (row_ordinal, row_digest, payload) in self.payloads {
+            let decoded = || -> Result<RelayEvent> {
+                let event: RelayEvent = serde_json::from_slice(&payload)?;
+                mj_core::relay::validate_relay_event_self(&event)?;
+                anyhow::ensure!(
+                    event.ordinal == row_ordinal && event.digest == row_digest,
+                    "outbox row metadata mismatch"
+                );
+                mj_core::relay::validate_relay_event(ordinal, &digest, &event)?;
+                Ok(event)
+            };
+            let event = decoded().map_err(|e| UnreadableRelayOutbox {
+                recover_after: row_ordinal,
+                detail: format!("unreadable outbox event: {e:#}"),
+            })?;
             ordinal = event.ordinal;
             digest.clone_from(&event.digest);
             events.push(event);
         }
-        ensure!(
-            ordinal == self.through_ordinal && digest == self.through_digest,
-            "outbox page does not match stored frontier"
-        );
         Ok(RelayOutboxPage {
             events,
-            through_ordinal: ordinal,
-            through_digest: digest,
+            through_ordinal: self.through_ordinal,
+            through_digest: self.through_digest,
         })
     }
 }
@@ -353,14 +372,38 @@ impl RelayDb {
 
     pub(crate) fn recent_outbox_events(&self, limit: usize) -> Result<Vec<RelayEvent>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut stmt = self
-            .conn
-            .prepare("SELECT payload FROM outbox_events ORDER BY ordinal DESC LIMIT ?1")?;
-        let mut events = stmt
-            .query_map([limit], |row| row.get::<_, Vec<u8>>(0))?
-            .map(|payload| Ok(serde_json::from_slice(&payload?)?))
-            .collect::<Result<Vec<RelayEvent>>>()?;
-        events.reverse();
+        let mut stmt = self.conn.prepare(
+            "SELECT ordinal, digest, payload FROM outbox_events ORDER BY ordinal DESC LIMIT ?1",
+        )?;
+        let mut rows = stmt
+            .query_map([limit], |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows.reverse();
+        let mut events: Vec<RelayEvent> = Vec::with_capacity(rows.len());
+        for (ordinal, digest, payload) in rows {
+            let event: RelayEvent = serde_json::from_slice(&payload)?;
+            mj_core::relay::validate_relay_event_self(&event)?;
+            anyhow::ensure!(
+                event.ordinal == ordinal && event.digest == digest,
+                "outbox row metadata mismatch"
+            );
+            if ordinal == self.committed.latest_ordinal {
+                anyhow::ensure!(
+                    digest == self.committed.latest_digest,
+                    "outbox frontier digest mismatch"
+                );
+            }
+            if let Some(prev) = events.last() {
+                mj_core::relay::validate_relay_event(prev.ordinal, &prev.digest, &event)?;
+            }
+            events.push(event);
+        }
         Ok(events)
     }
 
@@ -456,7 +499,6 @@ impl RelayDb {
         min_digest: &str,
         byte_budget: usize,
     ) -> Result<RawRelayOutboxPage> {
-        use anyhow::ensure;
         let snap = &self.committed;
         self.validate_cursor(
             after_ordinal,
@@ -481,27 +523,56 @@ impl RelayDb {
                 page_full = true;
                 break;
             }
-            ensure!(
-                ordinal.checked_add(1) == Some(next),
-                "outbox history missing after {ordinal}"
-            );
+            if ordinal.checked_add(1) != Some(next) {
+                return Err(UnreadableRelayOutbox {
+                    recover_after: ordinal + 1,
+                    detail: format!("outbox history missing after {ordinal}"),
+                }
+                .into());
+            }
             bytes = bytes.saturating_add(payload.len() + 1);
             ordinal = next;
-            digest = next_digest;
-            payloads.push(payload);
+            digest = next_digest.clone();
+            payloads.push((next, next_digest, payload));
         }
-        ensure!(
-            ordinal == snap.latest_ordinal || page_full,
-            "outbox history missing after {ordinal}"
-        );
-        ensure!(
-            ordinal != snap.latest_ordinal || digest == snap.latest_digest,
-            "outbox frontier digest mismatch"
-        );
+        if ordinal != snap.latest_ordinal && !page_full {
+            return Err(UnreadableRelayOutbox {
+                recover_after: ordinal + 1,
+                detail: format!("outbox history missing after {ordinal}"),
+            }
+            .into());
+        }
+        if ordinal == snap.latest_ordinal && digest != snap.latest_digest {
+            return Err(UnreadableRelayOutbox {
+                recover_after: ordinal,
+                detail: "outbox frontier digest mismatch".into(),
+            }
+            .into());
+        }
         Ok(RawRelayOutboxPage {
             payloads,
             through_ordinal: ordinal,
             through_digest: digest,
         })
+    }
+    pub(crate) fn recovery_cursor_after(&self, corrupt_ordinal: u64) -> Result<(u64, String)> {
+        let mut stmt = self.conn.prepare("SELECT ordinal, digest, payload FROM outbox_events WHERE ordinal > ?1 AND ordinal <= ?2 ORDER BY ordinal")?;
+        let mut rows = stmt.query(params![corrupt_ordinal, self.committed.latest_ordinal])?;
+        while let Some(row) = rows.next()? {
+            let ordinal: u64 = row.get(0)?;
+            let digest: String = row.get(1)?;
+            let payload: Vec<u8> = row.get(2)?;
+            if let Ok(event) = serde_json::from_slice::<RelayEvent>(&payload)
+                && event.ordinal == ordinal
+                && event.digest == digest
+                && mj_core::relay::validate_relay_event_self(&event).is_ok()
+            {
+                return Ok((ordinal, digest));
+            }
+        }
+        Ok((
+            self.committed.latest_ordinal,
+            self.committed.latest_digest.clone(),
+        ))
     }
 }

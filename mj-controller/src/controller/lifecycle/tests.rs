@@ -5242,10 +5242,7 @@ exit 2
         controller.state.sessions[LATCH_RELAY_SESSION].state,
         SessionState::Running
     );
-    let snapshot: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-        &std::fs::read(data.join("relay").join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-    )
-    .unwrap();
+    let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(&data.join("relay")).unwrap();
     assert_eq!(snapshot.pending_prompt_context.unwrap().text, pending);
     handle.lease_connection(&admission).await.unwrap().release();
     channels.shutdown.shutdown().await.unwrap();

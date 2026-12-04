@@ -2061,3 +2061,159 @@ fn dual_engine_differential_session_lifecycle_matches_exact_digests_and_state() 
     );
     let _ = live_digest_before_ack;
 }
+
+#[test]
+fn unreadable_outbox_attach_reports_a_recovery_cursor() {
+    use mj_core::relay::{
+        RELAY_EVENT_GENESIS_DIGEST, RELAY_PROTOCOL_VERSION, RelayErrorCode, RelayErrorDetail,
+        RelayObservation, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
+    };
+    for corruption in ["json", "payload", "metadata", "gap", "link", "latest"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay =
+            super::super::DurableRelay::open(root.path(), "corrupt-test", "test").unwrap();
+        for i in 1..=4 {
+            relay
+                .record_observation(RelayObservation::Warning {
+                    message: format!("event {i}"),
+                })
+                .unwrap();
+        }
+        let events = relay.db.recent_outbox_events(4).unwrap();
+        match corruption {
+            "json" => {
+                relay
+                    .db
+                    .conn
+                    .execute(
+                        "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 2",
+                        [],
+                    )
+                    .unwrap();
+            }
+            "payload" => {
+                let mut event = events[1].clone();
+                event.observation = RelayObservation::Warning {
+                    message: "tampered".into(),
+                };
+                relay
+                    .db
+                    .conn
+                    .execute(
+                        "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2",
+                        [serde_json::to_vec(&event).unwrap()],
+                    )
+                    .unwrap();
+            }
+            "link" => {
+                let mut event = events[1].clone();
+                event.format = mj_core::relay::RELAY_EVENT_FORMAT_V1;
+                event.previous_digest = RELAY_EVENT_GENESIS_DIGEST.into();
+                event.digest = mj_core::relay::relay_event_digest(&event).unwrap();
+                relay
+                    .db
+                    .conn
+                    .execute(
+                        "UPDATE outbox_events SET digest = ?1, payload = ?2 WHERE ordinal = 2",
+                        rusqlite::params![event.digest, serde_json::to_vec(&event).unwrap()],
+                    )
+                    .unwrap();
+            }
+            "metadata" => {
+                relay
+                    .db
+                    .conn
+                    .execute(
+                        "UPDATE outbox_events SET digest = 'invalid' WHERE ordinal = 2",
+                        [],
+                    )
+                    .unwrap();
+            }
+            "gap" => {
+                relay
+                    .db
+                    .conn
+                    .execute("DELETE FROM outbox_events WHERE ordinal = 2", [])
+                    .unwrap();
+            }
+            _ => {
+                relay
+                    .db
+                    .conn
+                    .execute(
+                        "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 4",
+                        [],
+                    )
+                    .unwrap();
+            }
+        }
+        let request = RelayRequestEnvelope {
+            request_id: "attach".into(),
+            protocol_version: RELAY_PROTOCOL_VERSION,
+            request: RelayRequest::Attach {
+                after_ordinal: 0,
+                after_digest: RELAY_EVENT_GENESIS_DIGEST.into(),
+                known_state_digest: None,
+            },
+        };
+        let expected = if corruption == "latest" {
+            &events[3]
+        } else {
+            &events[2]
+        };
+        let response = relay.handle(request.clone());
+        match response.body {
+            RelayResponseBody::Error { error } => {
+                assert_eq!(error.code, RelayErrorCode::Desynchronized, "{corruption}");
+                assert!(!error.retryable);
+                match error.detail.unwrap() {
+                    RelayErrorDetail::Desynchronized {
+                        earliest_available,
+                        earliest_digest,
+                        ..
+                    } => {
+                        assert_eq!(earliest_available, expected.ordinal);
+                        assert_eq!(earliest_digest, expected.digest);
+                    }
+                    _ => panic!("wrong detail"),
+                }
+            }
+            _ => panic!("expected corruption: {corruption}"),
+        }
+        let error = match relay.take_raw_attach(&request, None) {
+            Ok(Some(raw)) => raw.finish_payload().unwrap_err(),
+            Err(error) => error,
+            _ => panic!("expected raw attach"),
+        };
+        let corrupt = error.downcast_ref::<UnreadableRelayOutbox>().unwrap();
+        let error = relay
+            .desynchronized_after_unreadable_outbox(
+                0,
+                RELAY_EVENT_GENESIS_DIGEST,
+                corrupt.recover_after,
+                corrupt.detail.clone(),
+            )
+            .unwrap();
+        assert!(
+            matches!(error.detail, Some(RelayErrorDetail::Desynchronized { earliest_available, ref earliest_digest, .. }) if earliest_available == expected.ordinal && earliest_digest == &expected.digest)
+        );
+        if corruption != "latest" {
+            let response = relay.handle(RelayRequestEnvelope {
+                request_id: "retry".into(),
+                protocol_version: RELAY_PROTOCOL_VERSION,
+                request: RelayRequest::Attach {
+                    after_ordinal: expected.ordinal,
+                    after_digest: expected.digest.clone(),
+                    known_state_digest: None,
+                },
+            });
+            assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
+        }
+        assert!(relay.db.recent_outbox_events(4).is_err(), "{corruption}");
+        drop(relay);
+        assert!(
+            super::super::DurableRelay::open(root.path(), "corrupt", "test").is_err(),
+            "{corruption}"
+        );
+    }
+}

@@ -1394,6 +1394,27 @@ async fn credential_exchange_stays_on_the_connection_and_out_of_relay_state() {
         assert!(!persisted.contains("aws-initial"));
         assert!(!persisted.contains("secret-renewed"));
         assert!(!persisted.contains("slopcop-secret"));
+        let snapshot = crate::relay::db::inspect_read_only(&relay_root, false)
+            .unwrap()
+            .unwrap()
+            .0;
+        let persisted_db = std::fs::read(relay_root.join("relay.db")).unwrap();
+        let persisted_wal = std::fs::read(relay_root.join("relay.db-wal")).unwrap_or_default();
+        let snapshot = serde_json::to_vec(&snapshot).unwrap();
+        for secret in [
+            &request.request_id[..],
+            "aws-initial",
+            "secret-renewed",
+            "slopcop-secret",
+        ] {
+            for bytes in [&persisted_db, &persisted_wal, &snapshot] {
+                assert!(
+                    !bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes())
+                );
+            }
+        }
     }
 
     drop(writer);
@@ -3563,7 +3584,7 @@ async fn config_during_a_prompt_waits_but_cancel_dispatches_immediately() {
     relay
         .write(move |relay| submit(relay, "cancel-while-running", RelayCommand::Cancel))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(matches!(
         tokio::time::timeout(std::time::Duration::from_secs(1), command_rx.recv())
             .await
@@ -3652,7 +3673,7 @@ async fn cancel_turn_interrupts_a_running_prompt_without_steering_or_cutting_a_c
     relay
         .write(move |relay| submit(relay, "cancel-turn", RelayCommand::CancelTurn))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
 
     assert!(matches!(
         command_rx.recv().await.unwrap(),
@@ -4345,7 +4366,7 @@ async fn set_session_mode_waits_for_idle_then_records_a_durable_outcome() {
     relay
         .write(move |relay| submit(relay, "prompt-1", prompt("running")))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-1", "running");
 
     relay
@@ -4359,7 +4380,7 @@ async fn set_session_mode_waits_for_idle_then_records_a_durable_outcome() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(25), command_rx.recv())
             .await
@@ -4434,7 +4455,7 @@ async fn a_rejected_session_mode_change_reports_the_failure_and_leaves_the_mode_
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(matches!(
         command_rx.recv().await.unwrap(),
         CommandRequest::SetSessionMode { request_id, mode_id }
@@ -4485,12 +4506,12 @@ async fn execution_mode_restoration_waits_for_idle_and_records_the_confirmed_mod
     relay
         .write(move |relay| submit(relay, "prompt-1", prompt("running")))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-1", "running");
     relay
         .write(move |relay| submit(relay, "restore-mode", RelayCommand::RestoreExecutionMode))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(25), command_rx.recv())
             .await
@@ -4576,7 +4597,7 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(matches!(
         command_rx.recv().await.unwrap(),
         CommandRequest::SetConfig { request_id, key, value }
@@ -4598,7 +4619,7 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
     relay
         .write(move |relay| submit(relay, "prompt-1", prompt("running")))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert_prompt(command_rx.recv().await.unwrap(), "prompt-1", "running");
     relay
         .write(move |relay| submit(relay, "cancel-1", RelayCommand::Cancel))
@@ -4638,7 +4659,7 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_for_relay_state(&relay, |state| state.checkpoint_ready.is_some()).await;
     let expected = relay
         .read(move |relay| relay.operational_state().checkpoint_ready.unwrap())
@@ -4666,7 +4687,7 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(matches!(
         command_rx.recv().await.unwrap(),
         CommandRequest::Close { request_id } if request_id == "close-01"
@@ -4700,6 +4721,13 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
             .iter()
             .any(|event| matches!(&event.observation, RelayObservation::Closed))
     );
+}
+
+fn wake_coordinator(wake_tx: &mpsc::Sender<()>) {
+    match wake_tx.try_send(()) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(())) => {}
+        Err(error) => panic!("coordinator wake channel closed: {error}"),
+    }
 }
 
 async fn wait_for_relay_state(
@@ -5256,7 +5284,7 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
     relay
         .write(move |relay| submit(relay, "prompt-mid-turn", prompt("also look at this")))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_until_async(
         || async {
             let state = relay.read(move |relay| relay.operational_state()).await;
@@ -5332,7 +5360,7 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     // Long enough for the coordinator to run a claim cycle on that wake, so a
     // barrier it would have admitted is admitted before this assertion.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -5411,7 +5439,7 @@ async fn a_bridge_restart_releases_a_held_prompt_after_session_readiness() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_until_async(
         || async {
             relay
@@ -5502,7 +5530,7 @@ async fn harness_exit_during_a_turn_releases_held_prompt_after_worker_recovery()
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_until_async(
         || async {
             relay
@@ -5631,7 +5659,7 @@ async fn cancel_turn_during_a_claude_harness_turn_dispatches_queued_prompt_once(
             start_ordinal
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     let CommandRequest::CancelUnpromptedTurn {
         request_id,
         target:
@@ -5751,7 +5779,7 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     let CommandRequest::SetConfig { request_id, .. } = next_command(&mut command_rx).await else {
         panic!("the model change must reach the prompt loop");
     };
@@ -5793,7 +5821,7 @@ async fn a_model_change_answer_opens_no_turn_and_an_unanswered_stop_ends_one() {
     relay
         .write(move |relay| submit(relay, "interrupt-turn", RelayCommand::CancelTurn))
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     let CommandRequest::Cancel { request_id, .. } = next_command(&mut command_rx).await else {
         panic!("the interrupt must reach the prompt loop as a cancel");
     };
@@ -6134,7 +6162,7 @@ async fn checkpoint_wake_records_already_queued_runtime_events_first() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_for_relay_state(&relay, |state| state.checkpoint_ready.is_some()).await;
 
     {
@@ -6322,7 +6350,7 @@ async fn checkpoint_wake_is_not_starved_by_a_runtime_event_flood() {
             .unwrap();
     }
     let (wake_tx, wake_rx) = mpsc::channel(1);
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     let (command_tx, _command_rx) = mpsc::channel(1);
     let flood_tx = event_tx.clone();
     let flood = mj_core::runtime::spawn(async move {
@@ -6434,7 +6462,7 @@ async fn checkpoint_freezes_effectful_commands_submitted_after_the_barrier() {
             )
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(matches!(
         command_rx.recv().await.unwrap(),
         CommandRequest::SetConfig { request_id, .. } if request_id == "config-after"
@@ -12324,10 +12352,10 @@ fn parked_move_launch_discards_old_queue_and_replays_without_discarding_new_work
     assert!(relay.claim_pending_commands(true).unwrap().is_empty());
     assert_eq!(relay.latest_ordinal(), before);
     assert_eq!(relay.operational_state().queued_prompts.len(), 1);
-    let stored: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-        &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-    )
-    .unwrap();
+    let stored = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert!(stored.pending_prompt_context.is_none());
     relay
         .record_observation(RelayObservation::SessionOpened {
@@ -12895,7 +12923,6 @@ fn quota_failed_wake_replays_actual_input_once_across_retries_and_restart() {
     );
     assert!(relay.claim_pending_commands(true).unwrap().is_empty());
     drop(relay);
-    std::fs::remove_file(temp.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap();
     relay
         .record_observation(RelayObservation::SessionConfigured {
@@ -12967,7 +12994,6 @@ fn quota_failed_wake_replays_actual_input_once_across_retries_and_restart() {
         )
         .unwrap();
     drop(relay);
-    std::fs::remove_file(temp.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap();
     relay
         .record_observation(RelayObservation::SessionConfigured {
@@ -13626,7 +13652,6 @@ fn prompt_context_arriving_after_start_waits_for_next_turn_and_replays() {
         )
         .unwrap();
     drop(relay);
-    std::fs::remove_file(temp.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap();
     relay
         .record_observation(RelayObservation::SessionConfigured {

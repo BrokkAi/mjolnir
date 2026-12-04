@@ -2958,6 +2958,15 @@ impl DurableRelay {
         }
         self.db.digest_at(ordinal)
     }
+
+    pub(crate) fn mutate_snapshot_for_stand_in(
+        &mut self,
+        mutate: impl FnOnce(&mut RelaySnapshot),
+    ) -> Result<()> {
+        let mut next = self.snapshot.clone();
+        mutate(&mut next);
+        self.commit_snapshot(next)
+    }
 }
 
 #[cfg(test)]
