@@ -1055,6 +1055,14 @@ func TestUncertainSteeringSurvivesRestartAndRequiresExplicitRetry(t *testing.T) 
 	if refusal == nil {
 		t.Fatal("a checkpoint must wait for uncertain steering")
 	}
+	submitRelay(relay, "prompt-behind", prompt("behind"))
+	state := relay.OperationalState()
+	if facts := state.Facts(); facts.QueuedCommands != 0 {
+		t.Fatalf("queued commands = %d", facts.QueuedCommands)
+	}
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
 	relay = rtMust(DurableRelayOpen(temp, session, "test"))
 	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusUnconfirmed)
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
