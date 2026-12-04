@@ -124,7 +124,7 @@ func TestStageKimiProfilePreservesDeviceIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,7 +151,7 @@ func TestStagedKimiProfileBindsHistoryToolsToTheTargetRuntime(t *testing.T) {
 	writeFixture(t, filepath.Join(home, "mcp.json"), originalBody)
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	socket := "/var/lib/hel/workers/session/control.sock"
@@ -226,7 +226,7 @@ func TestKimiGuidanceUsesAgentsMdWithoutMutatingTheSystemOverride(t *testing.T) 
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendHelTargetEnvironment(profile.Kind, staged, &core.TargetsTargetLocator{
@@ -668,7 +668,7 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		}
 		profile := core.NewHarnessProfile(kind, home)
 
-		if err := StageProfile(&profile, staged); err != nil {
+		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1000,7 +1000,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 		// stage.
 		for range 2 {
 			stage := t.TempDir()
-			if err := StageProfile(&profile, stage); err != nil {
+			if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
 				t.Fatal(err)
 			}
 			if err := AppendStagedInstructions(harness, stage, "Existing environment guidance"); err != nil {
@@ -1040,7 +1040,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 			t.Fatal("the source instructions lost their read-only mode")
 		}
 		stage := t.TempDir()
-		if err := StageProfile(&profile, stage); err != nil {
+		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
 			t.Fatal(err)
 		}
 		if err := AppendComposedSessionInstructions(&launch, stage, "index <unavailable> & unreadable", true); err != nil {
@@ -1358,5 +1358,47 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	}
 	if got := readFixture(t, filepath.Join(root, "launch.json")); got != "live" {
 		t.Fatal(got)
+	}
+}
+
+func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, ".agents/skills")
+	canonical := filepath.Join(root, ".claude")
+	secondary := filepath.Join(root, ".claude2")
+	staged := filepath.Join(root, "staged")
+	for _, file := range []struct{ path, content string }{
+		{filepath.Join(shared, "same/old"), "old"},
+		{filepath.Join(shared, "shared/file"), "shared"},
+		{filepath.Join(canonical, "skills/same/new"), "canonical"},
+		{filepath.Join(secondary, "skills/wrong/file"), "wrong"},
+	} {
+		if err := os.MkdirAll(filepath.Dir(file.path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file.path, []byte(file.content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, secondary)
+	sources := core.SkillSourcesLayered(shared, canonical)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := core.SessionSkills(profile.Kind, staged, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(expected.Entries(), actual.Entries()) {
+		t.Fatalf("staged %v, collected %v", actual.Entries(), expected.Entries())
+	}
+	for _, absent := range []string{"skills/wrong", "skills/same/old"} {
+		if _, err := os.Stat(filepath.Join(staged, absent)); !os.IsNotExist(err) {
+			t.Fatalf("%s was staged: %v", absent, err)
+		}
 	}
 }

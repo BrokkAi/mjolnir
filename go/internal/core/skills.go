@@ -40,6 +40,63 @@ const (
 	SkillsScopeIsolated
 )
 
+// SkillSources are the host paths supplying user skills, in increasing
+// precedence: the shared cross-harness directory, then the harness's own
+// home. A nil path is absent (Rust's Option<PathBuf>).
+type SkillSources struct {
+	SharedDir   *string
+	HarnessHome *string
+}
+
+// CanonicalSkillSources are the canonical sources of kind on this host:
+// `~/.agents/skills` and the harness's canonical user home.
+func CanonicalSkillSources(kind HarnessKind) SkillSources {
+	var userHome, xdgConfigHome *string
+	if home, ok := UserHome(); ok {
+		userHome = &home
+	}
+	if config, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
+		xdgConfigHome = &config
+	}
+	return CanonicalSkillSourcesIn(kind, userHome, xdgConfigHome)
+}
+
+// CanonicalSkillSourcesIn is CanonicalSkillSources with explicit environment
+// inputs.
+func CanonicalSkillSourcesIn(kind HarnessKind, userHome, xdgConfigHome *string) SkillSources {
+	var sources SkillSources
+	if userHome != nil {
+		shared := filepath.Join(*userHome, ".agents/skills")
+		sources.SharedDir = &shared
+	}
+	if home, ok := kind.CanonicalHomeIn(userHome, xdgConfigHome); ok {
+		sources.HarnessHome = &home
+	}
+	return sources
+}
+
+// SkillSourcesForHome is a single home and no shared directory.
+func SkillSourcesForHome(home string) SkillSources {
+	return SkillSources{HarnessHome: &home}
+}
+
+// SkillSourcesLayered is a shared directory under a harness home.
+func SkillSourcesLayered(sharedDir, harnessHome string) SkillSources {
+	return SkillSources{SharedDir: &sharedDir, HarnessHome: &harnessHome}
+}
+
+// Describe names the sources for a diagnostic, as Rust's `{:?}` of the two
+// options shows them.
+func (s SkillSources) Describe(kind HarnessKind) string {
+	optional := func(path *string) string {
+		if path == nil {
+			return "None"
+		}
+		return "Some(" + RustOsStrDebug(*path) + ")"
+	}
+	return fmt.Sprintf("shared %s, %s home %s", optional(s.SharedDir), kind.ID(), optional(s.HarnessHome))
+}
+
 // MaxSkillsArchiveBytes: skills archives travel base64-encoded inside an
 // 8 MiB relay frame. The cap applies to the archive as it is sent, so to the
 // compressed size of a HELSKIL2 archive, and keeps the encoded payload,
@@ -426,9 +483,12 @@ func CollectProfileSkills(kind HarnessKind, home string) (SkillsArchive, error) 
 }
 
 func collect(kind HarnessKind, home string, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
-	archive, err := collectFiles(kind, home, links, format)
+	archive, err := collectFilesFromSources(kind, SkillSourcesForHome(home), links, format)
 	if err != nil {
 		return SkillsArchive{}, err
+	}
+	if len(archive.entries) > MaxSkillsFiles {
+		return SkillsArchive{}, fmt.Errorf("skills tree has more than %d files", MaxSkillsFiles)
 	}
 	if err := archive.ensureFits(format, "skills tree under "+home); err != nil {
 		return SkillsArchive{}, err
@@ -436,26 +496,86 @@ func collect(kind HarnessKind, home string, links links, format SkillsArchiveFor
 	return archive, nil
 }
 
-// collectFiles collects every file of the synced trees that can travel in
-// format on its own, without the limits on the whole archive.
-func collectFiles(kind HarnessKind, home string, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
+// collectFilesFromSources collects every file of the synced trees that can
+// travel in format on its own, without the limits on the whole archive. Where
+// the harness's own home and the shared directory both hold a top-level
+// entry of a name, the harness entry replaces the shared one completely, so
+// files of two versions of a skill never mix.
+func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
 	var entries []SkillsEntry
 	for _, dir := range kind.SyncedSkillDirs() {
-		root := filepath.Join(home, dir)
-		if _, err := os.Stat(root); err != nil {
-			continue
-		}
 		walk := walk{
 			links:        links,
 			format:       format,
 			harnessOwned: kind.HarnessOwnedSkillPaths(),
 		}
-		if err := collectTree(root, dir, &entries, walk, nil); err != nil {
-			return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
+		var harnessEntries []SkillsEntry
+		if sources.HarnessHome != nil {
+			root := filepath.Join(*sources.HarnessHome, dir)
+			if _, err := os.Stat(root); err == nil {
+				if err := collectTree(root, dir, &harnessEntries, walk, nil); err != nil {
+					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
+				}
+			}
 		}
+		prefix := dir + "/"
+		name := func(path string) string {
+			rest, ok := strings.CutPrefix(path, prefix)
+			if !ok {
+				return ""
+			}
+			first, _, _ := strings.Cut(rest, "/")
+			return first
+		}
+		overridden := map[string]struct{}{}
+		for _, entry := range harnessEntries {
+			overridden[name(entry.Path)] = struct{}{}
+		}
+		if dir == "skills" && sources.SharedDir != nil {
+			root := *sources.SharedDir
+			if _, err := os.Stat(root); err == nil {
+				var shared []SkillsEntry
+				if err := collectTree(root, dir, &shared, walk, nil); err != nil {
+					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
+				}
+				for _, entry := range shared {
+					if _, replaced := overridden[name(entry.Path)]; !replaced {
+						entries = append(entries, entry)
+					}
+				}
+			}
+		}
+		entries = append(entries, harnessEntries...)
 	}
 	sortSkillsEntries(entries)
 	return SkillsArchive{entries: entries}, nil
+}
+
+// StageUserSkills stages the same files reconciliation uses.
+func StageUserSkills(kind HarnessKind, sources SkillSources, destination string) error {
+	archive, err := collectFilesFromSources(kind, sources, linksFollow, SkillsArchiveFormatGzip)
+	if err != nil {
+		return err
+	}
+	for _, entry := range archive.entries {
+		path := filepath.Join(destination, entry.Path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, entry.Bytes, 0o666); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SessionSkillsFromSources is SessionSkills over explicit sources.
+func SessionSkillsFromSources(kind HarnessKind, sources SkillSources, format SkillsArchiveFormat, scope SkillsScope) (SkillsArchive, error) {
+	collected, err := collectFilesFromSources(kind, sources, linksFollow, format)
+	if err != nil {
+		return SkillsArchive{}, err
+	}
+	return collected.ForSession(kind, scope, format)
 }
 
 // SessionSkills is the skills tree a session gets: the user's own skills from
@@ -469,11 +589,7 @@ func collectFiles(kind HarnessKind, home string, links links, format SkillsArchi
 // The tree is collected for format, the format the session's worker reads, so
 // a file too large for that format is left out on both sides.
 func SessionSkills(kind HarnessKind, home string, format SkillsArchiveFormat, scope SkillsScope) (SkillsArchive, error) {
-	collected, err := collectFiles(kind, home, linksFollow, format)
-	if err != nil {
-		return SkillsArchive{}, err
-	}
-	return collected.ForSession(kind, scope, format)
+	return SessionSkillsFromSources(kind, SkillSourcesForHome(home), format, scope)
 }
 
 // walk is how one collection walks a skills tree.
@@ -508,9 +624,6 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 		return err
 	}
 	for _, child := range children {
-		if len(*entries) >= MaxSkillsFiles {
-			return fmt.Errorf("skills tree has more than %d files", MaxSkillsFiles)
-		}
 		name := child.Name()
 		path := filepath.Join(root, name)
 		if !utf8.ValidString(name) {

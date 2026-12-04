@@ -62,6 +62,125 @@ func skillsArchivesEqual(left, right SkillsArchive) bool {
 	return skillsEntriesEqual(left.entries, right.entries)
 }
 
+func TestLayeredSymlinksAndHarnessOwnedEntries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need Unix")
+	}
+	temp := t.TempDir()
+	shared := filepath.Join(temp, "shared")
+	home := filepath.Join(temp, "home")
+	skills := filepath.Join(home, "skills")
+	for _, path := range []string{"working/file", "synced/file", ".trash/file", ".system/file", "mj/file"} {
+		writeSkill(t, shared, path, []byte("shared"))
+	}
+	if err := os.MkdirAll(skills, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(shared, "working"), filepath.Join(skills, "working")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(temp, "missing"), filepath.Join(skills, "synced")); err != nil {
+		t.Fatal(err)
+	}
+	sources := SkillSourcesLayered(shared, home)
+	for _, kind := range []HarnessKind{HarnessKindClaude, HarnessKindCodex} {
+		isolated := skillsMust(SessionSkillsFromSources(kind, sources, SkillsArchiveFormatGzip, SkillsScopeIsolated))
+		var paths []string
+		for _, entry := range isolated.entries {
+			paths = append(paths, entry.Path)
+		}
+		count := 0
+		for _, path := range paths {
+			if path == "skills/working/file" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%v: skills/working/file appears %d times in %q", kind, count, paths)
+		}
+		if slices.Contains(paths, "skills/mj/file") {
+			t.Fatalf("%v: the isolated archive carries the user's mj skill: %q", kind, paths)
+		}
+		for _, owned := range kind.HarnessOwnedSkillPaths() {
+			if slices.ContainsFunc(paths, func(path string) bool { return strings.HasPrefix(path, owned+"/") }) {
+				t.Fatalf("%v: harness-owned %s is archived: %q", kind, owned, paths)
+			}
+		}
+		local := skillsMust(SessionSkillsFromSources(kind, sources, SkillsArchiveFormatGzip, SkillsScopeLocalhost))
+		if slices.ContainsFunc(local.entries, func(entry SkillsEntry) bool { return entry.Path == "skills/mj/file" }) {
+			t.Fatalf("%v: the user's mj skill reaches localhost", kind)
+		}
+		if !slices.ContainsFunc(local.entries, func(entry SkillsEntry) bool { return strings.HasPrefix(entry.Path, "skills/mj/") }) {
+			t.Fatalf("%v: localhost has no host CLI skill", kind)
+		}
+	}
+	// A dangling higher-priority entry leaves the shared entry intact.
+	if err := os.Symlink(filepath.Join(temp, "missing"), filepath.Join(skills, ".system")); err != nil {
+		t.Fatal(err)
+	}
+	archive := skillsMust(SessionSkillsFromSources(HarnessKindClaude, sources, SkillsArchiveFormatGzip, SkillsScopeIsolated))
+	if !slices.ContainsFunc(archive.entries, func(entry SkillsEntry) bool { return entry.Path == "skills/.system/file" }) {
+		t.Fatal("a dangling higher-priority entry removed the shared one")
+	}
+}
+
+func TestCanonicalHomeSourcesCoverAllHarnesses(t *testing.T) {
+	home, xdg := "/users/alice", "/other/config"
+	relative := "relative"
+	for _, kind := range HarnessKindAll {
+		sources := CanonicalSkillSourcesIn(kind, &home, &xdg)
+		if want := filepath.Join(home, ".agents/skills"); sources.SharedDir == nil || *sources.SharedDir != want {
+			t.Fatalf("%v: shared dir %v, want %s", kind, sources.SharedDir, want)
+		}
+		expected := filepath.Join(home, kind.DefaultHomeLeaf())
+		if kind.NestedHome() {
+			expected = kind.HomeFromEnvironment(xdg)
+		}
+		if sources.HarnessHome == nil || *sources.HarnessHome != expected {
+			t.Fatalf("%v: harness home %v, want %s", kind, sources.HarnessHome, expected)
+		}
+		got, ok := kind.CanonicalHomeIn(&home, &relative)
+		if want := filepath.Join(home, kind.DefaultHomeLeaf()); !ok || got != want {
+			t.Fatalf("%v: a relative XDG home gave %q (%t), want %q", kind, got, ok, want)
+		}
+	}
+}
+
+func TestLayeredSkillsOverrideWholeEntriesAndMatchStaging(t *testing.T) {
+	temp := t.TempDir()
+	shared := filepath.Join(temp, "shared")
+	home := filepath.Join(temp, "canonical")
+	staged := filepath.Join(temp, "staged")
+	for _, file := range []struct {
+		root, path, bytes string
+	}{
+		{shared, "same/old", "old"},
+		{shared, "only/file", "shared"},
+		{shared, "synced/hidden", "hidden"},
+		{shared, "mj/user", "user"},
+		{home, "skills/same/new", "new"},
+		{home, "skills/private/file", "private"},
+	} {
+		writeSkill(t, file.root, file.path, []byte(file.bytes))
+	}
+	sources := SkillSourcesLayered(shared, home)
+	if err := StageUserSkills(HarnessKindClaude, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	expected := skillsMust(SessionSkillsFromSources(HarnessKindClaude, sources, SkillsArchiveFormatGzip, SkillsScopeIsolated))
+	actual := skillsMust(SessionSkills(HarnessKindClaude, staged, SkillsArchiveFormatGzip, SkillsScopeIsolated))
+	if !skillsEntriesEqual(expected.entries, actual.entries) {
+		t.Fatalf("staged %v, collected %v", actual.entries, expected.entries)
+	}
+	var paths []string
+	for _, entry := range expected.entries {
+		paths = append(paths, entry.Path)
+	}
+	if want := []string{"skills/only/file", "skills/private/file", "skills/same/new"}; !slices.Equal(paths, want) {
+		t.Fatalf("paths %q, want %q", paths, want)
+	}
+}
+
 func TestAHomeWithoutSkillsCollectsAnEmptyArchive(t *testing.T) {
 	archive := skillsMust(CollectSkills(HarnessKindClaude, t.TempDir()))
 	if !archive.IsEmpty() {

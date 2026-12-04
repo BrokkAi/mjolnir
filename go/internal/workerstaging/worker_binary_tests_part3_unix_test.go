@@ -42,7 +42,7 @@ func TestStageClaudeProfileFollowsSymlinkedEntries(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -94,7 +94,7 @@ func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {
@@ -134,7 +134,7 @@ func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 

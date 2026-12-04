@@ -273,7 +273,7 @@ func TestStagingAMuseProfileHandsItsSavedModelListToTheSessionDataDirectory(t *t
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
 	stagedHome := filepath.Join(t.TempDir(), "muse")
 
-	if err := StageProfile(&profile, stagedHome); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stagedHome); err != nil {
 		t.Fatal(err)
 	}
 
@@ -293,7 +293,7 @@ func TestStagingACustomProviderProfileWritesACatalogTheSessionCanPickFrom(t *tes
 	var asked [][2]string
 
 	// The one staging call every session, reviewer and probe makes.
-	if err := StageProfileWithCatalog("glm", &profile, staged, func(url, key string) ([]byte, error) {
+	if err := StageProfileWithCatalog("glm", &profile, core.SkillSourcesForHome(profile.Home), staged, func(url, key string) ([]byte, error) {
 		asked = append(asked, [2]string{url, key})
 		return []byte(zaiCatalog), nil
 	}, cache); err != nil {
@@ -359,7 +359,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	if err := profile.EnsureReady("codex-ds"); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageCodexCatalog("codex-ds", &profile, staged, func(url, _ string) ([]byte, error) {
@@ -402,7 +402,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	profile.CodexProfile = &missing
 	err := profile.EnsureReady("codex-missing")
 	requireErrorContains(t, err, "missing.config.toml")
-	if err := StageProfile(&profile, t.TempDir()); err == nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), t.TempDir()); err == nil {
 		t.Fatal("a missing overlay was staged")
 	}
 }
@@ -420,7 +420,7 @@ func TestAProfileAuthoredCatalogIsDiscardedAndTheStagedKeyReplacesItsOwn(t *test
 	authored := "model_catalog_json = \"mine.models.json\"\n" + readFixture(t, filepath.Join(home, "config.toml"))
 	writeFixture(t, filepath.Join(home, "config.toml"), []byte(authored))
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageCodexCatalog("deepseek", &profile, staged, func(string, string) ([]byte, error) {
@@ -568,7 +568,7 @@ func TestAnInlineTokenProviderStagesItsCatalogAndGuardianReviewer(t *testing.T) 
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
 	var asked [][2]string
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageCodexCatalog("deepseek-inline", &profile, staged, func(url, key string) ([]byte, error) {
@@ -604,7 +604,7 @@ func TestStageGrokProfileCopiesAuthenticationAndAgentIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindGrok, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -632,7 +632,7 @@ func TestStageClaudeProfilePreservesRolloutIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -652,7 +652,7 @@ func TestStagingReproducesTheSkillsTreeTheSyncWillPush(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := StageManagedSkills(profile.Kind, staged, core.SkillsScopeLocalhost); err != nil {

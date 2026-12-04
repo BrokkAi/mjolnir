@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -246,7 +247,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 
 // StageProfile stages the profile's own files only. Outside this file,
 // stage through StageProfileWithCatalog.
-func StageProfile(profile *core.HarnessProfile, destination string) error {
+func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
 	source := profile.Home
 	if err := os.MkdirAll(destination, 0o777); err != nil {
@@ -267,6 +268,9 @@ func StageProfile(profile *core.HarnessProfile, destination string) error {
 	var group sync.WaitGroup
 	for index, name := range allowlist {
 		group.Go(func() {
+			if slices.Contains(harness.SyncedSkillDirs(), name) {
+				return
+			}
 			from := pathJoin(source, name)
 			if _, err := os.Stat(from); err == nil {
 				failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
@@ -278,6 +282,9 @@ func StageProfile(profile *core.HarnessProfile, destination string) error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := core.StageUserSkills(harness, skillSources, destination); err != nil {
+		return rustIOError(err)
 	}
 	if err := StripStagedRefreshToken(harness, destination); err != nil {
 		return err
@@ -356,8 +363,8 @@ func StripStagedRefreshToken(harness core.HarnessKind, destination string) error
 // capability probe all offer the same models: a reviewer staged without the
 // catalog offered OpenAI's built-in model names on a DeepSeek profile
 // (#1320).
-func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, destination string, fetch CatalogFetch, cache CatalogCache) error {
-	if err := StageProfile(profile, destination); err != nil {
+func StageProfileWithCatalog(profileID string, profile *core.HarnessProfile, skillSources core.SkillSources, destination string, fetch CatalogFetch, cache CatalogCache) error {
+	if err := StageProfile(profile, skillSources, destination); err != nil {
 		return err
 	}
 	return StageCodexCatalog(profileID, profile, destination, fetch, cache)
