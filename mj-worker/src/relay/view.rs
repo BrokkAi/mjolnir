@@ -1,5 +1,6 @@
 use super::{DurableRelay, HarnessTurnPolicy};
 use mj_core::mailbox::MailboxDeliveryMode;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DrainGateSnapshot {
@@ -7,7 +8,7 @@ pub(crate) struct DrainGateSnapshot {
     native_session_id: Option<String>,
     mailbox_delivery_mode: Option<MailboxDeliveryMode>,
     checkpoint_cut_or_closing: bool,
-    has_active_lease: bool,
+    pub(crate) has_active_lease: bool,
     acp_steers_wake_pending: bool,
     reserve_codex_parent: bool,
     has_pending_any: bool,
@@ -16,7 +17,7 @@ pub(crate) struct DrainGateSnapshot {
 }
 
 impl DurableRelay {
-    pub(super) fn drain_gate_snapshot(&self) -> DrainGateSnapshot {
+    fn drain_gate_flags(&self) -> (bool, bool, bool, bool, bool, bool, bool) {
         debug_assert!(!self.close_pending() || self.sealed_by_close());
         let mut has_pending_any = false;
         let mut has_pending_non_parent = false;
@@ -33,19 +34,78 @@ impl DurableRelay {
                 break;
             }
         }
+        (
+            self.has_live_checkpoint_cut() || self.sealed_by_close(),
+            self.active_hook_lease.is_some() || self.snapshot.mailbox_hook_lease.is_some(),
+            has_waking_unleased && self.acp_can_steer_mailbox_wake(),
+            self.codex_parent_steering(),
+            has_pending_any,
+            has_pending_non_parent,
+            self.pending_hook_steering("PostToolBatch").is_some(),
+        )
+    }
+
+    pub(super) fn drain_gate_snapshot(&self) -> DrainGateSnapshot {
+        let (
+            checkpoint_cut_or_closing,
+            has_active_lease,
+            acp_steers_wake_pending,
+            reserve_codex_parent,
+            has_pending_any,
+            has_pending_non_parent,
+            has_post_tool_batch_steer,
+        ) = self.drain_gate_flags();
         DrainGateSnapshot {
             harness_turns: self.harness_turns,
             native_session_id: self.snapshot.native_session_id.clone(),
             mailbox_delivery_mode: self.mailbox_delivery_mode,
-            checkpoint_cut_or_closing: self.has_live_checkpoint_cut() || self.sealed_by_close(),
-            has_active_lease: self.active_hook_lease.is_some()
-                || self.snapshot.mailbox_hook_lease.is_some(),
-            acp_steers_wake_pending: has_waking_unleased && self.acp_can_steer_mailbox_wake(),
-            reserve_codex_parent: self.codex_parent_steering(),
+            checkpoint_cut_or_closing,
+            has_active_lease,
+            acp_steers_wake_pending,
+            reserve_codex_parent,
             has_pending_any,
             has_pending_non_parent,
-            has_post_tool_batch_steer: self.pending_hook_steering("PostToolBatch").is_some(),
+            has_post_tool_batch_steer,
         }
+    }
+
+    /// Compare in place without allocating when no drain-gate input changed.
+    pub(super) fn refresh_drain_gate(&self, current: &mut Arc<DrainGateSnapshot>) -> bool {
+        let (
+            checkpoint_cut_or_closing,
+            has_active_lease,
+            acp_steers_wake_pending,
+            reserve_codex_parent,
+            has_pending_any,
+            has_pending_non_parent,
+            has_post_tool_batch_steer,
+        ) = self.drain_gate_flags();
+        if current.harness_turns == self.harness_turns
+            && current.native_session_id.as_deref() == self.snapshot.native_session_id.as_deref()
+            && current.mailbox_delivery_mode == self.mailbox_delivery_mode
+            && current.checkpoint_cut_or_closing == checkpoint_cut_or_closing
+            && current.has_active_lease == has_active_lease
+            && current.acp_steers_wake_pending == acp_steers_wake_pending
+            && current.reserve_codex_parent == reserve_codex_parent
+            && current.has_pending_any == has_pending_any
+            && current.has_pending_non_parent == has_pending_non_parent
+            && current.has_post_tool_batch_steer == has_post_tool_batch_steer
+        {
+            return false;
+        }
+        *current = Arc::new(DrainGateSnapshot {
+            harness_turns: self.harness_turns,
+            native_session_id: self.snapshot.native_session_id.clone(),
+            mailbox_delivery_mode: self.mailbox_delivery_mode,
+            checkpoint_cut_or_closing,
+            has_active_lease,
+            acp_steers_wake_pending,
+            reserve_codex_parent,
+            has_pending_any,
+            has_pending_non_parent,
+            has_post_tool_batch_steer,
+        });
+        true
     }
 }
 
@@ -157,7 +217,6 @@ mod tests {
                     ))),
                 })
                 .unwrap();
-            assert!(!guard.drain_gate_dirty);
         }
         assert!(Arc::ptr_eq(&before, &relay.drain_gate()));
         relay

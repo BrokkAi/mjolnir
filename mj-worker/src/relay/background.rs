@@ -542,7 +542,6 @@ impl DurableRelay {
                 }
             }
         }
-        self.mark_drain_gate_dirty();
         self.persist_activity_transition()
     }
 
@@ -568,7 +567,6 @@ impl DurableRelay {
         for entry in self.air_tasks.values_mut() {
             if matches!(entry.state, AirTaskState::HeldTurnEnded) {
                 entry.state = AirTaskState::Turn(None);
-                self.drain_gate_dirty = true;
             }
         }
         let key = self
@@ -583,7 +581,6 @@ impl DurableRelay {
                     .get_mut(&key)
                     .expect("held task exists")
                     .state = AirTaskState::Turn(Some(turn.first_ordinal));
-                self.mark_drain_gate_dirty();
             }
         }
         // Kimi's successor was observed while its prompt still owned the
@@ -1232,7 +1229,6 @@ impl DurableRelay {
         self.forget_antigravity_state();
         self.pending_native_resumes.clear();
         self.air_tasks.clear();
-        self.mark_drain_gate_dirty();
         self.claude_pending_stops.clear();
         self.task_settled_at_ms = None;
         self.kimi_background_tasks.clear();

@@ -3846,7 +3846,6 @@ impl DurableRelay {
         let text = contexts.join("\n\n");
         let count = events.len() + usize::from(hook_steering.is_some());
         self.active_hook_lease = Some(lease.clone());
-        self.mark_drain_gate_dirty();
         Ok(RelayResponsePayload::MailboxDrained {
             lease_id: Some(lease.lease_id),
             text: Some(text),
@@ -3931,7 +3930,6 @@ impl DurableRelay {
         reason: mj_core::relay::MailboxHookLeaseReturnReason,
     ) -> Result<()> {
         self.active_hook_lease = None;
-        self.mark_drain_gate_dirty();
         let Some(lease_id) = self
             .snapshot
             .mailbox_hook_lease

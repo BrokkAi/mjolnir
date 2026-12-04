@@ -2464,6 +2464,7 @@ pub async fn run_daemon_owned(
         _: PathBuf,
         _: String,
         _: mj_core::worker_suspend::SuspendRequest,
+        _: Option<String>,
     ) -> Result<()> {
         unreachable!("unsupported suspend signal is always pending")
     }
@@ -2554,8 +2555,13 @@ pub async fn run_daemon_owned(
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
             let _ = client_task.await;
-            relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
-            return finish_suspend(root, suspend_session_id, request).await;
+            let flush_error = relay
+                .lock()
+                .expect("relay state lock poisoned")
+                .flush_for_clean_shutdown()
+                .err()
+                .map(|error| format!("flush relay state before suspend: {error:#}"));
+            return finish_suspend(root, suspend_session_id, request, flush_error).await;
         }
         fatal = fatal_rx.recv() => {
             stop_preparation(&preparation_cancel, &mut prep_task).await;
@@ -2615,10 +2621,16 @@ pub async fn run_daemon_owned(
             let _dispatch_wakes = dispatch_wakes;
             tokio::select! {
                 request = wait_for_suspend(&mut suspend_signal) => {
+                    let request = request?;
                     client_task.abort();
                     let _ = client_task.await;
-                    relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
-                    return finish_suspend(root, suspend_session_id, request?).await;
+                    let flush_error = relay
+                        .lock()
+                        .expect("relay state lock poisoned")
+                        .flush_for_clean_shutdown()
+                        .err()
+                        .map(|error| format!("flush relay state before suspend: {error:#}"));
+                    return finish_suspend(root, suspend_session_id, request, flush_error).await;
                 }
                 fatal = fatal_rx.recv() => {
                     client_task.abort();
@@ -2785,11 +2797,13 @@ pub async fn run_daemon_owned(
     if let Some(request) = suspend_request {
         client_task.abort();
         let _ = client_task.await;
-        relay
+        let flush_error = relay
             .lock()
             .expect("relay state lock poisoned")
-            .flush_for_clean_shutdown()?;
-        return finish_suspend(root, suspend_session_id, request).await;
+            .flush_for_clean_shutdown()
+            .err()
+            .map(|error| format!("flush relay state before suspend: {error:#}"));
+        return finish_suspend(root, suspend_session_id, request, flush_error).await;
     }
     if !closed {
         // Includes a harness that did not open its session: the coordinator's
@@ -5185,7 +5199,9 @@ pub(super) async fn serve_client_with_shared_credentials(
                 RelayRequest::AckMailbox { .. }
                     | RelayRequest::AntigravityStop { .. }
             );
-            let drain_antigravity = matches!(&envelope.request, RelayRequest::DrainMailbox { .. }) && relay.drain_gate_is_antigravity();
+            let is_drain = matches!(&envelope.request, RelayRequest::DrainMailbox { .. });
+            let drain_antigravity = is_drain && relay.drain_gate_is_antigravity();
+            let drain_had_active_lease = is_drain && relay.drain_gate().has_active_lease;
             let empty_drain = requests::is_empty_drain(&relay, &envelope);
             let checkpoint_change = checkpoint_change(&envelope.request);
             let operation = envelope.request.method_name();
@@ -5301,8 +5317,21 @@ pub(super) async fn serve_client_with_shared_credentials(
                     None => {}
                 }
             }
-            let drain_leased = matches!(&response.body, RelayResponseBody::Ok { payload: RelayResponsePayload::MailboxDrained { lease_id: Some(_), .. } });
-            if (wakes_dispatch && accepted) || hook_activity_changed || drain_leased || drain_antigravity {
+            let drain_changed_lease = matches!(
+                &response.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::MailboxDrained {
+                        lease_id: Some(_),
+                        ..
+                    }
+                }
+            ) || (drain_had_active_lease
+                && !relay.drain_gate().has_active_lease);
+            if (wakes_dispatch && accepted)
+                || hook_activity_changed
+                || drain_changed_lease
+                || drain_antigravity
+            {
                 wake_dispatch(&relay, &dispatch_wake)?;
             }
             overlay_preparation_state(&mut response, &current_preparation);

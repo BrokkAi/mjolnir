@@ -333,7 +333,12 @@ pub async fn wait(signal: &mut Option<SuspendSignal>) -> Result<SuspendRequest> 
     }
 }
 
-pub async fn finish(root: PathBuf, session_id: String, request: SuspendRequest) -> Result<()> {
+pub async fn finish(
+    root: PathBuf,
+    session_id: String,
+    request: SuspendRequest,
+    relay_flush_error: Option<String>,
+) -> Result<()> {
     #[cfg(target_os = "linux")]
     mj_core::subprocess::orphans::seal_spawns();
     mj_core::runtime::spawn_blocking(move || {
@@ -343,9 +348,17 @@ pub async fn finish(root: PathBuf, session_id: String, request: SuspendRequest) 
             child_sessions: request.child_sessions,
         };
         let outcome = terminate_session_processes(&root, &session_id, &capture, true);
+        let error = match (
+            relay_flush_error,
+            outcome.err().map(|error| format!("{error:#}")),
+        ) {
+            (Some(flush), Some(terminate)) => Some(format!("{flush}; {terminate}")),
+            (Some(flush), None) => Some(flush),
+            (None, terminate) => terminate,
+        };
         let receipt = SuspendReceipt {
             operation: capture.operation,
-            error: outcome.err().map(|error| format!("{error:#}")),
+            error,
         };
         wire::write(&root, wire::RECEIPT, &receipt)
     })

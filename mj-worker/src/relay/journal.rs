@@ -982,7 +982,6 @@ impl DurableRelay {
             self.turn_context.invalidate();
         }
         let idle_changed = self.refresh_idle_clock(event.recorded_at_ms);
-        self.mark_drain_gate_dirty();
         self.record_journal_append(&path, &event);
         self.push_hot_event(event);
         self.unpersisted_journal_bytes =
@@ -1254,7 +1253,6 @@ impl DurableRelay {
         result?;
         self.timing.snapshot_persists += 1;
         self.snapshot = next_snapshot;
-        self.mark_drain_gate_dirty();
         let previous = self.durable_acknowledged_through;
         self.durable_acknowledged_through = self.snapshot.acknowledged_through;
         self.checkpoint_mailbox_text = None;
