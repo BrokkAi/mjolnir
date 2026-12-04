@@ -1340,9 +1340,11 @@ fn recorded_origin(checkout: &Path, value: &str) -> Result<String> {
         // `..` must resolve as Git resolves it, through symlinks, and must not
         // route through the clone that teardown removes. Spellings without
         // `..` stay as configured, which keeps pushInsteadOf prefixes intact.
-        let path = fs::canonicalize(path)
-            .with_context(|| format!("resolve local Git origin {}", path.display()))?;
-        return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
+        // A path that doesn't exist here is not a local repository (Git may
+        // rewrite it with insteadOf), so it keeps its configured spelling.
+        if let Ok(path) = fs::canonicalize(path) {
+            return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
+        }
     }
     redact_snapshot_url(&resolved)
 }
