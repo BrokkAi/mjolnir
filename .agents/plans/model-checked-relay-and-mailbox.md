@@ -17,7 +17,14 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 - [x] (2026-12-04 18:00Z) Read-only maps of the relay and mailbox protocols and a Stateright feasibility spike, done by three child agents. Their findings are folded into this plan.
 - [x] (2026-12-04 18:25Z) Milestone 0: added `stateright = "0.31"` to `[workspace.dependencies]` in `Cargo.toml` and as a dev-dependency of `mj-core/Cargo.toml`; `cargo check -p brokk-mj-core --tests` passes (20.9 s, no warnings).
 - [x] (2026-12-04 18:45Z) Milestone 0: committed; worktrees `.mj/worktrees/relay-machine` and `.mj/worktrees/mailbox-machine` created at that commit; implementers started.
-- [ ] Milestone R1: relay dispatch core (submit, claim, harness outcome, crash recovery) extracted, wired, model-checked, mutants for `91b99f076` and `8a8ea94d0`.
+- [x] (2026-12-05 00:10Z) Milestone R1 committed as `e6a0c1d72` and merged locally as `c5d46ddba`.
+  - Scope, as approved: claim selection and the claim commit, same-ID resend deduplication, the outcome decision, and the recovery decisions (in-flight settlement, choosing the continuation, native-use evidence, `Close` replay). Interruption's journal write goes through a prepare/commit split as commit-as-event.
+  - Worker-owned follow-ups: new-command admission (`submit_command_inner`), claim gating, completion follow-up actions (`commands.rs:3200`), relay-local finishing, checkpoint owner-loss, `RunUserShell` interruption, and the other callers of `append_relay_event`.
+  - The model starts from accepted commands (an ordinary prompt and `Close`) and interleaves claim, commit result, harness receipt, outcome, crash and recover, lost reply with resend, and hold set and clear.
+  - "Settled" includes a closed relay whose queued command is preserved in the durable image.
+  - Results: 4 passed and 1 ignored (the deeper fault configuration, 53.9 s with `--ignored`) in 3.09 s; worker relay 668 passed, 1 ignored; worker lib 1306 passed, 10 ignored.
+  - Mutants caught: native-use omission (`91b99f076`), rendered-payload replay (`8a8ea94d0`), same-ID resend, preserved-queue loss, livelock.
+- [ ] Milestone R1b: the worker exits when a commit's durability is unknown, and the model drops the "written but reported failed" outcome (user approved, 2026-12-04).
 - [ ] Milestone R2: relay steering, uncertain-steer hold and automatic retry gating, mutant for `052b22174`.
 - [x] (2026-12-04 19:10Z) Plan review round 1: revised liveness checking (cycle check plus terminal-state properties), R1 harness receipt and rendered-input tracking, M1 receipt precedence and #1616 scoping, M2 sender-queue arbitration; added `mj-core/src/model_check.rs`.
 - [x] (2026-12-04 19:40Z) Plan review round 2: one shared successor function in `model_check.rs` for the cycle search and the new `is_terminal`; boundary applied to initial states; hold clearing made free; fingerprint collision finding overridden (Stateright uses the same fingerprints). Stream M found that senders can be told "delivery failed" for mail the worker accepted; recorded as a known defect.
@@ -35,8 +42,16 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - The clear property checks an independently recorded pre-clear pending set, and a `ClearLeavesPending` mutant is caught.
   - A failed receipt write drives `RowCommitFailed` back to Ready, and a `ReceiptWriteStuck` mutant is caught.
   Results: store mailbox 18 passed; restore 1 passed; model 12 passed in 1.16 s.
-- [ ] Milestone M1b: durable delivery attempts, fixing "delivery failed" for accepted mail, and the confirmed restore late-receipt loss (user approved the behaviour change, 2026-12-04).
-- [ ] Milestone M2: mailbox route ownership (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
+- [x] (2026-12-04 23:30Z) Milestone M1b committed as `48fb9d059` and merged locally as `17c683021`. It fixes both mailbox defects.
+  - Each delivery attempt is recorded in a new sidecar table, `mailbox_delivery_attempts`, immediately before the worker submit and after the availability and protocol checks.
+  - A receipt is accepted only for the row's current attempt. Restore supersedes outstanding attempts, so a superseded worker's late receipt is rejected and the row is offered again.
+  - Final startup cleanup or a final refusal with an attempt outstanding settles the row as uncertain. A row still being delivered keeps today's pending status, and destruction is unchanged.
+  - The old unfenced receipt API was deleted; only tests used it.
+  - Migration revision 179 (`MAILBOX_ATTEMPT_REVISION`) is breaking and raises the minimum compatible revision to 179, because an older daemon's SQL would mark an attempted row accepted without checking the attempt.
+  - Both known-defect tests now pass as ordinary properties. Mutants caught: restore ignoring the fence (`Restore, Receipt`) and cleanup ignoring an outstanding attempt (`Cleanup, SenderRead`).
+  - Results: model 18 passed; store mailbox 22; daemon mailbox 14; `subagent_input` 3; migration filter 63 passed, 1 ignored. Full clippy and fmt passed.
+  The live-checkpoints Move/Restart switchover takes revision 180.
+- [ ] Milestone M2: mailbox route ownership. The model found that M1b's fix misses the peer route: a peer acceptance whose acknowledgement is lost reaches the daemon as an outbox row with no attempt, so cleanup reports failed. Ruling: the catch-up insert records the peer attempt in the same transaction, and the uncertainty rule applies there too. (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
 
 
@@ -56,6 +71,16 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 
 - Observation: a sender can be told "message delivery failed" for a message the worker accepted. When a child reaches a terminal state, `settle_failed_parent_messages_with` (`mj-store/src/database/mailbox.rs`) marks every pending parent message without a stored receipt as failed. `subagent_message_result` reports that state to the sender. A receipt that was already on its way then overrides the row to Accepted, so a resumed child may act on a message its parent was told had failed.
   Evidence: Stream M; `mj-daemon/src/server_runtime/api.rs:2204-2243,7156-7181`; `mj-store/src/database/mailbox.rs:26-41`; the ordering is exercised by `worker_receipt_wins_startup_archive_in_either_transaction_order`.
+
+- Observation and open risk, relay commit errors: the R1 combined model first found a `terminal_commands_settled` counterexample. A recovery commit wrote durably but reported an error, and the worker continued with a stale committed image that a later write overwrote the recovery with. Production cannot reach that path. Startup recovery errors make the worker exit (`mj-worker/src/relay.rs:1244`; `worker-bin/main.rs:718-755`). Claim and outcome commit errors in the live coordinator end a non-Closed worker (`mj-worker/src/worker_runtime/unix/dispatch.rs:1963-1978,2272-2296`). A post-`commit_image` error (`spoil_checkpoint_cut`, `journal.rs:582-589`) leaves the cache and working snapshot both advanced. Only request-handler commit errors are retryable while the writer continues (`requests.rs:60-69`, `writer.rs:57-70`), and the code assumes SQLite rolled such a commit back. The model now follows those paths exactly. One case is assumed, not checked: a COMMIT that reports an error although its WAL commit frame is durable, as an fsync failure can. On the request-handler path, the worker would then continue on its pre-commit image, which is the counterexample class above. The user approved the follow-up on 2026-12-04, and it is now Milestone R1b: any commit error whose durability is unknown is fatal to the worker, so it exits and recovers from disk. The assumption then holds by construction.
+  Evidence: Stream R plan-notes; failing run `combined-correct.log` (trace `... Crash, Recover, FailAfter, Recover, ClearHold`).
+
+- Observation: R1's validation exposed four defects on `master` outside this plan's scope, each fixed separately:
+  - a JEV decision-log race in which two writers for one directory let a stale record overwrite a newer one. The fix keeps one writer, which retires only on the latest Drain. Commits `a5febbf6c` and `579b6de81`, each with a deterministic test that failed before.
+  - a colocated-lifecycle test whose fake daemon let its presence lease lapse (`469d0fc99`).
+  - a handback test that used a 7-second wall-clock bound in place of the 5-second fail-open contract, which it now checks in paused time (`6036a075b`, `8884fb538`).
+  - a `web_fetch` test server that dropped HTTP/1.1 connections without `Connection: close` (`36975e7c9`).
+  Evidence: the Stream R notes, and the stress logs of the baseline and test-fix children.
 
 - Observation: non-queue ACP controls are claimed while an in-place Move hold is active. A worker probe held dispatch, submitted `RestoreExecutionMode`, and claimed it. This matches the holds' documented scope, which is queue promotion only, so it is not treated as a defect here. Whether controls should also be held while the harness is being replaced belongs to `.agents/plans/relay-dispatch-hold-unification.md`.
   Evidence: Stream R probe `probe_move_hold_control_claim`.
@@ -127,6 +152,10 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 - Decision (Stream M, M1): the delivery service's `step` receives a `Refresh` event carrying the authoritative pending rows after an enqueue or a clear, instead of separate created and cleared events. `Pace` keeps the existing retry cadence. `recover` takes `(session, &[DeliveryRow])`, because the session is needed to form legacy quota-continuation command IDs. No sender-notification effect exists, because the service does not notify senders; the sender's read is modeled as a separate action. The model's state identity is the normalized state itself. It stores no timestamps and represents ordinals by rank: cut 1 and receipt 2, the only strict comparison. Attempts are represented by their first command ID plus a flag recording any later, different ID, since the decision and the property compare IDs only for equality. Budgets are Boolean.
   Rationale: each choice matches what the existing service does, and each normalization keeps every comparison the code makes.
   Date/Author: 2026-12-04, Stream M implementer, accepted by the parent.
+
+- Decision: a relay commit whose durability is unknown ends the worker (Milestone R1b).
+  Rationale: R1's model showed that a worker continuing on an image older than the database can overwrite recovered state. Rolled-back errors stay retryable, because their durability is known. The user approved on 2026-12-04 ("Failing the worker on unknown durability is reasonable").
+  Date/Author: 2026-12-04, user and parent agent.
 
 - Decision: the two implementers work in separate linked worktrees on detached HEADs, and the parent merges their commits into `master`.
   Rationale: the protocols touch disjoint files, and separate worktrees keep their builds from blocking each other or compiling each other's unfinished edits. Builds share the mbx cache, so a second worktree does not cost a full rebuild.
@@ -238,6 +267,15 @@ R1 is accepted when all of the following hold:
 - the code paths that used to make these decisions are gone.
 
 
+### Milestone R1b: fail the worker when a commit's durability is unknown (behaviour change, approved by the user)
+
+The relay worker currently answers some commit errors with a retryable error and keeps running on its in-memory image. This applies to commits on the request-handler path (`mj-worker/src/relay/requests.rs:60-69`, `writer.rs:57-70`). If SQLite's `COMMIT` reports an error after its WAL commit frame became durable, as an fsync failure can, that image is older than the database, and a later write computed from it can overwrite newer durable state. R1's model found this class of state, as described in `Surprises & Discoveries`. The user approved on 2026-12-04 the rule that a worker which cannot tell whether a write is durable must not continue.
+
+Split commit errors where durability is known. An error raised before `COMMIT` runs (preparing or executing statements inside the transaction) means SQLite rolled the transaction back; durability is known (not written), and the request may keep its retryable error. An error from `COMMIT` itself, or from anything after it and before the commit is confirmed, means durability is unknown, and the worker must exit through the same path that startup recovery errors already use (`mj-worker/src/relay.rs:1244` to `worker-bin/main.rs:718-755`). The next worker then recovers from disk. Put this classification in one place, the relay database's commit function (`RelayDb::commit_batch_inner` in `mj-worker/src/relay/db/mod.rs:130` and its callers), and return a distinct error type for "durability unknown" so callers cannot treat it as retryable by accident. Errors after a successful `commit_image`, such as `spoil_checkpoint_cut`, already leave both images advanced and stay as they are.
+
+Update the R1 model to match. A commit error is either "not written", which is retryable, or a crash; the written-but-reported-failed outcome on a continuing worker disappears, together with its assumption note. Add a mutant that keeps the worker running after a durability-unknown error, and show the checker catches it with `terminal_commands_settled` or a lost-recovery property. Add one integration test that injects a failure at the `COMMIT` step through the existing test hooks and checks that the worker exits rather than answering retryably. That is a tricky-condition test (partial failure).
+
+
 ### Milestone R2: relay steering, uncertain hold and retry gating
 
 Scope: steer admission with its fixed targets, uncertain-steer hold and its resolution, automatic steering, and the capacity and authentication retry gating that decides whether dispatch may proceed. Move these decisions into `step` (new events such as `Steer`, `SteerOutcome`, `RetryDue`) and wire `mj-core/src/relay/snapshot/commands.rs:1528-1660`, `mj-worker/src/relay/commands.rs:2546-2615` and the retry scheduling paths through them. Extend the model with steering actions, an uncertain steer outcome (the harness may or may not have received it) and retry ticks.
@@ -316,7 +354,7 @@ Store the attempt in the existing sidecar table `mailbox_delivery_state`, or in 
 - turn `known_defect_sender_told_failed_after_acceptance` and `known_defect_restore_reoffer_misses_late_receipt` into normal property checks that pass;
 - add mutants that remove the attempt check from receipts and the uncertainty rule from cleanup.
 
-Migration revision and landing order: M1b uses store revision 179. Upstream `master` has 176 (spawn worktree provenance, breaking) and 177 (review chains, compatible). Branch `origin/live-checkpoints` owns 178 (history-only suspend intent, breaking, raising the minimum compatible revision to 178; `HISTORY_ONLY_INTENT_REVISION` in `mj-store/src/database.rs`) and is landing on `master` shortly. The parent merges M1b into `master` only after live-checkpoints has landed, so 179 never sits above a revision that stores have not yet applied. If live-checkpoints renumbers, M1b moves above its new number.
+Migration revision and landing order: M1b uses store revision 179. Upstream `master` has 176 (spawn worktree provenance, breaking) and 177 (review chains, compatible). Live-checkpoints landed on `master` as `b5b56da23` with revision 178 (history-only suspend intent, breaking, raising the minimum compatible revision to 178; `HISTORY_ONLY_INTENT_REVISION` in `mj-store/src/database.rs`). That session's next landing, a Move/Restart switchover, has also drafted revision 179 (`LIFECYCLE_MIRROR_INTENT_REVISION`). Whichever of the two lands second renumbers, so M1b keeps its revision in one named constant. If live-checkpoints renumbers, M1b moves above its new number.
 
 Validate with the Stream M commands, plus the store migration tests (`cargo test -p brokk-mj-store migrat`; check the count) and the daemon's send-message tests.
 

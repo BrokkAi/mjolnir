@@ -95,6 +95,16 @@ impl DurableRelay {
         observation: RelayObservation,
         hook_ack: bool,
     ) -> Result<u64> {
+        let event = self.prepare_relay_event(command_id, observation, hook_ack)?;
+        self.commit_prepared_relay_event(event, hook_ack)
+    }
+
+    pub(super) fn prepare_relay_event(
+        &self,
+        command_id: Option<&str>,
+        observation: RelayObservation,
+        hook_ack: bool,
+    ) -> Result<RelayEvent> {
         if !hook_ack && let Some(lease) = &self.active_hook_lease {
             let keys: std::collections::HashSet<&str> = match &observation {
                 RelayObservation::MailboxEventsDelivered { event_keys, .. } => {
@@ -157,6 +167,15 @@ impl DurableRelay {
         };
         let encoded = serde_json::to_vec(&event).context("serialize relay event")?;
         ensure_byte_budget(encoded.len(), RELAY_EVENT_BYTE_BUDGET, "relay event")?;
+        Ok(event)
+    }
+
+    pub(super) fn commit_prepared_relay_event(
+        &mut self,
+        event: RelayEvent,
+        hook_ack: bool,
+    ) -> Result<u64> {
+        let ordinal = event.ordinal;
         let next_snapshot = if let Some(stateful) = event.observation.stateful() {
             let start = std::time::Instant::now();
             let mut next_snapshot = self.snapshot.clone();
@@ -712,25 +731,26 @@ impl DurableRelay {
             )?;
         }
 
-        let mut in_flight: Vec<(u64, String)> = self
-            .snapshot
-            .dispatches
-            .iter()
-            .filter(|(_, dispatch)| dispatch.state == RelayDispatchState::InFlight)
-            .filter_map(|(command_id, _)| {
-                self.snapshot
-                    .handled_commands
-                    .get(command_id)
-                    .map(|handled| (handled.accepted_ordinal, command_id.clone()))
-            })
-            .collect();
-        in_flight.sort();
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, RecoveryCommand, recover, step,
+        };
+        let (_, mut effects) = recover(std::borrow::Cow::Borrowed(&self.snapshot));
+        let Some(DispatchEffect::RecoveryCommands(in_flight)) = effects.pop() else {
+            unreachable!("recovery must return in-flight commands");
+        };
         let mut restored_close = false;
-        for (_, command_id) in in_flight {
-            if matches!(
-                self.snapshot.dispatches[&command_id].command,
-                RelayCommand::Close { .. }
-            ) {
+        for command_id in in_flight {
+            let mut machine = DispatchMachine::borrowed(&self.snapshot);
+            let mut effects = step(
+                &mut machine,
+                DispatchEvent::RecoverCommand {
+                    command_id: command_id.clone(),
+                },
+            );
+            let Some(DispatchEffect::RecoveryCommand(disposition)) = effects.pop() else {
+                unreachable!("recovery must classify command");
+            };
+            if matches!(disposition, RecoveryCommand::RetryClose) {
                 // Closing an already-closed session is idempotent. Preserve
                 // the durable close intent across a relay process restart.
                 self.snapshot

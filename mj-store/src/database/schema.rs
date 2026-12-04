@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = HISTORY_ONLY_INTENT_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = MAILBOX_ATTEMPT_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4180,6 +4180,25 @@ PRAGMA user_version=171;"#)?;
         transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {HISTORY_ONLY_INTENT_REVISION} WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at) VALUES ({HISTORY_ONLY_INTENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version={HISTORY_ONLY_INTENT_REVISION};"))?;
+        transaction.commit()?;
+    }
+    // Revision 179 is breaking relative to floor 178: an older daemon's SQL
+    // can mark an attempted row accepted without checking its attempt ID,
+    // including after restore supersedes it, suppressing the needed re-offer.
+    // This narrow sidecar leaves the large outbox payload layout untouched.
+    if version < MAILBOX_ATTEMPT_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("CREATE TABLE IF NOT EXISTS mailbox_delivery_attempts (
+            event_key TEXT PRIMARY KEY REFERENCES mailbox_outbox(event_key) ON DELETE CASCADE,
+            attempt_id TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            uncertain_reason TEXT
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS mailbox_delivery_attempts_uncertain ON mailbox_delivery_attempts(uncertain_reason) WHERE uncertain_reason IS NOT NULL;
+        UPDATE schema_compatibility SET minimum_compatible_version = {MAILBOX_ATTEMPT_REVISION} WHERE singleton = 1;
+        INSERT INTO schema_migrations(version, applied_at) VALUES ({MAILBOX_ATTEMPT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        PRAGMA user_version={MAILBOX_ATTEMPT_REVISION};"))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -9217,7 +9236,7 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(HISTORY_ONLY_INTENT_REVISION));
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(
             state
                 .ensure_supported_by(HISTORY_ONLY_INTENT_REVISION - 1)
