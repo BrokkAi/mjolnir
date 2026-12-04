@@ -859,22 +859,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === narrow session index sync progress (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ─────────────╮ │  ⋯───╮
-│     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
-│     │ │No live sessions                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ─────────────╮ │  ⋯───╮
+│ de  │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No live sessions                                             │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -929,22 +929,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === narrow session index sync failure (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ Index sync failed: database is locked ──────────────────────╮ │  ⋯───╮
-│     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
-│     │ │No live sessions                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ Index sync failed: database is locked ──────────────────────╮ │  ⋯───╮
+│ de  │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No live sessions                                             │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1034,22 +1034,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Hel compact history and sync failures (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ⋯───╮
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-│     │ │No stopped Mjolnir sessions                                  │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ⋯───╮
+│ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No stopped Mjolnir sessions                                  │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1069,22 +1069,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history loading during final search (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ⋯───╮
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-│     │ │No stopped Mjolnir sessions                                  │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ⋯───╮
+│ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No stopped Mjolnir sessions                                  │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1104,22 +1104,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history failure during final search (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ⋯───╮
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-│     │ │No stopped Mjolnir sessions                                  │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ⋯───╮
+│ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No stopped Mjolnir sessions                                  │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1209,22 +1209,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Import compact history and sync failures (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ⋯───╮
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-│     │ │No importable sessions                                       │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ⋯───╮
+│ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No importable sessions                                       │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1244,22 +1244,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history loading during final search (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ⋯───╮
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-│     │ │No importable sessions                                       │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ⋯───╮
+│ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No importable sessions                                       │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1279,22 +1279,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history failure during final search (80x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ de                                                                           │
-╰───                                                                           │
-╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-│ Cr  │                                                                 │      │
-│No   │  Live   Mjolnir   Import   Archived                             │      │
-│Cre  │                                                                 │      │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Not                                                                           │
+│                                                                              │
+│     ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│     │                                                                 │      │
+│     │  Live   Mjolnir   Import   Archived                             │      │
+│     │                                                                 │      │
 │     │ Search:                                                         │      │
-│     │                                                                 │  ────╯
-│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ⋯───╮
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
-│     │ │No importable sessions                                       │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │      │
-│     │ │                                                             │ │  ng. │
-│     │ │                                                             │ │      │
+╰───  │                                                                 │  ────╯
+╭ Wo  │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ⋯───╮
+│ de  │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
+╰───  │ │No importable sessions                                       │ │      │
+╭ Se  │ │                                                             │ │      │
+│ Cr  │ │                                                             │ │      │
+│No   │ │                                                             │ │  ng. │
+│Cre  │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │

@@ -1,20 +1,20 @@
 === Create and Open remain clickable (80x20) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                     │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
-│ Create   Open   Filter: _____________││                                      │
-│hel ──────────────────────────────────││                                      │
-│› · ACP pretty name               ◇ ⋯ ││                                      │
-│  Idle  podman  codex-1               ││                                      │
-│  │ No messages yet                   │╰──────────────────────────────────────╯
-│  │                                   │╭ Browse | Conversation ────── ◇   ⋯───╮
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      │╰──────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────╮
-│                                      ││No conversation open.                 │
-│                                      ││Press Tab for Sessions, then Enter on │
+╭ Sessions ───────────────────── ▁   ▄ ╮╰──────────────────────────────────────╯
+│ Create   Open   Filter: _____________│╭ No conversation open ────────────────╮
+│hel ──────────────────────────────────││No conversation open.                 │
+│› · ACP pretty name               ◇ ⋯ ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ─ Targets ▾ ── none configured ───────────────────────────────────────── ▁   ▄ ─
 ─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, … ─────────── ▁   ▄ ─
@@ -44,22 +44,22 @@ Background work finished
 action: None; mode: New=true
 
 === Open launches the session picker (80x20) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                     │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
-│ Create   Open   Filter: _____________││                                      │
-│hel ──────────────────────────────────││                                      │
-│› · ACP pretty name               ◇ ⋯ ││                                      │
-│  Idle  podman  codex-1               ││                                      │
-│  │ No messages yet                   │╰──────────────────────────────────────╯
-│  │                                   │╭ Browse | Conversation ────── ◇   ⋯───╮
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      │╰──────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────╮
-│                                      ││No conversation open.                 │
-│                                      ││Press Tab for Sessions, then Enter on │
+╭ Sessions ───────────────────── ▁   ▄ ╮╰──────────────────────────────────────╯
+│ Create   Open   Filter: _____________│╭ No conversation open ────────────────╮
+│hel ──────────────────────────────────││No conversation open.                 │
+│› · ACP pretty name               ◇ ⋯ ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ─ Targets ▾ ── none configured ───────────────────────────────────────── ▁   ▄ ─
 ─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, … ─────────── ▁   ▄ ─
@@ -67,25 +67,25 @@ Background work finished
 action: OpenResumeDialog
 
 === Create and Open remain clickable (100x24) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                         │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+│ default                            ≡ ││                     ✦  M J O L N I R                     │
 ╰──────────────────────────────────────╯│                                                          │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│        Select a session to open its conversation.        │
 │ Create   Open   Filter: _____________││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name               ◇ ⋯ ││                                                          │
-│  Idle  podman  codex-1               ││                                                          │
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────╯
-│  │                                   │╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│                                      ││                     ✦  M J O L N I R                     │
-│                                      ││                                                          │
-│                                      ││        Select a session to open its conversation.        │
-│                                      ││                                                          │
-│                                      ││                                                          │
-│                                      ││                                                          │
-│                                      │╰──────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────╮
-│                                      ││No conversation open.                                     │
+│  Idle  podman  codex-1               │╰──────────────────────────────────────────────────────────╯
+│  │ No messages yet                   │╭ No conversation open ────────────────────────────────────╮
+│  │                                   ││No conversation open.                                     │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ─ Targets ▾ ── none configured ───────────────────────────────────────────────────────────── ▁   ▄ ─
@@ -93,25 +93,25 @@ action: OpenResumeDialog
 Background work finished
 
 === Create opens the session wizard (100x24) ===
-╭ Work                                                                                           ▄ ╮
-│ defa                                                                                             │
-╰─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮       │
+╭ Noti                                                                                           ▄ ╮
+│Nothi                                                                                             │
+│       ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   PROVIDER     PROFILE   WEEKLY      5H                                          │       │
+│       │   ▸ ANTHROPIC  claude-1  refreshing                                              │       │
+│       │   ▸ OPENAI     codex-1   refreshing                                              │       │
+│       │                                                                                  │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │                                                                                  │       │
 ╭ Sess  │                                                                                  │       │
-│ Crea  │   PROVIDER     PROFILE   WEEKLY      5H                                          │       │
-│hel ─  │   ▸ ANTHROPIC  claude-1  refreshing                                              │       │
-│› · A  │   ▸ OPENAI     codex-1   refreshing                                              │       │
-│  Idl  │                                                                                  │       │
-│  │ N  │                                                                                  │  ─────╯
-│  │    │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │  ─────╮
-│       │                                                                                  │       │
+│ Crea  │                                                                                  │       │
+│hel ─  │                                                                                  │       │
+│› · A  │                                                                                  │       │
+│  Idl  │                                                                                  │  ─────╯
+│  │ N  │                                                                                  │  ─────╮
+│  │    │                                                                                  │       │
 │       │                                                                                  │  .    │
 ╰─────  │   Cancel     Next                                                                │  ─────╯
 ─ Targ  ╰──────────────────────────────────────────────────────────────────────────────────╯     ▄ ─
@@ -120,25 +120,25 @@ Backgr
 action: None; mode: New=true
 
 === Open launches the session picker (100x24) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                         │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+│ default                            ≡ ││                     ✦  M J O L N I R                     │
 ╰──────────────────────────────────────╯│                                                          │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│        Select a session to open its conversation.        │
 │ Create   Open   Filter: _____________││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name               ◇ ⋯ ││                                                          │
-│  Idle  podman  codex-1               ││                                                          │
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────╯
-│  │                                   │╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
-│                                      ││                     ✦  M J O L N I R                     │
-│                                      ││                                                          │
-│                                      ││        Select a session to open its conversation.        │
-│                                      ││                                                          │
-│                                      ││                                                          │
-│                                      ││                                                          │
-│                                      │╰──────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────╮
-│                                      ││No conversation open.                                     │
+│  Idle  podman  codex-1               │╰──────────────────────────────────────────────────────────╯
+│  │ No messages yet                   │╭ No conversation open ────────────────────────────────────╮
+│  │                                   ││No conversation open.                                     │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ─ Targets ▾ ── none configured ───────────────────────────────────────────────────────────── ▁   ▄ ─

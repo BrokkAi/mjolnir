@@ -799,7 +799,14 @@ fn render_combined_themed(
     // The Sessions pane is as wide as the sidebar; its rows are laid out
     // once, for both the sizes asked here and the draw below.
     let sessions_layout = SessionsLayout::new(dashboard, sidebar_area.width.saturating_sub(2));
-    let notification_width = content_area.width;
+    // Targets, Profiles and Notifications use the full terminal width when
+    // the conversation column is too narrow for the support panes.
+    let supports_adjacent = !narrow && support_panes_fit(content_area.width, dashboard);
+    let notification_width = if supports_adjacent {
+        content_area.width
+    } else {
+        area.width
+    };
     let notification_entries = dashboard.notification_entries();
     dashboard.sync_notification_selection(notification_entries.first());
     let notification_text = notification_entries
@@ -893,13 +900,10 @@ fn render_combined_themed(
             cap: 0,
         }
     };
-    // Keep Targets and Quota stacked together, beside Sessions if they fit.
-    let supports_adjacent = !narrow && support_panes_fit(content_area.width, dashboard);
     let upper = UpperNeeds {
         desired_prompt,
-        // Wide but with the support panes below the sidebar: the sidebar is
-        // only as tall as Notifications and the conversation, and keeps the
-        // workspace pane and one Sessions row (see `sessions_floor` below).
+        // With full-width support panes, the sidebar is as tall as the
+        // conversation and keeps the workspace pane and one Sessions row.
         sidebar_floor: if narrow || supports_adjacent {
             0
         } else {
@@ -957,9 +961,13 @@ fn render_combined_themed(
 
     let stacked_sessions_height = if narrow { heights.sessions } else { 0 };
     let notifications_area = Rect::new(
-        content_area.x,
+        if supports_adjacent {
+            content_area.x
+        } else {
+            area.x
+        },
         content_area.y.saturating_add(stacked_sessions_height),
-        content_area.width,
+        notification_width,
         heights.notifications,
     );
     // The whole conversation band, before it is divided into a transcript
@@ -971,12 +979,12 @@ fn render_combined_themed(
         content_area.width,
         heights.transcript.saturating_add(heights.prompt),
     );
-    let sidebar_height = if narrow {
-        stacked_sessions_height
+    let (sidebar_top, sidebar_height) = if narrow {
+        (sidebar_area.y, stacked_sessions_height)
     } else if supports_adjacent {
-        sidebar_area.height
+        (sidebar_area.y, sidebar_area.height)
     } else {
-        conversation_area.bottom().saturating_sub(sidebar_area.y)
+        (conversation_area.y, conversation_area.height)
     };
     let workspace_height = if narrow {
         sidebar_height.saturating_sub(dimensions[0].1.minimized)
@@ -996,13 +1004,13 @@ fn render_combined_themed(
     };
     let workspace_area = Rect::new(
         sidebar_area.x,
-        sidebar_area.y,
+        sidebar_top,
         sidebar_area.width,
         workspace_height,
     );
     let sessions_area = Rect::new(
         sidebar_area.x,
-        sidebar_area.y.saturating_add(workspace_height),
+        workspace_area.bottom(),
         sidebar_area.width,
         sidebar_height.saturating_sub(workspace_height),
     );
@@ -1037,17 +1045,9 @@ fn render_combined_themed(
         .map(|(id, _, _, transcript, prompt)| (*id, *transcript, *prompt))
         .collect();
     let support_area = Rect::new(
-        if supports_adjacent {
-            content_area.x
-        } else {
-            area.x
-        },
+        notifications_area.x,
         conversation_area.bottom(),
-        if supports_adjacent {
-            content_area.width
-        } else {
-            area.width
-        },
+        notifications_area.width,
         heights.targets.saturating_add(heights.quota),
     );
     let support_bands = Layout::default()

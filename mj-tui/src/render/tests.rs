@@ -4228,8 +4228,8 @@ fn golden_dashboard_layout_render() {
     let mut notifications = crate::notifications_pane::tests::published_dashboard();
     append_dashboard_golden(
         &mut output,
-        "older important card before a newer question",
-        120,
+        "older important card with full-width actions above the conversation",
+        80,
         44,
         &mut notifications,
     );

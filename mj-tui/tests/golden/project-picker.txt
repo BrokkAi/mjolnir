@@ -219,22 +219,22 @@ action: None
 action: CreateBundle { sources: ["owner/only"] }
 action: None
 === project_picker_url_enter_creates_one_repository_and_advances_to_review (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │ Profile: claude-1                                                                │       │
-│Creat  │ Project: hel                                                                     │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Profile: claude-1                                                                │       │
+│       │ Project: hel                                                                     │       │
 │       │ Target: podman (local Podman)                                                    │       │
-│       │ Compute: 4 CPU / 8.0G                                                            │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │ Attached directories: 0                                                          │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │ Sub-agents Native ▾                                                              │       │
-│       │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │       │
-│       │                                                                                  │  ─────╯
+╰─────  │ Compute: 4 CPU / 8.0G                                                            │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │ Attached directories: 0                                                          │       │
+╰─────  │                                                                                  │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Sub-agents Native ▾                                                              │       │
+│No se  │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │       │
+│Creat  │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  d    │
@@ -251,22 +251,22 @@ action: None
 Selected project hel.
 action: None
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     GitHub     ●URL or Path                                             │       │
-│Creat  │                                                                                  │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     GitHub     ●URL or Path                                             │       │
+│       │                                                                                  │       │
 │       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │ ☒ Use several repositories together                                              │       │
-│       │                                                                                  │       │
-│       │ Main  owner/main                                                                 │       │
-│       │ Also  owner/remove                                                               │       │
-│       │ Also  owner/shared                                                               │  ─────╯
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │ ☒ Use several repositories together                                              │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Main  owner/main                                                                 │       │
+│No se  │ Also  owner/remove                                                               │       │
+│Creat  │ Also  owner/shared                                                               │  ─────╯
 │       │                                                                                  │  ─────╮
 │       │   Add repository     Make main     Remove                                        │       │
 │       │                                                                                  │  d    │
@@ -282,22 +282,22 @@ action: None
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     GitHub     ●URL or Path                                             │       │
-│Creat  │                                                                                  │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     GitHub     ●URL or Path                                             │       │
+│       │                                                                                  │       │
 │       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │ ☒ Use several repositories together                                              │       │
-│       │                                                                                  │       │
-│       │ Main  owner/main                                                                 │       │
-│       │ Also  owner/shared                                                               │       │
-│       │                                                                                  │  ─────╯
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │ ☒ Use several repositories together                                              │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Main  owner/main                                                                 │       │
+│No se  │ Also  owner/shared                                                               │       │
+│Creat  │                                                                                  │  ─────╯
 │       │   Add repository     Make main     Remove                                        │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  d    │
@@ -347,22 +347,22 @@ action: CreateBundle { sources: ["owner/app"] }
 action: None
 project request: Github { query: "" }
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     ●GitHub     URL or Path                                             │       │
-│Creat  │                                                                                  │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     ●GitHub     URL or Path                                             │       │
+│       │                                                                                  │       │
 │       │ Your GitHub repositories. Search by name or owner/repository.                    │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │   Search                                                                         │       │
-│       │                                                                                  │       │
-│       │ ✓ app  owner/app                                                                 │       │
-│       │   shared  owner/shared                                                           │       │
-│       │                                                                                  │  ─────╯
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │   Search                                                                         │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ ✓ app  owner/app                                                                 │       │
+│No se  │   shared  owner/shared                                                           │       │
+│Creat  │                                                                                  │  ─────╯
 │       │ ☒ Use several repositories together                                              │  ─────╮
 │       │                                                                                  │       │
 │       │ Main  owner/app                                                                  │  d    │
@@ -378,22 +378,22 @@ project request: Github { query: "" }
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │   Recent     ●GitHub     URL or Path                                             │       │
-│Creat  │                                                                                  │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │   Recent     ●GitHub     URL or Path                                             │       │
+│       │                                                                                  │       │
 │       │ Your GitHub repositories. Search by name or owner/repository.                    │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │   Search                                                                         │       │
-│       │                                                                                  │       │
-│       │ ✓ app  owner/app                                                                 │       │
-│       │ ✓ shared  owner/shared                                                           │       │
-│       │                                                                                  │  ─────╯
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │   Search                                                                         │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ ✓ app  owner/app                                                                 │       │
+│No se  │ ✓ shared  owner/shared                                                           │       │
+│Creat  │                                                                                  │  ─────╯
 │       │ ☒ Use several repositories together                                              │  ─────╮
 │       │                                                                                  │       │
 │       │ Main  owner/shared                                                               │  d    │
@@ -1438,22 +1438,22 @@ action: None
 
 action: None
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │ Target: podman (local Podman)                                                    │       │
-│Creat  │                                                                                  │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │                                                                                  │       │
 │       │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
-│       │                                                                                  │  ─────╯
-│       │ Source:   /opt/                                                                  │   ⋯───╮
-│       │           ╭ matches ─────────────────────────────────────────────────────────╮   │       │
-│       │ Destinatio│/opt/directory-0/                                                 │   │       │
-│       │           │/opt/directory-1/                                                 │   │       │
-│       │ Access:   │/opt/directory-2/                                                 │   │       │
-│       │           │/opt/directory-3/                                                 │   │       │
-│       │           │/opt/directory-4/                                                 │   │  ─────╯
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │ Source:   /opt/                                                                  │   ⋯───╮
+│ defa  │           ╭ matches ─────────────────────────────────────────────────────────╮   │       │
+╰─────  │ Destinatio│/opt/directory-0/                                                 │   │       │
+╭ Sess  │           │/opt/directory-1/                                                 │   │       │
+│ Crea  │ Access:   │/opt/directory-2/                                                 │   │       │
+│No se  │           │/opt/directory-3/                                                 │   │       │
+│Creat  │           │/opt/directory-4/                                                 │   │  ─────╯
 │       │           │/opt/directory-5/                                                 │   │  ─────╮
 │       │           │/opt/directory-6/                                                 │   │       │
 │       │           │/opt/directory-7/                                                 │   │  d    │
@@ -1469,22 +1469,22 @@ action: None
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
-│ Crea  │                                                                                  │       │
-│No se  │ Target: podman (local Podman)                                                    │       │
-│Creat  │                                                                                  │       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │                                                                                  │       │
 │       │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
-│       │                                                                                  │  ─────╯
-│       │ Source:   /opt/directory-1/                                                      │   ⋯───╮
-│       │                                                                                  │       │
-│       │ Destinatio                                                                       │       │
-│       │                                                                                  │       │
-│       │ Access:   ro · read-only ▾                                                       │       │
-│       │                                                                                  │       │
-│       │                                                                                  │  ─────╯
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │ Source:   /opt/directory-1/                                                      │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │ Destinatio                                                                       │       │
+╭ Sess  │                                                                                  │       │
+│ Crea  │ Access:   ro · read-only ▾                                                       │       │
+│No se  │                                                                                  │       │
+│Creat  │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  d    │

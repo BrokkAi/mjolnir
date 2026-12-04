@@ -384,26 +384,26 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Sessions action row: "│ Create   Open   Filter: ___________________│"; filter active: false
 
 === inactive filter input follows buttons at 80 columns (80x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                     │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│hel ──────────────────────────────────││                                      │
+│hel ──────────────────────────────────││           ✦  M J O L N I R           │
 │› · ACP pretty name               ◇ ⋯ ││                                      │
-│  Idle  podman  codex-1               ││                                      │
+│  Idle  podman  codex-1               ││Select a session to open its conversat│
 │  │ No messages yet                   ││                                      │
-│  │                                   │╰──────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────── ◇   ⋯───╮
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      ││           ✦  M J O L N I R           │
-│                                      ││                                      │
-│                                      ││Select a session to open its conversat│
-│                                      ││                                      │
-│                                      ││                                      │
+│  │                                   ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -641,23 +641,23 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === two digit match count keeps the filter input visible at 80 columns (80x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                     │
+╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
+│ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions · /needle × ───────── ▁   ▄ ╮│                                      │
 │New Open  Filter: needle _____ 10 more││                                      │
-│No sessions match · Esc clears the    ││                                      │
+│No sessions match · Esc clears the    ││           ✦  M J O L N I R           │
 │filter                                ││                                      │
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      │╰──────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────── ◇   ⋯───╮
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      ││                                      │
-│                                      ││           ✦  M J O L N I R           │
-│                                      ││                                      │
 │                                      ││  Create a session to start building. │
 │                                      ││                                      │
 │                                      ││                                      │

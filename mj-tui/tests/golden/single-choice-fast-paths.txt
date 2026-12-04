@@ -1,20 +1,20 @@
 === single_profile_and_raw_target_create_from_project_without_confirm (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Absolute project directory on this machine:                                      │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │                                                                                  │       │
+╭ Sess  │                                                                                  │       │
 │ Crea  │                                                                                  │       │
-│No se  │ Absolute project directory on this machine:                                      │       │
+│No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
@@ -31,22 +31,22 @@
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: ValidateProjectDirectory { target_template_id: "local", directory: "/work/project" }
 === single_profile_and_raw_target_create_from_project_without_confirm (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Creating session ──────────────────────────────────────────────────────────────╮       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Creating session ──────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Checking prerequisites…                                                          │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │                                                                                  │       │
+╭ Sess  │                                                                                  │       │
 │ Crea  │                                                                                  │       │
-│No se  │ Checking prerequisites…                                                          │       │
+│No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮
@@ -158,25 +158,25 @@ action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 action: PreflightResumeRepositories
 === single_profile_raw_resume_starts_checks_without_confirm (100x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────── ▁   ▄ ╮
-│ defa                                                                                             │
-╰─────                                                                                             │
-╭ Sess  ╭ × Opening session ───────────────────────────────────────────────────────────────╮       │
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothi                                                                                             │
+│                                                                                                  │
+│       ╭ × Opening session ───────────────────────────────────────────────────────────────╮       │
+│       │                                                                                  │       │
+│       │ Checking prerequisites…                                                          │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+╰─────  │                                                                                  │  ─────╯
+╭ Work  │                                                                                  │   ⋯───╮
+│ defa  │                                                                                  │       │
+╰─────  │                                                                                  │       │
+╭ Sess  │                                                                                  │       │
 │ Crea  │                                                                                  │       │
-│proje  │ Checking prerequisites…                                                          │       │
+│proje  │                                                                                  │       │
 │› ■ A  │                                                                                  │       │
 │  Sto  │                                                                                  │       │
 │  │ N  │                                                                                  │  ─────╯
-│  │    │                                                                                  │   ⋯───╮
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │  ─────╯
-│       │                                                                                  │  ─────╮
+│  │    │                                                                                  │  ─────╮
 │       │                                                                                  │       │
 │       │                                                                                  │  .    │
 ╰─────  │                                                                                  │  ─────╯

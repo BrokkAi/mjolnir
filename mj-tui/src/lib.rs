@@ -903,8 +903,8 @@ impl Focus {
     }
 }
 
-/// Tab order follows the layout from Workspaces and Sessions through
-/// Notifications, the composer, Targets and Profiles. Shift-Tab reverses it.
+/// Tab visits Workspaces, Sessions, Notifications, the composer, Targets and
+/// Profiles. Shift-Tab reverses it.
 pub(crate) const FOCUS_ORDER: [Focus; 6] = [
     Focus::Workspaces,
     Focus::Sessions,
