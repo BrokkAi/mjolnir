@@ -10071,7 +10071,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 
 	// Clearing the context retires quota input along with the conversation.
 	relay = runtimeRelayOpen(t, t.TempDir(), "1.0.0")
-	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	_, err = relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original"})
 	runtimeRelayMust(t, err)
 	runtimeRelayMust(t, relay.MarkNativeSessionUsed())
@@ -10170,7 +10170,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	// Claude's hook acknowledges the same ownership transfer.
 	relay, err = DurableRelayOpenForHarness(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
 	runtimeRelayMust(t, err)
-	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	relay.SetSteeringDeliveryMode(core.HarnessKindClaude, true)
 	relay.SetAutomaticSteering(true)
 	runtimeRelayTestsSubmit(t, relay, "hook-receiver", runtimeRelayTestsPrompt("hook original"))
@@ -10870,7 +10870,7 @@ func kimiNativeTestRelay(t *testing.T, root string) *DurableRelay {
 	durable := runtimeRelayOpen(t, root, "1.0.0")
 	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
 	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-	durable.SetTurnVerdictHarness(core.HarnessKindKimi)
+	setVerdictHarness(t, durable, core.HarnessKindKimi)
 	durable.setAcpReady(true)
 	_, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayMust(t, err)

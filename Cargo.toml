@@ -109,6 +109,9 @@ serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 serde_ignored = "0.1"
 sha2 = "0.11"
 hmac = "0.13"
+# Model checker for the pure protocol step functions; see
+# `.agents/plans/model-checked-relay-and-mailbox.md`. Dev-only.
+stateright = "0.31"
 # Without `multithread`: a single-PID refresh would wake a rayon thread per CPU.
 sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 tar = "0.4"
