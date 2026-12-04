@@ -42,6 +42,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **Not yet done:** the 400 MiB measurement of wire bytes, daemon bytes written and wall time.
   - **Follow-up, pre-existing:** stopped destroy runs synchronous controller work on an async worker thread.
 - [ ] Milestone 3: restore from a mirror generation through the seed path, with the three restore-time steps.
+- [x] (2026-12-03) Measurement and SQLite direct capture: c6cf1a716 (`LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_DBPAGE_VTAB` in `.cargo/config.toml`, with a clear runtime error if an external override drops it; OpenCode keeps the backup-and-scrub path).
 - [ ] Milestone 3.5: multi-repository live capture (the daemon passes bundle repositories in PrepareSync; the worker stages per-repository Git parts; synthesis and assembly cover all of them).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
 - [ ] Milestone 5: keep directory to S3 on EC2 through presigned URLs; spot interruption trigger.
@@ -378,8 +379,16 @@ A generation is published only when its row commits after the daemon's fsync. A 
 
 ## Artifacts and Notes
 
-Prototype A: commit fcc467d9d (`live_ckpt_seed`), report `.mj/agents/567dd39ffb489c2b0205e7ec46b54fa3/seed-prototype.md`. Prototype B's table and measurements, and the end-to-end transcripts, are to be added.
+Prototype A: commit fcc467d9d (`live_ckpt_seed`), report `.mj/agents/567dd39ffb489c2b0205e7ec46b54fa3/seed-prototype.md`. Prototype B: `findings.md` under `.mj/agents/694b966e1bdcd30cb5a1d60c9feb3293/`.
 
+Large-file measurement (`cargo test -p brokk-mj-session-runtime live_sync_measure_large -- --ignored --nocapture`, harness 7cdb074ef):
+
+    AppendLog 400.7 MiB, 50 KiB appends: payload 52,024 B; bulk socket 71,969 B; materializer writes 104,048 B; prepare about 140 ms
+    SQLite 494 MiB, 32 KiB pages, about 1 MiB of inserts plus updates per sync: payload 1.2-1.4 MiB; bulk socket 2.7-2.9 MB
+      before direct capture: worker reads about 1.04 GB, prepare 1.8-3.0 s (whole-DB backup written to staging, then re-read)
+      after direct capture (c6cf1a716, `sqlite_dbpage` in one read transaction): worker reads about 520 MB, prepare 0.56-0.66 s
+
+The remaining SQLite cost is one sequential read of the database per sync. Using the WAL as a hint for changed pages could reduce it later, if it ever matters.
 
 ## Interfaces and Dependencies
 
