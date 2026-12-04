@@ -512,6 +512,7 @@ impl Controller {
         session_id: &str,
         operation: &'static str,
         repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+        history_only: bool,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
         origin_delta: &mut Option<OriginDeltaSuspend>,
@@ -644,7 +645,7 @@ impl Controller {
         }
         executor.begin_resumable_work()?;
         let sync = manager
-            .final_live_sync(session_id, operation, repositories)
+            .final_live_sync(session_id, operation, repositories, history_only)
             .await;
         executor.end_resumable_work("record final suspend sync")?;
         let receipt = match sync {
@@ -1822,7 +1823,8 @@ impl Controller {
             )
             || (owning_suspend
                 && checkpoint_export_policy == CheckpointExportPolicy::OriginDeltaRaw)
-            || plain_directory;
+            || plain_directory
+            || (owning_suspend && checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly);
         let result = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
         let previous = self
@@ -1936,7 +1938,7 @@ impl Controller {
         let close = async {
         if mirror_suspend {
             let checkpoint = match self.take_final_checkpoint(
-                admission, session_id, "suspend", plain_directory.then(Vec::new), executor, manager, &mut origin_delta, &previous,
+                admission, session_id, "suspend", (plain_directory || checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly).then(Vec::new), checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly, executor, manager, &mut origin_delta, &previous,
                 &mut held_relay, before_close, harness_failure, owning_suspend,
                 legacy_mirror_recovery, &mut relay_sealed,
             ).await? {
@@ -2845,7 +2847,7 @@ impl Controller {
                 None
             };
             let origin_policy = matches!(policy, Some(
-                CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
+                CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff | CheckpointExportPolicy::HistoryOnly
             ));
             // Parked acceptance is independent of the export policy. A verified
             // legacy close without acceptance may already have sealed its old relay.

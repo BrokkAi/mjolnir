@@ -83,6 +83,7 @@ impl SessionManagerControl {
         session_id: &str,
         trigger: &'static str,
         repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+        history_only: bool,
     ) -> Result<FinalSyncReceipt> {
         let actor = self.find_session(session_id).await?.with_context(|| format!("cannot perform final live sync for {session_id}: the session's worker must be running and registered as its desired target"))?;
         let (reply, response) = oneshot::channel();
@@ -91,6 +92,7 @@ impl SessionManagerControl {
             .send(ActorCommand::FinalLiveSync {
                 trigger,
                 repositories,
+                history_only,
                 reply,
             })
             .await

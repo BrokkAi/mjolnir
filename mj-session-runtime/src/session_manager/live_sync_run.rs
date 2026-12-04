@@ -89,7 +89,17 @@ pub async fn run_live_sync(
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
 ) -> Result<FinalSyncReceipt> {
-    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None, None).await
+    run_live_sync_inner(
+        target,
+        _guard,
+        trigger,
+        cancel,
+        repositories,
+        false,
+        None,
+        None,
+    )
+    .await
 }
 
 pub(crate) type ProjectionRequest = (u64, oneshot::Sender<Result<()>>);
@@ -100,6 +110,7 @@ pub(crate) async fn run_final_live_sync(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
+    history_only: bool,
     projection: mpsc::UnboundedSender<ProjectionRequest>,
 ) -> Result<FinalSyncReceipt> {
     run_live_sync_inner(
@@ -108,6 +119,7 @@ pub(crate) async fn run_final_live_sync(
         trigger,
         cancel,
         repositories,
+        history_only,
         Some(projection),
         None,
     )
@@ -133,6 +145,7 @@ pub(crate) async fn run_live_sync_measured(
                     trigger,
                     cancel,
                     Vec::new(),
+                    false,
                     None,
                     Some(&mut measurement),
                 )
@@ -155,6 +168,7 @@ async fn run_live_sync_inner(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
+    history_only: bool,
     projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
@@ -278,13 +292,14 @@ async fn run_live_sync_inner(
     let result = async {
         #[cfg(test)]
         let materialize_started = std::time::Instant::now();
-        let built = live_sync::materialize_generation(
+        let built = live_sync::materialize_generation_with_intent(
             &dir,
             published.as_ref(),
             &answer,
             trigger,
             &mut source,
             &cancel,
+            history_only,
         )
         .await?;
         #[cfg(test)]

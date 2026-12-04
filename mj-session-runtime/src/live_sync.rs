@@ -244,6 +244,7 @@ async fn create_private_file(path: impl AsRef<Path>) -> Result<tokio::fs::File> 
     Ok(options.open(path).await?)
 }
 
+#[cfg(test)]
 pub(crate) async fn materialize_generation(
     session_dir: &Path,
     published: Option<&Manifest>,
@@ -252,6 +253,32 @@ pub(crate) async fn materialize_generation(
     source: &mut dyn SyncByteSource,
     cancel: &CancellationToken,
 ) -> Result<BuiltGeneration> {
+    materialize_generation_with_intent(
+        session_dir,
+        published,
+        answer,
+        trigger,
+        source,
+        cancel,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn materialize_generation_with_intent(
+    session_dir: &Path,
+    published: Option<&Manifest>,
+    answer: &PrepareSyncAnswer,
+    trigger: String,
+    source: &mut dyn SyncByteSource,
+    cancel: &CancellationToken,
+    history_only: bool,
+) -> Result<BuiltGeneration> {
+    ensure!(
+        !history_only
+            || (answer.git.is_empty() && answer.files.iter().all(|f| !f.path.starts_with("git/"))),
+        "history-only sync supplied Git parts"
+    );
     let mirror_root = session_dir
         .parent()
         .context("mirror session has no parent")?;
@@ -746,7 +773,7 @@ pub(crate) async fn materialize_generation(
         git_ordinal,
         git_ordinals,
         git_capture_times: Some(git_capture_times),
-        history_only: false,
+        history_only,
         git_notices,
     };
     sync_dir(live.clone()).await?;
@@ -982,6 +1009,36 @@ mod tests {
         )
         .await
         .unwrap();
+        let history = PrepareSyncAnswer {
+            files: vec![],
+            worker_fields_ordinal: 11,
+            git: vec![],
+            capture_time: chrono::Utc::now(),
+            checkpoint_time: None,
+            primary_id: String::new(),
+        };
+        let native = materialize_generation_with_intent(
+            dir.path(),
+            Some(&old.manifest),
+            &history,
+            "suspend".into(),
+            &mut Source(vec![]),
+            &CancellationToken::new(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(native.manifest.history_only);
+        assert!(
+            native
+                .manifest
+                .files
+                .iter()
+                .all(|file| !file.path.starts_with("git/"))
+        );
+        assert!(native.manifest.repositories_covered.is_empty());
+        assert!(native.manifest.git_ordinals.is_empty());
+        assert!(native.manifest.git_ordinal.is_none());
         let mut second = PrepareSyncAnswer {
             files: vec![
                 git_file("git/primary/metadata.json", &new_bytes),

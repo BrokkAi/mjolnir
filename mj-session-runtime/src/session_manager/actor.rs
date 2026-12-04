@@ -6,6 +6,7 @@ const DEFERRED_SUBMIT_CAPACITY: usize = 32;
 struct PendingFinalSync {
     trigger: &'static str,
     repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+    history_only: bool,
     replies: Vec<oneshot::Sender<Result<FinalSyncReceipt>>>,
 }
 
@@ -519,6 +520,9 @@ async fn run_session_actor_inner(
         let selected_repositories = final_pending
             .front()
             .and_then(|pending| pending.repositories.clone());
+        let history_only = final_pending
+            .front()
+            .is_some_and(|pending| pending.history_only);
         schedule_live_sync(
             (
                 &target,
@@ -546,6 +550,7 @@ async fn run_session_actor_inner(
                             trigger.into(),
                             cancel,
                             repositories,
+                            history_only,
                             projection,
                         )
                         .await
@@ -1520,16 +1525,19 @@ async fn run_session_actor_inner(
                     ActorCommand::FinalLiveSync {
                         trigger,
                         repositories,
+                        history_only,
                         reply,
                     } => {
                         if let Some(pending) = final_pending.back_mut()
                             && pending.repositories == repositories
+                            && pending.history_only == history_only
                         {
                             pending.replies.push(reply);
                         } else {
                             final_pending.push_back(PendingFinalSync {
                                 trigger,
                                 repositories,
+                                history_only,
                                 replies: vec![reply],
                             });
                         }

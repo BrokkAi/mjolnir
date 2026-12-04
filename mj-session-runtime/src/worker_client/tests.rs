@@ -7410,6 +7410,7 @@ while True:
             "projection-test".into(),
             tokio_util::sync::CancellationToken::new(),
             vec![],
+            false,
             projection,
         );
         tokio::pin!(final_run);
@@ -8174,6 +8175,7 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         "final".into(),
         tokio_util::sync::CancellationToken::new(),
         repositories,
+        false,
         projection,
     )
     .await
