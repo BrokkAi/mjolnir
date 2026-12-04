@@ -337,6 +337,49 @@ type SchedulingContext struct {
 	NowSeconds    int64
 }
 
+// PlacementDecisionReasonKind is why a draw chose its first candidate.
+type PlacementDecisionReasonKind int
+
+const (
+	PlacementDecisionSafeSubscription PlacementDecisionReasonKind = iota
+	PlacementDecisionUnknownQuota
+	PlacementDecisionPaidSpill
+	PlacementDecisionUnsafeSubscriptionFallback
+)
+
+// PlacementDecisionReason is Rust's PlacementDecisionReason; the counts are
+// set only for PlacementDecisionPaidSpill.
+type PlacementDecisionReason struct {
+	Kind                 PlacementDecisionReasonKind
+	Sub5hUnsafe          int
+	SubWeeklyUnsafe      int
+	SubExhaustedOrAbsent int
+}
+
+// String is the reason as Rust's Debug writes it in the decision log.
+func (r PlacementDecisionReason) String() string {
+	switch r.Kind {
+	case PlacementDecisionSafeSubscription:
+		return "SafeSubscription"
+	case PlacementDecisionUnknownQuota:
+		return "UnknownQuota"
+	case PlacementDecisionPaidSpill:
+		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_exhausted_or_absent: %d }",
+			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubExhaustedOrAbsent)
+	}
+	return "UnsafeSubscriptionFallback"
+}
+
+// PlacementDecision describes the candidate a draw placed first.
+type PlacementDecision struct {
+	ChosenProfile       string
+	ChosenTier          uint8
+	Reason              PlacementDecisionReason
+	EstimatedCostUsd    *float64
+	BindingProfile      *string
+	BindingRemainingPct *float64
+}
+
 // DrawScheduledCandidates is the generalized pool-first, velocity- and
 // value-weighted draw across candidates. Filters out exhausted and
 // disallowed paid-credit candidates, deduplicates to one
@@ -344,24 +387,86 @@ type SchedulingContext struct {
 // surviving pools by tier, Efraimidis–Spirakis weighted
 // sample, `ranking_anchor`, and `profile_id`.
 func DrawScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) error {
+	_, err := DrawScheduledCandidatesWithDecision(candidates, ctx)
+	return err
+}
+
+// DrawScheduledCandidatesWithDecision is DrawScheduledCandidates that also
+// describes the first candidate's placement; nil when none survived.
+func DrawScheduledCandidatesWithDecision[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) (*PlacementDecision, error) {
 	units := make([]float64, 0, len(*candidates))
 	for range *candidates {
 		var bytes [8]byte
 		if _, err := rand.Read(bytes[:]); err != nil {
-			return fmt.Errorf("draw a profile: %v", err)
+			return nil, fmt.Errorf("draw a profile: %v", err)
 		}
 		bits := binary.LittleEndian.Uint64(bytes[:])
 		units = append(units, float64((bits>>11)+1)/float64(uint64(1)<<53))
 	}
-	OrderScheduledCandidatesByDraw(candidates, units, ctx)
-	return nil
+	return OrderScheduledCandidatesByDrawWithDecision(candidates, units, ctx), nil
 }
 
 // OrderScheduledCandidatesByDraw is the deterministic counterpart to
 // DrawScheduledCandidates taking one uniform `(0, 1]` sample per surviving
 // pool in deterministic pre-draw order.
 func OrderScheduledCandidatesByDraw[T ScheduledCandidateRef](candidates *[]T, units []float64, ctx *SchedulingContext) {
+	OrderScheduledCandidatesByDrawWithDecision(candidates, units, ctx)
+}
+
+// OrderScheduledCandidatesByDrawWithDecision is
+// OrderScheduledCandidatesByDraw that also describes the first candidate's
+// placement; nil when none survived.
+func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candidates *[]T, units []float64, ctx *SchedulingContext) *PlacementDecision {
+	subscriptionProfiles := map[string]bool{}
+	for _, item := range *candidates {
+		if candidate := item.AsScheduledCandidate(); candidate.Quota.Kind == CandidateQuotaSubscription {
+			subscriptionProfiles[candidate.ProfileID] = true
+		}
+	}
 	scored := prepareScoredPools(*candidates, ctx)
+	sub5h, subWeekly, availableSubs := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, pool := range scored {
+		candidate := pool.item.AsScheduledCandidate()
+		switch pool.tier {
+		case 3:
+			sub5h[candidate.ProfileID] = true
+		case 4:
+			subWeekly[candidate.ProfileID] = true
+		}
+		if pool.tier != 2 && candidate.Quota.Kind == CandidateQuotaSubscription {
+			availableSubs[candidate.ProfileID] = true
+		}
+	}
+	exhausted := 0
+	for profile := range subscriptionProfiles {
+		if !availableSubs[profile] {
+			exhausted++
+		}
+	}
+	// The tightest applying window among the unsafe subscriptions; the
+	// first minimum wins, as Iterator::min_by keeps it.
+	var binding *struct {
+		profile      string
+		remainingPct float64
+	}
+	for _, pool := range scored {
+		if pool.tier != 3 && pool.tier != 4 {
+			continue
+		}
+		candidate := pool.item.AsScheduledCandidate()
+		var windows []client.QuotaWindow
+		if candidate.Quota.Kind == CandidateQuotaSubscription {
+			windows = candidate.Quota.Windows
+		}
+		for _, eval := range evaluateApplyingWindows(windows, candidate.Model, ctx.NowSeconds) {
+			if binding == nil || schedulerTotalCmp(eval.remainingPct, binding.remainingPct) < 0 {
+				binding = &struct {
+					profile      string
+					remainingPct float64
+				}{candidate.ProfileID, eval.remainingPct}
+			}
+		}
+	}
 	type keyedPool struct {
 		key  float64
 		pool scoredPool[T]
@@ -374,27 +479,62 @@ func OrderScheduledCandidatesByDraw[T ScheduledCandidateRef](candidates *[]T, un
 		}
 		unit = schedulerClamp(unit, schedulerMinPositive, 1.0)
 		key := math.Inf(-1)
-		switch pool.tier {
-		case 0, 1, 3, 4, 5:
-			if pool.weight > 0 {
-				key = math.Log(unit) / pool.weight
-			}
+		if pool.tier <= 4 && pool.weight > 0 {
+			key = math.Log(unit) / pool.weight
 		}
 		keyed = append(keyed, keyedPool{key: key, pool: pool})
 	}
 	slices.SortStableFunc(keyed, func(left, right keyedPool) int {
 		return cmp.Or(
 			cmp.Compare(left.pool.tier, right.pool.tier),
+			schedulerTotalCmp(paidCostOrInfinity(left.pool.paidCostUsd), paidCostOrInfinity(right.pool.paidCostUsd)),
 			schedulerTotalCmp(right.key, left.key),
 			telemetryCompareBool(right.pool.isAnchor, left.pool.isAnchor),
 			strings.Compare(left.pool.item.AsScheduledCandidate().ProfileID, right.pool.item.AsScheduledCandidate().ProfileID),
 		)
 	})
+	var decision *PlacementDecision
+	if len(keyed) > 0 {
+		first := keyed[0].pool
+		reason := PlacementDecisionReason{Kind: PlacementDecisionUnsafeSubscriptionFallback}
+		switch first.tier {
+		case 0:
+			reason = PlacementDecisionReason{Kind: PlacementDecisionSafeSubscription}
+		case 1:
+			reason = PlacementDecisionReason{Kind: PlacementDecisionUnknownQuota}
+		case 2:
+			reason = PlacementDecisionReason{
+				Kind:                 PlacementDecisionPaidSpill,
+				Sub5hUnsafe:          len(sub5h),
+				SubWeeklyUnsafe:      len(subWeekly),
+				SubExhaustedOrAbsent: exhausted,
+			}
+		}
+		decision = &PlacementDecision{
+			ChosenProfile:    first.item.AsScheduledCandidate().ProfileID,
+			ChosenTier:       first.tier,
+			Reason:           reason,
+			EstimatedCostUsd: first.estimatedCostUsd,
+		}
+		if binding != nil {
+			profile, remaining := binding.profile, binding.remainingPct
+			decision.BindingProfile, decision.BindingRemainingPct = &profile, &remaining
+		}
+	}
 	ordered := make([]T, 0, len(keyed))
 	for _, entry := range keyed {
 		ordered = append(ordered, entry.pool.item)
 	}
 	*candidates = ordered
+	return decision
+}
+
+// paidCostOrInfinity is Rust's `paid_cost_usd.unwrap_or(f64::INFINITY)`.
+func paidCostOrInfinity(cost *float64) float64 {
+	if cost == nil {
+		return math.Inf(1)
+	}
+	return *cost
 }
 
 // RankScheduledCandidates is the deterministic ranking (no random draw):
@@ -415,6 +555,7 @@ func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *Sche
 func compareScoredPools[T ScheduledCandidateRef](left, right scoredPool[T]) int {
 	return cmp.Or(
 		cmp.Compare(left.tier, right.tier),
+		schedulerTotalCmp(paidCostOrInfinity(left.paidCostUsd), paidCostOrInfinity(right.paidCostUsd)),
 		schedulerTotalCmp(right.weight, left.weight),
 		telemetryCompareBool(right.isAnchor, left.isAnchor),
 		strings.Compare(left.item.AsScheduledCandidate().ProfileID, right.item.AsScheduledCandidate().ProfileID),
@@ -471,10 +612,12 @@ func schedulerMin(left, right float64) float64 {
 }
 
 type scoredPool[T ScheduledCandidateRef] struct {
-	item     T
-	tier     uint8
-	weight   float64
-	isAnchor bool
+	item             T
+	tier             uint8
+	weight           float64
+	isAnchor         bool
+	paidCostUsd      *float64
+	estimatedCostUsd *float64
 }
 
 type windowEval struct {
@@ -484,6 +627,8 @@ type windowEval struct {
 	uW           float64
 	tLeftHours   float64
 	modelScope   *string
+	resetElapsed bool
+	cycleStart   *int64
 }
 
 func windowRemainingPct(window *client.QuotaWindow) (float64, bool) {
@@ -512,12 +657,28 @@ func evaluateApplyingWindows(windows []client.QuotaWindow, model string, nowSeco
 		}
 		kind := WindowKindFromWindow(window)
 		if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds {
+			reset := *window.ResetsAtEpochSeconds
+			var duration int64
+			switch {
+			case window.DurationSeconds != nil && *window.DurationSeconds > 0:
+				duration = *window.DurationSeconds
+			case kind == WindowKindShort5h:
+				duration = 5 * 3600
+			default:
+				duration = 7 * 86_400
+			}
+			// The elapsed reset aligned forward to the current cycle.
+			cycleStart := museSaturatingAddInt64(reset,
+				quotaSaturatingMulInt64(quotaSaturatingSubInt64(nowSeconds, reset)/duration, duration))
+			nextReset := museSaturatingAddInt64(cycleStart, duration)
 			evals = append(evals, windowEval{
 				kind:         kind,
 				remainingPct: 100.0,
 				hW:           (100.0 - ReserveFloorPct) / 100.0,
 				uW:           1.0,
-				tLeftHours:   0.0,
+				tLeftHours:   float64(quotaSaturatingSubInt64(nextReset, nowSeconds)) / 3600.0,
+				resetElapsed: true,
+				cycleStart:   &cycleStart,
 				modelScope:   cloneOptionalString(window.ModelScope),
 			})
 			continue
@@ -624,18 +785,20 @@ type priorCell struct {
 
 func calibratedPriorScale(defaultUsd float64, cells []priorCell) float64 {
 	logBenchSum, benchCount := 0.0, 0
-	observedUsd, benchmarkUsd := 0.0, 0.0
+	// Average the per-sample benchmark-task ratios so expensive models do
+	// not dominate cheap ones.
+	observedBenchTasks, observedSamples := 0.0, 0.0
 	for _, cell := range cells {
 		logBenchSum += math.Log(cell.bench)
 		benchCount++
 		if cell.observation != nil && positiveCostObservation(cell.observation) {
-			observedUsd += cell.observation.TotalAPIUsd
-			benchmarkUsd += float64(cell.observation.SampleCount) * cell.bench
+			observedBenchTasks += cell.observation.TotalAPIUsd / cell.bench
+			observedSamples += float64(cell.observation.SampleCount)
 		}
 	}
 	switch {
-	case benchmarkUsd > 0 && observedUsd > 0:
-		return observedUsd / benchmarkUsd
+	case observedSamples > 0 && observedBenchTasks > 0:
+		return observedBenchTasks / observedSamples
 	case benchCount > 0:
 		return defaultUsd / math.Exp(logBenchSum/float64(benchCount))
 	}
@@ -706,6 +869,10 @@ type pricedPool[T ScheduledCandidateRef] struct {
 	estimateUsd  float64
 	subscription *subscriptionPricing
 	capacity     *float64
+	// paidEstimate is the pool's per-task cost when it spills to paid use:
+	// the learned estimate when a benchmark or a positive observation backs
+	// it, else 200 / tasks-per-200 (API first), else infinity.
+	paidEstimate float64
 }
 
 func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *SchedulingContext) []scoredPool[T] {
@@ -838,6 +1005,18 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			pool.subscription = &pricing
 			pool.capacity = pricing.pricedCapacity(pool.estimateUsd, priorUsd, priorScale)
 		}
+		if benches[index] != nil || (observations[index] != nil && positiveCostObservation(observations[index])) {
+			pool.paidEstimate = pool.estimateUsd
+		} else {
+			pool.paidEstimate = math.Inf(1)
+			if pool.lookup != nil {
+				if tasks, ok := usable(pool.lookup.TasksPer200API); ok {
+					pool.paidEstimate = 200.0 / tasks
+				} else if tasks, ok := usable(pool.lookup.TasksPer200Sub); ok {
+					pool.paidEstimate = 200.0 / tasks
+				}
+			}
+		}
 	}
 	logSum, pricedCount := 0.0, 0
 	for _, pool := range poolItems {
@@ -872,13 +1051,13 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		quota := &candidate.Quota
 		switch quota.Kind {
 		case CandidateQuotaUnknown:
-			tier, weight = 2, 1.0
+			tier, weight = 1, 1.0
 		case CandidateQuotaUsagePriced:
 			rate, ok := usable(tasksPer200(lookup, true))
 			if !ok {
 				rate = 1.0
 			}
-			tier, weight = 5, rate
+			tier, weight = 2, rate
 		default:
 			evals := evaluateApplyingWindows(quota.Windows, candidate.Model, ctx.NowSeconds)
 			exhausted := false
@@ -893,12 +1072,12 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					if !candidate.MayConsumeCredits {
 						continue
 					}
-					tier, weight = 4, subscriptionRate()*creditWeight
+					tier, weight = 2, subscriptionRate()*creditWeight
 				} else if len(quota.Windows) == 0 && quota.PaidCredits != nil {
 					// Exhausted paid-only subscription with 0 credits.
 					continue
 				} else {
-					tier, weight = 2, 1.0
+					tier, weight = 1, 1.0
 				}
 			case exhausted:
 				// Exhausted subscription: fall back to Paid credits if
@@ -907,7 +1086,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 				if !ok || !candidate.MayConsumeCredits {
 					continue
 				}
-				tier, weight = 4, subscriptionRate()*creditWeight
+				tier, weight = 2, subscriptionRate()*creditWeight
 			default:
 				scoring := subscriptionScoring{
 					ctx:                  ctx,
@@ -924,11 +1103,23 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			}
 		}
 
+		var paidCostUsd, estimatedCostUsd *float64
+		if tier == 2 {
+			paid := pool.paidEstimate
+			paidCostUsd = &paid
+			if !math.IsInf(paid, 0) && !math.IsNaN(paid) {
+				estimatedCostUsd = &paid
+			}
+		} else if estimate := pool.estimateUsd; !math.IsInf(estimate, 0) && !math.IsNaN(estimate) {
+			estimatedCostUsd = &estimate
+		}
 		scored = append(scored, scoredPool[T]{
-			item:     item,
-			tier:     tier,
-			weight:   weight,
-			isAnchor: isAnchor,
+			item:             item,
+			tier:             tier,
+			weight:           weight,
+			isAnchor:         isAnchor,
+			paidCostUsd:      paidCostUsd,
+			estimatedCostUsd: estimatedCostUsd,
 		})
 	}
 
@@ -1022,8 +1213,10 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 			v60m := 0.0
 			var secondToLast *int64
 			var ratio *float64
-			if telemetry != nil {
+			if telemetry != nil && !eval.resetElapsed {
 				v60m = telemetry.Trailing60mPctPerHour
+			}
+			if telemetry != nil {
 				secondToLast = telemetry.SecondToLastCleanTs
 				ratio = telemetry.FiveHourToWeeklyRatio
 			}
@@ -1031,7 +1224,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 				return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
 			}
 			reserved := 0.0
-			for _, placement := range ctx.Telemetry.QualifyingPlacements(candidate.ProfileID, secondToLast) {
+			for _, placement := range ctx.Telemetry.QualifyingPlacements(candidate.ProfileID, secondToLast, eval.cycleStart, ctx.NowSeconds) {
 				reserved += burn(s.placementCost(placement))
 			}
 			newBurn := burn(s.estimateUsd)
@@ -1063,11 +1256,11 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 
 	switch {
 	case !allAboveReserve || !weeklySafe:
-		return 3, weight
+		return 4, weight
 	case fiveHourSafe:
 		return 0, weight
 	}
-	return 1, weight
+	return 3, weight
 }
 
 // schedulerCompareOptional orders optional strings as Rust's Option does:

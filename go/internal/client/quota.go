@@ -109,6 +109,7 @@ func (w *QuotaWindow) IsWeeklyOrLonger() bool {
 // only process that asks a provider for quota; every surface reads this
 // instead.
 type QuotaSnapshot struct {
+	QuotaProjections []core.ProfileQuotaProjection `json:"quota_projections,omitempty"`
 	// Reports is the latest report for each enabled profile.
 	Reports map[string]ProfileQuota `json:"reports"`
 	// Probing is the profiles the daemon is asking a provider about right

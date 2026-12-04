@@ -7,12 +7,14 @@ package accounts
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +129,10 @@ type WindowTelemetry struct {
 	Trailing60mPctPerHour float64
 	SecondToLastCleanTs   *int64
 	FiveHourToWeeklyRatio *float64
+	// HasTrailingInterval: some interval ending in the trailing 60 minutes
+	// was measured, so Trailing60mPctPerHour is a reading rather than a
+	// default.
+	HasTrailingInterval bool
 }
 
 type RecentPlacement struct {
@@ -213,11 +219,33 @@ func MeanBurnForWindowPct(meanAPIUsd float64, windowKind WindowKind, weeklyBudge
 	return 0
 }
 
+// PaidSpillCounters count how draws placed work: on paid use, on an unsafe
+// subscription, or nowhere.
+type PaidSpillCounters struct {
+	TotalDraws                  uint64
+	EmptyDraws                  uint64
+	EmptyDrawsByCategory        map[string]uint64
+	UnsafeSubFallback           uint64
+	UnsafeSubFallbackByCategory map[string]uint64
+	PaidSpill5hUnsafe           uint64
+	PaidSpillWeeklyUnsafe       uint64
+	PaidSpillExhaustedOrAbsent  uint64
+}
+
+// clone is Rust's derived Clone: the maps are copied, not shared.
+func (c PaidSpillCounters) clone() PaidSpillCounters {
+	c.EmptyDrawsByCategory = maps.Clone(c.EmptyDrawsByCategory)
+	c.UnsafeSubFallbackByCategory = maps.Clone(c.UnsafeSubFallbackByCategory)
+	return c
+}
+
 type QuotaTelemetrySnapshot struct {
-	Windows          map[WindowKey]WindowTelemetry
-	RecentPlacements map[string][]RecentPlacement
-	CategoryStats    map[string]CategoryBurnStats
-	CellCosts        map[store.CellCostKey]store.CellCostObservation
+	Projections       []core.ProfileQuotaProjection
+	PaidSpillCounters PaidSpillCounters
+	Windows           map[WindowKey]WindowTelemetry
+	RecentPlacements  map[string][]RecentPlacement
+	CategoryStats     map[string]CategoryBurnStats
+	CellCosts         map[store.CellCostKey]store.CellCostObservation
 }
 
 // CategoryStatsFor is the category's local statistics, else its defaults
@@ -307,13 +335,22 @@ func (s *QuotaTelemetrySnapshot) WindowTelemetry(profileID string, cacheIdentity
 }
 
 // QualifyingPlacements is the placements on profileID created strictly
-// after secondToLastCleanTs (or all recent placements if
-// secondToLastCleanTs is nil).
-func (s *QuotaTelemetrySnapshot) QualifyingPlacements(profileID string, secondToLastCleanTs *int64) []*RecentPlacement {
+// after secondToLastCleanTs, or within the history lookback before
+// nowSeconds when there is no such probe, and at or after
+// minInclusiveTs when it is set.
+func (s *QuotaTelemetrySnapshot) QualifyingPlacements(profileID string, secondToLastCleanTs, minInclusiveTs *int64, nowSeconds int64) []*RecentPlacement {
 	placements := s.RecentPlacements[profileID]
 	qualifying := make([]*RecentPlacement, 0, len(placements))
 	for index := range placements {
-		if secondToLastCleanTs != nil && placements[index].CreatedAtEpochSeconds <= *secondToLastCleanTs {
+		created := placements[index].CreatedAtEpochSeconds
+		if secondToLastCleanTs != nil {
+			if created <= *secondToLastCleanTs {
+				continue
+			}
+		} else if created < telemetrySaturatingSub(nowSeconds, int64(HistoryLookbackSeconds)) {
+			continue
+		}
+		if minInclusiveTs != nil && created < *minInclusiveTs {
 			continue
 		}
 		qualifying = append(qualifying, &placements[index])
@@ -324,13 +361,49 @@ func (s *QuotaTelemetrySnapshot) QualifyingPlacements(profileID string, secondTo
 // ReservedPct sums `mean_burn_pct(placement.category, window_kind)` over
 // placements on profileID created strictly after secondToLastCleanTs (or
 // all recent placements if secondToLastCleanTs is nil).
-func (s *QuotaTelemetrySnapshot) ReservedPct(profileID string, windowKind WindowKind, secondToLastCleanTs *int64, weeklyBudgetUsd *float64, pEff float64, planUsdPerMonth *float64, fiveHourToWeeklyRatio *float64) float64 {
+func (s *QuotaTelemetrySnapshot) ReservedPct(profileID string, windowKind WindowKind, secondToLastCleanTs *int64, weeklyBudgetUsd *float64, pEff float64, planUsdPerMonth *float64, fiveHourToWeeklyRatio *float64, nowSeconds int64) float64 {
 	sum := 0.0
-	for _, placement := range s.QualifyingPlacements(profileID, secondToLastCleanTs) {
+	for _, placement := range s.QualifyingPlacements(profileID, secondToLastCleanTs, nil, nowSeconds) {
 		stats := s.CategoryStatsFor(placement.Category)
 		sum += MeanBurnForWindowPct(stats.MeanAPIUsd, windowKind, weeklyBudgetUsd, pEff, planUsdPerMonth, fiveHourToWeeklyRatio)
 	}
 	return sum
+}
+
+// telemetryDebugOptionalFloat is Rust's Debug of an `Option<f64>`.
+func telemetryDebugOptionalFloat(value *float64) string {
+	if value == nil {
+		return "None"
+	}
+	return "Some(" + telemetryDebugFloat(*value) + ")"
+}
+
+// telemetryDebugFloat is Rust's Debug of an f64: always a decimal point or
+// an exponent.
+func telemetryDebugFloat(value float64) string {
+	switch {
+	case math.IsNaN(value):
+		return "NaN"
+	case math.IsInf(value, 1):
+		return "inf"
+	case math.IsInf(value, -1):
+		return "-inf"
+	}
+	if abs := math.Abs(value); abs != 0 && (abs < 1e-4 || abs >= 1e16) {
+		mantissa, exponent, _ := strings.Cut(strconv.FormatFloat(value, 'e', -1, 64), "e")
+		exponent = strings.TrimPrefix(exponent, "+")
+		if strings.HasPrefix(exponent, "-") {
+			exponent = "-" + strings.TrimLeft(exponent[1:], "0")
+		} else {
+			exponent = strings.TrimLeft(exponent, "0")
+		}
+		return mantissa + "e" + exponent
+	}
+	text := strconv.FormatFloat(value, 'f', -1, 64)
+	if !strings.Contains(text, ".") {
+		text += ".0"
+	}
+	return text
 }
 
 // telemetryDebugOption is Rust's Debug of an `Option<String>`.
@@ -443,6 +516,7 @@ func ComputeWindowTelemetry(profileID, cacheIdentity string, history []client.Pr
 
 		out[NewWindowKey(profileID, cacheIdentity, key.kind, key.scope.pointer())] = WindowTelemetry{
 			Trailing60mPctPerHour: trailing,
+			HasTrailingInterval:   sumDeltaHours > 0,
 			SecondToLastCleanTs:   secondToLastCleanTs,
 			FiveHourToWeeklyRatio: fiveHourToWeeklyRatio,
 		}
@@ -708,25 +782,29 @@ func telemetryDivEuclid(value, divisor int64) int64 {
 // live weekly window (the provider has not yet reported the next one), so it
 // is not a reading.
 func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
+	for index := range probe.Windows {
+		if window := &probe.Windows[index]; window.IsWeeklyPeriod() {
+			return sampleForWindow(probe, window)
+		}
+	}
+	return samplePoint{}, false
+}
+
+// sampleForWindow is a successful probe's reading of one window; a window
+// whose own reset time has passed is no reading.
+func sampleForWindow(probe *client.ProfileQuota, window *client.QuotaWindow) (samplePoint, bool) {
 	if probe.Error != nil {
 		return samplePoint{}, false
 	}
-	for index := range probe.Windows {
-		window := &probe.Windows[index]
-		if !window.IsWeeklyPeriod() {
-			continue
-		}
-		ts := quotaRowTimestamp(probe)
-		if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= ts {
-			return samplePoint{}, false
-		}
-		used, ok := windowUsedPct(window)
-		if !ok {
-			return samplePoint{}, false
-		}
-		return samplePoint{ts: ts, usedPct: used, resetsAt: window.ResetsAtEpochSeconds}, true
+	ts := quotaRowTimestamp(probe)
+	if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= ts {
+		return samplePoint{}, false
 	}
-	return samplePoint{}, false
+	used, ok := windowUsedPct(window)
+	if !ok {
+		return samplePoint{}, false
+	}
+	return samplePoint{ts: ts, usedPct: used, resetsAt: window.ResetsAtEpochSeconds}, true
 }
 
 // HasWeeklyReading reports whether the probe carries a weekly reading the
@@ -778,17 +856,24 @@ func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (W
 // weeklyConsumptionInSpans is WeeklyConsumptionOver for several spans
 // (each since inclusive, until exclusive).
 func weeklyConsumptionInSpans(history []client.ProfileQuota, spans [][2]int64) (WeeklyConsumption, bool) {
+	consumption, _, ok := consumptionWithCoverage(history, spans, weeklyReading)
+	return consumption, ok
+}
+
+// consumptionWithCoverage is weeklyConsumptionInSpans over the readings
+// reading takes from each probe, with the seconds of the spans it measured.
+func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
 	duration := int64(0)
 	for _, span := range spans {
 		duration += max(saturatingSubInt64(span[1], span[0]), 0)
 	}
 	if duration == 0 {
-		return WeeklyConsumption{}, false
+		return WeeklyConsumption{}, 0, false
 	}
 	var readings []samplePoint
 	for index := range history {
-		if reading, ok := weeklyReading(&history[index]); ok {
-			readings = append(readings, reading)
+		if point, ok := reading(&history[index]); ok {
+			readings = append(readings, point)
 		}
 	}
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
@@ -833,12 +918,12 @@ func weeklyConsumptionInSpans(history []client.ProfileQuota, spans [][2]int64) (
 		consumedPct += used * float64(overlap) / float64(cur.ts-from)
 	}
 	if covered <= 0 {
-		return WeeklyConsumption{}, false
+		return WeeklyConsumption{}, 0, false
 	}
 	return WeeklyConsumption{
 		BasisPoints: uint64(math.Round(consumedPct * 100)),
 		Partial:     covered < duration,
-	}, true
+	}, covered, true
 }
 
 // saturatingSubInt64 is Rust's i64::saturating_sub.
@@ -893,6 +978,8 @@ func (l *ratioLedger) clone() ratioLedger {
 }
 
 type quotaTelemetryStoreInner struct {
+	projections       []core.ProfileQuotaProjection
+	paidSpillCounters PaidSpillCounters
 	windows           map[WindowKey]WindowTelemetry
 	ratioLedgers      map[[2]string]ratioLedger
 	durablePlacements map[string][]RecentPlacement
@@ -939,10 +1026,12 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		categoryStats[key] = value
 	}
 	return QuotaTelemetrySnapshot{
-		Windows:          windows,
-		RecentPlacements: recentPlacements,
-		CategoryStats:    categoryStats,
-		CellCosts:        maps.Clone(i.cellCosts),
+		Projections:       slices.Clone(i.projections),
+		PaidSpillCounters: i.paidSpillCounters.clone(),
+		Windows:           windows,
+		RecentPlacements:  recentPlacements,
+		CategoryStats:     categoryStats,
+		CellCosts:         maps.Clone(i.cellCosts),
 	}
 }
 
@@ -1038,8 +1127,56 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 		PowerRanking:  powerRanking,
 		NowSeconds:    nowSeconds,
 	}
-	if err := DrawScheduledCandidates(candidates, &ctx); err != nil {
+	decision, err := DrawScheduledCandidatesWithDecision(candidates, &ctx)
+	if err != nil {
 		return nil, err
+	}
+	catKey := "primary"
+	if category != nil {
+		catKey = *category
+	}
+	counters := &s.inner.paidSpillCounters
+	counters.TotalDraws++
+	if decision != nil {
+		logDecision := func(level slog.Level) {
+			slog.Log(context.Background(), level, "quota placement decision",
+				"category", catKey,
+				"chosen_profile", decision.ChosenProfile,
+				"chosen_tier", decision.ChosenTier,
+				"reason", decision.Reason.String(),
+				"estimated_cost_usd", telemetryDebugOptionalFloat(decision.EstimatedCostUsd),
+				"binding_profile", telemetryDebugOption(decision.BindingProfile),
+				"binding_remaining_pct", telemetryDebugOptionalFloat(decision.BindingRemainingPct))
+		}
+		switch reason := decision.Reason; reason.Kind {
+		case PlacementDecisionPaidSpill:
+			if reason.Sub5hUnsafe > 0 {
+				counters.PaidSpill5hUnsafe++
+			}
+			if reason.SubWeeklyUnsafe > 0 {
+				counters.PaidSpillWeeklyUnsafe++
+			}
+			if reason.SubExhaustedOrAbsent > 0 || (reason.Sub5hUnsafe == 0 && reason.SubWeeklyUnsafe == 0) {
+				counters.PaidSpillExhaustedOrAbsent++
+			}
+			logDecision(slog.LevelInfo)
+		case PlacementDecisionUnsafeSubscriptionFallback:
+			counters.UnsafeSubFallback++
+			if counters.UnsafeSubFallbackByCategory == nil {
+				counters.UnsafeSubFallbackByCategory = map[string]uint64{}
+			}
+			counters.UnsafeSubFallbackByCategory[catKey]++
+			logDecision(slog.LevelInfo)
+		default:
+			logDecision(slog.LevelDebug)
+		}
+	} else {
+		counters.EmptyDraws++
+		if counters.EmptyDrawsByCategory == nil {
+			counters.EmptyDrawsByCategory = map[string]uint64{}
+		}
+		counters.EmptyDrawsByCategory[catKey]++
+		slog.Info("quota placement decision: no eligible candidate", "category", catKey)
 	}
 	if len(*candidates) == 0 {
 		return nil, nil
@@ -1119,6 +1256,113 @@ func (s *QuotaTelemetryStore) ReplaceCategoryStats(stats map[string]CategoryBurn
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inner.categoryStats = stats
+}
+
+// RefreshProjections recomputes the burn-rate projection of every window in
+// reports, which are `(profile_id, cache_identity, report)`.
+func (s *QuotaTelemetryStore) RefreshProjections(reports []QuotaProjectionInput, now int64) error {
+	return s.refreshProjectionsWithLoader(reports, now, store.LoadQuotaHistorySince)
+}
+
+// QuotaProjectionInput is one profile's latest report and the login
+// identity its history is stored under.
+type QuotaProjectionInput struct {
+	ProfileID string
+	Identity  string
+	Report    client.ProfileQuota
+}
+
+func (s *QuotaTelemetryStore) refreshProjectionsWithLoader(reports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) error {
+	snapshot := s.Snapshot()
+	projections := []core.ProfileQuotaProjection{}
+	for index := range reports {
+		profileID, identity, report := reports[index].ProfileID, reports[index].Identity, &reports[index].Report
+		since := uint64(0)
+		if now > 0 {
+			since = uint64(now)
+		}
+		history, err := loadHistory(identity, profileID, quotaSaturatingSubUint64(since, RatioLookbackSeconds))
+		if err != nil {
+			return err
+		}
+		for windowIndex := range report.Windows {
+			window := &report.Windows[windowIndex]
+			used, ok := windowUsedPct(window)
+			if !ok {
+				continue
+			}
+			remainingPercent := saturatingU8(math.Round(100 - used))
+			kind := WindowKindFromWindow(window)
+			var observed *float64
+			switch kind {
+			case WindowKindShort5h:
+				identity := identity
+				if telemetry := snapshot.WindowTelemetry(profileID, &identity, kind, window.ModelScope); telemetry != nil && telemetry.HasTrailingInterval {
+					value := telemetry.Trailing60mPctPerHour
+					observed = &value
+				}
+			case WindowKindLong:
+				reading := func(probe *client.ProfileQuota) (samplePoint, bool) {
+					for candidate := range probe.Windows {
+						matching := &probe.Windows[candidate]
+						if WindowKindFromWindow(matching) == WindowKindLong &&
+							schedulerCompareOptional(matching.ModelScope, window.ModelScope) == 0 &&
+							matching.Label == window.Label {
+							return sampleForWindow(probe, matching)
+						}
+					}
+					return samplePoint{}, false
+				}
+				rate := func(seconds, minCoverage int64) *float64 {
+					value, covered, ok := consumptionWithCoverage(history, [][2]int64{{telemetrySaturatingSub(now, seconds), now}}, reading)
+					if !ok || covered < minCoverage {
+						return nil
+					}
+					perHour := float64(value.BasisPoints) / 100.0 / (float64(covered) / 3600.0)
+					return &perHour
+				}
+				day, week := rate(24*3600, 6*3600), rate(7*86400, 12*3600)
+				switch {
+				case day != nil && week != nil:
+					value := schedulerMax(*day, *week)
+					observed = &value
+				case day != nil:
+					observed = day
+				default:
+					observed = week
+				}
+			}
+			var sustainable *float64
+			if reset := window.ResetsAtEpochSeconds; reset != nil && *reset > now {
+				value := float64(remainingPercent) / (float64(*reset-now) / 3600.0)
+				sustainable = &value
+			}
+			var pace *float64
+			if observed != nil && sustainable != nil && *sustainable > 0 {
+				value := *observed / *sustainable
+				pace = &value
+			}
+			var exhaustion *int64
+			if observed != nil && *observed > 0 && pace != nil && *pace > 1 {
+				value := museSaturatingAddInt64(now, quotaF64ToInt64(math.Round(float64(remainingPercent) / *observed * 3600.0)))
+				exhaustion = &value
+			}
+			projections = append(projections, core.ProfileQuotaProjection{
+				ProfileID:                       profileID,
+				WindowLabel:                     window.Label,
+				RemainingPercent:                remainingPercent,
+				ResetsAtEpochSeconds:            window.ResetsAtEpochSeconds,
+				ObservedPctPerHour:              observed,
+				SustainablePctPerHour:           sustainable,
+				PaceRatio:                       pace,
+				ProjectedExhaustionEpochSeconds: exhaustion,
+			})
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inner.projections = projections
+	return nil
 }
 
 // RefreshFromStore recomputes `windows` and `durable_placements` from

@@ -524,6 +524,41 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	if dialog.report != nil && dialog.report.Error == nil {
 		providerLines = providerTotals(dashboard, &dialog.report.Report, inner.Dx())
 	}
+	if dialog.report != nil && dialog.report.Error == nil {
+		now := int64(core.EpochSeconds())
+		var forecasts []*core.ProfileQuotaProjection
+		for index := range dialog.report.Report.QuotaProjections {
+			if projection := &dialog.report.Report.QuotaProjections[index]; projection.PaceRatio != nil && *projection.PaceRatio > 1.0 {
+				forecasts = append(forecasts, projection)
+			}
+		}
+		if len(forecasts) > 0 {
+			providerLines = append(providerLines, "Quota Pace & Forecast")
+			duration := func(end *int64) string {
+				if end == nil {
+					return "unknown"
+				}
+				secs := core.SaturatingSubInt64(*end, now)
+				hours := secs / 3600
+				switch {
+				case hours >= 24:
+					return fmt.Sprintf("%dd %dh", hours/24, hours%24)
+				case hours >= 1:
+					return fmt.Sprintf("%dh", hours)
+				}
+				return fmt.Sprintf("%dm", max(secs/60, 1))
+			}
+			for _, projection := range forecasts {
+				providerLines = append(providerLines, fmt.Sprintf("%s  %s  %d%% left  %.1f× pace  exhausts in %s (resets in %s)",
+					projection.ProfileID,
+					projection.WindowLabel,
+					projection.RemainingPercent,
+					*projection.PaceRatio,
+					duration(projection.ProjectedExhaustionEpochSeconds),
+					duration(projection.ResetsAtEpochSeconds)))
+			}
+		}
+	}
 	// Keep the chart and at least one selectable detail row on short
 	// screens.
 	providerHeight := min(len(providerLines), max(inner.Dy()-(headerHeight+barRows+rowGap+footerHeight+1), 0))

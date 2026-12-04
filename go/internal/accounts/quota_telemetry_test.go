@@ -372,6 +372,62 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	}
 }
 
+func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.T) {
+	const now int64 = 1_000_000
+	row := func(at int64, remaining uint8) client.ProfileQuota {
+		return telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{remaining, schedulerI64(now + 86400)})
+	}
+	current := row(now, 20)
+	telemetryStore := NewQuotaTelemetryStore()
+	reports := []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: current}}
+	loader := func(history []client.ProfileQuota) func(string, string, uint64) ([]client.ProfileQuota, error) {
+		return func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }
+	}
+	// Two readings over one hour cannot establish either weekly rate.
+	sparse := []client.ProfileQuota{row(now-3600, 30), row(now, 20)}
+	if err := telemetryStore.refreshProjectionsWithLoader(reports, now, loader(sparse)); err != nil {
+		t.Fatal(err)
+	}
+	if observed := telemetryStore.Snapshot().Projections[0].ObservedPctPerHour; observed != nil {
+		t.Fatalf("observed = %v", *observed)
+	}
+	// A high final-hour rate must not be extrapolated across the week.
+	covered := []client.ProfileQuota{row(now-24*3600, 44), row(now-3600, 30), row(now, 20)}
+	if err := telemetryStore.refreshProjectionsWithLoader(reports, now, loader(covered)); err != nil {
+		t.Fatal(err)
+	}
+	projection := telemetryStore.Snapshot().Projections[0]
+	if projection.ObservedPctPerHour == nil || !(math.Abs(*projection.ObservedPctPerHour-1.0) < 1e-9) {
+		t.Fatalf("observed = %v", projection.ObservedPctPerHour)
+	}
+	if projection.PaceRatio == nil || !(math.Abs(*projection.PaceRatio-1.2) < 1e-9) {
+		t.Fatalf("pace = %v", projection.PaceRatio)
+	}
+
+	// A scoped window must use its own rate, not the shared week's rate.
+	scopedRow := func(at int64, shared, scoped uint8) client.ProfileQuota {
+		report := row(at, shared)
+		window := report.Windows[0]
+		window.Label = "Week (scoped)"
+		window.ModelScope = schedulerText("opus")
+		window.RemainingPercent = schedulerU8(scoped)
+		report.Windows = append(report.Windows, window)
+		return report
+	}
+	history := []client.ProfileQuota{scopedRow(now-24*3600, 44, 80), scopedRow(now, 20, 68)}
+	reports = []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: history[1]}}
+	if err := telemetryStore.refreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
+		t.Fatal(err)
+	}
+	projections := telemetryStore.Snapshot().Projections
+	if projections[0].ObservedPctPerHour == nil || !(math.Abs(*projections[0].ObservedPctPerHour-1.0) < 1e-9) {
+		t.Fatalf("shared observed = %v", projections[0].ObservedPctPerHour)
+	}
+	if projections[1].ObservedPctPerHour == nil || !(math.Abs(*projections[1].ObservedPctPerHour-0.5) < 1e-9) {
+		t.Fatalf("scoped observed = %v", projections[1].ObservedPctPerHour)
+	}
+}
+
 func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing.T) {
 	const T = int64(1_000_000)
 	week := func(at int64, used uint8, reset *int64) client.ProfileQuota {

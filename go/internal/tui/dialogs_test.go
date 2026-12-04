@@ -1404,6 +1404,22 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage unresolved and retained provider labels", 120, 36, drawn(usage, 120, 36))
 	appendDialogRender(&output, "Usage unresolved and retained providers", 70, 17, drawn(usage, 70, 17))
 	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
+	now := int64(core.EpochSeconds())
+	forecastReport := report
+	resets, exhausts := now+54*3600+30, now+28*3600+30
+	observed, sustainable, pace := 1.0, 0.625, 1.6
+	forecastReport.QuotaProjections = []core.ProfileQuotaProjection{{
+		ProfileID:                       "codex4",
+		WindowLabel:                     "Week",
+		RemainingPercent:                38,
+		ResetsAtEpochSeconds:            &resets,
+		ObservedPctPerHour:              &observed,
+		SustainablePctPerHour:           &sustainable,
+		PaceRatio:                       &pace,
+		ProjectedExhaustionEpochSeconds: &exhausts,
+	}}
+	usage.ApplySessionUsageResult(first, forecastReport, nil)
+	appendDialogRender(&output, "Usage quota forecast", 120, 36, drawn(usage, 120, 36))
 	usage.ApplySessionUsageResult(first, report, nil)
 	appendDialogRender(&output, "Usage by session All with model costs", 120, 36, drawn(usage, 120, 36))
 	// Hard-won: #1501: a wrapped fixed header clipped models and crowded out sessions.

@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // ReviewModelFamilyKind names a ReviewModelFamily variant, in the Rust
@@ -88,7 +89,56 @@ type ReviewModelSettings struct {
 	FastMode bool    `json:"fast_mode"`
 }
 
+// ReviewReservationCommit is a pending selection reservation, committed
+// once to the child session that used it.
+type ReviewReservationCommit interface {
+	Commit(childSessionID string)
+}
+
+// ReviewReservation follows all copies of the resolved choice: copies share
+// one cell, so the reservation is committed or released at most once. The
+// zero value holds nothing.
+type ReviewReservation struct {
+	cell *reviewReservationCell
+}
+
+type reviewReservationCell struct {
+	mu          sync.Mutex
+	reservation ReviewReservationCommit
+}
+
+func NewReviewReservation(reservation ReviewReservationCommit) ReviewReservation {
+	return ReviewReservation{cell: &reviewReservationCell{reservation: reservation}}
+}
+
+// take removes the pending reservation, if any.
+func (r ReviewReservation) take() ReviewReservationCommit {
+	if r.cell == nil {
+		return nil
+	}
+	r.cell.mu.Lock()
+	defer r.cell.mu.Unlock()
+	reservation := r.cell.reservation
+	r.cell.reservation = nil
+	return reservation
+}
+
+// Release drops the pending reservation without committing it.
+func (r ReviewReservation) Release() {
+	r.take()
+}
+
+// Commit commits the pending reservation to childSessionID once.
+func (r ReviewReservation) Commit(childSessionID string) {
+	if reservation := r.take(); reservation != nil {
+		reservation.Commit(childSessionID)
+	}
+}
+
 type ResolvedReviewSettings struct {
+	// Reservation is never serialized, and Rust compares every reservation
+	// equal.
+	Reservation    ReviewReservation   `json:"-"`
 	Profile        string              `json:"profile"`
 	Main           ReviewModelSettings `json:"main"`
 	Autoconfigured bool                `json:"autoconfigured"`

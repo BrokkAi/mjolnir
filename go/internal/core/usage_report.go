@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
 const HourMs int64 = 3_600_000
@@ -142,6 +144,18 @@ func (q *SessionUsageQuery) SelectedIntervals(nowMs int64) [][2]int64 {
 		}
 	}
 	return intervals
+}
+
+// SaturatingSubInt64 is Rust's i64::saturating_sub.
+func SaturatingSubInt64(a, b int64) int64 {
+	difference := a - b
+	if (b > 0 && difference > a) || (b < 0 && difference < a) {
+		if b > 0 {
+			return math.MinInt64
+		}
+		return math.MaxInt64
+	}
+	return difference
 }
 
 // saturatingAddInt64 is Rust's i64::saturating_add.
@@ -409,6 +423,51 @@ func (u *ProfileQuotaUsage) UnmarshalJSON(data []byte) error {
 	return transcriptStrictDecode(data, (*plain)(u), false)
 }
 
+// ProfileQuotaProjection is one quota window's burn-rate projection,
+// computed when quota refreshes.
+type ProfileQuotaProjection struct {
+	ProfileID                       string   `json:"profile_id"`
+	WindowLabel                     string   `json:"window_label"`
+	RemainingPercent                uint8    `json:"remaining_percent"`
+	ResetsAtEpochSeconds            *int64   `json:"resets_at_epoch_seconds"`
+	ObservedPctPerHour              *float64 `json:"observed_pct_per_hour"`
+	SustainablePctPerHour           *float64 `json:"sustainable_pct_per_hour"`
+	PaceRatio                       *float64 `json:"pace_ratio"`
+	ProjectedExhaustionEpochSeconds *int64   `json:"projected_exhaustion_epoch_seconds"`
+}
+
+// MarshalJSON writes the f64 members as serde_json does, always with a
+// decimal point or an exponent.
+func (p ProfileQuotaProjection) MarshalJSON() ([]byte, error) {
+	optionalFloat := func(value *float64) any {
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	optionalInt := func(value *int64) any {
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+	return jsonvalue.Marshal(jsonvalue.Object{
+		{Key: "profile_id", Value: p.ProfileID},
+		{Key: "window_label", Value: p.WindowLabel},
+		{Key: "remaining_percent", Value: p.RemainingPercent},
+		{Key: "resets_at_epoch_seconds", Value: optionalInt(p.ResetsAtEpochSeconds)},
+		{Key: "observed_pct_per_hour", Value: optionalFloat(p.ObservedPctPerHour)},
+		{Key: "sustainable_pct_per_hour", Value: optionalFloat(p.SustainablePctPerHour)},
+		{Key: "pace_ratio", Value: optionalFloat(p.PaceRatio)},
+		{Key: "projected_exhaustion_epoch_seconds", Value: optionalInt(p.ProjectedExhaustionEpochSeconds)},
+	})
+}
+
+func (p *ProfileQuotaProjection) UnmarshalJSON(data []byte) error {
+	type plain ProfileQuotaProjection
+	return transcriptStrictDecode(data, (*plain)(p), false)
+}
+
 type SessionUsageReport struct {
 	// SinceMs and UntilMs are the enclosing bounds of the selected hours;
 	// gaps do not contribute usage.
@@ -430,7 +489,8 @@ type SessionUsageReport struct {
 	ProfileUsage []ProfileUsageEstimate `json:"profile_usage" serde:"default"`
 	// QuotaUsage is the weekly quota consumed in the selected intervals,
 	// filled by the daemon.
-	QuotaUsage []ProfileQuotaUsage `json:"quota_usage" serde:"default"`
+	QuotaUsage       []ProfileQuotaUsage      `json:"quota_usage" serde:"default"`
+	QuotaProjections []ProfileQuotaProjection `json:"quota_projections,omitempty" serde:"default"`
 	// CostUsdTicks is the sum of Sessions; unknown when any session's cost
 	// is unknown.
 	CostUsdTicks CostUsdTicks `json:"cost_usd_ticks"`
