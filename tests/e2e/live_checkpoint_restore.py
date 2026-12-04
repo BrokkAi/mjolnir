@@ -124,9 +124,11 @@ class Test:
         def published():
             detail = self.detail(sid)
             row = self.query('SELECT manifest_json FROM session_mirrors WHERE session_id=?', sid)
-            if row and detail.get('live_checkpoint_published_at') and json.loads(row[0]).get('trigger') == 'turn_settled':
-                return json.loads(row[0])
-        manifest = self.wait(published, 'turn-settled mirror')
+            if row and detail.get('live_checkpoint_published_at'):
+                manifest = json.loads(row[0])
+                if manifest.get('trigger') in ('turn_settled', 'refs_changed') and manifest.get('git', {}).get('type') == 'captured':
+                    return manifest
+        manifest = self.wait(published, 'mirror with captured Git')
         (self.output / (sid + '-manifest.json')).write_text(json.dumps(manifest, indent=2))
         assert 'origin' in manifest['repositories_covered']
         return sid
@@ -167,6 +169,18 @@ class Test:
         p = self.mj('prompt', '--session', sid, '--timeout', '120', 'What secret phrase did I ask you to remember? Reply with just the phrase.', timeout=140)
         assert 'purple flamingo lantern' in p.stdout.lower(), p.stdout
 
+    def system_notices(self, sid):
+        notices = []
+        cursor = 0
+        while True:
+            page = json.loads(self.mj('transcript', '--session', sid, '--role', 'system',
+                                      '--after-seq', str(cursor), '--json').stdout)
+            notices.extend(item['text'] for item in page['items'])
+            next_cursor = page['next_after_seq']
+            if next_cursor >= page['latest_seq'] or next_cursor <= cursor:
+                return '\n'.join(notices)
+            cursor = next_cursor
+
     def scenario(self, name, fn):
         try:
             fn()
@@ -180,10 +194,10 @@ class Test:
         sid = self.new()
         self.lose(sid, True)
         self.resumed(sid, 'local')
-        notice = self.mj('notices', '--session', sid).stdout
+        notice = self.system_notices(sid)
         assert 'container' in notice.lower() and ('drop' in notice.lower() or 'remov' in notice.lower()), notice
-        row = self.query('SELECT project_directory FROM sessions WHERE session_id=?', sid)
-        checkout = row[0]
+        row = self.query('SELECT e.placement_json FROM environments e JOIN environment_bindings b ON b.environment_id=e.environment_id WHERE b.session_id=?', sid)
+        checkout = json.loads(row[0])['managed_worktree']['worktree_root']
         assert 'checkpoint marker' in self.run(['git', '-C', checkout, 'log', '-1', '--format=%s']).stdout
         assert 'uncommitted checkpoint marker' in self.run(['git', '-C', checkout, 'diff']).stdout
         self.recall(sid)
