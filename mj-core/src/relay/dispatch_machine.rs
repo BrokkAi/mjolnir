@@ -32,6 +32,11 @@ pub enum DispatchEvent {
         command: RelayCommand,
     },
     ClaimReady(Vec<ClaimedRelayCommand>),
+    SelectClaims {
+        maximum: usize,
+        max_checkpoint_ordinal: Option<u64>,
+        steering_uses_acp: bool,
+    },
     RestartContinuation {
         command_id: String,
     },
@@ -41,6 +46,7 @@ pub enum DispatchEvent {
 pub enum DispatchEffect {
     Reply(anyhow::Result<SubmitResult>),
     Continuation(Option<String>),
+    Claimable(Vec<(u64, String)>),
     Persist(RelaySnapshot),
     SendToHarness(Vec<ClaimedRelayCommand>),
 }
@@ -54,6 +60,40 @@ pub enum SubmitResult {
 pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<DispatchEffect> {
     debug_assert!(machine.pending.is_none() || matches!(event, DispatchEvent::Committed(_)));
     match event {
+        DispatchEvent::SelectClaims {
+            maximum,
+            max_checkpoint_ordinal,
+            steering_uses_acp,
+        } => {
+            let snapshot = &machine.committed;
+            let barrier = snapshot.checkpoint_barrier.as_deref();
+            let mut claimable: Vec<_> = snapshot
+                .dispatches
+                .iter()
+                .filter_map(|(id, dispatch)| {
+                    if dispatch.state != RelayDispatchState::Pending
+                        || (!steering_uses_acp
+                            && matches!(dispatch.command, RelayCommand::Steer { .. }))
+                    {
+                        return None;
+                    }
+                    let handled = snapshot.handled_commands.get(id)?;
+                    match barrier {
+                        Some(barrier_id) if id != barrier_id => None,
+                        Some(_)
+                            if !max_checkpoint_ordinal
+                                .is_some_and(|limit| handled.accepted_ordinal <= limit) =>
+                        {
+                            None
+                        }
+                        _ => Some((handled.accepted_ordinal, id.clone())),
+                    }
+                })
+                .collect();
+            claimable.sort_by_key(|(ordinal, _)| *ordinal);
+            claimable.truncate(maximum);
+            vec![DispatchEffect::Claimable(claimable)]
+        }
         DispatchEvent::RestartContinuation { command_id } => {
             let snapshot = &machine.committed;
             let dispatch = &snapshot.dispatches[&command_id];

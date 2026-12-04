@@ -2406,44 +2406,21 @@ impl DurableRelay {
             }
         }
 
-        let active_barrier = self.snapshot.checkpoint_barrier.as_deref();
-        let mut claimable: Vec<(u64, String)> = self
-            .snapshot
-            .dispatches
-            .iter()
-            .filter_map(|(command_id, dispatch)| {
-                if dispatch.state != RelayDispatchState::Pending {
-                    return None;
-                }
-                if !self.steering_delivery_mode.uses_acp()
-                    && matches!(dispatch.command, RelayCommand::Steer { .. })
-                {
-                    // Claude's steer is completed by its PostToolBatch hook,
-                    // or returned when the current turn ends. It never enters
-                    // the ACP command channel.
-                    return None;
-                }
-                match active_barrier {
-                    Some(barrier_id) if command_id == barrier_id => self
-                        .snapshot
-                        .handled_commands
-                        .get(command_id)
-                        .filter(|handled| {
-                            max_checkpoint_ordinal
-                                .is_some_and(|limit| handled.accepted_ordinal <= limit)
-                        })
-                        .map(|handled| (handled.accepted_ordinal, command_id.clone())),
-                    Some(_) => None,
-                    None => self
-                        .snapshot
-                        .handled_commands
-                        .get(command_id)
-                        .map(|handled| (handled.accepted_ordinal, command_id.clone())),
-                }
-            })
-            .collect();
-        claimable.sort_by_key(|(accepted_ordinal, _)| *accepted_ordinal);
-        claimable.truncate(maximum);
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::SelectClaims {
+                maximum,
+                max_checkpoint_ordinal,
+                steering_uses_acp: self.steering_delivery_mode.uses_acp(),
+            },
+        );
+        let Some(DispatchEffect::Claimable(claimable)) = effects.pop() else {
+            unreachable!("claim selection must return candidates");
+        };
         if let Some((_, command_id)) = claimable.iter().find(|(_, command_id)| {
             self.snapshot
                 .dispatches
@@ -2529,9 +2506,6 @@ impl DurableRelay {
                 steering_prompt,
             });
         }
-        use mj_core::relay::dispatch_machine::{
-            DispatchEffect, DispatchEvent, DispatchMachine, step,
-        };
         let mut machine = DispatchMachine::new(self.snapshot.clone());
         let effects = step(&mut machine, DispatchEvent::ClaimReady(claimed));
         for effect in effects {
