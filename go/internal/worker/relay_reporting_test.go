@@ -19,6 +19,12 @@ func reportingRecordChunk(relay *DurableRelay, text string) {
 	rtMust(relay.RecordSessionUpdate(agentTextChunk(text)))
 }
 
+func reportingRecordChunkWithID(relay *DurableRelay, text, messageID string) {
+	id := acpschema.MessageId(messageID)
+	chunk := acpschema.ContentChunk{Content: acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}, MessageID: &id}
+	rtMust(relay.RecordSessionUpdate(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &chunk}))
+}
+
 func reportingRecordThought(relay *DurableRelay, text string) {
 	chunk := acpschema.ContentChunk{Content: acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}}
 	rtMust(relay.RecordSessionUpdate(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentThoughtChunk, AgentThoughtChunk: &chunk}))
@@ -373,6 +379,58 @@ func TestAnAntigravitySettleProducesOneTakeableFinish(t *testing.T) {
 		t.Fatal("the finish is taken once, not left stale")
 	}
 	reportingAssertParity(t, relay, finish)
+}
+
+// ACP assigns each assistant message its own message_id. The transcript
+// projection starts a new item for a new id, so a report must not join two
+// messages that the parent will see as separate items.
+func TestANewMessageIDStartsANewReportedSegment(t *testing.T) {
+	relay := reportingOpen(t)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	reportingRecordChunkWithID(relay, "first answer", "msg-1")
+	reportingRecordChunkWithID(relay, "second answer", "msg-2")
+	finish := reportingCompletePrompt(relay, "prompt-turn")
+	if finish == nil {
+		t.Fatal("a clean turn reports locally")
+	}
+	reportingAssertMessage(t, finish.LastAssistantMessage, "second answer",
+		"only the message with the latest id is the turn's last assistant message")
+	reportingAssertParity(t, relay, finish)
+}
+
+// A worker reopened after an autonomous turn's start left the retained hot
+// event window cannot prove the turn's span or message, so the daemon must
+// judge the settlement.
+func TestAnAutonomousSettleWhoseStartWasEvictedIsNotReported(t *testing.T) {
+	relay := reportingOpen(t)
+	rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
+	turn := relay.snapshot.AutonomousHarnessTurn()
+	if turn == nil {
+		t.Fatal("the harness turn is open")
+	}
+	start := turn.FirstOrdinal
+	for range core.RelayHotEventCapacity + 1 {
+		reportingRecordChunk(relay, "answer ")
+	}
+	if len(relay.hotEvents) == 0 || relay.hotEvents[0].Ordinal <= start {
+		t.Fatal("the turn's start must be outside the retained hot events")
+	}
+	relay.rebuildLocalTurn()
+	if relay.localTurn.startPosition != nil {
+		t.Fatal("replay never observed the evicted start")
+	}
+	if err := relay.settleHarnessTurn(nil, "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	if relay.takeReportableLocalFinish() != nil {
+		t.Fatal("the daemon owns a finish whose start this replay cannot prove")
+	}
+}
+
+// pendingMailboxEvents are the mailbox events still waiting for delivery
+// (Rust's cfg(test) DurableRelay::pending_mailbox_events).
+func (r *DurableRelay) pendingMailboxEvents() []core.MailboxEvent {
+	return r.snapshot.PendingMailboxEvents
 }
 
 // recordedHandbacks is Rust's cfg(test) DurableRelay::recorded_handbacks.

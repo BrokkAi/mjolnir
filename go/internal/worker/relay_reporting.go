@@ -57,6 +57,10 @@ type localTurnReport struct {
 	// segment is non-empty assistant text since the last stream-closing
 	// event.
 	segment string
+	// segmentMessageID is the explicit ACP message id of the open segment,
+	// when it has one. A chunk naming a different id starts a new segment,
+	// exactly as the transcript projection starts a new item.
+	segmentMessageID *string
 	// lastSegment is the last closed non-empty assistant segment in this
 	// turn.
 	lastSegment string
@@ -73,6 +77,7 @@ func (t *localTurnReport) closeSegment() {
 	} else {
 		t.segment = ""
 	}
+	t.segmentMessageID = nil
 }
 
 func (t *localTurnReport) lastMessage() *string {
@@ -181,6 +186,16 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 		update := &observation.Update
 		switch {
 		case update.AgentMessageChunk != nil:
+			// A chunk naming a different explicit ACP message id starts a
+			// new transcript item, so the previous segment is complete. A
+			// chunk without an id continues the open segment.
+			if update.AgentMessageChunk.MessageID != nil {
+				id := string(*update.AgentMessageChunk.MessageID)
+				if r.localTurn.segment != "" && (r.localTurn.segmentMessageID == nil || *r.localTurn.segmentMessageID != id) {
+					r.localTurn.closeSegment()
+				}
+				r.localTurn.segmentMessageID = &id
+			}
 			appendCapped(&r.localTurn.segment, localTurnChunkText(&update.AgentMessageChunk.Content), core.RelayMailboxByteBudget)
 		case update.AgentThoughtChunk != nil, update.ToolCall != nil:
 			r.localTurn.closeSegment()
@@ -216,6 +231,7 @@ func (r *DurableRelay) steerLocalTurn(ordinal uint64, queuedCommandID string) {
 		return
 	}
 	r.localTurn.segment = ""
+	r.localTurn.segmentMessageID = nil
 	r.localTurn.lastSegment = ""
 	r.localTurn.startPosition = &ordinal
 	r.localTurn.steeredCommandID = &queuedCommandID
@@ -307,6 +323,15 @@ func (r *DurableRelay) promptLocalFinish(commandID, stopReason string, diagnosti
 // deliver locally.
 func (r *DurableRelay) autonomousLocalFinish(startOrdinal uint64, stopReason string, workFacts *core.WorkFacts, completedOrdinal uint64) *ReportableLocalFinish {
 	commandID := core.HarnessTurnID(startOrdinal)
+	// A replay after a worker restart only sees the retained hot events.
+	// When this turn's start fell outside that window, the tracker never
+	// observed it: the daemon owns the report, and a locally assembled one
+	// would carry a span and message this process cannot prove.
+	if r.localTurn.startPosition == nil || *r.localTurn.startPosition != startOrdinal ||
+		!localTurnBelongsTo(&r.localTurn, commandID) {
+		r.localTurn = localTurnReport{}
+		return nil
+	}
 	finish := r.reportableLocalFinish(startOrdinal, completedOrdinal, commandID, nil, stopReason, nil, workFacts)
 	r.localTurn = localTurnReport{}
 	return finish

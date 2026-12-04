@@ -751,12 +751,27 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			}
 			// A stale reconciliation may arrive after a newer finish. Its
 			// event is already durable; neither replace its data nor move
-			// the latest marker back to that older finish.
+			// the latest marker back to that older finish. A plain report
+			// also stays absent when an earlier correction already told this
+			// finish's unanswered messages: this reconciliation filtered
+			// those keys out as previously advised, so enqueueing the plain
+			// report would deliver the same finish twice.
+			newer := false
+			if relation.ReportedFinish != nil {
+				if old, ok := relation.ReportedFinish.CompletedOrdinalOf(); ok {
+					if next, ok := identity.CompletedOrdinalOf(); ok {
+						newer = old > next
+					}
+				}
+			}
 			var alreadyEnqueued bool
-			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&alreadyEnqueued); err != nil {
+			if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_outbox
+                 WHERE event_key IN (?1, ?2))`,
+				SubagentReportKey(parent, childID, &identity),
+				core.SubagentUnansweredCorrectionKey(parent, childID, &identity)).Scan(&alreadyEnqueued); err != nil {
 				return false, err
 			}
-			if alreadyEnqueued {
+			if newer || alreadyEnqueued {
 				continue
 			}
 			event, err := subagentFinishedEvent(key, report)

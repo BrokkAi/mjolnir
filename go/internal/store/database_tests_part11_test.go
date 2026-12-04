@@ -2243,6 +2243,101 @@ func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
 	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), (*ReportMail)(nil))
 }
 
+// A stale reconciliation of Turn 1 must not enqueue a second plain report or
+// move reported_finish back after Turn 2 advanced it, even though Turn 1's
+// unanswered keys were already advised by its correction row and are
+// therefore filtered out here as previously told.
+func TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection(t *testing.T) {
+	const childEnv = "MJ_REPORT_MAIL_STALE_RECONCILE_TEST"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::tests",
+			"TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	relation := testSubagent("parent", "child")
+	dtOK(t, SaveSubagentSession(&child, &relation))
+	identity := func(ordinal uint64) core.SubagentFinishIdentity {
+		start := uint64(0)
+		if ordinal > 0 {
+			start = ordinal - 1
+		}
+		return core.SubagentFinishIdentity{
+			Kind:             core.SubagentFinishIdentityTurn,
+			StartPosition:    start,
+			CompletedOrdinal: ordinal,
+			State:            "completed",
+		}
+	}
+	report := func(unanswered []string) core.SubagentFinishedReport {
+		body := dtMust(json.Marshal(map[string]any{
+			"child_session_id":      child.ID,
+			"task_name":             "probe",
+			"state":                 "completed",
+			"finished":              true,
+			"output":                "done",
+			"report_dir":            nil,
+			"unanswered_event_keys": unanswered,
+		}))
+		var decoded core.SubagentFinishedReport
+		dtOK(t, json.Unmarshal(body, &decoded))
+		return decoded
+	}
+	// Turn 1 delivered locally but left a parent message unanswered, so its
+	// correction row names that message under the correction key.
+	turnOne := identity(9)
+	turnOneCorrection := core.SubagentUnansweredCorrectionKey(parent.ID, child.ID, &turnOne)
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: turnOne, Report: report([]string{"parent-mail-1"})}},
+		nil, LocalFinishReconcile{PeerDeliveryPossible: map[string]struct{}{child.ID: {}}}))
+	dtTrue(t, slices.ContainsFunc(dtMust(PendingMailboxEvents(10)), func(row MailboxOutboxEntry) bool {
+		return row.EventKey == turnOneCorrection
+	}))
+
+	// Turn 2 advanced the stored marker with an accepted local finish.
+	turnTwo := identity(11)
+	turnTwoKey := core.SubagentReportKey(parent.ID, child.ID, &turnTwo)
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: turnTwo, Report: report([]string{})}},
+		nil, LocalFinishReconcile{Confirmed: map[string]uint64{child.ID: 99}}))
+	dtEqual(t, storedReportedFinish(t, child.ID), &turnTwo)
+
+	// The late Turn 1 reconciliation filters out the key its correction
+	// already advised, which would otherwise make it look like a plain,
+	// unenqueued report.
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: turnOne, Report: report([]string{"parent-mail-1"})}},
+		nil, LocalFinishReconcile{PeerDeliveryPossible: map[string]struct{}{child.ID: {}}}))
+
+	turnOnePlain := core.SubagentReportKey(parent.ID, child.ID, &turnOne)
+	dtTrue(t, !dtMust(MailboxEventExists(turnOnePlain)), "a stale reconciliation must not insert a plain Turn 1 report")
+	dtTrue(t, dtMust(MailboxEventExists(turnOneCorrection)), "Turn 1's correction row remains the only report for that finish")
+	dtEqual(t, storedReportedFinish(t, child.ID), &turnTwo, "the stale reconciliation must not move the marker back")
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), &ReportMail{Key: turnTwoKey, AcceptedOrdinal: dtPtr(uint64(99))},
+		"the current finish's mail stays the accepted Turn 2 row")
+}
+
+func storedReportedFinish(t *testing.T, child string) *core.SubagentFinishIdentity {
+	t.Helper()
+	var stored string
+	dtOK(t, dtOpenReader(t, DatabasePath()).QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child).Scan(&stored))
+	var record core.SubagentRecord
+	dtOK(t, json.Unmarshal([]byte(stored), &record))
+	return record.ReportedFinish
+}
+
 // syncSubagentHandbacksTo is SyncSubagentHandbacks against the store at
 // path (Rust: cfg(test)).
 func syncSubagentHandbacksTo(path string, childSessionID string, handbacks []core.SubagentHandback) (int, error) {
