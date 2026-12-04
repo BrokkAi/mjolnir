@@ -179,6 +179,7 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         schema: DAEMON_EXIT_SCHEMA,
         pid: child_pid,
         waiter_pid: Some(std::process::id()),
+        launch_id: args.launch_id.clone(),
         exited_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         exit_code: status.code(),
         signal,

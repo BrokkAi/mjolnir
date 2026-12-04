@@ -563,6 +563,11 @@ fn daemon_waiter_records_sigkill_and_successor_reports_it_once() {
     let data = storage.path().join("data");
     let previous = start_host_daemon(&storage);
     let waiter_pid = daemon_waiter_pid(previous.pid);
+    let launch: mj_core::daemon_exit::DaemonLaunch = serde_json::from_slice(
+        &fs::read(mj_core::config::DataLayout::at(&data).daemon_launch_sidecar()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(launch.pid, previous.pid);
     assert!(mj_client::daemon::process_is_alive(waiter_pid));
     let previous_log = daemon_diagnostic_log(&data, previous.pid);
 
@@ -571,7 +576,7 @@ fn daemon_waiter_records_sigkill_and_successor_reports_it_once() {
         unsafe { libc::kill(previous.pid.try_into().unwrap(), libc::SIGKILL) },
         0
     );
-    let path = daemon_exits_dir(&data).join(format!("{}.json", previous.pid));
+    let path = daemon_exits_dir(&data).join(format!("launch-{}.json", launch.launch_id));
     wait_for_daemon_exit_test(
         || !mj_client::daemon::process_is_alive(waiter_pid),
         "the waiter lingered after the daemon was killed",
@@ -579,6 +584,7 @@ fn daemon_waiter_records_sigkill_and_successor_reports_it_once() {
     let record = read_daemon_exit_record(&path).unwrap();
     assert_eq!(record.pid, previous.pid);
     assert_eq!(record.waiter_pid, Some(waiter_pid));
+    assert_eq!(record.launch_id.as_deref(), Some(launch.launch_id.as_str()));
     assert_eq!(record.exit_code, None);
     assert_eq!(record.signal, Some(libc::SIGKILL));
     assert_eq!(record.signal_name.as_deref(), Some("SIGKILL"));
@@ -695,6 +701,9 @@ fn assert_daemon_startup_does_not_wait_for_previous_exit_waiter(fallback: bool) 
     }
     let storage = upgrade_storage();
     let previous = start_host_daemon(&storage);
+    let launch: mj_core::daemon_exit::DaemonLaunch =
+        serde_json::from_slice(&fs::read(storage.path().join("data/daemon-launch")).unwrap())
+            .unwrap();
     let waiter = daemon_waiter_pid(previous.pid);
     // SAFETY: both PIDs belong to the isolated daemon started by this test.
     assert_eq!(
@@ -765,13 +774,35 @@ fn assert_daemon_startup_does_not_wait_for_previous_exit_waiter(fallback: bool) 
         || !mj_client::daemon::process_is_alive(waiter),
         "old waiter did not finish",
     );
-    assert!(
-        storage
-            .path()
-            .join("data/daemon-exits")
-            .join(format!("{}.json", previous.pid))
-            .exists()
+    let exit = storage
+        .path()
+        .join("data/daemon-exits")
+        .join(format!("launch-{}.json", launch.launch_id));
+    let record = mj_core::daemon_exit::read_daemon_exit_record(&exit).unwrap();
+    assert_eq!(record.launch_id.as_deref(), Some(launch.launch_id.as_str()));
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("stop-successor.log"),
     );
+    assert!(status.success(), "{output}");
+    if fallback {
+        fs::write(
+            storage.path().join("config/config.toml"),
+            "version = 1\n[phone]\nenabled = false\n",
+        )
+        .unwrap();
+    }
+    let next = start_host_daemon(&storage);
+    let log = fs::read_to_string(daemon_diagnostic_log(
+        &storage.path().join("data"),
+        next.pid,
+    ))
+    .unwrap();
+    assert!(
+        log.contains(&launch.launch_id),
+        "late exit was not attributed to its launch: {log}"
+    );
+    assert!(!exit.exists());
 }
 
 #[cfg(unix)]

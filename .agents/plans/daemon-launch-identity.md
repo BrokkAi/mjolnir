@@ -24,7 +24,7 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - [x] (2026-12-05 00:30Z) Plan written after five review rounds on the earlier designs; the user chose this design (option 3, "per-launch identity").
 - [x] (2026-12-04 23:45Z) Milestone 1: classify the outcome of starting the systemd waiter service as Accepted, Rejected or Unknown; systemd fixtures and prompt-failure regression pass.
 - [x] (2026-12-04 23:47Z) Milestone 2: per-launch waiter locks, PID-matched launch sidecar and scoped stop wait; stop, startup and unchanged exit-75 regressions pass.
-- [ ] Milestone 3: exit records carry the launch ID, and the previous-daemon report attributes records by launch.
+- [x] (2026-12-04 23:56Z) Milestone 3: launch-attributed exit records and reporting; previous-daemon, shared record and late-record integration regressions pass.
 - [ ] Validation, review, landing.
 
 
@@ -51,6 +51,11 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 - Decision: the sidecar contains both daemon PID and launch ID. Stop waits only when the PID matches daemon.json; it leaves a mismatched predecessor sidecar for the next startup.
   Rationale: an older daemon can follow a crashed newer daemon without replacing its sidecar.
+  Date/Author: 2026-12-04, parent agent.
+
+
+- Decision: records with a launch ID use `launch-<id>.json`; legacy records retain `<pid>.json`. Existing production readers enumerate JSON records and identify processes from their contents.
+  Rationale: two launches can reuse a PID, and a late record must not overwrite another launch's record.
   Date/Author: 2026-12-04, parent agent.
 
 

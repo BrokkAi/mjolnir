@@ -1,6 +1,6 @@
 use super::*;
 use mj_core::daemon_exit::{
-    DaemonExitRecord, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
+    DaemonExitRecord, DaemonLaunch, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
 };
 
 /// Why the previous daemon of this instance is gone, judged from what it left
@@ -95,10 +95,11 @@ fn rfc3339(time: SystemTime) -> String {
 
 /// Report abnormal exits and preserve their diagnostic logs. Call this only
 /// while holding the controller store guard, which excludes a live predecessor.
-pub(super) fn report_unclean_previous_daemon() {
+pub(super) fn report_unclean_previous_daemon(previous_launch: Option<&DaemonLaunch>) {
     report_unclean_previous_daemon_at(
         mj_core::config::DataLayout::current().root(),
         read_metadata_any(),
+        previous_launch,
         host_boot_time,
     );
 }
@@ -106,16 +107,23 @@ pub(super) fn report_unclean_previous_daemon() {
 fn report_unclean_previous_daemon_at(
     data_dir: &Path,
     previous: Result<DaemonMetadata>,
+    previous_launch: Option<&DaemonLaunch>,
     host_boot_time: impl FnOnce() -> Option<SystemTime>,
 ) {
     let mut exits = read_exit_records(data_dir);
     match previous {
         Ok(previous) if previous.pid > 0 => {
             let boot = host_boot_time();
-            if let Some(index) = exits
-                .iter()
-                .position(|(_, record)| record.pid == previous.pid)
-            {
+            let previous_id = previous_launch
+                .filter(|launch| launch.pid == previous.pid)
+                .map(|launch| launch.launch_id.as_str());
+            if let Some(index) = exits.iter().position(|(_, record)| {
+                match (previous_id, record.launch_id.as_deref()) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (_, None) => record.pid == previous.pid,
+                    (None, Some(_)) => false,
+                }
+            }) {
                 let (path, record) = exits.remove(index);
                 report_exit_record(data_dir, &record, Some((&previous, boot)));
                 remove_exit_record(&path);
@@ -124,6 +132,7 @@ fn report_unclean_previous_daemon_at(
                 let kept_logs = keep_crashed_logs(data_dir, previous.pid);
                 tracing::warn!(
                     previous_pid = previous.pid,
+                    launch_id = previous_id,
                     previous_started_at = %previous.started_at,
                     last_seen = %timestamp(last_seen),
                     host_boot = %boot_timestamp(boot),
@@ -214,10 +223,12 @@ fn report_exit_record(
     record: &DaemonExitRecord,
     previous: Option<(&DaemonMetadata, Option<SystemTime>)>,
 ) {
-    let last_seen = last_logged_at(data_dir, record.pid);
-    let kept_logs = keep_crashed_logs(data_dir, record.pid);
+    let previous_pid = previous.map_or(record.pid, |(metadata, _)| metadata.pid);
+    let last_seen = last_logged_at(data_dir, previous_pid);
+    let kept_logs = keep_crashed_logs(data_dir, previous_pid);
     tracing::warn!(
-        previous_pid = record.pid,
+        previous_pid,
+        launch_id = record.launch_id.as_deref(),
         previous_started_at = previous.map(|(metadata, _)| metadata.started_at.as_str()),
         exited_at = %record.exited_at,
         exit_code = record.exit_code,
@@ -276,7 +287,7 @@ mod tests {
             .with_writer(trace.reopen().unwrap())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            report_unclean_previous_daemon_at(data_dir, metadata, || boot);
+            report_unclean_previous_daemon_at(data_dir, metadata, None, || boot);
         });
         fs::read_to_string(trace.path()).unwrap()
     }
@@ -298,6 +309,7 @@ mod tests {
                 schema: DAEMON_EXIT_SCHEMA,
                 pid,
                 waiter_pid: Some(pid - 1),
+                launch_id: None,
                 exited_at: "2026-11-06T16:35:02Z".to_owned(),
                 exit_code: None,
                 signal: Some(9),
@@ -339,6 +351,61 @@ mod tests {
         assert!(!exit.exists());
         // This daemon publishes and later removes its own metadata.
         assert!(report(data_dir, absent(data_dir), boot).is_empty());
+    }
+
+    #[test]
+    fn previous_daemon_matches_its_launch_and_reports_other_launches_separately() {
+        use mj_core::daemon_exit::{DAEMON_EXIT_SCHEMA, write_daemon_exit_record};
+
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path();
+        let own = "a".repeat(64);
+        let other = "b".repeat(64);
+        let previous_launch = DaemonLaunch {
+            pid: 42,
+            launch_id: own.clone(),
+        };
+        // The waiter may have reaped a scope launcher with a different PID.
+        for (pid, id) in [(41, &own), (42, &other)] {
+            write_daemon_exit_record(
+                &daemon_exits_dir(data_dir),
+                &DaemonExitRecord {
+                    schema: DAEMON_EXIT_SCHEMA,
+                    pid,
+                    waiter_pid: None,
+                    launch_id: Some(id.clone()),
+                    exited_at: "2026-11-06T16:35:02Z".into(),
+                    exit_code: Some(1),
+                    signal: None,
+                    signal_name: None,
+                    core_dumped: None,
+                },
+            )
+            .unwrap();
+        }
+        let trace = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(trace.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            report_unclean_previous_daemon_at(
+                data_dir,
+                Ok(previous(42)),
+                Some(&previous_launch),
+                || None,
+            );
+        });
+        let warnings = fs::read_to_string(trace.path()).unwrap();
+        let own_line = warnings.lines().find(|line| line.contains(&own)).unwrap();
+        let other_line = warnings.lines().find(|line| line.contains(&other)).unwrap();
+        assert!(
+            own_line.contains("previous_started_at=\"2026-11-06T16:35:01Z\""),
+            "{warnings}"
+        );
+        assert!(!other_line.contains("previous_started_at"), "{warnings}");
+        assert_eq!(warnings.lines().count(), 2, "{warnings}");
     }
 
     #[test]

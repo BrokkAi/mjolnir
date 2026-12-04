@@ -364,8 +364,22 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
             }
         }
     }
+    let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
+    let previous_launch = match std::fs::read(&sidecar) {
+        Ok(bytes) => match serde_json::from_slice::<mj_core::daemon_exit::DaemonLaunch>(&bytes) {
+            Ok(launch) => Some(launch),
+            Err(error) => {
+                tracing::warn!(%error, "could not read previous daemon launch identity");
+                None
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(%error, "could not read previous daemon launch identity");
+            None
+        }
+    };
     if let Some(id) = launch_id {
-        let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
         let launch = mj_core::daemon_exit::DaemonLaunch {
             pid: std::process::id(),
             launch_id: id.to_owned(),
@@ -373,7 +387,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
         mj_core::config::atomic_write(&sidecar, &serde_json::to_vec(&launch)?)
             .context("write daemon launch identity")?;
     }
-    super::previous_daemon::report_unclean_previous_daemon();
+    super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);

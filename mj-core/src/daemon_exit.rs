@@ -38,6 +38,8 @@ pub struct DaemonExitRecord {
     pub pid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiter_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_id: Option<String>,
     #[serde(default)]
     pub exited_at: String,
     #[serde(default)]
@@ -60,7 +62,13 @@ pub fn daemon_exits_dir(data_dir: &Path) -> PathBuf {
 
 pub fn write_daemon_exit_record(exit_dir: &Path, record: &DaemonExitRecord) -> Result<PathBuf> {
     crate::config::create_owner_only_directory(exit_dir)?;
-    let path = exit_dir.join(format!("{}.json", record.pid));
+    let name = if let Some(id) = &record.launch_id {
+        anyhow::ensure!(valid_launch_id(id), "invalid daemon exit launch ID");
+        format!("launch-{id}.json")
+    } else {
+        format!("{}.json", record.pid)
+    };
+    let path = exit_dir.join(name);
     crate::config::atomic_write_existing(&path, &serde_json::to_vec(record)?)?;
     Ok(path)
 }
@@ -130,12 +138,42 @@ mod tests {
                 schema: DAEMON_EXIT_SCHEMA,
                 pid: 42,
                 waiter_pid: None,
+                launch_id: None,
                 exited_at: String::new(),
                 exit_code: None,
                 signal: None,
                 signal_name: None,
                 core_dumped: None,
             }
+        );
+    }
+
+    #[test]
+    fn daemon_exit_records_from_reused_pid_keep_distinct_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let exit_dir = daemon_exits_dir(dir.path());
+        let mut record = DaemonExitRecord {
+            schema: DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(41),
+            launch_id: Some("a".repeat(64)),
+            exited_at: String::new(),
+            exit_code: Some(1),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        let first = write_daemon_exit_record(&exit_dir, &record).unwrap();
+        record.launch_id = Some("b".repeat(64));
+        let second = write_daemon_exit_record(&exit_dir, &record).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            read_daemon_exit_record(&first).unwrap().launch_id,
+            Some("a".repeat(64))
+        );
+        assert_eq!(
+            read_daemon_exit_record(&second).unwrap().launch_id,
+            Some("b".repeat(64))
         );
     }
 
@@ -147,6 +185,7 @@ mod tests {
             schema: DAEMON_EXIT_SCHEMA,
             pid: 42,
             waiter_pid: Some(41),
+            launch_id: Some("a".repeat(64)),
             exited_at: "2026-11-23T12:00:00Z".to_owned(),
             exit_code: None,
             signal: Some(6),
@@ -154,7 +193,10 @@ mod tests {
             core_dumped: Some(true),
         };
         let path = write_daemon_exit_record(&exit_dir, &record).unwrap();
-        assert_eq!(path, exit_dir.join("42.json"));
+        assert_eq!(
+            path,
+            exit_dir.join(format!("launch-{}.json", "a".repeat(64)))
+        );
         assert_eq!(read_daemon_exit_record(&path).unwrap(), record);
         assert_eq!(
             format_exit_reason(&record),
