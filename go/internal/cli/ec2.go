@@ -98,6 +98,11 @@ type ec2CommandCreate struct {
 	// available). ZFS/lz4 holds Podman and mbx; stop/start clears this
 	// storage.
 	zfsCache bool
+	// spot requests a one-time Spot instance, terminated on interruption.
+	spot bool
+	// spotMaxPrice is the maximum Spot price in USD per hour. Omitted caps
+	// at the On-Demand price. Requires spot.
+	spotMaxPrice *string
 	// json prints the created host as JSON. Progress still goes to stderr.
 	json bool
 }
@@ -114,6 +119,9 @@ type ec2CommandList struct {
 // keys, and target. It also cleans up an interrupted create; it accepts its
 // operation ID.
 type ec2CommandDestroy struct {
+	// forgetUncertain forgets an uncertain local operation and its keys
+	// without verifying or deleting AWS resources.
+	forgetUncertain bool
 	// host is the managed target name, EC2 instance ID, or interrupted
 	// create operation ID.
 	host string
@@ -175,6 +183,8 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	createClap.option("disk_mbps", "EBS gp3 throughput in MiB/s for the `--disk-gib` volume. Omitted uses the AWS default", storeU32(&create.diskMbps, 0))
 	createClap.option("disk_iops", "EBS gp3 provisioned IOPS for the `--disk-gib` volume. Omitted uses the AWS default", storeU32(&create.diskIops, 0))
 	createClap.flag(&create.zfsCache, "zfs_cache", "Require local NVMe storage (used automatically when available). ZFS/lz4 holds Podman and mbx; stop/start clears this storage")
+	createClap.flag(&create.spot, "spot", "Request a one-time Spot instance, terminated on interruption")
+	createClap.option("spot_max_price", "Maximum Spot price in USD per hour. Omitted caps at the On-Demand price", storeOptional(&create.spotMaxPrice), requires("spot"))
 	createClap.flag(&create.json, "json", "Print the created host as JSON. Progress still goes to stderr")
 	leaf(createCmd, func() error {
 		args.command = create
@@ -196,6 +206,7 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	destroyCmd := subcommand("destroy", "Terminate a managed VM and delete its disks, sessions, keys, and target. Also cleans up an interrupted create; accepts its operation ID")
 	meta.subcommand(destroyCmd)
 	destroyClap := clapOf(destroyCmd)
+	destroyClap.flag(&destroy.forgetUncertain, "forget_uncertain", "Forget an uncertain local operation and its keys without verifying or deleting AWS resources")
 	destroyClap.positional("host", "Managed target name, EC2 instance ID, or interrupted create operation ID", storeString(&destroy.host), required())
 	destroy.aws.bind(destroyClap)
 	leaf(destroyCmd, func() error {

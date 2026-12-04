@@ -378,7 +378,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │
   │ hosts under Machines.                                                                        │
   │                                                                                              │
-  │   podman                          11 settings  ›                           Add               │
+  │   podman                          13 settings  ›                           Add               │
   │                                                                            Detect runtimes   │
   │                                                                            Machines          │
   │                                                                                              │
@@ -548,9 +548,9 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 │           │ Memory limit                      Default                                                    │  ── ▁   ▄ ╮
 │           │   Environment variables           0 settings  ›                                              │           │
 │           │   Workspace storage               1 setting  ›                                               │           │
-│           │ ☐ Enforce host RAM budget                                                                    │           │
-│           │                                                                                              │           │
-│           │                                                                                              │  ─────────╯
+│           │ GPUs                              Default                                                    │           │
+│           │ Shared memory (/dev/shm)          Default                                                    │           │
+│           │ ☐ Enforce host RAM budget                                                                    │  ─────────╯
 │           │                                                                                              │  ── ▁   ▄ ╮
 │           │                                                                                              │           │
 │           │                                                                                              │           │
@@ -570,7 +570,7 @@ Enter open                                                                      
   │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │
   │ hosts under Machines.                                                                        │
   │                                                                                              │
-  │   podman                          11 settings  ›                           Add               │
+  │   podman                          13 settings  ›                           Add               │
   │                                                                            Detect runtimes   │
   │                                                                            Machines          │
   │                                                                                              │
@@ -602,7 +602,7 @@ Enter open                                                                      
   │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │
   │ hosts under Machines.                                                                        │
   │                                                                                              │
-  │   podman                          11 settings  ›                           Add               │
+  │   podman                          13 settings  ›                           Add               │
   │                                                                            Detect runtimes   │
   │                                                                            Machines          │
   │                                                                                              │

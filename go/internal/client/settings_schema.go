@@ -238,6 +238,10 @@ func targetDefaults(kind string) any {
 		fields.Set("environment", jsonvalue.Object{})
 		fields.Set("workspace_storage", jsonvalue.Object{{Key: "kind", Value: "podman-volume"}})
 	}
+	if kind == "podman" || kind == "docker" {
+		fields.Set("gpus", nil)
+		fields.Set("shm_size", nil)
+	}
 	if hardLimit, ok := targetMemoryHardLimitDefault(kind); ok {
 		fields.Set("memory_hard_limit", hardLimit)
 	}
@@ -456,6 +460,8 @@ var settingsLabels = map[string]string{
 	"memory":                             "Memory limit",
 	"workspace_storage":                  "Workspace storage",
 	"memory_hard_limit":                  "Enforce host RAM budget",
+	"gpus":                               "GPUs",
+	"shm_size":                           "Shared memory (/dev/shm)",
 	"host":                               "SSH host",
 	"user":                               "SSH username",
 	"ssh_user":                           "SSH username",
@@ -1130,6 +1136,10 @@ func Help(path []string) string {
 // own.
 func SpecificHelp(path []string) (string, bool) {
 	switch {
+	case settingsPathIs(path, "targets", "*", "gpus"):
+		return "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.", true
+	case settingsPathIs(path, "targets", "*", "shm_size"):
+		return "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.", true
 	case settingsPathIs(path, "targets", "*", "memory_hard_limit"):
 		return "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.", true
 	case settingsPathIs(path, "guardian"):

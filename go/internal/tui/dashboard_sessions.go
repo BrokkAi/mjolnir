@@ -47,6 +47,85 @@ func (l AttentionLevel) NeedsPerson() bool {
 	return l >= AttentionLevelUnread
 }
 
+// listedTopLevelSession is the admission fact the Sessions pane and resume
+// search share: a top-level session of the workspace that is live, in a
+// transition, or stopped and needing a person. attention is asked only when
+// the verdict says the session needs one.
+func listedTopLevelSession(
+	session *core.SessionRecord,
+	workspaceID string,
+	isSubagent bool,
+	verdict client.SessionVerdict,
+	transition *core.SessionTransitionKind,
+	attention func() AttentionLevel,
+) bool {
+	return session.WorkspaceID == workspaceID &&
+		!isSubagent &&
+		(verdict.LiveDashboard ||
+			transition != nil ||
+			(verdict.NeedsPerson && attention().NeedsPerson()))
+}
+
+// openableWorkspaceSession is a listed session Open can focus: one that is
+// not in a transition.
+func openableWorkspaceSession(
+	session *core.SessionRecord,
+	isSubagent bool,
+	verdict client.SessionVerdict,
+	transition *core.SessionTransitionKind,
+	attention func() AttentionLevel,
+) bool {
+	return transition == nil &&
+		listedTopLevelSession(session, session.WorkspaceID, isSubagent, verdict, transition, attention)
+}
+
+// matchesSessionMetadata says whether the lower-cased query is in the
+// session's name, id, project, profile, target, or branch.
+func matchesSessionMetadata(session *core.SessionRecord, source core.ProjectSourceIdentity, branch string, query string) bool {
+	for _, field := range []string{
+		strings.ToLower(session.ListedTitle()),
+		strings.ToLower(branch),
+		strings.ToLower(session.ID),
+		strings.ToLower(source.Short),
+		strings.ToLower(source.Full),
+		strings.ToLower(session.LastProfile),
+		strings.ToLower(session.TargetTemplateID),
+	} {
+		if strings.Contains(field, query) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionProjectSource is the project a session belongs to: the resolved
+// source of its identity session, or the one its record names.
+func sessionProjectSource(
+	session *core.SessionRecord,
+	state *core.StateState,
+	config *core.Config,
+	sources core.SnapshotMap[string, core.ProjectSourceIdentity],
+) core.ProjectSourceIdentity {
+	identity := state.ProjectIdentitySession(session)
+	if source, ok := sources.Get(identity.ID); ok {
+		return source
+	}
+	return identity.ProjectSource(config)
+}
+
+// sessionSearchBranch is the branch a search matches: the managed
+// worktree's, else the launch branch, else none.
+func sessionSearchBranch(session *core.SessionRecord, state *core.StateState) string {
+	checkout, err := state.Checkout(session.ID)
+	if worktree, ok := checkout.(core.CheckoutManagedWorktree); err == nil && ok && worktree.Worktree != nil {
+		return worktree.Worktree.Branch
+	}
+	if session.LaunchBranch != nil {
+		return *session.LaunchBranch
+	}
+	return ""
+}
+
 // AttentionEntry is one session the attention queue would take a person
 // to.
 type AttentionEntry struct {
@@ -363,7 +442,13 @@ func (d *DashboardState) sessionMatchesFilter(session *core.SessionRecord, filte
 // isOpenableWorkspaceSession is the workspace rows Open can focus, shared
 // with the cross-workspace count.
 func (d *DashboardState) isOpenableWorkspaceSession(session *core.SessionRecord) bool {
-	return d.isListedTopLevelSession(session, session.WorkspaceID) && d.TransitionKind(session.ID) == nil
+	return openableWorkspaceSession(
+		session,
+		d.state.Get().IsSubagentSession(session.ID),
+		d.verdict(session.ID),
+		d.TransitionKind(session.ID),
+		func() AttentionLevel { return d.AttentionLevel(session.ID) },
+	)
 }
 
 // sessionsOtherWorkspaceMatches is the matching workspace sessions not
@@ -414,27 +499,8 @@ func (d *DashboardState) deriveOtherWorkspaceMatches() int {
 // session's name, id, project, profile, target, or branch.
 func (d *DashboardState) sessionMatchesMetadata(session *core.SessionRecord, query string) bool {
 	source := d.ProjectSource(session)
-	branch := ""
-	checkout, err := d.state.Get().Checkout(session.ID)
-	if worktree, ok := checkout.(core.CheckoutManagedWorktree); err == nil && ok && worktree.Worktree != nil {
-		branch = worktree.Worktree.Branch
-	} else if session.LaunchBranch != nil {
-		branch = *session.LaunchBranch
-	}
-	for _, field := range []string{
-		strings.ToLower(session.ListedTitle()),
-		strings.ToLower(branch),
-		strings.ToLower(session.ID),
-		strings.ToLower(source.Short),
-		strings.ToLower(source.Full),
-		strings.ToLower(session.LastProfile),
-		strings.ToLower(session.TargetTemplateID),
-	} {
-		if strings.Contains(field, query) {
-			return true
-		}
-	}
-	return false
+	branch := sessionSearchBranch(session, d.state.Get())
+	return matchesSessionMetadata(session, source, branch, query)
 }
 
 // sessionsFilterRank is where a filtered session sorts: name and branch
@@ -673,12 +739,14 @@ func (d *DashboardState) settleSessionsFilter() {
 // isListedTopLevelSession lists live and transitioning top-level sessions,
 // plus stopped sessions while the daemon says they need a person.
 func (d *DashboardState) isListedTopLevelSession(session *core.SessionRecord, workspaceID string) bool {
-	if session.WorkspaceID != workspaceID || d.state.Get().IsSubagentSession(session.ID) {
-		return false
-	}
-	verdict := d.verdict(session.ID)
-	return verdict.LiveDashboard || d.TransitionKind(session.ID) != nil ||
-		(verdict.NeedsPerson && d.AttentionLevel(session.ID).NeedsPerson())
+	return listedTopLevelSession(
+		session,
+		workspaceID,
+		d.state.Get().IsSubagentSession(session.ID),
+		d.verdict(session.ID),
+		d.TransitionKind(session.ID),
+		func() AttentionLevel { return d.AttentionLevel(session.ID) },
+	)
 }
 
 func (d *DashboardState) orderedSessionsUnfiltered() []*core.SessionRecord {
@@ -830,25 +898,19 @@ func (d *DashboardState) orderedSessionsUnfiltered() []*core.SessionRecord {
 }
 
 func (d *DashboardState) ProjectSource(session *core.SessionRecord) core.ProjectSourceIdentity {
-	identity := d.state.Get().ProjectIdentitySession(session)
-	if source, ok := (*d.projectSources.Get())[identity.ID]; ok {
-		return source
-	}
-	return identity.ProjectSource(d.config.Get())
+	return sessionProjectSource(session, d.state.Get(), d.config.Get(), *d.projectSources.Get())
 }
 
 func (d *DashboardState) HasResolvedProjectSource(sessionID string) bool {
-	_, ok := (*d.projectSources.Get())[sessionID]
-	return ok
+	return d.projectSources.Get().ContainsKey(sessionID)
 }
 
 func (d *DashboardState) SetProjectSource(sessionID string, source core.ProjectSourceIdentity) {
 	if owns, known := d.state.Get().OwnsEnvironment(sessionID); known && owns {
-		sources := d.projectSources.Mut()
-		if *sources == nil {
-			*sources = map[string]core.ProjectSourceIdentity{}
+		if current, ok := d.projectSources.Get().Get(sessionID); !ok || current != source {
+			d.projectSources.Mut().Insert(sessionID, source)
+			d.RebuildResumeRows()
 		}
-		(*sources)[sessionID] = source
 		d.clampSelections()
 	}
 }
@@ -1364,12 +1426,12 @@ func (d *DashboardState) GitProbeCandidates(now time.Time, limit int) []string {
 		id     string
 	}
 	due := []probe{}
-	operations := *d.sessionOperations.Get()
+	operations := d.sessionOperations.Get()
 	for _, session := range d.orderedSessions() {
 		if !session.State.IsActive() || session.Target == nil {
 			continue
 		}
-		if _, busy := operations[session.ID]; busy {
+		if operations.ContainsKey(session.ID) {
 			continue
 		}
 		if d.TransitionKind(session.ID) != nil {

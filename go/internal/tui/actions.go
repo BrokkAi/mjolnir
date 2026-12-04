@@ -679,8 +679,8 @@ func cancelFooter(dashboard *DashboardState) (string, bool) {
 	if session == nil {
 		return "", false
 	}
-	operation, ok := (*dashboard.sessionOperations.Get())[session.ID]
-	if !ok || !operation.cancellable {
+	operation := dashboard.sessionOperations.Get().GetShared(session.ID)
+	if operation == nil || !operation.cancellable {
 		return "", false
 	}
 	return "cancel " + strings.ToLower(operation.kind.Label()), true

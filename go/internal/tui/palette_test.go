@@ -496,11 +496,7 @@ func TestPaletteGreysStopWhileAnOperationIsInFlightAndExplainsWhy(t *testing.T) 
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.FocusSessions()
 	display := operation(SessionOperationKindLaunching, nil)
-	operations := dashboard.sessionOperations.Mut()
-	if *operations == nil {
-		*operations = map[string]*SessionOperationDisplay{}
-	}
-	(*operations)["session-1"] = &display
+	dashboard.sessionOperations.Mut().Insert("session-1", display)
 
 	entries := paletteEntries(dashboard, "rename")
 	if entries[0].id != CommandIdRenameSession {
