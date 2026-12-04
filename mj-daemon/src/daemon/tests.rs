@@ -3705,6 +3705,8 @@ async fn deferred_cleanup_inside_archive_yields_handoff_without_destroying_sessi
     let Some((root, _)) = deferred_cleanup_test(NAME, &["archive"]) else {
         return;
     };
+    let log = mj_controller::test_log::CapturedLog::default();
+    tracing::subscriber::set_global_default(log.clone()).unwrap();
     let _writer = mj_controller::database::install_isolated_test_writer();
     let id = DEFERRED_CLEANUP_TEST_SESSION;
     let (state, mut upgrades) = start_deferred_cleanup_test(&root);
@@ -3774,6 +3776,15 @@ async fn deferred_cleanup_inside_archive_yields_handoff_without_destroying_sessi
         .expect("shutdown must interrupt archive's retained storage cleanup")
         .unwrap();
     assert_eq!(archive.await.unwrap(), 0);
+    let warnings = log.at_or_above(tracing::Level::WARN);
+    assert!(
+        !warnings
+            .iter()
+            .any(|line| line.contains("could not archive a stopped session")
+                || line.contains("could not record failed session action")),
+        "{warnings:?}"
+    );
+    assert!(notice_texts(&state).is_empty());
     assert!(
         pids.iter()
             .all(|&pid| !mj_client::daemon::process_is_alive(pid))
@@ -19685,6 +19696,288 @@ async fn parent_suspend_records_only_children_it_stops_and_resume_keeps_failed_c
     assert!(
         !load_flag(live_id),
         "explicit suspend cleared eligibility on a stopped child"
+    );
+}
+
+// Hard-won: #1739: archive could remove the only recovery copy after the source disappeared.
+#[cfg(unix)]
+#[tokio::test]
+async fn archive_missing_repository_preserves_recovery_archive() {
+    const NAME: &str = "archive_missing_repository_preserves_recovery_archive";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = mj_controller::database::create_workspace("Archive recovery").unwrap();
+    let id = "11111111111111111111111111111111";
+    let mut session = runtime_test_session(id, &workspace.id, SessionState::Stopped);
+    let source = root.path().join("missing-source");
+    session.managed_worktree = Some(Box::new(mj_core::state::ManagedWorktree {
+        kind: mj_core::state::ManagedCheckoutKind::Worktree,
+        source_project_directory: source.clone(),
+        source_repository: source.clone(),
+        worktree_root: source.join(".mj/worktrees").join(id),
+        branch: format!("mj/{id}"),
+        target: mj_core::state::ManagedWorktreeTarget::Local,
+        base_commit: None,
+    }));
+    let archive = root.path().join("checkpoint.hel.zip");
+    std::fs::write(&archive, b"recovery data").unwrap();
+    session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+        archive_path: archive.clone(),
+        sha256: "a".repeat(64),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        event_frontier: 0,
+    }));
+    mj_controller::database::save_session(&session).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    let refusal = state.archive_stopped_session(id.into()).await.unwrap_err();
+    assert_eq!(
+        mj_core::refusal::Refusal::of(&refusal).and_then(|refusal| refusal.code()),
+        Some(mj_controller::controller::ARCHIVE_RECOVERY_REFUSAL)
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    let saved = Controller::load().unwrap();
+    assert!(
+        saved.state.sessions[id]
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("Restore the repository")
+    );
+    std::fs::create_dir_all(source.join(".mj/worktrees").join(id)).unwrap();
+    let empty_checkout = state.archive_stopped_session(id.into()).await.unwrap_err();
+    assert_eq!(
+        mj_core::refusal::Refusal::of(&empty_checkout).and_then(|refusal| refusal.code()),
+        Some(mj_controller::controller::ARCHIVE_RECOVERY_REFUSAL)
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    std::fs::remove_dir_all(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    assert!(state.archive_stopped_session(id.into()).await.is_err());
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    std::fs::remove_dir(&source).unwrap();
+    let unrelated = mj_controller::controller::test_support::committed_repository();
+    std::fs::rename(unrelated.path(), &source).unwrap();
+    assert!(state.archive_stopped_session(id.into()).await.is_err());
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    let saved = Controller::load().unwrap();
+    let error = saved.state.sessions[id].last_error.as_deref().unwrap();
+    assert!(error.contains(&format!("mj/{id}")));
+    assert!(error.contains("explicitly destroy"));
+    mj_controller::controller::test_support::test_git(&source, &["branch", &format!("mj/{id}")]);
+    let mut controller = Controller::load().unwrap();
+    controller
+        .guard_stopped_archive_recovery(id, &mj_controller::targets::ProcessExecutor)
+        .unwrap();
+    assert!(
+        Controller::load().unwrap().state.sessions[id]
+            .last_error
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn archive_preview_excludes_unchanged_cleanup_blocker() {
+    use crate::server::api::RepositoriesOperations;
+    use mj_client::http::repositories::ArchiveSpacePreviewRequest;
+    const NAME: &str = "archive_preview_excludes_unchanged_cleanup_blocker";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Archive preview").unwrap();
+    let id = "11111111111111111111111111111111";
+    let mut session = runtime_test_session(id, &workspace.id, SessionState::Stopped);
+    session.project_directory = Some(std::env::temp_dir());
+    session.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: std::env::temp_dir().join(id),
+    }));
+    session.last_error = Some(format!(
+        "deferred target cleanup failed: session {id} retained a non-Podman target after stopping"
+    ));
+    mj_controller::database::save_session(&session).unwrap();
+    let mut conversation = mj_core::state::MaterializedSession::empty(id);
+    conversation.applied_event_ordinal = 1;
+    conversation.applied_event_digest = format!("{:064x}", 1);
+    conversation.last_activity_at_ms = Some(1_700_000_000_001);
+    conversation
+        .transcript
+        .push(Arc::new(mj_core::transcript::TranscriptItem {
+            stable_id: "prompt".into(),
+            position: 1,
+            latest_content_event_ordinal: None,
+            created_at_ms: 1_700_000_000_001,
+            last_changed_at_ms: 1_700_000_000_001,
+            body: mj_core::transcript::TranscriptBody::User {
+                content: vec![serde_json::json!({"type":"text", "text":"archive preview"})],
+            },
+        }));
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    state.wiki().sync_now(true).await.unwrap();
+    let request = || ArchiveSpacePreviewRequest {
+        older_than_days: Some(1),
+    };
+    let blocked = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(blocked.reclaimable_sessions, 0);
+    session.last_error = None;
+    mj_controller::database::save_lifecycle_session(&session).unwrap();
+    let ready = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(ready.reclaimable_sessions, 1);
+    let selection = RuntimeState::archive_selection(
+        &Controller::load().unwrap(),
+        chrono::Utc::now(),
+        1,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(selection.ready, vec![id]);
+    session = Controller::load().unwrap().state.sessions[id].clone();
+    state
+        .blocked_archives
+        .lock()
+        .unwrap()
+        .insert(id.into(), session.clone());
+    let cached = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(cached.reclaimable_sessions, 0);
+    session.title = "changed session".into();
+    mj_controller::database::save_lifecycle_session(&session).unwrap();
+    let changed = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(changed.reclaimable_sessions, 1);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_handoff_after_child_teardown_preserves_parent_for_retry() {
+    mj_core::test_hooks::enable_test_hooks();
+    const NAME: &str = "archive_handoff_after_child_teardown_preserves_parent_for_retry";
+    const CHILD: &str = "MJ_TEST_ARCHIVE_CHILD_HANDOFF";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let hooks = root.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(module_path!(), NAME),
+        )
+        .isolated_store(root.path())
+        .env(CHILD, "1")
+        .env("MJ_CHAOS_ISOLATED", "1")
+        .env("MJ_TEST_HOOK", "archive_children_stopped")
+        .env("MJ_TEST_HOOK_DIR", &hooks)
+        .env(
+            mj_core::config::SESSION_INDEX_ENV,
+            root.path().join("sessionwiki"),
+        )
+        .run();
+        return;
+    }
+    let log = mj_controller::test_log::CapturedLog::default();
+    tracing::subscriber::set_global_default(log.clone()).unwrap();
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Archive handoff").unwrap();
+    let parent_id = "11111111111111111111111111111111";
+    let child_id = "22222222222222222222222222222222";
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    mj_controller::database::save_session(&parent).unwrap();
+    let mut child = runtime_test_session(child_id, &workspace.id, SessionState::Running);
+    mj_controller::database::register_subagent_with_startup(
+        &child,
+        &runtime_test_subagent(child_id, parent_id),
+        vec![],
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    parent.state = SessionState::Stopped;
+    child.state = SessionState::Stopped;
+    mj_controller::database::save_lifecycle_session(&parent).unwrap();
+    mj_controller::database::save_lifecycle_session(&child).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    let task = {
+        let state = state.clone();
+        mj_core::runtime::spawn(
+            async move { state.archive_stopped_session(parent_id.into()).await },
+        )
+    };
+    let hooks = PathBuf::from(std::env::var_os("MJ_TEST_HOOK_DIR").unwrap());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !hooks.join("archive_children_stopped.reached").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("archive reaches the boundary after child teardown");
+    assert!(
+        mj_controller::database::read_durable_session_record(child_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        mj_controller::database::read_durable_session_record(parent_id)
+            .unwrap()
+            .is_some()
+    );
+    let control = {
+        let owner = state.owner();
+        let active = &owner.lifecycle[parent_id];
+        assert!(active.upgrade_work.lock().unwrap().is_none());
+        active.control.clone()
+    };
+    control.interrupt();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(log.at(tracing::Level::INFO).iter().any(|line| {
+        line.contains("lifecycle operation yielded to the replacement daemon")
+            && line.contains(parent_id)
+    }));
+    let warnings = log.at_or_above(tracing::Level::WARN);
+    assert!(
+        !warnings
+            .iter()
+            .any(|line| line.contains("lifecycle operation failed")
+                || line.contains("could not record failed session action")),
+        "{warnings:?}"
+    );
+    assert!(notice_texts(&state).is_empty());
+    std::fs::write(hooks.join("archive_children_stopped.continue"), "").unwrap();
+    assert!(
+        mj_controller::database::read_durable_session_record(parent_id)
+            .unwrap()
+            .is_some()
+    );
+    state
+        .archive_stopped_session(parent_id.into())
+        .await
+        .unwrap();
+    assert!(
+        mj_controller::database::read_durable_session_record(parent_id)
+            .unwrap()
+            .is_none()
     );
 }
 

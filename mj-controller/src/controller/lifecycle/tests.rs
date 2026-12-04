@@ -17,6 +17,30 @@ use crate::targets::{self, CommandExecutor, CommandOutput, CommandSpec, ProcessE
 
 use super::*;
 
+// Hard-won: #1739: non-Podman retained targets retried cleanup at every daemon start.
+#[test]
+fn retained_non_podman_cleanup_records_a_block_until_placement_changes() {
+    if !in_isolated_store("retained_non_podman_cleanup_records_a_block_until_placement_changes") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut controller = stopped_podman_cleanup_controller(id);
+    let podman = controller.state.sessions[id].target.clone();
+    controller.state.sessions.get_mut(id).unwrap().target =
+        Some(Box::new(TargetLocator::LocalBare {
+            worker_root: std::path::Path::new("/tmp/retained").join(id),
+        }));
+    persist_controller_fixture(&mut controller);
+    let result = crate::controller::test_support::worker_test_scope(id, || {
+        controller.cleanup_stopped_target_with(id, &RecordingTargets::default(), |_| Ok(()))
+    });
+    assert!(result.is_err());
+    assert!(controller.deferred_cleanup_failure_unchanged(id));
+    controller.state.sessions.get_mut(id).unwrap().target = podman;
+    assert!(!controller.deferred_cleanup_failure_unchanged(id));
+}
+
 // Hard-won: b9c3a052: failed worker restart left close without the target needed for destroy
 #[test]
 fn a_close_whose_restart_left_no_worker_records_error_and_keeps_the_target() {

@@ -54,6 +54,9 @@ mod worker_restart;
 mod worker_staging_tests;
 mod worktree;
 
+/// Refusal code for an archive that must retain its recovery data.
+pub const ARCHIVE_RECOVERY_REFUSAL: &str = "archive_recovery_unavailable";
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
