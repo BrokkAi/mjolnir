@@ -14,7 +14,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/mail"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -1864,7 +1863,7 @@ func (a *githubAPI) get(ctx context.Context, path string, query []queryParam) (g
 	a.recordRateLimit(response)
 	observed := time.Now()
 	if date := response.Header.Get("Date"); date != "" && headerValueVisible(date) {
-		if parsed, err := mail.ParseDate(date); err == nil {
+		if parsed, ok := core.ParseChronoRFC2822(date); ok {
 			observed = parsed
 		}
 	}

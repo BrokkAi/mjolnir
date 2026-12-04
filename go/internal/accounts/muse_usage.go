@@ -28,7 +28,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/mail"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -280,8 +279,8 @@ func parseRetryAfter(value string, now time.Time) *time.Duration {
 			return &wait
 		}
 	}
-	at, err := mail.ParseDate(value)
-	if err != nil {
+	at, ok := core.ParseChronoRFC2822(value)
+	if !ok {
 		return nil
 	}
 	wait := at.Sub(now)

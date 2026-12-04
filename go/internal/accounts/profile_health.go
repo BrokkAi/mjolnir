@@ -15,7 +15,6 @@ package accounts
 import (
 	"fmt"
 	"math"
-	"net/mail"
 	"slices"
 	"strconv"
 	"strings"
@@ -368,8 +367,7 @@ func profileHealthResetAt(value string, now time.Time) (time.Time, bool) {
 			millis = number * 1000
 		}
 		at = time.Unix(int64(millis/1000), int64(millis%1000)*int64(time.Millisecond))
-	} else if date, err := mail.ParseDate(value); err == nil {
-		// chrono's parse_from_rfc2822 accepts the RFC 5322 date forms.
+	} else if date, ok := core.ParseChronoRFC2822(value); ok {
 		at = date
 	} else {
 		_, offset := now.Local().Zone()

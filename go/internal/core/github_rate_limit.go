@@ -7,7 +7,6 @@ package core
 import (
 	"math"
 	"net/http"
-	"net/mail"
 	"strconv"
 	"time"
 )
@@ -37,7 +36,7 @@ func GithubRateLimitRetryAt(status int, headers http.Header, now time.Time) (tim
 			}
 			at := now.Add(wait)
 			retryAfter = &at
-		} else if date, err := mail.ParseDate(value); err == nil {
+		} else if date, ok := ParseChronoRFC2822(value); ok {
 			at := date.UTC()
 			retryAfter = &at
 		}

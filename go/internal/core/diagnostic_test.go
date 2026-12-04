@@ -93,6 +93,11 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 		{`{"retryAfter": "45"}`, 45},
 		{`{"details": {"retryAfterMs": 1001}}`, 2},
 		{`{"headers": {"ReTrY-AfTeR": "1.2"}}`, 2},
+		// Not in the Rust test: serde_json keeps the headers in document
+		// order here (preserve_order), and the first spelling read is the
+		// one kept (review of batch 35).
+		{`{"headers": {"retry-after": "20", "Retry-After": "10"}}`, 20},
+		{`{"headers": {"Retry-After": "10", "retry-after": "20"}}`, 10},
 	} {
 		d := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
 		if d == nil {
