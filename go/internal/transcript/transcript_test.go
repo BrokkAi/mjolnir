@@ -605,6 +605,10 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 		{"npm registered namespace", []string{"npm", "--prefix", "web", "run", "build"}},
 		{"mj ec2 shell command", "mj --instance transcript-depth ec2 list --json"},
 		{"mj ec2 argv command", []string{"mj", "ec2", "destroy", "builder"}},
+		{"mj ec2 global option before action", "mj ec2 --instance transcript-depth list"},
+		{"mj image global options before action", []string{"mj", "image", "-itranscript-depth", "--no-splash", "status"}},
+		{"mj ui scoped global option before action", "mj ui --json show abc123"},
+		{"mj unknown option before action", "mj ec2 --mystery staging list"},
 		{"mj image shell command", "mj image build --target builder"},
 		{"mj ui argv command", []string{"mj", "-itranscript-depth", "ui", "show", "abc123"}},
 		{"mj doctor shell command", "mj doctor instructions --platform linux"},
@@ -612,6 +616,7 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 		{"mj dynamic subcommand", `mj ec2 "$action" builder`},
 		{"mj positional argument", "mj message --session abc123 'check the build'"},
 	} {
+		// Hard-won: 152a6e7b6: global options between the group and action hid the action.
 		transcriptAppendToolRow(&output, row.label,
 			newTranscriptTestCall("argv", "Bash").kind(acp.ToolKindExecute).rawInput(transcriptCommand(row.command)).build())
 	}

@@ -1216,7 +1216,7 @@ invocations:
 				break invocations
 			}
 			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
-				if consumed, ok := knownLeadingOptionArguments(basename, arguments, index); ok {
+				if consumed, ok := knownOptionArguments(basename, nil, arguments, index); ok {
 					index += consumed
 					continue
 				}
@@ -1236,7 +1236,7 @@ invocations:
 				if !argument.literal || !strings.HasPrefix(argument.value, "-") {
 					break
 				}
-				consumed, ok := knownLeadingOptionArguments("ssh", arguments, index)
+				consumed, ok := knownOptionArguments("ssh", nil, arguments, index)
 				if !ok {
 					break invocations
 				}
@@ -1283,6 +1283,23 @@ invocations:
 		}
 		words = append(words, firstVerb)
 
+		if allowsSecondVerb(basename, firstVerb) {
+			// Clap's global options may also precede a group's subcommand.
+			if basename == "mj" {
+				group := firstVerb
+				for index+1 < len(arguments) {
+					argument := arguments[index+1]
+					if !argument.literal || !strings.HasPrefix(argument.value, "-") {
+						break
+					}
+					consumed, ok := knownOptionArguments("mj", &group, arguments, index+1)
+					if !ok {
+						break
+					}
+					index += consumed
+				}
+			}
+		}
 		if allowsSecondVerb(basename, firstVerb) && index+1 < len(arguments) {
 			argument := arguments[index+1]
 			if argument.literal && !strings.HasPrefix(argument.value, "-") && argument.value != "--" {
@@ -1405,7 +1422,9 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 	return false
 }
 
-func knownLeadingOptionArguments(basename string, arguments []invocationArgument, index int) (int, bool) {
+// knownOptionArguments is how many arguments the option at index takes for
+// basename, given the mj group it follows (nil before any group).
+func knownOptionArguments(basename string, group *string, arguments []invocationArgument, index int) (int, bool) {
 	if index >= len(arguments) {
 		return 0, false
 	}
@@ -1502,7 +1521,7 @@ func knownLeadingOptionArguments(basename string, arguments []invocationArgument
 	case "rustup":
 		takesValue = isOneOf("--toolchain")
 	case "mj":
-		takesValue = isOneOf("-i", "--instance", "--workspace")
+		takesValue = isOneOf("-i", "--instance") || (group == nil && optionName == "--workspace")
 	case "tmux":
 		takesValue = isOneOf("-L", "-S", "-f", "-c", "-T")
 	case "nice":
@@ -1540,6 +1559,8 @@ func knownLeadingOptionArguments(basename string, arguments []invocationArgument
 		knownFlag = isOneOf("-q", "--quiet", "-v", "--verbose")
 	case "docker", "podman":
 		knownFlag = isOneOf("-D", "--debug", "--tls")
+	case "mj":
+		knownFlag = optionName == "--no-splash" || (group != nil && *group == "ui" && optionName == "--json")
 	case "tmux":
 		knownFlag = isOneOf("-2", "-C", "-CC", "-D", "-l", "-N", "-u", "-v")
 	case "timeout":
