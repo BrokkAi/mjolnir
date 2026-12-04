@@ -4172,17 +4172,17 @@ fn verify_published_suspend_mirror(
         super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
         "mirror is missing repositories"
     );
-    let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
+    let verified = super::resume::verify_published_mirror(session_id, mirror)?;
+    let manifest = verified.manifest();
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
-    mj_checkpoint::mirror::validate_published_files(&directory, &manifest)?;
-    let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, &manifest)?;
+    let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, manifest)?;
     let projection = crate::database::load_materialized_session(session_id)?
         .context("mirror session projection is missing")?;
     ensure!(
         projection.applied_event_ordinal >= fields.ordinal,
         "mirror projection does not cover worker fields"
     );
-    super::resume::validate_mirror_git_preflight(&directory, &manifest)?;
+    super::resume::validate_mirror_git_preflight(&directory, manifest)?;
     Ok(())
 }
 

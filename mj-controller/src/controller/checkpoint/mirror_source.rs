@@ -93,9 +93,9 @@ impl Controller {
         let prepared = crate::controller::resume::mirror_canonical::prepare_mirror_canonical(
             &record.id,
             &session_dir,
-            &manifest,
+            manifest,
         )?;
-        let (primary, repositories) = self.mirror_repository_templates(record, &manifest)?;
+        let (primary, repositories) = self.mirror_repository_templates(record, manifest)?;
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
             title: record.title.clone(),

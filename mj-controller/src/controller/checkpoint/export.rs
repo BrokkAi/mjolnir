@@ -988,10 +988,14 @@ mod tests {
             .environment_owners
             .insert(record.id.clone(), record.id.clone());
         crate::database::save_state(&state).unwrap();
-        let controller = crate::controller::Controller {
-            state,
-            config: Default::default(),
-        };
+        let mut config = mj_core::config::Config::default();
+        let mut bundle = crate::controller::test_support::local_bundle(&fixture.source);
+        let mut second = bundle.repositories[0].clone();
+        second.id = "second".into();
+        second.destination = "second".into();
+        bundle.repositories.push(second);
+        config.bundles.insert(record.bundle_id.clone(), bundle);
+        let controller = crate::controller::Controller { state, config };
         let dir = mj_core::config::DataLayout::current().session_mirror_build_dir(SESSION, "build");
         std::fs::create_dir_all(&dir).unwrap();
         let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
@@ -1055,6 +1059,13 @@ mod tests {
             &serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
+        let selected =
+            crate::controller::resume::select_restore_source(&record, &controller.config).unwrap();
+        assert!(matches!(
+            selected.source,
+            crate::controller::resume::RestoreSource::Mirror(_)
+        ));
+        assert_eq!(selected.missing_repositories, ["second"]);
         let gate = mj_core::recovery_gate::RecoveryGate::default();
         let slot = gate.project_memory_sync_slot(SESSION);
         let runtime = tokio::runtime::Runtime::new().unwrap();

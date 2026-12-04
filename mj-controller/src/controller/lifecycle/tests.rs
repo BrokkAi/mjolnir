@@ -101,6 +101,37 @@ fn deferred_cleanup_keeps_checkout_when_published_mirror_file_is_missing() {
 }
 
 #[test]
+fn deferred_cleanup_keeps_checkout_for_verified_partial_mirror() {
+    if !in_isolated_store("deferred_cleanup_keeps_checkout_for_verified_partial_mirror") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let mut controller = stopped_podman_cleanup_controller(session_id);
+    let bundle = controller.config.bundles.get_mut("project").unwrap();
+    let mut second = bundle.repositories[0].clone();
+    second.id = "second".into();
+    second.destination = "second".into();
+    bundle.repositories.push(second);
+    persist_controller_fixture(&mut controller);
+    let manifest = serde_json::json!({
+        "files": crate::controller::test_support::mirror_git_parts(session_id, &["project"]), "repositories_covered": ["project"], "primary_repository": "project",
+        "worker_fields_ordinal": 0, "trigger": "test", "git": {"type": "borrowed"},
+        "git_ordinal": null, "git_notices": []
+    });
+    crate::database::publish_generation(session_id, 1, 0, "partial", &manifest.to_string())
+        .unwrap();
+    let executor = RecordingTargets::default();
+    let error = crate::controller::test_support::worker_test_scope(session_id, || {
+        controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("missing repositories: second"));
+    assert!(controller.state.sessions[session_id].target.is_some());
+    assert!(executor.commands.lock().unwrap().is_empty());
+}
+
+#[test]
 fn deferred_cleanup_failure_is_visible_and_successful_retry_clears_it() {
     if !in_isolated_store("deferred_cleanup_failure_is_visible_and_successful_retry_clears_it") {
         return;
@@ -2532,7 +2563,7 @@ fn removing_a_cached_container_releases_its_workspaces_from_the_shared_cache() {
 
     persist_controller_fixture(&mut controller);
     let manifest = serde_json::json!({
-        "files": [], "repositories_covered": ["app", "lib"],
+        "files": crate::controller::test_support::mirror_git_parts(session_id, &["app", "lib"]), "repositories_covered": ["app", "lib"],
         "primary_repository": "app", "worker_fields_ordinal": 0,
         "trigger": "test", "git": {"type": "borrowed"}, "git_ordinal": null,
         "git_notices": []
@@ -4228,7 +4259,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             page_hashes: vec![],
             patches: vec![],
         }],
-        repositories_covered: Vec::new(),
+        repositories_covered: vec!["project".into()],
         primary_repository: None,
         worker_fields_ordinal: 0,
         trigger: "suspend".into(),
@@ -4238,7 +4269,6 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git_capture_times: None,
         git_notices: Vec::new(),
     };
-    let manifest = serde_json::to_string(&manifest).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     for (id, newer, missing_file) in [
         ("recover-suspend-final", false, false),
@@ -4270,6 +4300,14 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(id, "");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("fields.json"), &fields).unwrap();
+        let mut manifest = manifest.clone();
+        manifest
+            .files
+            .extend(crate::controller::test_support::mirror_git_parts(
+                id,
+                &["project"],
+            ));
+        let manifest = serde_json::to_string(&manifest).unwrap();
         crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
             .unwrap();
         crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
@@ -4281,6 +4319,18 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
             crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
             crate::database::publish_generation(id, 2, 1, "second", &manifest).unwrap();
+        }
+        if !missing_file {
+            let mirror = crate::database::load_published_generation(id)
+                .unwrap()
+                .unwrap();
+            verify_published_suspend_mirror(
+                id,
+                &controller.state.sessions[id],
+                &controller.config,
+                &mirror,
+            )
+            .unwrap();
         }
         let admission = crate::controller::test_support::session_admission(id);
         let recovery = controller

@@ -127,27 +127,37 @@ pub(super) fn mirror_missing_repositories(
     mirror: &crate::database::SessionMirrorRecord,
 ) -> Result<Vec<String>> {
     let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
-    if super::checkpoint::layout::is_plain_project_directory(session) {
-        return Ok(Vec::new());
-    }
-    let Some(bundle) = session.project_bundle(config) else {
-        // An attached checkout is a single repository even if its synthetic
-        // grouping bundle has since been removed from configuration.
-        if session.project_directory.is_some() || session.managed_worktree.is_some() {
-            return Ok(
-                if manifest
+    let bundle = session.project_bundle(config);
+    let primary = manifest
+        .primary_repository
+        .as_deref()
+        .or_else(|| bundle.as_ref().map(|bundle| bundle.primary_repo.as_str()))
+        .unwrap_or(super::checkpoint::HOST_CHECKOUT_REPOSITORY);
+    let has_git_parts = |id: &str| {
+        let mut metadata = false;
+        let mut checkout = false;
+        for file in &manifest.files {
+            if let Some((part_id, name)) = mj_checkpoint::mirror::git_part(&file.path, primary)
+                && part_id == id
+            {
+                metadata |= name == "metadata.json";
+                checkout |= name == "checkout.json";
+            }
+        }
+        metadata && checkout
+    };
+    let Some(bundle) = bundle else {
+        let reported = manifest.repositories_covered.iter().any(|id| id == primary)
+            || (manifest.repositories_covered.is_empty()
+                && manifest
                     .git_capture_times
                     .as_ref()
-                    .is_some_and(|times| !times.contains_key(""))
-                    && manifest.repositories_covered.is_empty()
-                {
-                    vec!["project".into()]
-                } else {
-                    Vec::new()
-                },
-            );
-        }
-        bail!("session bundle is missing");
+                    .is_none_or(|times| times.contains_key("")));
+        return Ok(if reported && has_git_parts(primary) {
+            Vec::new()
+        } else {
+            vec![primary.to_owned()]
+        });
     };
     let mut covered = if manifest.repositories_covered.is_empty()
         && manifest
@@ -157,10 +167,13 @@ pub(super) fn mirror_missing_repositories(
     {
         vec![bundle.primary_repo.clone()]
     } else {
-        manifest.repositories_covered
+        manifest.repositories_covered.clone()
     };
-    // Suspend's attached-checkout layout names its sole checkout "project"
-    // even when the accepted bundle uses a different primary id.
+    covered.retain(|id| has_git_parts(id));
+    if let Some(project) = &session.project {
+        covered.extend(project.plain_directories.iter().cloned());
+    }
+    // Attached-checkout captures use the synthetic "project" id.
     if (session.project_directory.is_some() || session.managed_worktree.is_some())
         && covered
             .iter()
@@ -169,6 +182,7 @@ pub(super) fn mirror_missing_repositories(
     {
         covered.push(bundle.primary_repo.clone());
     }
+
     Ok(bundle
         .repositories
         .iter()
@@ -299,27 +313,46 @@ pub(super) fn select_restore_source(
             let verified = verify_resume_checkpoint(&session.id, archive)?;
             let time = chrono::DateTime::parse_from_rfc3339(&archive.created_at)
                 .context("invalid archive creation time")?;
+            let covered = |saved: &mj_core::archive::RepositoryManifest| {
+                saved.metadata.plain_directory
+                    || (!saved.metadata.review_refs_metadata_only
+                        && (saved
+                            .metadata
+                            .origin_delta
+                            .as_ref()
+                            .is_some_and(|delta| !delta.history_cutoff)
+                            || (saved.metadata.origin_delta.is_none()
+                                && !saved.committed_bundle_path.is_empty())))
+            };
             let missing = if let Some(bundle) = session.project_bundle(config) {
                 bundle
                     .repositories
                     .iter()
                     .filter(|repo| {
-                        !verified
-                            .manifest
-                            .repositories
-                            .iter()
-                            .any(|saved| saved.metadata.id == repo.id)
+                        !verified.manifest.repositories.iter().any(|saved| {
+                            covered(saved)
+                                && (saved.metadata.id == repo.id
+                                    || ((session.project_directory.is_some()
+                                        || session.managed_worktree.is_some())
+                                        && repo.id == bundle.primary_repo
+                                        && saved.metadata.id
+                                            == super::checkpoint::HOST_CHECKOUT_REPOSITORY))
+                        })
                     })
                     .map(|repo| repo.id.clone())
                     .collect()
-            } else if session.project_directory.is_some() || session.managed_worktree.is_some() {
-                if verified.manifest.repositories.is_empty() {
-                    vec!["project".to_owned()]
-                } else {
-                    Vec::new()
-                }
             } else {
-                vec!["unknown repositories".to_owned()]
+                let primary = &verified.manifest.bundle.primary_repository;
+                if verified
+                    .manifest
+                    .repositories
+                    .iter()
+                    .any(|saved| saved.metadata.id == *primary && covered(saved))
+                {
+                    Vec::new()
+                } else {
+                    vec![primary.clone()]
+                }
             };
             Ok((time, missing, verified))
         })();

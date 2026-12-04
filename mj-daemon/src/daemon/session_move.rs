@@ -1962,7 +1962,10 @@ mod admission_tests {
                 inode: None,
                 storage: "fields.json".into(),
                 len: bytes.len() as u64,
-                sha256: None,
+                sha256: Some({
+                    use sha2::Digest;
+                    mj_core::hex::lower_hex(sha2::Sha256::digest(&bytes))
+                }),
                 chunk_hashes: vec![],
                 tail_sha256: None,
                 page_size: None,

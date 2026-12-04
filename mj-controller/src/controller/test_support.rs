@@ -98,44 +98,85 @@ pub fn write_checkpoint_archive_with_native_state(
     )
 }
 
-#[cfg(test)]
-pub(super) fn write_network_checkpoint_archive(
+/// Published Git part files for mirror selection and cleanup fixtures.
+pub fn mirror_git_parts(
+    session_id: &str,
+    repositories: &[&str],
+) -> Vec<mj_checkpoint::mirror::ManifestFile> {
+    use sha2::Digest;
+    let root = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut files = Vec::new();
+    for id in repositories {
+        for name in ["metadata.json", "checkout.json"] {
+            let storage = format!("fixture-{id}-{name}");
+            let bytes: &[u8] = if name == "metadata.json" {
+                br#"{"origin_url":"https://example.com/repo.git","object_format":"sha1","notices":[],"head":{"Detached":"abc"},"refs":{},"branch_tracking":{},"stash":[],"working_state":null,"working_state_skipped":false,"has_uncommitted_state":false,"worktrees":[],"initialized_submodules":[],"index_gitlinks":[],"remote_refs_stale":false,"prerequisites":[]}"#
+            } else {
+                br#"{"checkout_subdirectory":null}"#
+            };
+            std::fs::write(root.join(&storage), bytes).unwrap();
+            files.push(mj_checkpoint::mirror::ManifestFile {
+                path: format!("git/{id}/{name}"),
+                sync_type: mj_core::relay::SyncType::WholeFile,
+                inode: None,
+                storage: storage.into(),
+                len: bytes.len() as u64,
+                sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(bytes))),
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            });
+        }
+    }
+    files
+}
+
+pub fn network_checkpoint_repository(
+    session_id: &str,
+) -> mj_checkpoint::archive::RepositorySnapshot {
+    use mj_checkpoint::archive::{RepositoryMetadata, RepositorySnapshot};
+    RepositorySnapshot {
+        origin_delta_pack: None,
+        metadata: RepositoryMetadata {
+            origin_delta: None,
+            review_baseline_ref: None,
+            review_refs_metadata_only: false,
+            saved_refs: Default::default(),
+            stash_stack: Vec::new(),
+            git_operation: None,
+            id: "project".into(),
+            relative_destination: "project".into(),
+            checkout_subdirectory: None,
+            origin: "https://fetch.example.test/project.git".into(),
+            push_urls: vec!["https://push.example.test/project.git".into()],
+            remote_workspace: true,
+            plain_directory: false,
+            base_commit: "a".repeat(40),
+            head_commit: "a".repeat(40),
+            branch: Some(format!("mj/{session_id}")),
+        },
+        committed_bundle: Vec::new(),
+        staged_patch: Vec::new(),
+        unstaged_patch: Vec::new(),
+        untracked_tar: Vec::new(),
+        operation_payloads: None,
+        linked_worktrees: Vec::new(),
+    }
+}
+
+pub fn write_network_checkpoint_archive(
     directory: &Path,
     session_id: &str,
     event_frontier: u64,
 ) -> CheckpointMetadata {
-    use mj_checkpoint::archive::{RepositoryMetadata, RepositorySnapshot};
     write_checkpoint_archive(
         directory,
         session_id,
         event_frontier,
-        vec![RepositorySnapshot {
-            origin_delta_pack: None,
-            metadata: RepositoryMetadata {
-                origin_delta: None,
-                review_baseline_ref: None,
-                review_refs_metadata_only: false,
-                saved_refs: Default::default(),
-                stash_stack: Vec::new(),
-                git_operation: None,
-                id: "project".into(),
-                relative_destination: "project".into(),
-                checkout_subdirectory: None,
-                origin: "https://fetch.example.test/project.git".into(),
-                push_urls: vec!["https://push.example.test/project.git".into()],
-                remote_workspace: true,
-                plain_directory: false,
-                base_commit: "a".repeat(40),
-                head_commit: "a".repeat(40),
-                branch: Some(format!("mj/{session_id}")),
-            },
-            committed_bundle: Vec::new(),
-            staged_patch: Vec::new(),
-            unstaged_patch: Vec::new(),
-            untracked_tar: Vec::new(),
-            operation_payloads: None,
-            linked_worktrees: Vec::new(),
-        }],
+        vec![network_checkpoint_repository(session_id)],
         Vec::new(),
     )
 }

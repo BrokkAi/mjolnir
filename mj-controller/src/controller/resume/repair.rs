@@ -1193,14 +1193,26 @@ impl Controller {
                     "the session's checkpoint changed; run Resume again"
                 );
             }
-            let checkout_source = if kind == "checkout-partial" {
-                Some(
-                    select_restore_source(&self.state.sessions[session_id], &self.config)?
-                        .into_source()?,
-                )
+            let checkout_selection = if kind == "checkout-partial" {
+                Some(select_restore_source(
+                    &self.state.sessions[session_id],
+                    &self.config,
+                )?)
             } else {
                 None
             };
+            if let Some(selection) = &checkout_selection
+                && matches!(selection.source, RestoreSource::None)
+                && !selection.failures.is_empty()
+            {
+                bail!(
+                    "no recovery copy verifies: {}",
+                    selection.failures.join("; ")
+                );
+            }
+            let checkout_source = checkout_selection
+                .as_ref()
+                .map(|selection| selection.source.clone());
             let seed = if kind == "partial" {
                 let output = execute_checked(
                     executor,
@@ -1273,7 +1285,7 @@ impl Controller {
             } else {
                 None
             };
-            let text = if kind == "partial" {
+            let mut text = if kind == "partial" {
                 if let Some(RestoreSource::Mirror(generation)) = parent_source.as_ref() {
                     format!(
                         "Native history was restored from the recovery copy taken at {} where it was missing; files are current, existing native files and live children were kept.",
@@ -1301,6 +1313,14 @@ impl Controller {
                     created_at
                 )
             };
+            if let Some(selection) = &checkout_selection
+                && !selection.missing_repositories.is_empty()
+            {
+                text.push_str(&format!(
+                    " The recovery copy did not restore these repositories: {}.",
+                    selection.missing_repositories.join(", ")
+                ));
+            }
             let notice_id = if let Some(source) = checkout_source.as_ref() {
                 recovery_notice_id(prefix, &source.id().context("recovery copy disappeared")?)
             } else if let Some(RestoreSource::Mirror(_)) = parent_source.as_ref() {
