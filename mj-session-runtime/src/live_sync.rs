@@ -3,7 +3,9 @@
 use anyhow::{Context, Result, ensure};
 #[cfg(test)]
 use mj_core::relay::protocol::KnownFileState;
-use mj_core::relay::protocol::{GitCapture, SyncFile, SyncFileDelta, SyncType};
+use mj_core::relay::protocol::{
+    GitCapture, RepositoryGitCapture, SyncFile, SyncFileDelta, SyncType,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -44,7 +46,8 @@ pub(crate) trait SyncByteSource: Send {
 pub(crate) struct PrepareSyncAnswer {
     pub files: Vec<SyncFile>,
     pub worker_fields_ordinal: u64,
-    pub git: GitCapture,
+    pub git: Vec<RepositoryGitCapture>,
+    pub primary_id: String,
 }
 
 #[cfg(test)]
@@ -275,46 +278,124 @@ pub(crate) async fn materialize_generation(
             }
         }
     }
-    let previous: HashMap<_, _> = published
+    let mut previous: HashMap<_, _> = published
         .into_iter()
         .flat_map(|m| &m.files)
-        .map(|f| (f.path.as_str(), f))
+        .map(|f| (f.path.clone(), f))
         .collect();
     let mut seen = HashSet::new();
     let mut files = Vec::new();
     let mut items = answer.files.clone();
-    let git_ordinal = match &answer.git {
-        GitCapture::Borrowed => None,
-        GitCapture::Captured => Some(answer.worker_fields_ordinal),
-        GitCapture::Failed { .. } => {
-            let old = published.context("Git capture failed without a published generation")?;
-            let ordinal = old
-                .git_ordinal
-                .context("Git capture failed without a previous Git capture")?;
-            ensure!(
-                !items.iter().any(|f| f.path.starts_with("git/")),
-                "failed capture supplied Git files"
-            );
-            items.extend(
-                old.files
-                    .iter()
-                    .filter(|f| f.path.starts_with("git/"))
-                    .map(|f| SyncFile {
-                        path: f.path.clone(),
-                        sync_type: f.sync_type,
-                        inode: f.inode.clone(),
-                        delta: SyncFileDelta::Unchanged,
-                    }),
-            );
-            Some(ordinal)
-        }
-    };
-    if matches!(answer.git, GitCapture::Captured) {
+    let mut git_ordinals = std::collections::BTreeMap::new();
+    let mut repositories_covered = Vec::new();
+    let mut primary_capture = GitCapture::Borrowed;
+    ensure!(
+        answer
+            .git
+            .iter()
+            .filter(|result| result.id == answer.primary_id)
+            .count()
+            == 1,
+        "Git capture must report the primary exactly once"
+    );
+    let mut git_ids = HashSet::new();
+    for result in &answer.git {
         ensure!(
-            items.iter().any(|f| f.path == "git/metadata.json"),
-            "Git capture missing metadata"
+            git_ids.insert(&result.id),
+            "duplicate Git capture for {}",
+            result.id
         );
+        let id = &result.id;
+        let primary = id == &answer.primary_id;
+        if primary {
+            primary_capture = result.capture.clone();
+        }
+        let prefix = if id.is_empty() {
+            "git/".to_owned()
+        } else {
+            format!("git/{id}/")
+        };
+        match &result.capture {
+            GitCapture::Borrowed => {}
+            GitCapture::Captured => {
+                ensure!(
+                    items
+                        .iter()
+                        .any(|f| f.path == format!("{prefix}metadata.json")),
+                    "Git capture missing metadata for {id}"
+                );
+                ensure!(
+                    items
+                        .iter()
+                        .any(|f| f.path == format!("{prefix}checkout.json")),
+                    "Git capture missing checkout metadata for {id}"
+                );
+                git_ordinals.insert(id.clone(), answer.worker_fields_ordinal);
+                if !id.is_empty() {
+                    repositories_covered.push(id.clone());
+                }
+            }
+            GitCapture::Failed { .. } => {
+                ensure!(
+                    !items.iter().any(|f| f.path.starts_with(&prefix)),
+                    "failed capture supplied Git files for {id}"
+                );
+                if let Some(old) = published {
+                    let ordinal = old
+                        .git_ordinals
+                        .get(id)
+                        .copied()
+                        .or_else(|| primary.then_some(old.git_ordinal).flatten());
+                    if let Some(ordinal) = ordinal {
+                        let legacy =
+                            primary && !old.files.iter().any(|f| f.path.starts_with(&prefix));
+                        let old_prefix = if legacy { "git/" } else { &prefix };
+                        for file in old.files.iter().filter(|f| {
+                            if legacy {
+                                matches!(
+                                    f.path.as_str(),
+                                    "git/metadata.json" | "git/checkout.json" | "git/pack"
+                                )
+                            } else {
+                                f.path.starts_with(old_prefix)
+                            }
+                        }) {
+                            let path = if legacy {
+                                format!("{prefix}{}", &file.path[old_prefix.len()..])
+                            } else {
+                                file.path.clone()
+                            };
+                            previous.insert(path.clone(), file);
+                            items.push(SyncFile {
+                                path,
+                                sync_type: file.sync_type,
+                                inode: file.inode.clone(),
+                                delta: SyncFileDelta::Unchanged,
+                            });
+                        }
+                        ensure!(
+                            items
+                                .iter()
+                                .any(|item| item.path == format!("{prefix}metadata.json"))
+                                && items
+                                    .iter()
+                                    .any(|item| item.path == format!("{prefix}checkout.json")),
+                            "previous Git capture is incomplete for {id}"
+                        );
+                        git_ordinals.insert(id.clone(), ordinal);
+                        if !id.is_empty() {
+                            repositories_covered.push(id.clone());
+                        }
+                    }
+                }
+                ensure!(
+                    !primary || git_ordinals.contains_key(id),
+                    "primary Git capture failed without a previous Git capture"
+                );
+            }
+        }
     }
+    let git_ordinal = git_ordinals.get(&answer.primary_id).copied();
     for (index, item) in items.iter().enumerate() {
         ensure!(!cancel.is_cancelled(), "sync cancelled");
         ensure!(
@@ -615,21 +696,25 @@ pub(crate) async fn materialize_generation(
         files.push(f);
     }
     ensure!(!cancel.is_cancelled(), "sync cancelled");
-    let git_notices = if let Some(metadata) = files.iter().find(|f| f.path == "git/metadata.json") {
+    let mut git_notices = Vec::new();
+    for metadata in files
+        .iter()
+        .filter(|file| file.path.starts_with("git/") && file.path.ends_with("/metadata.json"))
+    {
         let bytes = tokio::fs::read(session_dir.join(&metadata.storage)).await?;
         let metadata: mj_core::archive::WorkspaceSnapshotMetadata =
             serde_json::from_slice(&bytes).context("parse Git capture metadata")?;
-        metadata.notices
-    } else {
-        Vec::new()
-    };
+        git_notices.extend(metadata.notices);
+    }
     let manifest = Manifest {
         files,
-        repositories_covered: Vec::new(),
+        repositories_covered,
+        primary_repository: (!answer.primary_id.is_empty()).then(|| answer.primary_id.clone()),
         worker_fields_ordinal: answer.worker_fields_ordinal,
         trigger,
-        git: answer.git.clone(),
+        git: primary_capture,
         git_ordinal,
+        git_ordinals,
         git_notices,
     };
     sync_dir(live.clone()).await?;
@@ -715,7 +800,11 @@ mod tests {
                 delta,
             }],
             worker_fields_ordinal: 1,
-            git: GitCapture::Borrowed,
+            git: vec![RepositoryGitCapture {
+                id: String::new(),
+                capture: GitCapture::Borrowed,
+            }],
+            primary_id: String::new(),
         }
     }
     fn digest(data: &[u8]) -> String {
@@ -739,6 +828,130 @@ mod tests {
         .await
         .unwrap()
     }
+    #[tokio::test]
+    async fn multi_repo_live_failed_secondary_inherits_its_git_part() {
+        let dir = mirror_dir();
+        let metadata = |notice: &str| {
+            serde_json::to_vec(&mj_core::archive::WorkspaceSnapshotMetadata {
+                origin_url: None,
+                object_format: "sha1".into(),
+                notices: vec![notice.into()],
+                head: mj_core::archive::SnapshotHead::Detached("abc".into()),
+                refs: Default::default(),
+                branch_tracking: Default::default(),
+                stash: vec![],
+                working_state: None,
+                working_state_skipped: false,
+                has_uncommitted_state: false,
+                worktrees: vec![],
+                initialized_submodules: vec![],
+                index_gitlinks: vec![],
+                remote_refs_stale: false,
+                prerequisites: vec![],
+                history_cutoff: false,
+            })
+            .unwrap()
+        };
+        let old_bytes = metadata("old");
+        let new_bytes = metadata("new");
+        let git_file = |path: &str, bytes: &[u8]| SyncFile {
+            path: path.into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            delta: SyncFileDelta::Whole {
+                len: bytes.len() as u64,
+                sha256: digest(bytes),
+            },
+        };
+        let first = PrepareSyncAnswer {
+            files: vec![
+                git_file("git/primary/metadata.json", &old_bytes),
+                git_file("git/second/metadata.json", &old_bytes),
+                git_file("git/primary/checkout.json", &old_bytes),
+                git_file("git/second/checkout.json", &old_bytes),
+                git_file("git/second/pack", &old_bytes),
+            ],
+            worker_fields_ordinal: 10,
+            git: ["primary", "second"]
+                .into_iter()
+                .map(|id| RepositoryGitCapture {
+                    id: id.into(),
+                    capture: GitCapture::Captured,
+                })
+                .collect(),
+            primary_id: "primary".into(),
+        };
+        let old = materialize_generation(
+            dir.path(),
+            None,
+            &first,
+            "test".into(),
+            &mut Source(old_bytes.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let second = PrepareSyncAnswer {
+            files: vec![
+                git_file("git/primary/metadata.json", &new_bytes),
+                git_file("git/primary/checkout.json", &new_bytes),
+            ],
+            worker_fields_ordinal: 20,
+            git: vec![
+                RepositoryGitCapture {
+                    id: "primary".into(),
+                    capture: GitCapture::Captured,
+                },
+                RepositoryGitCapture {
+                    id: "second".into(),
+                    capture: GitCapture::Failed {
+                        error: "injected".into(),
+                    },
+                },
+            ],
+            primary_id: "primary".into(),
+        };
+        let next = materialize_generation(
+            dir.path(),
+            Some(&old.manifest),
+            &second,
+            "test".into(),
+            &mut Source(new_bytes.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            next.manifest.repositories_covered,
+            vec!["primary", "second"]
+        );
+        assert_eq!(next.manifest.git_ordinals["primary"], 20);
+        assert_eq!(next.manifest.git_ordinals["second"], 10);
+        for name in ["checkout.json", "pack"] {
+            let path = format!("git/second/{name}");
+            let file = next
+                .manifest
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap();
+            assert_eq!(
+                std::fs::read(dir.path().join(&file.storage)).unwrap(),
+                old_bytes
+            );
+        }
+        let inherited = next
+            .manifest
+            .files
+            .iter()
+            .find(|file| file.path == "git/second/metadata.json")
+            .unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(&inherited.storage)).unwrap(),
+            old_bytes
+        );
+    }
+
     #[tokio::test]
     async fn live_sync_materialize_append_and_fallback() {
         let dir = mirror_dir();

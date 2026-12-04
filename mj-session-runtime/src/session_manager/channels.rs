@@ -334,6 +334,9 @@ impl Drop for SessionManagerShutdown {
     }
 }
 
+pub type SyncRepositoryProvider =
+    Arc<dyn Fn(&str) -> Result<Vec<mj_core::relay::SyncRepository>> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct CoalescedUpdateSender {
     pub session_gate: Arc<crate::recovery_gate::RecoveryGate>,
@@ -341,6 +344,7 @@ pub struct CoalescedUpdateSender {
     pub harness_failure: Arc<std::sync::OnceLock<HarnessFailureHandler>>,
     pub guardian_stage1: Arc<std::sync::OnceLock<Arc<dyn GuardianStage1>>>,
     pub guardian_stats: Arc<std::sync::OnceLock<GuardianStatsRecorder>>,
+    pub sync_repositories: Arc<std::sync::OnceLock<SyncRepositoryProvider>>,
     // Continuation checks can hold a view; keep its newest raw cache input until publication.
     pub pending_observations:
         Arc<Mutex<BTreeMap<String, mj_core::snapshot_map::SharedSnapshot<RelayOperationalState>>>>,
@@ -574,6 +578,7 @@ pub fn coalesced_update_channel() -> (CoalescedUpdateSender, SessionManagerUpdat
             harness_failure: Default::default(),
             guardian_stage1: Default::default(),
             guardian_stats: Default::default(),
+            sync_repositories: Default::default(),
             pending_observations: Default::default(),
             last_raw_options: Default::default(),
             model_policies: watch::channel(BTreeMap::new()).0,

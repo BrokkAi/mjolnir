@@ -81,8 +81,9 @@ pub async fn run_live_sync(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
+    repositories: Vec<mj_core::relay::SyncRepository>,
 ) -> Result<()> {
-    run_live_sync_inner(target, _guard, trigger, cancel, None).await
+    run_live_sync_inner(target, _guard, trigger, cancel, repositories, None).await
 }
 
 #[cfg(test)]
@@ -97,7 +98,15 @@ pub(crate) async fn run_live_sync_measured(
         .scope(
             std::cell::RefCell::new(std::collections::HashMap::new()),
             async {
-                run_live_sync_inner(target, guard, trigger, cancel, Some(&mut measurement)).await?;
+                run_live_sync_inner(
+                    target,
+                    guard,
+                    trigger,
+                    cancel,
+                    Vec::new(),
+                    Some(&mut measurement),
+                )
+                .await?;
                 let counts = live_sync::MATERIALIZER_BYTES.with(|counts| counts.borrow().clone());
                 measurement.materializer_written_by_type = counts
                     .into_iter()
@@ -115,6 +124,7 @@ async fn run_live_sync_inner(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
+    repositories: Vec<mj_core::relay::SyncRepository>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
 ) -> Result<()> {
@@ -152,23 +162,67 @@ async fn run_live_sync_inner(
         "worker does not support live sync"
     );
     let bulk = &mut client;
+    let expected_ids: Vec<String> = if repositories.is_empty() {
+        vec![String::new()]
+    } else {
+        repositories
+            .iter()
+            .map(|repository| repository.id.clone())
+            .collect()
+    };
+    let unresolved = repositories.is_empty();
+    let mut primary_id = repositories
+        .iter()
+        .find(|repo| repo.primary)
+        .map(|repo| repo.id.clone())
+        .unwrap_or_default();
     let response = tokio::select! {
         () = cancel.cancelled() => bail!("live sync cancelled"),
-        result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()) }) => result?,
+        result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories }) => result?,
     };
     let RelayResponsePayload::SyncPrepared {
         prepare_id,
-        files,
+        mut files,
         worker_fields_ordinal,
-        git,
+        mut git,
     } = response
     else {
         bail!("unexpected live sync preparation response");
     };
+    ensure!(
+        git.iter()
+            .map(|capture| &capture.id)
+            .eq(expected_ids.iter()),
+        "worker returned an unexpected repository capture list"
+    );
+    if unresolved
+        && let Some(old) = published.as_ref()
+        && let Some(primary) = old.primary_repository.as_ref()
+    {
+        primary_id = primary.clone();
+        files.retain(|file| !file.path.starts_with("git/"));
+        git = if matches!(old.git, mj_core::relay::GitCapture::Borrowed) {
+            vec![mj_core::relay::RepositoryGitCapture {
+                id: primary.clone(),
+                capture: mj_core::relay::GitCapture::Borrowed,
+            }]
+        } else {
+            old.repositories_covered
+                .iter()
+                .map(|id| mj_core::relay::RepositoryGitCapture {
+                    id: id.clone(),
+                    capture: mj_core::relay::GitCapture::Failed {
+                        error: "repository layout unavailable".into(),
+                    },
+                })
+                .collect()
+        };
+    }
     let answer = PrepareSyncAnswer {
         files,
         worker_fields_ordinal,
         git,
+        primary_id,
     };
     #[cfg(test)]
     if let Some(metrics) = measurement.as_deref_mut() {
@@ -192,7 +246,7 @@ async fn run_live_sync_inner(
     let result = async {
         #[cfg(test)]
         let materialize_started = std::time::Instant::now();
-        let mut built = live_sync::materialize_generation(
+        let built = live_sync::materialize_generation(
             &dir,
             published.as_ref(),
             &answer,
@@ -212,37 +266,6 @@ async fn run_live_sync_inner(
         }
         if cancel.is_cancelled() {
             bail!("live sync cancelled");
-        }
-        if built.manifest.git_ordinal.is_some() {
-            let primary = mj_core::runtime::spawn_blocking({
-                let session_id = session_id.clone();
-                move || -> Result<String> {
-                    let session = crate::database::load_session_record(&session_id)?
-                        .context("mirror session disappeared")?;
-                    let primary = if let Some(project) = &session.project {
-                        project.bundle.primary_repo.clone()
-                    } else {
-                        let config = mj_core::config::Config::load()?;
-                        session.project_bundle(&config)
-                            .context("mirror session bundle is missing")?
-                            .primary_repo.clone()
-                    };
-                    anyhow::ensure!(!primary.is_empty(), "mirror primary repository ID is empty");
-                    Ok(primary)
-                }
-            })
-            .await;
-            match primary {
-                Ok(Ok(primary)) => built.manifest.repositories_covered = vec![primary],
-                Ok(Err(error)) => {
-                    tracing::debug!(%error, "live sync repository coverage unavailable; using primary-only coverage");
-                    built.manifest.repositories_covered.clear();
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "live sync repository coverage unavailable; using primary-only coverage");
-                    built.manifest.repositories_covered.clear();
-                }
-            }
         }
         let build_name = built
             .build_dir

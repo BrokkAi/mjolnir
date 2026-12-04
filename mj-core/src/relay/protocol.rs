@@ -87,6 +87,22 @@ pub struct SyncFile {
     pub delta: SyncFileDelta,
 }
 
+/// A daemon-owned repository location and capture policy on the worker target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRepository {
+    pub id: String,
+    pub checkout: std::path::PathBuf,
+    pub primary: bool,
+    pub origin_override: Option<String>,
+    pub cutoff: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryGitCapture {
+    pub id: String,
+    pub capture: GitCapture,
+}
+
 /// Outcome of capturing this worker's checkout. Failed captures inherit the
 /// previously published Git part; an initial owned capture must succeed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +385,7 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
 pub enum RelayRequest {
     PrepareSync {
         known: Vec<KnownFile>,
+        repositories: Vec<SyncRepository>,
     },
     ReadSyncRange {
         prepare_id: String,
@@ -1250,7 +1267,7 @@ pub enum RelayResponsePayload {
         prepare_id: String,
         files: Vec<SyncFile>,
         worker_fields_ordinal: u64,
-        git: GitCapture,
+        git: Vec<RepositoryGitCapture>,
     },
     SyncRange {
         data: String,
@@ -1677,7 +1694,16 @@ mod project_memory_wire_tests {
     fn live_sync_protocol_requires_new_worker() {
         use super::*;
         for request in [
-            RelayRequest::PrepareSync { known: vec![] },
+            RelayRequest::PrepareSync {
+                known: vec![],
+                repositories: vec![SyncRepository {
+                    id: "secondary".into(),
+                    checkout: "/workspace/secondary".into(),
+                    primary: false,
+                    origin_override: Some("https://example.test/repo".into()),
+                    cutoff: Some(vec!["abc".into()]),
+                }],
+            },
             RelayRequest::ReadSyncRange {
                 prepare_id: "p".into(),
                 file: "f".into(),
@@ -1700,6 +1726,32 @@ mod project_memory_wire_tests {
                 request
             );
         }
+    }
+
+    #[test]
+    fn multi_repo_live_protocol_response_roundtrip() {
+        let answer = RelayResponsePayload::SyncPrepared {
+            prepare_id: "p".into(),
+            files: vec![],
+            worker_fields_ordinal: 7,
+            git: vec![
+                RepositoryGitCapture {
+                    id: "a".into(),
+                    capture: GitCapture::Captured,
+                },
+                RepositoryGitCapture {
+                    id: "b".into(),
+                    capture: GitCapture::Failed {
+                        error: "failure".into(),
+                    },
+                },
+            ],
+        };
+        let encoded = serde_json::to_vec(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<RelayResponsePayload>(&encoded).unwrap(),
+            answer
+        );
     }
 
     use super::*;

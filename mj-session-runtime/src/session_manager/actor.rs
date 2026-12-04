@@ -487,6 +487,7 @@ async fn run_session_actor_inner(
             &mut memory_pending,
         );
         let idle_before_live = memory_task.is_none();
+        let repository_provider = updates.sync_repositories.get().cloned();
         schedule_live_sync(
             (
                 &target,
@@ -497,8 +498,32 @@ async fn run_session_actor_inner(
             &mut memory_cancel,
             &mut live_pending,
             &live_last_error,
-            |target, guard, trigger, cancel| async move {
-                super::live_sync_run::run_live_sync(&target, &guard, trigger.into(), cancel).await
+            move |target, guard, trigger, cancel| async move {
+                let id = target.session_id.clone();
+                let repositories = match repository_provider {
+                    Some(provider) => {
+                        match mj_core::runtime::spawn_blocking(move || provider(&id)).await {
+                            Ok(Ok(repositories)) => repositories,
+                            Ok(Err(error)) => {
+                                tracing::debug!(%error, "could not resolve live sync repositories");
+                                Vec::new()
+                            }
+                            Err(error) => {
+                                tracing::debug!(%error, "live sync repository provider failed");
+                                Vec::new()
+                            }
+                        }
+                    }
+                    None => Vec::new(),
+                };
+                super::live_sync_run::run_live_sync(
+                    &target,
+                    &guard,
+                    trigger.into(),
+                    cancel,
+                    repositories,
+                )
+                .await
             },
         );
         if idle_before_live && memory_task.is_some() {

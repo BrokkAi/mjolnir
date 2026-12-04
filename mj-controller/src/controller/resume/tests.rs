@@ -50,13 +50,13 @@ const ANTIGRAVITY_PRIOR_TRANSCRIPT: &str = r#"{"type":"USER_INPUT","status":"DON
 "#;
 
 #[test]
-fn mirror_restore_selects_newest_complete_source() {
+fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     const CHILD: &str = "MJ_MIRROR_SELECT_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let dir = tempfile::tempdir().unwrap();
         let name = test_name(
             module_path!(),
-            "mirror_restore_selects_newest_complete_source",
+            "multi_repo_live_mirror_restore_selects_newest_complete_source",
         );
         IsolatedTest::new(name)
             .env(CHILD, "1")
@@ -80,10 +80,12 @@ fn mirror_restore_selects_newest_complete_source() {
     let mut manifest = mj_checkpoint::mirror::Manifest {
         files: Vec::new(),
         repositories_covered: vec!["project".into(), "second".into()],
+        primary_repository: None,
         worker_fields_ordinal: 0,
         trigger: "test".into(),
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
+        git_ordinals: Default::default(),
         git_notices: Vec::new(),
     };
     crate::database::publish_generation(
@@ -94,6 +96,24 @@ fn mirror_restore_selects_newest_complete_source() {
         &serde_json::to_string(&manifest).unwrap(),
     )
     .unwrap();
+    let generation = crate::database::load_published_generation(&session.id)
+        .unwrap()
+        .unwrap();
+    let missing = mirror_missing_repositories(&session, &config, &generation).unwrap();
+    assert!(missing.is_empty());
+    assert!(mirror_missing_repositories_notice(&missing).is_none());
+    let mut raw_session = session.clone();
+    raw_session.project_directory = Some("/project".into());
+    let mut raw_config = config.clone();
+    let raw_bundle = raw_config.bundles.get_mut(&session.bundle_id).unwrap();
+    raw_bundle.primary_repo = "renamed-primary".into();
+    raw_bundle.repositories[0].id = "renamed-primary".into();
+    assert!(
+        mirror_missing_repositories(&raw_session, &raw_config, &generation)
+            .unwrap()
+            .is_empty()
+    );
+
     session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
         archive_path: "archive".into(),
         sha256: "a".repeat(64),

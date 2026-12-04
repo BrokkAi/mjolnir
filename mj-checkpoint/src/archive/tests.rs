@@ -4769,6 +4769,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
     };
     let mut mirror = Manifest {
         repositories_covered: Vec::new(),
+        primary_repository: None,
         files: vec![
             file("native/log", "log", SyncType::AppendLog, log.len() as u64),
             file(
@@ -4782,6 +4783,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
         trigger: "test".into(),
         git: GitCapture::Borrowed,
         git_ordinal: None,
+        git_ordinals: Default::default(),
         git_notices: vec![],
     };
     mirror.files[0].chunk_hashes = vec![mj_core::hex::lower_hex(Sha256::digest(&log))];
@@ -4842,7 +4844,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
         source.session,
         source.target,
         source.bundle,
-        None,
+        Vec::new(),
         root.path(),
     )
     .unwrap();

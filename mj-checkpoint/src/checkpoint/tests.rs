@@ -6283,11 +6283,13 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
     );
     let manifest = Manifest {
         repositories_covered: Vec::new(),
+        primary_repository: None,
         files,
         worker_fields_ordinal: 0,
         trigger: "test".into(),
         git: GitCapture::Captured,
         git_ordinal: None,
+        git_ordinals: Default::default(),
         git_notices: vec![],
     };
     let archive = synthesize_mirror_archive(
@@ -6297,7 +6299,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         spec.session,
         spec.target,
         spec.bundle,
-        Some(repository),
+        vec![repository],
         temp.path(),
     )
     .unwrap();
@@ -6338,7 +6340,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
 
 #[test]
 fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
-    use crate::mirror::{Manifest, ManifestFile, synthesize_mirror_archive_repositories};
+    use crate::mirror::{Manifest, ManifestFile, synthesize_mirror_archive};
     use mj_core::relay::{GitCapture, SyncType};
     use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir().unwrap();
@@ -6463,14 +6465,16 @@ fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
     );
     let manifest = Manifest {
         repositories_covered: vec![repository.id.clone(), "second".into()],
+        primary_repository: None,
         files,
         worker_fields_ordinal: 0,
         trigger: "test".into(),
         git: GitCapture::Captured,
         git_ordinal: None,
+        git_ordinals: Default::default(),
         git_notices: vec![],
     };
-    let archive = synthesize_mirror_archive_repositories(
+    let archive = synthesize_mirror_archive(
         &mirror_dir,
         &manifest,
         spec.canonical_session,

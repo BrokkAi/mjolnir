@@ -7,6 +7,7 @@ pub struct SessionManagerControl {
     pub harness_failure: Arc<std::sync::OnceLock<HarnessFailureHandler>>,
     pub guardian_stage1: Arc<std::sync::OnceLock<Arc<dyn GuardianStage1>>>,
     pub guardian_stats: Arc<std::sync::OnceLock<GuardianStatsRecorder>>,
+    pub sync_repositories: Arc<std::sync::OnceLock<SyncRepositoryProvider>>,
     pub model_policies: watch::Sender<BTreeMap<String, SessionModelPolicy>>,
     pub session_cpu: watch::Receiver<SessionCpuTable>,
     pub commands: mpsc::Sender<ManagerCommand>,
@@ -78,6 +79,13 @@ impl SessionManagerControl {
             .project_memory_sync_slot(session_id)
             .checkpoint()
             .await)
+    }
+
+    pub fn install_sync_repository_provider(&self, provider: SyncRepositoryProvider) {
+        assert!(
+            self.sync_repositories.set(provider).is_ok(),
+            "sync repository provider installed once"
+        );
     }
 
     pub fn install_guardian_stats_recorder(&self, recorder: GuardianStatsRecorder) {

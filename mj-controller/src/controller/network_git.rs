@@ -2304,6 +2304,11 @@ mod tests {
         config
             .bundles
             .insert("project".into(), local_bundle(Path::new("/unused")));
+        let bundle = config.bundles.get_mut("project").unwrap();
+        let mut second = bundle.repositories[0].clone();
+        second.id = "second".into();
+        second.destination = "second".into();
+        bundle.repositories.push(second);
         let mut session = super::super::test_support::checkpoint_test_session(EXACT_SESSION);
         session.target = Some(Box::new(mj_core::state::TargetLocator::LocalDocker {
             container_id: "hel-session".into(),
@@ -2374,7 +2379,31 @@ mod tests {
             let layout = controller
                 .session_export_layout(session_id, &ProcessExecutor)
                 .unwrap();
-            assert_eq!(layout.repositories.len(), 1);
+            assert_eq!(layout.repositories.len(), 2);
+            if session_id == EXACT_SESSION {
+                let live = controller
+                    .live_sync_repositories(session_id, &ProcessExecutor)
+                    .unwrap();
+                assert_eq!(live.len(), 2);
+                assert_eq!(live[0].id, "project");
+                assert!(live[0].primary);
+                assert_eq!(
+                    live[0].cutoff,
+                    selection
+                        .no_later_history
+                        .then(|| vec![selection.commit.clone()])
+                );
+                assert_eq!(live[1].id, "second");
+                assert!(!live[1].primary);
+                assert!(live[1].cutoff.is_none());
+                assert_eq!(
+                    live[1].checkout,
+                    mj_core::target_path::join(
+                        Path::new(&layout.workspace_root),
+                        Path::new("second")
+                    )
+                );
+            }
             layout.repositories[0].origin_override.clone()
         };
         let source = "https://github.com/example/project.git";

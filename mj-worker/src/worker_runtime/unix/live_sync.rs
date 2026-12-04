@@ -1,7 +1,10 @@
 use super::*;
 use base64::Engine as _;
 use mj_core::archive::{NativeArtifact, NativeArtifactData, archive_path_text};
-use mj_core::relay::{GitCapture, KnownFile, SyncFile, SyncType, SyncWorkerFields};
+use mj_core::relay::{
+    GitCapture, KnownFile, RepositoryGitCapture, SyncFile, SyncRepository, SyncType,
+    SyncWorkerFields,
+};
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,6 +30,7 @@ impl Drop for PreparedSync {
 pub(super) fn prepare(
     root: &Path,
     known: Vec<KnownFile>,
+    repositories: Vec<SyncRepository>,
     fields: SyncWorkerFields,
     native_id: Option<String>,
     permit: tokio::sync::OwnedMutexGuard<()>,
@@ -119,67 +123,106 @@ pub(super) fn prepare(
             )?;
         }
     }
-    let git = if launch.is_managed_subagent() {
-        GitCapture::Borrowed
+    let repositories = if repositories.is_empty() {
+        vec![SyncRepository {
+            id: String::new(),
+            checkout: launch.cwd.clone(),
+            primary: true,
+            origin_override: None,
+            cutoff: None,
+        }]
     } else {
-        let pack = prepared.directory.join("capture.pack");
-        match mj_checkpoint::snapshot::checkout_location(
-            &mj_checkpoint::archive::SystemGit,
-            &launch.cwd,
-        )
-        .and_then(|(checkout, subdirectory)| {
-            let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        repositories
+    };
+    let mut git = Vec::new();
+    for repository in repositories {
+        let id = repository.id;
+        anyhow::ensure!(
+            id.is_empty()
+                || (Path::new(&id).components().count() == 1
+                    && matches!(
+                        Path::new(&id).components().next(),
+                        Some(std::path::Component::Normal(_))
+                    )),
+            "invalid repository id"
+        );
+        let prefix = if id.is_empty() {
+            "git".to_owned()
+        } else {
+            format!("git/{id}")
+        };
+        let capture = if launch.is_managed_subagent() {
+            GitCapture::Borrowed
+        } else {
+            let base = prepared.directory.join(format!("capture-{}", git.len()));
+            let checkout_path =
+                if repository.primary && launch.cwd.starts_with(&repository.checkout) {
+                    &launch.cwd
+                } else {
+                    &repository.checkout
+                };
+            let pack = base.with_extension("pack");
+            match mj_checkpoint::snapshot::checkout_location(
                 &mj_checkpoint::archive::SystemGit,
-                &checkout,
-                &pack,
-                None,
-                Some(&launch.session_id),
-            )?;
-            Ok((snapshot, subdirectory))
-        }) {
-            Ok((snapshot, subdirectory)) => {
-                let metadata = prepared.directory.join("capture.json");
-                std::fs::write(&metadata, serde_json::to_vec(&snapshot.metadata)?)?;
-                add_file(
-                    &mut prepared,
-                    &mut files,
-                    &known,
-                    "git/metadata.json".into(),
-                    &metadata,
-                    SyncType::WholeFile,
-                )?;
-                let checkout = prepared.directory.join("checkout.json");
-                std::fs::write(
-                    &checkout,
-                    serde_json::to_vec(&serde_json::json!({
-                        "checkout_subdirectory": subdirectory,
-                    }))?,
-                )?;
-                add_file(
-                    &mut prepared,
-                    &mut files,
-                    &known,
-                    "git/checkout.json".into(),
-                    &checkout,
-                    SyncType::WholeFile,
-                )?;
-                if let Some(pack) = snapshot.pack {
+                checkout_path,
+            )
+            .and_then(|(checkout, subdirectory)| {
+                let snapshot =
+                    mj_checkpoint::snapshot::capture_live_workspace_snapshot_with_cutoff(
+                        &mj_checkpoint::archive::SystemGit,
+                        &checkout,
+                        &pack,
+                        repository.origin_override,
+                        Some(&launch.session_id),
+                        repository.cutoff,
+                    )?;
+                Ok((snapshot, subdirectory))
+            }) {
+                Ok((snapshot, subdirectory)) => {
+                    let metadata = base.with_extension("json");
+                    std::fs::write(&metadata, serde_json::to_vec(&snapshot.metadata)?)?;
                     add_file(
                         &mut prepared,
                         &mut files,
                         &known,
-                        "git/pack".into(),
-                        &pack,
+                        format!("{prefix}/metadata.json"),
+                        &metadata,
                         SyncType::WholeFile,
                     )?;
+                    let checkout = base.with_extension("checkout.json");
+                    std::fs::write(
+                        &checkout,
+                        serde_json::to_vec(
+                            &serde_json::json!({"checkout_subdirectory": subdirectory}),
+                        )?,
+                    )?;
+                    add_file(
+                        &mut prepared,
+                        &mut files,
+                        &known,
+                        format!("{prefix}/checkout.json"),
+                        &checkout,
+                        SyncType::WholeFile,
+                    )?;
+                    if let Some(pack) = snapshot.pack {
+                        add_file(
+                            &mut prepared,
+                            &mut files,
+                            &known,
+                            format!("{prefix}/pack"),
+                            &pack,
+                            SyncType::WholeFile,
+                        )?;
+                    }
+                    GitCapture::Captured
                 }
-                GitCapture::Captured
+                Err(error) => GitCapture::Failed {
+                    error: format!("{error:#}"),
+                },
             }
-            Err(error) => GitCapture::Failed {
-                error: format!("{error:#}"),
-            },
-        }
-    };
+        };
+        git.push(RepositoryGitCapture { id, capture });
+    }
     Ok((
         prepared,
         RelayResponsePayload::SyncPrepared {
@@ -307,7 +350,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_sync_worker_prepare_read_release_real_files() {
+    async fn multi_repo_live_sync_worker_prepare_read_release_real_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("worker");
         let home = temp.path().join("home");
@@ -327,6 +370,41 @@ mod tests {
         git(&repo, &["add", "file"]);
         git(&repo, &["commit", "-m", "initial"]);
         git(&repo, &["push", "origin", "main"]);
+        let second_repo = temp.path().join("second-repo");
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "--branch",
+                "main",
+                origin.to_str().unwrap(),
+                second_repo.to_str().unwrap(),
+            ],
+        );
+        git(&second_repo, &["config", "user.email", "test@example.org"]);
+        git(&second_repo, &["config", "user.name", "Test"]);
+        std::fs::write(second_repo.join("second"), "new work").unwrap();
+        git(&second_repo, &["add", "second"]);
+        git(&second_repo, &["commit", "-m", "second"]);
+        std::fs::write(repo.join("committed"), "new work").unwrap();
+        git(&repo, &["add", "committed"]);
+        git(&repo, &["commit", "-m", "primary"]);
+        let repositories = vec![
+            SyncRepository {
+                id: "primary".into(),
+                checkout: repo.clone(),
+                primary: true,
+                origin_override: None,
+                cutoff: None,
+            },
+            SyncRepository {
+                id: "second".into(),
+                checkout: second_repo,
+                primary: false,
+                origin_override: None,
+                cutoff: None,
+            },
+        ];
         let subdirectory = repo.join("nested");
         std::fs::create_dir_all(&subdirectory).unwrap();
         std::fs::write(repo.join("file"), "edited outside nested cwd").unwrap();
@@ -354,6 +432,7 @@ mod tests {
         let (first, reply) = prepare(
             &root,
             vec![],
+            repositories.clone(),
             fields.clone(),
             Some(id.into()),
             lock.clone().lock_owned().await,
@@ -369,14 +448,24 @@ mod tests {
             panic!()
         };
         assert_eq!(worker_fields_ordinal, ordinal);
-        assert!(matches!(git, GitCapture::Captured));
-        let checkout: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&first.paths["git/checkout.json"]).unwrap())
-                .unwrap();
+        assert!(
+            git.iter()
+                .all(|capture| matches!(capture.capture, GitCapture::Captured))
+        );
+        for id in ["primary", "second"] {
+            for name in ["metadata.json", "checkout.json", "pack"] {
+                assert!(first.paths.contains_key(&format!("git/{id}/{name}")));
+            }
+        }
+        let checkout: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&first.paths["git/primary/checkout.json"]).unwrap(),
+        )
+        .unwrap();
         assert_eq!(checkout["checkout_subdirectory"], "nested");
-        let metadata: mj_core::archive::WorkspaceSnapshotMetadata =
-            serde_json::from_slice(&std::fs::read(&first.paths["git/metadata.json"]).unwrap())
-                .unwrap();
+        let metadata: mj_core::archive::WorkspaceSnapshotMetadata = serde_json::from_slice(
+            &std::fs::read(&first.paths["git/primary/metadata.json"]).unwrap(),
+        )
+        .unwrap();
         let state = metadata.working_state.expect("the root edit is captured");
         let output = std::process::Command::new("git")
             .current_dir(&repo)
@@ -482,6 +571,7 @@ mod tests {
         let (second, reply) = prepare(
             &root,
             vec![known],
+            vec![],
             fields.clone(),
             Some(id.into()),
             lock.clone().lock_owned().await,
@@ -530,6 +620,7 @@ mod tests {
         let (third, reply) = prepare(
             &root,
             vec![],
+            vec![],
             fields,
             Some(id.into()),
             lock.lock_owned().await,
@@ -537,10 +628,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             reply,
-            RelayResponsePayload::SyncPrepared {
-                git: GitCapture::Borrowed,
-                ..
-            }
+            RelayResponsePayload::SyncPrepared { ref git, .. } if matches!(git[0].capture, GitCapture::Borrowed)
         ));
         drop(third);
         let stale = root.join("sync-staging/stale/file");
@@ -558,7 +646,10 @@ mod tests {
         };
         let reply = super::super::live_sync_response(
             &relay,
-            envelope(RelayRequest::PrepareSync { known: vec![] }),
+            envelope(RelayRequest::PrepareSync {
+                known: vec![],
+                repositories: vec![],
+            }),
             &mut active,
         )
         .await;
@@ -570,7 +661,10 @@ mod tests {
         };
         let rejected = super::super::live_sync_response(
             &relay,
-            envelope(RelayRequest::PrepareSync { known: vec![] }),
+            envelope(RelayRequest::PrepareSync {
+                known: vec![],
+                repositories: vec![],
+            }),
             &mut other,
         )
         .await;

@@ -19,7 +19,10 @@ pub(super) async fn live_sync_response(
         body
     } else {
         let result = match envelope.request {
-            RelayRequest::PrepareSync { known } => match relay.live_sync.clone().try_lock_owned() {
+            RelayRequest::PrepareSync {
+                known,
+                repositories,
+            } => match relay.live_sync.clone().try_lock_owned() {
                 Err(_) => Err(anyhow::anyhow!("a live sync is already prepared")),
                 Ok(permit) => {
                     let capture = {
@@ -36,7 +39,14 @@ pub(super) async fn live_sync_response(
                         Err(error) => Err(error),
                         Ok((root, native_id, fields)) => {
                             match mj_core::runtime::spawn_blocking(move || {
-                                super::live_sync::prepare(&root, known, fields, native_id, permit)
+                                super::live_sync::prepare(
+                                    &root,
+                                    known,
+                                    repositories,
+                                    fields,
+                                    native_id,
+                                    permit,
+                                )
                             })
                             .await
                             {

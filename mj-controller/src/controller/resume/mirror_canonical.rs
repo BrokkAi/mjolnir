@@ -347,6 +347,7 @@ mod tests {
             std::fs::write(dir.path().join("fields.json"), &bytes).unwrap();
             let manifest = mj_checkpoint::mirror::Manifest {
                 repositories_covered: Vec::new(),
+                primary_repository: None,
                 files: vec![mj_checkpoint::mirror::ManifestFile {
                     path: "fields.json".into(),
                     sync_type: mj_core::relay::SyncType::WholeFile,
@@ -364,6 +365,7 @@ mod tests {
                 trigger: "test".into(),
                 git: mj_core::relay::GitCapture::Borrowed,
                 git_ordinal: None,
+                git_ordinals: Default::default(),
                 git_notices: vec![],
             };
             let result = prepare_mirror_canonical(id, dir.path(), &manifest).unwrap();

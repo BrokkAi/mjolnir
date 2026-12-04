@@ -7060,13 +7060,13 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
+async fn multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
     const CHILD: &str = "MJ_TEST_LIVE_SYNC_REAL_WORKER";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
         crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
             module_path!(),
-            "live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
+            "multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
         ))
         .env(CHILD, "1")
         .env("MJ_INSTANCE", "live-sync-real-worker")
@@ -7107,6 +7107,18 @@ async fn live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() 
     git(&repo, &["add", "file"]);
     git(&repo, &["commit", "-m", "initial"]);
     git(&repo, &["push", "origin", "main"]);
+    let second_repo = temp.path().join("second-repo");
+    git(
+        temp.path(),
+        &[
+            "clone",
+            "--branch",
+            "main",
+            origin.to_str().unwrap(),
+            second_repo.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(second_repo.join("file"), b"second tracked edit").unwrap();
     // Keep the delta incompressible so this exercises more than one pipe buffer.
     let mut random = 0x1234_5678_u32;
     let bytes: Vec<u8> = (0..128 * 1024)
@@ -7179,6 +7191,22 @@ while True:
         &guard,
         "test".into(),
         tokio_util::sync::CancellationToken::new(),
+        vec![
+            mj_core::relay::SyncRepository {
+                id: "primary".into(),
+                checkout: repo.clone(),
+                primary: true,
+                origin_override: None,
+                cutoff: None,
+            },
+            mj_core::relay::SyncRepository {
+                id: "second".into(),
+                checkout: second_repo,
+                primary: false,
+                origin_override: None,
+                cutoff: None,
+            },
+        ],
     )
     .await
     .unwrap();
@@ -7188,21 +7216,52 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
     assert!(manifest.files.iter().any(|file| file.path == "fields.json"));
+    assert_eq!(manifest.repositories_covered, vec!["primary", "second"]);
+    for id in ["primary", "second"] {
+        for name in ["metadata.json", "checkout.json", "pack"] {
+            assert!(
+                manifest
+                    .files
+                    .iter()
+                    .any(|file| file.path == format!("git/{id}/{name}"))
+            );
+        }
+    }
     assert!(
         manifest
             .files
             .iter()
-            .any(|file| file.path == "git/metadata.json")
+            .any(|file| file.path == "git/primary/metadata.json")
     );
     assert!(
         manifest
             .files
             .iter()
-            .any(|file| file.path == "git/pack" && file.len > 64 * 1024)
+            .any(|file| file.path == "git/primary/pack" && file.len > 64 * 1024)
     );
+    // If the daemon cannot resolve the bundle, native sync continues and the
+    // last complete multi-repository Git state remains published.
+    crate::session_manager::run_live_sync(
+        &target,
+        &guard,
+        "unresolved".into(),
+        tokio_util::sync::CancellationToken::new(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let next = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let next: mj_checkpoint::mirror::Manifest = serde_json::from_str(&next.manifest_json).unwrap();
+    assert_eq!(next.repositories_covered, manifest.repositories_covered);
+    assert_eq!(next.git_ordinals, manifest.git_ordinals);
     let mut client = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
     let RelayResponsePayload::SyncPrepared { prepare_id, .. } = client
-        .call(RelayRequest::PrepareSync { known: vec![] })
+        .call(RelayRequest::PrepareSync {
+            known: vec![],
+            repositories: vec![],
+        })
         .await
         .unwrap()
     else {
@@ -7232,7 +7291,13 @@ while True:
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let mut next = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
-            match next.call(RelayRequest::PrepareSync { known: vec![] }).await {
+            match next
+                .call(RelayRequest::PrepareSync {
+                    known: vec![],
+                    repositories: vec![],
+                })
+                .await
+            {
                 Ok(RelayResponsePayload::SyncPrepared { prepare_id, .. }) => {
                     assert!(matches!(
                         next.call(RelayRequest::ReleaseSync { prepare_id })

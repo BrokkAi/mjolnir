@@ -115,10 +115,12 @@ mod mirror_tests {
         let manifest = mj_checkpoint::mirror::Manifest {
             files,
             repositories_covered: vec!["project".into()],
+            primary_repository: None,
             worker_fields_ordinal: 0,
             trigger: "test".into(),
             git: GitCapture::Captured,
             git_ordinal: None,
+            git_ordinals: Default::default(),
             git_notices: vec![],
         };
         crate::database::publish_generation(
@@ -264,10 +266,12 @@ mod mirror_tests {
         let manifest = mj_checkpoint::mirror::Manifest {
             files: vec![file],
             repositories_covered: vec![],
+            primary_repository: None,
             worker_fields_ordinal: 0,
             trigger: "test".into(),
             git: GitCapture::Borrowed,
             git_ordinal: None,
+            git_ordinals: Default::default(),
             git_notices: vec![],
         };
         let generation = crate::database::SessionMirrorRecord {
@@ -1433,7 +1437,7 @@ impl Controller {
                     .starts_with(mj_core::relay::LIVE_SYNC_NATIVE_PREFIX)
             });
         }
-        let (primary, repository) = self.mirror_repository_template(record)?;
+        let (primary, repositories) = self.mirror_repository_templates(record, &manifest)?;
         let canonical = CanonicalSessionSnapshot {
             command_ledger: None,
             assessment_state: None,
@@ -1482,7 +1486,11 @@ impl Controller {
             session,
             target,
             bundle,
-            repository_only.then_some(repository),
+            if repository_only {
+                repositories
+            } else {
+                Vec::new()
+            },
             &layout.mirror_archive_temp_dir(),
         )
     }

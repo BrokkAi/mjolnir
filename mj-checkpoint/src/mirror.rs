@@ -13,10 +13,14 @@ pub struct Manifest {
     /// Older manifests covered only the primary repository.
     #[serde(default)]
     pub repositories_covered: Vec<String>,
+    #[serde(default)]
+    pub primary_repository: Option<String>,
     pub worker_fields_ordinal: u64,
     pub trigger: String,
     pub git: GitCapture,
     pub git_ordinal: Option<u64>,
+    #[serde(default)]
+    pub git_ordinals: std::collections::BTreeMap<String, u64>,
     pub git_notices: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,31 +214,8 @@ pub struct TransientArchive {
 }
 
 /// Synthesize the existing archive format from a published generation.
-#[allow(clippy::too_many_arguments)] // The caller owns each archive identity independently.
-pub fn synthesize_mirror_archive(
-    session_mirror_dir: &Path,
-    manifest: &Manifest,
-    canonical: mj_core::archive::CanonicalSessionSnapshot,
-    session: mj_core::archive::SessionManifest,
-    target: mj_core::archive::TargetManifest,
-    bundle: mj_core::archive::BundleManifest,
-    repository: Option<mj_core::archive::RepositoryMetadata>,
-    out_dir: &Path,
-) -> Result<TransientArchive> {
-    synthesize_mirror_archive_repositories(
-        session_mirror_dir,
-        manifest,
-        canonical,
-        session,
-        target,
-        bundle,
-        repository.into_iter().collect(),
-        out_dir,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-pub fn synthesize_mirror_archive_repositories(
+pub fn synthesize_mirror_archive(
     session_mirror_dir: &Path,
     manifest: &Manifest,
     canonical: mj_core::archive::CanonicalSessionSnapshot,
