@@ -71,8 +71,10 @@ mod mirror_tests {
         let source = temp.path().join("source");
         git(&source, &["config", "user.email", "test@example.com"]);
         git(&source, &["config", "user.name", "Test"]);
-        std::fs::write(source.join("tracked"), b"base\n").unwrap();
-        git(&source, &["add", "tracked"]);
+        std::fs::write(source.join(".gitattributes"), b"tracked -text\n")
+            .expect("write Git attributes");
+        std::fs::write(source.join("tracked"), b"base\n").expect("write tracked fixture");
+        git(&source, &["add", ".gitattributes", "tracked"]);
         git(&source, &["commit", "-m", "base"]);
         git(&source, &["push", "origin", "HEAD"]);
         std::fs::write(source.join("tracked"), b"commit\n").unwrap();

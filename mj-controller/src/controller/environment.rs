@@ -2022,10 +2022,15 @@ mod tests {
         let _writer = database::install_isolated_test_writer();
         let records = mj_core::ec2_records::ec2_records_dir();
         let operation = records.join("test-operation");
-        std::fs::create_dir_all(&operation).unwrap();
-        std::fs::write(operation.join("resources.json"), r#"{"operation":"test-operation","region":"us-east-1","instance_id":"i-test","state":"active"}"#).unwrap();
-        let config_path = records.parent().unwrap().join("config.toml");
-        std::fs::write(&config_path, format!("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = \"{}\"\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", operation.join("id_ed25519").display())).unwrap();
+        std::fs::create_dir_all(&operation).expect("create EC2 operation directory");
+        std::fs::write(operation.join("resources.json"), r#"{"operation":"test-operation","region":"us-east-1","instance_id":"i-test","state":"active"}"#).expect("write EC2 resource record");
+        let config_path = records
+            .parent()
+            .expect("EC2 records directory has a parent")
+            .join("config.toml");
+        let identity_file =
+            toml::Value::String(operation.join("id_ed25519").display().to_string()).to_string();
+        std::fs::write(&config_path, format!("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = {identity_file}\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n")).expect("write EC2 test config");
         let config = Config::load_from(&config_path).unwrap();
         let mut session = checkpoint_test_session("11111111111111111111111111111111");
         session.target_template_id = "box".into();

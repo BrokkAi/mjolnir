@@ -488,6 +488,7 @@ mod tests {
         );
         test_git(&source, &["config", "user.name", "Test"]);
         test_git(&source, &["config", "user.email", "test@example.com"]);
+        write_file(&source.join(".gitattributes"), b"* -text\n");
         write_file(&source.join("latin.txt"), b"caf\xe9\nkeep\n");
         write_file(&source.join("both.txt"), b"one\ntwo\nthree\n");
         write_file(&source.join("blob.bin"), &[0, 1, 2, 3, 255]);
