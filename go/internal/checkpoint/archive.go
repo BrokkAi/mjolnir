@@ -1566,13 +1566,48 @@ func archiveFileHeader(name string, method uint16, mode fs.FileMode) *zip.FileHe
 	return header
 }
 
+// manifestTooLargeMessage explains an oversized manifest: its size against
+// the limit, how many payloads it lists, and the directory most of them sit
+// in, which is where the files that made it too large come from.
+func manifestTooLargeMessage(manifestBytes uint64, payloads []core.PayloadDescriptor) string {
+	message := fmt.Sprintf("the recovery copy lists %d files, so its manifest (%s) exceeds the %s limit",
+		len(payloads), core.FormatResourceBytes(manifestBytes), core.FormatResourceBytes(maxManifestBytes))
+	// Archive paths are `/`-separated. The deepest directory holding at least
+	// half of the payloads names the source without listing every subfolder.
+	counts := map[string]int{}
+	for _, payload := range payloads {
+		for index := 0; index < len(payload.Path); index++ {
+			if payload.Path[index] == '/' {
+				counts[payload.Path[:index]]++
+			}
+		}
+	}
+	// Rust's max_by_key over a BTreeMap keeps the last of equally deep
+	// directories in sorted order.
+	dominant, dominantCount, dominantDepth, found := "", 0, 0, false
+	for _, directory := range slices.Sorted(maps.Keys(counts)) {
+		count := counts[directory]
+		if count*2 < len(payloads) {
+			continue
+		}
+		depth := strings.Count(directory, "/")
+		if !found || depth >= dominantDepth {
+			dominant, dominantCount, dominantDepth, found = directory, count, depth, true
+		}
+	}
+	if found {
+		message += fmt.Sprintf("; %d of them are under %s", dominantCount, dominant)
+	}
+	return message
+}
+
 func writeZip(output *os.File, spoolParent string, manifest *core.ArchiveManifest, payloads []pendingPayload) error {
 	manifestBytes, err := archiveSerdeJSONPretty(manifest)
 	if err != nil {
 		return fmt.Errorf("serialize archive manifest: %w", err)
 	}
 	if uint64(len(manifestBytes)) > maxManifestBytes {
-		return errors.New("archive manifest is too large")
+		return errors.New(manifestTooLargeMessage(uint64(len(manifestBytes)), manifest.Payloads))
 	}
 	writer := newArchiveZipWriter(output)
 	if err := writeStreamEntry(writer, manifestPath, 0o600, zip.Deflate, uint64(len(manifestBytes)),
