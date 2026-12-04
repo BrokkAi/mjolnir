@@ -950,11 +950,20 @@ impl Controller {
             {
                 let primary = manifest.primary_repository.as_deref().unwrap_or("");
                 if manifest.history_only {
-                    let conversion = super::worktree::plan_raw_history_only_mirror(
-                        session,
-                        &self.config,
-                        executor,
-                    )?;
+                    let conversion = if plan == ResumePlan::NeedsDaemonDecision {
+                        super::worktree::plan_raw_history_only_mirror(
+                            session,
+                            &self.config,
+                            executor,
+                        )?
+                    } else {
+                        super::worktree::plan_raw_to_workspace_for_session(
+                            session,
+                            &checkout,
+                            &self.config,
+                            executor,
+                        )?
+                    };
                     let workspace = match session.container_workspace.clone() {
                         Some(workspace) => workspace,
                         None => mj_core::targets::new_container_workspace(&session.id)?,
@@ -3202,6 +3211,7 @@ impl Controller {
         } else {
             None
         };
+        let mut history_conversion = None;
         let mut transient_archive = None;
         let mut mirror_mailbox = None;
         let verified_archive = if let Some(snapshot) = move_operation
@@ -3269,7 +3279,14 @@ impl Controller {
                 RestoreSource::Mirror(generation) => {
                     let converting_raw = matches!(self.state.checkout(session_id)?.effective(), mj_core::state::Checkout::Attached { .. })
                         && self.config.targets.get(target_id).is_some_and(|target| !mj_core::config::is_bare_project_target(target));
-                    let prepared = self.prepare_mirror_archive(&previous, &selection, converting_raw, &sync_exclusion)?;
+                    if converting_raw && selection.mirror.as_ref().is_some_and(|mirror| mirror.manifest().history_only) {
+                        history_conversion = Some(if loss.is_some() {
+                            super::worktree::plan_raw_history_only_mirror(&previous, &self.config, executor)?
+                        } else {
+                            super::worktree::plan_raw_to_workspace_for_session(&previous, &self.state.checkout(session_id)?, &self.config, executor)?
+                        });
+                    }
+                    let prepared = self.prepare_mirror_archive(&previous, &selection, converting_raw, history_conversion.as_ref().map(|conversion| &conversion.source), &sync_exclusion)?;
                     let metadata = mj_core::state::CheckpointMetadata { archive_path: prepared.archive.path.clone(), sha256: prepared.archive.sha256.clone(), created_at: generation.published_at.clone(), event_frontier: prepared.frontier };
                     let verified = verify_resume_checkpoint(session_id, &metadata)?;
                     mirror_mailbox = Some((prepared.mailbox, prepared.worker_fields_ordinal));
@@ -3435,7 +3452,7 @@ impl Controller {
             ResumePlan::NeedsDaemonDecision => unreachable!("daemon decision resolved above"),
             ResumePlan::RawToWorkspace => Some(ResumeConversion::RawToWorkspace(Box::new(
                 if marked_history_only {
-                    super::worktree::plan_raw_history_only_mirror(&previous, &self.config, executor)
+                    history_conversion.clone().context("missing history-only conversion plan")
                 } else if origin_delta || lost_raw_history_only {
                     plan_raw_to_workspace_from_origin_delta(
                         &previous,

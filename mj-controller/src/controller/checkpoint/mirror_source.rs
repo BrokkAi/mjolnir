@@ -108,6 +108,7 @@ impl Controller {
         record: &SessionRecord,
         selection: &crate::controller::resume::RestoreSelection,
         converting_raw: bool,
+        conversion_source: Option<&mj_core::remote_git::NetworkGitSource>,
         _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<PreparedMirrorArchive> {
         let crate::controller::resume::RestoreSource::Mirror(generation) = &selection.source else {
@@ -129,6 +130,14 @@ impl Controller {
             )?;
         let (primary, mut repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
+        if let Some(source) = conversion_source
+            && let Some(template) = repositories
+                .iter_mut()
+                .find(|template| template.id == primary)
+        {
+            template.origin = source.fetch_url.clone();
+            template.push_urls = source.push_urls.clone();
+        }
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
             title: record.title.clone(),

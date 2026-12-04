@@ -553,6 +553,37 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         mirror_missing_repositories_notice(&selected.missing_repositories).as_deref(),
         Some("The mirror did not restore these repositories: second.")
     );
+    let bundle = config.bundles[&session.bundle_id].clone();
+    session.project = Some(Arc::new(mj_core::repository::ProjectBundleSnapshot {
+        bundle,
+        identities: Default::default(),
+        network_sources: ["project", "second"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    mj_core::remote_git::NetworkGitSource {
+                        fetch_url: format!("https://example.com/{id}.git"),
+                        push_urls: vec![],
+                    },
+                )
+            })
+            .collect(),
+        plain_directories: Default::default(),
+    }));
+    manifest.history_only = true;
+    let (_, templates) = controller
+        .mirror_repository_templates(&session, &manifest, &[])
+        .unwrap();
+    assert_eq!(templates.len(), 2);
+    for template in templates {
+        assert!(template.review_refs_metadata_only);
+        assert_eq!(
+            template.origin,
+            format!("https://example.com/{}.git", template.id)
+        );
+    }
+    session.project = None;
     config.bundles.clear();
     let unknown = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
     assert!(matches!(unknown.source, RestoreSource::Mirror(_)));
@@ -1317,6 +1348,10 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 .unwrap()
                 .is_empty()
             );
+            let conversion_source = mj_core::remote_git::NetworkGitSource {
+                fetch_url: "https://example.com/current.git".into(),
+                push_urls: vec!["https://example.com/push.git".into()],
+            };
             let prepared =
                 crate::controller::test_support::worker_test_scope_async(&session_id, async {
                     let owner = crate::worker_lifecycle::require(&session_id).unwrap();
@@ -1328,6 +1363,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                             &controller.state.sessions[&session_id],
                             &selected,
                             true,
+                            Some(&conversion_source),
                             &guard,
                         )
                         .unwrap()
@@ -1335,7 +1371,8 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 .await;
             let repository = &prepared.archive.manifest.repositories[0].metadata;
             assert!(repository.review_refs_metadata_only);
-            assert_eq!(repository.origin, FIXTURE_FETCH_URL);
+            assert_eq!(repository.origin, conversion_source.fetch_url);
+            assert_eq!(repository.push_urls, conversion_source.push_urls);
             mj_checkpoint::checkpoint::restore_single_repository_into_checkout(
                 &prepared.archive.path,
                 &fresh_checkout,
@@ -6420,7 +6457,13 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
             let slot = gate.project_memory_sync_slot(&id);
             let guard = slot.checkpoint().await;
             controller
-                .prepare_mirror_archive(&controller.state.sessions[&id], &selection, true, &guard)
+                .prepare_mirror_archive(
+                    &controller.state.sessions[&id],
+                    &selection,
+                    true,
+                    None,
+                    &guard,
+                )
                 .unwrap()
         },
     ));
