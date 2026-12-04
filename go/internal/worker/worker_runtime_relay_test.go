@@ -10366,3 +10366,52 @@ func TestTurnMemoryProtocolGatesOldPeersReportsBusyAndPagesDelivery(t *testing.T
 	client.Close()
 	runtimeRelayJoinOk(t, serverTask, "serve the project memory connection")
 }
+
+// Hard-won: 844612f9f: Busy was returned before the uploaded tree was decoded.
+func TestDeliverDecodesUploadedTreeBeforeBusyCheck(t *testing.T) {
+	directory := t.TempDir()
+	memory := runtimeRelayMemoryConfig(directory)
+	for _, path := range []string{memory.Root, memory.BaselineRoot} {
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay := runtimeRelayCell(t, filepath.Join(directory, "relay"), "test")
+	guard := relay.Lock()
+	tools := guard.ToolsInFlight()
+	guard.Unlock()
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	endpoint := newProjectMemoryEndpoint(&memory)
+	client, serverTask := projectMemorySocket(t, relay, endpoint)
+	lines := bufio.NewReader(client)
+	sequence := uint64(0)
+	data := runtimeRelayJSON(t, core.ProjectMemoryWireTreeGzip{Gzip: "invalid base64"})
+	empty := core.ProjectMemorySnapshot{Files: map[string]string{}}
+	response := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionBeginUpload{
+		Kind:       core.ProjectMemoryUploadKindDeliver{ID: "unused", Version: empty.Version()},
+		TotalBytes: uint64(len(data)),
+	})
+	started, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultUploadStarted)
+	if !ok {
+		t.Fatalf("unexpected upload response: %#v", response.Body)
+	}
+	response = nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionAppendUpload{
+		TransferID: started.TransferID,
+		Offset:     0,
+		Chunk:      base64.StdEncoding.EncodeToString(data),
+	})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("the upload page failed: %#v", response.Body)
+	}
+	response = nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionCommitUpload{TransferID: started.TransferID})
+	if _, ok := response.Body.(core.RelayResponseBodyError); !ok {
+		t.Fatalf("an undecodable delivery was not refused: %#v", response.Body)
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serverTask, "serve the project memory connection")
+}

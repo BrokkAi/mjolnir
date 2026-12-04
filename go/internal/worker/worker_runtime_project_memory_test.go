@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -100,7 +101,7 @@ func memoryRecordCommit(t *testing.T, canonical string, base *core.ProjectMemory
 func memoryRecordApply(t *testing.T, memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot) core.ProjectMemoryDeliveryOutcome {
 	t.Helper()
 	version := tree.Version()
-	return memoryRecordMust(t, projectMemoryDeliver(memory, id, tree, version))
+	return memoryRecordMust(t, projectMemoryDeliver(memory, id, tree, version, &core.ToolsInFlight{}))
 }
 
 func memoryRecordSnapshotOf(t *testing.T, root string) core.ProjectMemorySnapshot {
@@ -284,6 +285,174 @@ func TestFailedIncomingRenderIsRetriedBeforeSnapshot(t *testing.T) {
 	retried := memoryRecordHandout(t, &memory, canonical)
 	if !maps.Equal(retried.base.Files, tree.Files) || !maps.Equal(retried.tree.Files, tree.Files) {
 		t.Fatalf("handout = %v / %v, want %v", retried.base.Files, retried.tree.Files, tree.Files)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got != nil {
+		t.Fatalf("incoming = %v", got)
+	}
+}
+
+// Hard-won: 844612f9f: retrying a failed delivery overwrote subsequent agent edits.
+func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "remaining.md"), "local old")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "remove.md"), "remove old")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "to-directory"), "old file")
+	if err := os.Mkdir(filepath.Join(memory.Root, "to-file"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(memory.Root, "to-file/note.md"), "old child")
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/note.md"] = "remote note"
+	incoming.Files["/remaining.md"] = "remote remaining"
+	incoming.Files["/foreign.md"] = "foreign addition"
+	delete(incoming.Files, "/remove.md")
+	delete(incoming.Files, "/to-directory")
+	incoming.Files["/to-directory/note.md"] = "new child"
+	delete(incoming.Files, "/to-file/note.md")
+	incoming.Files["/to-file"] = "new file"
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "session", &incoming, &handout.id)); got != core.SwapOutcomeSwapped {
+		t.Fatalf("commit outcome = %v", got)
+	}
+	tools := &core.ToolsInFlight{}
+	_, failed := projectMemoryDeliverWithRender(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), tools,
+		func(root string, _ core.PreparedMemoryTree) error {
+			if err := os.WriteFile(filepath.Join(root, "note.md"), []byte("remote note"), 0o644); err != nil {
+				return err
+			}
+			for _, name := range []string{"remaining.md", "remove.md", "to-directory", "to-file/note.md"} {
+				if err := os.Remove(filepath.Join(root, name)); err != nil {
+					return err
+				}
+			}
+			return errors.New("render failed after partial application")
+		})
+	if failed == nil {
+		t.Fatal("the failing render reported success")
+	}
+	pending := memoryRecordMust(t, loadMemoryRecord(&memory))
+	if pending.Incoming == nil || !maps.Equal(pending.Incoming.Files, incoming.Files) {
+		t.Fatalf("pending incoming = %v", pending.Incoming)
+	}
+	if pending.Handout == nil || pending.Handout.ID != handout.id {
+		t.Fatalf("pending handout = %v", pending.Handout)
+	}
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "agent edit after failure")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "agent-added.md"), "agent addition")
+
+	state = memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	var absorbed *string
+	if value, ok := state.Absorbed["session"]; ok {
+		absorbed = &value
+	}
+	recovered := memoryRecordMust(t, projectMemorySnapshot(&memory, absorbed, state.Version))
+	if recovered == nil {
+		t.Fatal("the recovered replica is in sync")
+	}
+	if !maps.Equal(recovered.base.Files, incoming.Files) {
+		t.Fatalf("recovered base = %v, want %v", recovered.base.Files, incoming.Files)
+	}
+	for path, want := range map[string]string{
+		"/note.md":              "agent edit after failure",
+		"/agent-added.md":       "agent addition",
+		"/remaining.md":         "remote remaining",
+		"/foreign.md":           "foreign addition",
+		"/to-directory/note.md": "new child",
+		"/to-file":              "new file",
+	} {
+		if got, ok := recovered.tree.Files[path]; !ok || got != want {
+			t.Fatalf("recovered %s = %q, %v; want %q", path, got, ok, want)
+		}
+	}
+	if _, ok := recovered.tree.Files["/remove.md"]; ok {
+		t.Fatal("the removed document came back")
+	}
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	if record.Incoming != nil {
+		t.Fatalf("incoming = %v", record.Incoming)
+	}
+	if !maps.Equal(record.Base.Files, incoming.Files) {
+		t.Fatalf("record base = %v, want %v", record.Base.Files, incoming.Files)
+	}
+	if record.Handout == nil || !maps.Equal(record.Handout.Tree.Files, recovered.tree.Files) {
+		t.Fatalf("record handout = %v", record.Handout)
+	}
+	if got := handout.base.Files["/note.md"]; got != "initial\n" {
+		t.Fatalf("first base note = %q", got)
+	}
+}
+
+// Hard-won: 844612f9f: a failed final record save caused recovery to overwrite later edits.
+func TestRecoveryAfterRecordSaveFailurePreservesLaterAgentEdits(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/note.md"] = "delivered"
+	incoming.Files["/foreign.md"] = "foreign"
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	pendingIncoming := memoryRecordClone(incoming)
+	record.Incoming = &pendingIncoming
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.RenderMemoryTree(memory.Root, &incoming, false); err != nil {
+		t.Fatal(err)
+	}
+	// The final record save fails: the persisted record still has the
+	// handout and incoming, although rendering completed.
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "later edit")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "new.md"), "later addition")
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	snapshot := memoryRecordMust(t, projectMemorySnapshot(&memory, &handout.id, state.Version))
+	if snapshot == nil {
+		t.Fatal("the replica is in sync")
+	}
+	if !maps.Equal(snapshot.base.Files, incoming.Files) {
+		t.Fatalf("base = %v, want %v", snapshot.base.Files, incoming.Files)
+	}
+	for path, want := range map[string]string{"/note.md": "later edit", "/new.md": "later addition", "/foreign.md": "foreign"} {
+		if got := snapshot.tree.Files[path]; got != want {
+			t.Fatalf("replica %s = %q, want %q", path, got, want)
+		}
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got != nil {
+		t.Fatalf("incoming = %v", got)
+	}
+}
+
+// Hard-won: 844612f9f: Busy was checked before delivery validation and record preparation.
+func TestDeliveryValidatesBeforeReportingABusyTool(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	tools := &core.ToolsInFlight{}
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	invalid := core.ProjectMemorySnapshot{Files: map[string]string{"/invalid/": "content"}}
+	if _, err := projectMemoryDeliver(&memory, handout.id, invalid, invalid.Version(), tools); err == nil {
+		t.Fatal("an invalid tree was delivered")
+	}
+	recordPath := filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)
+	recordBytes, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, recordPath, "invalid record")
+	if _, err := projectMemoryDeliver(&memory, handout.id, memoryRecordClone(handout.tree), handout.tree.Version(), tools); err == nil {
+		t.Fatal("a delivery over an unreadable record succeeded")
+	}
+	if err := os.WriteFile(recordPath, recordBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryRecordMust(t, projectMemoryDeliver(&memory, handout.id, memoryRecordClone(handout.tree), handout.tree.Version(), tools)); got != core.ProjectMemoryDeliveryOutcomeBusy {
+		t.Fatalf("outcome = %v", got)
+	}
+	if got := memoryRecordSnapshotOf(t, memory.Root); !maps.Equal(got.Files, handout.tree.Files) {
+		t.Fatalf("replica = %v, want %v", got.Files, handout.tree.Files)
 	}
 	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got != nil {
 		t.Fatalf("incoming = %v", got)

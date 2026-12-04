@@ -90,35 +90,45 @@ func loadMemoryRecord(memory *core.ProjectMemoryLaunchConfig) (memoryRecord, err
 	}
 }
 
-func (r *memoryRecord) save(memory *core.ProjectMemoryLaunchConfig) error {
+// prepareSave writes the record to a temporary file beside it and returns
+// the file's path; persistRecord publishes it.
+func (r *memoryRecord) prepareSave(memory *core.ProjectMemoryLaunchConfig) (string, error) {
 	if err := os.MkdirAll(memory.BaselineRoot, 0o777); err != nil {
-		return err
+		return "", err
 	}
 	temporary, err := os.CreateTemp(memory.BaselineRoot, ".tmp")
 	if err != nil {
-		return err
+		return "", err
 	}
-	persisted := false
-	defer func() {
-		if !persisted {
-			temporary.Close()
-			os.Remove(temporary.Name())
-		}
-	}()
 	encoded, err := core.SerdeJSON(r)
+	if err == nil {
+		_, err = temporary.Write(encoded)
+	}
+	if closeErr := temporary.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(temporary.Name())
+		return "", err
+	}
+	return temporary.Name(), nil
+}
+
+func (r *memoryRecord) save(memory *core.ProjectMemoryLaunchConfig) error {
+	temporary, err := r.prepareSave(memory)
 	if err != nil {
 		return err
 	}
-	if _, err := temporary.Write(encoded); err != nil {
+	return persistRecord(temporary, memory)
+}
+
+// persistRecord renames a prepared record over the record file; the
+// temporary file is removed when that fails.
+func persistRecord(temporary string, memory *core.ProjectMemoryLaunchConfig) error {
+	if err := os.Rename(temporary, filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
+		os.Remove(temporary)
 		return err
 	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary.Name(), filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
-		return err
-	}
-	persisted = true
 	return nil
 }
 
@@ -127,7 +137,11 @@ func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) er
 		return nil
 	}
 	tree := core.ProjectMemorySnapshot{Files: maps.Clone(r.Incoming.Files)}
-	if err := core.RenderMemoryTree(memory.Root, &tree, false); err != nil {
+	if r.Handout == nil {
+		return errors.New("pending project-memory delivery has no handout")
+	}
+	store := core.NewProjectMemoryStore(memory.Root)
+	if err := store.FinishInterruptedDelivery(&r.Handout.Tree, &tree); err != nil {
 		return err
 	}
 	r.Base = tree
@@ -191,8 +205,19 @@ func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *str
 }
 
 // projectMemoryDeliver renders the daemon's merged tree into the replica when
-// the replica still holds the handout id named.
-func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion) (core.ProjectMemoryDeliveryOutcome, error) {
+// the replica still holds the handout id named and no tool call is in
+// flight.
+func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight) (core.ProjectMemoryDeliveryOutcome, error) {
+	return projectMemoryDeliverWithRender(memory, id, tree, version, tools, func(root string, prepared core.PreparedMemoryTree) error {
+		return prepared.Render(root, false)
+	})
+}
+
+func projectMemoryDeliverWithRender(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, render func(string, core.PreparedMemoryTree) error) (core.ProjectMemoryDeliveryOutcome, error) {
+	prepared, err := core.PrepareMemoryTree(&tree)
+	if err != nil {
+		return "", err
+	}
 	record, err := loadMemoryRecord(memory)
 	if err != nil {
 		return "", err
@@ -204,24 +229,36 @@ func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tre
 	if handout == nil || handout.ID != id {
 		return core.ProjectMemoryDeliveryOutcomeStale, nil
 	}
-	replica, err := snapshotMemoryDocuments(memory.Root)
+	handoutTree := handout.Tree
+	record.Incoming = &core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
+	pending, err := record.prepareSave(memory)
 	if err != nil {
 		return "", err
 	}
-	if !maps.Equal(replica.Files, handout.Tree.Files) {
-		record.Base = core.ProjectMemorySnapshot{Files: maps.Clone(handout.Tree.Files)}
+	if !tools.IsEmpty() {
+		os.Remove(pending)
+		return core.ProjectMemoryDeliveryOutcomeBusy, nil
+	}
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		os.Remove(pending)
+		return "", err
+	}
+	if !maps.Equal(replica.Files, handoutTree.Files) {
+		os.Remove(pending)
+		record.Base = handoutTree
 		record.BaseVersion = nil
 		record.Handout = nil
+		record.Incoming = nil
 		if err := record.save(memory); err != nil {
 			return "", err
 		}
 		return core.ProjectMemoryDeliveryOutcomeDirty, nil
 	}
-	record.Incoming = &core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
-	if err := record.save(memory); err != nil {
+	if err := persistRecord(pending, memory); err != nil {
 		return "", err
 	}
-	if err := core.RenderMemoryTree(memory.Root, &tree, false); err != nil {
+	if err := render(memory.Root, prepared); err != nil {
 		return "", err
 	}
 	record.Base = tree

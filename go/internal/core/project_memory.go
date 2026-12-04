@@ -1472,6 +1472,101 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 	return changed, nil
 }
 
+// FinishInterruptedDelivery finishes a partially applied delivery without
+// overwriting later edits.
+func (s *ProjectMemoryStore) FinishInterruptedDelivery(handout, incoming *ProjectMemorySnapshot) error {
+	if err := validateRenderableTree(handout); err != nil {
+		return err
+	}
+	if err := validateRenderableTree(incoming); err != nil {
+		return err
+	}
+	root, err := ConfinedDirOpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer func() { closeConfinedDir(root) }()
+	removed := false
+
+	// Replica-only documents differ from both absent inputs and are kept.
+	for _, path := range sortedMemoryPaths(handout.Files) {
+		previous := handout.Files[path]
+		if _, ok := incoming.Files[path]; ok {
+			continue
+		}
+		relative, err := validateVirtualPath(path)
+		if err != nil {
+			return err
+		}
+		current, err := readDocument(root, relative)
+		if err != nil {
+			return err
+		}
+		if current == nil || *current != previous {
+			continue
+		}
+		parent, name := documentLocation(relative)
+		directory, err := root.OpenDir(parent)
+		if err != nil {
+			return err
+		}
+		if directory == nil {
+			continue
+		}
+		err = directory.RemoveFile(name)
+		closeConfinedDir(directory)
+		switch {
+		case err == nil:
+			removed = true
+		case errors.Is(err, fs.ErrNotExist):
+		default:
+			return fmt.Errorf("delete recovered memory document %s: %w", path, err)
+		}
+	}
+	if root != nil {
+		if err := pruneEmptyMemoryDirectories(root, &removed); err != nil {
+			return err
+		}
+	}
+
+	for _, path := range sortedMemoryPaths(incoming.Files) {
+		content := incoming.Files[path]
+		relative, err := validateVirtualPath(path)
+		if err != nil {
+			return err
+		}
+		current, err := readDocument(root, relative)
+		if err != nil {
+			return err
+		}
+		if current != nil && *current == content {
+			continue
+		}
+		previous, inHandout := handout.Files[path]
+		if current == nil || (inHandout && *current == previous) {
+			if err := writeDocument(s.root, &root, relative, content); err != nil {
+				return fmt.Errorf("write recovered memory document %s: %w", path, err)
+			}
+		}
+	}
+	return nil
+}
+
+// readDocument reads one document below root; nil when root, its directory
+// or the document is missing.
+func readDocument(root *ConfinedDir, relative string) (*string, error) {
+	if root == nil {
+		return nil, nil
+	}
+	parent, name := documentLocation(relative)
+	directory, err := root.OpenDir(parent)
+	if err != nil || directory == nil {
+		return nil, err
+	}
+	defer closeConfinedDir(directory)
+	return directory.ReadToString(name)
+}
+
 func validateRenderableTree(tree *ProjectMemorySnapshot) error {
 	relativePaths := map[string]struct{}{}
 	for _, path := range sortedMemoryPaths(tree.Files) {
@@ -1676,13 +1771,38 @@ func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
 	return nil
 }
 
-// RenderMemoryTree materializes a tree without reading documents from the
-// destination. Existing hidden entries are left alone. Set readOnly for the
-// canonical view.
-func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) error {
+// PreparedMemoryTree is a tree whose paths have been validated before a
+// rendering decision.
+type PreparedMemoryTree struct {
+	files []preparedMemoryDocument
+}
+
+type preparedMemoryDocument struct {
+	relative string
+	content  string
+}
+
+// PrepareMemoryTree validates and resolves every document path before
+// beginning a render.
+func PrepareMemoryTree(tree *ProjectMemorySnapshot) (PreparedMemoryTree, error) {
 	if err := validateRenderableTree(tree); err != nil {
-		return err
+		return PreparedMemoryTree{}, err
 	}
+	var files []preparedMemoryDocument
+	for _, path := range sortedMemoryPaths(tree.Files) {
+		relative, err := validateVirtualPath(path)
+		if err != nil {
+			return PreparedMemoryTree{}, err
+		}
+		files = append(files, preparedMemoryDocument{relative: relative, content: tree.Files[path]})
+	}
+	return PreparedMemoryTree{files: files}, nil
+}
+
+// Render materializes the prepared tree without rereading the destination.
+// Existing hidden entries are left alone. Set readOnly for the canonical
+// view.
+func (p PreparedMemoryTree) Render(root string, readOnly bool) error {
 	directory, err := ConfinedDirOpenRoot(root)
 	if err != nil {
 		return err
@@ -1696,12 +1816,8 @@ func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) e
 	if err := clearRender(directory); err != nil {
 		return err
 	}
-	for _, path := range sortedMemoryPaths(tree.Files) {
-		relative, err := validateVirtualPath(path)
-		if err != nil {
-			return err
-		}
-		if err := writeDocument(root, &directory, relative, tree.Files[path]); err != nil {
+	for _, document := range p.files {
+		if err := writeDocument(root, &directory, document.relative, document.content); err != nil {
 			return err
 		}
 	}
@@ -1709,6 +1825,17 @@ func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) e
 		return finishRenderDirectory(directory)
 	}
 	return nil
+}
+
+// RenderMemoryTree materializes a tree without reading documents from the
+// destination. Existing hidden entries are left alone. Set readOnly for the
+// canonical view.
+func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) error {
+	prepared, err := PrepareMemoryTree(tree)
+	if err != nil {
+		return err
+	}
+	return prepared.Render(root, readOnly)
 }
 
 // projectMemoryKey names a memory root's project in logs: its project

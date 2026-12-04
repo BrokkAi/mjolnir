@@ -776,15 +776,13 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 		}
 		switch kind := upload.kind.(type) {
 		case core.ProjectMemoryUploadKindDeliver:
-			outcome := core.ProjectMemoryDeliveryOutcomeBusy
-			if tools.IsEmpty() {
-				decoded, err := core.ProjectMemoryWireTreeDecode(tree)
-				if err != nil {
-					return nil, err
-				}
-				if outcome, err = projectMemoryDeliver(memory, kind.ID, decoded, kind.Version); err != nil {
-					return nil, err
-				}
+			decoded, err := core.ProjectMemoryWireTreeDecode(tree)
+			if err != nil {
+				return nil, err
+			}
+			outcome, err := projectMemoryDeliver(memory, kind.ID, decoded, kind.Version, tools)
+			if err != nil {
+				return nil, err
 			}
 			return transferPayload(core.ProjectMemoryTransferResultDelivered{Outcome: outcome}), nil
 		case core.ProjectMemoryUploadKindReplaceTree:
