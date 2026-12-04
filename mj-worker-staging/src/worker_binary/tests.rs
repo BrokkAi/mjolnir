@@ -888,6 +888,15 @@ fn warming_pins_the_sources_for_the_next_daemon_without_taking_its_snapshot() {
         .join("mj-worker-x86_64-unknown-linux-musl");
     let cache_root = DataLayout::current().pinned_workers_dir();
     assert!(indexed_pinned_worker(&cache_root, &source).is_none());
+    // An earlier build's pin, its index entry, and an interrupted copy.
+    let stale = cache_root.join("0".repeat(64));
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("hel"), stamped_worker(b"earlier build")).unwrap();
+    std::fs::create_dir_all(cache_root.join("index")).unwrap();
+    let stale_index = cache_root.join("index").join("1".repeat(64));
+    std::fs::write(&stale_index, "0".repeat(64)).unwrap();
+    let staging = cache_root.join(".tmpInterrupted");
+    std::fs::write(&staging, b"partial").unwrap();
 
     warm_worker_binary_sources().unwrap();
     let warmed = indexed_pinned_worker(&cache_root, &source)
@@ -896,6 +905,7 @@ fn warming_pins_the_sources_for_the_next_daemon_without_taking_its_snapshot() {
         PINNED_WORKER_BINARY_SOURCES.get().is_none(),
         "warming must leave the pinned snapshot to the daemon"
     );
+    assert!(stale.exists(), "only the daemon start collects the cache");
 
     pin_worker_binary_sources().unwrap();
     let WorkerBinaryAvailability::Local { path, .. } =
@@ -904,6 +914,48 @@ fn warming_pins_the_sources_for_the_next_daemon_without_taking_its_snapshot() {
         panic!("local source")
     };
     assert_eq!(path, warmed);
+    assert!(
+        !stale.exists(),
+        "the daemon start removes pins it does not use"
+    );
+    assert!(!stale_index.exists());
+    assert!(!staging.exists());
+    assert_eq!(
+        indexed_pinned_worker(&cache_root, &source).as_deref(),
+        Some(warmed.as_path())
+    );
+}
+
+/// Collection must not run while another process is choosing or publishing a
+/// pin, and must not remove a pin that is linked elsewhere.
+#[test]
+fn pinned_worker_collection_waits_for_users_and_keeps_shared_pins() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache_root = directory.path().join("pinned");
+    let pin = |digest: &str| {
+        let directory = cache_root.join(digest);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("hel"), digest).unwrap();
+        directory.join("hel")
+    };
+    let kept = "a".repeat(64);
+    let unused = "b".repeat(64);
+    let linked = "c".repeat(64);
+    pin(&kept);
+    pin(&unused);
+    std::fs::hard_link(pin(&linked), directory.path().join("session-hel")).unwrap();
+    let keep = HashSet::from([kept.clone()]);
+
+    let user = PinnedCacheUse::shared(&cache_root).unwrap();
+    assert_eq!(collect_pinned_workers(&cache_root, &keep).unwrap(), None);
+    assert!(cache_root.join(&unused).exists());
+    drop(user);
+
+    let collected = collect_pinned_workers(&cache_root, &keep).unwrap().unwrap();
+    assert_eq!((collected.removed, collected.freed_bytes), (1, 64));
+    assert!(cache_root.join(&kept).join("hel").is_file());
+    assert!(!cache_root.join(&unused).exists());
+    assert!(cache_root.join(&linked).join("hel").is_file());
 }
 
 /// Test-and-fix M-4: the daemon log named neither the worker it chose for a
