@@ -36,7 +36,10 @@ pub enum RowEvent {
         retained: bool,
         discarded: bool,
     },
-    Clear,
+    Clear {
+        carrier_present: bool,
+        explicitly_acknowledged: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +64,11 @@ pub enum RowDecision {
 }
 
 pub const CLEARED_REASON: &str = "Discarded by /clear";
+
+/// Both the projection and outbox preserve mail already consumed by a worker.
+pub fn clear_discards(carrier_present: bool, explicitly_acknowledged: bool) -> bool {
+    !carrier_present && !explicitly_acknowledged
+}
 
 pub fn settled_uncertainty(accepted: bool, reason: Option<&str>) -> Option<&str> {
     accepted.then_some(reason).flatten()
@@ -416,11 +424,7 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
         RowEvent::Failed { reason, attempt_id }
             if attempt_id == row.attempt_id && !row.accepted && row.failure.is_none() =>
         {
-            if row.attempt_id.is_some() {
-                RowDecision::Uncertain { reason }
-            } else {
-                RowDecision::Failed { reason }
-            }
+            RowDecision::Failed { reason }
         }
         RowEvent::Failed {
             reason,
@@ -442,7 +446,12 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
                 RowDecision::Failed { reason }
             }
         }
-        RowEvent::Clear if !row.accepted || row.uncertain_reason.is_some() => {
+        RowEvent::Clear {
+            carrier_present,
+            explicitly_acknowledged,
+        } if clear_discards(carrier_present, explicitly_acknowledged)
+            && (!row.accepted || row.uncertain_reason.is_some()) =>
+        {
             RowDecision::Discarded
         }
         RowEvent::Restore {
@@ -460,6 +469,197 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
             RowDecision::Reoffer
         }
         _ => RowDecision::Unchanged,
+    }
+}
+
+#[cfg(test)]
+mod review_decision_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        worker_answered: bool,
+        worker_previously_accepted: bool,
+        worker_retry_checked: bool,
+        worker_acknowledged_duplicate: bool,
+        carrier: bool,
+        acknowledged: bool,
+        refusal_done: bool,
+        refusal_is_failed: bool,
+        refusal_is_uncertain: bool,
+        clear_done: bool,
+        outbox_discarded: bool,
+        projection_discarded: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        RetryWorker,
+        Refuse,
+        Clear,
+    }
+    struct ModelCheck {
+        refuse_as_uncertain: bool,
+        discard_consumed: bool,
+    }
+    fn row(uncertain: bool) -> OutboxRow {
+        OutboxRow {
+            accepted: uncertain,
+            failure: None,
+            accepted_command_id: None,
+            accepted_ordinal: None,
+            attempt_id: Some("attempt".into()),
+            attempt_command_id: Some("command".into()),
+            uncertain_reason: uncertain.then(|| "unknown".into()),
+        }
+    }
+    impl Model for ModelCheck {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            let mut states = Vec::new();
+            for worker_answered in [false, true] {
+                for worker_previously_accepted in [false, true] {
+                    for carrier in [false, true] {
+                        for acknowledged in [false, true] {
+                            states.push(State {
+                                worker_answered,
+                                worker_previously_accepted,
+                                worker_retry_checked: false,
+                                worker_acknowledged_duplicate: false,
+                                carrier,
+                                acknowledged,
+                                refusal_done: false,
+                                refusal_is_failed: false,
+                                refusal_is_uncertain: false,
+                                clear_done: false,
+                                outbox_discarded: false,
+                                projection_discarded: false,
+                            });
+                        }
+                    }
+                }
+            }
+            states
+        }
+        fn actions(&self, s: &State, actions: &mut Vec<Action>) {
+            if s.worker_answered && !s.worker_retry_checked {
+                actions.push(Action::RetryWorker);
+            }
+            if !s.refusal_done
+                && (!s.worker_answered
+                    || (s.worker_retry_checked && !s.worker_acknowledged_duplicate))
+            {
+                actions.push(Action::Refuse);
+            }
+            if !s.clear_done {
+                actions.push(Action::Clear);
+            }
+        }
+        fn next_state(&self, state: &State, action: Action) -> Option<State> {
+            let mut next = state.clone();
+            match action {
+                Action::RetryWorker => {
+                    // Abstract worker admission: retained keys are acknowledged before validation.
+                    next.worker_retry_checked = true;
+                    next.worker_acknowledged_duplicate = state.worker_previously_accepted;
+                }
+                Action::Refuse => {
+                    next.refusal_done = true;
+                    let decision = apply_row(
+                        &row(false),
+                        RowEvent::Failed {
+                            reason: "refused".into(),
+                            attempt_id: state.worker_answered.then(|| "attempt".into()),
+                        },
+                    );
+                    next.refusal_is_failed = matches!(decision, RowDecision::Failed { .. });
+                    next.refusal_is_uncertain = matches!(decision, RowDecision::Uncertain { .. });
+                    if self.refuse_as_uncertain && state.worker_answered {
+                        next.refusal_is_failed = false;
+                        next.refusal_is_uncertain = true;
+                    }
+                }
+                Action::Clear => {
+                    next.clear_done = true;
+                    next.projection_discarded = clear_discards(state.carrier, state.acknowledged);
+                    next.outbox_discarded = matches!(
+                        apply_row(
+                            &row(true),
+                            RowEvent::Clear {
+                                carrier_present: state.carrier && !self.discard_consumed,
+                                explicitly_acknowledged: state.acknowledged
+                                    && !self.discard_consumed,
+                            }
+                        ),
+                        RowDecision::Discarded
+                    );
+                }
+            }
+            Some(next)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always("answered_refusal_is_definite", |_, s: &State| {
+                    !s.refusal_done
+                        || if s.worker_answered {
+                            s.refusal_is_failed && !s.refusal_is_uncertain
+                        } else {
+                            s.refusal_is_uncertain && !s.refusal_is_failed
+                        }
+                }),
+                Property::always(
+                    "accepted_key_is_deduplicated_before_refusal",
+                    |_, s: &State| {
+                        !s.worker_retry_checked
+                            || !s.worker_previously_accepted
+                            || (s.worker_acknowledged_duplicate && !s.refusal_done)
+                    },
+                ),
+                Property::always("consumed_mail_is_not_discarded", |_, s: &State| {
+                    !s.clear_done
+                        || (s.outbox_discarded == s.projection_discarded
+                            && (!(s.carrier || s.acknowledged) || !s.outbox_discarded))
+                }),
+            ]
+        }
+    }
+    #[test]
+    fn review_properties() {
+        let model = ModelCheck {
+            refuse_as_uncertain: false,
+            discard_consumed: false,
+        };
+        crate::model_check::assert_acyclic(&model);
+        model.checker().spawn_bfs().join().assert_properties();
+    }
+    #[test]
+    fn answered_refusal_uncertain_mutant_is_caught() {
+        let checker = ModelCheck {
+            refuse_as_uncertain: true,
+            discard_consumed: false,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        println!(
+            "{:?}",
+            checker.assert_any_discovery("answered_refusal_is_definite")
+        );
+    }
+    #[test]
+    fn discarded_consumed_mutant_is_caught() {
+        let checker = ModelCheck {
+            refuse_as_uncertain: false,
+            discard_consumed: true,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        println!(
+            "{:?}",
+            checker.assert_any_discovery("consumed_mail_is_not_discarded")
+        );
     }
 }
 
@@ -1065,7 +1265,13 @@ mod model {
                                 };
                                 if accepted && !uncertain {
                                     assert_eq!(
-                                        apply_row(&row, RowEvent::Clear),
+                                        apply_row(
+                                            &row,
+                                            RowEvent::Clear {
+                                                carrier_present: false,
+                                                explicitly_acknowledged: false
+                                            }
+                                        ),
                                         RowDecision::Unchanged,
                                         "{row:?}"
                                     );
@@ -1615,7 +1821,13 @@ mod model {
                     n.cleared = true;
                     n.cleared_pending = !n.row.accepted || n.row.uncertain_reason.is_some();
                     if self.0 != Mutant::ClearLeavesPending
-                        && apply_row(&n.row, RowEvent::Clear) == RowDecision::Discarded
+                        && apply_row(
+                            &n.row,
+                            RowEvent::Clear {
+                                carrier_present: false,
+                                explicitly_acknowledged: false,
+                            },
+                        ) == RowDecision::Discarded
                     {
                         n.row.accepted = true;
                         n.row.failure = Some(CLEARED_REASON.into());
@@ -1782,8 +1994,13 @@ mod model {
                             attempt_command_id: None,
                             uncertain_reason: None,
                         };
-                        n.newer_discarded =
-                            apply_row(&row, RowEvent::Clear) == RowDecision::Discarded;
+                        n.newer_discarded = apply_row(
+                            &row,
+                            RowEvent::Clear {
+                                carrier_present: false,
+                                explicitly_acknowledged: false,
+                            },
+                        ) == RowDecision::Discarded;
                     }
                 }
                 Action::AcceptNewer => {

@@ -5036,10 +5036,9 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         .await
         .unwrap();
     assert_eq!(in_flight["status"], "queued");
-    mj_controller::database::mark_mailbox_event_failed_for_attempt(
+    mj_controller::database::mark_mailbox_event_failed(
         "subagent-message-before-attachment",
-        "worker refused",
-        "test-attempt",
+        "recipient unavailable",
     )
     .unwrap();
     let uncertain = subagent_message_result(response.clone(), &request.request_id)
@@ -5050,7 +5049,7 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         uncertain["note"]
             .as_str()
             .unwrap()
-            .contains("worker refused")
+            .contains("recipient unavailable")
     );
     mj_controller::database::mark_mailbox_event_accepted_for_attempt(
         "subagent-message-before-attachment",
