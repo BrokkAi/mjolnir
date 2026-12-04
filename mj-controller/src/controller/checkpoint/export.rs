@@ -1039,6 +1039,36 @@ mod tests {
                 patches: vec![],
             });
         }
+        let fields = mj_core::relay::SyncWorkerFields {
+            ordinal: 0,
+            assessment_state: None,
+            notification_stack: None,
+            mailbox: mj_core::relay::CheckpointMailboxRead {
+                mailbox: Default::default(),
+                wake_prompts: Default::default(),
+            },
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let fields = serde_json::to_vec(&fields).unwrap();
+        std::fs::write(dir.join("fields"), &fields).unwrap();
+        files.push(mj_checkpoint::mirror::ManifestFile {
+            path: "fields.json".into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            storage: "build/fields".into(),
+            len: fields.len() as u64,
+            sha256: Some(mj_core::hex::lower_hex(Sha256::digest(&fields))),
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
+        crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(
+            SESSION,
+        ))
+        .unwrap();
         let manifest = mj_checkpoint::mirror::Manifest {
             files,
             repositories_covered: vec!["project".into()],
@@ -1070,6 +1100,30 @@ mod tests {
         let slot = gate.project_memory_sync_slot(SESSION);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let guard = runtime.block_on(slot.checkpoint());
+        let prepared = controller
+            .prepare_mirror_archive(&record, &selected, &guard)
+            .unwrap();
+        let workspace = fixture.temp.path().join("partial-restore");
+        std::fs::create_dir(&workspace).unwrap();
+        let checkout = workspace.join("source");
+        test_git(
+            &workspace,
+            &["clone", &fixture.origin_url, checkout.to_str().unwrap()],
+        );
+        mj_checkpoint::checkpoint::restore_repositories(
+            &prepared.archive.path,
+            &workspace,
+            &SystemGit,
+        )
+        .unwrap();
+        assert_eq!(
+            test_git(&checkout, &["rev-parse", "HEAD"]),
+            test_git(&fixture.work, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            std::fs::read(checkout.join("latin.txt")).unwrap(),
+            std::fs::read(fixture.work.join("latin.txt")).unwrap()
+        );
         let (record, _archive) = controller.checkpoint_for_export(&record, &guard).unwrap();
         drop(guard);
         let bundle = checkpoint_bundle(&record, &ProcessExecutor).unwrap();
