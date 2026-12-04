@@ -183,14 +183,18 @@ class Worker:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
-                raise RuntimeError(f'worker exited {self.process.returncode}; see {self.log.name}')
+                self.log.flush()
+                diag = format_diagnostics(self.base, self.root)
+                raise RuntimeError(f'worker exited {self.process.returncode}\n{diag}')
             try:
                 relay = Relay(self.root / 'control.sock')
                 relay.hello()
                 return relay
             except (OSError, ValueError):
                 time.sleep(0.05)
-        raise TimeoutError('worker relay startup')
+        self.log.flush()
+        diag = format_diagnostics(self.base, self.root)
+        raise TimeoutError(f'worker relay startup timed out\n{diag}')
 
     def remember_children(self):
         if self.process is None:
@@ -259,7 +263,28 @@ class Worker:
                     pass
             if sig == signal.SIGTERM:
                 time.sleep(0.1)
-        self.log.close()
+        if not self.log.closed:
+            self.log.close()
+
+
+def format_diagnostics(base, root, max_bytes=4096):
+    sections = []
+    for label, path in (
+        ('worker-output.log', base / 'worker-output.log'),
+        ('worker.log', root / 'worker.log'),
+        ('worker-startup.json', root / 'worker-startup.json'),
+        ('worker-exit.json', root / 'worker-exit.json'),
+    ):
+        if path.is_file():
+            data = path.read_bytes()
+            if len(data) > max_bytes:
+                text = f'... (truncated {len(data) - max_bytes} bytes)\n' + data[-max_bytes:].decode('utf-8', errors='replace')
+            else:
+                text = data.decode('utf-8', errors='replace')
+            text = text.strip()
+            if text:
+                sections.append(f'--- {label} ---\n{text}')
+    return '\n'.join(sections) if sections else '(no worker diagnostics found)'
 
 
 def inspect_integrity(root, base):
@@ -267,6 +292,7 @@ def inspect_integrity(root, base):
 
     An immutable SQLite open ignores the WAL. Copy both files as inspect-root
     does, so checking integrity cannot mutate or checkpoint the original root.
+    Returns the command IDs durably recorded in queued_prompts.
     """
     assert not (root / 'relay.db-shm').exists(), 'exclusive WAL created a shared-memory file'
     with tempfile.TemporaryDirectory(dir=base, prefix='integrity-') as temporary:
@@ -278,6 +304,11 @@ def inspect_integrity(root, base):
         with sqlite3.connect(copied) as conn:
             conn.execute('PRAGMA locking_mode=EXCLUSIVE')
             assert conn.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+            row = conn.execute(
+                "SELECT payload_json FROM state_parts WHERE part='prompt_contexts'"
+            ).fetchone()
+            assert row is not None, 'missing prompt_contexts state part'
+            return [item['command_id'] for item in json.loads(row[0]).get('queued_prompts', [])]
 
 
 
@@ -358,13 +389,13 @@ def mail(relay, index):
 
 
 def inspect(worker, floor):
-    inspect_integrity(worker.root, worker.base)
+    queued_ids = inspect_integrity(worker.root, worker.base)
     result = subprocess.run([str(worker.binary), 'worker', 'inspect-root', '--root',
                              str(worker.root), '--mode', 'summary'], env=worker.env,
                             capture_output=True, text=True, timeout=30, check=True)
     summary = json.loads(result.stdout)
     assert summary['present'] and summary['latest_ordinal'] >= floor, summary
-    return summary
+    return summary, queued_ids
 
 
 def clean_turn_and_checkpoint(relay, name):
@@ -377,6 +408,19 @@ def clean_turn_and_checkpoint(relay, name):
     checkpoint(relay, name)
 
 
+def read_bridge_texts(path):
+    if not path.is_file():
+        return []
+    texts = []
+    for line in path.read_text().splitlines():
+        try:
+            blocks = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        texts.extend(block.get('text') for block in blocks if block.get('type') == 'text')
+    return texts
+
+
 def sigkill_storm(worker, args):
     rng = random.Random(args.seed)
     cursor, retained, floor = CatchUp(), [], 0
@@ -384,6 +428,8 @@ def sigkill_storm(worker, args):
     ready(relay)
     previous_ack = 0
     verified_steers = set()
+    all_prompts = {}
+    final_queued = []
     for generation in range(args.kills):
         # Each generation runs independent clients until the selected kill point.
         stopping = threading.Event()
@@ -410,7 +456,8 @@ def sigkill_storm(worker, args):
                             if 'checkpoint barrier is already admitted' not in str(error):
                                 raise
                     index += 1
-                    time.sleep(0.04)
+                    if index >= 2:
+                        time.sleep(0.04)
             except Exception as error:
                 record_error(error)
         def catch_up():
@@ -422,8 +469,14 @@ def sigkill_storm(worker, args):
                     time.sleep(0.01)
             except Exception as error:
                 record_error(error)
+        steer_applied = threading.Event()
         def barriers():
             try:
+                if generation == 0:
+                    while not stopping.is_set() and not steer_applied.wait(0.01):
+                        pass
+                    if stopping.is_set():
+                        return
                 with Relay(worker.root / 'control.sock') as local:
                     local.hello()
                     barrier = f'barrier-{generation}'
@@ -440,18 +493,39 @@ def sigkill_storm(worker, args):
             local = Relay(worker.root / 'control.sock')
             try:
                 local.hello()
+                attempt = 0
                 while not stopping.wait(0.01):
                     current = state(local)
                     active, queued = current.get('active_prompt'), current.get('queued_prompts')
                     if active and queued:
+                        steer_id = f'steer-command-{generation}-{attempt}'
+                        attempt += 1
                         try:
-                            local.submit(f'steer-command-{generation}', 'steer',
+                            local.submit(steer_id, 'steer',
                                          {'active_prompt_id': active['command_id'],
                                           'queued_prompt_id': queued[0]['command_id']})
                         except RuntimeError as error:
                             # The queued turn can change between status and submit.
-                            if 'Turn or queue changed; refresh the available controls' not in str(error):
-                                raise
+                            if 'Turn or queue changed; refresh the available controls' in str(error):
+                                continue
+                            raise
+                        if generation == 0:
+                            # Wait for one steer to commit as applied before the first kill
+                            # so at least one delivered steer is guaranteed even for --kills 1.
+                            steered_target = queued[0]['command_id']
+                            _, sgen, sidx = steered_target.split('-')
+                            steered_text = f'burst {sgen} {sidx}'
+                            while not stopping.wait(0.01):
+                                st = state(local).get('steering') or {}
+                                if st.get('command_id') == steer_id and st.get('status') == 'applied':
+                                    steer_applied.set()
+                                    return
+                                if st.get('status') != 'pending' and steered_text in read_bridge_texts(worker.base / 'bridge-steers.jsonl'):
+                                    steer_applied.set()
+                                    return
+                                if st.get('command_id') != steer_id or st.get('status') in ('resolved', 'failed'):
+                                    break
+                            continue
                         break
             except Exception as error:
                 record_error(error)
@@ -460,7 +534,22 @@ def sigkill_storm(worker, args):
         for thread in threads:
             thread.start()
         try:
-            time.sleep(rng.uniform(0.1, 0.4))
+            if generation == 0:
+                deadline = time.monotonic() + 30
+                while not steer_applied.wait(0.05):
+                    assert not errors, errors
+                    assert time.monotonic() < deadline, 'first generation did not apply a steer before kill'
+                time.sleep(rng.uniform(0.05, 0.2))
+            else:
+                time.sleep(rng.uniform(0.1, 0.4))
+            if generation == args.kills - 1:
+                # Ensure at least one prompt is durably queued at the final kill
+                # so restart must recover and deliver queued work even for --kills 1.
+                deadline = time.monotonic() + 10
+                while not state(relay).get('queued_prompts'):
+                    assert not errors, errors
+                    assert time.monotonic() < deadline, 'final generation had no queued prompt before kill'
+                    time.sleep(0.01)
             worker.remember_children()
             assert worker.process.poll() is None, f'worker exited before SIGKILL: {worker.process.returncode}'
             stopping.set()
@@ -472,9 +561,11 @@ def sigkill_storm(worker, args):
                 thread.join(timeout=15)
                 assert not thread.is_alive(), 'traffic thread did not exit'
         assert not errors, errors
+        for ident, command, _accepted in commands:
+            all_prompts[ident] = command['prompt'][0]['text']
         retained.extend(commands)
         retained = retained[-16:]
-        summary = inspect(worker, floor)
+        summary, queued_at_crash = inspect(worker, floor)
         floor = summary['latest_ordinal']
         receipts = summary['handled_commands']
         new_steers = {}
@@ -485,13 +576,27 @@ def sigkill_storm(worker, args):
                 if queued_id.startswith('prompt-') and queued_id in receipts:
                     _, gen, index = queued_id.split('-')
                     expected = f'burst {gen} {index}'
-                    bridge_log = worker.base / 'bridge-steers.jsonl'
-                    delivered = [json.loads(line) for line in bridge_log.read_text().splitlines()]
-                    assert any(expected in [block.get('text') for block in blocks] for blocks in delivered), queued_id
+                    assert expected in read_bridge_texts(worker.base / 'bridge-steers.jsonl'), queued_id
                     new_steers[ident] = (queued_id, expected, receipts[queued_id]['accepted_ordinal'])
         relay = worker.start()
         ready(relay)
-        steering_state = state(relay).get('steering') or {}
+        post_restart = state(relay)
+        live_ids = {item['command_id'] for item in post_restart.get('queued_prompts', [])}
+        if post_restart.get('active_prompt'):
+            live_ids.add(post_restart['active_prompt']['command_id'])
+        delivered_now = set(read_bridge_texts(worker.base / 'bridge-prompts.jsonl')) | set(
+            read_bridge_texts(worker.base / 'bridge-steers.jsonl')
+        )
+        for queued_id in queued_at_crash:
+            if queued_id.startswith('prompt-'):
+                _, gen, index = queued_id.split('-')
+                expected = f'burst {gen} {index}'
+                assert queued_id in live_ids or expected in delivered_now, (
+                    f'queued prompt {queued_id} disappeared across restart at generation {generation}'
+                )
+        if generation == args.kills - 1:
+            final_queued = [qid for qid in queued_at_crash if qid.startswith('prompt-')]
+        steering_state = post_restart.get('steering') or {}
         if steering_state.get('status') == 'unconfirmed':
             # Crash recovery deliberately holds a possibly delivered steer.
             # The recorded bridge tells us whether it received this prompt.
@@ -499,10 +604,7 @@ def sigkill_storm(worker, args):
             queued_id = steering_state['queued_prompt_id']
             _, gen, index = queued_id.split('-')
             expected = f'burst {gen} {index}'
-            bridge_log = worker.base / 'bridge-steers.jsonl'
-            delivered = ([json.loads(line) for line in bridge_log.read_text().splitlines()]
-                         if bridge_log.exists() else [])
-            if any(expected in [block.get('text') for block in blocks] for blocks in delivered):
+            if expected in read_bridge_texts(worker.base / 'bridge-steers.jsonl'):
                 relay.submit(f'remove-uncertain-{generation}', 'remove_queued_prompt',
                              {'queued_command_id': queued_id})
             else:
@@ -521,13 +623,25 @@ def sigkill_storm(worker, args):
         previous_ack = cursor.acknowledged
         print(f'sigkill-storm: generation {generation + 1}, committed={floor}, acknowledged={previous_ack}, retried={len(retained)}', flush=True)
     assert verified_steers, 'no successfully delivered steer survived a restart'
-    print(f'sigkill-storm: verified {len(verified_steers)} successful steers across restart and {args.kills} SIGKILL exit codes', flush=True)
     wait_idle(relay)
-    recorded = (worker.base / 'bridge-prompts.jsonl').read_text().splitlines()
-    for ident, command, _accepted in retained:
-        text = command['prompt'][0]['text']
-        occurrences = sum(text in [block.get('text') for block in json.loads(line)] for line in recorded)
-        assert occurrences <= 1, (ident, occurrences)
+    prompt_texts = read_bridge_texts(worker.base / 'bridge-prompts.jsonl')
+    steer_texts = read_bridge_texts(worker.base / 'bridge-steers.jsonl')
+    for ident, text in all_prompts.items():
+        prompt_hits = prompt_texts.count(text)
+        steer_hits = steer_texts.count(text)
+        assert prompt_hits + steer_hits <= 1, (ident, prompt_hits, steer_hits)
+    assert final_queued, 'expected at least one queued prompt at the final crash'
+    for queued_id in final_queued:
+        _, gen, index = queued_id.split('-')
+        text = f'burst {gen} {index}'
+        prompt_hits = prompt_texts.count(text)
+        steer_hits = steer_texts.count(text)
+        assert prompt_hits + steer_hits == 1, (
+            f'queued prompt {queued_id} lost or duplicated after final restart: '
+            f'prompt_hits={prompt_hits}, steer_hits={steer_hits}'
+        )
+    print(f'sigkill-storm: verified {len(verified_steers)} successful steers, '
+          f'{len(final_queued)} recovered queued prompts, and {args.kills} SIGKILL exit codes', flush=True)
     clean_turn_and_checkpoint(relay, 'final')
     cursor.poll(relay)
     assert worker.stop() == 0, 'clean SIGTERM shutdown failed'
@@ -683,6 +797,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='mj-relay-torture-') as temporary:
             base = Path(temporary)
             worker = Worker(binary, base)
+            failed = False
             try:
                 if case == 'sigkill-storm':
                     sigkill_storm(worker, args)
@@ -690,6 +805,9 @@ def main():
                     mailbox_saturation(worker)
                 else:
                     sqlite_full(worker)
+            except BaseException:
+                failed = True
+                raise
             finally:
                 worker.close()
                 if args.evidence:
@@ -703,6 +821,13 @@ def main():
                                    base / 'bridge-steers.jsonl'):
                         if source.is_file():
                             shutil.copy2(source, destination / source.name)
+                    if failed:
+                        print(f'relay-torture: preserved failure evidence for {case} in {destination}',
+                              file=sys.stderr, flush=True)
+                elif failed:
+                    print(f'relay-torture: diagnostics for failed case {case}:\n'
+                          f'{format_diagnostics(base, worker.root)}',
+                          file=sys.stderr, flush=True)
 
 
 if __name__ == '__main__':
