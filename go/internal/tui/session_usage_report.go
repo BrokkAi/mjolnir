@@ -1470,6 +1470,18 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		}
 	}
 	if !dialog.paceExpanded {
+		rank := func(note string) uint8 {
+			switch {
+			case strings.HasPrefix(note, "dry"):
+				return 0
+			case note == "over pace" || strings.HasPrefix(note, "tight"):
+				return 1
+			}
+			return 2
+		}
+		slices.SortStableFunc(forecasts, func(a, b paceForecast) int {
+			return cmp.Or(cmp.Compare(rank(a.note), rank(b.note)), strings.Compare(a.name, b.name))
+		})
 		type styledText struct {
 			text  string
 			style chat.Style
