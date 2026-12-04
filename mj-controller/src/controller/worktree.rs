@@ -53,31 +53,40 @@ impl Controller {
         executor: &impl CommandExecutor,
     ) -> Result<()> {
         let checkout = self.state.checkout(session_id)?;
-        let Some(worktree) = checkout.managed_worktree() else {
-            return Ok(());
+        let message = if let Some(worktree) = checkout.managed_worktree()
+            && worktree.kind == ManagedCheckoutKind::Worktree
+            && !path_exists_on_managed_target(executor, &worktree.target, &worktree.worktree_root)?
+            && (!path_exists_on_managed_target(
+                executor,
+                &worktree.target,
+                &worktree.source_repository,
+            )? || resolve_git_root(&worktree.target, &worktree.source_repository, executor)?
+                .is_none()
+                || !managed_worktree_branch_exists(executor, worktree)?)
+        {
+            Some(format!(
+                "Archive kept this session and its recovery data because its managed worktree is absent and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries after daemon restart. Once its work is preserved elsewhere, you can explicitly destroy the session.",
+                worktree.source_repository.display(),
+                worktree.branch
+            ))
+        } else {
+            None
         };
-        if worktree.kind != ManagedCheckoutKind::Worktree
-            || path_exists_on_managed_target(executor, &worktree.target, &worktree.worktree_root)?
-        {
-            return Ok(());
-        }
-        let source_exists =
-            path_exists_on_managed_target(executor, &worktree.target, &worktree.source_repository)?;
-        if source_exists
-            && resolve_git_root(&worktree.target, &worktree.source_repository, executor)?.is_some()
-            && managed_worktree_branch_exists(executor, worktree)?
-        {
-            return Ok(());
-        }
-        let message = format!(
-            "Archive kept this session and its recovery data because its managed worktree is absent and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries after daemon restart. Once its work is preserved elsewhere, you can explicitly destroy the session.",
-            worktree.source_repository.display(),
-            worktree.branch
-        );
         let record = self.state.sessions.get_mut(session_id).unwrap();
-        record.last_error = Some(message.clone());
-        crate::database::save_lifecycle_session(record)?;
-        bail!("{message}")
+        if let Some(message) = message {
+            record.last_error = Some(message.clone());
+            crate::database::save_lifecycle_session(record)?;
+            return Err(mj_core::refusal::Refusal::precondition(message)
+                .with_code(super::ARCHIVE_RECOVERY_REFUSAL)
+                .into());
+        }
+        if record.last_error.as_deref().is_some_and(|error| {
+            error.starts_with("Archive kept this session and its recovery data because")
+        }) {
+            record.last_error = None;
+            crate::database::save_lifecycle_session(record)?;
+        }
+        Ok(())
     }
 
     /// Inspect in a supervised worker, never on a UI event loop.

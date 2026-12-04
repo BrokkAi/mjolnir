@@ -730,6 +730,10 @@ impl RuntimeState {
             if unchanged {
                 continue;
             }
+            self.blocked_archives
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&session_id);
             let child = selection.borrowed_children.contains(&session_id);
             match self.archive_stopped_session(session_id.clone()).await {
                 Ok(()) => {
@@ -753,11 +757,10 @@ impl RuntimeState {
                         .sessions
                         .get(&session_id)
                         .cloned();
-                    if let Some(record) = record.filter(|record| {
-                        record.last_error.as_deref().is_some_and(|message| {
-                            message.starts_with(
-                                "Archive kept this session and its recovery data because",
-                            )
+                    if let Some(record) = record.filter(|_| {
+                        mj_core::refusal::Refusal::of(&error).is_some_and(|refusal| {
+                            refusal.code()
+                                == Some(mj_controller::controller::ARCHIVE_RECOVERY_REFUSAL)
                         })
                     }) {
                         self.blocked_archives
@@ -903,10 +906,20 @@ impl RuntimeState {
                 );
                 if kind == LifecycleKind::ArchiveStopped {
                     controller.guard_stopped_archive_recovery(&session_id, &executor)?;
-                    state
-                        .stop_subagents(children, LifecycleKind::StopSubagent, None)
-                        .await?;
+                    executor.begin_resumable_work()?;
+                    let stopped = tokio::select! {
+                        result = state.stop_subagents(children, LifecycleKind::StopSubagent, None) => result,
+                        () = control.shutdown_stopped() => anyhow::bail!("archive interrupted during child teardown"),
+                    };
+                    tokio::select! {
+                        result = reach_test_hook("archive_children_stopped") => result?,
+                        () = control.shutdown_stopped() => anyhow::bail!("archive interrupted after child teardown"),
+                    }
+                    executor.end_resumable_work("continue stopped archive after children")?;
+                    ensure!(!control.stopped_for_shutdown(), "archive interrupted during child teardown");
+                    stopped?;
                     controller = Controller::load()?;
+                    controller.guard_stopped_archive_recovery(&session_id, &executor)?;
                 }
                 // If archive won the queue before automatic cleanup, finish
                 // the stopped target's checkpoint-preserving retirement
@@ -925,6 +938,9 @@ impl RuntimeState {
                         &executor,
                         &_live_sync,
                     )?;
+                    if kind == LifecycleKind::ArchiveStopped {
+                        controller.guard_stopped_archive_recovery(&session_id, &executor)?;
+                    }
                 }
                 let kept = controller.destroy_session_controlled_with_checkout_and_loss(
                     &session_id,

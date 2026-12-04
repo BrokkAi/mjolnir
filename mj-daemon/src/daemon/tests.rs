@@ -19388,7 +19388,11 @@ async fn archive_missing_repository_preserves_recovery_archive() {
     }));
     mj_controller::database::save_session(&session).unwrap();
     let state = test_runtime_state_loading_the_store();
-    assert!(state.archive_stopped_session(id.into()).await.is_err());
+    let refusal = state.archive_stopped_session(id.into()).await.unwrap_err();
+    assert_eq!(
+        mj_core::refusal::Refusal::of(&refusal).and_then(|refusal| refusal.code()),
+        Some(mj_controller::controller::ARCHIVE_RECOVERY_REFUSAL)
+    );
     assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
     let saved = Controller::load().unwrap();
     assert!(
@@ -19410,6 +19414,117 @@ async fn archive_missing_repository_preserves_recovery_archive() {
     let error = saved.state.sessions[id].last_error.as_deref().unwrap();
     assert!(error.contains(&format!("mj/{id}")));
     assert!(error.contains("explicitly destroy"));
+    mj_controller::controller::test_support::test_git(&source, &["branch", &format!("mj/{id}")]);
+    let mut controller = Controller::load().unwrap();
+    controller
+        .guard_stopped_archive_recovery(id, &mj_controller::targets::ProcessExecutor)
+        .unwrap();
+    assert!(
+        Controller::load().unwrap().state.sessions[id]
+            .last_error
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_handoff_after_child_teardown_preserves_parent_for_retry() {
+    mj_core::test_hooks::enable_test_hooks();
+    const NAME: &str = "archive_handoff_after_child_teardown_preserves_parent_for_retry";
+    const CHILD: &str = "MJ_TEST_ARCHIVE_CHILD_HANDOFF";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let hooks = root.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(module_path!(), NAME),
+        )
+        .isolated_store(root.path())
+        .env(CHILD, "1")
+        .env("MJ_CHAOS_ISOLATED", "1")
+        .env("MJ_TEST_HOOK", "archive_children_stopped")
+        .env("MJ_TEST_HOOK_DIR", &hooks)
+        .env(
+            mj_core::config::SESSION_INDEX_ENV,
+            root.path().join("sessionwiki"),
+        )
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Archive handoff").unwrap();
+    let parent_id = "11111111111111111111111111111111";
+    let child_id = "22222222222222222222222222222222";
+    let mut parent = runtime_test_session(parent_id, &workspace.id, SessionState::Running);
+    mj_controller::database::save_session(&parent).unwrap();
+    let mut child = runtime_test_session(child_id, &workspace.id, SessionState::Running);
+    mj_controller::database::register_subagent_with_startup(
+        &child,
+        &runtime_test_subagent(child_id, parent_id),
+        vec![],
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    parent.state = SessionState::Stopped;
+    child.state = SessionState::Stopped;
+    mj_controller::database::save_lifecycle_session(&parent).unwrap();
+    mj_controller::database::save_lifecycle_session(&child).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    let task = {
+        let state = state.clone();
+        mj_core::runtime::spawn(
+            async move { state.archive_stopped_session(parent_id.into()).await },
+        )
+    };
+    let hooks = PathBuf::from(std::env::var_os("MJ_TEST_HOOK_DIR").unwrap());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !hooks.join("archive_children_stopped.reached").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("archive reaches the boundary after child teardown");
+    assert!(
+        mj_controller::database::read_durable_session_record(child_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        mj_controller::database::read_durable_session_record(parent_id)
+            .unwrap()
+            .is_some()
+    );
+    let control = {
+        let owner = state.owner();
+        let active = &owner.lifecycle[parent_id];
+        assert!(active.upgrade_work.lock().unwrap().is_none());
+        active.control.clone()
+    };
+    control.interrupt();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    std::fs::write(hooks.join("archive_children_stopped.continue"), "").unwrap();
+    assert!(
+        mj_controller::database::read_durable_session_record(parent_id)
+            .unwrap()
+            .is_some()
+    );
+    state
+        .archive_stopped_session(parent_id.into())
+        .await
+        .unwrap();
+    assert!(
+        mj_controller::database::read_durable_session_record(parent_id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(unix)]
