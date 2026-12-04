@@ -959,6 +959,29 @@ type committedPlacementKey struct {
 	profileID string
 }
 
+// RoleDemandCache is the rolling 168-hour in-memory cache of hourly
+// role-demand buckets, refreshed incrementally off the telemetry write lock.
+// The first refresh loads the trailing seven days; later refreshes reload
+// only the trailing two hours (the previous clock hour and the in-progress
+// one, where late-arriving turns still land) and replace those hour keys.
+type RoleDemandCache struct {
+	Hours                    map[int64][]store.HourlyRoleDemandBucket
+	LastFullLoadEpochSeconds *int64
+}
+
+// clone is Rust's derived Clone: no slice or map is shared.
+func (c *RoleDemandCache) clone() RoleDemandCache {
+	cloned := RoleDemandCache{Hours: make(map[int64][]store.HourlyRoleDemandBucket, len(c.Hours))}
+	for hour, buckets := range c.Hours {
+		cloned.Hours[hour] = slices.Clone(buckets)
+	}
+	if c.LastFullLoadEpochSeconds != nil {
+		loaded := *c.LastFullLoadEpochSeconds
+		cloned.LastFullLoadEpochSeconds = &loaded
+	}
+	return cloned
+}
+
 type ratioLedger struct {
 	sumsByScope ratioSums
 	lastCleanTs *int64
@@ -1009,6 +1032,7 @@ type quotaTelemetryStoreInner struct {
 	durablePlacements map[string][]RecentPlacement
 	categoryStats     map[string]CategoryBurnStats
 	cellCosts         map[store.CellCostKey]store.CellCostObservation
+	roleDemand        RoleDemandCache
 	nextReservationID uint64
 	inFlight          map[uint64]pendingReservation
 	committedPending  map[committedPlacementKey]profilePlacement
@@ -1623,6 +1647,70 @@ func (s *QuotaTelemetryStore) RefreshCategoryStatsFromStore() error {
 	defer s.mu.Unlock()
 	s.inner.categoryStats = stats
 	s.inner.cellCosts = cellCosts
+	return nil
+}
+
+// RoleDemandCache is a snapshot of the rolling hourly role-demand cache.
+func (s *QuotaTelemetryStore) RoleDemandCache() RoleDemandCache {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.inner.roleDemand.clone()
+}
+
+// RefreshRoleDemandBuckets refreshes the rolling 168-hour role-demand cache
+// from SQLite. The SQLite load runs outside the telemetry write lock; only
+// the hour-key swap takes it. The first refresh loads `[now - 168h, now]`;
+// later refreshes reload only `[hour_start(now) - 1h, now]`, replace those
+// hour keys (catching late-arriving turns in the previous hour), and evict
+// hours older than `hour_start(now) - 168h`.
+func (s *QuotaTelemetryStore) RefreshRoleDemandBuckets(catalogs core.ModelCatalogs, nowSeconds int64) error {
+	return s.RefreshRoleDemandBucketsWithLoader(catalogs, nowSeconds, store.LoadHourlyRoleDemandBuckets)
+}
+
+func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.ModelCatalogs, nowSeconds int64, load func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error)) error {
+	s.mu.RLock()
+	needsFullLoad := s.inner.roleDemand.LastFullLoadEpochSeconds == nil
+	s.mu.RUnlock()
+	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
+	currentHour := core.HourStartMs(nowMs)
+	var sinceMs int64
+	var tailHours []int64
+	if needsFullLoad {
+		sinceMs = core.SaturatingSubInt64(nowMs, 168*core.HourMs)
+	} else {
+		sinceMs = core.SaturatingSubInt64(currentHour, core.HourMs)
+		tailHours = []int64{core.SaturatingSubInt64(currentHour, core.HourMs), currentHour}
+	}
+	buckets, err := load(sinceMs, nowMs, catalogs)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cache := &s.inner.roleDemand
+	if cache.Hours == nil {
+		cache.Hours = map[int64][]store.HourlyRoleDemandBucket{}
+	}
+	if needsFullLoad {
+		clear(cache.Hours)
+		loaded := nowSeconds
+		cache.LastFullLoadEpochSeconds = &loaded
+	} else {
+		// Replace the reloaded tail hours wholesale so a retracted or
+		// repriced turn never lingers beside its correction.
+		for _, hour := range tailHours {
+			delete(cache.Hours, hour)
+		}
+	}
+	for _, bucket := range buckets {
+		cache.Hours[bucket.HourStartMs] = append(cache.Hours[bucket.HourStartMs], bucket)
+	}
+	cutoff := core.SaturatingSubInt64(currentHour, 168*core.HourMs)
+	for hour := range cache.Hours {
+		if hour < cutoff {
+			delete(cache.Hours, hour)
+		}
+	}
 	return nil
 }
 

@@ -171,6 +171,22 @@ func SaturatingAddInt64(a, b int64) int64 {
 	return sum
 }
 
+// SaturatingAddUint64 is Rust's u64::saturating_add.
+func SaturatingAddUint64(a, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+// SaturatingMulUint64 is Rust's u64::saturating_mul.
+func SaturatingMulUint64(a, b uint64) uint64 {
+	if a != 0 && b > math.MaxUint64/a {
+		return math.MaxUint64
+	}
+	return a * b
+}
+
 func (q *SessionUsageQuery) UnmarshalJSON(data []byte) error {
 	type plain SessionUsageQuery
 	return transcriptStrictDecode(data, (*plain)(q), false)

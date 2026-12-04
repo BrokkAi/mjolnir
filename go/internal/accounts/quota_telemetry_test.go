@@ -892,3 +892,93 @@ func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
 		}
 	}
 }
+
+func telemetryDemandBucket(hourStartMs int64, role string, pricedUsd float64, pricedTurns uint64) store.HourlyRoleDemandBucket {
+	return store.HourlyRoleDemandBucket{
+		HourStartMs:   hourStartMs,
+		ProfileID:     schedulerText("codex"),
+		Role:          role,
+		Model:         schedulerText("gpt-6.2-sol"),
+		PricedUsd:     pricedUsd,
+		PricedTurns:   pricedTurns,
+		UnpricedTurns: 0,
+	}
+}
+
+func TestRoleDemandCacheFullLoadTailRefreshAndEviction(t *testing.T) {
+	catalogs := core.ModelCatalogs{}
+	hour := core.HourMs * 500_000 // an exact clock-hour boundary, in ms
+	nowSeconds := hour/1000 + 600 // ten minutes into the hour
+	telemetry := NewQuotaTelemetryStore()
+	var calls [][2]int64
+
+	// The first refresh loads the whole trailing 168 hours.
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, nowSeconds, func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		calls = append(calls, [2]int64{since, until})
+		return []store.HourlyRoleDemandBucket{
+			telemetryDemandBucket(hour-200*core.HourMs, "subtle", 5.0, 1), // too old: evicted
+			telemetryDemandBucket(hour-167*core.HourMs, "subtle", 3.0, 1),
+			telemetryDemandBucket(hour-core.HourMs, "subtle", 2.0, 1),
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][2]int64{{nowSeconds*1000 - 168*core.HourMs, nowSeconds * 1000}}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+	cache := telemetry.RoleDemandCache()
+	if cache.LastFullLoadEpochSeconds == nil {
+		t.Fatal("the full load was not recorded")
+	}
+	if keys, want := slices.Sorted(maps.Keys(cache.Hours)), []int64{hour - 167*core.HourMs, hour - core.HourMs}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("hours = %v, want %v", keys, want)
+	}
+
+	// A later refresh reloads only the trailing two hours, replacing the
+	// previous hour when a late turn lands in it.
+	laterSeconds := nowSeconds + 600
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, laterSeconds, func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		calls = append(calls, [2]int64{since, until})
+		return []store.HourlyRoleDemandBucket{
+			telemetryDemandBucket(hour-core.HourMs, "subtle", 2.0, 1),
+			telemetryDemandBucket(hour-core.HourMs, "reviewer", 1.0, 1), // the late turn
+			telemetryDemandBucket(hour, "subtle", 0.5, 1),
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [2]int64{hour - core.HourMs, laterSeconds * 1000}; calls[1] != want {
+		t.Fatalf("second call = %v, want %v", calls[1], want)
+	}
+	cache = telemetry.RoleDemandCache()
+	if keys, want := slices.Sorted(maps.Keys(cache.Hours)), []int64{hour - 167*core.HourMs, hour - core.HourMs, hour}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("hours = %v, want %v", keys, want)
+	}
+	previousHour := cache.Hours[hour-core.HourMs]
+	if len(previousHour) != 2 {
+		t.Fatalf("previous hour = %+v", previousHour)
+	}
+	if !slices.ContainsFunc(previousHour, func(bucket store.HourlyRoleDemandBucket) bool {
+		return bucket.Role == "reviewer" && bucket.PricedTurns == 1
+	}) {
+		t.Fatalf("the late reviewer turn is missing: %+v", previousHour)
+	}
+
+	// Once the hour 167 hours back ages past the 168-hour cutoff, it is
+	// evicted while newer hours stay.
+	evictSeconds := (hour-167*core.HourMs)/1000 + 169*3600
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, evictSeconds, func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cache = telemetry.RoleDemandCache()
+	if _, ok := cache.Hours[hour-167*core.HourMs]; ok {
+		t.Fatal("the hour 167 hours back was not evicted")
+	}
+	for key := range cache.Hours {
+		if key < core.HourStartMs(evictSeconds*1000)-168*core.HourMs {
+			t.Fatalf("hour %d is older than the cutoff", key)
+		}
+	}
+}
