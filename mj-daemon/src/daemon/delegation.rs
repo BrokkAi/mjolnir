@@ -1307,6 +1307,20 @@ mod tests {
     use mj_controller::controller::test_support::{IsolatedTest, test_name};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    fn record_mailbox_receipt(key: &str, command: &str, ordinal: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(mj_controller::database::begin_mailbox_attempt(
+            key,
+            command,
+            "test-attempt"
+        )?);
+        mj_controller::database::mark_mailbox_event_accepted_for_attempt(
+            key,
+            command,
+            ordinal,
+            "test-attempt",
+        )
+    }
+
     #[test]
     fn a_claim_reply_can_commit_the_mailbox_route() {
         let claimed = ["route-me".to_owned()];
@@ -2752,7 +2766,7 @@ mod tests {
             .unwrap()
             .expect("the report is in the outbox")
             .key;
-        mj_controller::database::mark_mailbox_event_accepted(&key, "mailbox-command", 12).unwrap();
+        record_mailbox_receipt(&key, "mailbox-command", 12).unwrap();
         held.parent_view(Idle, 12, vec![key.clone()]).await;
         let (done, _) = held.settle(liveness(10, 1), &turn).await;
         assert!(matches!(done, ChildCompletion::ParkAfterParentTurn { .. }));
@@ -2817,7 +2831,7 @@ mod tests {
         .unwrap();
         assert_eq!(held.park().await.unwrap(), ParkOutcome::Busy);
         assert!(held.manager.stopped_tasks.is_empty());
-        mj_controller::database::mark_mailbox_event_accepted(&event.key, "command", 3).unwrap();
+        record_mailbox_receipt(&event.key, "command", 3).unwrap();
 
         // Idle and nothing waiting: every task the worker can stop is stopped.
         let _ = held.park().await;

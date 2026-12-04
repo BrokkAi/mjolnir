@@ -4,6 +4,20 @@ use mj_controller::profile_catalog::{ProfileCatalog, counting_probe, test_config
 use mj_core::config::HarnessKind;
 use mj_core::state::SessionRecord;
 
+fn record_mailbox_receipt(key: &str, command: &str, ordinal: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(mj_controller::database::begin_mailbox_attempt(
+        key,
+        command,
+        "test-attempt"
+    )?);
+    mj_controller::database::mark_mailbox_event_accepted_for_attempt(
+        key,
+        command,
+        ordinal,
+        "test-attempt",
+    )
+}
+
 #[tokio::test]
 async fn live_sync_detail_reads_published_store_time() {
     if !isolated_parked_test("live_sync_detail_reads_published_store_time") {
@@ -4512,12 +4526,12 @@ async fn send_message_to_parked_child_unparks_once_and_legacy_request_uses_the_s
     let sessions = remote.control.clone();
     let row = pending[0].clone();
     let delivery = mj_core::runtime::spawn(async move {
-        crate::daemon::mailbox_delivery::deliver_mailbox_event(
+        crate::daemon::mailbox_delivery::deliver_session_events(
             state,
-            &sessions,
-            &row.target_session_id,
-            event,
-            row.unpark,
+            sessions,
+            tokio_util::sync::CancellationToken::new(),
+            row.target_session_id.clone(),
+            vec![row],
         )
         .await
     });
@@ -4558,12 +4572,7 @@ async fn send_message_to_parked_child_unparks_once_and_legacy_request_uses_the_s
         }
     );
     reply.send(Ok(17)).unwrap();
-    assert_eq!(
-        delivery.await.unwrap().unwrap(),
-        mj_controller::mailbox_outbox::MailboxEventDelivery::Accepted(17)
-    );
-    mj_controller::database::mark_mailbox_event_accepted(&pending[0].event_key, &command_id, 17)
-        .unwrap();
+    assert_eq!(delivery.await.unwrap(), None);
 
     let retried = backend
         .execute_subagent_tool("parent-1".into(), request.clone())
@@ -4694,7 +4703,7 @@ async fn send_message_catch_up_accepts_an_accelerated_delivery_without_duplicati
         true,
     )
     .unwrap();
-    mj_controller::database::mark_mailbox_event_accepted(&event_key, &command_id, 17).unwrap();
+    record_mailbox_receipt(&event_key, &command_id, 17).unwrap();
 
     let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
     let (delivery_backend, _) = parking_backend(exports.clone(), &[], Arc::new(|| {}));
@@ -5015,10 +5024,39 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         .unwrap();
     assert_eq!(queued["status"], "queued");
     assert_eq!(queued["event_key"], "subagent-message-before-attachment");
-    mj_controller::database::mark_mailbox_event_accepted(
+    assert!(
+        mj_controller::database::begin_mailbox_attempt(
+            "subagent-message-before-attachment",
+            "delivery-command",
+            "test-attempt"
+        )
+        .unwrap()
+    );
+    let in_flight = subagent_message_result(response.clone(), &request.request_id)
+        .await
+        .unwrap();
+    assert_eq!(in_flight["status"], "queued");
+    mj_controller::database::mark_mailbox_event_failed_for_attempt(
+        "subagent-message-before-attachment",
+        "worker refused",
+        "test-attempt",
+    )
+    .unwrap();
+    let uncertain = subagent_message_result(response.clone(), &request.request_id)
+        .await
+        .unwrap();
+    assert_eq!(uncertain["status"], "uncertain");
+    assert!(
+        uncertain["note"]
+            .as_str()
+            .unwrap()
+            .contains("worker refused")
+    );
+    mj_controller::database::mark_mailbox_event_accepted_for_attempt(
         "subagent-message-before-attachment",
         "delivery-command",
         9,
+        "test-attempt",
     )
     .unwrap();
     let accepted = subagent_message_result(response.clone(), &request.request_id)
@@ -5397,7 +5435,7 @@ async fn destroying_preserves_worker_mailbox_acceptance() {
         .unwrap();
     child.state = SessionState::Destroying;
     mj_controller::database::save_lifecycle_session(&child).unwrap();
-    mj_controller::database::mark_mailbox_event_accepted(&event.key, "worker-receipt", 42).unwrap();
+    record_mailbox_receipt(&event.key, "worker-receipt", 42).unwrap();
     assert_eq!(
         mj_controller::database::mailbox_delivery_state("child-1", &event.key).unwrap(),
         mj_controller::database::MailboxDeliveryState::Accepted(42)
@@ -7029,12 +7067,7 @@ async fn outbox_prunes_pending_messages_for_stopped_children_only() {
     };
     enqueue("subagent-message-pending", "child-1", "parent", true);
     enqueue("subagent-message-delivered", "child-1", "parent", true);
-    mj_controller::database::mark_mailbox_event_accepted(
-        "subagent-message-delivered",
-        "mailbox-delivered",
-        1,
-    )
-    .unwrap();
+    record_mailbox_receipt("subagent-message-delivered", "mailbox-delivered", 1).unwrap();
     enqueue("api:parent-1:keep-for-resume", "parent-1", "api", false);
 
     assert_eq!(
@@ -7564,8 +7597,7 @@ async fn queued_input_is_visible_through_wait_and_list_agents() {
         )
         .unwrap();
         if accepted {
-            mj_controller::database::mark_mailbox_event_accepted(&key, "mailbox-delivered", 12)
-                .unwrap();
+            record_mailbox_receipt(&key, "mailbox-delivered", 12).unwrap();
         }
     }
     let mut conversation = mj_core::state::MaterializedSession::empty("child-1");

@@ -7,6 +7,9 @@ pub struct OutboxRow {
     pub failure: Option<String>,
     pub accepted_command_id: Option<String>,
     pub accepted_ordinal: Option<u64>,
+    pub attempt_id: Option<String>,
+    pub attempt_command_id: Option<String>,
+    pub uncertain_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,9 +17,15 @@ pub enum RowEvent {
     Accepted {
         command_id: String,
         ordinal: u64,
+        attempt_id: String,
+    },
+    BeginAttempt {
+        attempt_id: String,
+        command_id: String,
     },
     Failed {
         reason: String,
+        attempt_id: Option<String>,
     },
     StartupCleanup {
         reason: String,
@@ -33,13 +42,29 @@ pub enum RowEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowDecision {
     Unchanged,
-    Accepted { command_id: String, ordinal: u64 },
-    Failed { reason: String },
+    Accepted {
+        command_id: String,
+        ordinal: u64,
+    },
+    Failed {
+        reason: String,
+    },
     Discarded,
     Reoffer,
+    BeginAttempt {
+        attempt_id: String,
+        command_id: String,
+    },
+    Uncertain {
+        reason: String,
+    },
 }
 
 pub const CLEARED_REASON: &str = "Discarded by /clear";
+
+pub fn settled_uncertainty(accepted: bool, reason: Option<&str>) -> Option<&str> {
+    accepted.then_some(reason).flatten()
+}
 
 pub fn advance_clear_frontier(current: Option<u64>, ordinal: u64) -> bool {
     current.is_none_or(|current| current < ordinal)
@@ -108,11 +133,13 @@ pub struct RecipientDelivery {
     pending: std::collections::VecDeque<DeliveryRow>,
     phase: DeliveryPhase,
     blocked: Option<String>,
+    attempt_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeliveryPhase {
     Ready,
+    Preparing,
     Offered,
     Persisting,
 }
@@ -127,7 +154,12 @@ pub enum AttemptResult {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryEvent {
-    Sweep,
+    Sweep {
+        attempt_id: String,
+    },
+    AttemptRecorded,
+    AttemptRecordFailed,
+    AttemptSkipped,
     Refresh(Vec<DeliveryRow>),
     Pace {
         sweep: bool,
@@ -174,6 +206,7 @@ pub fn recover(session: &str, rows: &[DeliveryRow]) -> RecipientDelivery {
         pending: rows.iter().cloned().collect(),
         phase: DeliveryPhase::Ready,
         blocked: None,
+        attempt_id: None,
     }
 }
 
@@ -250,12 +283,35 @@ pub fn step(state: &mut RecipientDelivery, event: DeliveryEvent) -> Vec<Delivery
             ..
         } => vec![DeliveryEffect::Unpark],
         DeliveryEvent::RecipientObserved { .. } => vec![DeliveryEffect::Proceed],
-        DeliveryEvent::Sweep if state.phase == DeliveryPhase::Ready => {
+        DeliveryEvent::Sweep { attempt_id } if state.phase == DeliveryPhase::Ready => {
+            state.phase = DeliveryPhase::Preparing;
+            state.attempt_id = Some(attempt_id.clone());
+            vec![DeliveryEffect::PersistRow {
+                key: key.clone(),
+                event: RowEvent::BeginAttempt {
+                    attempt_id,
+                    command_id: command_id(&state.session, &key),
+                },
+            }]
+        }
+        DeliveryEvent::AttemptRecorded if state.phase == DeliveryPhase::Preparing => {
             state.phase = DeliveryPhase::Offered;
             vec![DeliveryEffect::Submit {
                 command_id: command_id(&state.session, &key),
                 key,
             }]
+        }
+        DeliveryEvent::AttemptRecordFailed if state.phase == DeliveryPhase::Preparing => {
+            state.phase = DeliveryPhase::Ready;
+            state.blocked = Some(key.clone());
+            state.attempt_id = None;
+            vec![DeliveryEffect::Wait { key }]
+        }
+        DeliveryEvent::AttemptSkipped if state.phase == DeliveryPhase::Preparing => {
+            state.phase = DeliveryPhase::Ready;
+            state.attempt_id = None;
+            state.pending.pop_front();
+            Vec::new()
         }
         DeliveryEvent::AttemptResult(AttemptResult::Accepted(ordinal))
             if state.phase == DeliveryPhase::Offered =>
@@ -265,30 +321,45 @@ pub fn step(state: &mut RecipientDelivery, event: DeliveryEvent) -> Vec<Delivery
                 event: RowEvent::Accepted {
                     command_id: command_id(&state.session, &key),
                     ordinal,
+                    attempt_id: state
+                        .attempt_id
+                        .clone()
+                        .expect("offered delivery has an attempt"),
                 },
                 key,
             }]
         }
         DeliveryEvent::AttemptResult(AttemptResult::Failed(reason))
-            if state.phase == DeliveryPhase::Offered =>
+            if matches!(
+                state.phase,
+                DeliveryPhase::Offered | DeliveryPhase::Preparing
+            ) =>
         {
+            let attempt_id = (state.phase == DeliveryPhase::Offered)
+                .then(|| state.attempt_id.clone())
+                .flatten();
             state.phase = DeliveryPhase::Persisting;
             vec![DeliveryEffect::PersistRow {
                 key,
-                event: RowEvent::Failed { reason },
+                event: RowEvent::Failed { reason, attempt_id },
             }]
         }
         DeliveryEvent::AttemptResult(AttemptResult::Discarded)
-            if state.phase == DeliveryPhase::Offered =>
+            if matches!(
+                state.phase,
+                DeliveryPhase::Offered | DeliveryPhase::Preparing
+            ) =>
         {
             state.phase = DeliveryPhase::Ready;
             state.blocked = None;
+            state.attempt_id = None;
             state.pending.pop_front();
             Vec::new()
         }
         DeliveryEvent::RowCommitted if state.phase == DeliveryPhase::Persisting => {
             state.phase = DeliveryPhase::Ready;
             state.blocked = None;
+            state.attempt_id = None;
             state.pending.pop_front();
             Vec::new()
         }
@@ -298,7 +369,10 @@ pub fn step(state: &mut RecipientDelivery, event: DeliveryEvent) -> Vec<Delivery
             vec![DeliveryEffect::Wait { key }]
         }
         DeliveryEvent::AttemptResult(AttemptResult::Retry)
-            if state.phase == DeliveryPhase::Offered =>
+            if matches!(
+                state.phase,
+                DeliveryPhase::Offered | DeliveryPhase::Preparing
+            ) =>
         {
             state.phase = DeliveryPhase::Ready;
             state.blocked = Some(key.clone());
@@ -318,17 +392,41 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
         RowEvent::Accepted {
             command_id,
             ordinal,
-        } if row.accepted_command_id.is_none()
+            attempt_id,
+        } if row.attempt_id.as_deref() == Some(attempt_id.as_str())
+            && row.attempt_command_id.as_deref() == Some(command_id.as_str())
+            && row.accepted_command_id.is_none()
             && row.accepted_ordinal.is_none()
-            && (!row.accepted || row.failure.as_deref().is_some_and(|f| f != CLEARED_REASON)) =>
+            && (!row.accepted
+                || row.uncertain_reason.is_some()
+                || row.failure.as_deref().is_some_and(|f| f != CLEARED_REASON)) =>
         {
             RowDecision::Accepted {
                 command_id,
                 ordinal,
             }
         }
-        RowEvent::Failed { reason } if !row.accepted && row.failure.is_none() => {
-            RowDecision::Failed { reason }
+        RowEvent::BeginAttempt {
+            attempt_id,
+            command_id,
+        } if !row.accepted && row.failure.is_none() => RowDecision::BeginAttempt {
+            attempt_id,
+            command_id,
+        },
+        RowEvent::Failed { reason, attempt_id }
+            if attempt_id == row.attempt_id && !row.accepted && row.failure.is_none() =>
+        {
+            if row.attempt_id.is_some() {
+                RowDecision::Uncertain { reason }
+            } else {
+                RowDecision::Failed { reason }
+            }
+        }
+        RowEvent::Failed {
+            reason,
+            attempt_id: None,
+        } if row.attempt_id.is_some() && !row.accepted && row.failure.is_none() => {
+            RowDecision::Uncertain { reason }
         }
         RowEvent::StartupCleanup {
             reason,
@@ -338,18 +436,26 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
             && row.accepted_command_id.is_none()
             && row.accepted_ordinal.is_none() =>
         {
-            RowDecision::Failed { reason }
+            if row.attempt_id.is_some() {
+                RowDecision::Uncertain { reason }
+            } else {
+                RowDecision::Failed { reason }
+            }
         }
-        RowEvent::Clear if !row.accepted => RowDecision::Discarded,
+        RowEvent::Clear if !row.accepted || row.uncertain_reason.is_some() => {
+            RowDecision::Discarded
+        }
         RowEvent::Restore {
             cut_ordinal,
             retained: false,
             discarded: false,
-        } if row.accepted
-            && row.failure.is_none()
-            && row
-                .accepted_ordinal
-                .is_some_and(|ordinal| ordinal > cut_ordinal) =>
+        } if row.failure.is_none()
+            && ((row.attempt_id.is_some()
+                && (!row.accepted || row.uncertain_reason.is_some()))
+                || (row.accepted
+                    && row
+                        .accepted_ordinal
+                        .is_some_and(|ordinal| ordinal > cut_ordinal))) =>
         {
             RowDecision::Reoffer
         }
@@ -367,13 +473,16 @@ mod restore_order_probe {
         restored: bool,
         receipt_written: bool,
         row_accepted: bool,
+        attempt_present: bool,
     }
     #[derive(Clone, Debug, PartialEq)]
     enum Action {
         Restore,
         Receipt,
     }
-    struct Probe;
+    struct Probe {
+        bypass_fence: bool,
+    }
     impl Model for Probe {
         type State = State;
         type Action = Action;
@@ -383,6 +492,7 @@ mod restore_order_probe {
                 restored: false,
                 receipt_written: false,
                 row_accepted: false,
+                attempt_present: true,
             }]
         }
         fn actions(&self, s: &State, actions: &mut Vec<Action>) {
@@ -400,6 +510,9 @@ mod restore_order_probe {
                 failure: None,
                 accepted_command_id: s.row_accepted.then(|| "command".to_owned()),
                 accepted_ordinal: s.row_accepted.then_some(2),
+                attempt_id: s.attempt_present.then(|| "old".into()),
+                attempt_command_id: s.attempt_present.then(|| "command".into()),
+                uncertain_reason: None,
             };
             match action {
                 Action::Restore => {
@@ -414,21 +527,29 @@ mod restore_order_probe {
                     ) == RowDecision::Reoffer
                     {
                         next.row_accepted = false;
+                        next.attempt_present = false;
                     }
                 }
                 Action::Receipt => {
                     next.receipt_written = true;
+                    let mut row = row;
+                    if self.bypass_fence && !s.attempt_present {
+                        row.attempt_id = Some("old".into());
+                        row.attempt_command_id = Some("command".into());
+                    }
                     if matches!(
                         apply_row(
                             &row,
                             RowEvent::Accepted {
                                 command_id: "command".into(),
-                                ordinal: 2
+                                ordinal: 2,
+                                attempt_id: "old".into(),
                             }
                         ),
                         RowDecision::Accepted { .. }
                     ) {
                         next.row_accepted = true;
+                        next.attempt_present = false;
                     }
                 }
             }
@@ -441,10 +562,19 @@ mod restore_order_probe {
             )]
         }
     }
-    // Once the defect is fixed, change this to assert that the property holds.
     #[test]
-    fn known_defect_restore_reoffer_misses_late_receipt() {
-        let checker = Probe.checker().spawn_bfs().join();
+    fn restore_reoffer_fences_late_receipt() {
+        Probe {
+            bypass_fence: false,
+        }
+        .checker()
+        .spawn_bfs()
+        .join()
+        .assert_properties();
+    }
+    #[test]
+    fn unfenced_restore_receipt_mutant_is_caught() {
+        let checker = Probe { bypass_fence: true }.checker().spawn_bfs().join();
         println!(
             "{:?}",
             checker.assert_any_discovery("restore_reoffers_mail_after_cut")
@@ -485,6 +615,9 @@ mod restore_order_probe {
                 failure: None,
                 accepted_command_id: Some("command".into()),
                 accepted_ordinal: Some(2),
+                attempt_id: None,
+                attempt_command_id: None,
+                uncertain_reason: None,
             };
             Some(SettledState {
                 restored: true,
@@ -527,13 +660,16 @@ mod sender_failure_probe {
         failed: bool,
         sender_read: bool,
         told_failed: bool,
+        uncertain: bool,
     }
     #[derive(Clone, Debug, PartialEq)]
     enum Action {
         Cleanup,
         SenderRead,
     }
-    struct Probe;
+    struct Probe {
+        drop_attempt: bool,
+    }
     impl Model for Probe {
         type State = State;
         type Action = Action;
@@ -544,6 +680,7 @@ mod sender_failure_probe {
                 failed: false,
                 sender_read: false,
                 told_failed: false,
+                uncertain: false,
             }]
         }
         fn actions(&self, s: &State, actions: &mut Vec<Action>) {
@@ -564,17 +701,19 @@ mod sender_failure_probe {
                         failure: None,
                         accepted_command_id: None,
                         accepted_ordinal: None,
+                        attempt_id: (!self.drop_attempt).then(|| "attempt".into()),
+                        attempt_command_id: (!self.drop_attempt).then(|| "command".into()),
+                        uncertain_reason: None,
                     };
-                    next.failed = matches!(
-                        apply_row(
-                            &row,
-                            RowEvent::StartupCleanup {
-                                reason: "startup failed".into(),
-                                parent_message: true
-                            }
-                        ),
-                        RowDecision::Failed { .. }
+                    let decision = apply_row(
+                        &row,
+                        RowEvent::StartupCleanup {
+                            reason: "startup failed".into(),
+                            parent_message: true,
+                        },
                     );
+                    next.failed = matches!(decision, RowDecision::Failed { .. });
+                    next.uncertain = matches!(decision, RowDecision::Uncertain { .. });
                 }
                 Action::SenderRead => {
                     next.sender_read = true;
@@ -584,20 +723,313 @@ mod sender_failure_probe {
             Some(next)
         }
         fn properties(&self) -> Vec<Property<Self>> {
-            vec![Property::always(
-                "sender_never_told_failed_after_acceptance",
-                |_: &Self, s: &State| !s.told_failed,
-            )]
+            vec![
+                Property::always(
+                    "sender_never_told_failed_after_acceptance",
+                    |_: &Self, s: &State| !s.told_failed,
+                ),
+                Property::sometimes("cleanup_reports_uncertain", |_: &Self, s: &State| {
+                    s.uncertain
+                }),
+            ]
         }
     }
-    // Once the defect is fixed, change this to assert that the property holds.
     #[test]
-    fn known_defect_sender_told_failed_after_acceptance() {
-        let checker = Probe.checker().spawn_bfs().join();
+    fn sender_is_not_told_failed_after_acceptance() {
+        Probe {
+            drop_attempt: false,
+        }
+        .checker()
+        .spawn_bfs()
+        .join()
+        .assert_properties();
+    }
+    #[test]
+    fn cleanup_ignoring_attempt_mutant_is_caught() {
+        let checker = Probe { drop_attempt: true }.checker().spawn_bfs().join();
         println!(
             "{:?}",
             checker.assert_any_discovery("sender_never_told_failed_after_acceptance")
         );
+    }
+}
+
+#[cfg(test)]
+mod attempt_race_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+    use std::hash::{Hash, Hasher};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Phase {
+        Idle,
+        Prepared,
+        Sent,
+        Crashed,
+        Uncertain,
+        Settled,
+    }
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct State {
+        machine: RecipientDelivery,
+        row: OutboxRow,
+        phase: Phase,
+        first_started: bool,
+        old_reply_pending: bool,
+        old_reply_rejected: bool,
+        old_reply_observed: bool,
+        crash_available: bool,
+        crashed_before_submit: bool,
+        uncertainty_seen: bool,
+        worker_accepted: bool,
+        retry_deduplicated: bool,
+    }
+    // All IDs are the two canonical ranks `old` and `new`; there are no
+    // timestamps or unbounded counters in this model.
+    impl Hash for State {
+        fn hash<H: Hasher>(&self, h: &mut H) {
+            format!("{self:?}").hash(h);
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Begin,
+        Submit,
+        Crash,
+        Restart,
+        Cleanup,
+        Restore,
+        OldReceipt,
+        Receipt,
+    }
+    struct Race;
+    impl Model for Race {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            let base = State {
+                machine: recover(
+                    "child",
+                    &[DeliveryRow {
+                        key: "message".into(),
+                    }],
+                ),
+                row: OutboxRow {
+                    accepted: false,
+                    failure: None,
+                    accepted_command_id: None,
+                    accepted_ordinal: None,
+                    attempt_id: None,
+                    attempt_command_id: None,
+                    uncertain_reason: None,
+                },
+                phase: Phase::Idle,
+                first_started: false,
+                old_reply_pending: false,
+                old_reply_rejected: false,
+                old_reply_observed: false,
+                crash_available: true,
+                crashed_before_submit: false,
+                uncertainty_seen: false,
+                worker_accepted: false,
+                retry_deduplicated: false,
+            };
+            // A response to an earlier accepted delivery is still in flight.
+            let mut retry = base.clone();
+            retry.first_started = true;
+            retry.old_reply_pending = true;
+            retry.worker_accepted = true;
+            retry.crash_available = false;
+            retry.row.attempt_id = Some("old".into());
+            retry.row.attempt_command_id = Some(command_id("child", "message"));
+            vec![base, retry]
+        }
+        fn actions(&self, s: &State, out: &mut Vec<Action>) {
+            match s.phase {
+                Phase::Idle => out.push(Action::Begin),
+                Phase::Prepared => {
+                    out.push(Action::Submit);
+                    if s.crash_available {
+                        out.push(Action::Crash);
+                    }
+                }
+                Phase::Sent => out.push(Action::Receipt),
+                Phase::Crashed => out.extend([Action::Cleanup, Action::Restart]),
+                Phase::Uncertain => out.push(Action::Restore),
+                Phase::Settled => {}
+            }
+            if s.old_reply_pending
+                && s.first_started
+                && matches!(s.phase, Phase::Prepared | Phase::Sent | Phase::Settled)
+            {
+                out.push(Action::OldReceipt);
+            }
+        }
+        fn next_state(&self, s: &State, action: Action) -> Option<State> {
+            let mut n = s.clone();
+            match action {
+                Action::Begin => {
+                    let id = if n.first_started { "new" } else { "old" };
+                    let DeliveryEffect::PersistRow { event, .. } = step(
+                        &mut n.machine,
+                        DeliveryEvent::Sweep {
+                            attempt_id: id.into(),
+                        },
+                    )
+                    .pop()?
+                    else {
+                        return None;
+                    };
+                    let RowDecision::BeginAttempt {
+                        attempt_id,
+                        command_id,
+                    } = apply_row(&n.row, event)
+                    else {
+                        return None;
+                    };
+                    n.row.attempt_id = Some(attempt_id);
+                    n.row.attempt_command_id = Some(command_id);
+                    n.first_started = true;
+                    n.phase = Phase::Prepared;
+                }
+                Action::Submit => {
+                    let [DeliveryEffect::Submit { .. }] =
+                        step(&mut n.machine, DeliveryEvent::AttemptRecorded).as_slice()
+                    else {
+                        return None;
+                    };
+                    n.phase = Phase::Sent;
+                    n.crash_available = false;
+                    n.retry_deduplicated |= n.worker_accepted;
+                    n.worker_accepted = true;
+                }
+                Action::Crash => {
+                    n.crash_available = false;
+                    n.crashed_before_submit = true;
+                    n.machine = recover(
+                        "child",
+                        &[DeliveryRow {
+                            key: "message".into(),
+                        }],
+                    );
+                    n.phase = Phase::Crashed;
+                }
+                Action::Cleanup => {
+                    let RowDecision::Uncertain { reason } = apply_row(
+                        &n.row,
+                        RowEvent::StartupCleanup {
+                            reason: "startup failed".into(),
+                            parent_message: true,
+                        },
+                    ) else {
+                        return None;
+                    };
+                    n.row.accepted = true;
+                    n.row.uncertain_reason = Some(reason);
+                    n.uncertainty_seen = true;
+                    n.phase = Phase::Uncertain;
+                }
+                Action::Restart => n.phase = Phase::Idle,
+                Action::Restore => {
+                    if apply_row(
+                        &n.row,
+                        RowEvent::Restore {
+                            cut_ordinal: 0,
+                            retained: false,
+                            discarded: false,
+                        },
+                    ) != RowDecision::Reoffer
+                    {
+                        return None;
+                    }
+                    n.row.accepted = false;
+                    n.row.attempt_id = None;
+                    n.row.attempt_command_id = None;
+                    n.row.uncertain_reason = None;
+                    n.phase = Phase::Idle;
+                }
+                Action::OldReceipt => {
+                    n.old_reply_pending = false;
+                    n.old_reply_observed = true;
+                    let event = RowEvent::Accepted {
+                        command_id: command_id("child", "message"),
+                        ordinal: 1,
+                        attempt_id: "old".into(),
+                    };
+                    n.old_reply_rejected = apply_row(&n.row, event) == RowDecision::Unchanged;
+                }
+                Action::Receipt => {
+                    let DeliveryEffect::PersistRow { event, .. } = step(
+                        &mut n.machine,
+                        DeliveryEvent::AttemptResult(AttemptResult::Accepted(1)),
+                    )
+                    .pop()?
+                    else {
+                        return None;
+                    };
+                    let RowDecision::Accepted {
+                        command_id,
+                        ordinal,
+                    } = apply_row(&n.row, event)
+                    else {
+                        return None;
+                    };
+                    n.row.accepted = true;
+                    n.row.accepted_command_id = Some(command_id);
+                    n.row.accepted_ordinal = Some(ordinal);
+                    n.row.attempt_id = None;
+                    n.row.attempt_command_id = None;
+                    step(&mut n.machine, DeliveryEvent::RowCommitted);
+                    n.phase = Phase::Settled;
+                }
+            }
+            Some(n)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always("terminal_mail_settled", |m: &Self, s: &State| {
+                    !crate::model_check::is_terminal(m, s) || s.phase == Phase::Settled
+                }),
+                Property::always(
+                    "old_receipt_cannot_accept_new_attempt",
+                    |_: &Self, s: &State| !s.old_reply_observed || s.old_reply_rejected,
+                ),
+                Property::always(
+                    "sender_never_sees_uncertain_while_delivering",
+                    |_: &Self, s: &State| {
+                        !matches!(
+                            s.phase,
+                            Phase::Idle | Phase::Prepared | Phase::Sent | Phase::Crashed
+                        ) || settled_uncertainty(s.row.accepted, s.row.uncertain_reason.as_deref())
+                            .is_none()
+                    },
+                ),
+                Property::sometimes(
+                    "crash_before_submit_uncertain_then_settled",
+                    |_: &Self, s: &State| {
+                        s.crashed_before_submit && s.uncertainty_seen && s.phase == Phase::Settled
+                    },
+                ),
+                Property::sometimes(
+                    "old_receipt_rejected_retry_settles",
+                    |_: &Self, s: &State| {
+                        s.old_reply_rejected && s.retry_deduplicated && s.phase == Phase::Settled
+                    },
+                ),
+                Property::sometimes(
+                    "crash_before_submit_retries_and_accepts",
+                    |_: &Self, s: &State| {
+                        s.crashed_before_submit && !s.uncertainty_seen && s.phase == Phase::Settled
+                    },
+                ),
+            ]
+        }
+    }
+    #[test]
+    fn crash_before_submit_and_overlapping_retry_settle() {
+        let model = Race;
+        crate::model_check::assert_acyclic(&model);
+        model.checker().spawn_bfs().join().assert_properties();
     }
 }
 
@@ -617,57 +1049,69 @@ mod model {
             ] {
                 for command in [None, Some("command".to_owned())] {
                     for ordinal in [None, Some(0), Some(1), Some(2)] {
-                        let row = OutboxRow {
-                            accepted,
-                            failure: failure.clone(),
-                            accepted_command_id: command.clone(),
-                            accepted_ordinal: ordinal,
-                        };
-                        if accepted {
-                            assert_eq!(
-                                apply_row(&row, RowEvent::Clear),
-                                RowDecision::Unchanged,
-                                "{row:?}"
-                            );
-                        }
-                        for parent in [false, true] {
-                            if accepted
-                                || failure.is_some()
-                                || command.is_some()
-                                || ordinal.is_some()
-                                || !parent
-                            {
-                                assert_eq!(
-                                    apply_row(
-                                        &row,
-                                        RowEvent::StartupCleanup {
-                                            reason: "failure".into(),
-                                            parent_message: parent
-                                        }
-                                    ),
-                                    RowDecision::Unchanged,
-                                    "{row:?}, parent={parent}"
-                                );
-                            }
-                        }
-                        for retained in [false, true] {
-                            for discarded in [false, true] {
-                                if !accepted
-                                    || failure.is_some()
-                                    || ordinal.is_none_or(|value| value <= 1)
-                                {
+                        for attempt in [false, true] {
+                            for uncertain in [false, true] {
+                                if uncertain && !attempt {
+                                    continue;
+                                }
+                                let row = OutboxRow {
+                                    accepted,
+                                    failure: failure.clone(),
+                                    accepted_command_id: command.clone(),
+                                    accepted_ordinal: ordinal,
+                                    attempt_id: attempt.then(|| "attempt".into()),
+                                    attempt_command_id: attempt.then(|| "command".into()),
+                                    uncertain_reason: uncertain.then(|| "uncertain".into()),
+                                };
+                                if accepted && !uncertain {
                                     assert_eq!(
-                                        apply_row(
-                                            &row,
-                                            RowEvent::Restore {
-                                                cut_ordinal: 1,
-                                                retained,
-                                                discarded
-                                            }
-                                        ),
+                                        apply_row(&row, RowEvent::Clear),
                                         RowDecision::Unchanged,
-                                        "{row:?}, retained={retained}, discarded={discarded}"
+                                        "{row:?}"
                                     );
+                                }
+                                for parent in [false, true] {
+                                    if accepted
+                                        || failure.is_some()
+                                        || command.is_some()
+                                        || ordinal.is_some()
+                                        || !parent
+                                    {
+                                        assert_eq!(
+                                            apply_row(
+                                                &row,
+                                                RowEvent::StartupCleanup {
+                                                    reason: "failure".into(),
+                                                    parent_message: parent
+                                                }
+                                            ),
+                                            RowDecision::Unchanged,
+                                            "{row:?}, parent={parent}"
+                                        );
+                                    }
+                                }
+                                for retained in [false, true] {
+                                    for discarded in [false, true] {
+                                        if failure.is_some()
+                                            || (!accepted && !attempt)
+                                            || (accepted
+                                                && !uncertain
+                                                && ordinal.is_none_or(|value| value <= 1))
+                                        {
+                                            assert_eq!(
+                                                apply_row(
+                                                    &row,
+                                                    RowEvent::Restore {
+                                                        cut_ordinal: 1,
+                                                        retained,
+                                                        discarded
+                                                    }
+                                                ),
+                                                RowDecision::Unchanged,
+                                                "{row:?}, retained={retained}, discarded={discarded}"
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -756,10 +1200,14 @@ mod model {
             }
             std::mem::discriminant(&self.machine.phase).hash(h);
             self.machine.blocked.hash(h);
+            self.machine.attempt_id.hash(h);
             self.row.accepted.hash(h);
             self.row.failure.hash(h);
             self.row.accepted_command_id.hash(h);
             self.row.accepted_ordinal.hash(h);
+            self.row.attempt_id.hash(h);
+            self.row.attempt_command_id.hash(h);
+            self.row.uncertain_reason.hash(h);
             std::mem::discriminant(&self.phase).hash(h);
             self.first_attempt.hash(h);
             self.moving_effect.hash(h);
@@ -871,6 +1319,9 @@ mod model {
                     failure: None,
                     accepted_command_id: None,
                     accepted_ordinal: None,
+                    attempt_id: None,
+                    attempt_command_id: None,
+                    uncertain_reason: None,
                 },
                 phase: Phase::Idle,
                 worker_accepted: false,
@@ -1009,8 +1460,12 @@ mod model {
                     if !matches!(pace.as_slice(), [DeliveryEffect::Ready]) {
                         return None;
                     }
-                    let DeliveryEffect::Submit { key: _, command_id } =
-                        step(&mut n.machine, DeliveryEvent::Sweep).pop()?
+                    let token = format!(
+                        "attempt-{}-{}-{}",
+                        n.crash_available, n.loss_available, n.write_failure_available
+                    );
+                    let DeliveryEffect::PersistRow { event: begin, .. } =
+                        step(&mut n.machine, DeliveryEvent::Sweep { attempt_id: token }).pop()?
                     else {
                         return None;
                     };
@@ -1047,6 +1502,20 @@ mod model {
                         n.retry_blocked = true;
                         return Some(n);
                     }
+                    let RowDecision::BeginAttempt {
+                        attempt_id,
+                        command_id: stored_command,
+                    } = apply_row(&n.row, begin)
+                    else {
+                        return None;
+                    };
+                    n.row.attempt_id = Some(attempt_id);
+                    n.row.attempt_command_id = Some(stored_command);
+                    let DeliveryEffect::Submit { command_id, .. } =
+                        step(&mut n.machine, DeliveryEvent::AttemptRecorded).pop()?
+                    else {
+                        return None;
+                    };
                     n.offered_after_clear |= n.cleared_pending;
                     n.reoffered_after_write_failure |= n.write_failed;
                     if let Some(first) = &n.first_attempt {
@@ -1076,19 +1545,20 @@ mod model {
                 Action::CommitReceipt => {
                     n.receipt_processed = true;
                     let event = n.pending_receipt.take()?;
-                    let decision =
-                        if self.0 == Mutant::CleanupBlocksReceipt && n.row.failure.is_some() {
-                            RowDecision::Unchanged
-                        } else if self.0 == Mutant::ReceiptRevivesClear
-                            && n.row.failure.as_deref() == Some(CLEARED_REASON)
-                        {
-                            RowDecision::Accepted {
-                                command_id: "mutant".into(),
-                                ordinal: 1,
-                            }
-                        } else {
-                            apply_row(&n.row, event)
-                        };
+                    let decision = if self.0 == Mutant::CleanupBlocksReceipt
+                        && (n.row.failure.is_some() || n.row.uncertain_reason.is_some())
+                    {
+                        RowDecision::Unchanged
+                    } else if self.0 == Mutant::ReceiptRevivesClear
+                        && n.row.failure.as_deref() == Some(CLEARED_REASON)
+                    {
+                        RowDecision::Accepted {
+                            command_id: "mutant".into(),
+                            ordinal: 1,
+                        }
+                    } else {
+                        apply_row(&n.row, event)
+                    };
                     if let RowDecision::Accepted {
                         command_id,
                         ordinal,
@@ -1098,6 +1568,9 @@ mod model {
                         n.row.failure = None;
                         n.row.accepted_command_id = Some(command_id);
                         n.row.accepted_ordinal = Some(ordinal);
+                        n.row.attempt_id = None;
+                        n.row.attempt_command_id = None;
+                        n.row.uncertain_reason = None;
                         n.receipt = true;
                     }
                     step(&mut n.machine, DeliveryEvent::RowCommitted);
@@ -1119,26 +1592,36 @@ mod model {
                 }
                 Action::Cleanup => {
                     n.cleanup_available = false;
-                    if let RowDecision::Failed { reason } = apply_row(
+                    match apply_row(
                         &n.row,
                         RowEvent::StartupCleanup {
                             reason: "cleanup".into(),
                             parent_message: true,
                         },
                     ) {
-                        n.row.accepted = true;
-                        n.row.failure = Some(reason);
+                        RowDecision::Failed { reason } => {
+                            n.row.accepted = true;
+                            n.row.failure = Some(reason);
+                        }
+                        RowDecision::Uncertain { reason } => {
+                            n.row.accepted = true;
+                            n.row.uncertain_reason = Some(reason);
+                        }
+                        _ => {}
                     }
                 }
                 Action::Clear => {
                     n.clear_available = false;
                     n.cleared = true;
-                    n.cleared_pending = !n.row.accepted;
+                    n.cleared_pending = !n.row.accepted || n.row.uncertain_reason.is_some();
                     if self.0 != Mutant::ClearLeavesPending
                         && apply_row(&n.row, RowEvent::Clear) == RowDecision::Discarded
                     {
                         n.row.accepted = true;
                         n.row.failure = Some(CLEARED_REASON.into());
+                        n.row.attempt_id = None;
+                        n.row.attempt_command_id = None;
+                        n.row.uncertain_reason = None;
                         n.discarded = true;
                     }
                 }
@@ -1295,6 +1778,9 @@ mod model {
                             failure: None,
                             accepted_command_id: None,
                             accepted_ordinal: None,
+                            attempt_id: None,
+                            attempt_command_id: None,
+                            uncertain_reason: None,
                         };
                         n.newer_discarded =
                             apply_row(&row, RowEvent::Clear) == RowDecision::Discarded;
@@ -1307,8 +1793,36 @@ mod model {
                             key: "newer".into(),
                         }],
                     );
+                    let DeliveryEffect::PersistRow { event: begin, .. } = step(
+                        &mut machine,
+                        DeliveryEvent::Sweep {
+                            attempt_id: "newer-attempt".into(),
+                        },
+                    )
+                    .pop()?
+                    else {
+                        return None;
+                    };
+                    let mut row = OutboxRow {
+                        accepted: false,
+                        failure: None,
+                        accepted_command_id: None,
+                        accepted_ordinal: None,
+                        attempt_id: None,
+                        attempt_command_id: None,
+                        uncertain_reason: None,
+                    };
+                    let RowDecision::BeginAttempt {
+                        attempt_id,
+                        command_id,
+                    } = apply_row(&row, begin)
+                    else {
+                        return None;
+                    };
+                    row.attempt_id = Some(attempt_id);
+                    row.attempt_command_id = Some(command_id);
                     let DeliveryEffect::Submit { .. } =
-                        step(&mut machine, DeliveryEvent::Sweep).pop()?
+                        step(&mut machine, DeliveryEvent::AttemptRecorded).pop()?
                     else {
                         return None;
                     };
@@ -1319,12 +1833,6 @@ mod model {
                     .pop()?
                     else {
                         return None;
-                    };
-                    let row = OutboxRow {
-                        accepted: false,
-                        failure: None,
-                        accepted_command_id: None,
-                        accepted_ordinal: None,
                     };
                     n.newer_settled =
                         matches!(apply_row(&row, event), RowDecision::Accepted { .. });
@@ -1339,7 +1847,11 @@ mod model {
                     !s.identity_rebound
                 }),
                 Property::always("receipt_wins_over_cleanup", |_: &Self, s: &State| {
-                    !s.receipt_processed || s.cleared || (s.row.accepted && s.row.failure.is_none())
+                    !s.receipt_processed
+                        || s.cleared
+                        || (s.row.accepted
+                            && s.row.failure.is_none()
+                            && s.row.accepted_ordinal == Some(1))
                 }),
                 Property::always("moving_recipient_holds_mail", |_: &Self, s: &State| {
                     !s.sent_while_moving && !s.moving_refused
