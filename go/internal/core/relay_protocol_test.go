@@ -305,6 +305,69 @@ func TestColocatedP2PVariantsRefuseNullAndMissingFields(t *testing.T) {
 	}
 }
 
+func TestLiveSyncProtocolRequiresNewWorker(t *testing.T) {
+	for _, request := range []RelayRequest{
+		RelayRequestPrepareSync{
+			Known: []KnownFile{},
+			Repositories: []SyncRepository{{
+				ID:             "secondary",
+				Checkout:       "/workspace/secondary",
+				Primary:        false,
+				OriginOverride: relayTestString("https://example.test/repo"),
+				Cutoff:         &[]string{"abc"},
+			}},
+		},
+		RelayRequestReadSyncRange{PrepareID: "p", File: "f", Offset: 0, Len: 1},
+		RelayRequestReleaseSync{PrepareID: "p"},
+	} {
+		if got := RelayRequestMinimumProtocol(request); got != RelayLiveSyncProtocol {
+			t.Fatalf("%T: minimum protocol %d, want %d", request, got, RelayLiveSyncProtocol)
+		}
+		if RelayRequestSupportedAt(request, RelayLiveSyncProtocol-1) {
+			t.Fatalf("%T: supported before protocol %d", request, RelayLiveSyncProtocol)
+		}
+		if !RelayRequestSupportedAt(request, RelayLiveSyncProtocol) {
+			t.Fatalf("%T: unsupported at protocol %d", request, RelayLiveSyncProtocol)
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := UnmarshalRelayRequestJSON(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded, request) {
+			t.Fatalf("%s decoded as %#v, want %#v", encoded, decoded, request)
+		}
+	}
+}
+
+func TestMultiRepoLiveProtocolResponseRoundtrip(t *testing.T) {
+	answer := RelayResponsePayloadSyncPrepared{
+		PrepareID:           "p",
+		Files:               []SyncFile{},
+		WorkerFieldsOrdinal: 7,
+		Git: []RepositoryGitCapture{
+			{ID: "a", Capture: GitCaptureCaptured{}},
+			{ID: "b", Capture: GitCaptureFailed{Error: "failure"}},
+		},
+	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayResponsePayloadJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, answer) {
+		t.Fatalf("%s decoded as %#v, want %#v", encoded, decoded, answer)
+	}
+}
+
+func relayTestString(text string) *string { return &text }
+
 // Not a Rust test: serde requires every field of the project memory turn
 // sync variants that is not an Option, so a body missing one is refused
 // (review of batch 34).

@@ -301,6 +301,57 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 		})
 }
 
+// ReofferMirrorMailboxEvents re-offers post-cut receipts absent from the
+// mailbox captured in the seed. NULL ordinals predate mirrors; terminal
+// failures must remain terminal.
+func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox, fieldsOrdinal uint64) error {
+	if fieldsOrdinal > math.MaxInt64 {
+		return fmt.Errorf("mirror fields ordinal exceeds SQLite range: %w", errors.New("out of range integral type conversion attempted"))
+	}
+	retained := map[string]struct{}{}
+	for index := range mailbox.PendingEvents {
+		retained[mailbox.PendingEvents[index].Key] = struct{}{}
+	}
+	for key := range mailbox.DeliveredEventKeys {
+		retained[key] = struct{}{}
+	}
+	_, err := submitDatabaseWrite("re-offer mirror mailbox", func(connection *Connection) (struct{}, error) {
+		return struct{}{}, reofferMirrorMailboxEventsWith(connection, sessionID, retained, int64(fieldsOrdinal))
+	})
+	return err
+}
+
+func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}, fieldsOrdinal int64) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	keys, err := valuesQueryMap(tx, `SELECT event_key FROM mailbox_outbox AS o WHERE target_session_id=?1
+             AND accepted_at IS NOT NULL AND failure IS NULL AND accepted_ordinal > ?2
+             AND NOT EXISTS (SELECT 1 FROM mailbox_delivery_state AS d
+                 WHERE d.session_id=o.target_session_id AND d.event_key=o.event_key
+                   AND d.discarded_reason IS NOT NULL)`, []any{sessionID, fieldsOrdinal},
+		func(rows *sql.Rows) (string, error) {
+			var key string
+			err := rows.Scan(&key)
+			return key, err
+		})
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if _, kept := retained[key]; kept {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL,
+             accepted_ordinal=NULL WHERE event_key=?1`, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func MailboxEventExists(eventKey string) (bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {

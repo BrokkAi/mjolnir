@@ -955,6 +955,26 @@ func TestConfiguredMcpServersReplaceOnlyTheEntriesMjolnirWrote(t *testing.T) {
 	}
 }
 
+// A record serde would refuse (a null, or a null among the names) counts as
+// empty, so the entries it half-names stay: Rust warns and keeps them, where
+// encoding/json read `[null,"a"]` as the names "" and "a" and removed `a`.
+func TestAnUnreadableMcpServerRecordIsTreatedAsEmpty(t *testing.T) {
+	for _, record := range []string{`null`, `[null,"a"]`, `["a",`, `["a"] trailing`, `{"a":1}`} {
+		root := t.TempDir()
+		home := filepath.Join(root, "profile")
+		subagentsMust(t, os.Mkdir(home, 0o777))
+		subagentsWrite(t, filepath.Join(home, ".claude.json"), `{"mcpServers":{"a":{"command":"keep"},"person":{"command":"keep"}}}`)
+		subagentsWrite(t, filepath.Join(home, managedMCPServersFile), record)
+		subagentsMust(t, configureExtraMCPProfile(root, "session", home, core.HarnessKindClaude, nil))
+		config := subagentsJSONFile(t, filepath.Join(home, ".claude.json"))
+		for _, name := range []string{"a", "person"} {
+			if got := subagentsGet(config, "mcpServers", name, "command"); got != "keep" {
+				t.Fatalf("record %s: the entry %s was removed: %v", record, name, config)
+			}
+		}
+	}
+}
+
 // subagentsClaudeAllow is the profile's permissions.allow rules.
 func subagentsClaudeAllow(t *testing.T, home string) []string {
 	t.Helper()

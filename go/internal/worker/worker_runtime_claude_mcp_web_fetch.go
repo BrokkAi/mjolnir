@@ -353,6 +353,12 @@ func claudeMCPDecodeBody(header http.Header, body io.Reader) (io.Reader, error) 
 // claudeMCPBrotliFirstStream ends the body where its first brotli stream
 // does. The decoder reports input after the stream as an error once all of the
 // stream's output has been delivered; that is the end of the body here.
+//
+// github.com/andybalholm/brotli v1.3.0 does not export that error, so it is
+// recognised by its text, "brotli: excessive input". A module update that
+// rewords it would make a response with bytes after its stream fail instead of
+// ending; TestClaudeMcpHttpNegotiationAndDecoding (the brotli trailer and
+// two-stream cases) pins the behaviour, so check it when the module changes.
 type claudeMCPBrotliFirstStream struct{ reader *brotli.Reader }
 
 func (s claudeMCPBrotliFirstStream) Read(p []byte) (int, error) {

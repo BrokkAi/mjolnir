@@ -597,8 +597,10 @@ fn call_with_budget_and_options(
                 None => bail!("missing field `task_type`"),
             };
             SubagentToolAction::Spawn {
-                spawn_worktree: Some(mj_core::worktree_observation::capture_spawn_blocking(
-                    &resolved_working_directory,
+                spawn_worktree: Some(Box::new(
+                    mj_core::worktree_observation::capture_spawn_blocking(
+                        &resolved_working_directory,
+                    ),
                 )),
                 no_github_credentials: args.no_github_credentials,
                 task_name: args.task_name,

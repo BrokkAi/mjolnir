@@ -5020,6 +5020,32 @@ PRAGMA user_version=171;`); err != nil {
 			return err
 		}
 	}
+	// Revision 172 is compatible: older readers and writers leave the
+	// additive mirror table untouched.
+	if version < 172 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS session_mirrors (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL,
+            capture_ordinal INTEGER NOT NULL,
+            published_at TEXT NOT NULL,
+            build_dir TEXT NOT NULL,
+            manifest_json TEXT NOT NULL
+        );
+        INSERT INTO schema_migrations(version, applied_at) VALUES (172, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        PRAGMA user_version=172;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

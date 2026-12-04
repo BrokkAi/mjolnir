@@ -489,8 +489,8 @@ fn spawn_with() -> mj_core::subagent::SubagentToolRequest {
         request_id: "request-1".into(),
         created_at_ms: 0,
         action: mj_core::subagent::SubagentToolAction::Spawn {
-            spawn_worktree: Some(mj_core::worktree_observation::SpawnWorktree::unavailable(
-                "fixture capture",
+            spawn_worktree: Some(Box::new(
+                mj_core::worktree_observation::SpawnWorktree::unavailable("fixture capture"),
             )),
             no_github_credentials: false,
             task_type: mj_core::subagent::SubagentTaskType::Straightforward,
@@ -518,7 +518,7 @@ async fn spawn_runs_the_child_on_the_profile_with_the_most_quota_that_offers_the
     let request = spawn_with();
     let expected_capture = match &request.action {
         mj_core::subagent::SubagentToolAction::Spawn { spawn_worktree, .. } => {
-            spawn_worktree.clone()
+            spawn_worktree.as_deref().cloned()
         }
         _ => unreachable!(),
     };

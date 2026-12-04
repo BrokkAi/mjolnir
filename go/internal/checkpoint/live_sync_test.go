@@ -1,0 +1,221 @@
+// Port of the tests in mj-checkpoint/src/live_sync.rs that run on every
+// platform.
+
+package checkpoint
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"database/sql"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func liveSyncSHA(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return core.LowerHex(sum[:])
+}
+
+func TestLiveSyncTrimsPartialZstdFrame(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.zstd")
+	encoder := checkpointMust(zstd.NewWriter(nil))(t)
+	defer encoder.Close()
+	first := encoder.EncodeAll([]byte("first\n"), nil)
+	second := encoder.EncodeAll([]byte("second\n"), nil)
+	contents := append(append([]byte{}, first...), second[:len(second)-2]...)
+	checkpointNoError(t, os.WriteFile(path, contents, 0o644))
+	checkpointNoError(t, TrimCompressedAppendLog(path))
+	if got := checkpointReadFile(t, path); !bytes.Equal(got, first) {
+		t.Fatalf("trimmed to %d bytes, want the first frame of %d", len(got), len(first))
+	}
+}
+
+func TestLiveSyncSqliteDirectHoldsSnapshotDuringWalCommit(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "live.db")
+	connection := openTestDatabase(t, db)
+	defer connection.Close()
+	execTestDatabase(t, connection, "PRAGMA journal_mode=WAL")
+	execTestDatabase(t, connection, "PRAGMA wal_autocheckpoint=0")
+	execTestDatabase(t, connection, "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('before');")
+	base := filepath.Join(dir, "base")
+	first := checkpointMust(PrepareSqliteDirect("db", db, base, nil))(t)
+	firstPages, ok := first.File.Delta.(core.SyncFileDeltaPages)
+	if !ok {
+		t.Fatalf("expected pages, got %#v", first.File.Delta)
+	}
+	pageSize := firstPages.PageSize
+	baseBytes := checkpointReadFile(t, base)
+	hashes := []string{}
+	for offset := 0; offset+int(pageSize) <= len(baseBytes); offset += int(pageSize) {
+		sum := sha256.Sum256(baseBytes[offset : offset+int(pageSize)])
+		hashes = append(hashes, core.LowerHex(sum[:]))
+	}
+	known := core.KnownFile{
+		Path:     "db",
+		SyncType: core.SyncTypeSqlitePages,
+		Inode:    nil,
+		State:    core.KnownFileStatePages{PageSize: pageSize, PageHashes: hashes},
+	}
+	execTestDatabase(t, connection, "INSERT INTO t VALUES ('middle')")
+	expected := filepath.Join(dir, "expected")
+	checkpointMust(PrepareSqliteDirect("db", db, expected, nil))(t)
+	// A writer commits to the WAL after the capture holds its snapshot and
+	// before it reads a page.
+	proceed := make(chan struct{})
+	committed := make(chan error, 1)
+	writerDB, err := sql.Open("sqlite", sqliteURI(db, "_pragma=busy_timeout(5000)"))
+	checkpointNoError(t, err)
+	defer writerDB.Close()
+	go func() {
+		<-proceed
+		_, err := writerDB.Exec("INSERT INTO t VALUES ('after')")
+		committed <- err
+	}()
+	actual := filepath.Join(dir, "actual")
+	var writeErr error
+	prepared := checkpointMust(prepareSqliteDirectWithSnapshot("db", db, actual, &known, func() {
+		proceed <- struct{}{}
+		writeErr = <-committed
+	}))(t)
+	checkpointNoError(t, writeErr)
+	pages, ok := prepared.File.Delta.(core.SyncFileDeltaPages)
+	if !ok {
+		t.Fatalf("expected pages, got %#v", prepared.File.Delta)
+	}
+	checkpointNoError(t, ApplyPages(base, actual, pages.PageSize, pages.PageCount, pages.Changed))
+	if !bytes.Equal(checkpointReadFile(t, expected), checkpointReadFile(t, base)) {
+		t.Fatal("the pages captured during a WAL commit are not the pages before it")
+	}
+	var count int64
+	checkpointNoError(t, connection.QueryRow("SELECT count(*) FROM t").Scan(&count))
+	if count != 3 {
+		t.Fatalf("%d rows, want 3", count)
+	}
+}
+
+func TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	data := filepath.Join(home, ".data/opencode")
+	checkpointMkdirAll(t, data)
+	db := filepath.Join(data, "opencode.db")
+	live := openTestDatabase(t, db)
+	defer live.Close()
+	execTestDatabase(t, live, "PRAGMA journal_mode=WAL")
+	execTestDatabase(t, live, "PRAGMA wal_autocheckpoint=0")
+	execTestDatabase(t, live, "CREATE TABLE session (value TEXT); INSERT INTO session VALUES ('first');")
+	firstDir := filepath.Join(dir, "first")
+	checkpointMkdirAll(t, firstDir)
+	first := checkpointMust(CollectNativeSyncArtifacts(core.HarnessKindOpenCode, home, "s", false, firstDir))(t)[0]
+	baseSource, ok := first.Artifact.Data.(core.NativeArtifactDataFile)
+	if !ok {
+		t.Fatal("expected staged DB")
+	}
+	base := filepath.Join(dir, "base.db")
+	checkpointNoError(t, os.WriteFile(base, checkpointReadFile(t, string(baseSource)), 0o644))
+	baseBytes := checkpointReadFile(t, base)
+	raw := uint32(baseBytes[16])<<8 | uint32(baseBytes[17])
+	pageSize := raw
+	if raw == 1 {
+		pageSize = 65536
+	}
+	hashes := []string{}
+	for offset := 0; offset+int(pageSize) <= len(baseBytes); offset += int(pageSize) {
+		sum := sha256.Sum256(baseBytes[offset : offset+int(pageSize)])
+		hashes = append(hashes, core.LowerHex(sum[:]))
+	}
+	known := core.KnownFile{
+		Path:     "native/db",
+		SyncType: core.SyncTypeSqlitePages,
+		Inode:    nil,
+		State:    core.KnownFileStatePages{PageSize: pageSize, PageHashes: hashes},
+	}
+	execTestDatabase(t, live, "INSERT INTO session VALUES ('second')")
+	// A second connection holds a write transaction open, uncommitted, while
+	// the snapshot is taken. Rust runs it on a thread that waits to commit;
+	// the connection is the same, so the test holds it from this goroutine.
+	writer := openTestDatabase(t, db)
+	defer writer.Close()
+	execTestDatabase(t, writer, "BEGIN IMMEDIATE; INSERT INTO session VALUES ('uncommitted');")
+	secondDir := filepath.Join(dir, "second")
+	checkpointMkdirAll(t, secondDir)
+	second := checkpointMust(CollectNativeSyncArtifacts(core.HarnessKindOpenCode, home, "s", false, secondDir))(t)[0]
+	execTestDatabase(t, writer, "COMMIT;")
+	sourceFile, ok := second.Artifact.Data.(core.NativeArtifactDataFile)
+	if !ok {
+		t.Fatal("expected staged DB")
+	}
+	source := string(sourceFile)
+	delta := filepath.Join(dir, "delta")
+	prepared := checkpointMust(PrepareFile("native/db", source, delta, core.SyncTypeSqlitePages, &known))(t)
+	pages, ok := prepared.File.Delta.(core.SyncFileDeltaPages)
+	if !ok {
+		t.Fatalf("expected pages, got %#v", prepared.File.Delta)
+	}
+	expected := checkpointReadFile(t, source)
+	expectedCount := 0
+	for index := 0; (index+1)*int(pages.PageSize) <= len(expected); index++ {
+		page := expected[index*int(pages.PageSize) : (index+1)*int(pages.PageSize)]
+		if (index+1)*int(pages.PageSize) > len(baseBytes) ||
+			!bytes.Equal(baseBytes[index*int(pages.PageSize):(index+1)*int(pages.PageSize)], page) {
+			expectedCount++
+		}
+	}
+	if len(pages.Changed) != expectedCount {
+		t.Fatalf("%d changed pages, want %d", len(pages.Changed), expectedCount)
+	}
+	checkpointNoError(t, ApplyPages(base, delta, pages.PageSize, pages.PageCount, pages.Changed))
+	if !bytes.Equal(checkpointReadFile(t, base), expected) {
+		t.Fatal("the base does not equal the live snapshot after applying the pages")
+	}
+	restored := openTestDatabase(t, base)
+	defer restored.Close()
+	var count int64
+	checkpointNoError(t, restored.QueryRow("SELECT count(*) FROM session").Scan(&count))
+	if count != 2 {
+		t.Fatalf("%d sessions", count)
+	}
+}
+
+// countedReader counts the bytes read from the file under it.
+type countedReader struct {
+	inner *bytes.Reader
+	bytes int
+}
+
+func (c *countedReader) Read(data []byte) (int, error) {
+	count, err := c.inner.Read(data)
+	c.bytes += count
+	return count, err
+}
+
+func (c *countedReader) Seek(offset int64, whence int) (int64, error) {
+	return c.inner.Seek(offset, whence)
+}
+
+var _ io.ReadSeeker = (*countedReader)(nil)
+
+func TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes(t *testing.T) {
+	from := 8 * 1024 * 1024
+	data := bytes.Repeat([]byte{'a'}, from)
+	data = append(data, "new bytes"...)
+	sum := sha256.Sum256(data[from-int(AppendRewriteWindow) : from])
+	tail := core.LowerHex(sum[:])
+	input := &countedReader{inner: bytes.NewReader(data)}
+	delta, err := appendDelta(input, uint64(from), uint64(from+9), tail)
+	checkpointNoError(t, err)
+	if _, ok := delta.(core.SyncFileDeltaAppend); !ok {
+		t.Fatalf("delta %#v", delta)
+	}
+	if input.bytes != int(AppendRewriteWindow)+9 {
+		t.Fatalf("read %d bytes, want %d", input.bytes, int(AppendRewriteWindow)+9)
+	}
+}
