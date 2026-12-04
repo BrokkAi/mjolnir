@@ -1423,6 +1423,63 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage quota forecast", 120, 36, drawn(usage, 120, 36))
 	usage.ApplySessionUsageResult(first, report, nil)
 	appendDialogRender(&output, "Usage Dashboard All with model costs", 120, 36, drawn(usage, 120, 36))
+	screen := drawn(usage, 120, 36)
+	locate := func(text string) int {
+		t.Helper()
+		row := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, text) })
+		if row < 0 {
+			t.Fatalf("missing %q:\n%s", text, strings.Join(screen, "\n"))
+		}
+		return row
+	}
+	if !(locate("$0 ") < locate("Total ")) || !(locate("Total ") < locate("Provider Pace")) ||
+		!(locate("Provider Pace") < locate("Write release notes")) {
+		t.Fatalf("layout order:\n%s", strings.Join(screen, "\n"))
+	}
+	hasLine := func(screen []string, text string) bool {
+		return slices.ContainsFunc(screen, func(line string) bool { return strings.Contains(line, text) })
+	}
+	if !hasLine(screen, "▸ Write release notes") {
+		t.Fatalf("no collapsed session:\n%s", strings.Join(screen, "\n"))
+	}
+	pressAt := func(position uv.Position) {
+		for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
+			usage.HandleMouse(mouseAt(kind, position))
+		}
+	}
+	headerY := locate("▾ Provider Pace")
+	pressAt(uv.Pos(slices.Index([]rune(screen[headerY]), '▾'), headerY))
+	if collapsed := drawn(usage, 120, 36); !hasLine(collapsed, "▸ Provider Pace · Over 100%: OpenAI 140%") {
+		t.Fatalf("provider pace did not collapse:\n%s", strings.Join(collapsed, "\n"))
+	}
+	usage.HandleKey(key(tea.KeyRight))
+	drawn(usage, 120, 36)
+	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
+		mode.form.Focus(UsageControlRows)
+	}
+	usage.HandleKey(key(tea.KeyHome))
+	drawn(usage, 120, 36)
+	usage.HandleKey(key(tea.KeyRight))
+	if !hasLine(drawn(usage, 120, 36), "▾ Write release notes") {
+		t.Fatal("Right did not expand the session")
+	}
+	usage.HandleKey(key(tea.KeyLeft))
+	if !hasLine(drawn(usage, 120, 36), "▸ Write release notes") {
+		t.Fatal("Left did not collapse the session")
+	}
+	usage.HandleKey(key(tea.KeyEnter))
+	if !hasLine(drawn(usage, 120, 36), "▾ Write release notes") {
+		t.Fatal("Enter did not expand the session")
+	}
+	usage.HandleKey(key(' '))
+	screen = drawn(usage, 120, 36)
+	sessionY := locate("▸ Write release notes")
+	pressAt(uv.Pos(slices.Index([]rune(screen[sessionY]), '▸'), sessionY))
+	if !hasLine(drawn(usage, 120, 36), "▾ Write release notes") {
+		t.Fatal("a click did not expand the session")
+	}
+	usage.HandleKey(key(tea.KeyLeft))
+	drawn(usage, 120, 36)
 	// Hard-won: #1501: a wrapped fixed header clipped models and crowded out sessions.
 	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
 		mode.form.Focus(UsageControlRows)
@@ -1546,9 +1603,10 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	usage.ApplySessionUsageResult(hourRequest, hourReport, nil)
 	appendDialogRender(&output, "Usage one hour selected", 120, 36, drawn(usage, 120, 36))
-	// A plain click stays on the hour. Ctrl adds a discontiguous hour.
+	// A plain click on the only selected hour returns to all hours.
 	click(usage, at(2), 0)
-	expectSelected(request(), []int64{2})
+	expectSelected(request(), nil)
+	click(usage, at(2), 0)
 	click(usage, at(7), tea.ModCtrl)
 	multiRequest, query, _ := usage.SessionUsageRequest()
 	expectSelected(query, []int64{2, 7})
@@ -1577,11 +1635,11 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	expectSelected(query, []int64{3, 4, 5, 6, 7, 8, 9})
 	usage.ApplySessionUsageResult(rangeRequest, codexReport, nil)
 	appendDialogRender(&output, "Usage range added", 120, 36, drawn(usage, 120, 36))
-	// Deselecting the only selected hour is distinct from All.
+	// Deselecting the only selected hour returns to All.
 	click(usage, at(2), 0)
 	click(usage, at(2), tea.ModCtrl)
 	emptyRequest, query, _ := usage.SessionUsageRequest()
-	expectSelected(query, []int64{})
+	expectSelected(query, nil)
 	emptyReport := usageReportCopy(codexReport)
 	emptyReport.CostUsdTicks = core.KnownCost(0)
 	emptyReport.AgentUsage = []core.AgentUsageEstimate{}
@@ -1597,7 +1655,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		emptyReport.QuotaUsage[index].Partial = false
 	}
 	usage.ApplySessionUsageResult(emptyRequest, emptyReport, nil)
-	appendDialogRender(&output, "Usage no hours selected", 120, 36, drawn(usage, 120, 36))
+	appendDialogRender(&output, "Usage all hours after deselection", 120, 36, drawn(usage, 120, 36))
 	usage.HandleKey(key(tea.KeyEnter))
 	expectSelected(request(), nil)
 	// Ctrl from All starts with every displayed graph hour.
@@ -1683,7 +1741,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	expectSelected(request(), []int64{3})
 	click(usage, oldest, tea.ModCtrl)
 	expectSelected(request(), []int64{1, 3})
-	// Expiring the last member preserves an explicit empty selection.
+	// Expiring the last member returns to all hours.
 	click(usage, oldest, 0)
 	oldRequest, _, _ = usage.SessionUsageRequest()
 	rolled = roll(rolled, 25)
@@ -1692,7 +1750,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	if replacement == oldRequest {
 		t.Fatal("expiring the last selected hour asks again under a new request")
 	}
-	expectSelected(query, []int64{})
+	expectSelected(query, nil)
 	if reportLoaded() {
 		t.Fatal("the report with the expired hour was applied")
 	}
@@ -1701,7 +1759,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		t.Fatal("the replacement request changed")
 	}
 	drawn(usage, 120, 36)
-	click(usage, oldest, tea.ModCtrl)
+	click(usage, oldest, 0)
 	expectSelected(request(), []int64{2})
 	usage.HandleKey(key(tea.KeyEnter))
 	allRequest, _, _ := usage.SessionUsageRequest()
@@ -2386,6 +2444,24 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	if !contains(screen, "▲①") {
 		t.Fatalf("no change marker:\n%s", strings.Join(screen, "\n"))
 	}
+	noPaceReport := timelineReportCopy(report)
+	noPaceReport.QuotaUsage[0].ConsumedBasisPoints = u64(0)
+	usage.ApplySessionUsageResult(first, noPaceReport, nil)
+	screen = drawn(usage, 120, 36)
+	paceY := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, "▾ Provider Pace") })
+	if paceY < 0 {
+		t.Fatalf("no Provider Pace heading:\n%s", strings.Join(screen, "\n"))
+	}
+	paceX := slices.Index([]rune(screen[paceY]), '▾')
+	for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
+		usage.HandleMouse(mouseAt(kind, uv.Pos(paceX, paceY)))
+	}
+	if collapsed := drawn(usage, 120, 36); !contains(collapsed, "No providers over 100%") {
+		t.Fatalf("provider pace did not collapse:\n%s", strings.Join(collapsed, "\n"))
+	}
+	usage.HandleKey(key(tea.KeyRight))
+	usage.ApplySessionUsageResult(first, timelineReportCopy(report), nil)
+	screen = drawn(usage, 120, 36)
 	providerY := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, "▸") })
 	if providerY < 0 {
 		t.Fatalf("no provider row:\n%s", strings.Join(screen, "\n"))

@@ -99,12 +99,19 @@ type SessionUsageDialog struct {
 	hourPress    *usageHourPress
 	// expandedProviders are the provider rows showing their roles.
 	expandedProviders map[string]struct{}
-	providerKeys      []string
-	selectedKey       *UsageRow
-	rowKeys           []UsageRow
-	selectedRow       int
-	combo             chat.ComboBoxState[UsageControl]
-	form              chat.Dialog[UsageControl]
+	// providerKeys is each Provider Pace row's provider; nil for the
+	// section heading.
+	providerKeys []*string
+	// paceExpanded shows every provider row; collapsed, the section is one
+	// line naming the providers over pace.
+	paceExpanded bool
+	// expandedSessions are the session rows showing their models.
+	expandedSessions map[string]struct{}
+	selectedKey      *UsageRow
+	rowKeys          []UsageRow
+	selectedRow      int
+	combo            chat.ComboBoxState[UsageControl]
+	form             chat.Dialog[UsageControl]
 }
 
 func (d *DashboardState) beginSessionUsageReport(profile *string) {
@@ -117,6 +124,8 @@ func (d *DashboardState) beginSessionUsageReport(profile *string) {
 		profiles:          slices.Sorted(maps.Keys(d.config.Get().Profiles)),
 		hourPitch:         1,
 		expandedProviders: map[string]struct{}{},
+		paceExpanded:      true,
+		expandedSessions:  map[string]struct{}{},
 		form:              form,
 	}}
 }
@@ -202,7 +211,16 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		if selected := dialog.query.HourStartsMs; selected != nil {
 			before := len(*selected)
 			*selected = slices.DeleteFunc(*selected, func(hour int64) bool { return !inGraph(hour) })
-			if len(*selected) != before {
+			if len(*selected) == 0 {
+				dialog.query.HourStartsMs = nil
+				dialog.hourAnchor = nil
+				dialog.hourCursor = nil
+			}
+			remaining := 0
+			if dialog.query.HourStartsMs != nil {
+				remaining = len(*dialog.query.HourStartsMs)
+			}
+			if remaining != before || dialog.query.HourStartsMs == nil {
 				d.usageRequestGeneration++
 				dialog.generation = d.usageRequestGeneration
 				dialog.report = nil
@@ -298,6 +316,7 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		}
 	}
 	hoursFocused := dialog.form.IsFocused(UsageControlHours)
+	rowsFocused := dialog.form.IsFocused(UsageControlRows)
 	providersFocused := dialog.form.IsFocused(UsageControlProviders)
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
@@ -331,6 +350,51 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		dialog.form.Focus(UsageControlProviders)
 		action = chat.InteractionActivate[UsageControl]{ID: UsageControlProviders}
 	}
+	// sessionHasModels reports a session of the loaded report with model
+	// rows to disclose.
+	sessionHasModels := func(id string) bool {
+		if dialog.report == nil || dialog.report.Error != nil {
+			return false
+		}
+		return slices.ContainsFunc(dialog.report.Report.Sessions, func(session core.SessionUsageEstimate) bool {
+			return session.SessionID == id && len(session.Models) > 0
+		})
+	}
+	setSessionExpanded := func(id string, expanded bool) {
+		sessions := maps.Clone(dialog.expandedSessions)
+		if sessions == nil {
+			sessions = map[string]struct{}{}
+		}
+		if expanded {
+			sessions[id] = struct{}{}
+		} else {
+			delete(sessions, id)
+		}
+		dialog.expandedSessions = sessions
+	}
+	sessionExpanded := func(id string) bool {
+		_, ok := dialog.expandedSessions[id]
+		return ok
+	}
+	if key, ok := event.(tea.KeyPressMsg); ok && usageKeyModifiers(key.Mod) == 0 && rowsFocused &&
+		(key.Code == tea.KeyLeft || key.Code == tea.KeyRight || key.Code == tea.KeyEnter || key.Code == tea.KeySpace) &&
+		dialog.selectedKey != nil {
+		row := *dialog.selectedKey
+		id := row.sessionID
+		if sessionHasModels(id) {
+			switch {
+			case key.Code == tea.KeyLeft:
+				setSessionExpanded(id, false)
+				dialog.selectedKey = &UsageRow{kind: usageRowSession, sessionID: id}
+			case key.Code == tea.KeyRight:
+				setSessionExpanded(id, true)
+			case row.kind == usageRowSession:
+				// Rust's `!expanded_sessions.remove(&id)` then insert.
+				setSessionExpanded(id, !sessionExpanded(id))
+			}
+		}
+		action = nil
+	}
 	if dragged {
 		action = nil
 	}
@@ -343,11 +407,7 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		}
 		return 0
 	}
-	toggleProvider := func(index int) {
-		if index < 0 || index >= len(dialog.providerKeys) {
-			return
-		}
-		key := dialog.providerKeys[index]
+	toggleProvider := func(key string) {
 		expanded := maps.Clone(dialog.expandedProviders)
 		if expanded == nil {
 			expanded = map[string]struct{}{}
@@ -376,13 +436,15 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 				starts = append(starts, hour.StartMs)
 			}
 		}
-		selected := core.NewUsageHours(starts...)
-		dialog.query.HourStartsMs = &selected
-		dialog.hourAnchor = &start
-		dialog.hourCursor = nil
-		if len(dialog.hours) > 0 {
-			cursor := dialog.hours[len(dialog.hours)-1].StartMs
-			dialog.hourCursor = &cursor
+		dialog.query.HourStartsMs, dialog.hourAnchor, dialog.hourCursor = nil, nil, nil
+		if len(starts) > 0 {
+			selected := core.NewUsageHours(starts...)
+			dialog.query.HourStartsMs = &selected
+			dialog.hourAnchor = &start
+			if len(dialog.hours) > 0 {
+				cursor := dialog.hours[len(dialog.hours)-1].StartMs
+				dialog.hourCursor = &cursor
+			}
 		}
 		reload = true
 	}
@@ -411,8 +473,21 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 		case UsageControlRefresh:
 			reload = true
 		case UsageControlProviders:
-			if index, ok := dialog.form.Selected(UsageControlProviders); ok {
-				toggleProvider(index)
+			if index, ok := dialog.form.Selected(UsageControlProviders); ok && index >= 0 && index < len(dialog.providerKeys) {
+				if key := dialog.providerKeys[index]; key != nil {
+					toggleProvider(*key)
+				} else {
+					expanded := !dialog.paceExpanded
+					if press, ok := event.(tea.KeyPressMsg); ok {
+						switch press.Code {
+						case tea.KeyLeft:
+							expanded = false
+						case tea.KeyRight:
+							expanded = true
+						}
+					}
+					dialog.paceExpanded = expanded
+				}
 			}
 		}
 	case chat.InteractionComboBoxCommit[UsageControl]:
@@ -446,8 +521,14 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 					}
 					return every
 				}
+				release, isRelease := event.(tea.MouseReleaseMsg)
+				singleClick := !shift && !ctrl && isRelease && release.Button == tea.MouseLeft &&
+					dialog.query.HourStartsMs != nil && len(*dialog.query.HourStartsMs) == 1 &&
+					slices.Contains(*dialog.query.HourStartsMs, hour)
 				var selected core.UsageHours
 				switch {
+				case singleClick:
+					selected = core.UsageHours{}
 				case shift:
 					if dialog.hourAnchor == nil {
 						anchor := hour
@@ -481,7 +562,13 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 				cursor := hour
 				dialog.hourCursor = &cursor
 				dialog.query.HourStartMs = nil
-				dialog.query.HourStartsMs = &selected
+				if len(selected) == 0 {
+					dialog.query.HourStartsMs = nil
+					dialog.hourAnchor = nil
+					dialog.hourCursor = nil
+				} else {
+					dialog.query.HourStartsMs = &selected
+				}
 				reload = true
 			}
 		case UsageControlChanges:
@@ -493,9 +580,20 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 				dialog.selectedKey = &key
 			}
 			dialog.selectedRow = action.Index
+			if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft &&
+				action.Index >= 0 && action.Index < len(dialog.rowKeys) {
+				if row := dialog.rowKeys[action.Index]; row.kind == usageRowSession && sessionHasModels(row.sessionID) {
+					setSessionExpanded(row.sessionID, !sessionExpanded(row.sessionID))
+				}
+			}
 		case UsageControlProviders:
-			if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft {
-				toggleProvider(action.Index)
+			if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft &&
+				action.Index >= 0 && action.Index < len(dialog.providerKeys) {
+				if key := dialog.providerKeys[action.Index]; key != nil {
+					toggleProvider(*key)
+				} else {
+					dialog.paceExpanded = !dialog.paceExpanded
+				}
 			}
 		}
 	case chat.InteractionToggle[UsageControl]:
@@ -993,7 +1091,7 @@ func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
 
 // providerRows is the Provider Pace section: its lines, the provider index
 // of each line (nil for a heading or a role), and the provider keys.
-func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []string) {
+func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
 	config := dashboard.config.Get()
 	label := func(id string) string {
 		profile, ok := config.Profiles[id]
@@ -1095,15 +1193,23 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		scale = "0%    100%  200%+"
 	}
 	lines := []chat.Line{chat.StyledLine(
-		fmt.Sprintf("%-26s%s   Pace      Tank    Est $   Forecast / Models", "Provider Pace", scale),
+		fmt.Sprintf("%-26s%s   Pace      Tank    Est $   Forecast / Models", "▾ Provider Pace", scale),
 		chat.Muted(),
 	)}
-	rowMap := []*int{nil}
-	var keys []string
+	heading := 0
+	rowMap := []*int{&heading}
+	keys := []*string{nil}
+	type overPace struct {
+		pct     uint64
+		name    string
+		partial bool
+	}
+	var over []overPace
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
 		provider := providers[name]
 		index := len(keys)
-		keys = append(keys, name)
+		providerName := name
+		keys = append(keys, &providerName)
 		profiles := slices.Sorted(maps.Keys(provider.profiles))
 		quota := slices.Clone(provider.quota)
 		for _, profile := range profiles {
@@ -1112,6 +1218,9 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			}
 		}
 		pct, partial := pace(quota, duration)
+		if pct != nil && *pct > 100 {
+			over = append(over, overPace{*pct, name, partial})
+		}
 		priceOf := func(profile string) *uint32 {
 			for _, q := range provider.quota {
 				if q.Profile == profile {
@@ -1344,6 +1453,47 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			rowMap = append(rowMap, nil)
 		}
 	}
+	if !dialog.paceExpanded {
+		slices.SortStableFunc(over, func(a, b overPace) int {
+			return cmp.Or(cmp.Compare(b.pct, a.pct), strings.Compare(a.name, b.name))
+		})
+		type styledText struct {
+			text  string
+			style chat.Style
+		}
+		parts := []styledText{{"▸ Provider Pace · ", chat.Actionable()}}
+		if len(over) == 0 {
+			parts = append(parts, styledText{"No providers over 100%", chat.Muted()})
+		} else {
+			parts = append(parts, styledText{"Over 100%: ", chat.Muted()})
+			palette := chat.ThemePalette()
+			for i, entry := range over {
+				separator, approximate := "", ""
+				if i > 0 {
+					separator = ", "
+				}
+				if entry.partial {
+					approximate = "~"
+				}
+				color := palette.Warning
+				if entry.pct > 130 {
+					color = palette.Error
+				}
+				parts = append(parts, styledText{
+					fmt.Sprintf("%s%s %s%d%%", separator, entry.name, approximate, entry.pct),
+					chat.Style{}.Foreground(color),
+				})
+			}
+		}
+		remaining := width
+		spans := make([]chat.Span, 0, len(parts))
+		for _, part := range parts {
+			text := truncateToCells(part.text, remaining, TruncatePlain)
+			remaining = max(remaining-chat.RawLine(text).Width(), 0)
+			spans = append(spans, chat.StyledSpan(text, part.style))
+		}
+		return []chat.Line{chat.LineFrom(spans...)}, []*int{&heading}, []*string{nil}
+	}
 	return lines, rowMap, keys
 }
 
@@ -1393,7 +1543,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	switch hours := dialog.query.HourStartsMs; {
 	case hours == nil:
 	case len(*hours) == 0:
-		window = "no hours selected"
+		window = "last 24 clock hours"
 	case len(*hours) > 1:
 		window = fmt.Sprintf("%d hours selected", len(*hours))
 	default:
@@ -1429,27 +1579,16 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	footerHeight := len(shownHints) + 1
 	var providerLines []chat.Line
 	var providerMap []*int
-	var providerKeys []string
+	var providerKeys []*string
 	if dialog.report != nil && dialog.report.Error == nil {
 		providerLines, providerMap, providerKeys = providerRows(dashboard, dialog, &dialog.report.Report, inner.Dx())
 	}
 	summaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+1), 0)
 	providerHeight := min(len(providerLines), summaryBudget)
-	chartY := inner.Min.Y + headerHeight + providerHeight
+	chartY := inner.Min.Y + headerHeight - 1
+	providerY := chartY + barRows + rowGap + changesHeight + 1
+	providerCount := len(providerKeys)
 	dialog.providerKeys = providerKeys
-	if providerHeight > 0 {
-		selected, _ := form.Selected(UsageControlProviders)
-		chat.ChoiceListRenderWithRows(
-			frame,
-			uv.Rect(inner.Min.X, chartY-providerHeight, inner.Dx(), providerHeight),
-			providerLines,
-			selected,
-			providerMap,
-			nil,
-			&form.Form,
-			UsageControlProviders,
-		)
-	}
 	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+2), dialog, barRows, form)
 	changesY := chartY + barRows + rowGap
 	if changesHeight > 0 {
@@ -1478,7 +1617,21 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			UsageControlChanges,
 		)
 	}
-	rowsY := changesY + changesHeight
+	if providerHeight > 0 {
+		selected, _ := form.Selected(UsageControlProviders)
+		selected = min(selected, max(providerCount-1, 0))
+		chat.ChoiceListRenderWithRows(
+			frame,
+			uv.Rect(inner.Min.X, providerY, inner.Dx(), providerHeight),
+			providerLines,
+			selected,
+			providerMap,
+			nil,
+			&form.Form,
+			UsageControlProviders,
+		)
+	}
+	rowsY := providerY + providerHeight
 	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
 	switch {
 	case dialog.report == nil:
@@ -1501,7 +1654,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(fmt.Sprintf("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
-			uv.Rect(inner.Min.X, inner.Min.Y+headerHeight-1, inner.Dx(), 1),
+			uv.Rect(inner.Min.X, changesY+changesHeight, inner.Dx(), 1),
 		)
 		if len(report.Sessions) == 0 {
 			frame.RenderWidget(
@@ -1535,12 +1688,8 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			rowMap = append(rowMap, &index)
 			dialog.rowKeys = append(dialog.rowKeys, *key)
 		}
-		multiple := len(report.Sessions) > 1
 		for index := range report.Sessions {
 			session := &report.Sessions[index]
-			if multiple && index > 0 {
-				pushRow(chat.Line{}, nil)
-			}
 			coverage := fmt.Sprintf("%d sub · %d/%d",
 				session.SubagentCount,
 				session.Coverage.FullTurnReports,
@@ -1548,7 +1697,15 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			if session.Coverage.UnfinishedTurns > 0 {
 				coverage += fmt.Sprintf(" +%d", session.Coverage.UnfinishedTurns)
 			}
-			title := session.Title
+			_, expanded := dialog.expandedSessions[session.SessionID]
+			disclosure := "▸"
+			switch {
+			case len(session.Models) == 0:
+				disclosure = " "
+			case expanded:
+				disclosure = "▾"
+			}
+			title := disclosure + " " + session.Title
 			if table.profile == nil {
 				title += fmt.Sprintf(" [%s]", session.Profile)
 			}
@@ -1575,6 +1732,9 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 				coverage:  coverage,
 			}), &UsageRow{kind: usageRowSession, sessionID: session.SessionID})
 			for modelIndex, model := range session.Models {
+				if !expanded {
+					break
+				}
 				branch := "  ├─ "
 				if modelIndex+1 == len(session.Models) {
 					branch = "  └─ "
