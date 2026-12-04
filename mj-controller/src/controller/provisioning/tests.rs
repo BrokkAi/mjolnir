@@ -1231,6 +1231,7 @@ fn failed_node_preflight_retains_error_before_provisioning() {
 fn failed_new_worker_start_retains_session_only_after_target_cleanup() {
     let session_id = "0123456789abcdef0123456789abcdef";
     let mut session = SessionRecord {
+        has_published_mirror: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

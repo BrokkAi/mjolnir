@@ -50,6 +50,7 @@ pub(super) fn observe_connection(connection: &Connection, path: &Path) -> Result
         ("session_mounts", "session", "session_id"),
         ("session_mount_access", "session", "session_id"),
         ("session_checkpoints", "session", "session_id"),
+        ("session_mirrors", "session", "session_id"),
         ("environment_bindings", "environment_owner", "session_id"),
         ("environments", "environment", "owner_session_id"),
         ("subagent_sessions", "relation", "child_session_id"),
@@ -785,6 +786,42 @@ mod tests {
         assert_eq!(
             with_b.state.environment_owners,
             load_state_from(&path).unwrap().environment_owners
+        );
+        owner.shutdown().unwrap();
+    }
+
+    #[test]
+    fn session_mirror_publication_updates_recovery_fact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("controller.sqlite");
+        save_session_to(&path, &super::super::tests::session("mirror", "project")).unwrap();
+        let owner = start_database_writer_at(&path, false).unwrap();
+        assert!(
+            !owner.writer.committed_state().unwrap().state.sessions["mirror"].has_published_mirror
+        );
+        owner
+            .writer
+            .execute("publish mirror", |connection| {
+                connection.execute(
+                    "INSERT INTO session_mirrors VALUES ('mirror', 1, 1, 'now', 'build', '{}')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            owner.writer.committed_state().unwrap().state.sessions["mirror"].has_published_mirror
+        );
+        assert!(load_state_from(&path).unwrap().sessions["mirror"].has_published_mirror);
+        owner
+            .writer
+            .execute("remove mirror", |connection| {
+                connection.execute("DELETE FROM session_mirrors WHERE session_id='mirror'", [])?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !owner.writer.committed_state().unwrap().state.sessions["mirror"].has_published_mirror
         );
         owner.shutdown().unwrap();
     }

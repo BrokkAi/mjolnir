@@ -626,7 +626,10 @@ impl DurableRelay {
                 self.install_prompt_context(text.clone())?;
                 RelayResponsePayload::PromptContextInstalled
             }
-            RelayRequest::AttachmentPresent { .. }
+            RelayRequest::PrepareSync { .. }
+            | RelayRequest::ReadSyncRange { .. }
+            | RelayRequest::ReleaseSync { .. }
+            | RelayRequest::AttachmentPresent { .. }
             | RelayRequest::InstallAttachment { .. }
             | RelayRequest::ReadAttachment { .. }
             | RelayRequest::FileAttachmentPresent { .. }

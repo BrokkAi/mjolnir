@@ -651,6 +651,7 @@ impl RuntimeState {
         self.run_lifecycle(session_id, kind, {
             let retained = retained.clone();
             move |state, session_id, control, _session_admission| async move {
+                let _live_sync = state.session_manager.hold_live_sync(&session_id).await?;
                 let mut controller = Controller::load()?;
                 if kind == LifecycleKind::ArchiveStopped {
                     ensure!(

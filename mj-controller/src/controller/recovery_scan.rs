@@ -999,6 +999,7 @@ fn adopted_session_record(
 ) -> SessionRecord {
     let now = now();
     SessionRecord {
+        has_published_mirror: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

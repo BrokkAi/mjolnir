@@ -1,0 +1,138 @@
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMirrorRecord {
+    pub session_id: String,
+    pub generation: i64,
+    pub capture_ordinal: i64,
+    pub published_at: String,
+    pub build_dir: String,
+    pub manifest_json: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PublishOutcome {
+    Published { replaced_build_dir: Option<String> },
+    Stale,
+}
+
+pub fn publish_generation(
+    session_id: &str,
+    generation: i64,
+    capture_ordinal: i64,
+    build_dir: &str,
+    manifest_json: &str,
+) -> Result<PublishOutcome> {
+    let session_id = session_id.to_owned();
+    let build_dir = build_dir.to_owned();
+    let manifest_json = manifest_json.to_owned();
+    submit_database_write("publish session mirror", move |connection| {
+        publish_with(
+            connection,
+            &session_id,
+            generation,
+            capture_ordinal,
+            &build_dir,
+            &manifest_json,
+        )
+    })
+}
+
+fn publish_with(
+    connection: &mut Connection,
+    session_id: &str,
+    generation: i64,
+    capture_ordinal: i64,
+    build_dir: &str,
+    manifest_json: &str,
+) -> Result<PublishOutcome> {
+    let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let previous: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT generation, build_dir FROM session_mirrors WHERE session_id=?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if previous.as_ref().is_some_and(|(old, _)| *old >= generation) {
+        return Ok(PublishOutcome::Stale);
+    }
+    tx.execute("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation", params![session_id, generation, capture_ordinal, Utc::now().to_rfc3339(), build_dir, manifest_json])?;
+    tx.commit()?;
+    Ok(PublishOutcome::Published {
+        replaced_build_dir: previous.map(|(_, dir)| dir),
+    })
+}
+
+pub fn load_published_generation(session_id: &str) -> Result<Option<SessionMirrorRecord>> {
+    let connection = open_reader(&database_path())?;
+    Ok(connection.query_row("SELECT session_id, generation, capture_ordinal, published_at, build_dir, manifest_json FROM session_mirrors WHERE session_id=?1", [session_id], |row| Ok(SessionMirrorRecord { session_id: row.get(0)?, generation: row.get(1)?, capture_ordinal: row.get(2)?, published_at: row.get(3)?, build_dir: row.get(4)?, manifest_json: row.get(5)? })).optional()?)
+}
+
+pub fn referenced_build_dirs() -> Result<BTreeSet<(String, String)>> {
+    let connection = open_reader(&database_path())?;
+    let mut stmt = connection.prepare("SELECT session_id, build_dir FROM session_mirrors")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub struct SessionMirrorSweepSnapshot {
+    pub sessions: BTreeSet<String>,
+    pub builds: BTreeSet<(String, String)>,
+}
+
+/// Read sweep ownership and publications from one database snapshot.
+pub fn session_mirror_sweep_snapshot() -> Result<SessionMirrorSweepSnapshot> {
+    let mut connection = open_reader(&database_path())?;
+    let tx = connection.transaction()?;
+    let sessions = {
+        let mut stmt = tx.prepare("SELECT session_id FROM sessions")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<BTreeSet<_>>>()?
+    };
+    let builds = {
+        let mut stmt = tx.prepare("SELECT session_id, build_dir FROM session_mirrors")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<BTreeSet<_>>>()?
+    };
+    tx.commit()?;
+    Ok(SessionMirrorSweepSnapshot { sessions, builds })
+}
+
+pub(super) fn has_checkpoint_with(connection: &Connection, session_id: &str) -> Result<bool> {
+    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=?1 UNION ALL SELECT 1 FROM session_mirrors WHERE session_id=?1)", [session_id], |row| row.get(0))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn session_mirror_publication_and_cascade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let session = super::super::tests::session("mirror", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let mut connection = open(&path).unwrap();
+        assert_eq!(
+            publish_with(&mut connection, "mirror", 1, 2, "first", "{}").unwrap(),
+            PublishOutcome::Published {
+                replaced_build_dir: None
+            }
+        );
+        assert_eq!(
+            publish_with(&mut connection, "mirror", 1, 3, "stale", "{}").unwrap(),
+            PublishOutcome::Stale
+        );
+        assert_eq!(
+            publish_with(&mut connection, "mirror", 2, 4, "second", "{}").unwrap(),
+            PublishOutcome::Published {
+                replaced_build_dir: Some("first".into())
+            }
+        );
+        assert!(has_checkpoint_with(&connection, "mirror").unwrap());
+        connection
+            .execute("DELETE FROM sessions WHERE session_id='mirror'", [])
+            .unwrap();
+        assert!(!has_checkpoint_with(&connection, "mirror").unwrap());
+    }
+}

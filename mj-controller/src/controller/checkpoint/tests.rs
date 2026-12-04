@@ -3671,8 +3671,11 @@ const IN_PLACE_CLOSE_CHILD: &str = "MJ_TEST_IN_PLACE_CLOSE_CHILD";
 /// overwriting the session's existing suspend checkpoint or tearing down the
 /// source environment before `DestinationOwns` commits.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_checkpoint() {
+// Hard-won: live Move overflowed the default worker stack during relay sync.
+#[test]
+fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_checkpoint() {
+    let runtime = mj_core::runtime::daemon_runtime_builder(1).build().unwrap();
+    runtime.block_on(async {
     if std::env::var_os(IN_PLACE_CLOSE_CHILD).is_none() {
         let directory = tempfile::tempdir().unwrap();
         let name = format!(
@@ -3929,19 +3932,25 @@ async fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_sessi
         )])
         .unwrap();
     let executor = RecordingExecutor::default();
-    let deferred = controller
-        .suspend_session_for_move(
-            &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
-            LATCH_RELAY_SESSION,
-            &executor,
-            &channels.control,
-            &mut operation,
-            None,
-            crate::controller::lifecycle::SourceTargetDisposition::RetainForInPlaceSwap,
-            crate::controller::move_session::MoveSourceRelay::default(),
-        )
+    let (deferred, controller, operation, channels, executor) =
+        mj_core::runtime::spawn(async move {
+            let deferred = controller
+                .suspend_session_for_move(
+                    &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
+                    LATCH_RELAY_SESSION,
+                    &executor,
+                    &channels.control,
+                    &mut operation,
+                    None,
+                    crate::controller::lifecycle::SourceTargetDisposition::RetainForInPlaceSwap,
+                    crate::controller::move_session::MoveSourceRelay::default(),
+                )
+                .await
+                .unwrap();
+            (deferred, controller, operation, channels, executor)
+        })
         .await
-        .unwrap();
+        .expect("checkpoint task panicked");
     channels.shutdown.shutdown().await.unwrap();
 
     assert!(
@@ -3986,6 +3995,7 @@ async fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_sessi
         !purposes.iter().any(|purpose| purpose.contains("podman")),
         "no container command ran at all: {purposes:?}"
     );
+    });
 }
 
 /// Run `test_name` in its own process with its own store, behind a scripted

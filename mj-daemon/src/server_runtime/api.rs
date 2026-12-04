@@ -5462,6 +5462,19 @@ fn bundle_failure(error: QuickBundleFailure) -> crate::server::BundleFailure {
 }
 
 impl SubagentBackend for ApiBackend {
+    fn live_checkpoint_published_at(
+        &self,
+        session_id: String,
+    ) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async move {
+            let record = mj_core::runtime::spawn_blocking(move || {
+                mj_controller::database::load_published_generation(&session_id)
+            })
+            .await??;
+            Ok(record.map(|record| record.published_at))
+        })
+    }
+
     fn dashboard_backend(&self) -> Option<Arc<dyn crate::server::api::DashboardBackend>> {
         self.exports.clone().dashboard_backend()
     }

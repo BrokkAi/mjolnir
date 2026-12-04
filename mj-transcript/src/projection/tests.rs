@@ -4723,3 +4723,51 @@ fn mailbox_delivery_facts_cover_acceptance_wake_prompt_and_hook() {
         ]
     );
 }
+
+#[test]
+fn mirror_canonical_restart_closes_an_idle_orphaned_stream() {
+    use agent_client_protocol::v1::schema::{ContentChunk, SessionUpdate};
+    let mut session = MaterializedSession::empty("orphan");
+    apply_observation(
+        &mut session,
+        RelayObservation::HarnessTurnStarted { started_at_ms: 100 },
+    );
+    apply_observation(
+        &mut session,
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::ToolCall(
+                agent_client_protocol::v1::schema::ToolCall::new("orphan-tool", "work"),
+            )),
+        },
+    );
+    apply_observation(
+        &mut session,
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("unfinished"),
+            ))),
+        },
+    );
+    assert!(session.transcript.iter().any(|item| matches!(
+        &item.body,
+        TranscriptBody::Agent {
+            streaming: true,
+            ..
+        }
+    )));
+    session.execution = MaterializedExecutionState::Idle;
+    apply_observation(&mut session, RelayObservation::SessionRestarted);
+    let tool = session
+        .transcript
+        .iter()
+        .find(|item| item.stable_id == "tool:orphan-tool")
+        .unwrap();
+    let TranscriptBody::Tool { call, .. } = &tool.body else {
+        panic!("missing tool")
+    };
+    assert_eq!(call.raw_status(), Some("failed"));
+    canonical_session_from_materialized(&session)
+        .unwrap()
+        .validate()
+        .unwrap();
+}

@@ -4057,6 +4057,22 @@ INSERT INTO schema_migrations(version, applied_at) VALUES (171, strftime('%Y-%m-
 PRAGMA user_version=171;"#)?;
         transaction.commit()?;
     }
+    // Revision 172 is compatible: older readers and writers leave the additive mirror table untouched.
+    if version < 172 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS session_mirrors (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL,
+            capture_ordinal INTEGER NOT NULL,
+            published_at TEXT NOT NULL,
+            build_dir TEXT NOT NULL,
+            manifest_json TEXT NOT NULL
+        );
+        INSERT INTO schema_migrations(version, applied_at) VALUES (172, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        PRAGMA user_version=172;")?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9047,6 +9063,48 @@ mod reader_tests {
         failed.state = SessionState::Error;
         super::super::sessions::save_lifecycle_session_to(&path, &failed).unwrap();
         assert!(intents(&path).is_empty());
+    }
+
+    #[test]
+    fn session_mirror_migration_preserves_older_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("mirror-migration", "project");
+        super::super::save_session_to(&path, &session).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("DROP TABLE session_mirrors")
+            .unwrap();
+        drop(connection);
+        stamp_schema_version(&path, 171);
+        let connection = open_writer(&path).unwrap();
+        read_schema_state(&connection)
+            .unwrap()
+            .ensure_supported_by(171)
+            .unwrap();
+        connection.execute("INSERT INTO session_mirrors VALUES ('mirror-migration', 1, 2, 'now', 'build', '{}')", []).unwrap();
+        connection
+            .execute(
+                "UPDATE sessions SET title='old writer' WHERE session_id='mirror-migration'",
+                [],
+            )
+            .unwrap();
+        let title: String = connection
+            .query_row(
+                "SELECT title FROM sessions WHERE session_id='mirror-migration'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "old writer");
+        let build: String = connection
+            .query_row(
+                "SELECT build_dir FROM session_mirrors WHERE session_id='mirror-migration'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(build, "build");
     }
 
     #[test]

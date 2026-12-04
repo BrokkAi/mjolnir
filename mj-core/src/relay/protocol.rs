@@ -17,6 +17,9 @@ use super::{
     RELAY_PROTOCOL_VERSION,
 };
 
+/// Mirror namespace for checkpoint NativeArtifact paths.
+pub const LIVE_SYNC_NATIVE_PREFIX: &str = "native/";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayVersionRange {
@@ -39,6 +42,95 @@ impl RelayVersionRange {
         let maximum = self.max.min(peer.max);
         (minimum <= maximum).then_some(maximum)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncType {
+    AppendLog,
+    CompressedAppendLog,
+    WholeFile,
+    SqlitePages,
+}
+
+/// A file already present in the daemon mirror. The inode detects replacement
+/// even when the tail happens to be identical.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownFile {
+    pub path: String,
+    pub sync_type: SyncType,
+    pub inode: Option<String>,
+    pub state: KnownFileState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KnownFileState {
+    Append {
+        len: u64,
+        tail_sha256: String,
+    },
+    Whole {
+        sha256: String,
+    },
+    Pages {
+        page_size: u32,
+        page_hashes: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncFile {
+    pub path: String,
+    pub sync_type: SyncType,
+    pub inode: Option<String>,
+    pub delta: SyncFileDelta,
+}
+
+/// A daemon-owned repository location and capture policy on the worker target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRepository {
+    pub id: String,
+    pub checkout: std::path::PathBuf,
+    pub primary: bool,
+    pub origin_override: Option<String>,
+    pub cutoff: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryGitCapture {
+    pub id: String,
+    pub capture: GitCapture,
+}
+
+/// Outcome of capturing this worker's checkout. Failed captures inherit the
+/// previously published Git part; an initial owned capture must succeed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GitCapture {
+    Borrowed,
+    Captured,
+    Failed { error: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SyncFileDelta {
+    Unchanged,
+    Append {
+        from: u64,
+        to: u64,
+        range_sha256: String,
+    },
+    Whole {
+        len: u64,
+        sha256: String,
+    },
+    Pages {
+        page_size: u32,
+        page_count: u32,
+        changed: Vec<u32>,
+    },
 }
 
 /// Connection-only memory tree. Plain trees retain the pre-44 wire shape.
@@ -291,6 +383,19 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
     deny_unknown_fields
 )]
 pub enum RelayRequest {
+    PrepareSync {
+        known: Vec<KnownFile>,
+        repositories: Vec<SyncRepository>,
+    },
+    ReadSyncRange {
+        prepare_id: String,
+        file: String,
+        offset: u64,
+        len: u64,
+    },
+    ReleaseSync {
+        prepare_id: String,
+    },
     SubmitPeerMailbox {
         command_id: String,
         event: crate::mailbox::MailboxEvent,
@@ -769,6 +874,9 @@ impl RelayRequest {
             Self::AckMailbox { .. } => "ack_mailbox",
             Self::ReserveIdle { .. } => "reserve_idle",
             Self::InstallPromptContext { .. } => "install_prompt_context",
+            Self::PrepareSync { .. } => "prepare_sync",
+            Self::ReadSyncRange { .. } => "read_sync_range",
+            Self::ReleaseSync { .. } => "release_sync",
             Self::ProjectMemorySnapshot => "project_memory_snapshot",
             Self::InstallProjectMemorySnapshot { .. } => "install_project_memory_snapshot",
             Self::ReplaceProjectMemoryTree { .. } => "replace_project_memory_tree",
@@ -859,6 +967,9 @@ impl RelayRequest {
             Self::SetOperatorAway { .. } => super::RELAY_OPERATOR_AWAY_PROTOCOL,
             Self::RespondElicitation { .. } => 2,
             Self::InstallPromptContext { .. } => 3,
+            Self::PrepareSync { .. } | Self::ReadSyncRange { .. } | Self::ReleaseSync { .. } => {
+                super::RELAY_LIVE_SYNC_PROTOCOL
+            }
             Self::ProjectMemorySnapshot | Self::InstallProjectMemorySnapshot { .. } => 4,
             Self::ReplaceProjectMemoryTree { .. } => super::RELAY_PROJECT_MEMORY_REPLACE_PROTOCOL,
             Self::ProjectMemoryTransfer {
@@ -1138,9 +1249,30 @@ pub struct CheckpointMailboxRead {
     pub wake_prompts: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
 }
 
+/// Worker-owned restore fields read atomically with the relay ordinal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncWorkerFields {
+    pub ordinal: u64,
+    pub assessment_state: Option<serde_json::Value>,
+    pub notification_stack: Option<crate::attention::NotificationStack>,
+    pub mailbox: CheckpointMailboxRead,
+    pub native_use_evidence: Option<super::NativeSessionUseEvidence>,
+    pub pending_prompt_context: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum RelayResponsePayload {
+    SyncPrepared {
+        prepare_id: String,
+        files: Vec<SyncFile>,
+        worker_fields_ordinal: u64,
+        git: Vec<RepositoryGitCapture>,
+    },
+    SyncRange {
+        data: String,
+    },
+    SyncReleased,
     PeerMailboxAccepted {
         command_id: String,
         ordinal: u64,
@@ -1195,6 +1327,9 @@ pub enum RelayResponsePayload {
         subagent_queue_changed: bool,
         #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
         guardian_queue_changed: bool,
+        /// Connection-only, coalesced ref-change notification (protocol 104).
+        #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
+        git_refs_changed: bool,
     },
     /// An attach whose `known_state_digest` still matches: the state is the
     /// one the controller holds, so only the events are sent. Protocol 57.
@@ -1555,6 +1690,70 @@ fn review_base_changed_default() -> bool {
 
 #[cfg(test)]
 mod project_memory_wire_tests {
+    #[test]
+    fn live_sync_protocol_requires_new_worker() {
+        use super::*;
+        for request in [
+            RelayRequest::PrepareSync {
+                known: vec![],
+                repositories: vec![SyncRepository {
+                    id: "secondary".into(),
+                    checkout: "/workspace/secondary".into(),
+                    primary: false,
+                    origin_override: Some("https://example.test/repo".into()),
+                    cutoff: Some(vec!["abc".into()]),
+                }],
+            },
+            RelayRequest::ReadSyncRange {
+                prepare_id: "p".into(),
+                file: "f".into(),
+                offset: 0,
+                len: 1,
+            },
+            RelayRequest::ReleaseSync {
+                prepare_id: "p".into(),
+            },
+        ] {
+            assert_eq!(
+                request.minimum_protocol(),
+                crate::relay::RELAY_LIVE_SYNC_PROTOCOL
+            );
+            assert!(!request.supported_at(crate::relay::RELAY_LIVE_SYNC_PROTOCOL - 1));
+            assert!(request.supported_at(crate::relay::RELAY_LIVE_SYNC_PROTOCOL));
+            let encoded = serde_json::to_vec(&request).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<RelayRequest>(&encoded).unwrap(),
+                request
+            );
+        }
+    }
+
+    #[test]
+    fn multi_repo_live_protocol_response_roundtrip() {
+        let answer = RelayResponsePayload::SyncPrepared {
+            prepare_id: "p".into(),
+            files: vec![],
+            worker_fields_ordinal: 7,
+            git: vec![
+                RepositoryGitCapture {
+                    id: "a".into(),
+                    capture: GitCapture::Captured,
+                },
+                RepositoryGitCapture {
+                    id: "b".into(),
+                    capture: GitCapture::Failed {
+                        error: "failure".into(),
+                    },
+                },
+            ],
+        };
+        let encoded = serde_json::to_vec(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<RelayResponsePayload>(&encoded).unwrap(),
+            answer
+        );
+    }
+
     use super::*;
 
     #[test]

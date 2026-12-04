@@ -1,6 +1,7 @@
 # Keep this list in sync with the normal/build dependency closure of
 # brokk-mj-worker. Directory entries cover every source and crate-local build
 # input; the root files below control workspace dependency and toolchain choice.
+.cargo/config.toml
 Cargo.lock
 Cargo.toml
 mj-build-id

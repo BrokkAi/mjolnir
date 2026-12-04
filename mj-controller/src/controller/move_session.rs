@@ -2093,6 +2093,26 @@ impl Controller {
             &target_id,
         )
         .map_err(anyhow::Error::msg)?;
+        let (size, mounts, destination_notice) = super::resume::destination_settings(
+            target,
+            if selection.clear_resource_allocation {
+                None
+            } else {
+                source.resource_allocation.clone()
+            },
+            source.additional_mounts.clone(),
+            selection.resource_allocation.clone(),
+            selection.additional_mounts.clone(),
+        );
+        if destination_notice.is_some() {
+            if size.is_none() {
+                selection.clear_resource_allocation = true;
+            }
+            selection.additional_mounts = Some(mounts);
+        }
+        if let Some(notice) = destination_notice {
+            executor.notify_notice(&notice);
+        }
         // The environment decision and the destination size are one decision,
         // so one function makes both and the sealed selection is what it
         // decided from.

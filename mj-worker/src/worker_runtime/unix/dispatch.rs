@@ -2,6 +2,115 @@ use super::*;
 use std::collections::BTreeMap;
 use tracing::instrument::WithSubscriber;
 
+/// Serializes cheap Git ref probes and coalesces tool completions while one
+/// is running. Its output is connection-only and never enters the journal.
+struct RefMonitor {
+    trigger: watch::Sender<u64>,
+}
+
+impl RefMonitor {
+    fn start(root: PathBuf, relay: &Arc<RelayCell>) -> Self {
+        let (trigger, mut requests) = watch::channel(0u64);
+        let changes = relay.git_ref_changes.clone();
+        let task = mj_core::runtime::spawn(async move {
+            let mut previous = None;
+            let mut first = true;
+            let mut reported_first_completion = false;
+            loop {
+                if !first && requests.changed().await.is_err() {
+                    break;
+                }
+                let requested = *requests.borrow_and_update();
+                let path = root.clone();
+                let result = mj_core::runtime::spawn_blocking(move || git_refs(&path)).await;
+                match result {
+                    Ok(Ok(current)) => {
+                        // The initial probe can overlap the first tool call.
+                        // Report that boundary once even when the probe saw
+                        // the new refs before the tool completed.
+                        let completion_seen = requested != 0 || *requests.borrow() != 0;
+                        if previous.as_ref().is_some_and(|old| old != &current)
+                            || (completion_seen && !reported_first_completion)
+                        {
+                            changes.send_modify(|value| *value = value.wrapping_add(1));
+                        }
+                        reported_first_completion |= completion_seen;
+                        previous = Some(current);
+                    }
+                    Ok(Err(error)) => tracing::warn!(error = %error, "git ref observation failed"),
+                    Err(error) => tracing::warn!(%error, "git ref observation task stopped"),
+                }
+                first = false;
+            }
+        });
+        mj_core::runtime::spawn(async move {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, "git ref monitor stopped unexpectedly");
+            }
+        });
+        Self { trigger }
+    }
+
+    fn tool_finished(&self) {
+        self.trigger
+            .send_modify(|value| *value = value.wrapping_add(1));
+    }
+}
+
+fn git_refs(root: &std::path::Path) -> Result<Vec<(i32, Vec<u8>)>> {
+    use mj_checkpoint::archive::{GitCommand, GitCommandRunner, SystemGit};
+    let mut result = Vec::new();
+    for args in [
+        &["symbolic-ref", "-q", "HEAD"][..],
+        &["rev-parse", "--verify", "-q", "HEAD"][..],
+        &["for-each-ref", "--format=%(refname) %(objectname)"][..],
+    ] {
+        let command = GitCommand {
+            arguments: args.iter().map(Into::into).collect(),
+            ..Default::default()
+        };
+        let output = SystemGit.run(root, &command)?;
+        if output.status != 0 && !(args[0] != "for-each-ref" && output.status == 1) {
+            anyhow::bail!(
+                "git {} failed: {}",
+                args[0],
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        result.push((output.status, output.stdout));
+    }
+    Ok(result)
+}
+
+fn tool_call_finished(event: &RuntimeEvent) -> bool {
+    use agent_client_protocol::v1::schema::{SessionUpdate, ToolCallStatus};
+    let RuntimeEvent::SessionUpdate { update } = event else {
+        return false;
+    };
+    if !matches!(
+        update
+            .get("sessionUpdate")
+            .and_then(serde_json::Value::as_str),
+        Some("tool_call" | "tool_call_update")
+    ) {
+        return false;
+    }
+    let Ok(update) = serde_json::from_value::<SessionUpdate>(update.clone()) else {
+        return false;
+    };
+    match update {
+        SessionUpdate::ToolCall(call) => matches!(
+            call.status,
+            ToolCallStatus::Completed | ToolCallStatus::Failed
+        ),
+        SessionUpdate::ToolCallUpdate(call) => matches!(
+            call.fields.status,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        ),
+        _ => false,
+    }
+}
+
 /// What recording one runtime event decided: whether the worker must stop,
 /// and the turn (if any) that may report itself to a colocated parent.
 #[derive(Debug, Default)]
@@ -72,11 +181,16 @@ impl HarnessStartup {
 pub(super) struct TaskMonitors {
     pub(super) util_mcp: Option<super::super::util_mcp::UtilMcpController>,
     pub(super) project_memory: ProjectMemoryEndpoint,
+    ref_monitor: Option<RefMonitor>,
     kimi: Option<KimiTaskMonitor>,
     antigravity: Option<AntigravityTaskMonitor>,
 }
 
 impl TaskMonitors {
+    pub(super) fn watch_git_refs(&mut self, root: PathBuf, relay: &Arc<RelayCell>) {
+        self.ref_monitor = Some(RefMonitor::start(root, relay));
+    }
+
     pub(super) fn new(
         harness: HarnessKind,
         credentials: &std::result::Result<CredentialEndpoint, String>,
@@ -93,12 +207,14 @@ impl TaskMonitors {
                 antigravity: None,
                 util_mcp: None,
                 project_memory: ProjectMemoryEndpoint::default(),
+                ref_monitor: None,
             },
             HarnessKind::Antigravity => Self {
                 kimi: None,
                 antigravity: Some(AntigravityTaskMonitor::new(home())),
                 util_mcp: None,
                 project_memory: ProjectMemoryEndpoint::default(),
+                ref_monitor: None,
             },
             _ => Self::default(),
         }
@@ -1015,6 +1131,11 @@ async fn observe_and_record(
     mut startup: Option<&mut HarnessStartup>,
     subagents: Option<&crate::worker_runtime::subagents::SubagentEndpoint>,
 ) -> Result<bool> {
+    if tool_call_finished(&event)
+        && let Some(monitor) = &task_monitors.ref_monitor
+    {
+        monitor.tool_finished();
+    }
     // One rule for "a managed child's turn ended": a prompt of ours finishing,
     // or the harness ending a turn it started on its own.
     let finishing_prompt = matches!(event, RuntimeEvent::PromptFinished { .. })
@@ -1150,6 +1271,7 @@ pub(super) async fn apply_harness_reload_transition(
     task_monitors: &mut TaskMonitors,
     mut transition: HarnessReloadTransition,
 ) -> Result<Option<AppliedReloadRuntime>> {
+    let mut next_ref_root = None;
     let runtime = if let Some(action) = transition.commit.take() {
         let CommittedReloadAction {
             root,
@@ -1244,6 +1366,7 @@ pub(super) async fn apply_harness_reload_transition(
             super::super::reload_commit::atomic_private_write(&supervisor_path, &bytes)
         })
         .await??;
+        next_ref_root = Some(launch_config.cwd.clone());
         transition.boundary_mailbox_hook_available = boundary;
         transition.mailbox_delivery_mode = mailbox;
         let socket = crate::acp::launch_subagent_mcp_socket(
@@ -1315,10 +1438,15 @@ pub(super) async fn apply_harness_reload_transition(
         login_identity.observe_file(None);
     }
     let util_mcp = task_monitors.util_mcp.take();
+    let ref_monitor = task_monitors.ref_monitor.take();
     let project_memory = task_monitors.project_memory.clone();
     *task_monitors = TaskMonitors::new(harness, &credentials);
     task_monitors.util_mcp = util_mcp;
     task_monitors.project_memory = project_memory;
+    task_monitors.ref_monitor = ref_monitor;
+    if let Some(root) = next_ref_root {
+        task_monitors.watch_git_refs(root, relay);
+    }
     Ok(runtime)
 }
 
@@ -3424,5 +3552,78 @@ mod reload_boot_tests {
             hold.reload_phase,
             Some(mj_core::relay::InPlaceReloadPhase::Started)
         ));
+    }
+}
+
+#[cfg(test)]
+mod live_sync_ref_tests {
+    use super::*;
+    use mj_checkpoint::archive::{GitCommand, GitCommandRunner, SystemGit};
+
+    fn git(path: &std::path::Path, args: &[&str]) {
+        let output = SystemGit
+            .run(
+                path,
+                &GitCommand {
+                    arguments: args.iter().map(Into::into).collect(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            output.status,
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_sync_reports_ref_changes_after_tool_completions() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        );
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(
+                temp.path().join("relay"),
+                "018f9dd2-a3b4-7c8d-9000-123456789abc",
+                "1",
+            )
+            .unwrap(),
+        ));
+        let mut changes = relay.git_ref_changes.subscribe();
+        let monitor = RefMonitor::start(repo.clone(), &relay);
+        let completed = RuntimeEvent::SessionUpdate {
+            update: serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "one", "status": "completed"
+            }),
+        };
+        assert!(tool_call_finished(&completed));
+        monitor.tool_finished();
+        tokio::time::timeout(std::time::Duration::from_secs(10), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        changes.borrow_and_update();
+        git(&repo, &["branch", "new-ref"]);
+        monitor.tool_finished();
+        tokio::time::timeout(std::time::Duration::from_secs(10), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

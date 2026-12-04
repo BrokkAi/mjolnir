@@ -215,6 +215,75 @@ impl DurableRelay {
         }
     }
 
+    pub(crate) fn live_sync_mailbox(&self) -> Result<mj_core::relay::CheckpointMailboxRead> {
+        // The controller holds the cut's queued wakes as projection rows
+        // without payloads, so the worker supplies the prompt of each one
+        // its queue holds, from the same cut as the mailbox.
+        let mut wake_prompts = std::collections::BTreeMap::new();
+        // Only the current queue: `dispatches` also keeps settled commands.
+        for queued in &self.snapshot.queued_prompts {
+            let command_id = &queued.command_id;
+            if !mj_core::continuation::carries_mailbox_wake(command_id) {
+                continue;
+            }
+            let Some(prompt) = self
+                .snapshot
+                .dispatches
+                .get(command_id)
+                .and_then(|dispatch| dispatch.command.prompt_blocks())
+                .filter(|p| !p.is_empty())
+            else {
+                continue;
+            };
+            wake_prompts.insert(
+                command_id.clone(),
+                prompt
+                    .iter()
+                    .map(serde_json::to_value)
+                    .collect::<serde_json::Result<Vec<_>>>()?,
+            );
+        }
+        let mut mailbox = self.mailbox_at_cut();
+        mailbox.quota_input = serde_json::from_value(serde_json::json!({
+            "pending": self.snapshot.quota_interrupted_input,
+            "claimed": self.snapshot.quota_prompt_contexts,
+            "steered": self.snapshot.steered_prompt_contexts,
+            "frozen_prompt_contexts": self.snapshot.frozen_prompt_contexts,
+        }))?;
+        Ok(mj_core::relay::CheckpointMailboxRead {
+            mailbox,
+            wake_prompts,
+        })
+    }
+
+    pub(crate) fn live_sync_fields(&self) -> Result<mj_core::relay::SyncWorkerFields> {
+        let state = self.snapshot.operational_state();
+        let assessment = mj_core::assessment::Checkpoint {
+            open_request: Some(mj_core::assessment::CheckpointOpenRequest {
+                request: state.open_request.clone(),
+                person_input_through: state.person_input_through,
+            }),
+            version: 1,
+            context: state.assessment_context.as_deref().cloned(),
+            assessment: state.assessment.as_deref().cloned(),
+            continuation: state.continuation.clone(),
+            capacity_retry: state.capacity_retry.clone(),
+            turn_completion: state.turn_completion.clone(),
+        };
+        Ok(mj_core::relay::SyncWorkerFields {
+            ordinal: self.snapshot.latest_ordinal,
+            assessment_state: Some(serde_json::to_value(assessment)?),
+            notification_stack: Some(state.notification_stack.as_ref().clone()),
+            mailbox: self.live_sync_mailbox()?,
+            native_use_evidence: self.snapshot.native_use_evidence.clone(),
+            pending_prompt_context: self
+                .snapshot
+                .pending_prompt_context
+                .as_ref()
+                .map(|c| c.text.clone()),
+        })
+    }
+
     /// Everything a checkpoint reads from the worker's mailbox at the cut,
     /// serialized once per barrier and cut. The pages of a read are slices of
     /// this text, so reading a large mailbox costs one serialization, not one
@@ -236,44 +305,7 @@ impl DurableRelay {
             cached.barrier_command_id == barrier_command_id && &cached.cut == cut
         }) {
             self.checkpoint_mailbox_text = None;
-            // The controller holds the cut's queued wakes as projection rows
-            // without payloads, so the worker supplies the prompt of each one
-            // its queue holds, from the same cut as the mailbox.
-            let mut wake_prompts = std::collections::BTreeMap::new();
-            // Only the current queue: `dispatches` also keeps settled commands.
-            for queued in &self.snapshot.queued_prompts {
-                let command_id = &queued.command_id;
-                if !mj_core::continuation::carries_mailbox_wake(command_id) {
-                    continue;
-                }
-                let Some(prompt) = self
-                    .snapshot
-                    .dispatches
-                    .get(command_id)
-                    .and_then(|dispatch| dispatch.command.prompt_blocks())
-                    .filter(|p| !p.is_empty())
-                else {
-                    continue;
-                };
-                wake_prompts.insert(
-                    command_id.clone(),
-                    prompt
-                        .iter()
-                        .map(serde_json::to_value)
-                        .collect::<serde_json::Result<Vec<_>>>()?,
-                );
-            }
-            let mut mailbox = self.mailbox_at_cut();
-            mailbox.quota_input = serde_json::from_value(serde_json::json!({
-                "pending": self.snapshot.quota_interrupted_input,
-                "claimed": self.snapshot.quota_prompt_contexts,
-                "steered": self.snapshot.steered_prompt_contexts,
-                "frozen_prompt_contexts": self.snapshot.frozen_prompt_contexts,
-            }))?;
-            let json = serde_json::to_string(&mj_core::relay::CheckpointMailboxRead {
-                mailbox,
-                wake_prompts,
-            })?;
+            let json = serde_json::to_string(&self.live_sync_mailbox()?)?;
             self.checkpoint_mailbox_text = Some(CheckpointMailboxText {
                 barrier_command_id: barrier_command_id.to_owned(),
                 cut: cut.clone(),

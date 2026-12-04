@@ -294,6 +294,10 @@ pub struct RelayCell {
     released: tokio::sync::watch::Sender<u64>,
     drain_gate: tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
     #[cfg(unix)]
+    pub(crate) git_ref_changes: tokio::sync::watch::Sender<u64>,
+    #[cfg(unix)]
+    pub(crate) live_sync: std::sync::Arc<tokio::sync::Mutex<()>>,
+    #[cfg(unix)]
     pub(crate) preparation_writer: std::sync::Arc<crate::worker_runtime::PreparationGate>,
     #[cfg(unix)]
     pub(crate) guardian: std::sync::Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>,
@@ -310,6 +314,10 @@ impl RelayCell {
             drain_gate,
             relay: std::sync::Mutex::new(relay),
             released: tokio::sync::watch::Sender::new(0),
+            #[cfg(unix)]
+            git_ref_changes: tokio::sync::watch::Sender::new(0),
+            #[cfg(unix)]
+            live_sync: Default::default(),
             #[cfg(unix)]
             preparation_writer: Default::default(),
             #[cfg(unix)]

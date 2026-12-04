@@ -98,9 +98,13 @@ pub use spawn::*;
 mod readiness;
 use readiness::HarnessStartupWatch;
 pub use readiness::{HarnessFailureHandler, HarnessStartupFailure};
-mod actor;
+pub(crate) mod actor;
+pub(crate) mod live_sync_run;
 pub use actor::session_has_ended;
 use actor::*;
+pub use live_sync_run::run_live_sync;
+#[cfg(test)]
+pub(crate) use live_sync_run::run_live_sync_measured;
 mod standalone;
 mod subagent_queue;
 pub use standalone::*;

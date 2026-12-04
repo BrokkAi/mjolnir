@@ -432,6 +432,7 @@ mod tests {
 
     fn session_record(state: SessionState) -> SessionRecord {
         SessionRecord {
+            has_published_mirror: false,
             oracle_choice: None,
             oracle: true,
             notifications_ignored: false,

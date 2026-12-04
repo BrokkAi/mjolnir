@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+# End-to-end test for .agents/plans/live-delta-checkpoints.md (Milestones 1-3.5)
+"""Live Podman loss and relocation with a real Codex profile.
+
+Run outside the sandbox. Copies the live-ckpt configuration when the selected instance has none and uses the
+codex profile; adds a temporary bundle and restores the configuration on exit.
+The instance must be stopped before running. Evidence is kept in --output.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parents[2]
+MJ = ROOT / 'target/debug/mj'
+ENV = os.environ.copy()
+for key in ('MJ_CONFIG_DIR', 'MJ_DATA_DIR', 'MJ_SESSION_ID', 'MJ_INSTANCE'):
+    ENV.pop(key, None)
+
+class Test:
+    def __init__(self, output, instance):
+        self.instance = instance
+        self.data = Path.home() / '.local/share/mjolnir/instances' / instance
+        self.config = Path.home() / '.config/mjolnir/instances' / instance / 'config.toml'
+        self.output = output.resolve()
+        self.output.mkdir(parents=True, exist_ok=True)
+        self.sessions = []
+        self.gitd = None
+        self.original = None
+        self.pid = None
+        self.counter = 0
+        self.failures = 0
+        self.temp = None
+        self.owns_instance = False
+
+    def run(self, args, check=True, timeout=180, env=None):
+        self.counter += 1
+        p = subprocess.run([str(x) for x in args], env=env or ENV, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        (self.output / f'{self.counter:03}.log').write_text(
+            f'$ {args!r}\nexit={p.returncode}\n{p.stdout}\n{p.stderr}\n')
+        if check and p.returncode:
+            raise RuntimeError(f'{args} exited {p.returncode}: {p.stderr} (log {self.counter:03}.log)')
+        return p
+
+    def mj(self, *args, **kw):
+        return self.run([MJ, '--instance', self.instance, *args], **kw)
+
+    def wait(self, f, label, timeout=120):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            result = f()
+            if result:
+                return result
+            time.sleep(2)
+        raise RuntimeError('timed out waiting for ' + label)
+
+    def detail(self, sid):
+        return json.loads(self.mj('sessions', '--session', sid, '--json').stdout)
+
+    def query(self, sql, sid):
+        with sqlite3.connect(f'file:{self.data / "mj.sqlite3"}?mode=ro', uri=True) as db:
+            return db.execute(sql, (sid,)).fetchone()
+
+    def setup(self):
+        status = self.mj('daemon', 'status').stdout
+        if 'stopped' not in status.lower():
+            raise RuntimeError(f'{self.instance} daemon already running; refusing to take it over')
+        self.owns_instance = True
+        if not self.config.exists():
+            self.config.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path.home() / '.config/mjolnir/instances/live-ckpt/config.toml', self.config)
+        self.original = self.config.read_text()
+        self.temp = Path(tempfile.mkdtemp(prefix='live-ckpt-', dir='/mnt/optane/tmp'))
+        repo, bare = self.temp / 'repo', self.temp / 'origin.git'
+        self.run(['git', 'init', '--bare', bare])
+        self.run(['git', 'init', '-b', 'main', repo])
+        self.run(['git', '-C', repo, 'config', 'user.name', 'Checkpoint Test'])
+        self.run(['git', '-C', repo, 'config', 'user.email', 'checkpoint@example.invalid'])
+        for name in ('committed.txt', 'dirty.txt'):
+            (repo / name).write_text('original\n')
+        self.run(['git', '-C', repo, 'add', 'committed.txt', 'dirty.txt'])
+        self.run(['git', '-C', repo, 'commit', '-m', 'fixture'])
+        self.run(['git', '-C', repo, 'remote', 'add', 'origin', str(bare)])
+        self.run(['git', '-C', repo, 'push', '-u', 'origin', 'main'])
+        self.run(['git', '--git-dir', bare, 'symbolic-ref', 'HEAD', 'refs/heads/main'])
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        self.gitd = subprocess.Popen(['git', 'daemon', '--reuseaddr', '--export-all', '--base-path='+str(self.temp), '--listen=127.0.0.1', '--port='+str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.run(['git', '-C', repo, 'remote', 'set-url', 'origin', f'git://127.0.0.1:{port}/origin.git'])
+        conf = self.temp / 'containers.conf'
+        conf.write_text(f'[network]\npasta_options = ["-T", "{port}"]\n')
+        ENV['CONTAINERS_CONF'] = str(conf)
+        self.config.write_text(self.original + f'\n[bundles.live_ckpt_test]\nprimary_repo = "origin"\n\n[[bundles.live_ckpt_test.repositories]]\nid = "origin"\nlocal = {json.dumps(str(repo))}\ndestination = "origin"\n')
+        quota = json.loads(self.mj('quota', '--refresh', '--profile', 'codex', '--json', timeout=180).stdout)
+        (self.output / 'quota.json').write_text(json.dumps(quota, indent=2))
+        rows = quota['profiles']
+        assert any(r.get('report') and not r['report'].get('error') and any(w.get('remaining_percent', 0) > 0 for w in r['report'].get('windows', [])) for r in rows), 'codex profile has no verified quota'
+        status = self.mj('daemon', 'status').stdout
+        self.pid = int(re.search(r'daemon (\d+)', status, re.I).group(1))
+        self.mj('workspaces', 'create', 'live-ckpt-test')
+
+    def new(self):
+        prompt = ('Remember the secret phrase purple flamingo lantern. In committed.txt replace the contents with committed checkpoint marker, commit it with message checkpoint marker, then replace dirty.txt contents with uncommitted checkpoint marker without committing it. Do not edit anything else.')
+        p = self.mj('new', '--workspace', 'live-ckpt-test', '--target', 'podman', '--bundle', 'live_ckpt_test', '--model', 'gpt-6-luna', '--effort', 'low', '--subagents', 'none', '--no-project-memory', '--no-github-events', '--no-github-credentials', '--json', prompt)
+        sid = json.loads(p.stdout)['session_id']
+        self.sessions.append(sid)
+        self.mj('wait', '--session', sid, '--timeout', '180', timeout=200)
+        container, = self.resources(sid, 'container')
+        checkout = f'/workspace/{sid}/origin'
+        log = self.run(['podman', 'exec', container, 'git', '-C', checkout, 'log', '-1', '--format=%s']).stdout
+        diff = self.run(['podman', 'exec', container, 'git', '-C', checkout, 'diff']).stdout
+        assert 'checkpoint marker' in log and 'uncommitted checkpoint marker' in diff, (log, diff)
+        def published():
+            detail = self.detail(sid)
+            row = self.query('SELECT manifest_json FROM session_mirrors WHERE session_id=?', sid)
+            if row and detail.get('live_checkpoint_published_at'):
+                manifest = json.loads(row[0])
+                if manifest.get('trigger') in ('turn_settled', 'refs_changed') and manifest.get('git', {}).get('type') == 'captured':
+                    return manifest
+        manifest = self.wait(published, 'mirror with captured Git')
+        (self.output / (sid + '-manifest.json')).write_text(json.dumps(manifest, indent=2))
+        assert 'origin' in manifest['repositories_covered']
+        return sid
+
+    def resources(self, sid, kind):
+        p = self.run(['podman', kind, 'ls', '-aq' if kind == 'container' else '-q', '--filter', f'label=dev.mj.session={sid}'])
+        names = p.stdout.split()
+        for name in names:
+            obj = json.loads(self.run(['podman', kind, 'inspect', name]).stdout)[0]
+            labels = obj.get('Labels') or obj.get('Config', {}).get('Labels') or {}
+            assert labels.get('dev.mj.session') == sid and labels.get('dev.mj.managed') == 'true', (name, labels)
+        return names
+
+    def lose(self, sid, volumes):
+        containers = self.resources(sid, 'container')
+        disks = self.resources(sid, 'volume')
+        assert containers and disks, 'expected managed container and named volumes'
+        self.run(['podman', 'container', 'rm', '-f', *containers])
+        if volumes:
+            self.run(['podman', 'volume', 'rm', *disks])
+            assert not self.resources(sid, 'volume')
+        assert not self.resources(sid, 'container')
+        self.wait(lambda: self.detail(sid).get('state') == 'error', 'session error')
+
+    def resumed(self, sid, target):
+        p = self.mj('resume', '--session', sid, '--target', target, check=False)
+        assert p.returncode == 0, p.stderr
+        def done():
+            d = self.detail(sid)
+            if d.get('operation'):
+                return None
+            if d['state'] == 'error':
+                raise RuntimeError('resume failed: ' + str(d.get('error')))
+            return d if d['state'] == 'running' and d.get('target_id') == target else None
+        return self.wait(done, 'resume running')
+
+    def recall(self, sid):
+        p = self.mj('prompt', '--session', sid, '--timeout', '120', 'What secret phrase did I ask you to remember? Reply with just the phrase.', timeout=140)
+        assert 'purple flamingo lantern' in p.stdout.lower(), p.stdout
+
+    def system_notices(self, sid):
+        notices = []
+        cursor = 0
+        while True:
+            page = json.loads(self.mj('transcript', '--session', sid, '--role', 'system',
+                                      '--after-seq', str(cursor), '--json').stdout)
+            notices.extend(item['text'] for item in page['items'])
+            next_cursor = page['next_after_seq']
+            if next_cursor >= page['latest_seq'] or next_cursor <= cursor:
+                return '\n'.join(notices)
+            cursor = next_cursor
+
+    def scenario(self, name, fn):
+        try:
+            fn()
+            print(f'PASS {name}', flush=True)
+        except Exception as e:
+            self.failures += 1
+            (self.output / (name + '-failure.txt')).write_text(traceback.format_exc())
+            print(f'FAIL {name}: {e}', flush=True)
+
+    def loss(self):
+        sid = self.new()
+        self.lose(sid, True)
+        self.resumed(sid, 'local')
+        notice = self.system_notices(sid)
+        assert 'container' in notice.lower() and ('drop' in notice.lower() or 'remov' in notice.lower()), notice
+        row = self.query('SELECT e.placement_json FROM environments e JOIN environment_bindings b ON b.environment_id=e.environment_id WHERE b.session_id=?', sid)
+        checkout = json.loads(row[0])['managed_worktree']['worktree_root']
+        assert 'checkpoint marker' in self.run(['git', '-C', checkout, 'log', '-1', '--format=%s']).stdout
+        assert 'uncommitted checkpoint marker' in self.run(['git', '-C', checkout, 'diff']).stdout
+        self.recall(sid)
+        temp = self.data / 'mirror-archive-temp'
+        assert not list(temp.glob('mirror-*')), list(temp.glob('mirror-*'))
+
+    def retained(self):
+        sid = self.new()
+        self.lose(sid, False)
+        self.resumed(sid, 'podman')
+        container, = self.resources(sid, 'container')
+        path = f'/workspace/{sid}/origin/dirty.txt'
+        assert 'uncommitted checkpoint marker' in self.run(['podman', 'exec', container, 'cat', path]).stdout
+        self.recall(sid)
+
+    def move(self):
+        sid = self.new()
+        p = self.mj('move', '--session', sid, '--target', 'local', '--yes', check=False, timeout=240)
+        assert p.returncode == 0, p.stderr
+        self.wait(lambda: self.detail(sid).get('target_id') == 'local' and self.detail(sid).get('state') == 'running', 'move completion', 180)
+        notice = p.stdout + p.stderr + self.system_notices(sid)
+        assert 'container' in notice.lower() and ('drop' in notice.lower() or 'remov' in notice.lower()), notice
+
+    def cleanup(self):
+        errors = []
+        for sid in self.sessions:
+            try:
+                result = self.mj('destroy', '--session', sid, check=False, timeout=180)
+                if result.returncode == 0:
+                    self.wait(lambda: not self.query('SELECT session_id FROM sessions WHERE session_id=?', sid), 'session destruction', 90)
+                else:
+                    errors.append(f'destroy {sid}: {result.stderr}')
+            except Exception as e:
+                errors.append(str(e))
+            for kind in ('container', 'volume'):
+                try:
+                    names = self.resources(sid, kind)
+                    if names:
+                        self.run(['podman', kind, 'rm', '-f', *names], check=False)
+                    assert not self.resources(sid, kind), f'{kind} cleanup failed for {sid}'
+                except Exception as e:
+                    errors.append(str(e))
+        try:
+            if self.owns_instance:
+                status = self.mj('daemon', 'status', check=False).stdout
+                match = re.search(r'daemon (\d+)', status, re.I)
+                self.pid = int(match.group(1)) if match else None
+                self.mj('daemon', 'stop', check=False, timeout=90)
+                if self.pid:
+                    def dead():
+                        try:
+                            os.kill(self.pid, 0)
+                            return False
+                        except ProcessLookupError:
+                            return True
+                    self.wait(dead, 'daemon PID exit', 30)
+        except Exception as e:
+            errors.append(str(e))
+        finally:
+            if self.gitd:
+                self.gitd.terminate()
+                self.gitd.wait(timeout=10)
+            if self.original is not None:
+                self.config.write_text(self.original)
+            if self.temp:
+                shutil.rmtree(self.temp)
+        if errors:
+            raise RuntimeError('cleanup failures: ' + '; '.join(errors))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--instance', default='live-ckpt')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move'], action='append')
+    args = parser.parse_args()
+    test = Test(args.output, args.instance)
+    def interrupted(signum, _frame):
+        raise SystemExit(f'interrupted by signal {signum}')
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        test.setup()
+        for name, run in [('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
+            if not args.scenario or name in args.scenario:
+                test.scenario(name, run)
+        print('SKIP multi-repository and mid-turn: optional scenarios not implemented', flush=True)
+    finally:
+        test.cleanup()
+    if test.failures:
+        raise SystemExit(1)
+
+if __name__ == '__main__':
+    main()

@@ -11513,6 +11513,7 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
                     state_digest,
                     subagent_queue_changed,
                     guardian_queue_changed: false,
+                    ..
                 },
         } => (latest_ordinal, state_digest, subagent_queue_changed),
         other => panic!("expected an observed change, got {other:?}"),
@@ -11520,20 +11521,33 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     let (ordinal, digest) = current();
 
     let started = tokio::time::Instant::now();
-    let quiet = unix::wait_for_change(&relay, None, None, &feed, &mut 0, ordinal, Some(&digest))
-        .await
-        .unwrap();
+    let quiet = unix::wait_for_change(
+        &relay,
+        None,
+        None,
+        &feed,
+        &mut 0,
+        &mut 0,
+        false,
+        ordinal,
+        Some(&digest),
+    )
+    .await
+    .unwrap();
     assert_eq!(observed(quiet), (ordinal, digest.clone(), false));
     assert_eq!(started.elapsed(), mj_core::relay::RELAY_CHANGE_WAIT_BOUND);
 
     let started = tokio::time::Instant::now();
     let mut guardian_generation = 0;
+    let mut git_ref_generation = 0;
     let wait = unix::wait_for_change(
         &relay,
         None,
         None,
         &feed,
         &mut guardian_generation,
+        &mut git_ref_generation,
+        false,
         ordinal,
         Some(&digest),
     );
@@ -11553,9 +11567,19 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     assert_ne!(changed_digest, digest);
     assert_eq!(started.elapsed(), std::time::Duration::from_secs(1));
 
-    let stale = unix::wait_for_change(&relay, None, None, &feed, &mut 0, ordinal, Some(&digest))
-        .await
-        .unwrap();
+    let stale = unix::wait_for_change(
+        &relay,
+        None,
+        None,
+        &feed,
+        &mut 0,
+        &mut 0,
+        false,
+        ordinal,
+        Some(&digest),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         observed(stale).0,
         ordinal + 1,
@@ -11567,6 +11591,7 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
     let (ordinal, digest) = current();
     let started = tokio::time::Instant::now();
     let mut second_guardian_generation = 0;
+    let mut second_git_ref_generation = 0;
     let (first, second) = tokio::join!(
         unix::wait_for_change(
             &relay,
@@ -11574,6 +11599,8 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
             None,
             &feed,
             &mut guardian_generation,
+            &mut git_ref_generation,
+            false,
             ordinal,
             Some(&digest)
         ),
@@ -11583,6 +11610,8 @@ async fn a_change_wait_answers_on_a_relay_change_or_at_its_bound() {
             None,
             &feed,
             &mut second_guardian_generation,
+            &mut second_git_ref_generation,
+            false,
             ordinal,
             Some(&digest)
         ),
@@ -14135,4 +14164,172 @@ async fn coalescing_deadline_flushes_without_another_event() {
     drop(event_tx);
     drop(wake_tx);
     coordinator.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn live_ckpt_seed_running_prompt_restart() {
+    use agent_client_protocol::v1::schema::ToolCall;
+    use mj_core::archive::{CanonicalExecutionState, CanonicalTranscriptBody};
+    use mj_core::relay::{RELAY_EVENT_FORMAT_V2, RelayEvent, relay_event_digest};
+    use mj_core::state::{MaterializedExecutionState, MaterializedSession, TranscriptBody};
+    use mj_transcript::projection::{
+        apply_committed_projection_event, canonical_session_from_materialized, project_relay_event,
+    };
+
+    let mut projection = MaterializedSession::empty(SESSION_ID);
+    let apply = |projection: &mut MaterializedSession, observation| {
+        let mut event = RelayEvent {
+            format: RELAY_EVENT_FORMAT_V2,
+            ordinal: projection.applied_event_ordinal + 1,
+            previous_digest: String::new(),
+            digest: String::new(),
+            recorded_at_ms: 100,
+            command_id: None,
+            observation,
+        };
+        event.digest = relay_event_digest(&event).unwrap();
+        let mutation = project_relay_event(projection, &event).unwrap().mutation;
+        apply_committed_projection_event(projection, &event, mutation).unwrap();
+    };
+    apply(
+        &mut projection,
+        RelayObservation::CommandQueued {
+            command_id: "prompt-one".into(),
+            command: RelayCommand::Prompt {
+                prompt: vec![ContentBlock::from("work")],
+            },
+            created_at_ms: 100,
+            insert_at_front: false,
+        },
+    );
+    apply(
+        &mut projection,
+        RelayObservation::CommandStarted {
+            command_id: "prompt-one".into(),
+            started_at_ms: 100,
+        },
+    );
+    apply(
+        &mut projection,
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::ToolCall(ToolCall::new("tool-one", "work"))),
+        },
+    );
+    apply(
+        &mut projection,
+        RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("unfinished"),
+            ))),
+        },
+    );
+    let mut canonical = canonical_session_from_materialized(&projection).unwrap();
+    assert!(matches!(
+        canonical.session.execution,
+        CanonicalExecutionState::Running { .. }
+    ));
+    assert!(canonical.transcript.iter().any(|item| matches!(
+        item.body,
+        CanonicalTranscriptBody::Agent {
+            streaming: true,
+            ..
+        }
+    )));
+    assert!(
+        canonical
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("not idle")
+    );
+    let mut probe = canonical.clone();
+    probe.session.execution = CanonicalExecutionState::Idle;
+    assert!(
+        probe
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("still streaming")
+    );
+    // A stale S=1 unused marker is unsafe at F=4 after a prompt started.
+    // The real seed builder accepts the projection without archive validation.
+    canonical.native_use_evidence = Some(mj_core::relay::NativeSessionUseEvidence {
+        version: 1,
+        native_session_id: "native".into(),
+        opened_ordinal: Some(1),
+        usage: mj_core::relay::NativeSessionUse::Unused,
+    });
+    let seed = mj_checkpoint::checkpoint::relay_seed_for_restore(
+        &canonical,
+        true,
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+    )
+    .unwrap();
+    assert_eq!(
+        seed.native_use_evidence.as_ref().unwrap().usage,
+        mj_core::relay::NativeSessionUse::Unused
+    );
+    let frontier = seed.event_frontier;
+    let digest = seed.event_frontier_digest.clone();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_owned();
+    std::fs::write(
+        mj_core::relay::restored_relay_seed_path(&root),
+        serde_json::to_vec(&seed).unwrap(),
+    )
+    .unwrap();
+    let mut config = launch_config(temp.path().join("profile").to_str().unwrap());
+    config.cwd = root.clone();
+    expect_daemon_launch_failure(&root, config).await;
+    let mut relay = DurableRelay::open(&root, SESSION_ID, "1.0.0").unwrap();
+    let response = relay.handle(RelayRequestEnvelope {
+        request_id: "attach-seed".into(),
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Attach {
+            after_ordinal: frontier,
+            after_digest: digest,
+            known_state_digest: None,
+        },
+    });
+    let RelayResponseBody::Ok {
+        payload: RelayResponsePayload::Attached { events, .. },
+    } = response.body
+    else {
+        panic!("attach failed: {:?}", response.body)
+    };
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event.observation, RelayObservation::SessionRestarted))
+            .count(),
+        1
+    );
+    for event in events {
+        let mutation = project_relay_event(&projection, &event).unwrap().mutation;
+        apply_committed_projection_event(&mut projection, &event, mutation).unwrap();
+    }
+    let tool = projection
+        .transcript
+        .iter()
+        .find(|item| item.stable_id == "tool:tool-one")
+        .unwrap();
+    let TranscriptBody::Tool { call, .. } = &tool.body else {
+        panic!("missing tool")
+    };
+    assert_eq!(
+        call.typed_status(),
+        agent_client_protocol::v1::schema::ToolCallStatus::Pending
+    );
+    // A user prompt has an active turn, so restart alone does not settle it.
+    assert!(matches!(
+        projection.execution,
+        MaterializedExecutionState::Running { .. }
+    ));
+    assert!(projection.transcript.iter().any(|item| matches!(
+        item.body,
+        TranscriptBody::Agent {
+            streaming: true,
+            ..
+        }
+    )));
 }

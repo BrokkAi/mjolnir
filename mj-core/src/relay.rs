@@ -276,7 +276,9 @@ pub const RELAY_COLOCATED_P2P_PROTOCOL: u32 = 101;
 pub const RELAY_HELD_QUOTA_RETRY_PROTOCOL: u32 = 102;
 /// Checkpoint requests can preserve uncertain steering at the cut.
 pub const RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL: u32 = 103;
-pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
+/// Live checkpoint sync requests and reports.
+pub const RELAY_LIVE_SYNC_PROTOCOL: u32 = 104;
+pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_LIVE_SYNC_PROTOCOL;
 /// Connection-only worker CPU measurements.
 pub const RELAY_CPU_USAGE_PROTOCOL: u32 = 29;
 

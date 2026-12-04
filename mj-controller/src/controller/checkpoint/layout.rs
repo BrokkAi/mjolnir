@@ -9,7 +9,83 @@ fn is_plain_project_directory(session: &mj_core::state::SessionRecord) -> bool {
         .is_some_and(|project| project.primary_is_plain_directory())
 }
 
+pub(super) fn apply_cutoff_policy(
+    repositories: &mut [CheckpointRepositorySpec],
+    session: &SessionRecord,
+    owner: &SessionRecord,
+) -> Result<()> {
+    let Some(cutoff) = super::super::backend::session_history_cutoff(session)? else {
+        return Ok(());
+    };
+    let cutoff_id = owner
+        .checkout
+        .as_ref()
+        .map(|checkout| checkout.repository_id.as_str());
+    let mut exclude_commits = vec![cutoff.head];
+    if let Some(base) = cutoff.base
+        && !exclude_commits.contains(&base)
+    {
+        exclude_commits.push(base);
+    }
+    for repository in repositories {
+        if repository.capture == CheckpointRepositoryCapture::RemoteWorkspace
+            && cutoff_id == Some(repository.id.as_str())
+        {
+            repository.capture = CheckpointRepositoryCapture::OriginDeltaCutoff {
+                exclude_commits: exclude_commits.clone(),
+            };
+            repository.origin_override = None;
+        }
+    }
+    Ok(())
+}
+
 impl Controller {
+    /// Resolve live sync inputs using the same target layout as suspend.
+    pub fn live_sync_repositories(
+        &self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<Vec<mj_core::relay::SyncRepository>> {
+        let mut layout = self.session_export_layout(session_id, executor)?;
+        let session = self
+            .state
+            .sessions
+            .get(session_id)
+            .context("session is missing")?;
+        let owner = self.state.workspace_owner(session_id)?;
+        apply_cutoff_policy(&mut layout.repositories, session, owner)?;
+        let managed_origin = layout
+            .managed_worktree
+            .as_ref()
+            .and_then(super::super::lifecycle::origin_delta::managed_origin_override);
+        Ok(layout
+            .repositories
+            .into_iter()
+            .map(|repository| {
+                let primary = repository.id == layout.primary_repository;
+                let cutoff = match repository.capture {
+                    CheckpointRepositoryCapture::OriginDeltaCutoff { exclude_commits } => {
+                        Some(exclude_commits)
+                    }
+                    _ => None,
+                };
+                mj_core::relay::SyncRepository {
+                    id: repository.id,
+                    checkout: mj_core::target_path::join(
+                        Path::new(&layout.workspace_root),
+                        &repository.relative_destination,
+                    ),
+                    primary,
+                    origin_override: repository
+                        .origin_override
+                        .or_else(|| primary.then(|| managed_origin.clone()).flatten()),
+                    cutoff,
+                }
+            })
+            .collect())
+    }
+
     /// Select reports attached to this exact environment, including reports
     /// left by borrowers stopped before the checkpoint.
     pub(in crate::controller) fn checkpoint_report_directories(

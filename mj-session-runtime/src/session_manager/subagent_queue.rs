@@ -23,8 +23,9 @@ pub struct SubagentQueueObserver {
     active: watch::Sender<bool>,
     /// Counts relay and delegation updates, with a separate counter for
     /// guardian requests that should interrupt even the busy sync cadence.
-    relay_changes: watch::Receiver<(u64, u64)>,
+    relay_changes: watch::Receiver<(u64, u64, u64)>,
     guardian_seen: u64,
+    refs_seen: u64,
     /// Whether this connection is waiting for changes on a worker that
     /// supports it, so the actor need not poll.
     waiting: watch::Receiver<bool>,
@@ -59,7 +60,7 @@ impl SubagentQueueObserver {
             error: Some("delegation queue is connecting".into()),
         });
         let (active, activity) = watch::channel(true);
-        let (relay_changed, relay_changes) = watch::channel((0_u64, 0_u64));
+        let (relay_changed, relay_changes) = watch::channel((0_u64, 0_u64, 0_u64));
         let (waiting_tx, waiting) = watch::channel(false);
         let (synced, synced_rx) = watch::channel(None::<(u64, String)>);
         let target = target.clone();
@@ -83,6 +84,8 @@ impl SubagentQueueObserver {
                         );
                         observed = synced_rx.borrow().clone();
                         queue_due = true;
+                        // A disconnected observer may have missed ref changes.
+                        relay_changed.send_modify(|(_, _, refs)| *refs = refs.wrapping_add(1));
                     }
                     let client = client.as_mut().expect("connected queue");
                     let waits =
@@ -109,8 +112,9 @@ impl SubagentQueueObserver {
                         // The actor reads the queue on its next sync, which
                         // a quiet session no longer runs on a short timer.
                         if published {
-                            relay_changed
-                                .send_modify(|(ordinary, _)| *ordinary = ordinary.wrapping_add(1));
+                            relay_changed.send_modify(|(ordinary, _, _)| {
+                                *ordinary = ordinary.wrapping_add(1)
+                            });
                         }
                     }
                     if !waits {
@@ -141,11 +145,14 @@ impl SubagentQueueObserver {
                                 if relay {
                                     observed = Some(now);
                                 }
-                                if relay || change.guardian_queue_changed {
-                                    relay_changed.send_modify(|(ordinary, guardian)| {
+                                if relay || change.guardian_queue_changed || change.git_refs_changed
+                                {
+                                    relay_changed.send_modify(|(ordinary, guardian, refs)| {
                                         *ordinary = ordinary.wrapping_add(u64::from(relay));
                                         *guardian = guardian
                                             .wrapping_add(u64::from(change.guardian_queue_changed));
+                                        *refs =
+                                            refs.wrapping_add(u64::from(change.git_refs_changed));
                                     });
                                 }
                                 queue_due = change.subagent_queue_changed;
@@ -165,7 +172,7 @@ impl SubagentQueueObserver {
                         // The actor polls again until a wait works, so it
                         // must not miss whatever the lost wait would have seen.
                         relay_changed
-                            .send_modify(|(ordinary, _)| *ordinary = ordinary.wrapping_add(1));
+                            .send_modify(|(ordinary, _, _)| *ordinary = ordinary.wrapping_add(1));
                         // Reachability belongs to the control actor. A lost wait
                         // is also normal when its lifecycle owner stops a worker.
                         let transport_dead =
@@ -195,6 +202,7 @@ impl SubagentQueueObserver {
             active,
             relay_changes,
             guardian_seen: 0,
+            refs_seen: 0,
             waiting,
             synced,
         }
@@ -221,12 +229,15 @@ impl SubagentQueueObserver {
 
     /// Resolves when a wait observed a relay change, the queue changed, or the
     /// waits failed.
-    pub async fn relay_changed(&mut self) -> bool {
+    pub async fn relay_changed(&mut self) -> (bool, bool) {
         if self.relay_changes.changed().await.is_err() {
             return std::future::pending().await;
         }
-        let (_, guardian) = *self.relay_changes.borrow_and_update();
-        guardian != std::mem::replace(&mut self.guardian_seen, guardian)
+        let (_, guardian, refs) = *self.relay_changes.borrow_and_update();
+        (
+            guardian != std::mem::replace(&mut self.guardian_seen, guardian),
+            refs != std::mem::replace(&mut self.refs_seen, refs),
+        )
     }
 
     pub fn observe(&self, active: bool) -> ObservationSnapshot {

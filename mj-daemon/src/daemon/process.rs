@@ -6,6 +6,190 @@ use mj_github_relevance::guardian_classifier::{GuardianClassifier, GuardianStage
 use mj_github_watch::service::{GithubWatchHost, GithubWatchSnapshot};
 use std::{future::Future, pin::Pin, time::Instant};
 
+fn sweep_session_mirrors(
+    root: &std::path::Path,
+    started: SystemTime,
+    sessions: &std::collections::BTreeSet<String>,
+    referenced: &std::collections::BTreeSet<(String, String)>,
+    cancellation: &CancellationToken,
+) -> Result<bool> {
+    if cancellation.is_cancelled() {
+        return Ok(false);
+    }
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    for session in entries {
+        if cancellation.is_cancelled() {
+            return Ok(false);
+        }
+        let session = session?;
+        if !session.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(session_id) = session.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !sessions.contains(&session_id) {
+            if session.metadata()?.modified()? < started
+                && !remove_mirror_tree(&session.path(), cancellation)?
+            {
+                return Ok(false);
+            }
+            continue;
+        }
+        for build in std::fs::read_dir(session.path())? {
+            if cancellation.is_cancelled() {
+                return Ok(false);
+            }
+            let build = build?;
+            if !build.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(build_dir) = build.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if build_dir != mj_core::config::SESSION_MIRROR_LIVE_DIR
+                && !referenced.contains(&(session_id.clone(), build_dir))
+                && build.metadata()?.modified()? < started
+                && !remove_mirror_tree(&build.path(), cancellation)?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn sweep_mirror_archives(
+    root: &std::path::Path,
+    started: SystemTime,
+    cancellation: &CancellationToken,
+) -> Result<bool> {
+    if cancellation.is_cancelled() {
+        return Ok(false);
+    }
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        if cancellation.is_cancelled() {
+            return Ok(false);
+        }
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry.metadata()?.modified()? < started
+            && !remove_mirror_tree(&entry.path(), cancellation)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn remove_mirror_tree(path: &std::path::Path, cancellation: &CancellationToken) -> Result<bool> {
+    if cancellation.is_cancelled() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(path)? {
+        if cancellation.is_cancelled() {
+            return Ok(false);
+        }
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            if !remove_mirror_tree(&entry.path(), cancellation)? {
+                return Ok(false);
+            }
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    if cancellation.is_cancelled() {
+        return Ok(false);
+    }
+    std::fs::remove_dir(path)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+#[test]
+fn session_mirror_sweep_keeps_referenced_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["keep", "old", mj_core::config::SESSION_MIRROR_LIVE_DIR] {
+        std::fs::create_dir_all(dir.path().join("session").join(name)).unwrap();
+    }
+    let started = SystemTime::now() + Duration::from_secs(1);
+    std::fs::create_dir_all(dir.path().join("orphan/live")).unwrap();
+    let sessions = ["session".to_string()].into_iter().collect();
+    let referenced = [("session".to_string(), "keep".to_string())]
+        .into_iter()
+        .collect();
+    sweep_session_mirrors(
+        dir.path(),
+        started,
+        &sessions,
+        &referenced,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(!dir.path().join("orphan").exists());
+    assert!(dir.path().join("session/keep").exists());
+    assert!(!dir.path().join("session/old").exists());
+    assert!(dir.path().join("session/live").exists());
+}
+
+#[tokio::test]
+async fn session_mirror_sweep_stops_and_resumes_large_orphan_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let orphan = dir.path().join("orphan");
+    std::fs::create_dir(&orphan).unwrap();
+    for index in 0..20_000 {
+        std::fs::write(orphan.join(format!("{index:05}")), b"mirror data").unwrap();
+    }
+    let started = SystemTime::now() + Duration::from_secs(1);
+    let sessions = std::collections::BTreeSet::new();
+    let referenced = std::collections::BTreeSet::new();
+    let cancellation = CancellationToken::new();
+    let sweep_cancellation = cancellation.clone();
+    let root = dir.path().to_path_buf();
+    let sweep = mj_core::runtime::spawn_blocking(move || {
+        sweep_session_mirrors(&root, started, &sessions, &referenced, &sweep_cancellation)
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let remaining = std::fs::read_dir(&orphan).unwrap().count();
+            if remaining < 20_000 {
+                cancellation.cancel();
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("sweep should begin removing the orphan promptly");
+    assert!(!sweep.await.unwrap().unwrap());
+    assert!(orphan.exists());
+    let remaining = std::fs::read_dir(&orphan).unwrap().count();
+    assert!(remaining > 0, "cancellation should leave part of the tree");
+
+    assert!(
+        sweep_session_mirrors(
+            dir.path(),
+            started,
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    );
+    assert!(!orphan.exists());
+}
+
 impl GithubWatchHost for RuntimeState {
     fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
         let projection = self.controller_projection();
@@ -329,6 +513,21 @@ pub(super) async fn run_daemon_runtime(
         workspaces,
     ));
     state.owner().seed_materialized(materialized_seed);
+    let sync_runtime = Arc::downgrade(&state);
+    manager_control.install_sync_repository_provider(Arc::new(move |id| {
+        let runtime = sync_runtime
+            .upgrade()
+            .context("daemon stopped before repository resolution")?;
+        let controller = {
+            let owner = runtime.owner();
+            let source = owner.controller();
+            Controller {
+                config: source.config.clone(),
+                state: source.state.clone(),
+            }
+        };
+        controller.live_sync_repositories(id, &mj_core::targets::ProcessExecutor)
+    }));
     let failure_runtime = Arc::downgrade(&state);
     manager_control.install_harness_failure_handler(Arc::new(move |id, failure| {
         let runtime = failure_runtime.clone();
@@ -494,6 +693,38 @@ pub(super) async fn run_daemon_runtime(
             );
         })
     };
+    let mirror_sweep_cancellation = cancellation.child_token();
+    let sweep_cancellation = mirror_sweep_cancellation.clone();
+    let mirror_sweep = mj_core::runtime::spawn_blocking(move || {
+        let result = (|| -> Result<bool> {
+            let snapshot = mj_controller::database::session_mirror_sweep_snapshot()?;
+            let layout = mj_core::config::DataLayout::current();
+            let path = layout.session_mirror_build_dir("", "");
+            if !sweep_session_mirrors(
+                &path,
+                started,
+                &snapshot.sessions,
+                &snapshot.builds,
+                &sweep_cancellation,
+            )? {
+                return Ok(false);
+            }
+            sweep_mirror_archives(
+                &layout.mirror_archive_temp_dir(),
+                started,
+                &sweep_cancellation,
+            )
+        })();
+        match result {
+            Ok(false) => {
+                tracing::debug!("session mirror sweep cancelled; it will resume next start")
+            }
+            Ok(true) => {}
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "session mirror sweep failed");
+            }
+        }
+    });
     // Host snapshot cache 48-hour expiry sweep and timer. Holds no daemon
     // handoff admission; stops on cancellation and rebuilds from SQLite rows
     // at the next daemon startup.
@@ -1332,6 +1563,12 @@ pub(super) async fn run_daemon_runtime(
             tombstone_sweep.await.map_err(anyhow::Error::new),
         );
     }
+    mirror_sweep_cancellation.cancel();
+    epilogue.record(
+        &mut outcome,
+        "join session mirror sweep",
+        mirror_sweep.await.map_err(anyhow::Error::new),
+    );
     epilogue.record(
         &mut outcome,
         "join checkpoint leftover sweep",

@@ -31,7 +31,7 @@ use mj_core::workspace::{
     new_workspace_id, normalize_workspace_name,
 };
 
-const SCHEMA_VERSION: i64 = 171;
+const SCHEMA_VERSION: i64 = 172;
 /// The schema revision this build reads and writes, for migration peers to compare.
 pub const STORE_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 
@@ -98,6 +98,8 @@ pub use client_state::*;
 mod operator_away;
 mod state_io;
 pub use state_io::*;
+mod session_mirrors;
+pub use session_mirrors::*;
 mod sessions;
 pub use sessions::*;
 mod native_agents;
@@ -136,6 +138,7 @@ mod tests;
 #[doc(hidden)]
 pub fn test_session(id: &str, bundle: &str) -> SessionRecord {
     SessionRecord {
+        has_published_mirror: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

@@ -1499,6 +1499,7 @@ type FakeToolDetails =
 
 #[derive(Default)]
 struct FakeBackend {
+    live_checkpoint_published_at: Option<String>,
     profile_backend: bool,
     preferred_profiles: terminal_operations::test_profile_backend::RecordedPreferredProfiles,
     cancel_moves: terminal_operations::test_profile_backend::RecordedCancelMoves,
@@ -1595,6 +1596,13 @@ impl FakeBackend {
 }
 
 impl SubagentBackend for FakeBackend {
+    fn live_checkpoint_published_at(
+        &self,
+        _session_id: String,
+    ) -> BoxFuture<'_, AnyResult<Option<String>>> {
+        let published_at = self.live_checkpoint_published_at.clone();
+        Box::pin(async move { Ok(published_at) })
+    }
     fn dashboard_backend(&self) -> Option<Arc<dyn DashboardBackend>> {
         self.profile_backend.then(|| {
             Arc::new(terminal_operations::test_profile_backend::ProfileBackend {
@@ -2308,6 +2316,29 @@ fn live_view(model: &str, efforts: &[&str]) -> ManagedSessionView {
         connection_generation: 1,
         error: None,
     }
+}
+
+#[tokio::test]
+async fn live_sync_session_detail_reports_published_time() {
+    let backend = Arc::new(FakeBackend {
+        live_checkpoint_published_at: Some("2026-12-03T20:00:00Z".into()),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend, |_| {});
+    let response = app
+        .oneshot(
+            bearer(Request::get("/api/v1/sessions/session-1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let detail = json_body(response).await;
+    assert_eq!(
+        detail["live_checkpoint_published_at"],
+        "2026-12-03T20:00:00Z"
+    );
 }
 
 // Hard-won: d01553c0: successful configuration changes disappeared while the session snapshot lagged.

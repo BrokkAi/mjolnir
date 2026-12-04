@@ -3,6 +3,7 @@ mod antigravity;
 mod dispatch;
 pub(super) mod git_env;
 mod kimi;
+mod live_sync;
 mod requests;
 mod supervisor;
 use antigravity::*;
@@ -782,17 +783,21 @@ fn preparation_error(snapshot: &PreparationSnapshot, operation: &str) -> Option<
 /// names, or until [`mj_core::relay::RELAY_CHANGE_WAIT_BOUND`] passes. The
 /// state is built as an attach builds it, preparation included, so its digest
 /// is the one the controller holds.
+#[allow(clippy::too_many_arguments)] // Each connection owns its own queue cursors.
 pub(crate) async fn wait_for_change(
     relay: &Arc<RelayCell>,
     preparation: Option<&watch::Receiver<PreparationSnapshot>>,
     subagents: Option<&super::subagents::SubagentEndpoint>,
     feed: &super::subagents::SubagentFeed,
     guardian_generation: &mut u64,
+    git_ref_generation: &mut u64,
+    supports_git_refs: bool,
     after_ordinal: u64,
     state_digest: Option<&str>,
 ) -> Result<RelayResponseBody> {
     let mut releases = Some(relay.releases());
     let mut guardian = relay.guardian.changes();
+    let mut git_refs = relay.git_ref_changes.subscribe();
     let mut jev = mj_core::jev::rate_limit_changes();
     let mut preparation = preparation.cloned();
     // A finished preparation closes its channel but keeps its last value,
@@ -840,7 +845,11 @@ pub(crate) async fn wait_for_change(
         let generation = *guardian.borrow_and_update();
         let guardian_queue_changed = generation != *guardian_generation;
         *guardian_generation = generation;
-        let changed = guardian_queue_changed
+        let git_generation = *git_refs.borrow_and_update();
+        let git_refs_changed = supports_git_refs && git_generation != *git_ref_generation;
+        *git_ref_generation = git_generation;
+        let changed = git_refs_changed
+            || guardian_queue_changed
             || latest_ordinal != after_ordinal
             || state_digest != Some(digest.as_str())
             || subagent_queue_changed;
@@ -850,6 +859,7 @@ pub(crate) async fn wait_for_change(
                 state_digest: digest,
                 subagent_queue_changed,
                 guardian_queue_changed,
+                git_refs_changed,
             },
         };
         if changed {
@@ -878,6 +888,7 @@ pub(crate) async fn wait_for_change(
             } => if !changed { preparation_open = false },
             _ = jev.changed() => {}
             _ = guardian.changed() => {}
+            _ = git_refs.changed(), if supports_git_refs => {}
             () = tokio::time::sleep_until(deadline) => return Ok(observed),
         }
     }
@@ -2120,6 +2131,14 @@ pub(super) fn write_worker_pidfile(root: &std::path::Path, pid: u32) -> Result<(
         .with_context(|| format!("write worker pidfile {}", path.display()))
 }
 
+fn clear_sync_staging(root: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(root.join("sync-staging")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("clear stale live-sync staging"),
+    }
+}
+
 pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()> {
     let owner = super::WorkerRootOwner::acquire(&root)?;
     run_daemon_owned(&owner, config).await
@@ -2176,6 +2195,9 @@ pub async fn run_daemon_owned(
             bail!("a worker is already running at {}", socket.display());
         }
     }
+    // A crashed worker cannot have a live sync reader. Discard its private
+    // staging only after excluding another worker that owns this root.
+    clear_sync_staging(&root)?;
     // A dead daemon can leave its socket inode behind. Remove it before
     // journal recovery so controller liveness can distinguish a worker
     // that is still starting from one that has published its endpoint.
@@ -2495,6 +2517,7 @@ pub async fn run_daemon_owned(
     let has_subagent_tools = subagent_role.is_some();
     let (antigravity_refresh_tx, antigravity_refresh_rx) = mpsc::channel(16);
     let mut task_monitors = TaskMonitors::new(config.harness, &credentials);
+    task_monitors.watch_git_refs(config.cwd.clone(), &relay);
     task_monitors.project_memory = project_memory.clone();
     let shared_credentials = SharedCredentials::new(credentials);
     let mut client_task = mj_core::runtime::spawn(accept_worker_clients(
@@ -4506,8 +4529,10 @@ pub(super) async fn serve_client_with_shared_credentials(
     let mut checkpoint_barriers = BTreeSet::new();
     let mut subagent_feed = super::subagents::SubagentFeed::default();
     let mut guardian_generation = 0;
+    let mut git_ref_generation = 0;
     let mut project_memory_transfer = ConnectionProjectMemoryTransfer::default();
     let mut live_baseline_download = None;
+    let mut live_sync: Option<live_sync::PreparedSync> = None;
     let serving_result = async {
         while let Some(line) =
             read_bounded_line(&mut reader, mj_core::relay::MAX_FRAME_BYTES).await?
@@ -4552,6 +4577,12 @@ pub(super) async fn serve_client_with_shared_credentials(
                 write_logged_response(&mut writer, &response, &session_id, "incompatible").await?;
                 continue;
             }
+            if matches!(envelope.request, RelayRequest::PrepareSync { .. } | RelayRequest::ReadSyncRange { .. } | RelayRequest::ReleaseSync { .. }) {
+                let operation = envelope.request.method_name();
+                let response = live_sync_response(&relay, envelope, &mut live_sync).await;
+                write_logged_response(&mut writer, &response, &session_id, operation).await?;
+                continue;
+            }
             let prep_snapshot = preparation
                 .as_ref()
                 .map(|receiver| receiver.borrow().clone())
@@ -4588,6 +4619,8 @@ pub(super) async fn serve_client_with_shared_credentials(
                         request_subagents.as_ref(),
                         &subagent_feed,
                         &mut guardian_generation,
+                        &mut git_ref_generation,
+                        envelope.protocol_version >= mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL,
                         *after_ordinal,
                         state_digest.as_deref(),
                     ) => changed,
@@ -5344,6 +5377,11 @@ pub(super) async fn serve_client_with_shared_credentials(
     }
     .await;
 
+    if let Some(prepared) = live_sync.take() {
+        mj_core::runtime::spawn_blocking(move || drop(prepared))
+            .await
+            .context("live sync cleanup task stopped")?;
+    }
     let cleanup_result = release_checkpoint_barriers(&relay, &dispatch_wake, checkpoint_barriers);
     let outcome = match (serving_result, cleanup_result) {
         (Ok(()), cleanup_result) => cleanup_result,
@@ -5381,6 +5419,95 @@ mod preparation_tests {
         Arc::new(RelayCell::new(
             DurableRelay::open(root, "preparation-test", "1.0.0").unwrap(),
         ))
+    }
+
+    #[tokio::test]
+    async fn live_sync_ref_change_survives_between_waits_per_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        let state = relay.observe().unwrap().operational_state();
+        let digest = mj_core::relay::relay_state_digest(&state).unwrap();
+        let feed = super::super::subagents::SubagentFeed::default();
+        let mut guardian = 0;
+        let mut first_connection = 0;
+        let mut second_connection = 0;
+        relay
+            .git_ref_changes
+            .send_modify(|generation| *generation += 1);
+        let legacy = wait_for_change(
+            &relay,
+            None,
+            None,
+            &feed,
+            &mut guardian,
+            &mut 0,
+            false,
+            state.latest_ordinal + 1,
+            Some(&digest),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            legacy,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::ChangeObserved {
+                    git_refs_changed: false,
+                    ..
+                }
+            }
+        ));
+        for generation in [&mut first_connection, &mut second_connection] {
+            let reply = wait_for_change(
+                &relay,
+                None,
+                None,
+                &feed,
+                &mut guardian,
+                generation,
+                true,
+                state.latest_ordinal,
+                Some(&digest),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                reply,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::ChangeObserved {
+                        git_refs_changed: true,
+                        ..
+                    }
+                }
+            ));
+        }
+        assert_eq!(first_connection, 1);
+        assert_eq!(second_connection, 1);
+        relay
+            .git_ref_changes
+            .send_modify(|generation| *generation += 1);
+        let reply = wait_for_change(
+            &relay,
+            None,
+            None,
+            &feed,
+            &mut guardian,
+            &mut first_connection,
+            true,
+            state.latest_ordinal,
+            Some(&digest),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            reply,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::ChangeObserved {
+                    git_refs_changed: true,
+                    ..
+                }
+            }
+        ));
+        assert_eq!(first_connection, 2);
     }
 
     #[tokio::test]
@@ -7268,12 +7395,15 @@ mod preparation_tests {
         assert!(!feed.has_unpolled(&empty));
         drop(empty);
         let mut guardian_generation = 0;
+        let mut git_ref_generation = 0;
         let wait = wait_for_change(
             &relay,
             Some(&preparation_rx),
             None,
             &feed,
             &mut guardian_generation,
+            &mut git_ref_generation,
+            false,
             state.latest_ordinal,
             Some(&digest),
         );

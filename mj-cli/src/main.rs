@@ -696,11 +696,17 @@ const MAX_RUNTIME_THREADS: usize = 16;
 
 fn run(cli: Cli) -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(cores.min(MAX_RUNTIME_THREADS))
-        .enable_all()
-        .build()
-        .context("build Tokio runtime")?;
+    let daemon = matches!(cli.command, Some(Command::DaemonRun));
+    let workers = cores.min(MAX_RUNTIME_THREADS);
+    let runtime = if daemon {
+        mj_core::runtime::daemon_runtime_builder(workers).build()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .enable_all()
+            .build()
+    }
+    .context("build Tokio runtime")?;
     let update_notice = if matches!(
         cli.command,
         None | Some(Command::Workspaces(WorkspacesArgs { command: None }))
@@ -716,7 +722,6 @@ fn run(cli: Cli) -> Result<()> {
     } else {
         None
     };
-    let daemon = matches!(cli.command, Some(Command::DaemonRun));
     let result = runtime.block_on(run_command(
         cli.command,
         cli.workspace,
@@ -3508,6 +3513,7 @@ mod tests {
         state.sessions.insert(
             session_id.into(),
             SessionRecord {
+                has_published_mirror: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,

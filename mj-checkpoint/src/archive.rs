@@ -2983,27 +2983,26 @@ fn validate_secret_free_map(map: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
-fn origin_contains_credentials(origin: &str) -> bool {
+pub fn origin_contains_credentials(origin: &str) -> bool {
     let Ok(url) = url::Url::parse(origin) else {
         return false;
     };
-    matches!(url.scheme(), "http" | "https")
-        && (!url.username().is_empty() || url.password().is_some())
+    url.password().is_some()
+        || (matches!(url.scheme(), "http" | "https") && !url.username().is_empty())
 }
 
-/// Remove embedded HTTP credentials before storing Git provenance.
+/// Remove embedded credentials before storing Git provenance.
 pub fn redact_origin_credentials(origin: &str) -> Result<String> {
     let Ok(mut url) = url::Url::parse(origin) else {
         return Ok(origin.to_string());
     };
-    if !matches!(url.scheme(), "http" | "https") {
+    if !origin_contains_credentials(origin) {
         return Ok(origin.to_string());
     }
-    if url.username().is_empty() && url.password().is_none() {
-        return Ok(origin.to_string());
+    if matches!(url.scheme(), "http" | "https") {
+        url.set_username("")
+            .map_err(|()| anyhow!("cannot redact username from Git origin"))?;
     }
-    url.set_username("")
-        .map_err(|()| anyhow!("cannot redact username from Git origin"))?;
     url.set_password(None)
         .map_err(|()| anyhow!("cannot redact password from Git origin"))?;
     Ok(url.to_string())

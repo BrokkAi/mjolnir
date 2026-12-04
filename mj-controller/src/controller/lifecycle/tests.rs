@@ -2600,14 +2600,20 @@ fn starting_close_persists_its_intent_before_checkpointing() {
 
 // Hard-won: DSH campaign 2026-10-23 (B-5): destroy after a Move left the Move's checkpoint archive behind
 #[test]
-fn destroy_removes_every_archive_of_the_session_and_only_those() {
-    if !in_isolated_store("destroy_removes_every_archive_of_the_session_and_only_those") {
+fn session_mirror_destroy_removes_archives_and_only_its_mirror() {
+    if !in_isolated_store("session_mirror_destroy_removes_archives_and_only_its_mirror") {
         return;
     }
     let _writer = crate::database::install_isolated_test_writer();
     let session_id = "0123456789abcdef0123456789abcdef";
     let other_id = "fedcba9876543210fedcba9876543210";
-    let sessions = mj_core::config::DataLayout::current().sessions_dir();
+    let layout = mj_core::config::DataLayout::current();
+    let sessions = layout.sessions_dir();
+    let mirror =
+        layout.session_mirror_build_dir(session_id, mj_core::config::SESSION_MIRROR_LIVE_DIR);
+    let other_mirror = layout.session_mirror_build_dir(other_id, "build");
+    std::fs::create_dir_all(&mirror).unwrap();
+    std::fs::create_dir_all(&other_mirror).unwrap();
     // The record points at the newest archive; the Move's handoff archive is
     // an older file no record refers to.
     std::fs::create_dir_all(&sessions).unwrap();
@@ -2647,6 +2653,8 @@ fn destroy_removes_every_archive_of_the_session_and_only_those() {
     })
     .unwrap();
 
+    assert!(!mirror.exists());
+    assert!(other_mirror.exists());
     assert!(!move_handoff.archive_path.exists(), "Move archive remains");
     assert!(!current.archive_path.exists(), "current archive remains");
     assert!(

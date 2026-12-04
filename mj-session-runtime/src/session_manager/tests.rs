@@ -84,6 +84,7 @@ async fn session_adoption_deadline_also_bounds_an_unanswered_manager_request() {
         harness_failure: Default::default(),
         guardian_stage1: Default::default(),
         guardian_stats: Default::default(),
+        sync_repositories: Default::default(),
         model_policies: watch::channel(BTreeMap::new()).0,
         commands,
         launches: mpsc::unbounded_channel().0,
