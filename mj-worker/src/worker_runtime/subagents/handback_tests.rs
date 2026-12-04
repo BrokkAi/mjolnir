@@ -247,6 +247,8 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
     let mut endpoint = SubagentEndpoint::open(root.path()).unwrap();
     endpoint.relay = Some(Arc::new(RelayCell::new(owner)));
     endpoint.subagent_kind = Some(SubagentKind::Worker);
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let http = mj_core::runtime::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut socket = BufReader::new(socket);
@@ -263,23 +265,23 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
         }
         let mut body = vec![0; length];
         socket.read_exact(&mut body).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(7)).await;
-        // The caller has already delivered unchecked; no response is needed.
+        seen_tx.send(()).unwrap();
+        // Hold the response until the test has observed delivery and consumption.
+        release_rx.await.unwrap();
     });
-    let started = Instant::now();
     let first = mj_core::runtime::spawn(call(endpoint.clone(), report("slow")));
+    seen_rx.await.unwrap();
     let mut changes = endpoint.generations();
     loop {
         if endpoint.state.lock().unwrap().requests.contains_key("slow") {
             break;
         }
-        tokio::time::timeout(Duration::from_secs(7), changes.changed())
-            .await
-            .unwrap()
-            .unwrap();
+        changes.changed().await.unwrap();
     }
-    assert!(started.elapsed() >= Duration::from_secs(5));
-    assert!(started.elapsed() < Duration::from_secs(7));
+    assert!(
+        !http.is_finished(),
+        "the report was queued before the server replied"
+    );
     endpoint
         .complete(SubagentToolResult {
             request_id: "slow".into(),
@@ -292,7 +294,6 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
         first.await.unwrap()["result"]["message"],
         "Report delivered"
     );
-    let repeat_started = Instant::now();
     assert!(
         endpoint
             .check_handback(&mut report("repeat"))
@@ -300,11 +301,16 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
             .unwrap()
             .is_none()
     );
-    assert!(repeat_started.elapsed() < Duration::from_secs(1));
     let page = mj_core::jev::read(logs.path(), SESSION, None).unwrap();
+    assert_eq!(
+        page.decisions.len(),
+        1,
+        "the repeat did not start another check"
+    );
     let page = mj_core::jev::read(logs.path(), SESSION, Some(&page.decisions[0].id)).unwrap();
     let technical = page.decisions[0].technical.as_ref().unwrap();
     assert_eq!(technical["outcome"], "delivered");
     assert_eq!(technical["reason"], "timeout");
+    release_tx.send(()).unwrap();
     http.await.unwrap();
 }
