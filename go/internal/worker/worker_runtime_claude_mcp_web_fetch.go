@@ -331,15 +331,36 @@ func claudeMCPDetectNotice(status int, html bool, format, raw, content string) (
 
 // claudeMCPDecodeBody undoes the Content-Encoding reqwest's gzip and brotli
 // features decode (tower-http's Decompression): the first Content-Encoding
-// value, exactly `gzip` or `br`. Anything else is left as received.
+// value, exactly `gzip` or `br`. Anything else is left as received. Like
+// async-compression's decoders, which do not read more than one member, it
+// decodes the first gzip member or brotli stream and ignores whatever
+// follows it.
 func claudeMCPDecodeBody(header http.Header, body io.Reader) (io.Reader, error) {
 	switch header.Get("Content-Encoding") {
 	case "gzip":
-		return gzip.NewReader(body)
+		reader, err := gzip.NewReader(body)
+		if err != nil {
+			return nil, err
+		}
+		reader.Multistream(false)
+		return reader, nil
 	case "br":
-		return brotli.NewReader(body), nil
+		return claudeMCPBrotliFirstStream{brotli.NewReader(body)}, nil
 	}
 	return body, nil
+}
+
+// claudeMCPBrotliFirstStream ends the body where its first brotli stream
+// does. The decoder reports input after the stream as an error once all of the
+// stream's output has been delivered; that is the end of the body here.
+type claudeMCPBrotliFirstStream struct{ reader *brotli.Reader }
+
+func (s claudeMCPBrotliFirstStream) Read(p []byte) (int, error) {
+	n, err := s.reader.Read(p)
+	if err != nil && err.Error() == "brotli: excessive input" {
+		return n, io.EOF
+	}
+	return n, err
 }
 
 func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, arguments any) (any, error) {
