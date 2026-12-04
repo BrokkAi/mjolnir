@@ -4,7 +4,7 @@ This living ExecPlan follows `.agents/PLANS.md`.
 
 ## Purpose / Big Picture
 
-Child benchmark tasks need their starting checkout, not their parent's previous turn or their own finished checkout. Record HEAD, subject, branch, dirty counts, repository root, linked-worktree status and capture time, plus the resolved task type, before a spawn request leaves the parent's target. Failure must be explicit and must not fail spawning. No patch contents are saved.
+Child benchmark tasks need their starting checkout, not their parent's previous turn or their own finished checkout. Record HEAD SHA, branch, dirty counts, repository root, linked-worktree status and capture time, plus the resolved task type, before a spawn request leaves the parent's target. Failure must be explicit and must not fail spawning. No patch contents are saved.
 
 ## Progress
 
@@ -30,7 +30,7 @@ First share collection with turn-end observations and verify existing Git tests.
 
 ## Concrete Steps
 
-From the repository root, use `mbx test -p brokk-mj-core worktree_observation` and targeted tests in brokk-mj-worker, brokk-mj-worker-mcp and brokk-mj-store outside the sandbox. Run format and compilation checks for changed crates. Never install or migrate the live instance.
+From the repository root, use `mbx test -p brokk-mj-core worktree_observation` and targeted tests in brokk-mj-worker-runtime, brokk-mj-worker-mcp and brokk-mj-store outside the sandbox. Run format and compilation checks for changed crates. Never install or migrate the live instance.
 
 ## Validation and Acceptance
 
@@ -54,7 +54,7 @@ Capture in the parent's MCP process because it has direct access to the child's 
 
 ## Outcomes & Retrospective
 
-Implementation complete. Shared collection preserves turn-end behavior; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; all targeted checks pass (144 tests across Git, worker, MCP, controller, store and API); final review and push remain.
+Implementation complete. Shared collection supplies spawn and turn-end SHA/branch/dirty facts without reading subjects; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; all targeted checks pass (144 tests across Git, worker, MCP, controller, store and API); final review and push remain.
 
 Revision note: user additionally requested task type. Store the existing resolved accounting category in the immutable record, without a second classifier.
 
@@ -62,6 +62,10 @@ Updated 2026-12-04T16:55:39.489210+00:00: record validation receipts and dispatc
 
 Review follow-up: preserve newline-containing Git paths by reading each path as its own output, stripping only the terminator. Refuse invalid UTF-8 explicitly. Retain explicit unavailable provenance for HTTP and independent orchestrator creation, outside the spawn_worker capture scope.
 
-Review validation: separate path outputs preserve embedded newlines and reject invalid UTF-8. Boxing pipe-draining futures keeps the five concurrent Git reads within ordinary worker stacks; the normal-stack Git tests pass.
+Review validation: separate path outputs preserve embedded newlines and reject invalid UTF-8. Boxing pipe-draining futures keeps the four concurrent Git reads within ordinary worker stacks; the normal-stack Git tests pass.
 
 Final review correction: canonicalize both sides of repository-path assertions so Git for Windows drive paths and Rust verbatim paths compare as the same filesystem location.
+
+User scope correction: remove commit subjects from both turn-end and spawn observations. New HeadCommit observations contain only SHA; Git status supplies it without a log subprocess. A private optional legacy subject field preserves the exact serialized bytes of old relay events for digest verification; it is absent on all new captures and never rendered. Update report goldens and remove subject-specific concurrency tests; cover historical decoding and a large-subject commit with actual Git. This supersedes the earlier subject requirement and resolves #1748 at its source.
+
+Subject-removal validation: 2 real-Git/path/timeout cases, 1 mailbox golden, and 18 remaining worker observation cases pass. Exact historical HEAD serialization is preserved for journal digest verification. Daemon test-fixture compilation and review are the remaining checks before publication.

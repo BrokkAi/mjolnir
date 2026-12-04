@@ -4135,7 +4135,8 @@ PRAGMA user_version=171;"#)?;
         transaction.commit()?;
     }
     // Breaking: older SubagentRecord and spawn-action readers reject the new
-    // provenance JSON field. No table rewrite or live data scan is needed.
+    // provenance JSON field; older work-fact readers also require the removed
+    // HEAD subject. No table rewrite or live data scan is needed.
     if version < SPAWN_WORKTREE_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;

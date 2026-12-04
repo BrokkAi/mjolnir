@@ -598,10 +598,6 @@ mod tests {
         assert_eq!(facts.branch.as_deref(), Some("task"));
         let head = facts.head.unwrap();
         assert_eq!(head.sha.len(), 40);
-        assert_eq!(
-            head.subject,
-            Observed::Known("Fix parser, with unicode: naïve".into())
-        );
     }
 
     #[tokio::test]
@@ -989,80 +985,6 @@ mod tests {
                 .await
                 .expect("the two reads did not run together");
         assert!(facts.processes.known().is_none() && facts.worktree.known().is_none());
-    }
-
-    /// A fake `git` for the tree read: `status` and `log` each announce that
-    /// they started and then wait for the other to have started, so the reads
-    /// can only finish if they run together.
-    #[cfg(unix)]
-    fn rendezvous_git(directory: &Path, status_sha: &str, log_sha: &str) -> PathBuf {
-        let git = directory.join("rendezvous-git");
-        mj_core::test_hooks::install_script_only_fake(
-            directory,
-            "rendezvous-git",
-            &format!(
-                r#"#!/bin/sh
-dir="$2"; command="$3"
-wait_for() {{
-  i=0
-  while [ ! -f "$dir/$1" ]; do
-    i=$((i+1)); [ "$i" -gt 1000 ] && exit 3
-    sleep 0.01
-  done
-}}
-case "$command" in
-  status) touch "$dir/status.started"; wait_for log.started
-          printf '# branch.oid {status_sha}\000# branch.head main\000' ;;
-  log) touch "$dir/log.started"; wait_for status.started
-       printf '{log_sha}\000The subject\n' ;;
-  *) exit 2 ;;
-esac
-"#
-            ),
-        );
-        git
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_status_and_the_subject_reads_run_together_and_agree_on_the_commit() {
-        let temp = tempfile::tempdir().unwrap();
-        let sha = "1".repeat(40);
-        let git = rendezvous_git(temp.path(), &sha, &sha);
-        let observation =
-            read_worktree(&ObserverChildren::default(), git.as_os_str(), temp.path()).await;
-        let Observed::Known(tree) = observation else {
-            panic!("the status and the log did not run together: {observation:?}");
-        };
-        assert_eq!(
-            tree.head.unwrap().subject,
-            Observed::Known("The subject".into())
-        );
-    }
-
-    /// A commit made between the two reads would give the id of one commit the
-    /// subject of another: the subject is then unavailable, with that reason, and
-    /// the commit id from `status` stays.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_subject_read_for_a_different_commit_is_unavailable() {
-        let temp = tempfile::tempdir().unwrap();
-        let git = rendezvous_git(temp.path(), &"1".repeat(40), &"2".repeat(40));
-        let Observed::Known(tree) =
-            read_worktree(&ObserverChildren::default(), git.as_os_str(), temp.path()).await
-        else {
-            panic!("the tree was unavailable");
-        };
-        let head = tree.head.unwrap();
-        assert_eq!(head.sha, "1".repeat(40));
-        assert!(
-            matches!(
-                &head.subject,
-                Observed::Unavailable { reason } if reason.contains("HEAD moved")
-            ),
-            "{:?}",
-            head.subject
-        );
     }
 
     // `ps etime` is whole seconds while the harness's readiness age is in

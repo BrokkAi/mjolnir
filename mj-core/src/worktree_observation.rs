@@ -29,12 +29,7 @@ impl Drop for RegisteredChild {
 #[derive(Clone, Debug, Default)]
 pub struct ObserverChildren(pub Arc<tokio::sync::Mutex<std::collections::BTreeSet<u32>>>);
 
-/// What `git status` and `git log` say about `directory`. The two reads run
-/// together, so the tree costs the slower of them and not their sum. The log read
-/// asks for HEAD with its id (`%H`), and its subject is used only when that id is
-/// the one `status` reported: a commit made between the two reads would otherwise
-/// give the id of one commit the subject of another, and the subject is then
-/// unavailable, with that reason.
+/// Read HEAD, branch and dirty paths together from Git's porcelain status.
 pub async fn read_worktree(
     children: &ObserverChildren,
     git: &std::ffi::OsStr,
@@ -54,46 +49,13 @@ pub async fn read_worktree(
             // report a tree with new files as clean.
             "--untracked-files=all",
         ],
-    );
-    let head = run_git(
-        children,
-        git,
-        directory,
-        &[
-            "log",
-            "-1",
-            "--format=%H%x00%s",
-            "--no-show-signature",
-            "HEAD",
-            "--",
-        ],
-    );
-    let (status, head) = tokio::join!(status, head);
+    )
+    .await;
     let status = match status {
         Ok(output) => output,
         Err(reason) => return Observed::unavailable(reason),
     };
-    let mut facts = parse_status(&String::from_utf8_lossy(&status), directory);
-    if let Some(commit) = &mut facts.head {
-        commit.subject = match head {
-            Ok(output) => {
-                let text = String::from_utf8_lossy(&output);
-                match text.split_once('\0') {
-                    // Exactly as Git reported it: redaction and cutting are for the
-                    // rendering, which cannot tell a long branch name from a secret.
-                    Some((sha, subject)) if sha == commit.sha => {
-                        Observed::Known(subject.trim_end_matches('\n').to_owned())
-                    }
-                    Some(_) => {
-                        Observed::unavailable("HEAD moved while the working tree was being read")
-                    }
-                    None => Observed::unavailable("git log gave no subject"),
-                }
-            }
-            Err(reason) => Observed::unavailable(reason),
-        };
-    }
-    Observed::Known(facts)
+    Observed::Known(parse_status(&String::from_utf8_lossy(&status), directory))
 }
 
 /// Run Git as a child the observation owns: in a process group of its own,
@@ -209,10 +171,7 @@ fn parse_status(text: &str, directory: &Path) -> WorktreeFacts {
     let shown_count = u32::try_from(shown.len()).unwrap_or(u32::MAX);
     WorktreeFacts {
         directory: directory.display().to_string(),
-        head: head_sha.map(|sha| HeadCommit {
-            sha,
-            subject: Observed::unavailable("the subject was not read"),
-        }),
+        head: head_sha.map(HeadCommit::new),
         branch,
         changed,
         modified,
@@ -407,10 +366,6 @@ mod tests {
         assert!(capture.observed_at_ms >= before);
         let tree = capture.worktree.known().unwrap();
         assert_eq!(tree.head.as_ref().unwrap().sha, sha);
-        assert_eq!(
-            tree.head.as_ref().unwrap().subject.known().unwrap(),
-            "Starting commit"
-        );
         assert_eq!(tree.branch.as_deref(), Some("main"));
         assert_eq!((tree.changed, tree.modified, tree.untracked), (0, 0, 0));
         let repository = capture.repository.known().unwrap();
@@ -419,6 +374,63 @@ mod tests {
             repo.canonicalize().unwrap()
         );
         assert!(!repository.linked_worktree);
+
+        // Preserve old serialized bytes because relay event digests cover them.
+        let old_head = format!(
+            r#"{{"sha":"{}","subject":{{"status":"known","value":"Old subject"}}}}"#,
+            sha
+        );
+        let decoded: HeadCommit = serde_json::from_str(&old_head).unwrap();
+        assert_eq!(decoded.sha, sha);
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), old_head);
+        let mut historical = serde_json::to_value(tree).unwrap();
+        historical["head"] = serde_json::to_value(decoded).unwrap();
+        let historical: WorktreeFacts = serde_json::from_value(historical).unwrap();
+        assert!(
+            !crate::work_facts::render_worktree_part(&Observed::Known(historical))
+                .join("\n")
+                .contains("Old subject")
+        );
+        assert!(
+            serde_json::to_value(tree).unwrap()["head"]
+                .get("subject")
+                .is_none()
+        );
+
+        // A real oversized subject used to overflow the spawn socket frame.
+        // HEAD now comes solely from status, so subject size cannot affect it.
+        let message = temp.path().join("commit-message");
+        std::fs::write(
+            &message,
+            vec![b'x'; crate::relay::RELAY_COMMAND_BYTE_BUDGET + 1],
+        )
+        .unwrap();
+        git(
+            &repo,
+            &[
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-F",
+                message.to_str().unwrap(),
+            ],
+        );
+        let large_subject = capture_spawn(&repo).await;
+        assert_eq!(
+            large_subject
+                .worktree
+                .known()
+                .unwrap()
+                .head
+                .as_ref()
+                .unwrap()
+                .sha,
+            git(&repo, &["rev-parse", "HEAD"])
+        );
+        assert!(
+            serde_json::to_vec(&large_subject).unwrap().len()
+                < crate::relay::RELAY_COMMAND_BYTE_BUDGET
+        );
 
         let linked = temp.path().join(if cfg!(unix) {
             "linked checkout\n"
@@ -443,10 +455,6 @@ mod tests {
         let capture = capture_spawn(&linked.join("nested")).await;
         let tree = capture.worktree.known().unwrap();
         assert_ne!(tree.head.as_ref().unwrap().sha, sha);
-        assert_eq!(
-            tree.head.as_ref().unwrap().subject.known().unwrap(),
-            "Child commit"
-        );
         assert_eq!(tree.branch.as_deref(), Some("child"));
         assert_eq!((tree.changed, tree.modified, tree.untracked), (2, 1, 1));
         let repository = capture.repository.known().unwrap();

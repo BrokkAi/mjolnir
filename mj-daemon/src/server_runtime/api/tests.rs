@@ -8670,10 +8670,7 @@ fn observed_work() -> mj_core::work_facts::WorkFacts {
         }),
         worktree: Observed::Known(WorktreeFacts {
             directory: "/work/task".into(),
-            head: Some(HeadCommit {
-                sha: "1a2b3c4d5e6f".into(),
-                subject: Observed::Known("Fix parser".into()),
-            }),
+            head: Some(HeadCommit::new("1a2b3c4d5e6f")),
             branch: Some("task".into()),
             changed: 1,
             modified: 0,
