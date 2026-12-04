@@ -398,6 +398,12 @@ pub struct MoveOutcome {
     pub target_template_id: String,
     pub outcome: String,
     pub error: Option<String>,
+    /// The public sentence for a failed Move, captured when the Move finished
+    /// so a later queued turn clearing the session's `last_error` cannot erase
+    /// the notice. In-process only: older clients reject unknown fields, so
+    /// this must not join the wire shape.
+    #[serde(skip)]
+    pub public_error: Option<String>,
     pub recovery: Option<String>,
 }
 
