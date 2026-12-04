@@ -4613,7 +4613,14 @@ fn verify_published_suspend_mirror(
         projection.applied_event_ordinal >= fields.ordinal,
         "mirror projection does not cover worker fields"
     );
-    super::resume::validate_mirror_git_preflight(&directory, manifest)?;
+    let worktree = record.managed_worktree.as_deref();
+    super::resume::validate_mirror_git_preflight(
+        &directory,
+        manifest,
+        worktree,
+        worktree.map(|tree| &tree.target),
+        &ProcessExecutor,
+    )?;
     Ok(())
 }
 
