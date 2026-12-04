@@ -9896,6 +9896,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	if claimed, err := relay.ClaimPendingCommands(true); err != nil || len(claimed) != 0 {
 		t.Fatalf("claimed %#v, %v", claimed, err)
 	}
+	relay.Shutdown()
 	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	for _, entry := range [][2]string{{"compact-command", "/compact"}, {"slash-command", "/review"}} {
@@ -9923,6 +9924,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	expectOnce(second)
 	_, err := relay.RecordCommandInterrupted(second.CommandID, core.OutcomeReasonWorkerRestarted, "test restart")
 	runtimeRelayMust(t, err)
+	relay.Shutdown()
 	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	recovered := runtimeRelayClaimOne(t, relay)
@@ -10262,6 +10264,7 @@ func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T)
 		t.Fatalf("the started prompt carried later context: %s", text)
 	}
 	runtimeRelayFinishPrompt(t, relay, "started-prompt", "end_turn")
+	relay.Shutdown()
 	runtimeRelayMust(t, os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay = runtimeRelayQuotaConfigured(t, temp)
 	runtimeRelayTestsSubmit(t, relay, "next-prompt", runtimeRelayTestsPrompt("second"))

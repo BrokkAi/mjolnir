@@ -276,11 +276,11 @@ func rewriteWorktree(worktree *core.ManagedWorktree, spec *MigrationRewriteSpec)
 
 func rewriteArchive(path *string, spec *MigrationRewriteSpec) {
 	old := core.PathPush(spec.OldDataRoot, "sessions")
-	parent, hasParent := core.PathParent(*path)
+	parent, hasParent := core.HostPathParent(*path)
 	if !hasParent || !core.PathEqual(parent, old) {
 		return
 	}
-	if name, ok := core.PathFileName(*path); ok {
+	if name, ok := core.HostPathFileName(*path); ok {
 		*path = core.PathPush(core.PathPush(spec.NewDataRoot, "sessions"), name)
 	}
 }
