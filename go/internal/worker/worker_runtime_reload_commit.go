@@ -534,10 +534,10 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 	// the candidate namespace; the worker's GC deletes it after the
 	// replacement bridge opens, and the next worker start sweeps whatever a
 	// crash leaves.
-	retired := filepath.Join(root, core.ReloadCandidatesDir, retiredCandidateName(pending.CandidateID))
-	if err := retireCandidate(candidate, retired); err != nil {
+	retiredPath := filepath.Join(root, core.ReloadCandidatesDir, retiredCandidateName(pending.CandidateID))
+	if err := retireCandidate(candidate, retiredPath); err != nil {
 		slog.Warn("could not retire the applied reload candidate; the next worker start will sweep it",
-			"candidate", candidate, "retired", retired, "error", err.Error())
+			"candidate", candidate, "retired", retiredPath, "error", err.Error())
 	}
 	return manifest, nil
 }
