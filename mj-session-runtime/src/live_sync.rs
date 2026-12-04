@@ -48,6 +48,8 @@ pub(crate) struct PrepareSyncAnswer {
     pub worker_fields_ordinal: u64,
     pub git: Vec<RepositoryGitCapture>,
     pub primary_id: String,
+    pub capture_time: chrono::DateTime<chrono::Utc>,
+    pub checkpoint_time: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 #[cfg(test)]
@@ -287,6 +289,7 @@ pub(crate) async fn materialize_generation(
     let mut files = Vec::new();
     let mut items = answer.files.clone();
     let mut git_ordinals = std::collections::BTreeMap::new();
+    let mut git_capture_times = std::collections::BTreeMap::new();
     let mut repositories_covered = Vec::new();
     let mut primary_capture = GitCapture::Borrowed;
     ensure!(
@@ -333,6 +336,7 @@ pub(crate) async fn materialize_generation(
                     "Git capture missing checkout metadata for {id}"
                 );
                 git_ordinals.insert(id.clone(), answer.worker_fields_ordinal);
+                git_capture_times.insert(id.clone(), answer.capture_time.to_rfc3339());
                 if !id.is_empty() {
                     repositories_covered.push(id.clone());
                 }
@@ -348,7 +352,20 @@ pub(crate) async fn materialize_generation(
                         .get(id)
                         .copied()
                         .or_else(|| primary.then_some(old.git_ordinal).flatten());
-                    if let Some(ordinal) = ordinal {
+                    let captured = old
+                        .git_capture_times
+                        .as_ref()
+                        .and_then(|times| times.get(id));
+                    let eligible = match (answer.checkpoint_time, captured) {
+                        (Some(checkpoint), Some(time)) => {
+                            chrono::DateTime::parse_from_rfc3339(time)
+                                .context("invalid Git capture time")?
+                                >= checkpoint
+                        }
+                        (Some(_), None) => false,
+                        (None, _) => true,
+                    };
+                    if let Some(ordinal) = ordinal.filter(|_| eligible) {
                         let legacy =
                             primary && !old.files.iter().any(|f| f.path.starts_with(&prefix));
                         let old_prefix = if legacy { "git/" } else { &prefix };
@@ -387,13 +404,16 @@ pub(crate) async fn materialize_generation(
                             "previous Git capture is incomplete for {id}"
                         );
                         git_ordinals.insert(id.clone(), ordinal);
+                        if let Some(time) = captured {
+                            git_capture_times.insert(id.clone(), time.clone());
+                        }
                         if !id.is_empty() {
                             repositories_covered.push(id.clone());
                         }
                     }
                 }
                 ensure!(
-                    !primary || git_ordinals.contains_key(id),
+                    !primary || git_ordinals.contains_key(id) || answer.checkpoint_time.is_some(),
                     "primary Git capture failed without a previous Git capture"
                 );
             }
@@ -719,6 +739,7 @@ pub(crate) async fn materialize_generation(
         git: primary_capture,
         git_ordinal,
         git_ordinals,
+        git_capture_times: Some(git_capture_times),
         git_notices,
     };
     sync_dir(live.clone()).await?;
@@ -808,6 +829,8 @@ mod tests {
                 id: String::new(),
                 capture: GitCapture::Borrowed,
             }],
+            capture_time: chrono::Utc::now(),
+            checkpoint_time: None,
             primary_id: String::new(),
         }
     }
@@ -833,7 +856,7 @@ mod tests {
         .unwrap()
     }
     #[tokio::test]
-    async fn multi_repo_live_failed_secondary_inherits_its_git_part() {
+    async fn live_sync_inheritance_never_crosses_newer_checkpoint() {
         let dir = mirror_dir();
         let metadata = |notice: &str| {
             serde_json::to_vec(&mj_core::archive::WorkspaceSnapshotMetadata {
@@ -883,6 +906,8 @@ mod tests {
                     capture: GitCapture::Captured,
                 })
                 .collect(),
+            capture_time: chrono::Utc::now(),
+            checkpoint_time: None,
             primary_id: "primary".into(),
         };
         let old = materialize_generation(
@@ -895,7 +920,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let second = PrepareSyncAnswer {
+        let mut second = PrepareSyncAnswer {
             files: vec![
                 git_file("git/primary/metadata.json", &new_bytes),
                 git_file("git/primary/checkout.json", &new_bytes),
@@ -913,6 +938,8 @@ mod tests {
                     },
                 },
             ],
+            capture_time: chrono::Utc::now(),
+            checkpoint_time: None,
             primary_id: "primary".into(),
         };
         let next = materialize_generation(
@@ -944,6 +971,31 @@ mod tests {
                 old_bytes
             );
         }
+        assert_eq!(
+            next.manifest.git_capture_times.as_ref().unwrap()["second"],
+            old.manifest.git_capture_times.as_ref().unwrap()["second"]
+        );
+        second.checkpoint_time =
+            Some((first.capture_time + chrono::Duration::seconds(1)).fixed_offset());
+        let fenced = materialize_generation(
+            dir.path(),
+            Some(&old.manifest),
+            &second,
+            "test".into(),
+            &mut Source(new_bytes.clone()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fenced.manifest.repositories_covered, vec!["primary"]);
+        assert!(
+            !fenced
+                .manifest
+                .files
+                .iter()
+                .any(|file| file.path.starts_with("git/second/"))
+        );
+        assert!(!fenced.manifest.git_ordinals.contains_key("second"));
         let inherited = next
             .manifest
             .files

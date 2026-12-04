@@ -366,6 +366,7 @@ mod tests {
                 git: mj_core::relay::GitCapture::Borrowed,
                 git_ordinal: None,
                 git_ordinals: Default::default(),
+                git_capture_times: None,
                 git_notices: vec![],
             };
             let result = prepare_mirror_canonical(id, dir.path(), &manifest).unwrap();

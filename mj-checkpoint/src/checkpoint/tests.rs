@@ -6363,6 +6363,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         git: GitCapture::Captured,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        git_capture_times: None,
         git_notices: vec![],
     };
     let archive = synthesize_mirror_archive(
@@ -6545,6 +6546,7 @@ fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
         git: GitCapture::Captured,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        git_capture_times: None,
         git_notices: vec![],
     };
     let archive = synthesize_mirror_archive(

@@ -131,11 +131,27 @@ fn mirror_missing_repositories(
         // An attached checkout is a single repository even if its synthetic
         // grouping bundle has since been removed from configuration.
         if session.project_directory.is_some() || session.managed_worktree.is_some() {
-            return Ok(Vec::new());
+            return Ok(
+                if manifest
+                    .git_capture_times
+                    .as_ref()
+                    .is_some_and(|times| !times.contains_key(""))
+                    && manifest.repositories_covered.is_empty()
+                {
+                    vec!["project".into()]
+                } else {
+                    Vec::new()
+                },
+            );
         }
         bail!("session bundle is missing");
     };
-    let mut covered = if manifest.repositories_covered.is_empty() {
+    let mut covered = if manifest.repositories_covered.is_empty()
+        && manifest
+            .git_capture_times
+            .as_ref()
+            .is_none_or(|times| times.contains_key(""))
+    {
         vec![bundle.primary_repo.clone()]
     } else {
         manifest.repositories_covered

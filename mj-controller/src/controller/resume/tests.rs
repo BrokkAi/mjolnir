@@ -86,6 +86,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        git_capture_times: None,
         git_notices: Vec::new(),
     };
     crate::database::publish_generation(
@@ -143,6 +144,29 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         select_restore_source(&session, &config).unwrap(),
         RestoreSource::LegacyArchive(_)
     ));
+    manifest.repositories_covered.clear();
+    manifest.git_capture_times = Some(Default::default());
+    crate::database::publish_generation(
+        &session.id,
+        3,
+        0,
+        "three",
+        &serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        select_restore_source(&session, &config).unwrap(),
+        RestoreSource::LegacyArchive(_)
+    ));
+    manifest.repositories_covered = vec!["project".into()];
+    crate::database::publish_generation(
+        &session.id,
+        4,
+        0,
+        "four",
+        &serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
     session.checkpoint = None;
     let RestoreSource::Mirror(generation) = select_restore_source(&session, &config).unwrap()
     else {

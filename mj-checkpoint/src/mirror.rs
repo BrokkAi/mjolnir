@@ -21,6 +21,9 @@ pub struct Manifest {
     pub git_ordinal: Option<u64>,
     #[serde(default)]
     pub git_ordinals: std::collections::BTreeMap<String, u64>,
+    /// Capture times remain unchanged when Git parts are inherited. None denotes a legacy manifest.
+    #[serde(default)]
+    pub git_capture_times: Option<std::collections::BTreeMap<String, String>>,
     pub git_notices: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

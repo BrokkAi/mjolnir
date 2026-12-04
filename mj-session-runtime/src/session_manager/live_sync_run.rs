@@ -176,6 +176,7 @@ async fn run_live_sync_inner(
         .find(|repo| repo.primary)
         .map(|repo| repo.id.clone())
         .unwrap_or_default();
+    let capture_time = chrono::Utc::now();
     let response = tokio::select! {
         () = cancel.cancelled() => bail!("live sync cancelled"),
         result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories }) => result?,
@@ -218,7 +219,17 @@ async fn run_live_sync_inner(
                 .collect()
         };
     }
+    let checkpoint_time = mj_core::runtime::spawn_blocking({
+        let session_id = session_id.clone();
+        move || crate::database::load_session_checkpoint(&session_id)
+    })
+    .await??
+    .map(|checkpoint| chrono::DateTime::parse_from_rfc3339(&checkpoint.created_at))
+    .transpose()
+    .context("invalid checkpoint creation time")?;
     let answer = PrepareSyncAnswer {
+        capture_time,
+        checkpoint_time,
         files,
         worker_fields_ordinal,
         git,

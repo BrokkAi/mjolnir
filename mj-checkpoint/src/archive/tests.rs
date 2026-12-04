@@ -4785,6 +4785,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
         git: GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        git_capture_times: None,
         git_notices: vec![],
     };
     mirror.files[0].chunk_hashes = vec![mj_core::hex::lower_hex(Sha256::digest(&log))];
