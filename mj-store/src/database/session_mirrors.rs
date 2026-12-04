@@ -8,6 +8,7 @@ pub struct SessionMirrorRecord {
     pub published_at: String,
     pub build_dir: String,
     pub manifest_json: String,
+    pub is_sealed: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,9 +75,18 @@ fn publish_with(
     })
 }
 
+/// Seal only the currently published generation in the lifecycle owner's transaction.
+pub fn seal_published_generation(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    generation: i64,
+) -> Result<bool> {
+    Ok(tx.execute("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", params![session_id, generation])? != 0)
+}
+
 pub fn load_published_generation(session_id: &str) -> Result<Option<SessionMirrorRecord>> {
     let connection = open_reader(&database_path())?;
-    Ok(connection.query_row("SELECT session_id, generation, capture_ordinal, published_at, build_dir, manifest_json FROM session_mirrors WHERE session_id=?1", [session_id], |row| Ok(SessionMirrorRecord { session_id: row.get(0)?, generation: row.get(1)?, capture_ordinal: row.get(2)?, published_at: row.get(3)?, build_dir: row.get(4)?, manifest_json: row.get(5)? })).optional()?)
+    Ok(connection.query_row("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", [session_id], |row| Ok(SessionMirrorRecord { session_id: row.get(0)?, generation: row.get(1)?, capture_ordinal: row.get(2)?, published_at: row.get(3)?, build_dir: row.get(4)?, manifest_json: row.get(5)?, is_sealed: row.get(6)? })).optional()?)
 }
 
 pub fn referenced_build_dirs() -> Result<BTreeSet<(String, String)>> {
@@ -151,10 +161,20 @@ mod tests {
             publish_with(&mut connection, "mirror", 1, 3, "stale", "{}").unwrap(),
             PublishOutcome::Stale
         );
+        let tx = connection.transaction().unwrap();
+        assert!(seal_published_generation(&tx, "mirror", 1).unwrap());
+        let sealed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM session_mirror_seals s JOIN session_mirrors m USING(session_id) WHERE s.generation=m.generation)", [], |row| row.get(0)).unwrap();
+        assert!(sealed);
+        tx.commit().unwrap();
         let second = publish_with(&mut connection, "mirror", 2, 4, "second", "{}").unwrap();
         assert!(
             matches!(second, PublishOutcome::Published { replaced_build_dir: Some(ref dir), generation: 2, .. } if dir == "first")
         );
+        let tx = connection.transaction().unwrap();
+        assert!(!seal_published_generation(&tx, "mirror", 1).unwrap());
+        let sealed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM session_mirror_seals s JOIN session_mirrors m USING(session_id) WHERE s.generation=m.generation)", [], |row| row.get(0)).unwrap();
+        assert!(!sealed);
+        tx.commit().unwrap();
         assert!(has_checkpoint_with(&connection, "mirror").unwrap());
         connection
             .execute("DELETE FROM sessions WHERE session_id='mirror'", [])

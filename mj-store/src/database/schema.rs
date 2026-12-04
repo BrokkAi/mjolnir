@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 169;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = MIRROR_SEAL_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4073,6 +4073,21 @@ PRAGMA user_version=171;"#)?;
         PRAGMA user_version=172;")?;
         transaction.commit()?;
     }
+    // Breaking: once suspend stops writing archives, older daemons would see a
+    // mirror-only suspended session as having no checkpoint. The narrow sidecar
+    // keeps the seal separate from the large manifest and identifies its generation.
+    if version < MIRROR_SEAL_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("CREATE TABLE IF NOT EXISTS session_mirror_seals (
+            session_id TEXT PRIMARY KEY REFERENCES session_mirrors(session_id) ON DELETE CASCADE,
+            generation INTEGER NOT NULL
+        );
+        UPDATE schema_compatibility SET minimum_compatible_version = {MIRROR_SEAL_REVISION} WHERE singleton = 1;
+        INSERT INTO schema_migrations(version, applied_at) VALUES ({MIRROR_SEAL_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        PRAGMA user_version={MIRROR_SEAL_REVISION};"))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -6276,12 +6291,12 @@ mod reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("170.sqlite3");
         let connection = open_writer(&path).unwrap();
-        connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=170; PRAGMA user_version=169;").unwrap();
+        connection.execute_batch("DROP TABLE quota_preferred_profiles; DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=170; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=169;").unwrap();
         migrate_schema(&connection, None).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(169));
-        state.ensure_supported_by(169).unwrap();
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(state.ensure_supported_by(169).is_err());
         connection
             .execute(
                 "INSERT INTO quota_preferred_profiles(profile_id) VALUES (?1)",
@@ -9066,6 +9081,44 @@ mod reader_tests {
     }
 
     #[test]
+    fn mirror_only_stopped_session_survives_breaking_seal_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let mut session = super::super::tests::session("mirror-floor", "project");
+        session.state = SessionState::Stopped;
+        super::super::save_session_to(&path, &session).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_mirrors VALUES ('mirror-floor', 7, 3, 'now', 'build', '{}')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute_batch("DROP TABLE session_mirror_seals")
+            .unwrap();
+        drop(connection);
+        stamp_schema_version(&path, 172);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, MIRROR_SEAL_REVISION);
+        assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
+        assert!(state.ensure_supported_by(172).is_err());
+        let stored: (i64, String) = connection
+            .query_row(
+                "SELECT generation, build_dir FROM session_mirrors WHERE session_id='mirror-floor'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, (7, "build".into()));
+        assert!(
+            super::super::session_mirrors::has_checkpoint_with(&connection, "mirror-floor")
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn session_mirror_migration_preserves_older_writes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite");
@@ -9081,7 +9134,7 @@ mod reader_tests {
         read_schema_state(&connection)
             .unwrap()
             .ensure_supported_by(171)
-            .unwrap();
+            .unwrap_err();
         connection.execute("INSERT INTO session_mirrors VALUES ('mirror-migration', 1, 2, 'now', 'build', '{}')", []).unwrap();
         connection
             .execute(

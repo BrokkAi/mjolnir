@@ -100,6 +100,16 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     let generation = crate::database::load_published_generation(&session.id)
         .unwrap()
         .unwrap();
+    assert_eq!(
+        mirror_restore_notice(&generation),
+        Some(format!(
+            "Restored from the live checkpoint taken at {}; work after that time isn't included.",
+            generation.published_at
+        ))
+    );
+    let mut sealed = generation.clone();
+    sealed.is_sealed = true;
+    assert!(mirror_restore_notice(&sealed).is_none());
     let missing = mirror_missing_repositories(&session, &config, &generation).unwrap();
     assert!(missing.is_empty());
     assert!(mirror_missing_repositories_notice(&missing).is_none());

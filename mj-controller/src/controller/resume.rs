@@ -177,6 +177,15 @@ fn mirror_missing_repositories(
         .collect())
 }
 
+fn mirror_restore_notice(generation: &crate::database::SessionMirrorRecord) -> Option<String> {
+    (!generation.is_sealed).then(|| {
+        format!(
+            "Restored from the live checkpoint taken at {}; work after that time isn't included.",
+            generation.published_at
+        )
+    })
+}
+
 fn mirror_missing_repositories_notice(missing: &[String]) -> Option<String> {
     (!missing.is_empty()).then(|| {
         format!(
@@ -2833,6 +2842,7 @@ impl Controller {
         if transient_archive.is_some()
             && let RestoreSource::Mirror(generation) = &selected_source
         {
+            resume_notices.extend(mirror_restore_notice(generation));
             let missing = mirror_missing_repositories(&previous, &self.config, generation)?;
             resume_notices.extend(mirror_missing_repositories_notice(&missing));
         }
