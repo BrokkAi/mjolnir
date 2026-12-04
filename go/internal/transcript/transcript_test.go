@@ -508,17 +508,20 @@ func TestTitleWrappersAndMalformedShellFallBackSafely(t *testing.T) {
 	}
 }
 
-func TestToolDisplayTitleStripsRunPrefixForAllTools(t *testing.T) {
+func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 	for _, entry := range [][2]string{
 		{"Run update_steps", "update_steps"},
 		{"Run update_steps [in_progress]", "update_steps [in_progress]"},
 		{"Run manage_task", "manage_task"},
-		{"Run cargo test", "cargo test"},
+		{"Run default_api:update_steps", "default_api:update_steps"},
 		{"Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"},
 		{"Run mcp_mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
 		{"Run mcp_github_list_issues", "mcp_github_list_issues"},
 		{"Run", "Run"},
 		{"Run [in_progress]", "Run [in_progress]"},
+		{"Run it?", "Run it?"},
+		{"Run the migration before deployment?", "Run the migration before deployment?"},
+		{"Run cargo test", "Run cargo test"},
 		{"Running: ls -la", "Running: ls -la"},
 	} {
 		if got := ToolDisplayTitle(entry[0]); got != entry[1] {
@@ -547,10 +550,11 @@ func TestToolDisplayTitleStripsRunPrefixForAllTools(t *testing.T) {
 		t.Fatalf("summary version %d", repaired.SummaryVersion)
 	}
 
-	execCall := newTranscriptTestCall("exec", "Run cargo test").kind(acp.ToolKindExecute).build()
-	execPresentation := ToolCallPresentation(execCall)
-	if execPresentation.Summary != "cargo test" || execPresentation.Source.Text() != "cargo test" {
-		t.Fatalf("exec presentation %q from %q", execPresentation.Summary, execPresentation.Source.Text())
+	questionCall := newTranscriptTestCall("question", "Run the migration before deployment?").kind(acp.ToolKindOther).build()
+	questionPresentation := ToolCallPresentation(questionCall)
+	if questionPresentation.Summary != "Run the migration before deployment?" ||
+		questionPresentation.Source.Text() != "Run the migration before deployment?" {
+		t.Fatalf("question presentation %q from %q", questionPresentation.Summary, questionPresentation.Source.Text())
 	}
 }
 

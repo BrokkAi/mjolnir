@@ -877,27 +877,26 @@ func presentationFromTitle(title string, toolKind acp.ToolKind) core.ToolCallPre
 // `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
 // `<server>.<tool>`, or Antigravity's `Run mcp_<server>_<tool>` /
 // `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-// ` [in_progress]`, which is kept. For any other tool titled `Run <...>`,
-// the leading `Run ` prefix is stripped. Stored titles and the logic that
-// matches on them keep the raw spelling.
+// ` [in_progress]`, which is kept. For any other tool titled `Run <tool>`
+// (a single tool-name token, optionally followed by a bracketed status),
+// the leading `Run ` prefix is stripped. Multi-word titles and other
+// strings are left alone. Stored titles and the logic that matches on them
+// keep the raw spelling.
 func ToolDisplayTitle(title string) string {
 	trimmed := strings.TrimSpace(title)
 	strippedRun, rest := false, trimmed
 	if after, ok := strings.CutPrefix(trimmed, "Run "); ok {
-		after = strings.TrimLeftFunc(after, unicode.IsSpace)
-		if after != "" && !strings.HasPrefix(after, "[") {
-			strippedRun, rest = true, after
-		}
+		strippedRun, rest = true, strings.TrimLeftFunc(after, unicode.IsSpace)
 	}
 	name, suffix := rest, ""
 	if head, tail, ok := strings.Cut(rest, " "); ok {
 		if !strings.HasPrefix(tail, "[") {
-			if strippedRun {
-				return rest
-			}
 			return title
 		}
 		name, suffix = head, rest[len(head):]
+	}
+	if strippedRun && !isToolNameToken(name) {
+		return title
 	}
 	// The first spelling that matches decides; its server must then be one
 	// of Mjolnir's.
@@ -933,6 +932,13 @@ func ToolDisplayTitle(title string) string {
 		return rest
 	}
 	return title
+}
+
+func isToolNameToken(token string) bool {
+	return token != "" && strings.IndexFunc(token, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '_' || c == '-' || c == '.' || c == ':' || c == '/')
+	}) < 0
 }
 
 func titleSource(title string) string {
