@@ -275,6 +275,46 @@ pub(super) fn select_restore_source(
     }
 }
 
+fn recovery_source_identity(source: &RestoreSource) -> Option<String> {
+    let mut identity = source.id()?.receipt_key();
+    if let RestoreSource::Mirror(mirror) = source {
+        identity.push_str(&format!(":generation:{}", mirror.generation));
+    }
+    Some(identity)
+}
+
+/// The exact recovery copy Resume would select for a gone source.
+pub struct MoveRecoverySource {
+    pub notice: mj_core::state::MoveRecoveryNotice,
+    pub identity: String,
+}
+
+pub fn move_recovery_source(
+    controller: &Controller,
+    session_id: &str,
+) -> Result<MoveRecoverySource> {
+    let session = controller
+        .state
+        .sessions
+        .get(session_id)
+        .context("Move session is missing")?;
+    let source = select_restore_source(session, &controller.config)?;
+    let identity =
+        recovery_source_identity(&source).context("The source is gone and has no recovery copy")?;
+    let notice = match source {
+        RestoreSource::Mirror(mirror) => mj_core::state::MoveRecoveryNotice {
+            created_at: mirror.published_at,
+            live_checkpoint: true,
+        },
+        RestoreSource::LegacyArchive(archive) => mj_core::state::MoveRecoveryNotice {
+            created_at: archive.created_at,
+            live_checkpoint: false,
+        },
+        RestoreSource::None => unreachable!(),
+    };
+    Ok(MoveRecoverySource { notice, identity })
+}
+
 fn validate_mirror_git_preflight(
     session_dir: &std::path::Path,
     manifest: &mj_checkpoint::mirror::Manifest,
@@ -2279,6 +2319,31 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
+        self.resume_session_with_confirmed_loss(
+            session_id,
+            profile_id,
+            target_id,
+            options,
+            repository_preflight,
+            None,
+            executor,
+            on_accepted,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resume_session_with_confirmed_loss(
+        &mut self,
+        session_id: &str,
+        profile_id: &str,
+        target_id: &str,
+        options: SessionResumeOptions,
+        repository_preflight: Option<ResumeRepositorySourceReceipt>,
+        loss: Option<super::environment::ConfirmedTargetLoss>,
+        executor: &(impl CommandExecutor + Sync),
+        on_accepted: impl FnOnce() + Send,
+    ) -> Result<MaterializedSession> {
         self.resume_session_with_origin(
             session_id,
             profile_id,
@@ -2286,6 +2351,7 @@ impl Controller {
             options,
             repository_preflight,
             None,
+            loss,
             executor,
             on_accepted,
         )
@@ -2319,6 +2385,7 @@ impl Controller {
             },
             None,
             Some(operation),
+            None,
             executor,
             || {},
         )
@@ -2368,6 +2435,7 @@ impl Controller {
         options: SessionResumeOptions,
         repository_preflight: Option<ResumeRepositorySourceReceipt>,
         mut move_operation: Option<&mut mj_core::state::MoveOperation>,
+        loss: Option<super::environment::ConfirmedTargetLoss>,
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
@@ -2400,6 +2468,9 @@ impl Controller {
             source_record.checkpoint = Some(Box::new(checkpoint.clone()));
         }
         let selected_source = select_restore_source(&source_record, &self.config)?;
+        if let Some(expected) = loss.as_ref().and_then(|loss| loss.recovery_source()) {
+            ensure!(recovery_source_identity(&selected_source).as_deref() == Some(expected), "The recovery copy changed; prepare and confirm Move again");
+        }
         if let Some(receipt) = repository_preflight.as_ref()
             && !receipt.checkpoint_sha256.is_empty()
             && selected_source.id().map(|id| id.receipt_key()).as_ref() != Some(&receipt.checkpoint_sha256)
@@ -2429,7 +2500,7 @@ impl Controller {
         }
         if !transferring_workspace && previous.state == SessionState::Error && previous.target.is_some() {
             use super::environment::{ResumeEnvironment, classify_resume_environment};
-            let condition = classify_resume_environment(self, session_id, executor);
+            let condition = if loss.is_some() { ResumeEnvironment::Absent } else { classify_resume_environment(self, session_id, executor) };
             if !matches!(&condition, ResumeEnvironment::Absent | ResumeEnvironment::Unknown(_)) {
                 ensure!(profile_id == previous.last_profile && target_id == previous.target_template_id,
                     "Resume repairs the existing environment; resume with its current profile and target, then use Move to change them");
@@ -2649,7 +2720,7 @@ impl Controller {
             && plan == ResumePlan::RawToWorkspace
             && let Some(worktree) = previous_managed_worktree.as_ref()
         {
-            if managed_worktree_checkout_exists(executor, worktree)? {
+            if loss.is_none() && managed_worktree_checkout_exists(executor, worktree)? {
                 return Err(mj_core::refusal::Refusal::precondition(
                     "This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.",
                 )
@@ -2794,11 +2865,11 @@ impl Controller {
             physical_source.managed_worktree = previous_managed_worktree.clone().map(Box::new);
             source_environment = Some(crate::database::reserve_owned_checkout(&physical_source)?);
         }
-        let managed_checkout_present = previous_managed_worktree
-            .as_ref()
-            .map(|worktree| managed_worktree_checkout_exists(executor, worktree))
-            .transpose()?
-            .unwrap_or(true);
+        let managed_checkout_present = if loss.is_some() && previous_managed_worktree.is_some() {
+            false
+        } else {
+            previous_managed_worktree.as_ref().map(|worktree| managed_worktree_checkout_exists(executor, worktree)).transpose()?.unwrap_or(true)
+        };
         // A checkout Mjolnir did not retire remains the truth for a raw session.
         // A retired checkout is recreated from the branch and archive below.
         if managed_checkout_present
@@ -3421,6 +3492,13 @@ impl Controller {
         drop(ephemeral_conversion_archive);
         match result {
             Ok(materialized) => {
+                if let (Some(loss), Some(source)) = (loss.as_ref(), source_environment.as_ref()) {
+                    super::environment::retire_owned_environment_with_loss(
+                        source.clone(), &self.config, executor, super::BranchDisposition::Keep,
+                        super::CheckoutDisposition::Remove,
+                        super::worktree::CloneRetirementPrerequisite::None, Some(loss),
+                    )?;
+                }
                 // A full restore recreated the environment on a fresh target;
                 // any in-place Move that named the old worker is dead.
                 self.retire_dead_in_place_move_after_full_restore(

@@ -306,6 +306,9 @@ pub struct MovePreparation {
     pub skip_keep_sizes: Vec<(PathBuf, u64)>,
     #[serde(default)]
     pub source_unavailable: bool,
+    /// The selected recovery copy for a source confirmed gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_recovery: Option<MoveRecoveryNotice>,
     /// The destination is the source target: only the harness is replaced;
     /// the container or worker root and the workspace are kept.
     #[serde(default)]
@@ -343,6 +346,27 @@ pub struct MovePreparation {
     pub locked_queue: Option<ResumeQueueDisposition>,
     pub fingerprint: String,
     pub operation_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveRecoveryNotice {
+    pub created_at: String,
+    pub live_checkpoint: bool,
+}
+
+impl MovePreparation {
+    /// Bind confirmation to the exact recovery copy selected by Resume.
+    pub fn mark_source_recovery(&mut self, notice: MoveRecoveryNotice, identity: &str) {
+        use sha2::Digest;
+        let identity_hash = crate::hex::lower_hex(sha2::Sha256::digest(identity.as_bytes()));
+        self.fingerprint = format!("{}:source-recovery:{}", self.fingerprint, identity_hash);
+        self.source_recovery = Some(notice);
+        self.source_unavailable = true;
+        self.container_upgrade = None;
+        self.active = false;
+        self.in_place = false;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2805,6 +2805,7 @@ mod tests {
             in_place: false,
             stops_subagents: true,
             source_unavailable: false,
+            source_recovery: None,
             conversion: None,
             selection: mj_core::state::MoveSelection {
                 oracle: None,

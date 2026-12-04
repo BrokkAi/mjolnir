@@ -91,6 +91,16 @@ impl Reclamation {
         config: &Config,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<Self> {
+        Self::acquire_with_loss(admission, environment, config, executor, None)
+    }
+
+    fn acquire_with_loss(
+        admission: &crate::recovery_gate::SessionAdmission,
+        environment: EnvironmentRecord,
+        config: &Config,
+        executor: &(impl CommandExecutor + Sync),
+        loss: Option<&ConfirmedTargetLoss>,
+    ) -> Result<Self> {
         // The physical owner is always first, including environments with no
         // workers yet. All entry points share this ordering with lifecycle.
         let mut permits = vec![WorkerPermit::acquire(
@@ -98,6 +108,7 @@ impl Reclamation {
             admission,
         )?];
         let gate = admission.gate_and_session().0;
+        let recovering = environment.phase == EnvironmentPhase::Retiring;
         let (environment, workers) = database::begin_environment_retirement(&environment.id)?;
         let placement = &environment.placement;
         let removed_placement = placement_no_longer_configured(
@@ -105,9 +116,36 @@ impl Reclamation {
             &placement.target_template_id,
             placement.machine_id.as_ref(),
             config,
-        );
+        ) || loss.is_some_and(|loss| placement.target.as_ref() == Some(&loss.target) && placement.machine_id == loss.machine_id && placement.target_template_id == loss.target_template_id)
+        || (recovering && placement.target.as_ref().is_some_and(|target| {
+            let result = recorded_backend_locator(target, &environment.owner_session_id, &placement.target_template_id, placement.machine_id.as_ref(), placement.runtime.as_ref(), config)
+                .and_then(|backend| match mj_core::ec2_records::lookup_ec2_host_for_locator(&backend) {
+                    Some(instance) => ec2_instance_gone(&instance, executor),
+                    None => Ok(false),
+                });
+            match result {
+                Ok(gone) => gone,
+                Err(error) => { tracing::warn!(session_id = %environment.owner_session_id, %error, "could not confirm EC2 instance termination; retaining normal cleanup"); false }
+            }
+        }));
+        let worker_removed = |worker: &EnvironmentWorker| {
+            placement_no_longer_configured(
+                Some(&worker.target),
+                &worker.target_template_id,
+                worker.machine_id.as_ref(),
+                config,
+            ) || (removed_placement
+                && (placement
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.same_resource(&worker.target))
+                    || placement
+                        .machine_id
+                        .as_ref()
+                        .is_some_and(|machine| worker.machine_id.as_ref() == Some(machine))))
+        };
         if removed_placement {
-            tracing::warn!(session_id = %environment.owner_session_id, target = ?placement.target, "retiring placement removed from configuration");
+            tracing::warn!(session_id = %environment.owner_session_id, target = ?placement.target, "retiring placement confirmed gone");
         }
         // Reviewers can nest under workers. Suspend/ForceDestroy acquire
         // parent then child, so retirement must take ancestors first too.
@@ -128,12 +166,8 @@ impl Reclamation {
             }
         }
         for worker in &workers {
-            if placement_no_longer_configured(
-                Some(&worker.target),
-                &worker.target_template_id,
-                worker.machine_id.as_ref(),
-                config,
-            ) && let Some(intent) = database::load_worker_restart(&worker.session_id)?
+            if worker_removed(worker)
+                && let Some(intent) = database::load_worker_restart(&worker.session_id)?
                 && intent.target.same_resource(&worker.target)
             {
                 database::finish_worker_restart(&worker.session_id, &intent.operation_id)?;
@@ -142,12 +176,7 @@ impl Reclamation {
         let workers = workers
             .into_iter()
             .filter(|worker| {
-                let removed = placement_no_longer_configured(
-                    Some(&worker.target),
-                    &worker.target_template_id,
-                    worker.machine_id.as_ref(),
-                    config,
-                );
+                let removed = worker_removed(worker);
                 if removed && !(removed_placement && worker.session_id == environment.owner_session_id) {
                     tracing::warn!(session_id = %worker.session_id, target = ?worker.target, "retiring worker placement removed from configuration");
                 }
@@ -481,15 +510,36 @@ pub(super) fn retire_owned_environment_with_clone_prerequisite(
     checkout: super::lifecycle::CheckoutDisposition,
     clone_prerequisite: super::worktree::CloneRetirementPrerequisite,
 ) -> Result<Option<std::path::PathBuf>> {
+    retire_owned_environment_with_loss(
+        environment,
+        config,
+        executor,
+        branch,
+        checkout,
+        clone_prerequisite,
+        None,
+    )
+}
+
+pub(super) fn retire_owned_environment_with_loss(
+    environment: EnvironmentRecord,
+    config: &Config,
+    executor: &(impl CommandExecutor + Sync),
+    branch: BranchDisposition,
+    checkout: super::lifecycle::CheckoutDisposition,
+    clone_prerequisite: super::worktree::CloneRetirementPrerequisite,
+    loss: Option<&ConfirmedTargetLoss>,
+) -> Result<Option<std::path::PathBuf>> {
     let session_id = environment.owner_session_id.clone();
     let mut retained = None;
-    let authority = Reclamation::acquire(
+    let authority = Reclamation::acquire_with_loss(
         crate::worker_lifecycle::require(&environment.owner_session_id)
             .context("retire_owned_environment requires its caller's worker permit")?
             .admission(),
         environment,
         config,
         executor,
+        loss,
     )?;
     if authority.environment.phase == EnvironmentPhase::Reclaimed {
         if !authority.removed_placement
@@ -751,19 +801,10 @@ pub(super) fn retire_inactive_environments(
 
 pub use targets::TargetAvailability;
 
-/// Configuration evidence that a recorded remote placement was removed.
-/// A legacy placement without a machine identity cannot prove removal.
-pub fn placement_no_longer_configured(
-    locator: Option<&mj_core::state::TargetLocator>,
-    target_template_id: &str,
-    machine_id: Option<&mj_core::config::MachineId>,
-    config: &Config,
-) -> bool {
+/// Whether a recorded placement is on a remote machine.
+pub fn recorded_placement_is_remote(locator: Option<&mj_core::state::TargetLocator>) -> bool {
     use mj_core::state::TargetLocator;
-    let Some(machine) = machine_id.filter(|id| !id.is_local()) else {
-        return false;
-    };
-    if !matches!(
+    matches!(
         locator,
         Some(
             TargetLocator::AwsEc2 { .. }
@@ -774,7 +815,21 @@ pub fn placement_no_longer_configured(
                 | TargetLocator::SshAppleContainer { .. }
                 | TargetLocator::SshNitro { .. }
         )
-    ) {
+    )
+}
+
+/// Configuration evidence that a recorded remote placement was removed.
+/// A legacy placement without a machine identity cannot prove removal.
+pub fn placement_no_longer_configured(
+    locator: Option<&mj_core::state::TargetLocator>,
+    target_template_id: &str,
+    machine_id: Option<&mj_core::config::MachineId>,
+    config: &Config,
+) -> bool {
+    let Some(machine) = machine_id.filter(|id| !id.is_local()) else {
+        return false;
+    };
+    if !recorded_placement_is_remote(locator) {
         return false;
     }
     !config.machines.contains_key(machine)
@@ -1064,19 +1119,184 @@ pub(super) enum ResumeEnvironment {
     Unknown(anyhow::Error),
 }
 
+/// Evidence about one recorded placement, bound to its configured EC2 identity.
+#[derive(Clone, Debug)]
+pub struct ConfirmedTargetLoss {
+    target: mj_core::state::TargetLocator,
+    machine_id: Option<mj_core::config::MachineId>,
+    target_template_id: String,
+    ec2: Option<mj_core::ec2_records::Ec2InstanceRef>,
+    machine: Option<mj_core::config::Machine>,
+    template: Option<mj_core::config::TargetTemplate>,
+    recovery_source: Option<String>,
+}
+
+impl ConfirmedTargetLoss {
+    pub fn pin_recovery_source(&mut self, identity: String) {
+        self.recovery_source = Some(identity);
+    }
+    pub(super) fn recovery_source(&self) -> Option<&str> {
+        self.recovery_source.as_deref()
+    }
+
+    pub fn still_matches(&self, session: &SessionRecord, config: &Config) -> bool {
+        if session.target.as_deref() != Some(&self.target)
+            || session.machine_id != self.machine_id
+            || session.target_template_id != self.target_template_id
+        {
+            return false;
+        }
+        match &self.ec2 {
+            None => placement_no_longer_configured(
+                session.target.as_deref(),
+                &session.target_template_id,
+                session.machine_id.as_ref(),
+                config,
+            ),
+            Some(expected) => {
+                self.machine.as_ref()
+                    == self
+                        .machine_id
+                        .as_ref()
+                        .and_then(|id| config.machines.get(id))
+                    && self.template.as_ref() == config.targets.get(&self.target_template_id)
+                    && super::backend_locator(&self.target, session, config)
+                        .ok()
+                        .and_then(|backend| {
+                            mj_core::ec2_records::lookup_ec2_host_for_locator(&backend)
+                        })
+                        .as_ref()
+                        == Some(expected)
+            }
+        }
+    }
+}
+
+/// Serialize loss while holding the same configuration lock used by host edits.
+pub fn commit_confirmed_target_loss(
+    session: &SessionRecord,
+    loss: &ConfirmedTargetLoss,
+) -> Result<mj_core::state::SessionState> {
+    let (config, _guard) = Config::load_locked()?;
+    let current = database::read_durable_session_record(&session.id)?
+        .context("session disappeared during target classification")?;
+    ensure!(
+        loss.still_matches(&current, &config),
+        "Session target changed during classification; run the command again"
+    );
+    let write = if session.state == mj_core::state::SessionState::Error {
+        database::reconfirm_session_target_missing_if_current
+    } else {
+        database::mark_session_target_missing_if_current
+    };
+    write(
+        &session.id,
+        "Session target is confirmed gone",
+        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        &session.updated_at,
+    )?
+    .context("Session changed during target classification; run the command again")
+}
+
+/// Classify loss only for an explicit user operation; network failure alone is unknown.
+pub fn classify_target_loss(
+    controller: &Controller,
+    session_id: &str,
+    executor: &impl CommandExecutor,
+) -> Result<Option<ConfirmedTargetLoss>> {
+    let session = controller
+        .state
+        .sessions
+        .get(session_id)
+        .context("unknown session")?;
+    let target = session
+        .target
+        .as_deref()
+        .context("session has no recorded target")?
+        .clone();
+    let mut evidence = ConfirmedTargetLoss {
+        target,
+        machine_id: session.machine_id.clone(),
+        target_template_id: session.target_template_id.clone(),
+        ec2: None,
+        recovery_source: None,
+        machine: session
+            .machine_id
+            .as_ref()
+            .and_then(|id| controller.config.machines.get(id))
+            .cloned(),
+        template: controller
+            .config
+            .targets
+            .get(&session.target_template_id)
+            .cloned(),
+    };
+    if placement_no_longer_configured(
+        session.target.as_deref(),
+        &session.target_template_id,
+        session.machine_id.as_ref(),
+        &controller.config,
+    ) {
+        return Ok(Some(evidence));
+    }
+    let host = session
+        .machine_id
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| session.target_template_id.clone());
+    let (backend, _) = controller.worker_placement(session_id)?;
+    let availability = target_availability_with_start(controller, session_id, executor, false);
+    match availability {
+        Ok(TargetAvailability::Reachable) => Ok(None),
+        Ok(TargetAvailability::Missing) => Ok(None),
+        _ => {
+            let Some(instance) = mj_core::ec2_records::lookup_ec2_host_for_locator(&backend) else {
+                if let Err(error) = availability {
+                    return Err(error.context(format!("SSH host {host} is unreachable and not confirmed gone. Restore access, then run the command again")));
+                }
+                bail!(
+                    "SSH host {host} is unreachable and not confirmed gone. Restore access, then run the command again"
+                );
+            };
+            let gone = ec2_instance_gone(&instance, executor).with_context(|| format!("EC2 host {host}: the instance state could not be checked. Fix AWS access for region {} and profile {}, then run the command again", instance.region, instance.aws_profile.as_deref().unwrap_or("default")))?;
+            if !gone {
+                let recovery = super::resume::move_recovery_source(controller, session_id)
+                    .ok()
+                    .map(|source| {
+                        let kind = if source.notice.live_checkpoint {
+                            "live checkpoint"
+                        } else {
+                            "checkpoint archive"
+                        };
+                        format!(
+                            " to restore from the {kind} taken at {}",
+                            source.notice.created_at
+                        )
+                    })
+                    .unwrap_or_default();
+                bail!(
+                    "EC2 host {host} is not terminated but is unreachable. Restore access or terminate it in AWS if it is no longer needed, then run the command again{recovery}"
+                );
+            }
+            evidence.ec2 = Some(instance);
+            Ok(Some(evidence))
+        }
+    }
+}
+
 fn ec2_instance_gone(
     instance: &mj_core::ec2_records::Ec2InstanceRef,
     executor: &impl CommandExecutor,
 ) -> Result<bool> {
-    let mut args = vec!["--region".into(), instance.region.clone()];
+    let mut args = vec![
+        "--no-cli-pager".into(),
+        "--region".into(),
+        instance.region.clone(),
+    ];
     if let Some(profile) = &instance.aws_profile {
         args.extend(["--profile".into(), profile.clone()]);
     }
     args.extend([
-        "--cli-connect-timeout".into(),
-        "5".into(),
-        "--cli-read-timeout".into(),
-        "5".into(),
         "ec2".into(),
         "describe-instances".into(),
         "--instance-ids".into(),
@@ -1084,16 +1304,19 @@ fn ec2_instance_gone(
         "--output".into(),
         "json".into(),
     ]);
-    let mut command =
+    let command =
         targets::CommandSpec::new("aws", args).purpose("classify EC2 instance for Resume");
-    command.env.insert("AWS_MAX_ATTEMPTS".into(), "1".into());
     let output = executor
         .execute(&command)
         .context("query EC2 instance state")?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status != 0 && stderr.contains("An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation") {
+        return Ok(true);
+    }
     ensure!(
         output.status == 0,
         "EC2 instance state query failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        stderr.trim()
     );
     let response: serde_json::Value =
         serde_json::from_slice(&output.stdout).context("decode EC2 instance state")?;
@@ -1327,6 +1550,9 @@ mod tests {
             fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
                 if command.program == "aws" {
                     let state = self.response.context("injected AWS failure")?;
+                    if state == "aged-out" {
+                        return Ok(CommandOutput { status: 254, stdout: vec![], stderr: b"An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation: not found".to_vec() });
+                    }
                     return Ok(CommandOutput { status: 0, stdout: format!(r#"{{"Reservations":[{{"Instances":[{{"InstanceId":"i-test","State":{{"Name":"{state}"}}}}]}}]}}"#).into_bytes(), stderr: vec![] });
                 }
                 Ok(CommandOutput {
@@ -1378,7 +1604,7 @@ mod tests {
                 aws_profile: None,
             })
         };
-        for state in ["terminated", "shutting-down"] {
+        for state in ["terminated", "shutting-down", "aged-out"] {
             let result = classify_resume_environment_with_ec2_lookup(
                 &controller,
                 &session.id,
@@ -1403,6 +1629,59 @@ mod tests {
                 ResumeEnvironment::Unknown(_)
             ));
         }
+    }
+
+    #[test]
+    fn move_preparation_wire_omits_recovery_field_for_older_clients() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct OlderMovePreparation {
+            container_upgrade: Option<serde_json::Value>,
+            destination_checks: Option<serde_json::Value>,
+            route_preview: Option<serde_json::Value>,
+            suspend_preflight: Option<serde_json::Value>,
+            skip_keep_sizes: Option<serde_json::Value>,
+            source_unavailable: Option<serde_json::Value>,
+            in_place: Option<serde_json::Value>,
+            stops_subagents: Option<serde_json::Value>,
+            conversion: Option<serde_json::Value>,
+            selection: serde_json::Value,
+            sized_by_destination_default: Option<serde_json::Value>,
+            source_profile_id: String,
+            source_target_template_id: String,
+            cross_harness: bool,
+            active: bool,
+            queued_commands: serde_json::Value,
+            locked_queue: Option<serde_json::Value>,
+            fingerprint: String,
+            operation_id: String,
+        }
+        let ordinary: mj_core::state::MovePreparation = serde_json::from_value(serde_json::json!({
+            "selection": {"session_id":"session-1", "profile_id":"p1", "target_template_id":"t1", "additional_mounts":null, "resource_allocation":null},
+            "source_profile_id":"p1", "source_target_template_id":"t1", "cross_harness":false,
+            "active":false, "queued_commands":[], "fingerprint":"f", "operation_id":"m"
+        })).unwrap();
+        let old_wire = serde_json::to_value(&ordinary).unwrap();
+        assert!(serde_json::from_value::<OlderMovePreparation>(old_wire.clone()).is_ok());
+        assert_eq!(
+            serde_json::from_value::<mj_core::state::MovePreparation>(old_wire).unwrap(),
+            ordinary
+        );
+        let mut recovery = ordinary;
+        recovery.mark_source_recovery(
+            mj_core::state::MoveRecoveryNotice {
+                created_at: "2026-12-04T12:00:00Z".into(),
+                live_checkpoint: true,
+            },
+            "mirror:1",
+        );
+        let recovery_wire = serde_json::to_value(&recovery).unwrap();
+        assert!(serde_json::from_value::<OlderMovePreparation>(recovery_wire.clone()).is_err());
+        assert_eq!(
+            serde_json::from_value::<mj_core::state::MovePreparation>(recovery_wire).unwrap(),
+            recovery
+        );
     }
 
     struct ControlledExecutor {
@@ -1531,6 +1810,169 @@ mod tests {
             })
             .unwrap();
         assert!(executor.operations.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interrupted_ec2_retirement_requeries_before_skipping_cleanup() {
+        const TEST: &str = "interrupted_ec2_retirement_requeries_before_skipping_cleanup";
+        const CHILD: &str = "MJ_TEST_REQUERY_EC2_RETIREMENT";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(module_path!(), TEST))
+                .isolated_store(directory.path())
+                .env(CHILD, "1")
+                .run();
+            return;
+        }
+        struct Fake {
+            terminated: bool,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl CommandExecutor for Fake {
+            fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                if command.program == "aws" {
+                    self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if self.terminated {
+                        return Ok(CommandOutput { status: 0, stdout: br#"{"Reservations":[{"Instances":[{"InstanceId":"i-test","State":{"Name":"terminated"}}]}]}"#.to_vec(), stderr: vec![] });
+                    }
+                    anyhow::bail!("injected AWS failure");
+                }
+                Ok(CommandOutput {
+                    status: 255,
+                    stdout: vec![],
+                    stderr: b"injected SSH failure".to_vec(),
+                })
+            }
+            fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                self.execute(command)
+            }
+            fn execute_with_stdin_without_deadline(
+                &self,
+                command: &CommandSpec,
+                _: &mut (dyn std::io::Read + Send),
+            ) -> Result<CommandOutput> {
+                self.execute(command)
+            }
+            fn cancellation_requested_without_deadline(&self) -> bool {
+                false
+            }
+            fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+                mj_core::targets::DeadlinePause::none()
+            }
+        }
+        let _writer = database::install_isolated_test_writer();
+        let records = mj_core::ec2_records::ec2_records_dir();
+        let operation = records.join("test-operation");
+        std::fs::create_dir_all(&operation).unwrap();
+        std::fs::write(operation.join("resources.json"), r#"{"operation":"test-operation","region":"us-east-1","instance_id":"i-test","state":"active"}"#).unwrap();
+        let config_path = records.parent().unwrap().join("config.toml");
+        std::fs::write(&config_path, format!("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = \"{}\"\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", operation.join("id_ed25519").display())).unwrap();
+        let config = Config::load_from(&config_path).unwrap();
+        let mut session = checkpoint_test_session("11111111111111111111111111111111");
+        session.target_template_id = "box".into();
+        session.machine_id = Some(mj_core::config::MachineId::new("box").unwrap());
+        session.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+            host: "box.example.test".into(),
+            workspace: format!("/workspace/{}", session.id).into(),
+            worker_id: None,
+        }));
+        session.state = mj_core::state::SessionState::Running;
+        database::save_session(&session).unwrap();
+        database::publish_generation(&session.id, 1, 0, "test-generation", "{}").unwrap();
+        let mut controller = Controller {
+            config: config.clone(),
+            state: Default::default(),
+        };
+        controller
+            .state
+            .sessions
+            .insert(session.id.clone(), session.clone());
+        let failing = Fake {
+            terminated: false,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let error = classify_target_loss(&controller, &session.id, &failing).unwrap_err();
+        assert!(format!("{error:#}").contains("Fix AWS access"));
+        assert_eq!(
+            database::read_durable_session_record(&session.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            mj_core::state::SessionState::Running
+        );
+        let terminated = Fake {
+            terminated: true,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let loss = classify_target_loss(&controller, &session.id, &terminated)
+            .unwrap()
+            .unwrap();
+        let original_config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            original_config.replace("box.example.test", "changed.example.test"),
+        )
+        .unwrap();
+        assert!(commit_confirmed_target_loss(&session, &loss).is_err());
+        assert_eq!(
+            database::read_durable_session_record(&session.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            mj_core::state::SessionState::Running
+        );
+        std::fs::write(&config_path, original_config).unwrap();
+        assert_eq!(
+            commit_confirmed_target_loss(&session, &loss).unwrap(),
+            mj_core::state::SessionState::Error
+        );
+        let error_session = database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap();
+        let current_config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(
+            &config_path,
+            current_config.replace("box.example.test", "changed.example.test"),
+        )
+        .unwrap();
+        assert!(commit_confirmed_target_loss(&error_session, &loss).is_err());
+        std::fs::write(&config_path, current_config).unwrap();
+        assert_eq!(
+            commit_confirmed_target_loss(&error_session, &loss).unwrap(),
+            mj_core::state::SessionState::Error
+        );
+        let environment = database::session_environment(&session.id).unwrap().unwrap();
+        database::begin_environment_retirement(&environment.id).unwrap();
+        let environment = database::session_environment(&session.id).unwrap().unwrap();
+        assert_eq!(environment.phase, EnvironmentPhase::Retiring);
+        let permit = crate::controller::test_support::worker_test_permit(&session.id, TEST)
+            .unwrap()
+            .unwrap();
+        for terminated in [false, true] {
+            let executor = Fake {
+                terminated,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            };
+            let result = permit.scope_blocking(|| {
+                crate::controller::test_support::worker_test_run_blocking(
+                    &session.id,
+                    TEST,
+                    &executor,
+                    || {
+                        retire_owned_environment(
+                            environment.clone(),
+                            &config,
+                            &executor,
+                            BranchDisposition::Keep,
+                            super::super::lifecycle::CheckoutDisposition::Remove,
+                        )
+                        .map(|_| ())
+                    },
+                )
+            });
+            assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(result.is_ok(), terminated);
+        }
     }
 
     // Hard-won: old-placement cleanup cleared the replacement worker's restart intent.

@@ -31,6 +31,68 @@ impl RuntimeState {
         .map(capacity::ContainerAdmission::into_lease)
     }
 
+    /// Inspect the actor's attachment before probing a target for explicit recovery.
+    pub(super) async fn inspect_disconnected_target(
+        self: &Arc<Self>,
+        session: &SessionRecord,
+        control: Option<&LifecycleControl>,
+    ) -> Result<Option<mj_controller::controller::environment::ConfirmedTargetLoss>> {
+        if self
+            .session_manager
+            .find_session(session.id.clone())
+            .await?
+            .is_some_and(|handle| handle.view().connected)
+        {
+            return Ok(None);
+        }
+        let id = session.id.clone();
+        let executor = control.map_or_else(
+            || CancellableProcessExecutor::new(Arc::new(AtomicBool::new(false))),
+            LifecycleControl::executor,
+        );
+        let loss = blocking(move || {
+            let controller = Controller::load()?;
+            mj_controller::controller::environment::classify_target_loss(
+                &controller,
+                &id,
+                &executor,
+            )
+        })
+        .await?;
+        ensure!(
+            loss.is_some() || session.state == SessionState::Error,
+            "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"
+        );
+        Ok(loss)
+    }
+
+    async fn admit_disconnected_target_loss(
+        self: &Arc<Self>,
+        session: &SessionRecord,
+        control: &LifecycleControl,
+    ) -> Result<Option<mj_controller::controller::environment::ConfirmedTargetLoss>> {
+        let Some(loss) = self
+            .inspect_disconnected_target(session, Some(control))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let session = session.clone();
+        let evidence = loss.clone();
+        let changed = blocking(move || {
+            mj_controller::controller::environment::commit_confirmed_target_loss(
+                &session, &evidence,
+            )
+        })
+        .await?;
+        self.reload_controller().await?;
+        ensure!(
+            changed == SessionState::Error,
+            "The target is gone and this session has no recovery copy"
+        );
+        Ok(Some(loss))
+    }
+
     /// Resume a session, and return nothing.
     ///
     /// This used to answer with the whole `MaterializedSession`. That reply
@@ -147,14 +209,28 @@ impl RuntimeState {
                                 return Ok(DaemonLifecycleResult::Done);
                             }
                         }
-                        if session
-                            .as_ref()
-                            .is_some_and(|session| session.state == SessionState::Running)
-                        {
-                            accepted.send_replace(Some(Ok(())));
-                            state.resume_owned_children(&session_id, &control).await?;
-                            return Ok(DaemonLifecycleResult::Done);
-                        }
+                        let loss = if let Some(session) = session.as_ref().filter(|session| {
+                            matches!(
+                                session.state,
+                                SessionState::Running | SessionState::Disconnected
+                            )
+                        }) {
+                            let loss = if mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref()) {
+                                state.admit_disconnected_target_loss(session, &control).await?
+                            } else { None };
+                            if loss.is_none() {
+                                accepted.send_replace(Some(Ok(())));
+                                state.resume_owned_children(&session_id, &control).await?;
+                                return Ok(DaemonLifecycleResult::Done);
+                            }
+                            loss
+                        } else if let Some(session) = session.as_ref().filter(|session| {
+                            session.state == SessionState::Error && mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref())
+                        }) {
+                            state.admit_disconnected_target_loss(session, &control).await?
+                        } else {
+                            None
+                        };
                         // Suspend may have produced this stopped placement while
                         // Resume waited. The admitted owner finishes its cleanup;
                         // a second lifecycle cannot acquire this session now.
@@ -199,7 +275,7 @@ impl RuntimeState {
                             session_id.clone(),
                         );
                         let materialized = controller
-                            .resume_session_controlled_with_repository_preflight_and_admission(
+                            .resume_session_with_confirmed_loss(
                                 &session_id,
                                 &request.profile_id,
                                 &request.target_template_id,
@@ -209,6 +285,7 @@ impl RuntimeState {
                                     discard_queue: request.discard_queue,
                                 },
                                 request.repository_preflight,
+                                loss,
                                 &executor,
                                 move || {
                                     accepted.send_replace(Some(Ok(())));
@@ -262,7 +339,7 @@ impl RuntimeState {
         })
     }
 
-    async fn resume_owned_children(
+    pub(super) async fn resume_owned_children(
         self: &Arc<Self>,
         parent_id: &str,
         control: &LifecycleControl,

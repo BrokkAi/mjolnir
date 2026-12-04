@@ -338,6 +338,7 @@ test('move prepares against a destination and confirms with the preparation', as
     json: {
       destination_checks: 'checked',
       route_preview: 'same_host',
+      source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true },
       selection: entry.body,
       source_profile_id: 'p1',
       source_target_template_id: 'localhost',
@@ -361,6 +362,7 @@ test('move prepares against a destination and confirms with the preparation', as
     await page.getByLabel('Target').selectOption('pod');
     await page.getByRole('button', { name: 'Prepare move' }).click();
     await expect(page.getByText('Checked before the move')).toBeVisible();
+    await expect(page.getByText(/live checkpoint taken at 2026-12-04T12:00:00Z/)).toBeVisible();
     await expect(page.getByText('Same host — no network transfer')).toBeVisible();
     const prepare = lastRequest('POST', '/api/v1/moves/prepare').body;
     expect(prepare).toMatchObject({

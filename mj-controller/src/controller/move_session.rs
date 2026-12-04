@@ -2322,6 +2322,7 @@ impl Controller {
             suspend_preflight,
             skip_keep_sizes,
             source_unavailable: false,
+            source_recovery: None,
             in_place,
             // Recreating the environment can stop native children too; retain
             // that warning even when no managed child is recorded yet.

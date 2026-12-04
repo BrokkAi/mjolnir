@@ -1700,6 +1700,19 @@ async fn move_session(args: MoveArgs) -> Result<()> {
         (None, None, _, false) => Some(prompt_queue_choice(pending).await?),
     };
 
+    if !args.json
+        && let Some(recovery) = &preparation.source_recovery
+    {
+        let kind = if recovery.live_checkpoint {
+            "live checkpoint"
+        } else {
+            "checkpoint archive"
+        };
+        eprintln!(
+            "Source host is gone. Restore from the {kind} taken at {}; later work is not included.",
+            recovery.created_at
+        );
+    }
     print_move_conversion(&preparation);
     if !args.json {
         print_move_destination_size(&preparation);

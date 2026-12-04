@@ -184,7 +184,7 @@ impl RuntimeState {
         selection: MoveSelection,
         quota: Option<&mj_core::continuation::QuotaRecovery>,
     ) -> Result<MovePreparation> {
-        let (source_harness, source_active, source_has_request_queue) = {
+        let (source_harness, source_active, source_has_request_queue, source_remote_recovery) = {
             let controller_owner = self.owner();
             let controller = controller_owner.controller();
             let source = controller
@@ -199,9 +199,27 @@ impl RuntimeState {
                     SessionState::Running | SessionState::Disconnected
                 ),
                 controller.source_has_request_queue(&source.id),
+                (source.state == SessionState::Error
+                    || matches!(
+                        source.state,
+                        SessionState::Running | SessionState::Disconnected
+                    ))
+                    && mj_controller::controller::environment::recorded_placement_is_remote(
+                        source.target.as_deref(),
+                    ),
             )
         };
-        let snapshot = if source_active {
+        let loss = if source_remote_recovery {
+            let session_id = selection.session_id.clone();
+            let source =
+                blocking(move || mj_controller::database::read_durable_session_record(&session_id))
+                    .await?
+                    .context("Move session is missing")?;
+            self.inspect_disconnected_target(&source, None).await?
+        } else {
+            None
+        };
+        let snapshot = if source_active && loss.is_none() {
             mj_controller::controller::move_session::refresh_move_source(
                 &self.session_manager,
                 &selection.session_id,
@@ -224,7 +242,17 @@ impl RuntimeState {
             ))?
         })
         .await?;
-        if preparation.container_upgrade.is_some() {
+        if loss.is_none() && preparation.container_upgrade.is_some() {
+            return Ok(preparation);
+        }
+        if loss.is_some() {
+            let id = preparation.selection.session_id.clone();
+            let mirror = blocking(move || {
+                let controller = Controller::load()?;
+                mj_controller::controller::resume::move_recovery_source(&controller, &id)
+            })
+            .await?;
+            preparation.mark_source_recovery(mirror.notice, &mirror.identity);
             return Ok(preparation);
         }
         preparation.source_unavailable = source_active
@@ -405,6 +433,11 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, control, session_admission| async move {
                     let result = async {
+                        let source_id = session_id.clone();
+                        let source = blocking(move || mj_controller::database::read_durable_session_record(&source_id)).await?.context("Move session is missing")?;
+                        let loss = if quota_move.is_none() && matches!(source.state, SessionState::Running | SessionState::Disconnected | SessionState::Error) && mj_controller::controller::environment::recorded_placement_is_remote(source.target.as_deref()) {
+                            state.inspect_disconnected_target(&source, Some(&control)).await?
+                        } else { None };
                         let _capacity_lease =
                             state.reserve_container_capacity_for_move(&request).await?;
                         let catalog = state
@@ -412,12 +445,46 @@ impl RuntimeState {
                             .get()
                             .expect("catalog installed before serving")
                             .clone();
-                        state
+                        let move_session_id = session_id.clone();
+                        let recovery_move = loss.is_some();
+                        let recovery_control = control.clone();
+                        let outcome = state
                             .clone()
                             .run_move_controller_work(
                                 session_id.clone(),
                                 control,
                                 |mut controller, executor, manager| async move {
+                                    if let Some(mut loss) = loss {
+                                        return mj_controller::worker_lifecycle::run_admitted(&session_admission, &move_session_id.clone(), async {
+                                            let prepared = &request.preparation;
+                                            let mut checked = controller.prepare_move_session_controlled(&catalog, prepared.selection.clone(), &executor).await?;
+                                            checked.sized_by_destination_default = prepared.sized_by_destination_default;
+                                            let mirror = mj_controller::controller::resume::move_recovery_source(&controller, &move_session_id)?;
+                                            loss.pin_recovery_source(mirror.identity.clone());
+                                            checked.mark_source_recovery(mirror.notice, &mirror.identity);
+                                            ensure!(checked.fingerprint == prepared.fingerprint, "session, pending work, or destination configuration changed; prepare and confirm Move again");
+                                            let changed = mj_controller::controller::environment::commit_confirmed_target_loss(&source, &loss)?;
+                                            ensure!(changed == SessionState::Error, "The target is gone and this session has no recovery copy");
+                                            let mut recovered = mj_controller::database::read_durable_session_record(&move_session_id)?.context("session disappeared after loss transition")?;
+                                            if let Some(policy) = &prepared.selection.subagents { recovered.subagents = Some(policy.clone()); }
+                                            if let Some(oracle) = prepared.selection.oracle { recovered.oracle = oracle; }
+                                            if let Some(choice) = &prepared.selection.oracle_choice { recovered.oracle_choice = Some(Box::new(choice.clone())); }
+                                            mj_controller::database::save_resumed_session(&recovered, None)?;
+                                            if prepared.selection.clear_resource_allocation {
+                                                mj_controller::database::set_session_container_settings(&move_session_id, None, &recovered.additional_mounts, &chrono::Utc::now().to_rfc3339())?;
+                                            }
+                                            controller = Controller::load()?;
+                                            let profile = prepared.selection.profile_id.as_deref().context("Move profile is unresolved")?;
+                                            let target = prepared.selection.target_template_id.as_deref().context("Move target is unresolved")?;
+                                            controller.resume_session_with_confirmed_loss(&move_session_id, profile, target, SessionResumeOptions {
+                                                additional_mounts: prepared.selection.additional_mounts.clone(),
+                                                resource_allocation: prepared.selection.resource_allocation.clone(),
+                                                discard_queue: request.queue != Some(mj_core::state::ResumeQueueDisposition::Start),
+                                            }, None, Some(loss), &executor, move || { accepted.send_replace(Some(Ok(()))); }).await?;
+                                            Ok(MoveOutcome { operation_id: prepared.operation_id.clone(), session_id: move_session_id.clone(), profile_id: profile.to_owned(), target_template_id: target.to_owned(), outcome: "completed".into(), error: None, recovery: None })
+                                        }).await;
+                                    }
+                                    ensure!(request.preparation.source_recovery.is_none(), "session, pending work, or destination configuration changed; prepare and confirm Move again");
                                     controller
                                         .move_session_managed_controlled_with_admission(
                                             &session_admission,
@@ -433,7 +500,11 @@ impl RuntimeState {
                                         .await
                                 },
                             )
-                            .await
+                            .await?;
+                        if recovery_move {
+                            state.resume_owned_children(&session_id, &recovery_control).await?;
+                        }
+                        Ok(outcome)
                     }
                     .await;
                     if result.is_err() {

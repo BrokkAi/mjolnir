@@ -3538,6 +3538,7 @@ fn move_confirmation_requires_interruption_ack_and_an_explicit_queue_choice() {
         in_place: false,
         stops_subagents: true,
         source_unavailable: false,
+        source_recovery: None,
         conversion: None,
         selection,
         sized_by_destination_default: false,

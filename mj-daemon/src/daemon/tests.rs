@@ -1894,6 +1894,62 @@ async fn daemon_records_definitive_missing_workspaces_without_an_attached_surfac
     assert!(state.missing_target_record(&session.id, &view).is_none());
 }
 
+#[tokio::test]
+async fn attached_running_session_skips_target_loss_classification() {
+    let manager = TestRemoteManager::for_session("session-1").await;
+    manager
+        .publisher
+        .publish(
+            "session-1".into(),
+            ManagedSessionView {
+                connected: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if manager
+                .control
+                .find_session("session-1")
+                .await
+                .unwrap()
+                .is_some_and(|handle| handle.view().connected)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let recovery = manager.control.session_gate.clone();
+    let upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(manager.control.clone(), &recovery);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        manager.control.clone(),
+        Controller {
+            config: Config::default(),
+            state: Default::default(),
+        },
+        recovery,
+        upgrades.observer(),
+        Vec::new(),
+        empty_test_controller,
+    ));
+    // This target is deliberately absent. Querying it would fail, so None
+    // proves attachment short-circuited before target classification.
+    let session = runtime_test_session("session-1", "workspace", SessionState::Running);
+    assert!(
+        state
+            .inspect_disconnected_target(&session, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn removed_host_observation_preserves_checkpoint_as_error() {

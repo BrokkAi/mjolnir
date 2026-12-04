@@ -673,7 +673,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   resumes.
                 </p>
               )}
-              {preparation.source_unavailable && (
+              {preparation.source_recovery ? (
+                <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
+                  The source host is gone. Restore from the {preparation.source_recovery.live_checkpoint ? 'live checkpoint' : 'checkpoint archive'} taken at{' '}
+                  {preparation.source_recovery.created_at}; later work is not included.
+                </p>
+              ) : preparation.source_unavailable && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
                   The source is unavailable. The move recovers its saved data without starting the old
                   harness.
