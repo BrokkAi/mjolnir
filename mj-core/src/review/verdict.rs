@@ -40,10 +40,21 @@ impl ReviewVerdict {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCheckinTarget {
+    User,
+    Parent,
+}
+
 /// Legacy lane evidence retained so persisted pending forwards still decode.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewPassEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_round: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin: Option<ReviewCheckinTarget>,
     /// Specialist lane outcomes from older review records.
     pub lanes: Vec<ReviewLaneEvidence>,
     /// Reviewers that did not complete, even when other reviewers found issues.

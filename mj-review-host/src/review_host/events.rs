@@ -2,6 +2,9 @@ use super::*;
 
 /// What the host's task processes, in order.
 pub enum HostEvent {
+    RecordSupervisorCheckin {
+        session_id: String,
+    },
     View {
         session_id: String,
         snapshot: Option<Box<MaterializedSession>>,

@@ -52,37 +52,53 @@ impl Controller {
         session_id: &str,
         executor: &impl CommandExecutor,
     ) -> Result<()> {
-        let checkout = self.state.checkout(session_id)?;
-        let message = if let Some(worktree) = checkout.managed_worktree()
-            && worktree.kind == ManagedCheckoutKind::Worktree
-            && !archive_has_session_checkout(executor, worktree)?
-            && (!path_exists_on_managed_target(
-                executor,
-                &worktree.target,
-                &worktree.source_repository,
-            )? || resolve_git_root(&worktree.target, &worktree.source_repository, executor)?
-                .is_none()
-                || !managed_worktree_branch_exists(executor, worktree)?)
-        {
-            Some(format!(
-                "Archive kept this session and its recovery data because its managed worktree is unavailable and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries after daemon restart. Once its work is preserved elsewhere, you can explicitly destroy the session.",
-                worktree.source_repository.display(),
-                worktree.branch
-            ))
-        } else {
-            None
+        let checkout = self.state.checkout(session_id)?.effective();
+        let check = || -> Result<Option<String>> {
+            Ok(
+                if let Some(worktree) = checkout.managed_worktree()
+                    && worktree.kind == ManagedCheckoutKind::Worktree
+                    && !archive_has_session_checkout(executor, worktree)?
+                    && (!path_exists_on_managed_target(
+                        executor,
+                        &worktree.target,
+                        &worktree.source_repository,
+                    )? || resolve_git_root(
+                        &worktree.target,
+                        &worktree.source_repository,
+                        executor,
+                    )?
+                    .is_none()
+                        || !managed_worktree_branch_exists(executor, worktree)?)
+                {
+                    Some(format!(
+                        "Archive kept this session and its recovery data because its managed worktree is unavailable and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries on the next pass. Once its work is preserved elsewhere, you can explicitly destroy the session.",
+                        worktree.source_repository.display(),
+                        worktree.branch
+                    ))
+                } else {
+                    None
+                },
+            )
         };
+        let message = check().unwrap_or_else(|error| Some(format!("Archive kept this session and its recovery data because the recovery check failed: {error:#}")));
         let record = self.state.sessions.get_mut(session_id).unwrap();
         if let Some(message) = message {
-            record.last_error = Some(message.clone());
-            crate::database::save_lifecycle_session(record)?;
+            if record.last_error.as_deref() != Some(&message) {
+                tracing::warn!(%session_id, %message, "archive recovery refused");
+                record.last_error = Some(message.clone());
+                crate::database::save_lifecycle_session(record)?;
+            } else {
+                tracing::debug!(%session_id, %message, "archive recovery still refused");
+            }
             return Err(mj_core::refusal::Refusal::precondition(message)
                 .with_code(super::ARCHIVE_RECOVERY_REFUSAL)
                 .into());
         }
-        if record.last_error.as_deref().is_some_and(|error| {
-            error.starts_with("Archive kept this session and its recovery data because")
-        }) {
+        if record
+            .last_error
+            .as_deref()
+            .is_some_and(super::is_archive_recovery_refusal)
+        {
             record.last_error = None;
             crate::database::save_lifecycle_session(record)?;
         }

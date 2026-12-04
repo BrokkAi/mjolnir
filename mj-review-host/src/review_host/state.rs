@@ -114,6 +114,7 @@ impl HostState {
             .entry(session_id.to_owned())
             .or_insert_with(|| SessionReviews {
                 part: TurnReviewState {
+                    review_chains: loaded.review_chains.clone(),
                     declined_findings: loaded.declined_findings.clone(),
                     push_findings: loaded.push_findings.clone(),
                     open_reviews: Vec::new(),
@@ -148,6 +149,25 @@ impl HostState {
         let mut state = owner.part.clone();
         state.open_reviews = open.into_iter().map(|(_, review)| review).collect();
         Ok(state)
+    }
+
+    pub fn checkin_refusal<'a>(
+        &self,
+        session_id: &str,
+        roots: impl IntoIterator<Item = &'a std::path::PathBuf>,
+    ) -> Option<StartRefusal> {
+        let blocked = self.review_state.get(session_id)?.part.armed_roots(roots);
+        if blocked.is_empty() {
+            return None;
+        }
+        let names = blocked
+            .iter()
+            .map(|(root, round)| format!("{} (round {round})", root.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(StartRefusal(format!(
+            "Review paused for {names}; follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent."
+        )))
     }
 
     /// Queues a save of the composed row.
@@ -544,6 +564,9 @@ fn refuse(event: HostEvent, reason: &str) {
         | HostEvent::OverridePush { reply, .. }
         | HostEvent::SetPushBase { reply, .. } => {
             let _ = reply.send(Err(StartRefusal(reason.to_owned())));
+        }
+        HostEvent::RecordSupervisorCheckin { session_id } => {
+            tracing::warn!(%session_id, %reason, "dropping review check-in");
         }
         _ => {}
     }
