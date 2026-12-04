@@ -127,6 +127,13 @@ To see it working, in an isolated test instance named `live-ckpt`:
 - Observation (end-to-end, first run): for a local Podman target, the managed clone lives on the host and is bind-mounted into the container. Removing the container and its volumes therefore leaves the checkout, and Resume classifies the session as retained-container-missing, which repairs in place on the same target and refuses `--target local` with "Resume repairs the existing environment…". Simulating real target loss also requires removing the host-side clone, as a lost EC2 host would. The CLI reports that intended refusal as HTTP 500; that's pre-existing and recorded as a follow-up. Everything before Resume passed: live syncs published a generation (trigger `turn_settled`, Git ordinal, `repositories_covered`), the mirror permissions were 700, and the session became Error. Integrated validation: every targeted filter, clippy over nine packages, fmt, web unit 7 and deterministic Playwright 29 pass on master.
   Evidence: `.mj/agents/1669db5c5fb846f97e60324047a81026/` (resume-daemon.log, manifest.json, mirror-permissions.txt).
 
+- Observation (end-to-end driver `tests/e2e/live_checkpoint_restore.py`, f44fb3c78, first full run): live sync published turn-settled generations, and the commit plus uncommitted edit were captured. Three product defects followed:
+  - Preflight still read the pre-3.5 single-repository Git layout (`mirror Git metadata is incomplete`).
+  - Same-target Resume after container-only loss failed with a relay `invalid command ID`.
+  - `mj move` from a Podman container to local crashed the daemon with a stack overflow, reproducibly.
+  Also, inside the container origin appeared unreachable, so captures used the cached-tracking-ref fallback with a stale notice. Each defect has its own fix slice.
+  Evidence: `.mj/agents/f42ddba473e98913660ee868ed054fee/live-restore-run{4,5,7}/`.
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume and recovery after target loss all use it, and bundle export uses its Git part. No separate snapshot path exists.
