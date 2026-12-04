@@ -158,7 +158,7 @@ impl DecisionPage {
 enum Message {
     Append(Box<Decision>),
     Read(String, Option<String>, mpsc::Sender<Result<DecisionPage>>),
-    Drain,
+    Drain(u64),
     #[cfg(test)]
     Barrier(mpsc::Sender<()>, Arc<Mutex<mpsc::Receiver<()>>>),
     #[cfg(test)]
@@ -169,6 +169,7 @@ enum Message {
 struct Writer {
     tx: mpsc::Sender<Message>,
     handles: std::sync::atomic::AtomicUsize,
+    drain_sequence: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug)]
@@ -185,13 +186,19 @@ impl Clone for DecisionLog {
 
 impl Drop for DecisionLog {
     fn drop(&mut self) {
+        let _registry = registry().lock().unwrap_or_else(|p| p.into_inner());
         if self
             .0
             .handles
             .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
             == 1
         {
-            let _ = self.0.tx.send(Message::Drain);
+            let sequence = self
+                .0
+                .drain_sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .wrapping_add(1);
+            let _ = self.0.tx.send(Message::Drain(sequence));
         }
     }
 }
@@ -224,6 +231,7 @@ impl DecisionLog {
         let writer = Arc::new(Writer {
             tx,
             handles: std::sync::atomic::AtomicUsize::new(1),
+            drain_sequence: std::sync::atomic::AtomicU64::new(0),
         });
         let thread_writer = Arc::clone(&writer);
         let path = directory.clone();
@@ -233,14 +241,19 @@ impl DecisionLog {
                 let mut failure = None;
                 while let Ok(message) = rx.recv() {
                     match message {
-                        Message::Drain => {
+                        Message::Drain(sequence) => {
                             let mut registry = registry().lock().unwrap_or_else(|p| p.into_inner());
-                            // Recheck under the reopen lock: a handle acquired
-                            // after Drain was queued keeps this writer alive.
+                            // Under the reopen lock, recheck both the live
+                            // handles and sequence: a reopened handle may have
+                            // queued work behind an older Drain and dropped.
                             if thread_writer
                                 .handles
                                 .load(std::sync::atomic::Ordering::Acquire)
                                 == 0
+                                && thread_writer
+                                    .drain_sequence
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    == sequence
                             {
                                 registry.remove(&path);
                                 break;
@@ -576,6 +589,52 @@ mod tests {
         observe_response(StatusCode::TOO_MANY_REQUESTS, None, b"");
         observe_response(StatusCode::NO_CONTENT, None, b"");
         assert_eq!(current_rate_limit(), None);
+    }
+
+    #[test]
+    fn reopen_and_drop_before_drain_keeps_queued_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = DecisionLog::open(dir.path().into()).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        assert!(
+            old.0
+                .tx
+                .send(Message::Barrier(
+                    entered_tx,
+                    Arc::new(Mutex::new(release_rx))
+                ))
+                .is_ok()
+        );
+        entered_rx.recv().unwrap();
+        drop(old); // Queue Drain#1 while the writer is blocked.
+
+        let reopened = DecisionLog::open(dir.path().into()).unwrap();
+        reopened.append(&Decision {
+            version: 1,
+            id: "same".into(),
+            session_id: "s".into(),
+            kind: "assessment".into(),
+            started_at_ms: 0,
+            updated_at_ms: 0,
+            status: "consumed".into(),
+            checked: String::new(),
+            answer: String::new(),
+            action: String::new(),
+            scope: String::new(),
+            owner: owner().into(),
+            technical: None,
+        });
+        assert!(reopened.0.tx.send(Message::Observed(done_tx)).is_ok());
+        drop(reopened); // Queue Drain#2 after the record.
+        release_tx.send(()).unwrap();
+        let _ = done_rx.recv(); // Err means the writer retired before the record.
+        let page = read(dir.path(), "s", Some("same")).unwrap();
+        assert_eq!(
+            page.decisions.first().map(|d| d.status.as_str()),
+            Some("consumed")
+        );
     }
 
     #[test]
