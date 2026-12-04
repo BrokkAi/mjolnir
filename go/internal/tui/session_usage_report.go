@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -44,12 +45,11 @@ type usageRowKind int
 const (
 	usageRowSession usageRowKind = iota
 	usageRowModel
-	usageRowCoverage
 )
 
 // UsageRow identifies one selectable row of the report, so the selection
-// survives a reload: Session(id), Model(id, model), or Coverage(id). It is
-// comparable with ==; an absent model is hasModel false.
+// survives a reload: Session(id) or Model(id, model). It is comparable with
+// ==; an absent model is hasModel false.
 type UsageRow struct {
 	kind      usageRowKind
 	sessionID string
@@ -528,6 +528,142 @@ func dollars(cost core.CostUsdTicks, partial bool) string {
 		return "<$0.001" + plus
 	}
 	return fmt.Sprintf("$%.3f%s", float64(ticks)/10_000_000_000.0, plus)
+}
+
+// formatTokens is a token count with thousands separators, e.g. `1,100,000`.
+func formatTokens(tokens uint64) string {
+	digits := strconv.FormatUint(tokens, 10)
+	var out strings.Builder
+	for index, character := range digits {
+		if index > 0 && (len(digits)-index)%3 == 0 {
+			out.WriteByte(',')
+		}
+		out.WriteRune(character)
+	}
+	return out.String()
+}
+
+// sessionTable is the shared column layout of the pinned sessions-table
+// header, the session rows, and their model sub-rows, so all three align
+// cell for cell. An absent column is nil.
+type sessionTable struct {
+	session  int
+	profile  *int
+	tokens   *int
+	coverage *int
+}
+
+const (
+	sessionTableEst = 9
+	sessionTableGap = 2
+)
+
+func sessionTableForWidth(width int) sessionTable {
+	column := func(width int) *int { return &width }
+	var profile, tokens, coverage *int
+	switch {
+	case width >= 84:
+		profile, tokens, coverage = column(12), column(12), column(18)
+	case width >= 60:
+		profile, tokens = column(10), column(11)
+	}
+	extra, sum := 0, 0
+	for _, width := range []*int{profile, tokens, coverage} {
+		if width != nil {
+			extra++
+			sum += *width
+		}
+	}
+	fixed := sessionTableEst + sum + sessionTableGap*(extra+1)
+	return sessionTable{
+		// At the 84-column breakpoint this is already 25, so the 24-cell
+		// minimum needs no clamping.
+		session:  max(width-fixed, 0),
+		profile:  profile,
+		tokens:   tokens,
+		coverage: coverage,
+	}
+}
+
+// tableCell is one cell of the sessions table, truncated to its column and
+// padded with cells (not bytes) so wide titles never shift the columns
+// after it; right aligns it.
+func tableCell(text string, width int, right bool, options Truncate) string {
+	text = truncateToCells(text, width, options)
+	fill := strings.Repeat(" ", max(width-chat.RawLine(text).Width(), 0))
+	if right {
+		return fill + text
+	}
+	return text + fill
+}
+
+// tableRow is one row of the unified sessions table, as text and styles
+// per column.
+type tableRow struct {
+	name      string
+	nameStyle chat.Style
+	restStyle chat.Style
+	profile   string
+	est       string
+	tokens    string
+	coverage  string
+}
+
+// tableLine is one row of the unified sessions table: header, session, or
+// model sub-row. The name cell is plain-truncated so a model row's tree
+// indent survives.
+func tableLine(table *sessionTable, row tableRow) chat.Line {
+	gap := func() chat.Span { return chat.RawSpan(strings.Repeat(" ", sessionTableGap)) }
+	spans := []chat.Span{chat.StyledSpan(tableCell(row.name, table.session, false, TruncatePlain), row.nameStyle)}
+	if table.profile != nil {
+		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.profile, *table.profile, false, TruncatePlain), row.restStyle))
+	}
+	spans = append(spans, gap(), chat.StyledSpan(tableCell(row.est, sessionTableEst, true, TruncatePlain), row.restStyle))
+	if table.tokens != nil {
+		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.tokens, *table.tokens, true, TruncatePlain), row.restStyle))
+	}
+	if table.coverage != nil {
+		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.coverage, *table.coverage, false, TruncatePlain), row.restStyle))
+	}
+	return chat.LineFrom(spans...)
+}
+
+// tableHeader is the sessions table's pinned header row.
+func tableHeader(table *sessionTable) chat.Line {
+	return tableLine(table, tableRow{
+		name:      "Session / Model",
+		nameStyle: chat.Muted(),
+		restStyle: chat.Muted(),
+		profile:   "Profile",
+		est:       "Est $",
+		tokens:    "Tokens",
+		coverage:  "Coverage",
+	})
+}
+
+// sessionTokens is the Tokens cell of a session row: the sum of the
+// models' `total_tokens`, `+` when any model reported none or has
+// unreported turns, `—` when no model reported tokens at all.
+func sessionTokens(session *core.SessionUsageEstimate) string {
+	total := uint64(0)
+	reported, partial := false, false
+	for _, model := range session.Models {
+		counter, ok := model.Totals["total_tokens"]
+		if !ok {
+			partial = true
+			continue
+		}
+		reported = true
+		total = usageSaturatingAdd(total, counter.Tokens)
+		partial = partial || model.UnreportedTurns > 0
+	}
+	if !reported {
+		return "—"
+	}
+	if partial {
+		return formatTokens(total) + "+"
+	}
+	return formatTokens(total)
 }
 
 // usageProvider is one provider row's accumulated usage.
@@ -1341,6 +1477,25 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			chat.NewParagraph(chat.RawText(fmt.Sprintf("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
 			uv.Rect(inner.Min.X, inner.Min.Y+headerHeight-1, inner.Dx(), 1),
 		)
+		if len(report.Sessions) == 0 {
+			frame.RenderWidget(
+				chat.NewParagraph(chat.RawText("No sessions match these filters.")).WithStyle(chat.Muted()),
+				rowsArea,
+			)
+			break
+		}
+		table := sessionTableForWidth(inner.Dx())
+		// The column header is pinned above the list; only the session and
+		// model rows scroll under it. A one-row area keeps the row and drops
+		// the header.
+		listArea := rowsArea
+		if rowsArea.Dy() >= 2 {
+			frame.RenderWidget(
+				chat.NewParagraph(chat.TextFrom(tableHeader(&table))),
+				uv.Rect(rowsArea.Min.X, rowsArea.Min.Y, rowsArea.Dx(), 1),
+			)
+			listArea = uv.Rect(rowsArea.Min.X, rowsArea.Min.Y+1, rowsArea.Dx(), rowsArea.Dy()-1)
+		}
 		var lines []chat.Line
 		var rowMap []*int
 		dialog.rowKeys = dialog.rowKeys[:0]
@@ -1354,68 +1509,70 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			rowMap = append(rowMap, &index)
 			dialog.rowKeys = append(dialog.rowKeys, *key)
 		}
-		modelName := func(model *string) string {
-			if model == nil {
-				return "Unknown model"
-			}
-			return *model
-		}
-		usageModel := func(model *string) (string, bool) {
-			if model == nil {
-				return "", false
-			}
-			return *model, true
-		}
+		multiple := len(report.Sessions) > 1
 		for index := range report.Sessions {
 			session := &report.Sessions[index]
-			cost := dollars(session.CostUsdTicks, session.IsPartial())
+			if multiple && index > 0 {
+				pushRow(chat.Line{}, nil)
+			}
+			title := session.Title
 			if session.Suspended {
-				cost += " · suspended"
+				title += " [suspended]"
 			}
-			name := fmt.Sprintf("%s  [%s]", session.Title, session.Profile)
-			name = truncateToCells(name, max(inner.Dx()-(len(cost)+2), 0), TruncateSummary)
-			pushRow(
-				chat.LineFrom(chat.StyledSpan(name, chat.Title(false)), chat.RawSpan("  "+cost)),
-				&UsageRow{kind: usageRowSession, sessionID: session.SessionID},
-			)
-			for _, model := range session.Models {
-				unreported := model.UnreportedTurns
-				total, hasTotal := model.Totals["total_tokens"]
-				var tokens string
-				switch {
-				case hasTotal && unreported == 0:
-					tokens = fmt.Sprintf("%d tokens", total.Tokens)
-				case hasTotal:
-					tokens = fmt.Sprintf("%d tokens · %d %s unreported", total.Tokens, unreported, usageTurnNoun(unreported))
-				case unreported == 0:
-					tokens = "tokens unknown"
-				default:
-					tokens = fmt.Sprintf("%d %s unreported", unreported, usageTurnNoun(unreported))
+			title = tableCell(title, table.session, false, TruncatePlain)
+			coverage := fmt.Sprintf("%d sub · %d/%d",
+				session.SubagentCount,
+				session.Coverage.FullTurnReports,
+				session.Coverage.RecordedTurns)
+			if session.Coverage.UnfinishedTurns > 0 {
+				coverage += fmt.Sprintf(" +%d", session.Coverage.UnfinishedTurns)
+			}
+			// The title carries the suspended marker; when truncation cut it
+			// off, the coverage column keeps it visible.
+			if session.Suspended && table.coverage != nil &&
+				!strings.HasSuffix(strings.TrimRightFunc(title, unicode.IsSpace), "[suspended]") {
+				coverage += " · susp"
+			}
+			pushRow(tableLine(&table, tableRow{
+				name:      title,
+				nameStyle: chat.Title(false),
+				restStyle: chat.Style{},
+				profile:   session.Profile,
+				est:       dollars(session.CostUsdTicks, session.IsPartial()),
+				tokens:    sessionTokens(session),
+				coverage:  coverage,
+			}), &UsageRow{kind: usageRowSession, sessionID: session.SessionID})
+			for modelIndex, model := range session.Models {
+				branch := "  ├─ "
+				if modelIndex+1 == len(session.Models) {
+					branch = "  └─ "
 				}
-				detail := fmt.Sprintf("%s  %s", dollars(model.CostUsdTicks, unreported > 0), tokens)
-				name := truncateToCells(modelName(model.Model), max(inner.Dx()-(chat.RawLine(detail).Width()+6), 0), TruncatePlain)
-				modelID, hasModel := usageModel(model.Model)
-				pushRow(
-					chat.RawLine(fmt.Sprintf("    %s  %s", name, detail)),
-					&UsageRow{kind: usageRowModel, sessionID: session.SessionID, model: modelID, hasModel: hasModel},
-				)
+				name := "Unknown model"
+				if model.Model != nil {
+					name = *model.Model
+				}
+				tokens := "—"
+				if counter, ok := model.Totals["total_tokens"]; ok {
+					tokens = formatTokens(counter.Tokens)
+				}
+				unreported := ""
+				if model.UnreportedTurns > 0 {
+					unreported = fmt.Sprintf("%d unreported", model.UnreportedTurns)
+				}
+				key := UsageRow{kind: usageRowModel, sessionID: session.SessionID}
+				if model.Model != nil {
+					key.model, key.hasModel = *model.Model, true
+				}
+				pushRow(tableLine(&table, tableRow{
+					name:      branch + name,
+					nameStyle: chat.Muted(),
+					restStyle: chat.Style{},
+					profile:   "",
+					est:       dollars(model.CostUsdTicks, model.UnreportedTurns > 0),
+					tokens:    tokens,
+					coverage:  unreported,
+				}), &key)
 			}
-			coverage := &session.Coverage
-			unfinished := ""
-			if coverage.UnfinishedTurns > 0 {
-				unfinished = fmt.Sprintf(" · %d unfinished", coverage.UnfinishedTurns)
-			}
-			pushRow(
-				chat.StyledLine(fmt.Sprintf(
-					"    %d sub-agents · %d/%d turns reported%s",
-					session.SubagentCount,
-					coverage.FullTurnReports,
-					coverage.RecordedTurns,
-					unfinished,
-				), chat.Muted()),
-				&UsageRow{kind: usageRowCoverage, sessionID: session.SessionID},
-			)
-			pushRow(chat.Line{}, nil)
 		}
 		selected := -1
 		if dialog.selectedKey != nil {
@@ -1430,13 +1587,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			key := dialog.rowKeys[selected]
 			dialog.selectedKey = &key
 		}
-		chat.ChoiceListRenderWithRows(frame, rowsArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
-		if len(lines) == 0 {
-			frame.RenderWidget(
-				chat.NewParagraph(chat.RawText("No sessions match these filters.")).WithStyle(chat.Muted()),
-				rowsArea,
-			)
-		}
+		chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
 	}
 	for row := range shownHints {
 		hint := shownHints[len(shownHints)-1-row]
@@ -1671,12 +1822,4 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		columns,
 		shown > 0,
 	)
-}
-
-// usageTurnNoun is "turn" for one unreported turn and "turns" otherwise.
-func usageTurnNoun(count uint64) string {
-	if count == 1 {
-		return "turn"
-	}
-	return "turns"
 }

@@ -1428,7 +1428,10 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		mode.form.Focus(UsageControlRows)
 	}
 	usage.HandleKey(key(tea.KeyHome))
-	for range 16 {
+	// Down five times keeps the selection inside the rows list: one more
+	// Down past the last row moves focus to the action buttons, and End
+	// there would select an hour and reload the report.
+	for range 5 {
 		usage.HandleKey(key(tea.KeyDown))
 	}
 	appendDialogRender(&output, "Usage Dashboard All with sessions", 120, 36, drawn(usage, 120, 36))
