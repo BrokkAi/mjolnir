@@ -1289,6 +1289,7 @@ enum NativeRelocation {
     DshNativeLog,
     Antigravity,
     OpenCode,
+    Mcode,
     GrokSummary,
     KimiRegistry,
     KimiIndex,
@@ -1312,6 +1313,9 @@ fn native_artifact_relocation(harness: HarnessKind, path: &Path) -> Option<Nativ
         }
         HarnessKind::OpenCode if super::native_scan::is_sqlite_native_database(harness, path) => {
             Some(NativeRelocation::OpenCode)
+        }
+        HarnessKind::Mcode if super::native_scan::is_sqlite_native_database(harness, path) => {
+            Some(NativeRelocation::Mcode)
         }
         HarnessKind::Grok if is_grok_session_summary(path) => Some(NativeRelocation::GrokSummary),
         HarnessKind::Kimi if path == Path::new("workspaces.json") => {
@@ -1360,6 +1364,15 @@ pub(super) fn restored_native_artifact_bytes(
                 .with_context(|| {
                     format!(
                         "relocate OpenCode session {native_session_id} to {}",
+                        target_cwd.display()
+                    )
+                });
+        }
+        Some(NativeRelocation::Mcode) => {
+            return crate::native::mcode::relocate(data, native_session_id, target_cwd)
+                .with_context(|| {
+                    format!(
+                        "relocate MiniMax Code session {native_session_id} to {}",
                         target_cwd.display()
                     )
                 });
