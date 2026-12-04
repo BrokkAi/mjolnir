@@ -358,6 +358,117 @@ fn an_opencode_checkpoint_keeps_live_sessions_and_no_login_secret() {
     }
 }
 
+/// MiniMax Code 0.8.2 keeps a conversation's messages in a dated directory
+/// named by the encoded session ID, and its session record, which names that
+/// directory, in a shared SQLite database. A checkpoint keeps that session's
+/// directories and the database, the record still only in the write-ahead log
+/// included, and never another session's directories or the database's
+/// backups.
+// Hard-won: #1736: mcode sessions could not suspend because the checkpoint scanned none of mcode's storage.
+#[test]
+fn an_mcode_checkpoint_keeps_the_conversation_and_its_session_record() {
+    // An ID and the directory mcode 0.8.2 created for it.
+    const ID: &str = "mvs_35bce7a8a3e74b1e93e9d2c044e8375b";
+    const DIRECTORY: &str = "v2/sessions/2026/12/03/18-15-32-153-session_bXZzXzM1YmNlN2E4YTNlNzRiMWU5M2U5ZDJjMDQ0ZTgzNzVi";
+    const DATABASE: &str = "v2/sqlite/runtime-state.sqlite";
+    let temp = tempfile::tempdir().unwrap();
+    let (mut spec, _) = fixture(temp.path());
+    spec.session.harness_kind = HarnessKind::Mcode;
+    spec.session.native_session_id = ID.into();
+    let home = temp.path().join("minimax");
+    spec.harness_home = home.clone();
+    let files = [
+        format!("{DIRECTORY}/manifest.json"),
+        format!("{DIRECTORY}/messages.jsonl"),
+        format!("{DIRECTORY}/reports/tool-outputs/call.txt"),
+        format!("sessions/{ID}/permission.json"),
+        // Another session's files, the backup and the login stay behind.
+        "v2/sessions/2026/12/03/18-20-00-000-session_bXZzX290aGVy/messages.jsonl".into(),
+        "sessions/mvs_other/permission.json".into(),
+        "v2/sqlite/backups/runtime-state-before-v2-migration.sqlite".into(),
+        "config.yaml".into(),
+    ];
+    for file in &files {
+        let path = home.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"{}\n").unwrap();
+    }
+    fs::create_dir_all(home.join("v2/sqlite")).unwrap();
+    let live = rusqlite::Connection::open(home.join(DATABASE)).unwrap();
+    live.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA wal_autocheckpoint = 0;
+         CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY,
+             record_json TEXT NOT NULL, history_relative_dir TEXT);
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    live.execute(
+        "INSERT INTO local_runtime_sessions VALUES (?1, '{}', ?2)",
+        [ID, DIRECTORY.strip_prefix("v2/sessions/").unwrap()],
+    )
+    .unwrap();
+    assert!(
+        home.join("v2/sqlite/runtime-state.sqlite-wal")
+            .metadata()
+            .unwrap()
+            .len()
+            > 0
+    );
+
+    export_checkpoint(&spec).unwrap();
+    drop(live);
+
+    let archive = read_archive_verified(&spec.output_path).unwrap();
+    assert!(archive_holds_native_conversation(&archive.manifest));
+    let native = archive
+        .manifest
+        .payloads
+        .iter()
+        .filter_map(|descriptor| match &descriptor.role {
+            PayloadRole::NativeArtifact { relative_path } => Some(relative_path.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut expected = files[..4].iter().map(PathBuf::from).collect::<Vec<_>>();
+    expected.push(PathBuf::from(DATABASE));
+    expected.sort();
+    assert_eq!(native, expected);
+
+    let restored = temp.path().join("restored");
+    restore_checkpoint(
+        &CheckpointRestoreSpec {
+            report_root: None,
+            archive_path: spec.output_path.clone(),
+            workspace_root: spec.workspace_root.clone(),
+            relay_root: temp.path().join("restored-relay"),
+            harness_home: restored.clone(),
+            restore_repositories: false,
+            restore_native: true,
+            queue_policy: QueueRestorePolicy::Restore,
+            primary_repository_root: None,
+        },
+        &SystemGit,
+    )
+    .unwrap();
+
+    let database = rusqlite::Connection::open(restored.join(DATABASE)).unwrap();
+    let directory: String = database
+        .query_row(
+            "SELECT history_relative_dir FROM local_runtime_sessions WHERE session_id = ?1",
+            [ID],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        restored
+            .join("v2/sessions")
+            .join(directory)
+            .join("messages.jsonl")
+            .is_file()
+    );
+}
+
 /// The workspace record agy writes at `trajectory_metadata_blob.main`, as a
 /// protobuf: every workspace root nested in a repeated field 1 and again in a
 /// repeated field 7, around fields that relocation must leave as they are.
