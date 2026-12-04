@@ -339,10 +339,16 @@ func profileHealthProviderReset(diagnostic *core.TurnDiagnostic, now time.Time) 
 			return at, true
 		}
 	}
-	// Otherwise the provider's retry delay, when it gave a positive one.
-	if seconds := diagnostic.RetryAfterSeconds; seconds != nil && *seconds > 0 {
-		if unix := now.Unix(); *seconds <= uint64(math.MaxInt64-max(unix, 0)) {
-			return time.Unix(unix+int64(*seconds), int64(now.Nanosecond())), true
+	// Otherwise the provider's retry delay, when it gave a positive one
+	// that lands inside chrono's calendar.
+	if seconds := diagnostic.RetryAfterSeconds; seconds != nil && *seconds > 0 && *seconds <= math.MaxInt64 {
+		secs := int64(*seconds)
+		// chrono's TimeDelta::seconds panics beyond i64::MAX milliseconds.
+		if secs > math.MaxInt64/1000 {
+			panic("TimeDelta::seconds out of bounds")
+		}
+		if at, ok := core.ChronoCheckedAddSeconds(now, secs); ok {
+			return at, true
 		}
 	}
 	return time.Time{}, false

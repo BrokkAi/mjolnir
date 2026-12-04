@@ -499,6 +499,19 @@ func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t
 	if fractional.ProjectedExhaustionEpochSeconds == nil {
 		t.Fatal("no projected exhaustion")
 	}
+
+	// Antigravity forecasts include the pool name from
+	// ProfileQuota.WindowLabel.
+	agy := telemetrySampleReport("agy", uint64(observedAt), nil, &telemetryRemaining{20, schedulerI64(reset)})
+	agy.Harness = core.HarnessKindAntigravity
+	agy.Windows[0].ModelScope = schedulerText("gemini")
+	agyLoader := func(string, string, uint64) ([]client.ProfileQuota, error) { return []client.ProfileQuota{agy}, nil }
+	if err := telemetryStore.RefreshProjectionsWithLoader([]QuotaProjectionInput{{ProfileID: "agy", Identity: "acct-agy", Report: agy}}, observedAt, agyLoader); err != nil {
+		t.Fatal(err)
+	}
+	if label := telemetryStore.Snapshot().Projections[0].WindowLabel; label != "Week (Ge)" {
+		t.Fatalf("label = %q", label)
+	}
 }
 
 func TestDroppedPaidReservationDoesNotIncrementPaidSpillCounters(t *testing.T) {

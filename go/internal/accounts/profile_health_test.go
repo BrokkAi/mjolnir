@@ -360,4 +360,14 @@ func TestRateLimitIgnoresStoredQuotaWindows(t *testing.T) {
 	if until := healthUntil(t, health, "codex2", "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {
 		t.Fatalf("until %v", until)
 	}
+
+	// An out-of-range Retry-After exceeding chrono's calendar bounds must
+	// fall back to normal backoff without panicking under the shared lock.
+	hugeRetry := healthDiagnostic("429", nil, healthStatus(429))
+	huge := uint64(10_000_000_000_000)
+	hugeRetry.RetryAfterSeconds = &huge
+	health.Record("codex3", "sol", ProfileFaultRateLimited, &hugeRetry, now)
+	if until := healthUntil(t, health, "codex3", "sol", now); !until.Equal(now.Add(healthBaseBackoff)) {
+		t.Fatalf("huge retry until %v", until)
+	}
 }

@@ -1436,7 +1436,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 				refreshedAtEpochSeconds: report.RefreshedAtEpochSeconds,
 				projection: core.ProfileQuotaProjection{
 					ProfileID:                       profileID,
-					WindowLabel:                     window.Label,
+					WindowLabel:                     report.WindowLabel(window),
 					RemainingPercent:                remainingPercent,
 					ResetsAtEpochSeconds:            window.ResetsAtEpochSeconds,
 					ObservedPctPerHour:              observed,

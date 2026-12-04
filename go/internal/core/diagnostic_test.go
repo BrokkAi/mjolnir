@@ -133,6 +133,17 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 	if busy.IsOverload() || busy.IsRateLimit() {
 		t.Fatal("a request failure is neither an overload nor a rate limit")
 	}
+	// An explicit HTTP 429 or 5xx status wins even when categorized as
+	// `request`.
+	status = 429
+	busy.HTTPStatus = &status
+	if !busy.IsRateLimit() || busy.IsOverload() {
+		t.Fatal("a 429 is a rate limit")
+	}
+	status = 503
+	if !busy.IsOverload() || busy.IsRateLimit() {
+		t.Fatal("a 503 is an overload")
+	}
 }
 
 func diagnosticRecord(t *testing.T, category string, actions []string, title string) *SessionFailure {

@@ -279,8 +279,12 @@ func (d *TurnDiagnostic) IsUsageLimit() bool {
 // IsRateLimit reports a provider rate limit. Only apply to trusted
 // failed-turn diagnostics, never chat or tool text.
 func (d *TurnDiagnostic) IsRateLimit() bool {
+	// An explicit 429 wins even over a request or login category.
+	if d.HTTPStatus != nil && *d.HTTPStatus == 429 {
+		return true
+	}
 	if (d.Code != nil && (*d.Code == "request" || *d.Code == AuthFailureKind)) ||
-		(d.HTTPStatus != nil && *d.HTTPStatus < 500 && *d.HTTPStatus != 429) {
+		(d.HTTPStatus != nil && *d.HTTPStatus < 500) {
 		return false
 	}
 	if d.Code != nil {
@@ -290,10 +294,7 @@ func (d *TurnDiagnostic) IsRateLimit() bool {
 			return true
 		}
 	}
-	if d.HTTPStatus != nil && *d.HTTPStatus == 429 {
-		return true
-	}
-	if (d.HTTPStatus == nil || *d.HTTPStatus == 429) && !d.IsUsageLimit() {
+	if d.HTTPStatus == nil && !d.IsUsageLimit() {
 		message := asciiLowercase(d.Message)
 		for _, phrase := range []string{
 			"too many requests", "rate limit", "rate-limit", "ratelimit",
@@ -312,6 +313,14 @@ func (d *TurnDiagnostic) IsRateLimit() bool {
 // IsOverload reports a provider overload or service error. Only apply to
 // trusted failed-turn diagnostics, never chat or tool text.
 func (d *TurnDiagnostic) IsOverload() bool {
+	// An explicit overload status wins even over a request or login
+	// category.
+	if d.HTTPStatus != nil {
+		switch *d.HTTPStatus {
+		case 500, 502, 503, 504, 529:
+			return true
+		}
+	}
 	if (d.Code != nil && (*d.Code == "request" || *d.Code == AuthFailureKind)) ||
 		(d.HTTPStatus != nil && *d.HTTPStatus < 500) {
 		return false
@@ -319,12 +328,6 @@ func (d *TurnDiagnostic) IsOverload() bool {
 	if d.Code != nil {
 		switch *d.Code {
 		case "service", "overloaded", "overloaded_error", "capacity_exceeded", "server_overloaded":
-			return true
-		}
-	}
-	if d.HTTPStatus != nil {
-		switch *d.HTTPStatus {
-		case 500, 502, 503, 504, 529:
 			return true
 		}
 	}
