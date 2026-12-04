@@ -2063,9 +2063,16 @@ func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T
 	harnessTestCompleteFake(t, filepath.Join(baked, "harnesses/dsh"), core.HarnessKindDsh, pin.InstallID, pin.Entrypoint)
 	bakedEntry := filepath.Join(core.BakedHarnessInstallDir(baked, core.HarnessKindDsh), pin.Entrypoint)
 	ambient := filepath.Join(root, "bin/dsh-acp")
+	fixture, err := filepath.Abs(filepath.Join("testdata", "harness_install", "bridge-version.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fixture, ambient); err != nil {
+		t.Fatal(err)
+	}
 	policy := core.ExecutionPolicyConfiguredApprovals
 	command, args := core.FallbackLaunch(core.HarnessKindDsh, policy)
-	locateDsh := func(runtimePolicy core.HarnessRuntimePolicy) (Located, error) {
+	locateDsh := func(runtimePolicy core.HarnessRuntimePolicy, environment map[string]string) (Located, error) {
 		return Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, command, args, environment)
 	}
 	canonical := func(path string) string {
@@ -2077,13 +2084,8 @@ func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T
 		return resolved
 	}
 	for _, version := range []string{"0.3.0", "0.8.0", "0.8.2"} {
-		if err := os.WriteFile(ambient, []byte(fmt.Sprintf("#!/bin/sh\necho 'dsh-acp %s'\n", version)), 0o666); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(ambient, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		located, err := locateDsh(core.HarnessRuntimePolicyAmbient)
+		environment["MJ_TEST_BRIDGE_VERSION"] = "dsh-acp " + version
+		located, err := locateDsh(core.HarnessRuntimePolicyAmbient, environment)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2104,14 +2106,14 @@ func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T
 			t.Fatalf("%s: %s", version, home)
 		}
 	}
-	managed, err := locateDsh(core.HarnessRuntimePolicyManaged)
+	managed, err := locateDsh(core.HarnessRuntimePolicyManaged, environment)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if managed.Command != bakedEntry {
 		t.Fatal(managed.Command)
 	}
-	image, err := locateDsh(core.HarnessRuntimePolicyImage)
+	image, err := locateDsh(core.HarnessRuntimePolicyImage, environment)
 	if err != nil {
 		t.Fatal(err)
 	}
