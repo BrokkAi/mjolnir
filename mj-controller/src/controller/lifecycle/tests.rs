@@ -3683,6 +3683,37 @@ fn suspend_without_checkpoint_refuses_corrupt_archive_without_confirm_no_checkpo
     assert!(controller.state.sessions[session_id].target.is_some());
 }
 
+#[test]
+fn suspend_without_checkpoint_requires_confirmation_for_corrupt_mirror() {
+    if !in_isolated_store("suspend_without_checkpoint_requires_confirmation_for_corrupt_mirror") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let session_id = "corrupt-mirror-refusal";
+    let mut session = checkpoint_test_session(session_id);
+    session.state = SessionState::Running;
+    let mut controller = Controller {
+        config: Config::default(),
+        state: State {
+            sessions: [(session_id.into(), session)].into_iter().collect(),
+            ..State::default()
+        },
+    };
+    persist_controller_fixture(&mut controller);
+    crate::database::publish_generation(session_id, 1, 0, "one", "{}").unwrap();
+    crate::controller::test_support::worker_test_scope(session_id, || {
+        let owner = crate::worker_lifecycle::require(session_id).unwrap();
+        let guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
+        let err = controller
+            .ensure_without_checkpoint_allowed(session_id, false, &ProcessExecutor, &guard)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("No verified checkpoint exists"));
+        controller
+            .ensure_without_checkpoint_allowed(session_id, true, &ProcessExecutor, &guard)
+            .unwrap();
+    });
+}
+
 #[tokio::test]
 #[cfg_attr(
     windows,

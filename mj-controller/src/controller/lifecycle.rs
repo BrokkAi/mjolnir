@@ -974,11 +974,14 @@ impl Controller {
         consent.validate()?;
         if consent.without_checkpoint {
             return crate::worker_lifecycle::run_admitted(admission, session_id, async {
-                self.verify_existing_checkpoint_for_without_checkpoint(
-                    session_id,
-                    consent.confirm_no_checkpoint,
-                    executor,
-                )?;
+                {
+                    let _sync_exclusion = manager.hold_live_sync(session_id).await?;
+                    self.verify_existing_checkpoint_for_without_checkpoint(
+                        session_id,
+                        consent.confirm_no_checkpoint,
+                        executor,
+                    )?;
+                }
                 if let Some(before_close) = before_close
                     && let Err(error) = before_close.await
                 {
@@ -991,6 +994,7 @@ impl Controller {
                     tracing::warn!(session_id, warning, "suspend without checkpoint warning");
                     executor.notify_notice(&warning);
                 }
+                let _sync_exclusion = manager.hold_live_sync(session_id).await?;
                 let outcome = self.suspend_without_checkpoint_with(
                     session_id,
                     consent.confirm_no_checkpoint,
@@ -2211,11 +2215,14 @@ impl Controller {
         consent.validate()?;
         if consent.without_checkpoint {
             return crate::worker_lifecycle::run_admitted(admission, session_id, async {
-                self.verify_existing_checkpoint_for_without_checkpoint(
-                    session_id,
-                    consent.confirm_no_checkpoint,
-                    executor,
-                )?;
+                {
+                    let _sync_exclusion = manager.hold_live_sync(session_id).await?;
+                    self.verify_existing_checkpoint_for_without_checkpoint(
+                        session_id,
+                        consent.confirm_no_checkpoint,
+                        executor,
+                    )?;
+                }
                 if let Some(before_close) = before_close
                     && let Err(error) = before_close.await
                 {
@@ -2228,6 +2235,7 @@ impl Controller {
                     tracing::warn!(session_id, warning, "suspend without checkpoint warning");
                     executor.notify_notice(&warning);
                 }
+                let _sync_exclusion = manager.hold_live_sync(session_id).await?;
                 let outcome = self.suspend_without_checkpoint_with(
                     session_id,
                     consent.confirm_no_checkpoint,
@@ -2727,11 +2735,14 @@ impl Controller {
         confirm_no_checkpoint: bool,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<SuspendWithoutCheckpointOutcome> {
+        let owner = crate::worker_lifecycle::require(session_id)?;
+        let guard = hold_live_sync_on_blocking_thread(&owner)?;
         self.stop_without_checkpoint(
             session_id,
             confirm_no_checkpoint,
             executor,
             SuspendSettlement::Suspend,
+            &guard,
         )
     }
 
@@ -2741,6 +2752,7 @@ impl Controller {
         confirm_no_checkpoint: bool,
         executor: &(impl CommandExecutor + Sync),
         settlement: SuspendSettlement,
+        _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<SuspendWithoutCheckpointOutcome> {
         self.suspend_without_checkpoint_with(
             session_id,
@@ -2755,6 +2767,7 @@ impl Controller {
         session_id: &str,
         confirm_no_checkpoint: bool,
         executor: &(impl CommandExecutor + Sync),
+        _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<()> {
         self.verify_existing_checkpoint_for_without_checkpoint(
             session_id,
@@ -2782,16 +2795,53 @@ impl Controller {
             session.state.is_active(),
             "session {session_id} is already inactive"
         );
-        let (verified_checkpoint, clone_prerequisite) = match session.checkpoint.as_deref() {
-            Some(checkpoint) => {
+        let source = match super::resume::select_restore_source(session, &self.config) {
+            Ok(source) => source,
+            Err(error) => {
+                // A malformed mirror can prevent the selector comparing it with an archive.
+                // Keep database and configuration errors visible.
+                let mirror = crate::database::load_published_generation(session_id)?;
+                if mirror.as_ref().is_some_and(|mirror| {
+                    serde_json::from_str::<mj_checkpoint::mirror::Manifest>(&mirror.manifest_json)
+                        .is_err()
+                }) {
+                    tracing::warn!(session_id, %error, "existing mirror cannot be selected during suspend --without-checkpoint");
+                    super::resume::RestoreSource::None
+                } else {
+                    return Err(error);
+                }
+            }
+        };
+        let mut has_verified_source = false;
+        let (verified_checkpoint, clone_prerequisite) = match source {
+            super::resume::RestoreSource::Mirror(mirror) => {
+                let verified = (|| -> Result<()> {
+                    let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
+                    let manifest: mj_checkpoint::mirror::Manifest =
+                        serde_json::from_str(&mirror.manifest_json)?;
+                    let session_dir = mj_core::config::DataLayout::current()
+                        .session_mirror_build_dir(session_id, "");
+                    mj_checkpoint::mirror::validate_published_files(&session_dir, &manifest)
+                })();
+                has_verified_source = verified.is_ok();
+                if let Err(error) = verified {
+                    tracing::warn!(session_id, %error, "existing mirror failed verification during suspend --without-checkpoint");
+                }
+                (
+                    session.checkpoint.as_deref().cloned(),
+                    super::worktree::CloneRetirementPrerequisite::None,
+                )
+            }
+            super::resume::RestoreSource::LegacyArchive(checkpoint) => {
                 let verified = {
                     let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-                    verify_installed_checkpoint_gate(session_id, checkpoint).is_ok()
+                    verify_installed_checkpoint_gate(session_id, &checkpoint).is_ok()
                 };
                 if verified {
+                    has_verified_source = true;
                     let prereq =
-                        super::worktree::clone_retirement_prerequisite_for_checkpoint(checkpoint);
-                    (Some(checkpoint.clone()), prereq)
+                        super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint);
+                    (Some(checkpoint), prereq)
                 } else {
                     tracing::warn!(
                         session_id,
@@ -2800,9 +2850,11 @@ impl Controller {
                     (None, super::worktree::CloneRetirementPrerequisite::None)
                 }
             }
-            None => (None, super::worktree::CloneRetirementPrerequisite::None),
+            super::resume::RestoreSource::None => {
+                (None, super::worktree::CloneRetirementPrerequisite::None)
+            }
         };
-        if verified_checkpoint.is_none() && !confirm_no_checkpoint {
+        if !has_verified_source && !confirm_no_checkpoint {
             return Err(mj_core::refusal::Refusal::precondition(
                 "No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
             )
@@ -3082,10 +3134,20 @@ impl Controller {
                     targets::quiesce_plan(&backend, session_id)?.is_some(),
                     "session {session_id} retained a non-Podman target after stopping"
                 );
-                let clone_prerequisite = previous.checkpoint.as_deref().map_or(
-                    super::worktree::CloneRetirementPrerequisite::None,
-                    super::worktree::clone_retirement_prerequisite_for_checkpoint,
-                );
+                let owner = crate::worker_lifecycle::require(session_id)?;
+                let _sync_exclusion = hold_live_sync_on_blocking_thread(&owner)?;
+                let clone_prerequisite =
+                    match super::resume::select_restore_source(&previous, &self.config)? {
+                        super::resume::RestoreSource::LegacyArchive(checkpoint) => {
+                            super::worktree::clone_retirement_prerequisite_for_checkpoint(
+                                &checkpoint,
+                            )
+                        }
+                        super::resume::RestoreSource::Mirror(_)
+                        | super::resume::RestoreSource::None => {
+                            super::worktree::CloneRetirementPrerequisite::None
+                        }
+                    };
                 ensure!(
                     self.state.owns_environment(session_id) == Some(true),
                     "only an environment owner can retire a deferred target"
