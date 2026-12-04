@@ -7253,10 +7253,18 @@ while True:
             std::future::pending::<()>().await;
         }
     });
-    let task = task_rx.await.unwrap();
-    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
-        .await
-        .unwrap();
+    let mut task = task_rx.await.unwrap();
+    let mut started = mj_core::runtime::spawn_blocking(move || started_rx.recv());
+    tokio::select! {
+        result = &mut task => {
+            // If sync fails before reaching the hook, drop its sender so the
+            // blocking receiver can exit instead of hanging the test process.
+            crate::session_manager::live_sync_run::PUBLISH_HOOK.lock().unwrap().take();
+            started.await.unwrap().unwrap_err();
+            panic!("live sync ended before publication: {result:?}");
+        }
+        result = &mut started => result.unwrap().unwrap(),
+    }
     actor.abort();
     assert!(actor.await.unwrap_err().is_cancelled());
     assert!(slot.start_turn().is_none());
@@ -7986,7 +7994,8 @@ for line in sys.stdin:
         else:
             assert repos == []
             git = [{'id':'','capture':{'type':'borrowed'}}]
-        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':[],'worker_fields_ordinal':1,'git':git}}
+        files = [] if failed else [{'path':'git/metadata.json','sync_type':'whole_file','inode':None,'delta':{'type':'unchanged'}}]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':files,'worker_fields_ordinal':1,'git':git}}
     elif method == 'release_sync':
         payload = {'type':'sync_released'}
     else:

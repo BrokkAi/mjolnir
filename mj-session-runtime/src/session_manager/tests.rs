@@ -6610,3 +6610,73 @@ async fn final_live_sync_waiter_fails_when_actor_drops() {
     drop(actor);
     assert!(response.await.is_err());
 }
+
+#[tokio::test]
+#[cfg(unix)]
+async fn final_live_sync_pending_waiter_fails_when_workspace_missing() {
+    const CHILD: &str = "MJ_TEST_FINAL_SYNC_MISSING_WORKSPACE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "final_live_sync_pending_waiter_fails_when_workspace_missing",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.target = Some(Box::new(recovery_source_target()));
+    crate::database::save_session(&record).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let target = RelaySessionTarget {
+        session_id: LEASED_RELAY_SESSION.into(),
+        spec: CommandSpec::new("sh", ["-c", "exit 1"]),
+        worker_recovery: Some(WorkerRecoveryPlan {
+            source_target: recovery_source_target(),
+            target: None,
+            workspace: Some(WorkerWorkspace {
+                target: mj_core::state::ManagedWorktreeTarget::Local,
+                directory: directory.path().join("missing"),
+            }),
+            exit_record: None,
+            liveness_probe: CommandSpec::new("printf", ["dead\n"]).into(),
+            binary_refresh: None,
+            launch_refresh: None,
+            restart: CommandPlan {
+                description: "unused".into(),
+                commands: vec![],
+            }
+            .into(),
+        }),
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (_releases, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, _views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    let (reply, response) = oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "test",
+            reply,
+        })
+        .await
+        .unwrap();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    let error = tokio::time::timeout(Duration::from_secs(15), response)
+        .await
+        .expect("pending final waiter must finish")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the session's target is missing"),
+        "{error:#}"
+    );
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}

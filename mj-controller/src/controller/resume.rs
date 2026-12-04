@@ -2933,6 +2933,12 @@ impl Controller {
         } else {
             None
         };
+        // The sync slot remains held and no destination worker exists yet.
+        // Pending re-offers are safe if resume fails: workers dedupe keys.
+        if let Some((mailbox, fields_ordinal)) = &mirror_mailbox {
+            crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *fields_ordinal)?;
+        }
+
         let record = self.state.sessions.get_mut(session_id).unwrap();
         if record.container_workspace.is_none() && moving_into_first_container {
             record.container_workspace = Some(targets::new_container_workspace(session_id)?);
@@ -2999,11 +3005,6 @@ impl Controller {
             selected_container_size.as_ref().map(|(host, size)| (host.as_str(), *size)),
             &requests,
         )?;
-        if let Some((mailbox, fields_ordinal)) = &mirror_mailbox {
-            // The sync slot remains held and no destination worker exists yet:
-            // re-offered events therefore cannot race installation of the seed.
-            crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *fields_ordinal)?;
-        }
         on_accepted();
         if let Some((host, size)) = selected_container_size.as_ref() {
             self.state.remember_container_size(host, *size);

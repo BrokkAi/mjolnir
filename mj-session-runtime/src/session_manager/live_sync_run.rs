@@ -207,7 +207,7 @@ async fn run_live_sync_inner(
     };
     let RelayResponsePayload::SyncPrepared {
         prepare_id,
-        files,
+        mut files,
         worker_fields_ordinal,
         mut git,
     } = response
@@ -220,6 +220,7 @@ async fn run_live_sync_inner(
     // upgrade must not fail every sync of a plain-directory session.
     if expected_ids.is_empty() && git.len() == 1 && git[0].id.is_empty() {
         git.clear();
+        files.retain(|file| !file.path.starts_with("git/"));
     }
     ensure!(
         git.iter()

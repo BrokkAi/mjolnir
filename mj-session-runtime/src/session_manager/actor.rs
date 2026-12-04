@@ -1380,20 +1380,29 @@ async fn run_session_actor_inner(
                                     // a fresh failure count, bypassing reconnect backoff.
                                     schedule.after(reconnect_delay(failures));
                                 }
-                                Ok(WorkerRecoveryOutcome::TargetMissing) => {
-                                    let snapshot = view_tx.borrow().snapshot.clone();
-                                    publish_view(&target.session_id, ManagedSessionView {
-                                        attention: Default::default(),
-                                        snapshot,
-                                        connected: false,
-                                        connection_generation: 0,
-                                        error: Some(ViewError::TargetMissing(
+                                Ok(
+                                    outcome @ (WorkerRecoveryOutcome::TargetMissing
+                                    | WorkerRecoveryOutcome::WorkspaceMissing(_)),
+                                ) => {
+                                    let detail = match outcome {
+                                        WorkerRecoveryOutcome::TargetMissing => {
                                             "the managed Podman session container no longer exists"
-                                                .into(),
-                                        )),
-                                    }, &view_tx, &updates);
-                                }
-                                Ok(WorkerRecoveryOutcome::WorkspaceMissing(directory)) => {
+                                                .to_owned()
+                                        }
+                                        WorkerRecoveryOutcome::WorkspaceMissing(directory) => {
+                                            format!(
+                                                "the worker working directory {} is missing; resume this session from its recovery archive to restore it",
+                                                directory.display(),
+                                            )
+                                        }
+                                        _ => unreachable!(),
+                                    };
+                                    for reply in final_pending.drain(..) {
+                                        let _ = reply.send(Err(anyhow::anyhow!(
+                                            "the session's target is missing; {detail}"
+                                        )));
+                                    }
+                                    live_pending = None;
                                     let snapshot = view_tx.borrow().snapshot.clone();
                                     publish_view(
                                         &target.session_id,
@@ -1402,10 +1411,7 @@ async fn run_session_actor_inner(
                                             snapshot,
                                             connected: false,
                                             connection_generation: 0,
-                                            error: Some(ViewError::TargetMissing(format!(
-                                                "the worker working directory {} is missing; resume this session from its recovery archive to restore it",
-                                                directory.display(),
-                                            ))),
+                                            error: Some(ViewError::TargetMissing(detail)),
                                         },
                                         &view_tx,
                                         &updates,

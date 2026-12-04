@@ -253,6 +253,11 @@ impl Controller {
                 ))));
             }
 
+            // Pending re-offers are safe if the restore later fails: workers dedupe keys.
+            if let Some((mailbox, ordinal)) = &mirror_mailbox {
+                crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *ordinal)?;
+            }
+
             // One record transition, and the crash boundary of the whole swap:
             // before it, recovery finishes the interrupted close; after it,
             // recovery stops the partial worker and records a retryable error. The
@@ -292,9 +297,6 @@ impl Controller {
                 record.last_error = None;
             }
             crate::database::save_resumed_session(&self.state.sessions[session_id], None)?;
-            if let Some((mailbox, ordinal)) = &mirror_mailbox {
-                crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *ordinal)?;
-            }
 
             let result = async {
                 // A cross-harness swap has no provisioning to overlap with, so the
