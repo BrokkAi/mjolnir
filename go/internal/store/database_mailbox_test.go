@@ -139,15 +139,27 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	for _, key := range []string{"pending-in-seed", "delivered-in-seed", "after-seed", "failed"} {
+	for _, key := range []string{
+		"pending-in-seed",
+		"delivered-in-seed",
+		"after-seed",
+		"aged-out-before-seed",
+		"legacy-null-ordinal",
+		"discarded",
+		"failed",
+	} {
 		mailboxTestEnqueue(t, connection, record.ID, key)
 		if err := markMailboxEventAcceptedWith(connection, key, "receipt", 42); err != nil {
 			t.Fatal(err)
 		}
 	}
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure='terminal' WHERE event_key='failed'")
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=10 WHERE event_key='aged-out-before-seed'")
+	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=NULL WHERE event_key='legacy-null-ordinal'")
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES (?1,'discarded',1,?2)",
+		record.ID, MailboxClearedReason)
 	retained := map[string]struct{}{"pending-in-seed": {}, "delivered-in-seed": {}}
-	if err := reofferMirrorMailboxEventsWith(connection, record.ID, retained); err != nil {
+	if err := reofferMirrorMailboxEventsWith(connection, record.ID, retained, 20); err != nil {
 		t.Fatal(err)
 	}
 	for _, expected := range []struct {
@@ -157,6 +169,8 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		{"pending-in-seed", true},
 		{"delivered-in-seed", true},
 		{"after-seed", false},
+		{"aged-out-before-seed", true},
+		{"discarded", true},
 		{"failed", true},
 	} {
 		var acceptedAt, commandID *string
@@ -174,6 +188,18 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 		if (ordinal != nil) != expected.accepted {
 			t.Fatalf("%s: accepted_ordinal set = %v, want %v", expected.key, ordinal != nil, expected.accepted)
 		}
+	}
+	var legacyAccepted *string
+	var legacyOrdinal *int64
+	if err := connection.QueryRow("SELECT accepted_at, accepted_ordinal FROM mailbox_outbox WHERE event_key='legacy-null-ordinal'").
+		Scan(&legacyAccepted, &legacyOrdinal); err != nil {
+		t.Fatal(err)
+	}
+	if legacyAccepted == nil {
+		t.Fatal("a receipt from before mirrors was re-offered")
+	}
+	if legacyOrdinal != nil {
+		t.Fatalf("the legacy receipt gained an ordinal %d", *legacyOrdinal)
 	}
 	if err := markMailboxEventAcceptedWith(connection, "after-seed", "new-receipt", 43); err != nil {
 		t.Fatal(err)

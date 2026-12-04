@@ -1,4 +1,4 @@
-// Port of mj-worker/src/worker_runtime/claude_mcp/cron.rs.
+// Port of mj-worker/src/worker_runtime/util_mcp/cron.rs.
 
 //go:build unix
 
@@ -15,23 +15,23 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
-// claudeMCPCronParse checks a strict five-field local-time cron expression
+// utilMCPCronParse checks a strict five-field local-time cron expression
 // (croner with seconds and years disallowed).
-func claudeMCPCronParse(expression string) (*cronPattern, error) {
+func utilMCPCronParse(expression string) (*cronPattern, error) {
 	if len(strings.Fields(expression)) != 5 {
 		return nil, errors.New("cron requires five fields")
 	}
 	return cronParse(expression)
 }
 
-// claudeMCPCronNext is croner's `find_next_occurrence(&Local::now(), false)`
+// utilMCPCronNext is croner's `find_next_occurrence(&Local::now(), false)`
 // with now = after.
-func claudeMCPCronNext(schedule *cronPattern, after time.Time) (time.Time, error) {
+func utilMCPCronNext(schedule *cronPattern, after time.Time) (time.Time, error) {
 	return schedule.findNextOccurrence(after, false, time.Local)
 }
 
-// claudeMCPJob is one session-scoped cron job; task stops its timer.
-type claudeMCPJob struct {
+// utilMCPJob is one session-scoped cron job; task stops its timer.
+type utilMCPJob struct {
 	ID           string
 	Cron         string
 	Prompt       string
@@ -41,8 +41,8 @@ type claudeMCPJob struct {
 	task         context.CancelFunc
 }
 
-// claudeMCPFormatLocalRFC3339 is chrono's `DateTime<Local>::to_rfc3339`.
-func claudeMCPFormatLocalRFC3339(t time.Time) string {
+// utilMCPFormatLocalRFC3339 is chrono's `DateTime<Local>::to_rfc3339`.
+func utilMCPFormatLocalRFC3339(t time.Time) string {
 	t = t.In(time.Local)
 	nanos := t.Nanosecond()
 	layout := "2006-01-02T15:04:05"
@@ -58,7 +58,7 @@ func claudeMCPFormatLocalRFC3339(t time.Time) string {
 	return t.Format(layout + "-07:00")
 }
 
-func (j *claudeMCPJob) view() any {
+func (j *utilMCPJob) view() any {
 	var expires any
 	if j.ExpiresAtMs != nil {
 		expires = *j.ExpiresAtMs
@@ -70,26 +70,26 @@ func (j *claudeMCPJob) view() any {
 		{Key: "recurring", Value: j.Recurring},
 		{Key: "next_fire_at_ms", Value: j.NextFireAtMs},
 		{Key: "expires_at_ms", Value: expires},
-		{Key: "next_fire_at_local", Value: claudeMCPFormatLocalRFC3339(time.UnixMilli(j.NextFireAtMs))},
+		{Key: "next_fire_at_local", Value: utilMCPFormatLocalRFC3339(time.UnixMilli(j.NextFireAtMs))},
 	}
 }
 
-// claudeMCPSortedJobs is the jobs in id order (Rust's BTreeMap values).
-func claudeMCPSortedJobs(jobs map[string]*claudeMCPJob) []*claudeMCPJob {
+// utilMCPSortedJobs is the jobs in id order (Rust's BTreeMap values).
+func utilMCPSortedJobs(jobs map[string]*utilMCPJob) []*utilMCPJob {
 	ids := make([]string, 0, len(jobs))
 	for id := range jobs {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	sorted := make([]*claudeMCPJob, 0, len(ids))
+	sorted := make([]*utilMCPJob, 0, len(ids))
 	for _, id := range ids {
 		sorted = append(sorted, jobs[id])
 	}
 	return sorted
 }
 
-// claudeMCPCronArm starts the timer of job id and returns what stops it.
-func claudeMCPCronArm(s *claudeMCPService, id string) context.CancelFunc {
+// utilMCPCronArm starts the timer of job id and returns what stops it.
+func utilMCPCronArm(s *utilMCPService, id string) context.CancelFunc {
 	ctx, cancel := context.WithCancel(s.ctx)
 	go func() {
 		defer cancel()
@@ -127,12 +127,12 @@ func claudeMCPCronArm(s *claudeMCPService, id string) context.CancelFunc {
 				}
 				expired := job.ExpiresAtMs != nil && now >= *job.ExpiresAtMs
 				if !expired && !s.deliverWakeWithKey(fmt.Sprintf("claude-cron-%s-%d", job.ID, job.NextFireAtMs),
-					fmt.Sprintf("[mj-claude cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt)) {
+					fmt.Sprintf("[mj-util cron %s (%s)]\n%s", job.ID, job.Cron, job.Prompt)) {
 					return false, true
 				}
 				if !expired && job.Recurring {
-					if schedule, err := claudeMCPCronParse(job.Cron); err == nil {
-						if next, err := claudeMCPCronNext(schedule, time.Now()); err == nil {
+					if schedule, err := utilMCPCronParse(job.Cron); err == nil {
+						if next, err := utilMCPCronNext(schedule, time.Now()); err == nil {
 							job.NextFireAtMs = next.UnixMilli()
 							return false, false
 						}
@@ -158,28 +158,28 @@ func claudeMCPCronArm(s *claudeMCPService, id string) context.CancelFunc {
 	return cancel
 }
 
-func claudeMCPCronCreate(s *claudeMCPService, arguments any) (any, error) {
-	cron, err := claudeMCPRequired(arguments, "cron")
+func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
+	cron, err := utilMCPRequired(arguments, "cron")
 	if err != nil {
 		return nil, err
 	}
-	prompt, err := claudeMCPRequired(arguments, "prompt")
+	prompt, err := utilMCPRequired(arguments, "prompt")
 	if err != nil {
 		return nil, err
 	}
-	schedule, err := claudeMCPCronParse(cron)
+	schedule, err := utilMCPCronParse(cron)
 	if err != nil {
 		return nil, err
 	}
-	recurring, ok := claudeMCPBool(arguments, "recurring")
+	recurring, ok := utilMCPBool(arguments, "recurring")
 	if !ok {
 		recurring = true
 	}
-	next, err := claudeMCPCronNext(schedule, time.Now())
+	next, err := utilMCPCronNext(schedule, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	id := claudeMCPID()
+	id := utilMCPID()
 	// The map lock publishes the job and its task together before the task
 	// can read it.
 	s.jobsMu.Lock()
@@ -189,26 +189,26 @@ func claudeMCPCronCreate(s *claudeMCPService, arguments any) (any, error) {
 		at := time.Now().UnixMilli() + 7*86_400_000
 		expires = &at
 	}
-	job := &claudeMCPJob{
+	job := &utilMCPJob{
 		ID: id, Cron: cron, Prompt: prompt, Recurring: recurring,
 		NextFireAtMs: next.UnixMilli(), ExpiresAtMs: expires,
-		task: claudeMCPCronArm(s, id),
+		task: utilMCPCronArm(s, id),
 	}
 	s.jobs[id] = job
 	return job.view(), nil
 }
 
-func claudeMCPCronList(s *claudeMCPService) any {
+func utilMCPCronList(s *utilMCPService) any {
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
 	views := []any{}
-	for _, job := range claudeMCPSortedJobs(s.jobs) {
+	for _, job := range utilMCPSortedJobs(s.jobs) {
 		views = append(views, job.view())
 	}
 	return jsonvalue.Object{{Key: "jobs", Value: views}}
 }
 
-func claudeMCPCronDelete(s *claudeMCPService, id string) (any, error) {
+func utilMCPCronDelete(s *utilMCPService, id string) (any, error) {
 	s.jobsMu.Lock()
 	job, ok := s.jobs[id]
 	delete(s.jobs, id)

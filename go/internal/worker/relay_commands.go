@@ -349,7 +349,7 @@ func (r *DurableRelay) returnBoundarySteerAfterTurnEnd(activePromptID string) er
 		return nil
 	}
 	steering := r.snapshot.Steering
-	if steering == nil || steering.ActivePromptID != activePromptID || steering.Status != core.SteeringStatusPending {
+	if steering == nil || steering.ActivePromptID != activePromptID || !steering.IsSettling() {
 		return nil
 	}
 	operation := *steering
@@ -492,7 +492,7 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 		case r.turnCancellationPending() || r.snapshot.CancellingHarnessTurn != nil:
 			controls.Status = core.TurnControlStatusPending
 			controls.Message = message("Interrupting…")
-		case r.snapshot.Steering != nil && r.snapshot.Steering.Status == core.SteeringStatusUnconfirmed:
+		case r.uncertainHeldPrompt() != "":
 			controls.Status = core.TurnControlStatusUnconfirmed
 			controls.Message = message("Delivery unconfirmed")
 		}
@@ -500,7 +500,7 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 	}
 	controls.Interrupt = interrupt
 	if steering := r.snapshot.Steering; steering != nil && steering.HoldsQueue() {
-		if steering.Status == core.SteeringStatusUnconfirmed {
+		if _, uncertain := steering.UncertainHeldPrompt(); uncertain {
 			controls.Status = core.TurnControlStatusUnconfirmed
 			controls.Message = message("Delivery unconfirmed")
 		} else {
@@ -578,6 +578,16 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 	return controls
 }
 
+// uncertainHeldPrompt is the queued prompt an Unconfirmed steer holds, or
+// "" when no steer is uncertain.
+func (r *DurableRelay) uncertainHeldPrompt() string {
+	if r.snapshot.Steering == nil {
+		return ""
+	}
+	prompt, _ := r.snapshot.Steering.UncertainHeldPrompt()
+	return prompt
+}
+
 // validateTurnControl returns the refusal text as an error (Rust's
 // Result<(), String>).
 func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
@@ -593,7 +603,7 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 			return errors.New(core.PublicRefusalQuestionInactive)
 		}
 	case core.RelayCommandBeginCheckpoint:
-		if holdsQueue {
+		if !command.PreservesUncertainSteering && r.uncertainHeldPrompt() != "" {
 			return errors.New(core.PublicRefusalUncertainSteering)
 		}
 	case core.RelayCommandCancelTurnTarget:
@@ -631,7 +641,7 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 		if steering == nil || steering.CommandID != command.SteeringID {
 			return errors.New(core.PublicRefusalSteeringChanged)
 		}
-		if steering.Status != core.SteeringStatusUnconfirmed || r.snapshot.ActivePrompt != nil {
+		if _, uncertain := steering.UncertainHeldPrompt(); !uncertain || r.snapshot.ActivePrompt != nil {
 			return errors.New(core.PublicRefusalWaitOriginalTurn)
 		}
 	case core.RelayCommandRemoveQueuedPrompt:
@@ -1827,12 +1837,16 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
 		return nil, err
 	}
-	if r.snapshot.Steering != nil && r.snapshot.Steering.HoldsQueue() {
-		for {
-			barrierID, _, ok := r.nextQueuedCheckpoint()
-			if !ok {
-				break
+	if r.uncertainHeldPrompt() != "" {
+		var incompatible []string
+		for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
+			dispatch := r.snapshot.Dispatches[commandID]
+			if checkpoint, ok := dispatch.Command.(core.RelayCommandBeginCheckpoint); ok &&
+				dispatch.State == core.RelayDispatchStateQueued && !checkpoint.PreservesUncertainSteering {
+				incompatible = append(incompatible, commandID)
 			}
+		}
+		for _, barrierID := range incompatible {
 			if _, err := r.RecordCommandRejected(barrierID, core.OutcomeReasonAdmissionRejected,
 				core.PublicRefusalUncertainSteering); err != nil {
 				return nil, err
@@ -1852,7 +1866,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 				// Checkpoint admission and command promotion use the same
 				// relay-owned turn-boundary predicate.
 			} else if !r.effectfulCommandInProgress() &&
-				!(r.snapshot.Steering != nil && r.snapshot.Steering.HoldsQueue()) &&
+				!(r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling()) &&
 				!r.turnInProgress() {
 				if _, err := r.appendRelayEvent(&barrierID, core.RelayObservationCommandStarted{
 					CommandID:   barrierID,
@@ -2149,6 +2163,18 @@ func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
 	for _, entry := range commands {
 		id := entry.id
 		command := r.snapshot.Dispatches[id].Command
+		if _, checkpoint := command.(core.RelayCommandBeginCheckpoint); checkpoint &&
+			r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling() {
+			continue
+		}
+		if checkpoint, ok := command.(core.RelayCommandBeginCheckpoint); ok && !checkpoint.PreservesUncertainSteering &&
+			r.uncertainHeldPrompt() != "" {
+			if _, err := r.RecordCommandRejected(id, core.OutcomeReasonAdmissionRejected,
+				core.PublicRefusalUncertainSteering); err != nil {
+				return err
+			}
+			continue
+		}
 		// Close is sealed by acceptance but executes only after the controller
 		// releases its verified barrier, just like the ordinary coordinator.
 		if r.snapshot.CheckpointBarrier != nil {
@@ -2911,6 +2937,14 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 	return "", false
 }
 
+// recoveryCommandID is the command ID of the restart recovery entry, if any.
+func recoveryCommandID(recovery *core.QueuedRelayPrompt) *string {
+	if recovery == nil {
+		return nil
+	}
+	return &recovery.CommandID
+}
+
 // promoteNextQueuedCommand starts the head of the durable command queue once
 // the relay is idle. Entries run one at a time; restart recovery precedes
 // previously queued input. It returns the ordinal of the promotion it
@@ -2926,7 +2960,6 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		queued := r.snapshot.QueuedPrompts[index]
 		recovery = &queued
 	}
-	holdsQueue := r.snapshot.Steering != nil && r.snapshot.Steering.HoldsQueue()
 	// Keep turn-starting entries and configuration queue entries in this
 	// durable FIFO during a live turn. Claude's adapter queues mid-cycle
 	// prompts internally and cancel may discard them; ACP rejects
@@ -2939,7 +2972,7 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		r.turnCancellationPending() ||
 		// Uncertain steering still holds its input, but must not block
 		// recovery of the interrupted turn. We never redeliver that input.
-		(recovery == nil && holdsQueue) ||
+		!core.SteeringOperationAllowsQueuedCommand(r.snapshot.Steering, recoveryCommandID(recovery)) ||
 		r.configurationDispatchInProgress() ||
 		r.snapshot.CheckpointBarrier != nil ||
 		r.snapshot.Execution == core.RelayExecutionStateClosing ||
@@ -3088,7 +3121,7 @@ func (r *DurableRelay) pendingHookSteering(hookEvent string) (core.MailboxHookSt
 		return core.MailboxHookSteering{}, "", false
 	}
 	operation := r.snapshot.Steering
-	if operation == nil || operation.Status != core.SteeringStatusPending {
+	if operation == nil || !operation.IsSettling() {
 		return core.MailboxHookSteering{}, "", false
 	}
 	if r.snapshot.ActivePrompt == nil || r.snapshot.ActivePrompt.CommandID != operation.ActivePromptID {

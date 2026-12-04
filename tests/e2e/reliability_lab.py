@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import pty
+import random
 import re
 import select
 import shutil
@@ -75,6 +76,40 @@ def process_is_running(pid: int) -> bool:
     except OSError:
         return True
     return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
+
+def process_records():
+    """Yield process identity and its set of environment entries, never logging their values."""
+    proc = pathlib.Path("/proc")
+    if proc.is_dir():
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                command = (entry / "cmdline").read_bytes().decode("utf-8", "replace").replace("\0", " ").strip()
+            except OSError:
+                continue
+            # A nondumpable process hides its executable and environment but
+            # not its command line, which can still prove ownership.
+            try:
+                executable = os.readlink(entry / "exe")
+            except OSError:
+                executable = ""
+            try:
+                environment = set((entry / "environ").read_bytes().decode("utf-8", "replace").split("\0"))
+            except OSError:
+                environment = set()
+            yield int(entry.name), executable, command, environment
+        return
+    output = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    for line in output.splitlines():
+        fields = line.strip().split(None, 1)
+        if len(fields) != 2 or not fields[0].isdigit():
+            continue
+        pid, command = int(fields[0]), fields[1]
+        extended = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+        # `ps eww` appends the environment to the command, separated by spaces.
+        yield pid, command.split(None, 1)[0], command, set(extended.split())
 
 
 def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
@@ -1169,33 +1204,16 @@ pull_policy = "never"
         directory and is exactly the process a worker crash hook names.
         """
         owned: list[tuple[int, str]] = []
-        expected = {
-            f"MJ_CONFIG_DIR={self.config}".encode(),
-            f"MJ_DATA_DIR={self.data}".encode(),
-        }
+        expected = (f"MJ_CONFIG_DIR={self.config}", f"MJ_DATA_DIR={self.data}")
         runtime = f"{self.runtime_root}{os.sep}"
-        for entry in pathlib.Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+        for pid, executable, command, environment in process_records():
+            if pid == os.getpid():
                 continue
-            try:
-                command = (
-                    (entry / "cmdline")
-                    .read_bytes()
-                    .decode("utf-8", "replace")
-                    .replace("\0", " ")
-                    .strip()
-                )
-                executable = ""
-                with contextlib.suppress(OSError):
-                    executable = os.readlink(entry / "exe")
-                ours = executable.startswith(runtime) or str(self.runtime_root) in command
-                if not ours and executable == str(self.hel):
-                    environment = set((entry / "environ").read_bytes().split(b"\0"))
-                    ours = expected.issubset(environment)
-            except (FileNotFoundError, PermissionError, ProcessLookupError):
-                continue
+            ours = executable.startswith(runtime) or str(self.runtime_root) in command
+            if not ours and executable == str(self.hel):
+                ours = all(item in environment for item in expected)
             if ours:
-                owned.append((int(entry.name), f"exe={executable} cmd={command}"))
+                owned.append((pid, f"exe={executable} cmd={command}"))
         return sorted(owned)
 
     def owned_pids(self) -> list[int]:
@@ -1325,6 +1343,141 @@ pull_policy = "never"
             for pid in pids:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
+
+    def run_live_checkpoints(self) -> None:
+        """Exercise live mirror publication and recovery with a replayable order."""
+        from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish, published_mirror, resume_session
+
+        port = self.prepare()
+        origin = self.runtime_root / "origin.git"
+        self.git_output(["init", "--bare", "--initial-branch=main", str(origin)])
+        self.git_output(["remote", "add", "origin", str(origin)], self.project)
+        self.git_output(["push", "-u", "origin", "main"], self.project)
+        git_port = self.free_port()
+        self.git_daemon = subprocess.Popen(
+            ["git", "daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1",
+             f"--port={git_port}", f"--base-path={self.runtime_root}", str(self.runtime_root)],
+            env=self.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        origin_url = f"git://127.0.0.1:{git_port}/origin.git"
+        deadline = time.monotonic() + TIMEOUT
+        while subprocess.run(["git", "ls-remote", origin_url], env=self.environment(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            if self.git_daemon.poll() is not None or time.monotonic() >= deadline:
+                raise ScenarioFailure("fixture git daemon did not start")
+            time.sleep(0.05)
+        self.git_output(["remote", "set-url", "origin", origin_url], self.project)
+        start_dashboard(self, "initial", create_workspace=True)
+        login_web(self, port)
+        workspace = one_workspace(self)
+        title = f"live-checkpoints-{self.seed}"
+        status, body = self.request("POST", "/api/v1/actions", {
+            "action": "new", "workspace_id": workspace["id"], "profile_id": "fake",
+            "bundle_id": "fixture", "target_id": "localhost", "title": title,
+            "project_directory": str(self.project),
+        })
+        if status != 202:
+            raise ScenarioFailure(f"new returned {status}: {body!r}")
+        session_id = str(wait_session(self, title, {"running"})["id"])
+        checkout = self.project / ".mj" / "clones" / session_id
+        raw = self.project / "raw-sentinel"
+        raw.write_text("untouched\n")
+        expected = "initial\n"
+        (checkout / "campaign.txt").write_text(expected)
+        self.git_output(["add", "campaign.txt"], checkout)
+
+        def verify() -> None:
+            if raw.read_text() != "untouched\n":
+                raise ScenarioFailure("raw project was changed")
+            if (checkout / "campaign.txt").read_text() != expected:
+                raise ScenarioFailure("session work changed or was not restored")
+            published_mirror(self, session_id)
+
+        def generation() -> int:
+            published = published_mirror(self, session_id)
+            return published[0] if published else 0
+
+        def wait_published(after: int, cause: str) -> None:
+            """Require background sync to publish a generation newer than `after`."""
+            deadline = time.monotonic() + TIMEOUT
+            while generation() <= after:
+                if time.monotonic() >= deadline:
+                    raise ScenarioFailure(f"{cause} published no generation after {after}")
+                time.sleep(0.1)
+
+        def suspend_resume() -> None:
+            status, result = self.request("POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False})
+            if status != 202:
+                raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+            wait_session(self, title, {"suspended"})
+            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+            if not seal or seal[0] != seal[1]:
+                raise ScenarioFailure(f"suspended without matching seal: {seal!r}")
+            resume_session(self, session_id, workspace["id"])
+            wait_session(self, title, {"running"})
+
+        operations = ["turn", "commit", "suspend", "restart", "turn", "suspend"]
+        random.Random(self.seed).shuffle(operations)
+        for index, action in enumerate(operations):
+            if action == "turn":
+                prompt = f"campaign {self.seed} {index}"
+                before = generation()
+                self.submit_prompt(session_id, prompt)
+                deadline = time.monotonic() + TIMEOUT
+                while time.monotonic() < deadline:
+                    status, conversation = self.request("GET", f"/api/v1/conversations/{session_id}")
+                    if status == 200 and isinstance(conversation, dict):
+                        lines = [line for entry in conversation.get("entries", []) for line in entry.get("lines", [])]
+                        if f"reliability reply: {prompt}" in lines:
+                            break
+                    time.sleep(0.1)
+                else:
+                    raise ScenarioFailure(f"turn did not complete: {prompt}")
+                self.wait_snapshot(lambda value: (self.session(value, session_id) or {}).get("chat_phase") == "idle", "campaign turn idle")
+                wait_published(before, f"turn {prompt!r}")
+            elif action == "commit":
+                expected = f"commit {self.seed} {index}\n"
+                (checkout / "campaign.txt").write_text(expected)
+                self.git_output(["add", "campaign.txt"], checkout)
+                self.git_output(["-c", "user.name=Reliability Lab", "-c", "user.email=lab@example.invalid", "commit", "-m", "campaign"], checkout)
+            elif action == "suspend":
+                suspend_resume()
+            else:
+                self.stop_daemon()
+                self.daemon_pid = None
+                start_dashboard(self, f"restart-{index}", create_workspace=False)
+                login_web(self, port)
+                wait_session(self, title, {"running"})
+            verify()
+            self.record_action("campaign-step", step=action, index=index)
+        worker_root = str(self.data / "workers" / session_id)
+        workers = [pid for pid, description in self.owned_processes()
+                   if worker_root in description and " worker run " in description]
+        if len(workers) != 1:
+            raise ScenarioFailure(f"expected one running worker: {workers!r}")
+        os.kill(workers[0], signal.SIGKILL)
+        self.record_action("kill-worker", pid=workers[0])
+        self.stop_daemon()
+        self.daemon_pid = None
+        start_dashboard(self, "worker-restart", create_workspace=False)
+        login_web(self, port)
+        wait_session(self, title, {"running"})
+        recovery_prompt = f"worker recovery {self.seed}"
+        self.submit_prompt(session_id, recovery_prompt)
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            status, conversation = self.request("GET", f"/api/v1/conversations/{session_id}")
+            if status == 200 and isinstance(conversation, dict):
+                lines = [line for entry in conversation.get("entries", []) for line in entry.get("lines", [])]
+                if f"reliability reply: {recovery_prompt}" in lines:
+                    break
+            time.sleep(0.1)
+        else:
+            raise ScenarioFailure("worker did not respond after recovery")
+        verify()
+        self.record_action("move-unavailable", reason="fixture has one local target")
+        finish(self)
 
     def run(self) -> None:
         """Run the scenario against a freshly prepared isolated instance."""
@@ -1956,7 +2109,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--scenario",
-        choices=["multi-client-happy-path", "active-stop", "unanswered-prompt", "uncertain-steer"],
+        choices=["multi-client-happy-path", "active-stop", "unanswered-prompt", "uncertain-steer", "live-checkpoints"],
         required=True,
     )
     parser.add_argument("--seed", required=True, type=int)
@@ -2017,7 +2170,9 @@ def main() -> int:
     lab = Lab(args.hel, args.scenario, args.seed)
     print(f"reliability: artifacts={lab.root}", flush=True)
     try:
-        if args.scenario == "active-stop":
+        if args.scenario == "live-checkpoints":
+            lab.run_live_checkpoints()
+        elif args.scenario == "active-stop":
             lab.run_active_stop()
         elif args.scenario == "unanswered-prompt":
             lab.run_unanswered_prompt()

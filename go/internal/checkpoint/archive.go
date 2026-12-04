@@ -1047,6 +1047,8 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 	var schemaVersion uint32
 	switch {
+	case input.canonicalSession.UncertainSteering != nil:
+		schemaVersion = core.ArchiveSchemaVersionUncertainSteering
 	case input.canonicalSession.Mailbox != nil && !input.canonicalSession.Mailbox.QuotaInput.IsEmpty():
 		schemaVersion = core.ArchiveSchemaVersionQuotaInput
 	case input.canonicalSession.PendingPromptContext != nil:
@@ -1112,11 +1114,11 @@ func prepareRepository[T repositoryPayloadBody](payloads *[]pendingPayload, repo
 			return core.RepositoryManifest{}, err
 		}
 	}
-	if originContainsCredentials(metadata.Origin) {
+	if OriginContainsCredentials(metadata.Origin) {
 		return core.RepositoryManifest{}, fmt.Errorf("repository '%s' origin contains credentials", metadata.ID)
 	}
 	for _, pushURL := range metadata.PushURLs {
-		if originContainsCredentials(pushURL) {
+		if OriginContainsCredentials(pushURL) {
 			return core.RepositoryManifest{}, fmt.Errorf("repository '%s' push URL contains credentials", metadata.ID)
 		}
 	}
@@ -2214,6 +2216,14 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires quota input",
 					core.ArchiveSchemaVersionQuotaInput)
 			}
+			if manifest.SchemaVersion < core.ArchiveSchemaVersionUncertainSteering && snapshot.UncertainSteering != nil {
+				return verifiedZipContents{}, fmt.Errorf("uncertain steering requires archive schema %d",
+					core.ArchiveSchemaVersionUncertainSteering)
+			}
+			if manifest.SchemaVersion == core.ArchiveSchemaVersionUncertainSteering && snapshot.UncertainSteering == nil {
+				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires uncertain steering",
+					core.ArchiveSchemaVersionUncertainSteering)
+			}
 			if canonicalSession != nil {
 				return verifiedZipContents{}, errors.New("archive contains duplicate canonical session payloads")
 			}
@@ -2390,7 +2400,8 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 		core.ArchiveSchemaVersionOriginDelta,
 		core.ArchiveSchemaVersionNativeUse,
 		core.ArchiveSchemaVersionPromptContext,
-		core.ArchiveSchemaVersionQuotaInput:
+		core.ArchiveSchemaVersionQuotaInput,
+		core.ArchiveSchemaVersionUncertainSteering:
 	default:
 		return core.ArchiveManifest{}, fmt.Errorf("incompatible Mjolnir archive schema %d; this build requires schema %d",
 			header.SchemaVersion, core.ArchiveSchemaVersion)
@@ -2501,6 +2512,7 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 	schema := manifest.SchemaVersion
 	if !(schema == expectedSchema ||
 		schema == core.ArchiveSchemaVersionQuotaInput ||
+		schema == core.ArchiveSchemaVersionUncertainSteering ||
 		schema == core.ArchiveSchemaVersionPromptContext ||
 		schema == core.ArchiveSchemaVersionNativeUse ||
 		schema == core.ArchiveSchemaVersionMailbox ||
@@ -2646,11 +2658,11 @@ func validateManifestRepository(manifest *core.ArchiveManifest, repository *core
 			return err
 		}
 	}
-	if originContainsCredentials(metadata.Origin) {
+	if OriginContainsCredentials(metadata.Origin) {
 		return fmt.Errorf("repository '%s' origin contains credentials", metadata.ID)
 	}
 	for _, pushURL := range metadata.PushURLs {
-		if originContainsCredentials(pushURL) {
+		if OriginContainsCredentials(pushURL) {
 			return fmt.Errorf("repository '%s' push URL contains credentials", metadata.ID)
 		}
 	}
@@ -2976,33 +2988,39 @@ func validateSecretFreeMap(values map[string]string) error {
 	return nil
 }
 
-// originContainsCredentials is whether origin is an HTTP(S) URL, as the
-// WHATWG URL parser reads it, that carries a user name or password.
-func originContainsCredentials(origin string) bool {
+// OriginContainsCredentials is whether origin is a URL, as the WHATWG URL
+// parser reads it, that carries a password, or an HTTP(S) URL that carries a
+// user name. An SSH user name alone is an account, not a secret.
+func OriginContainsCredentials(origin string) bool {
 	url, ok := core.ParseURL(origin)
 	if !ok {
 		return false
 	}
 	_, hasPassword := url.Password()
-	return (url.Scheme() == "http" || url.Scheme() == "https") && (url.Username() != "" || hasPassword)
+	return hasPassword || ((url.Scheme() == "http" || url.Scheme() == "https") && url.Username() != "")
 }
 
-// RedactOriginCredentials removes embedded HTTP credentials before storing Git
-// provenance.
+// RedactOriginCredentials removes embedded credentials before storing Git
+// provenance: the password of any URL, and also the user name of an HTTP(S)
+// one.
 func RedactOriginCredentials(origin string) (string, error) {
 	url, ok := core.ParseURL(origin)
 	if !ok {
 		return origin, nil
 	}
-	if url.Scheme() != "http" && url.Scheme() != "https" {
+	if !OriginContainsCredentials(origin) {
 		return origin, nil
 	}
-	if _, hasPassword := url.Password(); url.Username() == "" && !hasPassword {
-		return origin, nil
+	if url.Scheme() == "http" || url.Scheme() == "https" {
+		redacted, ok := url.WithoutCredentials()
+		if !ok {
+			return "", errors.New("cannot redact username from Git origin")
+		}
+		return redacted.String(), nil
 	}
-	redacted, ok := url.WithoutCredentials()
+	redacted, ok := url.WithoutPassword()
 	if !ok {
-		return "", errors.New("cannot redact username from Git origin")
+		return "", errors.New("cannot redact password from Git origin")
 	}
 	return redacted.String(), nil
 }

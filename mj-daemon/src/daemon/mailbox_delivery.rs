@@ -204,13 +204,15 @@ async fn reconcile_durable_state(state: &RuntimeState, stop: &CancellationToken)
 }
 
 // A blocked event waits for the existing periodic worker sweep.
+#[cfg(test)]
 struct Retry {
     event_key: String,
 }
 
+#[cfg(test)]
 impl Retry {
     fn ready(&self, blocked_present: bool, sweep: bool) -> bool {
-        !blocked_present || sweep
+        mj_core::mailbox::delivery_machine::retry_ready(blocked_present, sweep)
     }
 }
 
@@ -218,7 +220,7 @@ async fn process_pending(
     state: std::sync::Arc<RuntimeState>,
     sessions: SessionManagerControl,
     stop: CancellationToken,
-    retries: &mut HashMap<String, Retry>,
+    retries: &mut HashMap<String, mj_core::mailbox::delivery_machine::RecipientDelivery>,
     sweep: bool,
 ) -> Result<()> {
     let entries = mj_core::runtime::spawn_blocking(|| {
@@ -243,23 +245,40 @@ async fn process_pending(
             let Some((session_id, events)) = work.next() else {
                 break;
             };
-            if retries.get(&session_id).is_some_and(|retry| {
-                !retry.ready(
-                    events
-                        .iter()
-                        .any(|event| event.event_key == retry.event_key),
-                    sweep,
-                )
-            }) {
+            use mj_core::mailbox::delivery_machine::{
+                self, DeliveryEffect, DeliveryEvent, DeliveryRow,
+            };
+            let rows: Vec<_> = events
+                .iter()
+                .map(|event| DeliveryRow {
+                    key: event.event_key.clone(),
+                })
+                .collect();
+            let mut machine = retries
+                .remove(&session_id)
+                .unwrap_or_else(|| delivery_machine::recover(&session_id, &rows));
+            delivery_machine::step(&mut machine, DeliveryEvent::Refresh(rows));
+            if matches!(
+                delivery_machine::step(&mut machine, DeliveryEvent::Pace { sweep }).as_slice(),
+                [DeliveryEffect::Deferred]
+            ) {
+                retries.insert(session_id, machine);
                 continue;
             }
             let state = state.clone();
             let sessions = sessions.clone();
             let stop = stop.clone();
             active.spawn(async move {
-                let pending =
-                    deliver_session_events(state, sessions, stop, session_id.clone(), events).await;
-                (session_id, pending)
+                let pending = deliver_session_events_with_machine(
+                    state,
+                    sessions,
+                    stop,
+                    session_id.clone(),
+                    events,
+                    &mut machine,
+                )
+                .await;
+                (session_id, machine, pending)
             });
         }
         if active.is_empty() {
@@ -277,12 +296,8 @@ async fn process_pending(
             }
             result = active.join_next() => {
                 match result.context("mailbox delivery task disappeared")? {
-                    Ok((session_id, pending)) => {
-                        if let Some(event_key) = pending {
-                            retries.insert(session_id, Retry { event_key });
-                        } else {
-                            retries.remove(&session_id);
-                        }
+                    Ok((session_id, machine, pending)) => {
+                        if pending.is_some() { retries.insert(session_id, machine); }
                     }
                     Err(error) => tracing::warn!(%error, "mailbox delivery task panicked"),
                 }
@@ -292,6 +307,7 @@ async fn process_pending(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn deliver_session_events(
     state: std::sync::Arc<dyn crate::server_runtime::api::ExportRuntime>,
     sessions: SessionManagerControl,
@@ -299,76 +315,189 @@ pub(crate) async fn deliver_session_events(
     session_id: String,
     events: Vec<mj_controller::database::MailboxOutboxEntry>,
 ) -> Option<String> {
+    use mj_core::mailbox::delivery_machine::{self, DeliveryRow};
+    let rows: Vec<_> = events
+        .iter()
+        .map(|event| DeliveryRow {
+            key: event.event_key.clone(),
+        })
+        .collect();
+    let mut machine = delivery_machine::recover(&session_id, &rows);
+    deliver_session_events_with_machine(state, sessions, stop, session_id, events, &mut machine)
+        .await
+}
+
+async fn deliver_session_events_with_machine(
+    state: std::sync::Arc<dyn crate::server_runtime::api::ExportRuntime>,
+    sessions: SessionManagerControl,
+    stop: CancellationToken,
+    session_id: String,
+    events: Vec<mj_controller::database::MailboxOutboxEntry>,
+    machine: &mut mj_core::mailbox::delivery_machine::RecipientDelivery,
+) -> Option<String> {
+    use mj_core::mailbox::delivery_machine::{
+        self, AttemptResult, DeliveryEffect, DeliveryEvent, RowEvent,
+    };
     for entry in events {
         if stop.is_cancelled() {
             return None;
         }
+        let attempt_id = match mj_core::relay::new_command_id("mailbox-attempt") {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(%session_id, event_key = %entry.event_key, %error, "could not create mailbox attempt identifier");
+                return Some(entry.event_key);
+            }
+        };
+        let DeliveryEffect::PersistRow {
+            key: selected,
+            event: RowEvent::BeginAttempt { command_id, .. },
+        } = delivery_machine::step(
+            machine,
+            DeliveryEvent::Sweep {
+                attempt_id: attempt_id.clone(),
+            },
+        )
+        .pop()
+        .expect("delivery machine must prepare the next row")
+        else {
+            unreachable!("delivery machine must prepare the next row")
+        };
+        debug_assert_eq!(selected, entry.event_key);
         let event = match serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&entry.event_json)
         {
             Ok(event) => event,
             Err(error) => {
                 tracing::error!(%session_id, event_key = %entry.event_key, %error, "mailbox outbox row contains an invalid event");
+                delivery_machine::step(machine, DeliveryEvent::AttemptSkipped);
                 continue;
             }
         };
-        let command_id = quota_prompt_id(&session_id, &entry.event_key)
-            .unwrap_or_else(|| mailbox_command_id(&entry.event_key));
         let created_at_ms = event.created_at_ms;
-        match deliver_mailbox_event(state.clone(), &sessions, &session_id, event, entry.unpark)
-            .await
+        match deliver_mailbox_event_with_machine(
+            state.clone(),
+            &sessions,
+            &session_id,
+            event,
+            entry.unpark,
+            machine,
+            (&command_id, &attempt_id),
+        )
+        .await
         {
             Ok(MailboxEventDelivery::Accepted(ordinal)) => {
-                let key = entry.event_key.clone();
-                let mark_id = command_id.clone();
+                let DeliveryEffect::PersistRow {
+                    key,
+                    event:
+                        RowEvent::Accepted {
+                            command_id: mark_id,
+                            ordinal,
+                            attempt_id: receipt_attempt,
+                        },
+                } = delivery_machine::step(
+                    machine,
+                    DeliveryEvent::AttemptResult(AttemptResult::Accepted(ordinal)),
+                )
+                .pop()
+                .expect("accepted row requires a receipt")
+                else {
+                    unreachable!("accepted row effect")
+                };
                 match mj_core::runtime::spawn_blocking(move || {
-                    mj_controller::database::mark_mailbox_event_accepted(&key, &mark_id, ordinal)
+                    mj_controller::database::mark_mailbox_event_accepted_for_attempt(
+                        &key,
+                        &mark_id,
+                        ordinal,
+                        &receipt_attempt,
+                    )
                 })
                 .await
                 {
                     Ok(Ok(())) => {
+                        delivery_machine::step(machine, DeliveryEvent::RowCommitted);
                         note_settled(&session_id, &entry.event_key, created_at_ms, "accepted");
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox command was accepted but its outbox acknowledgement was not recorded; it will retry with the same command id");
+                        delivery_machine::step(machine, DeliveryEvent::RowCommitFailed);
                         return Some(entry.event_key);
                     }
                     Err(error) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox acknowledgement task failed; it will retry with the same command id");
+                        delivery_machine::step(machine, DeliveryEvent::RowCommitFailed);
                         return Some(entry.event_key);
                     }
                 }
             }
             Ok(MailboxEventDelivery::Pending(reason)) => {
                 note_waiting(&session_id, &entry.event_key, created_at_ms, &reason, None);
-                return Some(entry.event_key);
+                let DeliveryEffect::Wait { key } = delivery_machine::step(
+                    machine,
+                    DeliveryEvent::AttemptResult(AttemptResult::Retry),
+                )
+                .pop()
+                .expect("retry must wait") else {
+                    unreachable!("retry effect")
+                };
+                return Some(key);
             }
             Ok(MailboxEventDelivery::Discarded) => {
+                delivery_machine::step(
+                    machine,
+                    DeliveryEvent::AttemptResult(AttemptResult::Discarded),
+                );
                 tracing::debug!(%session_id, event_key = %entry.event_key, "mailbox event was discarded by /clear");
                 note_settled(&session_id, &entry.event_key, created_at_ms, "discarded");
             }
             Ok(MailboxEventDelivery::Failed(reason)) => {
-                let key = entry.event_key.clone();
-                let persisted_reason = reason.clone();
-                match mj_core::runtime::spawn_blocking(move || {
-                    mj_controller::database::mark_mailbox_event_failed(&key, &persisted_reason)
+                let DeliveryEffect::PersistRow {
+                    key,
+                    event:
+                        RowEvent::Failed {
+                            reason: persisted_reason,
+                            attempt_id: failure_attempt,
+                        },
+                } = delivery_machine::step(
+                    machine,
+                    DeliveryEvent::AttemptResult(AttemptResult::Failed(reason.clone())),
+                )
+                .pop()
+                .expect("failure must be persisted")
+                else {
+                    unreachable!("failure effect")
+                };
+                match mj_core::runtime::spawn_blocking(move || match failure_attempt {
+                    Some(attempt) => {
+                        mj_controller::database::mark_mailbox_event_failed_for_attempt(
+                            &key,
+                            &persisted_reason,
+                            &attempt,
+                        )
+                    }
+                    None => {
+                        mj_controller::database::mark_mailbox_event_failed(&key, &persisted_reason)
+                    }
                 })
                 .await
                 {
                     Ok(Ok(())) => {
+                        delivery_machine::step(machine, DeliveryEvent::RowCommitted);
                         tracing::warn!(
                             %session_id,
                             event_key = %entry.event_key,
                             %reason,
-                            "mailbox event cannot be delivered to this worker and was marked failed"
+                            "mailbox delivery disposition was recorded"
                         );
-                        note_settled(&session_id, &entry.event_key, created_at_ms, "failed");
+                        note_settled(&session_id, &entry.event_key, created_at_ms, "settled");
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "failed to persist mailbox delivery failure; event remains pending");
+                        delivery_machine::step(machine, DeliveryEvent::RowCommitFailed);
                         return Some(entry.event_key);
                     }
                     Err(error) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox failure persistence task failed; event remains pending");
+                        delivery_machine::step(machine, DeliveryEvent::RowCommitFailed);
                         return Some(entry.event_key);
                     }
                 }
@@ -383,89 +512,147 @@ pub(crate) async fn deliver_session_events(
                     "the delivery attempt did not finish; it will retry with the same command id",
                     Some(&error),
                 );
-                return Some(entry.event_key);
+                let DeliveryEffect::Wait { key } = delivery_machine::step(
+                    machine,
+                    DeliveryEvent::AttemptResult(AttemptResult::Retry),
+                )
+                .pop()
+                .expect("retry must wait") else {
+                    unreachable!("retry effect")
+                };
+                return Some(key);
             }
         }
     }
     None
 }
 
-fn quota_prompt_id(session: &str, key: &str) -> Option<String> {
-    let ordinal = key
-        .strip_prefix(&format!("quota-retry-{session}-"))?
-        .parse::<u64>()
-        .ok()?;
-    Some(mj_core::continuation::GeneratedPrompt::QuotaRetry.command_id(ordinal))
-}
-
 /// Submit one durable event through the existing session actor. Callers may
 /// opt into unpark for deliberate parent-to-child messages; GitHub and the
 /// public events API always pass `false`.
+#[cfg(test)]
 pub(crate) async fn deliver_mailbox_event(
+    state: std::sync::Arc<dyn crate::server_runtime::api::ExportRuntime>,
+    sessions: &SessionManagerControl,
+    session_id: &str,
+    event: mj_core::mailbox::MailboxEvent,
+    unpark_parked: bool,
+) -> Result<MailboxEventDelivery> {
+    use mj_core::mailbox::delivery_machine::{self, DeliveryRow};
+    let mut machine = delivery_machine::recover(
+        session_id,
+        &[DeliveryRow {
+            key: event.key.clone(),
+        }],
+    );
+    let attempt_id = mj_core::relay::new_command_id("mailbox-attempt")?;
+    let delivery_machine::DeliveryEffect::PersistRow {
+        event: delivery_machine::RowEvent::BeginAttempt { command_id, .. },
+        ..
+    } = delivery_machine::step(
+        &mut machine,
+        delivery_machine::DeliveryEvent::Sweep {
+            attempt_id: attempt_id.clone(),
+        },
+    )
+    .pop()
+    .expect("test delivery must prepare")
+    else {
+        unreachable!("test delivery must prepare")
+    };
+    deliver_mailbox_event_with_machine(
+        state,
+        sessions,
+        session_id,
+        event,
+        unpark_parked,
+        &mut machine,
+        (&command_id, &attempt_id),
+    )
+    .await
+}
+
+async fn deliver_mailbox_event_with_machine(
     state: std::sync::Arc<dyn crate::server_runtime::api::ExportRuntime>,
     sessions: &SessionManagerControl,
     session_id: &str,
     mut event: mj_core::mailbox::MailboxEvent,
     unpark_parked: bool,
+    machine: &mut mj_core::mailbox::delivery_machine::RecipientDelivery,
+    (command_id, attempt_id): (&str, &str),
 ) -> Result<MailboxEventDelivery> {
     let Some(record) = state.session_record(session_id) else {
         return Ok(pending("the daemon has no record of the session"));
     };
-    if matches!(
+    let moving = if matches!(
         event.body,
         mj_core::mailbox::MailboxEventBody::SessionMessage { .. }
             | mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
     ) {
         let target_id = session_id.to_owned();
-        let moving = mj_core::runtime::spawn_blocking(move || {
+        mj_core::runtime::spawn_blocking(move || {
             Ok::<_, anyhow::Error>(
                 mj_controller::database::load_move_operation(&target_id)?
                     .is_some_and(|operation| operation.is_active()),
             )
         })
         .await
-        .context("move status check task failed")??;
-        if moving {
-            return Ok(pending("the session is moving"));
-        }
-    }
-    let (record, wake) = if record.state == mj_core::state::SessionState::Parked {
-        if !unpark_parked {
-            return Ok(pending("the session is parked"));
-        }
-        let wake = std::sync::Arc::clone(&state)
-            .unpark_subagent(session_id.to_owned())
-            .await;
-        let Some(record) = state.session_record(session_id) else {
-            return Ok(pending("the daemon has no record of the session"));
-        };
-        (record, wake)
+        .context("move status check task failed")??
     } else {
-        (record, Ok(()))
+        false
     };
-    if unpark_parked && record.state == mj_core::state::SessionState::Error {
-        let cause = record
-            .last_error
-            .unwrap_or_else(|| "Child startup failed".to_owned());
-        let detail = if matches!(
-            event.body,
-            mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
-        ) {
-            format!(
-                "{cause}. {}",
-                mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE
-            )
-        } else {
-            cause
-        };
-        return Ok(MailboxEventDelivery::Failed(detail));
+    use mj_core::mailbox::delivery_machine::{self, DeliveryEffect, DeliveryEvent};
+    let observation = DeliveryEvent::RecipientObserved {
+        moving,
+        parked: record.state == mj_core::state::SessionState::Parked,
+        unpark: unpark_parked,
+    };
+    let (record, wake) = match delivery_machine::step(machine, observation).as_slice() {
+        [DeliveryEffect::HoldMoving] => return Ok(pending("the session is moving")),
+        [DeliveryEffect::HoldParked] => return Ok(pending("the session is parked")),
+        [DeliveryEffect::Unpark] => {
+            let wake = std::sync::Arc::clone(&state)
+                .unpark_subagent(session_id.to_owned())
+                .await;
+            let Some(record) = state.session_record(session_id) else {
+                return Ok(pending("the daemon has no record of the session"));
+            };
+            (record, wake)
+        }
+        [DeliveryEffect::Proceed] => (record, Ok(())),
+        _ => unreachable!("recipient observation has one effect"),
+    };
+    let cause = record
+        .last_error
+        .clone()
+        .unwrap_or_else(|| "Child startup failed".to_owned());
+    let detail = if matches!(
+        event.body,
+        mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
+    ) {
+        format!(
+            "{cause}. {}",
+            mj_core::subagent::FAILED_CHILD_CLOSE_GUIDANCE
+        )
+    } else {
+        cause
+    };
+    let readiness = delivery_machine::step(
+        machine,
+        DeliveryEvent::RecipientReady {
+            state: record.state,
+            unpark: unpark_parked,
+            failure: detail,
+        },
+    );
+    if let [DeliveryEffect::Refuse(reason)] = readiness.as_slice() {
+        return Ok(MailboxEventDelivery::Failed(reason.clone()));
     }
     wake?;
-    if !record.state.has_live_worker() {
-        return Ok(MailboxEventDelivery::Pending(format!(
-            "the session has no live worker (state {:?})",
-            record.state
-        )));
+    match readiness.as_slice() {
+        [DeliveryEffect::Hold(reason)] => return Ok(MailboxEventDelivery::Pending(reason.clone())),
+        [DeliveryEffect::Proceed] => {}
+        _ => unreachable!("recipient readiness has one effect"),
     }
 
     let Some(handle) = sessions.find_session(session_id.to_owned()).await? else {
@@ -482,13 +669,40 @@ pub(crate) async fn deliver_mailbox_event(
         }
         _ => None,
     };
-    if let Some(reason) = protocol_error {
-        return Ok(MailboxEventDelivery::Failed(reason.to_owned()));
+    let quota_command = delivery_machine::quota_prompt_id(session_id, &event.key);
+    let observed = DeliveryEvent::WorkerObserved {
+        connected: view.connected,
+        protocol,
+        protocol_error: protocol_error.map(str::to_owned),
+        quota: quota_command.is_some(),
+    };
+    match delivery_machine::step(machine, observed).as_slice() {
+        [DeliveryEffect::Refuse(reason)] => {
+            return Ok(MailboxEventDelivery::Failed(reason.clone()));
+        }
+        [DeliveryEffect::Hold(reason)] => return Ok(MailboxEventDelivery::Pending(reason.clone())),
+        [DeliveryEffect::Proceed] => {}
+        _ => unreachable!("worker observation has one effect"),
     }
-    if !view.connected {
-        return Ok(pending("the worker is not connected"));
+    let (key, command, token) = (
+        event.key.clone(),
+        command_id.to_owned(),
+        attempt_id.to_owned(),
+    );
+    let started = mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::begin_mailbox_attempt(&key, &command, &token)
+    })
+    .await
+    .context("mailbox attempt task failed")??;
+    if !started {
+        return Ok(MailboxEventDelivery::Discarded);
     }
-    if let Some(command_id) = quota_prompt_id(session_id, &event.key) {
+    let [DeliveryEffect::Submit { .. }] =
+        delivery_machine::step(machine, DeliveryEvent::AttemptRecorded).as_slice()
+    else {
+        unreachable!("recorded attempt must submit")
+    };
+    if let Some(command_id) = quota_command {
         let result = tokio::time::timeout(
             DELIVERY_TIMEOUT,
             handle.submit(
@@ -515,15 +729,6 @@ pub(crate) async fn deliver_mailbox_event(
             }
             Err(error) => Err(error),
         };
-    }
-    match protocol {
-        None => return Ok(pending("the worker has not published its relay protocol")),
-        Some(version) if version < mj_core::relay::RELAY_LEGACY_MAILBOX_PROTOCOL => {
-            return Ok(MailboxEventDelivery::Pending(format!(
-                "worker relay protocol {version} cannot receive mailbox events"
-            )));
-        }
-        Some(_) => {}
     }
     prepare_review_or_report(&mut event, protocol.expect("worker protocol was checked"));
     match tokio::time::timeout(DELIVERY_TIMEOUT, handle.deliver_mailbox_event(event)).await {

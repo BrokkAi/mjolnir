@@ -60,7 +60,7 @@ func TestStopRetriesACloseThatFailedPartWay(t *testing.T) {
 	// failed close, and Stop stays blocked behind that operation.
 	dashboard = dashboardWithSession(runningSession())
 	dashboard.FocusSessions()
-	(*dashboard.sessionOperations.Mut())["session-1"] = actionsOperation(SessionOperationKindLaunching)
+	dashboard.sessionOperations.Mut().Insert("session-1", *actionsOperation(SessionOperationKindLaunching))
 	for _, command := range []CommandId{
 		CommandIdSuspendSession,
 		CommandIdRestartSession,
@@ -292,7 +292,7 @@ func TestForceDestroyNeedsASelectedSessionAndSurvivesInFlightOperations(t *testi
 		t.Fatal("a selected session can be destroyed")
 	}
 
-	(*dashboard.sessionOperations.Mut())["session-1"] = actionsOperation(SessionOperationKindLaunching)
+	dashboard.sessionOperations.Mut().Insert("session-1", *actionsOperation(SessionOperationKindLaunching))
 	if !slices.Contains(available(dashboard, nil), CommandIdDestroySession) {
 		t.Fatal("force destruction exists to preempt a wedged operation")
 	}

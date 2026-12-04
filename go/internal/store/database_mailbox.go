@@ -301,10 +301,13 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 		})
 }
 
-// ReofferMirrorMailboxEvents re-offers receipts absent from the mailbox
-// captured in a mirror seed. Terminal failures are not receipts and must
-// remain terminal.
-func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox) error {
+// ReofferMirrorMailboxEvents re-offers post-cut receipts absent from the
+// mailbox captured in the seed. NULL ordinals predate mirrors; terminal
+// failures must remain terminal.
+func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox, fieldsOrdinal uint64) error {
+	if fieldsOrdinal > math.MaxInt64 {
+		return fmt.Errorf("mirror fields ordinal exceeds SQLite range: %w", errors.New("out of range integral type conversion attempted"))
+	}
 	retained := map[string]struct{}{}
 	for index := range mailbox.PendingEvents {
 		retained[mailbox.PendingEvents[index].Key] = struct{}{}
@@ -313,19 +316,22 @@ func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox
 		retained[key] = struct{}{}
 	}
 	_, err := submitDatabaseWrite("re-offer mirror mailbox", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, reofferMirrorMailboxEventsWith(connection, sessionID, retained)
+		return struct{}{}, reofferMirrorMailboxEventsWith(connection, sessionID, retained, int64(fieldsOrdinal))
 	})
 	return err
 }
 
-func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}) error {
+func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}, fieldsOrdinal int64) error {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	keys, err := valuesQueryMap(tx, `SELECT event_key FROM mailbox_outbox WHERE target_session_id=?1
-             AND accepted_at IS NOT NULL AND failure IS NULL`, []any{sessionID},
+	keys, err := valuesQueryMap(tx, `SELECT event_key FROM mailbox_outbox AS o WHERE target_session_id=?1
+             AND accepted_at IS NOT NULL AND failure IS NULL AND accepted_ordinal > ?2
+             AND NOT EXISTS (SELECT 1 FROM mailbox_delivery_state AS d
+                 WHERE d.session_id=o.target_session_id AND d.event_key=o.event_key
+                   AND d.discarded_reason IS NOT NULL)`, []any{sessionID, fieldsOrdinal},
 		func(rows *sql.Rows) (string, error) {
 			var key string
 			err := rows.Scan(&key)

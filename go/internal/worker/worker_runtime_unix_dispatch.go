@@ -280,8 +280,8 @@ type recordedRuntimeEvent struct {
 
 // taskMonitors are the native task trackers the coordinator serves.
 type taskMonitors struct {
-	// claudeMCP is the utility service's controller, kept across reloads.
-	claudeMCP *ClaudeMCPController
+	// utilMCP is the utility service's controller, kept across reloads.
+	utilMCP *UtilMCPController
 	// projectMemory is the session's project memory endpoint, kept across
 	// reloads; a live reload applies under its I/O permit. Use
 	// projectMemoryEndpoint, which supplies Rust's default endpoint when the
@@ -349,11 +349,11 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 	if m.antigravity != nil {
 		abandoned = append(abandoned, m.antigravity.release()...)
 	}
-	claudeMCP := m.claudeMCP
+	utilMCP := m.utilMCP
 	projectMemory := m.projectMemory
 	refMonitor := m.refMonitor
 	*m = *next
-	m.claudeMCP = claudeMCP
+	m.utilMCP = utilMCP
 	m.projectMemory = projectMemory
 	m.refMonitor = refMonitor
 	m.abandonedScans = append(m.abandonedScans, abandoned...)
@@ -1526,6 +1526,18 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 				return nil, err
 			}
 		}
+		// The listener follows the committed launch; a refused reload leaves
+		// the previous harness's socket unchanged.
+		var subagents *SubagentEndpoint
+		if action.capabilities.subagentRole != nil || launchConfig.GithubSubscribe {
+			subagents, err = action.sharedSubagents.ensureEndpoint(core.CurrentRuntime(), root, relay,
+				launchConfig.SubagentKind, launchConfig.HandbackTool, action.capabilities.subagentRole != nil, nil)
+			if err != nil {
+				return nil, err
+			}
+		} else if err := action.sharedSubagents.closeSocket(root); err != nil {
+			return nil, err
+		}
 		// Both paths have committed the launch. A crash before this line is
 		// settled when the next worker start adopts the same launch.
 		if err := func() error {
@@ -1552,21 +1564,21 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		nextRefRoot = &launchConfig.Cwd
 		transition.boundaryMailboxHookAvailable = boundary
 		transition.mailboxDeliveryMode = mailbox
-		claudeMCPActive := false
-		if monitors.claudeMCP != nil {
-			if claudeMCPActive, err = monitors.claudeMCP.reconcile(launchConfig.Harness, environment); err != nil {
+		utilMCPActive := false
+		if monitors.utilMCP != nil {
+			if utilMCPActive, err = monitors.utilMCP.reconcile(launchConfig.Harness, environment, launchConfig.GithubSubscribe, subagents); err != nil {
 				return nil, err
 			}
 		}
-		var claudeSocket *ClaudeMcpSocket
-		if claudeMCPActive {
-			claudeSocket = launchClaudeMcpSocket(root, launchConfig.Harness, registered)
+		var claudeSocket *UtilMcpSocket
+		if utilMCPActive {
+			claudeSocket = launchUtilMcpSocket(root, launchConfig.Harness, launchConfig.GithubSubscribe, registered)
 		}
 		runtime = &AppliedReloadRuntime{
 			committed:         staged,
 			environment:       environment,
 			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
-			claudeMCPSocket:   claudeSocket,
+			utilMCPSocket:     claudeSocket,
 			managedSubagent:   action.capabilities.managedSubagent,
 		}
 	}

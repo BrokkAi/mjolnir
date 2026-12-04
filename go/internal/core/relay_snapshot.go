@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"reflect"
 	"slices"
@@ -124,6 +125,10 @@ func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
 
 func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	switch command := command.(type) {
+	case RelayCommandBeginCheckpoint:
+		if command.PreservesUncertainSteering {
+			return RelayCheckpointUncertainSteeringProtocol
+		}
 	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish:
 		return RelayColocatedP2PProtocol
 	case RelayCommandDismissQuestion:
@@ -364,8 +369,53 @@ func (o *SteeringOperation) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(o))
 }
 
+// IsSettling reports a steer whose outcome is still being learned.
+func (o SteeringOperation) IsSettling() bool {
+	return o.Status == SteeringStatusPending
+}
+
+// UncertainHeldPrompt is the queued prompt an Unconfirmed steer holds.
+func (o SteeringOperation) UncertainHeldPrompt() (string, bool) {
+	if o.Status == SteeringStatusUnconfirmed {
+		return o.QueuedPromptID, true
+	}
+	return "", false
+}
+
+// SteeringOperationAllowsQueuedCommand: restart continuations recover an
+// interrupted turn even while steering holds the queue.
+func SteeringOperationAllowsQueuedCommand(steering *SteeringOperation, commandID *string) bool {
+	return steering == nil || !steering.HoldsQueue() ||
+		(commandID != nil && IsRestartContinuation(*commandID))
+}
+
+// SteeringOperationQueuedWorkCount counts the queued entries that can run:
+// while steering holds the queue, every ordinary entry is blocked, not only
+// the held prompt.
+func SteeringOperationQueuedWorkCount(steering *SteeringOperation, commandIDs iter.Seq[string]) int {
+	count := 0
+	for id := range commandIDs {
+		if SteeringOperationAllowsQueuedCommand(steering, &id) {
+			count++
+		}
+	}
+	return count
+}
+
+// QueuedRelayPromptIDs lists the command IDs of a queue, in order.
+func QueuedRelayPromptIDs(queue []QueuedRelayPrompt) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := range queue {
+			if !yield(queue[i].CommandID) {
+				return
+			}
+		}
+	}
+}
+
 func (o SteeringOperation) HoldsQueue() bool {
-	return o.Status == SteeringStatusPending || o.Status == SteeringStatusUnconfirmed
+	_, held := o.UncertainHeldPrompt()
+	return o.IsSettling() || held
 }
 
 // QueuedRelayPrompt is the payload-free queue identity exposed in
@@ -989,7 +1039,8 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		PromptStartedAtMs:      promptStartedAtMs,
 		HarnessTurnStartedAtMs: harnessTurnStartedAtMs,
 		TurnStartedAtMs:        s.ActivityTurnStartedAtMs,
-		QueuedCommands:         len(s.QueuedPrompts),
+		QueuedCommands:         SteeringOperationQueuedWorkCount(s.Steering, QueuedRelayPromptIDs(s.QueuedPrompts)),
+		SteeringSettling:       s.Steering != nil && s.Steering.IsSettling(),
 		ToolsInFlight:          toolsInFlight,
 		BackgroundStartedAtMs:  backgroundStartedAtMs,
 		BackgroundCommands:     len(s.BackgroundCommands) + s.NativeAgentCount,
@@ -2681,7 +2732,8 @@ func (v RelayCommandClose) MarshalJSON() ([]byte, error) {
 }
 
 type RelayCommandBeginCheckpoint struct {
-	Reason *string `json:"reason"`
+	Reason                     *string `json:"reason"`
+	PreservesUncertainSteering bool    `json:"preserves_uncertain_steering,omitempty"`
 }
 
 func (RelayCommandBeginCheckpoint) isRelayCommand() {}

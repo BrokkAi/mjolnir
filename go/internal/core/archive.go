@@ -107,6 +107,10 @@ const ArchiveSchemaVersionPromptContext uint32 = 16
 // input must survive restore.
 const ArchiveSchemaVersionQuotaInput uint32 = 17
 
+// ArchiveSchemaVersionUncertainSteering carries an uncertain steer whose
+// prompt must remain held.
+const ArchiveSchemaVersionUncertainSteering uint32 = 18
+
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
 // review points and reviewed trees. They are bookkeeping, never pushed, and
 // some name a bare tree.
@@ -792,6 +796,7 @@ func archiveMarshalFlattened(flattened, rest any) ([]byte, error) {
 // the stable archive boundary, while the identity, ordering, and timestamps
 // needed to rebuild controller state remain explicit.
 type CanonicalSessionSnapshot struct {
+	UncertainSteering *CanonicalUncertainSteering `json:"uncertain_steering,omitempty"`
 	// CommandLedger is ignored. Archives written by protocol 26 workers
 	// carried a command receipt ledger here; it is accepted so those
 	// archives still restore.
@@ -858,6 +863,30 @@ func (s *CanonicalSessionSnapshot) ContentMatches(other *CanonicalSessionSnapsho
 		TranscriptValuesEqual(s.NativeUseEvidence, other.NativeUseEvidence) &&
 		TranscriptValuesEqual(s.PendingPromptContext, other.PendingPromptContext) &&
 		TranscriptValuesEqual(s.Session.withoutActivityWatermark(), other.Session.withoutActivityWatermark())
+}
+
+// CanonicalUncertainSteering is a steer whose delivery cannot be determined.
+type CanonicalUncertainSteering struct {
+	CommandID      string  `json:"command_id"`
+	ActivePromptID string  `json:"active_prompt_id"`
+	QueuedPromptID string  `json:"queued_prompt_id"`
+	Message        *string `json:"message"`
+}
+
+// UnmarshalJSON requires the fields serde requires and refuses unknown ones.
+func (s *CanonicalUncertainSteering) UnmarshalJSON(data []byte) error {
+	type plain CanonicalUncertainSteering
+	return transcriptStrictDecode(data, (*plain)(s), true)
+}
+
+// CanonicalUncertainSteeringFrom is Rust's From<&SteeringOperation>.
+func CanonicalUncertainSteeringFrom(steering *SteeringOperation) CanonicalUncertainSteering {
+	return CanonicalUncertainSteering{
+		CommandID:      steering.CommandID,
+		ActivePromptID: steering.ActivePromptID,
+		QueuedPromptID: steering.QueuedPromptID,
+		Message:        steering.Message,
+	}
 }
 
 // MarshalJSON writes an empty transcript or queue as [], as serde does.
@@ -1672,6 +1701,13 @@ func ValidateNativeUseEvidence(evidence *NativeSessionUseEvidence, eventFrontier
 }
 
 func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
+	if steering := snapshot.UncertainSteering; steering != nil {
+		if !slices.ContainsFunc(snapshot.QueuedPrompts, func(p CanonicalQueuedPrompt) bool {
+			return p.CommandID == steering.QueuedPromptID && p.Kind.isPrompt()
+		}) {
+			return errors.New("uncertain steering prompt is not in the archived queue")
+		}
+	}
 	if snapshot.NotificationStack != nil {
 		if err := snapshot.NotificationStack.validateAt(snapshot.EventFrontier); err != nil {
 			return err

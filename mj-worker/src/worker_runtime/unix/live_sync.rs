@@ -212,6 +212,7 @@ pub(super) fn prepare(
         };
         git.push(RepositoryGitCapture { id, capture });
     }
+    mj_core::test_hooks::reach_test_hook("live_sync_worker_prepared")?;
     Ok((
         prepared,
         RelayResponsePayload::SyncPrepared {

@@ -756,7 +756,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		d.FocusPrompt()
 		return DashboardActionNone{}
 	}
-	if operation, ok := (*d.sessionOperations.Get())[session.ID]; ok {
+	if operation := d.sessionOperations.Get().GetShared(session.ID); operation != nil {
 		label := operation.kind.Label()
 		if cancel, ok := d.FirstKeyLabel(CommandIdCancelOperation); ok {
 			d.notices.Set(fmt.Sprintf("%s is in progress; press %s to cancel it.", label, cancel))

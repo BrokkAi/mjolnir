@@ -5,6 +5,8 @@ use std::sync::{Barrier, Mutex};
 
 use anyhow::Result;
 
+#[cfg(unix)]
+use crate::controller::test_support::test_git;
 use crate::controller::test_support::{
     FIXTURE_FETCH_URL, FixtureRemoteExecutor, IsolatedTest, RefusingExecutor,
     checkout_with_network_remote, checkpoint_test_session, committed_repository, local_bundle,
@@ -24,6 +26,127 @@ use crate::targets::{CommandExecutor, CommandOutput, CommandSpec, ProcessExecuto
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
+    use mj_core::relay::{GitCapture, SyncType};
+    let source = committed_repository();
+    let session =
+        crate::controller::test_support::managed_clone_session(source.path(), "local-mirror");
+    let worktree = session.managed_worktree.as_deref().unwrap();
+    let checkout = &worktree.worktree_root;
+    test_git(checkout, &["config", "user.name", "Tests"]);
+    test_git(checkout, &["config", "user.email", "tests@example.invalid"]);
+    std::fs::write(checkout.join("nested/file.txt"), "committed\n").unwrap();
+    test_git(checkout, &["add", "nested/file.txt"]);
+    test_git(checkout, &["commit", "-m", "work"]);
+    let head = test_git(checkout, &["rev-parse", "HEAD"]);
+    std::fs::write(checkout.join("nested/file.txt"), "dirty\n").unwrap();
+    let mirror = tempfile::tempdir().unwrap();
+    let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        &SystemGit,
+        checkout,
+        &mirror.path().join("pack"),
+        Some(source.path().to_string_lossy().into_owned()),
+        None,
+    )
+    .unwrap();
+    let metadata = serde_json::to_vec(&snapshot.metadata).unwrap();
+    let parts = [
+        ("metadata.json", metadata),
+        (
+            "checkout.json",
+            b"{\"checkout_subdirectory\":null}".to_vec(),
+        ),
+    ];
+    let files = parts
+        .into_iter()
+        .map(|(name, bytes)| {
+            std::fs::write(mirror.path().join(name), &bytes).unwrap();
+            mj_checkpoint::mirror::ManifestFile {
+                path: format!("git/{name}"),
+                storage: name.into(),
+                sync_type: SyncType::WholeFile,
+                inode: None,
+                len: bytes.len() as u64,
+                sha256: None,
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            }
+        })
+        .collect();
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files,
+        repositories_covered: vec!["project".into()],
+        primary_repository: Some("project".into()),
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: GitCapture::Captured,
+        git_ordinal: Some(0),
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        history_only: false,
+        git_notices: vec![],
+    };
+    validate_mirror_git_preflight(
+        mirror.path(),
+        &manifest,
+        Some(worktree),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap();
+    let mut missing_source = worktree.clone();
+    missing_source.source_repository = source.path().join("removed-source");
+    validate_mirror_git_preflight(
+        mirror.path(),
+        &manifest,
+        Some(&missing_source),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap();
+    assert!(
+        validate_mirror_git_preflight(
+            mirror.path(),
+            &manifest,
+            Some(worktree),
+            None,
+            &ProcessExecutor
+        )
+        .is_err()
+    );
+    assert!(
+        validate_snapshot_origin(
+            source.path().to_str().unwrap(),
+            &["0000000000000000000000000000000000000001".into()],
+            Some(worktree),
+            Some(&worktree.target),
+            &ProcessExecutor,
+        )
+        .is_err()
+    );
+    let restored = source.path().join("restored");
+    test_git(
+        source.path(),
+        &[
+            "clone",
+            "--no-checkout",
+            source.path().to_str().unwrap(),
+            restored.to_str().unwrap(),
+        ],
+    );
+    mj_checkpoint::snapshot::restore_workspace_snapshot(&SystemGit, &snapshot, &restored).unwrap();
+    assert_eq!(test_git(&restored, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read(restored.join("nested/file.txt")).unwrap(),
+        b"dirty\n"
+    );
+}
+
 fn isolated_restore_source_test(name: &str) -> bool {
     const CHILD: &str = "MJ_RESTORE_SOURCE_ISOLATED_TEST";
     if std::env::var_os(CHILD).is_some() {
@@ -33,6 +156,8 @@ fn isolated_restore_source_test(name: &str) -> bool {
     let test = IsolatedTest::new(test_name(module_path!(), name))
         .env(CHILD, "1")
         .isolated_store(dir.path());
+    // These tests drive the Unix stand-in worker.
+    #[cfg(unix)]
     let test = if matches!(
         name,
         "removed_raw_host_previews_the_selected_mirror_without_a_source_probe"
@@ -1064,6 +1189,7 @@ async fn repairing_an_accepted_source_preserves_repository_ids_and_layout_across
 /// move does before it happens, and a person resuming the same session in
 /// place must not be asked anything.
 // Hard-won: c77d71fc3 review: a retained failed target skipped conversion confirmation.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() {
     if !isolated_restore_source_test(
@@ -6242,6 +6368,7 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     use sha2::Digest;
@@ -6642,6 +6769,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
     if !isolated_restore_source_test("lost_raw_legacy_archive_restores_history_on_fresh_origin") {

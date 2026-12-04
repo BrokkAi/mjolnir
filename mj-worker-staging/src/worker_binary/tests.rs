@@ -6376,6 +6376,8 @@ fn fixture_home_entries(kind: HarnessKind) -> &'static [(&'static str, bool)] {
         // dsh-acp keeps only its sessions, written atomically through a
         // temporary file beside each record.
         HarnessKind::Dsh => &[
+            ("dsh-home/profiles/sdk/cordis.patch.yml", true),
+            ("dsh-home/cordis.patch.yml", false),
             ("AGENTS.md", true),
             ("skills/review/SKILL.md", true),
             ("sessions/dsh-0123.json", false),

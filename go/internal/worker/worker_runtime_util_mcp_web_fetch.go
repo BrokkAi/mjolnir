@@ -1,4 +1,4 @@
-// Port of mj-worker/src/worker_runtime/claude_mcp/web_fetch.rs.
+// Port of mj-worker/src/worker_runtime/util_mcp/web_fetch.rs.
 
 //go:build unix
 
@@ -29,7 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// claudeMCPHTMLEntityRestore undoes the base plugin's text transformer,
+// utilMCPHTMLEntityRestore undoes the base plugin's text transformer,
 // which writes `<`, `>` and `&` in text as `&lt;`, `&gt;` and `&amp;`; htmd
 // leaves them as they are. The base plugin replaces every `&` in text, so in
 // its output each `&` starts one of these three entities, and one
@@ -37,84 +37,84 @@ import (
 // holds. None of their characters is one the converter marks for Markdown
 // escaping, so the marks it adds between the two transformers leave them
 // whole.
-var claudeMCPHTMLEntityRestore = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
+var utilMCPHTMLEntityRestore = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&")
 
-// claudeMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
+// utilMCPHTMLToMarkdown is htmd's HtmlToMarkdown with script, style,
 // noscript and template skipped.
-func claudeMCPHTMLToMarkdown(html string) (string, error) {
+func utilMCPHTMLToMarkdown(html string) (string, error) {
 	conv := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin()))
 	for _, tag := range []string{"script", "style", "noscript", "template"} {
 		conv.Register.TagType(tag, converter.TagTypeRemove, converter.PriorityStandard)
 	}
 	// After the base plugin's transformer, which runs at PriorityStandard.
 	conv.Register.TextTransformer(func(_ converter.Context, content string) string {
-		return claudeMCPHTMLEntityRestore.Replace(content)
+		return utilMCPHTMLEntityRestore.Replace(content)
 	}, converter.PriorityStandard+10)
 	return conv.ConvertString(html)
 }
 
-// claudeMCPHTMLToText is html2text's plain rendering with no line width.
-func claudeMCPHTMLToText(html string) (string, error) {
+// utilMCPHTMLToText is html2text's plain rendering with no line width.
+func utilMCPHTMLToText(html string) (string, error) {
 	return html2text.FromString(html, html2text.Options{})
 }
 
-// claudeMCPWebFetchRedirects is reqwest's `Policy::limited(10)`.
-const claudeMCPWebFetchRedirects = 10
+// utilMCPWebFetchRedirects is reqwest's `Policy::limited(10)`.
+const utilMCPWebFetchRedirects = 10
 
 // Eviction bounds retain abandoned pages, not requests: a miss transparently
 // re-fetches. The values are Rust's.
 const (
-	claudeMCPFetchCacheTTL        = 300 * time.Second
-	claudeMCPFetchCacheMaxEntries = 16
-	claudeMCPFetchCacheMaxBytes   = 8 * 1024 * 1024
+	utilMCPFetchCacheTTL        = 300 * time.Second
+	utilMCPFetchCacheMaxEntries = 16
+	utilMCPFetchCacheMaxBytes   = 8 * 1024 * 1024
 )
 
-// claudeMCPFetchCache is the worker-scoped cache of truncated web_fetch
+// utilMCPFetchCache is the worker-scoped cache of truncated web_fetch
 // documents (Rust's FetchCache), so sequential offset pagination serves
 // cached slices without re-hitting the origin while offset=0 always
 // refreshes.
-type claudeMCPFetchCache struct {
+type utilMCPFetchCache struct {
 	mu         sync.Mutex
-	state      claudeMCPCacheState
+	state      utilMCPCacheState
 	ttl        time.Duration
 	maxEntries int
 	maxBytes   int
 }
 
-func newClaudeMCPFetchCache() *claudeMCPFetchCache {
-	return &claudeMCPFetchCache{
-		state:      claudeMCPCacheState{entries: map[claudeMCPFetchKey]*claudeMCPKeyState{}},
-		ttl:        claudeMCPFetchCacheTTL,
-		maxEntries: claudeMCPFetchCacheMaxEntries,
-		maxBytes:   claudeMCPFetchCacheMaxBytes,
+func newUtilMCPFetchCache() *utilMCPFetchCache {
+	return &utilMCPFetchCache{
+		state:      utilMCPCacheState{entries: map[utilMCPFetchKey]*utilMCPKeyState{}},
+		ttl:        utilMCPFetchCacheTTL,
+		maxEntries: utilMCPFetchCacheMaxEntries,
+		maxBytes:   utilMCPFetchCacheMaxBytes,
 	}
 }
 
-// claudeMCPFetchKey is Rust's `(String, String)` key: the URL and the
+// utilMCPFetchKey is Rust's `(String, String)` key: the URL and the
 // format. Rust's BTreeMap orders it by URL, then format.
-type claudeMCPFetchKey struct{ url, format string }
+type utilMCPFetchKey struct{ url, format string }
 
-func (a claudeMCPFetchKey) less(b claudeMCPFetchKey) bool {
+func (a utilMCPFetchKey) less(b utilMCPFetchKey) bool {
 	if a.url != b.url {
 		return a.url < b.url
 	}
 	return a.format < b.format
 }
 
-type claudeMCPCacheState struct {
+type utilMCPCacheState struct {
 	generation uint64
-	entries    map[claudeMCPFetchKey]*claudeMCPKeyState
+	entries    map[utilMCPFetchKey]*utilMCPKeyState
 }
 
-type claudeMCPKeyState struct {
+type utilMCPKeyState struct {
 	latest   uint64
 	inFlight int
-	document *claudeMCPCachedFetch
+	document *utilMCPCachedFetch
 }
 
 // sortedKeys is the BTreeMap's iteration order.
-func (s *claudeMCPCacheState) sortedKeys() []claudeMCPFetchKey {
-	keys := make([]claudeMCPFetchKey, 0, len(s.entries))
+func (s *utilMCPCacheState) sortedKeys() []utilMCPFetchKey {
+	keys := make([]utilMCPFetchKey, 0, len(s.entries))
 	for key := range s.entries {
 		keys = append(keys, key)
 	}
@@ -122,9 +122,9 @@ func (s *claudeMCPCacheState) sortedKeys() []claudeMCPFetchKey {
 	return keys
 }
 
-func (s *claudeMCPCacheState) expire(now time.Time, ttl time.Duration) {
+func (s *utilMCPCacheState) expire(now time.Time, ttl time.Duration) {
 	for key, entry := range s.entries {
-		if entry.document != nil && claudeMCPInstantDurationSince(now, entry.document.lastUsed) >= ttl {
+		if entry.document != nil && utilMCPInstantDurationSince(now, entry.document.lastUsed) >= ttl {
 			entry.document = nil
 		}
 		if entry.inFlight == 0 && entry.document == nil {
@@ -133,13 +133,13 @@ func (s *claudeMCPCacheState) expire(now time.Time, ttl time.Duration) {
 	}
 }
 
-// claudeMCPInstantDurationSince is Instant::duration_since, which saturates
+// utilMCPInstantDurationSince is Instant::duration_since, which saturates
 // to zero when the other instant is later.
-func claudeMCPInstantDurationSince(now, earlier time.Time) time.Duration {
+func utilMCPInstantDurationSince(now, earlier time.Time) time.Duration {
 	return max(now.Sub(earlier), 0)
 }
 
-func (s *claudeMCPCacheState) enforceLimits(protected claudeMCPFetchKey, maxEntries, maxBytes int) {
+func (s *utilMCPCacheState) enforceLimits(protected utilMCPFetchKey, maxEntries, maxBytes int) {
 	for {
 		count, bytes := 0, 0
 		for _, entry := range s.entries {
@@ -152,7 +152,7 @@ func (s *claudeMCPCacheState) enforceLimits(protected claudeMCPFetchKey, maxEntr
 			return
 		}
 		// min_by_key keeps the first of equal minima, in key order.
-		var oldest claudeMCPFetchKey
+		var oldest utilMCPFetchKey
 		var oldestUsed time.Time
 		found := false
 		for _, key := range s.sortedKeys() {
@@ -175,18 +175,18 @@ func (s *claudeMCPCacheState) enforceLimits(protected claudeMCPFetchKey, maxEntr
 	}
 }
 
-// claudeMCPFetchGuard tracks one in-flight fetch (Rust's RAII FetchGuard):
+// utilMCPFetchGuard tracks one in-flight fetch (Rust's RAII FetchGuard):
 // release runs on every exit path, cancelled and failed fetches included.
-type claudeMCPFetchGuard struct {
-	cache      *claudeMCPFetchCache
-	key        claudeMCPFetchKey
+type utilMCPFetchGuard struct {
+	cache      *utilMCPFetchCache
+	key        utilMCPFetchKey
 	generation uint64
 }
 
 // complete stores the fetched document unless a newer fetch of the same key
 // has started since, so an older slow completion cannot overwrite or evict a
 // newer cached document.
-func (g *claudeMCPFetchGuard) complete(document *claudeMCPCachedFetch) {
+func (g *utilMCPFetchGuard) complete(document *utilMCPCachedFetch) {
 	g.cache.mu.Lock()
 	defer g.cache.mu.Unlock()
 	g.cache.state.expire(time.Now(), g.cache.ttl)
@@ -200,7 +200,7 @@ func (g *claudeMCPFetchGuard) complete(document *claudeMCPCachedFetch) {
 	}
 }
 
-func (g *claudeMCPFetchGuard) release() {
+func (g *utilMCPFetchGuard) release() {
 	g.cache.mu.Lock()
 	defer g.cache.mu.Unlock()
 	state := g.cache.state.entries[g.key]
@@ -210,7 +210,7 @@ func (g *claudeMCPFetchGuard) release() {
 	}
 }
 
-type claudeMCPCachedFetch struct {
+type utilMCPCachedFetch struct {
 	finalURL    string
 	status      int
 	statusText  string
@@ -223,12 +223,12 @@ type claudeMCPCachedFetch struct {
 }
 
 // page returns one page of the document and whether more remains.
-func (d *claudeMCPCachedFetch) page(address, format string, offset, maxChars uint64, cached bool, started time.Time) (jsonvalue.Object, bool) {
+func (d *utilMCPCachedFetch) page(address, format string, offset, maxChars uint64, cached bool, started time.Time) (jsonvalue.Object, bool) {
 	total := uint64(utf8.RuneCountInString(d.content))
 	start := min(offset, total)
 	taken := min(maxChars, total-start)
-	from := claudeMCPAdvanceRunes(d.content, 0, start)
-	page := d.content[from:claudeMCPAdvanceRunes(d.content, from, taken)]
+	from := utilMCPAdvanceRunes(d.content, 0, start)
+	page := d.content[from:utilMCPAdvanceRunes(d.content, from, taken)]
 	next := core.SaturatingAddUint64(offset, taken)
 	truncated := next < total
 	var nextOffset any
@@ -257,9 +257,9 @@ func (d *claudeMCPCachedFetch) page(address, format string, offset, maxChars uin
 	return result, truncated
 }
 
-// claudeMCPAdvanceRunes is the byte index `count` characters after byte index
+// utilMCPAdvanceRunes is the byte index `count` characters after byte index
 // `from`, or the end of the text.
-func claudeMCPAdvanceRunes(text string, from int, count uint64) int {
+func utilMCPAdvanceRunes(text string, from int, count uint64) int {
 	index := from
 	for ; count > 0 && index < len(text); count-- {
 		_, width := utf8.DecodeRuneInString(text[index:])
@@ -268,10 +268,10 @@ func claudeMCPAdvanceRunes(text string, from int, count uint64) int {
 	return index
 }
 
-// claudeMCPDetectNotice describes a blocked or unreadable fetch: HTTP
+// utilMCPDetectNotice describes a blocked or unreadable fetch: HTTP
 // 401/403/429, an anti-bot challenge, and minimal OpenGraph/SPA/JavaScript
 // stub HTML, so the model is not left with silently empty content.
-func claudeMCPDetectNotice(status int, html bool, format, raw, content string) (string, bool) {
+func utilMCPDetectNotice(status int, html bool, format, raw, content string) (string, bool) {
 	if status == 401 || status == 403 {
 		return "The origin denied or blocked the automated HTTP request; authentication or browser verification may be required.", true
 	}
@@ -329,13 +329,13 @@ func claudeMCPDetectNotice(status int, html bool, format, raw, content string) (
 	return "", false
 }
 
-// claudeMCPDecodeBody undoes the Content-Encoding reqwest's gzip and brotli
+// utilMCPDecodeBody undoes the Content-Encoding reqwest's gzip and brotli
 // features decode (tower-http's Decompression): the first Content-Encoding
 // value, exactly `gzip` or `br`. Anything else is left as received. Like
 // async-compression's decoders, which do not read more than one member, it
 // decodes the first gzip member or brotli stream and ignores whatever
 // follows it.
-func claudeMCPDecodeBody(header http.Header, body io.Reader) (io.Reader, error) {
+func utilMCPDecodeBody(header http.Header, body io.Reader) (io.Reader, error) {
 	switch header.Get("Content-Encoding") {
 	case "gzip":
 		reader, err := gzip.NewReader(body)
@@ -345,17 +345,23 @@ func claudeMCPDecodeBody(header http.Header, body io.Reader) (io.Reader, error) 
 		reader.Multistream(false)
 		return reader, nil
 	case "br":
-		return claudeMCPBrotliFirstStream{brotli.NewReader(body)}, nil
+		return utilMCPBrotliFirstStream{brotli.NewReader(body)}, nil
 	}
 	return body, nil
 }
 
-// claudeMCPBrotliFirstStream ends the body where its first brotli stream
+// utilMCPBrotliFirstStream ends the body where its first brotli stream
 // does. The decoder reports input after the stream as an error once all of the
 // stream's output has been delivered; that is the end of the body here.
-type claudeMCPBrotliFirstStream struct{ reader *brotli.Reader }
+//
+// github.com/andybalholm/brotli v1.3.0 does not export that error, so it is
+// recognised by its text, "brotli: excessive input". A module update that
+// rewords it would make a response with bytes after its stream fail instead of
+// ending; TestUtilMcpHttpNegotiationAndDecoding (the brotli trailer and
+// two-stream cases) pins the behaviour, so check it when the module changes.
+type utilMCPBrotliFirstStream struct{ reader *brotli.Reader }
 
-func (s claudeMCPBrotliFirstStream) Read(p []byte) (int, error) {
+func (s utilMCPBrotliFirstStream) Read(p []byte) (int, error) {
 	n, err := s.reader.Read(p)
 	if err != nil && err.Error() == "brotli: excessive input" {
 		return n, io.EOF
@@ -363,8 +369,8 @@ func (s claudeMCPBrotliFirstStream) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, arguments any) (any, error) {
-	address, err := claudeMCPRequired(arguments, "url")
+func utilMCPWebFetch(ctx context.Context, cache *utilMCPFetchCache, arguments any) (any, error) {
+	address, err := utilMCPRequired(arguments, "url")
 	if err != nil {
 		return nil, err
 	}
@@ -375,15 +381,15 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, errors.New("URL must use HTTP or HTTPS")
 	}
-	format, ok := claudeMCPStr(arguments, "format")
+	format, ok := utilMCPStr(arguments, "format")
 	if !ok {
 		format = "markdown"
 	}
 	if format != "markdown" && format != "text" && format != "raw" {
 		return nil, errors.New("invalid format")
 	}
-	offset, _ := claudeMCPU64(arguments, "offset")
-	maxChars, ok := claudeMCPU64(arguments, "max_chars")
+	offset, _ := utilMCPU64(arguments, "offset")
+	maxChars, ok := utilMCPU64(arguments, "max_chars")
 	if !ok {
 		maxChars = 32768
 	}
@@ -391,7 +397,7 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 		return nil, errors.New("max_chars must be positive")
 	}
 	started := time.Now()
-	key := claudeMCPFetchKey{url: address, format: format}
+	key := utilMCPFetchKey{url: address, format: format}
 	guard, served, cachedPage := cache.begin(key, address, format, offset, maxChars, started)
 	if served {
 		return cachedPage, nil
@@ -400,7 +406,7 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if len(via) > claudeMCPWebFetchRedirects {
+			if len(via) > utilMCPWebFetchRedirects {
 				return errors.New("too many redirects")
 			}
 			return nil
@@ -428,7 +434,7 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 	defer response.Body.Close()
 	finalURL := response.Request.URL.String()
 	contentType := response.Header.Get("Content-Type")
-	decoded, err := claudeMCPDecodeBody(response.Header, response.Body)
+	decoded, err := utilMCPDecodeBody(response.Header, response.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -451,19 +457,19 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 	if html && format != "raw" {
 		var err error
 		if format == "markdown" {
-			content, err = claudeMCPHTMLToMarkdown(raw)
+			content, err = utilMCPHTMLToMarkdown(raw)
 		} else {
-			content, err = claudeMCPHTMLToText(raw)
+			content, err = utilMCPHTMLToText(raw)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
-	notice, hasNotice := claudeMCPDetectNotice(response.StatusCode, html, format, raw, content)
-	document := &claudeMCPCachedFetch{
+	notice, hasNotice := utilMCPDetectNotice(response.StatusCode, html, format, raw, content)
+	document := &utilMCPCachedFetch{
 		finalURL:    finalURL,
 		status:      response.StatusCode,
-		statusText:  claudeMCPCanonicalReasons[response.StatusCode],
+		statusText:  utilMCPCanonicalReasons[response.StatusCode],
 		contentType: contentType,
 		bytes:       len(body),
 		content:     content,
@@ -484,7 +490,7 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 // finds a cached document is served from it (served is true, and the page is
 // returned); any other call registers a new generation for the key and
 // returns the guard that tracks it.
-func (c *claudeMCPFetchCache) begin(key claudeMCPFetchKey, address, format string, offset, maxChars uint64, started time.Time) (guard *claudeMCPFetchGuard, served bool, page jsonvalue.Object) {
+func (c *utilMCPFetchCache) begin(key utilMCPFetchKey, address, format string, offset, maxChars uint64, started time.Time) (guard *utilMCPFetchGuard, served bool, page jsonvalue.Object) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.expire(started, c.ttl)
@@ -506,7 +512,7 @@ func (c *claudeMCPFetchCache) begin(key claudeMCPFetchKey, address, format strin
 	generation := c.state.generation
 	entry := c.state.entries[key]
 	if entry == nil {
-		entry = &claudeMCPKeyState{}
+		entry = &utilMCPKeyState{}
 		c.state.entries[key] = entry
 	}
 	entry.latest = generation
@@ -514,13 +520,13 @@ func (c *claudeMCPFetchCache) begin(key claudeMCPFetchKey, address, format strin
 	if offset == 0 {
 		entry.document = nil
 	}
-	return &claudeMCPFetchGuard{cache: c, key: key, generation: generation}, false, nil
+	return &utilMCPFetchGuard{cache: c, key: key, generation: generation}, false, nil
 }
 
-// claudeMCPCanonicalReasons is the http crate's StatusCode::canonical_reason
+// utilMCPCanonicalReasons is the http crate's StatusCode::canonical_reason
 // table (http 1.4.1), which differs from Go's http.StatusText for 203, 413,
 // 414 and 416. An unlisted status has no reason ("").
-var claudeMCPCanonicalReasons = map[int]string{
+var utilMCPCanonicalReasons = map[int]string{
 	100: "Continue",
 	101: "Switching Protocols",
 	102: "Processing",

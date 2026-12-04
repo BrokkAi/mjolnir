@@ -31,6 +31,14 @@ import (
 // job.
 type dashboardIoUpdate interface{ isDashboardIoUpdate() }
 
+// dashboardIoUpdateResumeRows is one finished session search build, reported
+// under the generation it was taken at. The dashboard keeps only the newest.
+type dashboardIoUpdateResumeRows struct {
+	generation uint64
+	answer     tui.ResumeRowsAnswer
+	err        error
+}
+
 // dashboardIoUpdateGuardianStats is the daemon's Guardian review stats, or
 // why they could not be read, for the Guardian settings page's request
 // generation.
@@ -695,6 +703,7 @@ type dashboardIoUpdateClipboardText struct {
 // successful copy is already on screen.
 type dashboardIoUpdateClipboardWritten struct{ err error }
 
+func (dashboardIoUpdateResumeRows) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateGuardianStats) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()    {}

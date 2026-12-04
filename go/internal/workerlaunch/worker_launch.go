@@ -221,6 +221,13 @@ func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, 
 	panic("unported: mj-worker-launch/src/worker_launch.rs session_launch_config_with_source")
 }
 
+// githubSubscribeEnabled is whether the session's launch offers the
+// gh_subscribe tool: GitHub events are on for the session, and it is a
+// primary session or an orchestrator.
+func githubSubscribeEnabled(config *core.Config, session *core.SessionRecord, subagent *core.SubagentMetadata) bool {
+	panic("unported: mj-worker-launch/src/worker_launch.rs github_subscribe_enabled")
+}
+
 // CurrentWorkerLaunchConfig is the session's launch config under its stored
 // move operation, if any.
 func CurrentWorkerLaunchConfig(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator) (core.WorkerLaunchConfig, error) {

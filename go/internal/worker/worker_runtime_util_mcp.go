@@ -1,4 +1,4 @@
-// Port of mj-worker/src/worker_runtime/claude_mcp/mod.rs.
+// Port of mj-worker/src/worker_runtime/util_mcp/mod.rs.
 //
 // Worker-owned utility service. Lifecycle wiring is added by the launch
 // layer.
@@ -29,20 +29,20 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// ClaudeMCPSocket is the worker socket the `mj-claude` bridge forwards to.
-const ClaudeMCPSocket = "claude-mcp.sock"
+// UtilMCPSocket is the worker socket the `mj-util` bridge forwards to.
+const UtilMCPSocket = "util-mcp.sock"
 
-var claudeMCPIDs atomic.Uint64
+var utilMCPIDs atomic.Uint64
 
-func init() { claudeMCPIDs.Store(1) }
+func init() { utilMCPIDs.Store(1) }
 
-// claudeMCPID is a unique identifier: the epoch milliseconds and a counter.
-func claudeMCPID() string {
-	return fmt.Sprintf("%d-%d", time.Now().UnixMilli(), claudeMCPIDs.Add(1)-1)
+// utilMCPID is a unique identifier: the epoch milliseconds and a counter.
+func utilMCPID() string {
+	return fmt.Sprintf("%d-%d", time.Now().UnixMilli(), utilMCPIDs.Add(1)-1)
 }
 
-// claudeMCPGet is serde_json's `v[key]` on an object, nil (Null) otherwise.
-func claudeMCPGet(value any, key string) any {
+// utilMCPGet is serde_json's `v[key]` on an object, nil (Null) otherwise.
+func utilMCPGet(value any, key string) any {
 	object, ok := value.(jsonvalue.Object)
 	if !ok {
 		return nil
@@ -51,25 +51,25 @@ func claudeMCPGet(value any, key string) any {
 	return member
 }
 
-func claudeMCPStr(value any, key string) (string, bool) {
-	text, ok := claudeMCPGet(value, key).(string)
+func utilMCPStr(value any, key string) (string, bool) {
+	text, ok := utilMCPGet(value, key).(string)
 	return text, ok
 }
 
-func claudeMCPBool(value any, key string) (bool, bool) {
-	flag, ok := claudeMCPGet(value, key).(bool)
+func utilMCPBool(value any, key string) (bool, bool) {
+	flag, ok := utilMCPGet(value, key).(bool)
 	return flag, ok
 }
 
-// claudeMCPI64 is serde_json's `as_i64`.
-func claudeMCPI64(value any, key string) (int64, bool) {
-	number, ok := claudeMCPGet(value, key).(int64)
+// utilMCPI64 is serde_json's `as_i64`.
+func utilMCPI64(value any, key string) (int64, bool) {
+	number, ok := utilMCPGet(value, key).(int64)
 	return number, ok
 }
 
-// claudeMCPU64 is serde_json's `as_u64`.
-func claudeMCPU64(value any, key string) (uint64, bool) {
-	switch number := claudeMCPGet(value, key).(type) {
+// utilMCPU64 is serde_json's `as_u64`.
+func utilMCPU64(value any, key string) (uint64, bool) {
+	switch number := utilMCPGet(value, key).(type) {
 	case int64:
 		if number >= 0 {
 			return uint64(number), true
@@ -80,9 +80,9 @@ func claudeMCPU64(value any, key string) (uint64, bool) {
 	return 0, false
 }
 
-// claudeMCPRequired is a non-blank string argument.
-func claudeMCPRequired(value any, key string) (string, error) {
-	text, ok := claudeMCPStr(value, key)
+// utilMCPRequired is a non-blank string argument.
+func utilMCPRequired(value any, key string) (string, error) {
+	text, ok := utilMCPStr(value, key)
 	if !ok {
 		return "", fmt.Errorf("missing %s", key)
 	}
@@ -92,15 +92,15 @@ func claudeMCPRequired(value any, key string) (string, error) {
 	return text, nil
 }
 
-// claudeMCPTask is a spawned task that can be aborted (Rust's JoinHandle).
+// utilMCPTask is a spawned task that can be aborted (Rust's JoinHandle).
 // generation tells a wakeup it is still the current one.
-type claudeMCPTask struct {
+type utilMCPTask struct {
 	generation uint64
 	cancel     context.CancelFunc
 	done       chan struct{}
 }
 
-func (t *claudeMCPTask) finished() bool {
+func (t *utilMCPTask) finished() bool {
 	select {
 	case <-t.done:
 		return true
@@ -109,53 +109,56 @@ func (t *claudeMCPTask) finished() bool {
 	}
 }
 
-type claudeMCPService struct {
+// utilMCPRuntimeCapabilities is what a launch offers the service: the
+// harness, whether it offers gh_subscribe, and the sub-agent endpoint that
+// carries a subscription to the daemon.
+type utilMCPRuntimeCapabilities struct {
+	harness         core.HarnessKind
+	githubSubscribe bool
+	subagents       *SubagentEndpoint
+}
+
+type utilMCPService struct {
 	cwd string
-	// runtimeMu guards environment and harness, which a committed reload
-	// updates.
-	runtimeMu   sync.Mutex
-	environment map[string]string
-	harness     core.HarnessKind
-	relay       *RelayCell
-	dispatch    *dispatchWakeChannel
-	ctx         context.Context
-	cancel      context.CancelFunc
+	// runtimeMu guards environment and capabilities, which a committed
+	// reload updates.
+	runtimeMu    sync.Mutex
+	environment  map[string]string
+	capabilities utilMCPRuntimeCapabilities
+	relay        *RelayCell
+	dispatch     *dispatchWakeChannel
+	ctx          context.Context
+	cancel       context.CancelFunc
 
 	monitorsMu sync.Mutex
-	monitors   map[string]*claudeMCPMonitor
+	monitors   map[string]*utilMCPMonitor
 	// supervisors counts the monitor supervisors still running. A
 	// supervisor is added under monitorsMu while ctx is live, so Shutdown,
 	// which cancels ctx and then takes monitorsMu, waits for every one
 	// started (Rust kills the group when the runtime drops the task).
 	supervisors sync.WaitGroup
 	jobsMu      sync.Mutex
-	jobs        map[string]*claudeMCPJob
+	jobs        map[string]*utilMCPJob
 	wakeupMu    sync.Mutex
-	wakeup      *claudeMCPTask
+	wakeup      *utilMCPTask
 	// fetchCache is the worker-scoped cache web_fetch pages from.
-	fetchCache *claudeMCPFetchCache
+	fetchCache *utilMCPFetchCache
 }
 
-func (s *claudeMCPService) environmentSnapshot() map[string]string {
+func (s *utilMCPService) environmentSnapshot() map[string]string {
 	s.runtimeMu.Lock()
 	defer s.runtimeMu.Unlock()
 	return maps.Clone(s.environment)
 }
 
-func (s *claudeMCPService) currentHarness() core.HarnessKind {
-	s.runtimeMu.Lock()
-	defer s.runtimeMu.Unlock()
-	return s.harness
-}
-
-func (s *claudeMCPService) deliverWake(key, text string) bool {
-	return s.deliverWakeWithKey(key+"-"+claudeMCPID(), text)
+func (s *utilMCPService) deliverWake(key, text string) bool {
+	return s.deliverWakeWithKey(key+"-"+utilMCPID(), text)
 }
 
 // deliverWakeWithKey reports whether the wake was delivered.
-func (s *claudeMCPService) deliverWakeWithKey(key, text string) bool {
+func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
 	guard := s.relay.Lock()
-	err := guard.DeliverAgentWake(core.ClaudeMCPServer, key, text)
+	err := guard.DeliverAgentWake(core.UtilMCPServer, key, text)
 	guard.Unlock()
 	if err != nil {
 		slog.Error("utility wake delivery failed", "error", err)
@@ -165,7 +168,14 @@ func (s *claudeMCPService) deliverWakeWithKey(key, text string) bool {
 	return true
 }
 
-func (s *claudeMCPService) call(ctx context.Context, request core.ClaudeMcpRpcRequest) (any, error) {
+func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcRequest) (any, error) {
+	s.runtimeMu.Lock()
+	capabilities := s.capabilities
+	s.runtimeMu.Unlock()
+	if !core.UtilMcpCapabilitiesForLaunch(capabilities.harness, capabilities.githubSubscribe).SupportsTool(request.Tool) {
+		return nil, errors.New("tool is not enabled for this launch")
+	}
+	endpoint := capabilities.subagents
 	var arguments any
 	if len(request.Arguments) > 0 {
 		parsed, err := jsonvalue.Parse(request.Arguments)
@@ -175,50 +185,69 @@ func (s *claudeMCPService) call(ctx context.Context, request core.ClaudeMcpRpcRe
 		arguments = parsed
 	}
 	switch request.Tool {
+	case "gh_subscribe":
+		target, err := utilMCPRequired(arguments, "target")
+		if err != nil {
+			return nil, err
+		}
+		if endpoint == nil {
+			return nil, errors.New("GitHub subscription endpoint unavailable")
+		}
+		result, err := endpoint.execute(ctx, core.SubagentToolActionSubscribeGithub{Target: target})
+		if err != nil {
+			return nil, err
+		}
+		if result.IsError {
+			return nil, errors.New(result.Message)
+		}
+		if parsed, err := jsonvalue.Parse([]byte(result.Message)); err == nil {
+			return parsed, nil
+		}
+		return result.Message, nil
 	case "web_fetch":
-		return claudeMCPWebFetch(ctx, s.fetchCache, arguments)
+		return utilMCPWebFetch(ctx, s.fetchCache, arguments)
 	case "monitor":
-		return claudeMCPMonitorStart(s, arguments)
+		return utilMCPMonitorStart(s, arguments)
 	case "monitor_stop":
-		id, err := claudeMCPRequired(arguments, "task_id")
+		id, err := utilMCPRequired(arguments, "task_id")
 		if err != nil {
 			return nil, err
 		}
-		return claudeMCPMonitorStop(ctx, s, id)
+		return utilMCPMonitorStop(ctx, s, id)
 	case "monitor_list":
-		return claudeMCPMonitorList(s), nil
+		return utilMCPMonitorList(s), nil
 	case "cron_create":
-		return claudeMCPCronCreate(s, arguments)
+		return utilMCPCronCreate(s, arguments)
 	case "cron_list":
-		return claudeMCPCronList(s), nil
+		return utilMCPCronList(s), nil
 	case "cron_delete":
-		id, err := claudeMCPRequired(arguments, "id")
+		id, err := utilMCPRequired(arguments, "id")
 		if err != nil {
 			return nil, err
 		}
-		return claudeMCPCronDelete(s, id)
+		return utilMCPCronDelete(s, id)
 	case "schedule_wakeup":
 		return s.schedule(arguments, 60*time.Second)
 	}
 	return nil, errors.New("unknown tool")
 }
 
-func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
-	stop, _ := claudeMCPBool(arguments, "stop")
+func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
+	stop, _ := utilMCPBool(arguments, "stop")
 	var (
 		delay          int64
 		prompt, reason string
 	)
 	if !stop {
 		var ok bool
-		if delay, ok = claudeMCPI64(arguments, "delay_seconds"); !ok {
+		if delay, ok = utilMCPI64(arguments, "delay_seconds"); !ok {
 			return nil, errors.New("missing delay_seconds")
 		}
 		var err error
-		if prompt, err = claudeMCPRequired(arguments, "prompt"); err != nil {
+		if prompt, err = utilMCPRequired(arguments, "prompt"); err != nil {
 			return nil, err
 		}
-		if reason, err = claudeMCPRequired(arguments, "reason"); err != nil {
+		if reason, err = utilMCPRequired(arguments, "reason"); err != nil {
 			return nil, err
 		}
 	}
@@ -241,8 +270,8 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		duration = minimum
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	generation := claudeMCPIDs.Add(1) - 1
-	task := &claudeMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
+	generation := utilMCPIDs.Add(1) - 1
+	task := &utilMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(task.done)
 		timer := time.NewTimer(duration)
@@ -260,7 +289,7 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 					if s.wakeup == nil || s.wakeup.generation != generation {
 						return true
 					}
-					if s.deliverWake("wakeup", fmt.Sprintf("[mj-claude wakeup (%s)]\n%s", reason, prompt)) {
+					if s.deliverWake("wakeup", fmt.Sprintf("[mj-util wakeup (%s)]\n%s", reason, prompt)) {
 						s.wakeup = nil
 						return true
 					}
@@ -280,7 +309,7 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 		}
 	}()
 	s.wakeup = task
-	noop, _ := claudeMCPBool(arguments, "noop")
+	noop, _ := utilMCPBool(arguments, "noop")
 	return jsonvalue.Object{
 		{Key: "scheduled_for", Value: core.FormatChronoRFC3339(time.Now().Add(duration))},
 		{Key: "clamped_delay_seconds", Value: clamped},
@@ -289,36 +318,36 @@ func (s *claudeMCPService) schedule(arguments any, minimum time.Duration) (any, 
 	}, nil
 }
 
-// ClaudeMCPController owns whether the utility service runs: a committed
+// UtilMCPController owns whether the utility service runs: a committed
 // reload reconciles it with the new harness and session environment.
-type ClaudeMCPController struct {
+type UtilMCPController struct {
 	root     string
 	cwd      string
 	relay    *RelayCell
 	dispatch *dispatchWakeChannel
 	mu       sync.Mutex
-	service  *ClaudeMCPShutdownGuard
+	service  *UtilMCPShutdownGuard
 }
 
-func newClaudeMCPController(root, cwd string, relay *RelayCell, dispatch *dispatchWakeChannel) *ClaudeMCPController {
-	return &ClaudeMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch}
+func newUtilMCPController(root, cwd string, relay *RelayCell, dispatch *dispatchWakeChannel) *UtilMCPController {
+	return &UtilMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch}
 }
 
 // reconcile starts, updates or stops the service for harness; it reports
 // whether the service runs.
-func (c *ClaudeMCPController) reconcile(harness core.HarnessKind, environment map[string]string) (bool, error) {
+func (c *UtilMCPController) reconcile(harness core.HarnessKind, environment map[string]string, githubSubscribe bool, subagents *SubagentEndpoint) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if core.ClaudeMcpCapabilitiesForHarness(harness).IsEmpty() {
+	if core.UtilMcpCapabilitiesForLaunch(harness, githubSubscribe).IsEmpty() {
 		c.service.Shutdown()
 		c.service = nil
 		return false, nil
 	}
 	if c.service != nil {
-		c.service.updateRuntime(harness, environment)
+		c.service.updateRuntime(harness, environment, githubSubscribe, subagents)
 		return true, nil
 	}
-	service, err := claudeMCPStartService(c.root, c.cwd, environment, harness, c.relay, c.dispatch)
+	service, err := utilMCPStartService(c.root, c.cwd, environment, harness, githubSubscribe, subagents, c.relay, c.dispatch)
 	if err != nil {
 		return false, err
 	}
@@ -326,14 +355,14 @@ func (c *ClaudeMCPController) reconcile(harness core.HarnessKind, environment ma
 	return true, nil
 }
 
-// claudeMCPControllerGuard stops the controller's service when shut down
-// (Rust: Drop of ClaudeMcpControllerGuard).
-type claudeMCPControllerGuard struct {
-	controller *ClaudeMCPController
+// utilMCPControllerGuard stops the controller's service when shut down
+// (Rust: Drop of UtilMcpControllerGuard).
+type utilMCPControllerGuard struct {
+	controller *UtilMCPController
 }
 
 // Shutdown stops the service the controller runs. A nil guard does nothing.
-func (g *claudeMCPControllerGuard) Shutdown() {
+func (g *utilMCPControllerGuard) Shutdown() {
 	if g == nil {
 		return
 	}
@@ -344,26 +373,26 @@ func (g *claudeMCPControllerGuard) Shutdown() {
 	service.Shutdown()
 }
 
-// ClaudeMCPShutdownGuard owns the utility service; Shutdown (Rust: Drop)
+// UtilMCPShutdownGuard owns the utility service; Shutdown (Rust: Drop)
 // stops it and removes its socket.
-type ClaudeMCPShutdownGuard struct {
-	service  *claudeMCPService
+type UtilMCPShutdownGuard struct {
+	service  *utilMCPService
 	listener *net.UnixListener
 	stopped  chan struct{}
 	path     string
 	once     sync.Once
 }
 
-func (g *ClaudeMCPShutdownGuard) updateRuntime(harness core.HarnessKind, environment map[string]string) {
+func (g *UtilMCPShutdownGuard) updateRuntime(harness core.HarnessKind, environment map[string]string, githubSubscribe bool, subagents *SubagentEndpoint) {
 	g.service.runtimeMu.Lock()
 	defer g.service.runtimeMu.Unlock()
 	g.service.environment = maps.Clone(environment)
-	g.service.harness = harness
+	g.service.capabilities = utilMCPRuntimeCapabilities{harness: harness, githubSubscribe: githubSubscribe, subagents: subagents}
 }
 
 // Shutdown stops the service, its monitors' process groups, its timers and
 // its listener, and unlinks the socket. A nil guard does nothing.
-func (g *ClaudeMCPShutdownGuard) Shutdown() {
+func (g *UtilMCPShutdownGuard) Shutdown() {
 	if g == nil {
 		return
 	}
@@ -393,9 +422,9 @@ func (g *ClaudeMCPShutdownGuard) Shutdown() {
 	})
 }
 
-// claudeMCPStartService binds the worker's utility socket and serves it.
-func claudeMCPStartService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*ClaudeMCPShutdownGuard, error) {
-	path := filepath.Join(workerRoot, ClaudeMCPSocket)
+// utilMCPStartService binds the worker's utility socket and serves it.
+func utilMCPStartService(workerRoot, cwd string, environment map[string]string, harness core.HarnessKind, githubSubscribe bool, subagents *SubagentEndpoint, relay *RelayCell, dispatchWake *dispatchWakeChannel) (*UtilMCPShutdownGuard, error) {
+	path := filepath.Join(workerRoot, UtilMCPSocket)
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -408,19 +437,21 @@ func claudeMCPStartService(workerRoot, cwd string, environment map[string]string
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	service := &claudeMCPService{
+	service := &utilMCPService{
 		cwd:         cwd,
 		environment: maps.Clone(environment),
-		harness:     harness,
-		relay:       relay,
-		dispatch:    dispatchWake,
-		ctx:         ctx,
-		cancel:      cancel,
-		monitors:    map[string]*claudeMCPMonitor{},
-		jobs:        map[string]*claudeMCPJob{},
-		fetchCache:  newClaudeMCPFetchCache(),
+		capabilities: utilMCPRuntimeCapabilities{
+			harness: harness, githubSubscribe: githubSubscribe, subagents: subagents,
+		},
+		relay:      relay,
+		dispatch:   dispatchWake,
+		ctx:        ctx,
+		cancel:     cancel,
+		monitors:   map[string]*utilMCPMonitor{},
+		jobs:       map[string]*utilMCPJob{},
+		fetchCache: newUtilMCPFetchCache(),
 	}
-	guard := &ClaudeMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
+	guard := &UtilMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
 	go func() {
 		defer close(guard.stopped)
 		var clients sync.WaitGroup
@@ -436,7 +467,7 @@ func claudeMCPStartService(workerRoot, cwd string, environment map[string]string
 			clients.Add(1)
 			go func() {
 				defer clients.Done()
-				if err := serveClaudeMCPClient(ctx, service, stream); err != nil {
+				if err := serveUtilMCPClient(ctx, service, stream); err != nil {
 					slog.Warn("utility RPC failed", "error", err)
 				}
 			}()
@@ -445,9 +476,9 @@ func claudeMCPStartService(workerRoot, cwd string, environment map[string]string
 	return guard, nil
 }
 
-// serveClaudeMCPClient answers one JSON-line request. The service's
+// serveUtilMCPClient answers one JSON-line request. The service's
 // cancellation drops the connection, as aborting Rust's client task does.
-func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, stream *net.UnixConn) error {
+func serveUtilMCPClient(ctx context.Context, service *utilMCPService, stream *net.UnixConn) error {
 	defer stream.Close()
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	defer stop()
@@ -455,16 +486,11 @@ func serveClaudeMCPClient(ctx context.Context, service *claudeMCPService, stream
 	if err != nil && line == "" {
 		return err
 	}
-	var request core.ClaudeMcpRpcRequest
+	var request core.UtilMcpRpcRequest
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
 		return err
 	}
-	var result any
-	if core.ClaudeMcpCapabilitiesForHarness(service.currentHarness()).SupportsTool(request.Tool) {
-		result, err = service.call(ctx, request)
-	} else {
-		err = errors.New("tool is not enabled for this harness")
-	}
+	result, err := service.call(ctx, request)
 	response := jsonvalue.Object{{Key: "ok", Value: err == nil}}
 	if err != nil {
 		response = append(response, jsonvalue.Member{Key: "error", Value: err.Error()})

@@ -254,11 +254,12 @@ type workerCommandInstallResource struct {
 	destination string
 }
 
-// workerCommandClaudeMcp serves selective worker utility tools over MCP
+// workerCommandUtilMcp serves selective worker utility tools over MCP
 // stdio.
-type workerCommandClaudeMcp struct {
-	socket  string
-	harness core.HarnessKind
+type workerCommandUtilMcp struct {
+	githubSubscribe bool
+	socket          string
+	harness         core.HarnessKind
 }
 
 // workerCommandMemoryMcp serves project history tools over MCP stdio.
@@ -415,7 +416,7 @@ func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
 func (workerCommandInstallResource) isWorkerCommand()        {}
-func (workerCommandClaudeMcp) isWorkerCommand()              {}
+func (workerCommandUtilMcp) isWorkerCommand()                {}
 func (workerCommandMemoryMcp) isWorkerCommand()              {}
 func (workerCommandMailboxHook) isWorkerCommand()            {}
 func (workerCommandMailboxRequest) isWorkerCommand()         {}
@@ -853,8 +854,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return worker.DiscardQueuedPromptsBeforeStart(command.root, command.sessionID, command.commandID)
 	case workerCommandInstallResource:
 		return checkpoint.InstallResourceStream(os.Stdin, command.destination)
-	case workerCommandClaudeMcp:
-		return workermcp.ClaudeMCPServeStdio(command.socket, command.harness)
+	case workerCommandUtilMcp:
+		return workermcp.UtilMCPServeStdio(command.socket, command.harness, command.githubSubscribe)
 	case workerCommandMemoryMcp:
 		return workermcp.MemoryMCPRunMCPStdio(command.historySocket)
 	case workerCommandMailboxHook:

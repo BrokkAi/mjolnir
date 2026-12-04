@@ -11,6 +11,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// SyncRepositoryProvider answers which repositories a session's live sync
+// captures, and where and with what policy: the daemon installs one on the
+// session manager.
+type SyncRepositoryProvider func(sessionID string) ([]core.SyncRepository, error)
+
 // SessionManagerUpdate is one session's latest view.
 type SessionManagerUpdate struct {
 	// RawObservation is the daemon-only cache input captured before

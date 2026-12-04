@@ -845,10 +845,20 @@ func TestEnterInTheSearchBoxOpensTheLiveMatch(t *testing.T) {
 	openResumeDialog(dashboard, 1, nil)
 	drawn(dashboard, 120, 40)
 
+	dashboard.resumeBuildAuto = false
 	dashboard.HandleKey(key('/'))
-	for _, character := range "mast" {
+	dashboard.HandleKey(key('m'))
+	if dashboard.selectedResumeRow() != nil {
+		t.Fatal("a row of the previous query is selected before its answer arrives")
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if _, ok := dashboard.mode.(ModeResumeDialog); !ok {
+		t.Fatalf("Enter before the answer left the dialog: %#v", dashboard.mode)
+	}
+	for _, character := range "ast" {
 		dashboard.HandleKey(key(character))
 	}
+	dashboard.finishResumeRowsForTest()
 	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Raise the mast"}) {
 		t.Fatalf("titles = %q", got)
 	}
@@ -865,7 +875,13 @@ func TestEnterInTheSearchBoxOpensTheLiveMatch(t *testing.T) {
 // person put it.
 func TestAnIndexAnswerLeavesTheFocusedControlUnchanged(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	dashboard.resumeBuildAuto = false
 	openResumeDialog(dashboard, 1, nil)
+	drawn(dashboard, 120, 40)
+	dashboard.finishResumeRowsForTest()
+	if got := resumeDialogFocus(t, dashboard); got != ResumeFocusSessions {
+		t.Fatalf("focus = %d, want the sessions list", got)
+	}
 	if _, pending := resumeOpenDialog(t, dashboard).wikiSearch.(WikiSearchStatePending); !pending {
 		t.Fatalf("search = %#v", resumeOpenDialog(t, dashboard).wikiSearch)
 	}
@@ -1537,6 +1553,21 @@ func TestTheLiveTabShowsEachSessionsLastActivity(t *testing.T) {
 	if rows[index].lastActivityMs != active {
 		t.Fatalf("last activity = %d, want %d", rows[index].lastActivityMs, active)
 	}
+
+	projection := materializedSessionFor(sessionID, nil)
+	later := active + 60_000
+	projection.LastActivityAtMs = &later
+	dashboard.ApplyPreparedMaterializedSession(
+		PreparedMaterializedSessionDetailFromMaterialized(projection, 0, MaterializedProjectionCache{}),
+	)
+	rows = resumeTestRows(t, dashboard)
+	index = slices.IndexFunc(rows, func(row ResumeRow) bool { return row.key == resumeRowKeyLive(sessionID) })
+	if index < 0 {
+		t.Fatal("the session remains listed")
+	}
+	if rows[index].lastActivityMs != later {
+		t.Fatalf("updated last activity = %d, want %d", rows[index].lastActivityMs, later)
+	}
 }
 
 // The arrows go on walking the strip after landing on a tab with nothing in
@@ -1725,7 +1756,6 @@ func TestBatchedScanUpdatesKeepSelectionOnTheSameSession(t *testing.T) {
 		resumeNative("old", "Older", 1),
 	})})
 	resumeSwitchToImport(t, dashboard)
-	dashboard.BeginResumeRowsBatch()
 	dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{
 		resumeNative("old", "Older", 1),
 		resumeNative("new", "Newer", 2),
@@ -1735,7 +1765,6 @@ func TestBatchedScanUpdatesKeepSelectionOnTheSameSession(t *testing.T) {
 		resumeNative("new", "Newer", 2),
 		resumeNative("newest", "Newest", 3),
 	}))
-	dashboard.EndResumeRowsBatch()
 	dialog := resumeOpenDialog(t, dashboard)
 	if dialog.selected == nil || *dialog.selected != resumeRowKeyNative(core.HarnessKindCodex, "old") {
 		t.Fatalf("selected = %#v", dialog.selected)
@@ -1745,6 +1774,101 @@ func TestBatchedScanUpdatesKeepSelectionOnTheSameSession(t *testing.T) {
 	}
 	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Newest", "Newer", "Older"}) {
 		t.Fatalf("titles = %q", got)
+	}
+}
+
+func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{
+		resumeNative("old", "Older", 1),
+	})})
+	resumeSwitchToImport(t, dashboard)
+	dashboard.resumeBuildAuto = false
+	dashboard.RebuildResumeRows()
+	older := dashboard.TakeResumeRowsBuild()
+	if older == nil {
+		t.Fatal("no build was taken")
+	}
+	olderGeneration := older.generation
+	dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{
+		resumeNative("old", "Older", 1),
+		resumeNative("new", "Newer", 2),
+	}))
+	// Multiple feed changes while the builder runs must not starve its answer.
+	dashboard.resumeRowsField = nil
+	dashboard.RebuildResumeRows()
+	dashboard.RebuildResumeRows()
+	oldAnswer := older.Build()
+	dashboard.ApplyResumeRowsBuild(olderGeneration, oldAnswer, nil)
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Older"}) {
+		t.Fatalf("titles = %q", got)
+	}
+	if !dashboard.resumeBuildDirty {
+		t.Fatal("the feed changes did not schedule a follow-up build")
+	}
+	newer := dashboard.TakeResumeRowsBuild()
+	if newer == nil {
+		t.Fatal("no newer build was taken")
+	}
+	newerGeneration := newer.generation
+	// A duplicate older completion cannot clear the newer in-flight request.
+	dashboard.ApplyResumeRowsBuild(olderGeneration, ResumeRowsAnswer{}, errors.New("late"))
+	if dashboard.resumeBuildInFlight == nil || *dashboard.resumeBuildInFlight != newerGeneration {
+		t.Fatalf("in flight = %v, want %d", dashboard.resumeBuildInFlight, newerGeneration)
+	}
+	dashboard.ApplyResumeRowsBuild(newerGeneration, newer.Build(), nil)
+	dashboard.ApplyResumeRowsBuild(olderGeneration, oldAnswer, nil)
+	dialog := resumeOpenDialog(t, dashboard)
+	if dialog.selected == nil || *dialog.selected != resumeRowKeyNative(core.HarnessKindCodex, "old") {
+		t.Fatalf("selected = %#v", dialog.selected)
+	}
+	if dialog.rowIndex != 1 {
+		t.Fatalf("row index = %d", dialog.rowIndex)
+	}
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Newer", "Older"}) {
+		t.Fatalf("titles = %q", got)
+	}
+
+	resumeReplaceSearch(t, dashboard, "Newer")
+	dialog = resumeOpenDialog(t, dashboard)
+	for _, label := range resumeTabLabels(dashboard, dialog) {
+		if !strings.Contains(label, "· …") {
+			t.Fatalf("tab label %q does not show a pending count", label)
+		}
+	}
+	if title := resumeListTitle(dashboard, dialog, len(dashboard.resumeRowsField), 120).String(); !strings.Contains(title, "Updating…") {
+		t.Fatalf("list title %q", title)
+	}
+	hit := resumeWikiRow("new-hit", false)
+	hit.Tool = "codex"
+	nativeID := "new"
+	hit.NativeID = &nativeID
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{hit})
+	build := dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	dialog = resumeOpenDialog(t, dashboard)
+	if label := resumeTabLabels(dashboard, dialog)[ResumeTabImport.index()]; !strings.Contains(label, "· 1") {
+		t.Fatalf("import label %q", label)
+	}
+	dashboard.switchResumeTab(ResumeTabLive)
+	dialog = resumeOpenDialog(t, dashboard)
+	if label := resumeTabLabels(dashboard, dialog)[ResumeTabImport.index()]; !strings.Contains(label, "· 1") {
+		t.Fatalf("import label after a tab switch %q", label)
+	}
+	build = dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	if focus := resumeDialogFocus(t, dashboard); focus != ResumeFocusTabs {
+		t.Fatalf("focus after an empty answer = %d, want the tab strip", focus)
+	}
+	dashboard.switchResumeTab(ResumeTabImport)
+	build = dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	resumeFocusControl(t, dashboard, ResumeFocusSearch)
+	dashboard.switchResumeTab(ResumeTabLive)
+	build = dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	if focus := resumeDialogFocus(t, dashboard); focus != ResumeFocusSearch {
+		t.Fatalf("focus = %d, want the search box", focus)
 	}
 }
 
@@ -2075,7 +2199,8 @@ func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 	started := time.Now()
 	built := 0
 	for range rounds {
-		rows, _ := buildResumeRows(dashboard.config.Get(), dashboard.state.Get(), dialog, dashboard.checkpointArchiveSizes)
+		query := newResumeRowsQuery(dialog)
+		rows, _ := buildResumeRows(dashboard.config.Get(), dashboard.state.Get(), &query, *dashboard.checkpointArchiveSizes.Get())
 		built += len(rows)
 	}
 	rebuild := time.Since(started)
@@ -2098,6 +2223,43 @@ func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 		"rows=%d rebuild=%v per_rebuild=%v keypresses=%v per_key=%v",
 		built/rounds, rebuild, rebuild/rounds, keypresses, keypresses/rounds,
 	)
+	dashboard.HandleKey(key('/'))
+	started = time.Now()
+	for range rounds {
+		dashboard.HandleKey(key('x'))
+	}
+	t.Logf("synchronous real-builder typed key %v", time.Since(started)/rounds)
+	dashboard.resumeBuildAuto = false
+	if dialog := resumeDialogMut(&dashboard.mode); dialog != nil {
+		dialog.search = chat.NewTextInput()
+	}
+	dashboard.RebuildResumeRows()
+	build := dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	previousRows := len(dashboard.resumeRowsField)
+	started = time.Now()
+	for range rounds {
+		dashboard.HandleKey(key('x'))
+	}
+	t.Logf("loop typed key with %d previous rows %v", previousRows, time.Since(started)/rounds)
+	dashboard.RebuildResumeRows()
+	_ = dashboard.state.Mut()
+	started = time.Now()
+	first := dashboard.TakeResumeRowsBuild()
+	t.Logf("snapshot after fixture updates %v", time.Since(started))
+	dashboard.ApplyResumeRowsBuild(first.generation, first.Build(), nil)
+	var snapshots, loopKeys time.Duration
+	for range rounds {
+		dashboard.RebuildResumeRows()
+		started := time.Now()
+		build := dashboard.TakeResumeRowsBuild()
+		snapshots += time.Since(started)
+		started = time.Now()
+		dashboard.HandleKey(key('x'))
+		loopKeys += time.Since(started)
+		dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	}
+	t.Logf("snapshot per build %v loop per typed key %v", snapshots/rounds, loopKeys/rounds)
 }
 
 // A query's hits are counted on every tab, not only the one on screen, and an

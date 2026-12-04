@@ -19,12 +19,19 @@ import (
 
 // Manifest is the persisted manifest of one published mirror generation.
 type Manifest struct {
-	Files               []ManifestFile  `json:"files"`
+	Files []ManifestFile `json:"files"`
+	// RepositoriesCovered: older manifests covered only the primary
+	// repository.
+	RepositoriesCovered []string        `json:"repositories_covered" serde:"default"`
+	PrimaryRepository   *string         `json:"primary_repository" serde:"default"`
 	WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
 	Trigger             string          `json:"trigger"`
 	Git                 core.GitCapture `json:"git"`
 	GitOrdinal          *uint64         `json:"git_ordinal"`
-	GitNotices          []string        `json:"git_notices"`
+	// GitOrdinals is the relay ordinal of each repository's Git capture, by
+	// repository ID.
+	GitOrdinals map[string]uint64 `json:"git_ordinals" serde:"default"`
+	GitNotices  []string          `json:"git_notices"`
 }
 
 // MarshalJSON writes empty lists as [], as serde does.
@@ -34,22 +41,33 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 	if value.Files == nil {
 		value.Files = []ManifestFile{}
 	}
+	if value.RepositoriesCovered == nil {
+		value.RepositoriesCovered = []string{}
+	}
+	if value.GitOrdinals == nil {
+		value.GitOrdinals = map[string]uint64{}
+	}
 	if value.GitNotices == nil {
 		value.GitNotices = []string{}
 	}
 	return checkpointMarshal(value)
 }
 
-// UnmarshalJSON decodes as serde's derive does: every field but git_ordinal
-// (an Option) is required, and git goes through its variant decoder.
+// UnmarshalJSON decodes as serde's derive does: every field but
+// repositories_covered, primary_repository and git_ordinals (which default)
+// and git_ordinal (an Option) is required, and git goes through its variant
+// decoder.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	var decoded struct {
-		Files               []ManifestFile  `json:"files"`
-		WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
-		Trigger             string          `json:"trigger"`
-		Git                 json.RawMessage `json:"git"`
-		GitOrdinal          *uint64         `json:"git_ordinal"`
-		GitNotices          []string        `json:"git_notices"`
+		Files               []ManifestFile    `json:"files"`
+		RepositoriesCovered []string          `json:"repositories_covered" serde:"default"`
+		PrimaryRepository   *string           `json:"primary_repository" serde:"default"`
+		WorkerFieldsOrdinal uint64            `json:"worker_fields_ordinal"`
+		Trigger             string            `json:"trigger"`
+		Git                 json.RawMessage   `json:"git"`
+		GitOrdinal          *uint64           `json:"git_ordinal"`
+		GitOrdinals         map[string]uint64 `json:"git_ordinals" serde:"default"`
+		GitNotices          []string          `json:"git_notices"`
 	}
 	if err := core.SerdeDecodeStruct(data, &decoded, false); err != nil {
 		return err
@@ -60,10 +78,13 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 	}
 	*m = Manifest{
 		Files:               decoded.Files,
+		RepositoriesCovered: decoded.RepositoriesCovered,
+		PrimaryRepository:   decoded.PrimaryRepository,
 		WorkerFieldsOrdinal: decoded.WorkerFieldsOrdinal,
 		Trigger:             decoded.Trigger,
 		Git:                 git,
 		GitOrdinal:          decoded.GitOrdinal,
+		GitOrdinals:         decoded.GitOrdinals,
 		GitNotices:          decoded.GitNotices,
 	}
 	return nil
@@ -437,10 +458,12 @@ func (a *TransientArchive) Close() error {
 	return os.RemoveAll(a.directory)
 }
 
-// SynthesizeMirrorArchive synthesizes the existing archive format from a
-// published generation: the native files (append logs trimmed to whole
-// records or frames), and, for a repository, the Git capture the mirror
-// holds. The caller closes the result.
+// SynthesizeMirrorArchive synthesizes the existing archive format
+// from a published generation: the native files (append logs trimmed to whole
+// records or frames), and, for each repository template, the Git capture the
+// mirror holds for the repository of that ID. The primary repository's files
+// are git/metadata.json, git/checkout.json and git/pack; another's are
+// git/<id>/... The caller closes the result.
 func SynthesizeMirrorArchive(
 	sessionMirrorDir string,
 	manifest *Manifest,
@@ -448,7 +471,7 @@ func SynthesizeMirrorArchive(
 	session core.SessionManifest,
 	target core.TargetManifest,
 	bundle core.BundleManifest,
-	repository *core.RepositoryMetadata,
+	repositoryTemplates []core.RepositoryMetadata,
 	outDir string,
 ) (*TransientArchive, error) {
 	if err := ValidatePublishedFiles(sessionMirrorDir, manifest); err != nil {
@@ -468,19 +491,20 @@ func SynthesizeMirrorArchive(
 		}
 	}()
 	native := []core.NativeArtifact{}
-	var gitMetadata, gitCheckout, gitPack *string
+	type gitFiles struct{ metadata, checkout, pack *string }
+	git := map[string]*gitFiles{}
 	for index := range manifest.Files {
 		file := &manifest.Files[index]
 		isNative := strings.HasPrefix(file.Path, core.LiveSyncNativePrefix)
-		if !isNative && file.Path != "git/metadata.json" && file.Path != "git/checkout.json" && file.Path != "git/pack" {
+		repositoryID, name, isGit := GitPart(file.Path, bundle.PrimaryRepository)
+		if !isNative && !isGit {
 			continue
 		}
 		path := filepath.Join(directory, fmt.Sprintf("payload-%d", index))
 		if err := copyPublishedFile(sessionMirrorDir, file, path); err != nil {
 			return nil, err
 		}
-		switch {
-		case isNative:
+		if isNative {
 			switch file.SyncType {
 			case core.SyncTypeAppendLog:
 				if err := TrimAppendLog(path); err != nil {
@@ -496,33 +520,40 @@ func SynthesizeMirrorArchive(
 				Data:         core.NativeArtifactDataFile(path),
 				Mode:         0o600,
 			})
-		case file.Path == "git/metadata.json":
-			duplicate := gitMetadata != nil
-			gitMetadata = &path
-			if duplicate {
-				return nil, errors.New("duplicate mirror Git metadata")
-			}
-		case file.Path == "git/checkout.json":
-			duplicate := gitCheckout != nil
-			gitCheckout = &path
-			if duplicate {
-				return nil, errors.New("duplicate mirror checkout metadata")
-			}
+			continue
+		}
+		files := git[repositoryID]
+		if files == nil {
+			files = &gitFiles{}
+			git[repositoryID] = files
+		}
+		var slot **string
+		switch name {
+		case "metadata.json":
+			slot = &files.metadata
+		case "checkout.json":
+			slot = &files.checkout
 		default:
-			duplicate := gitPack != nil
-			gitPack = &path
-			if duplicate {
-				return nil, errors.New("duplicate mirror Git pack")
-			}
+			slot = &files.pack
+		}
+		duplicate := *slot != nil
+		*slot = &path
+		if duplicate {
+			return nil, fmt.Errorf("duplicate mirror Git file %s", file.Path)
 		}
 	}
 	repositories := []RepositorySnapshotOf[stagedPayload]{}
-	if repository != nil {
-		metadata := *repository
-		if gitCheckout == nil {
+	for _, template := range repositoryTemplates {
+		metadata := template
+		files, found := git[metadata.ID]
+		if !found {
+			return nil, errors.New("mirror repository Git data missing")
+		}
+		delete(git, metadata.ID)
+		if files.checkout == nil {
 			return nil, errors.New("mirror Git checkout metadata missing")
 		}
-		data, err := os.ReadFile(*gitCheckout)
+		data, err := os.ReadFile(*files.checkout)
 		if err != nil {
 			return nil, err
 		}
@@ -533,10 +564,10 @@ func SynthesizeMirrorArchive(
 			return nil, err
 		}
 		metadata.CheckoutSubdirectory = checkout.CheckoutSubdirectory
-		if gitMetadata == nil {
+		if files.metadata == nil {
 			return nil, errors.New("mirror Git metadata missing")
 		}
-		data, err = os.ReadFile(*gitMetadata)
+		data, err = os.ReadFile(*files.metadata)
 		if err != nil {
 			return nil, err
 		}
@@ -557,9 +588,10 @@ func SynthesizeMirrorArchive(
 		metadata.OriginDelta = &workspace
 		repositories = append(repositories, RepositorySnapshotOf[stagedPayload]{
 			Metadata:        metadata,
-			OriginDeltaPack: gitPack,
+			OriginDeltaPack: files.pack,
 		})
-	} else if gitMetadata != nil || gitPack != nil || gitCheckout != nil {
+	}
+	if len(git) != 0 {
 		return nil, errors.New("mirror has Git data without a repository")
 	}
 	path := filepath.Join(directory, "archive.hel.zip")
@@ -569,6 +601,26 @@ func SynthesizeMirrorArchive(
 	}
 	succeeded = true
 	return &TransientArchive{Path: path, Sha256: digest, Manifest: archiveManifest, directory: directory}, nil
+}
+
+// GitPart identifies a Git part of a mirror: the repository and file a path
+// names, when it is one of a repository's three Git files. git/<name> is the
+// primary repository's (the previously supported primary-only layout),
+// git/<id>/<name> another's.
+func GitPart(path string, primary string) (repositoryID string, name string, ok bool) {
+	rest, found := strings.CutPrefix(path, "git/")
+	if !found {
+		return "", "", false
+	}
+	parts := strings.Split(rest, "/")
+	isName := func(part string) bool { return part == "metadata.json" || part == "checkout.json" || part == "pack" }
+	switch {
+	case len(parts) == 1 && isName(parts[0]):
+		return primary, parts[0], true
+	case len(parts) == 2 && isName(parts[1]):
+		return parts[0], parts[1], true
+	}
+	return "", "", false
 }
 
 // copyPublishedFile writes a published file's logical bytes to destination,

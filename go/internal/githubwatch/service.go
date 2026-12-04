@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -80,6 +81,10 @@ type GithubWatchHost interface {
 	// stops an in-flight poll.
 	GithubEventsEnabled() bool
 
+	// GithubTokenForSession is the GitHub token the session itself may use,
+	// nil when it has none. A subscription is authorized by it alone.
+	GithubTokenForSession(ctx context.Context, sessionID string) (*string, error)
+
 	// GithubTokenForRepository is the GitHub token for polling owner/repo
 	// on behalf of sessionID, nil when the host has none (Rust's
 	// `github_token_for_repository`, which has no doc comment).
@@ -92,6 +97,176 @@ type GithubWatchSnapshot struct {
 	Enabled bool
 	Config  core.GithubWatchConfig
 	State   core.StateState
+}
+
+// GithubSubscribeResult is the issue or pull request registered for a
+// session.
+type GithubSubscribeResult struct {
+	Owner        string `json:"owner"`
+	Repo         string `json:"repo"`
+	Number       int64  `json:"number"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	SubscribedAt string `json:"subscribed_at"`
+}
+
+// SubscribeSession hydrates the issue or pull request target names and
+// subscribes the session to what happens to it from now on, as a
+// participant. It never demotes a subscription the session already holds as
+// the item's creator.
+func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, target string) (GithubSubscribeResult, error) {
+	return SubscribeSessionAt(ctx, host, sessionID, target, nil)
+}
+
+// SubscribeSessionAt is SubscribeSession for a request the daemon took at
+// requestedAtMs (nil, or not positive, for now): a replay after a daemon
+// handoff keeps the original subscription cutoff.
+func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, target string, requestedAtMs *int64) (GithubSubscribeResult, error) {
+	snapshot := host.GithubWatchSnapshot()
+	if !snapshot.Enabled {
+		return GithubSubscribeResult{}, errors.New("GitHub Watch is disabled in Mjolnir configuration.")
+	}
+	session := snapshot.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return GithubSubscribeResult{}, errors.New("session not found")
+	}
+	if session.State == core.SessionStateDestroyedWithDataLoss {
+		return GithubSubscribeResult{}, errors.New("session was destroyed")
+	}
+	if session.NoGithubEvents {
+		return GithubSubscribeResult{}, errors.New("session has --no-github-events enabled")
+	}
+	if !isSubscriptionOwner(&snapshot.State, session) {
+		return GithubSubscribeResult{}, errors.New("subagents cannot own GitHub subscriptions")
+	}
+	target = strings.TrimSpace(target)
+	normalized := target
+	if target != "" && !strings.ContainsFunc(target, func(r rune) bool { return r < '0' || r > '9' }) {
+		normalized = "#" + target
+	}
+	references := core.GithubReferences(normalized)
+	validReference := len(references) == 1 && references[0].Start == 0 && references[0].Number > 0 && func() bool {
+		suffix := normalized[len(references[0].Text):]
+		return suffix == "" ||
+			(strings.HasPrefix(asciiLowercase(references[0].Text), "https://") &&
+				(suffix[0] == '/' || suffix[0] == '?' || suffix[0] == '#') &&
+				!strings.ContainsFunc(suffix, unicode.IsSpace))
+	}()
+	if !validReference {
+		return GithubSubscribeResult{}, errors.New("expected one GitHub issue or pull request reference")
+	}
+	reference := references[0]
+	if reference.Number > math.MaxInt64 {
+		return GithubSubscribeResult{}, errors.New("GitHub item number is too large")
+	}
+	number := int64(reference.Number)
+	var owner, repo string
+	if reference.Owner != nil && reference.Repo != nil {
+		owner, repo = asciiLowercase(*reference.Owner), asciiLowercase(*reference.Repo)
+	} else {
+		repositories := sessionGithubRepositories(session)
+		if len(repositories) != 1 {
+			return GithubSubscribeResult{}, errors.New("specify owner/repo#number or a full GitHub URL when the session does not have exactly one GitHub repository")
+		}
+		owner, repo = repositories[0].Owner, repositories[0].Repo
+	}
+	type clearState struct {
+		state store.SessionClearState
+		ok    bool
+	}
+	clear, err := blockingDB(func() (clearState, error) {
+		state, ok, err := store.LoadSessionClearState(sessionID)
+		return clearState{state: state, ok: ok}, err
+	})
+	if err != nil {
+		return GithubSubscribeResult{}, err
+	}
+	if !clear.ok {
+		return GithubSubscribeResult{}, errors.New("session not found")
+	}
+	// Captured before hydration (preferring the durable request timestamp so
+	// a replay after a daemon handoff keeps the original cutoff), so
+	// comments or state changes arriving while the GitHub API call is in
+	// flight stay eligible on the next poll.
+	requestedAtTime := time.Now().UTC()
+	if requestedAtMs != nil && *requestedAtMs > 0 {
+		// Whole seconds, as the cutoff is written.
+		if at := time.UnixMilli(*requestedAtMs - *requestedAtMs%1000).UTC(); at.Year() <= core.ChronoMaxYear {
+			requestedAtTime = at
+		}
+	}
+	requestedAt := formatSecondsZ(requestedAtTime)
+	control := newPollControl(host.GithubEventsEnabled)
+	// The requesting session's own credential authorizes the item: never the
+	// repository's. A session without GitHub credentials, or whose
+	// credential cannot see the item, reads a public one unauthenticated.
+	var token *string
+	if !session.NoGithubCredentials {
+		token, err = host.GithubTokenForSession(ctx, session.ID)
+		if err != nil {
+			return GithubSubscribeResult{}, err
+		}
+	}
+	api, err := newGithubAPIWithControl(snapshot.Config.APIBase, token, control)
+	if err != nil {
+		return GithubSubscribeResult{}, err
+	}
+	item, err := hydrateItem(ctx, api, owner, repo, number)
+	if token != nil && err != nil && isAccessDenied(err) {
+		publicAPI, publicErr := newGithubAPIWithControl(snapshot.Config.APIBase, nil, control)
+		if publicErr != nil {
+			return GithubSubscribeResult{}, publicErr
+		}
+		item, err = hydrateItem(ctx, publicAPI, owner, repo, number)
+	}
+	if err != nil {
+		if isAccessDenied(err) {
+			return GithubSubscribeResult{}, fmt.Errorf("GitHub issue or pull request %s/%s#%d was not found or is not accessible with this session's GitHub credentials", owner, repo, number)
+		}
+		return GithubSubscribeResult{}, err
+	}
+	subscribedAt := requestedAt
+	// A clock behind the item's creation cannot subscribe before it exists.
+	nowMs, nowOK := timestampMillis(requestedAt)
+	createdMs, createdOK := timestampMillis(item.CreatedAt)
+	if createdOK && (!nowOK || nowMs < createdMs) {
+		subscribedAt = item.CreatedAt
+	}
+	result := GithubSubscribeResult{
+		Owner:        owner,
+		Repo:         repo,
+		Number:       number,
+		Kind:         item.Kind,
+		Title:        item.Title,
+		URL:          item.URL,
+		SubscribedAt: subscribedAt,
+	}
+	reg := registration(owner, repo, session, clear.state.ClearOrdinal, item, store.GithubSubscriptionRoleParticipant, subscribedAt, nil)
+	committed, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) })
+	if err != nil {
+		return GithubSubscribeResult{}, err
+	}
+	if !committed {
+		return GithubSubscribeResult{}, errors.New("session was cleared or closed before the subscription could be saved")
+	}
+	return result, nil
+}
+
+// formatSecondsZ is chrono's `to_rfc3339_opts(SecondsFormat::Secs, true)` of
+// a UTC time.
+func formatSecondsZ(t time.Time) string {
+	t = t.UTC()
+	return core.FormatChronoYear(t.Year()) + t.Format("-01-02T15:04:05Z")
+}
+
+// isSubscriptionOwner is whether session can hold GitHub subscriptions: it
+// is not destroyed, takes GitHub events, and is a primary or orchestrator
+// session.
+func isSubscriptionOwner(state *core.StateState, session *core.SessionRecord) bool {
+	return session.State != core.SessionStateDestroyedWithDataLoss &&
+		!session.NoGithubEvents &&
+		(!state.IsSubagentSession(session.ID) || isOrchestratorSubagent(state, session.ID))
 }
 
 // Run is the cancellable periodic poller; it returns once ctx is done (Rust's
@@ -287,6 +462,7 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 		if err != nil {
 			return err
 		}
+		authenticated := token != nil
 		api, err := newGithubAPIWithControl(config.APIBase, token, control)
 		if err != nil {
 			return err
@@ -302,17 +478,39 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 				return err
 			}
 			for _, watch := range watches {
-				if _, err := hydrateItem(ctx, api, owner, repo, watch.Number); err != nil {
-					if isGithubEventsDisabled(err) {
+				_, hydrateErr := hydrateItem(ctx, api, owner, repo, watch.Number)
+				// A repository credential the public repository rejects
+				// must not silence its notifications: read it anonymously.
+				if authenticated && hydrateErr != nil && isAccessDenied(hydrateErr) {
+					publicAPI, err := newGithubAPIWithControl(config.APIBase, nil, control)
+					if err != nil {
 						return err
 					}
-					if !isGone(err) {
-						slog.Warn("GitHub watch refresh failed", "error", err.Error(), "number", watch.Number)
+					_, retryErr := hydrateItem(ctx, publicAPI, owner, repo, watch.Number)
+					if retryErr == nil {
+						api = publicAPI
+						authenticated = false
+					}
+					hydrateErr = retryErr
+				}
+				if hydrateErr != nil {
+					if isGithubEventsDisabled(hydrateErr) {
+						return hydrateErr
+					}
+					if !isGone(hydrateErr) {
+						slog.Warn("GitHub watch refresh failed", "error", hydrateErr.Error(), "number", watch.Number)
 					}
 				}
 			}
 		}
-		return pollRepositoryTimelines(ctx, owner, repo, api, activeWorkersByOwner)
+		var publicFallback *githubAPI
+		if authenticated {
+			publicFallback, err = newGithubAPIWithControl(config.APIBase, nil, control)
+			if err != nil {
+				return err
+			}
+		}
+		return pollRepositoryTimelinesWithFallback(ctx, owner, repo, api, publicFallback, activeWorkersByOwner)
 	})
 	for _, err := range timelines {
 		if err != nil {
@@ -354,11 +552,18 @@ func resolveSubscriptionOwner(state *core.StateState, actor string) (core.Sessio
 			return core.SessionRecord{}, false
 		}
 		session, ok := state.Sessions.Get(id)
-		if !ok || session.State == core.SessionStateDestroyedWithDataLoss || session.NoGithubEvents {
+		if !ok || !isSubscriptionOwner(state, &session) {
 			return core.SessionRecord{}, false
 		}
 		return session, true
 	}
+}
+
+// isAccessDenied is whether GitHub refused the credential or hid the item.
+func isAccessDenied(err error) bool {
+	var status githubHTTPStatus
+	return errors.As(err, &status) &&
+		(status.status == http.StatusForbidden || status.status == http.StatusNotFound || status.status == http.StatusGone)
 }
 
 func isGone(err error) bool {
@@ -641,9 +846,7 @@ func compareOwnerRepo(a, b ownerRepo) int {
 // has a live worker, is a primary or orchestrator session, and was not
 // started with `--no-github-events`.
 func isLiveGithubSession(state *core.StateState, session *core.SessionRecord) bool {
-	return session.State.HasLiveWorker() &&
-		!(state.IsSubagentSession(session.ID) && !isOrchestratorSubagent(state, session.ID)) &&
-		!session.NoGithubEvents
+	return session.State.HasLiveWorker() && isSubscriptionOwner(state, session)
 }
 
 // sessionsByGithubRepo is the live primary and orchestrator sessions of each
@@ -810,18 +1013,23 @@ func acquireRepository(ctx context.Context, owner, repo, from string, until *str
 // pollRepositoryTimelines reads the timelines of the repository's watched
 // items. activeWorkersByOwner is each subscriber's live workers; it is only
 // read.
-func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI, activeWorkersByOwner map[string][]string) error {
+// pollRepositoryTimelinesWithFallback polls each watched item's timeline
+// with api. When the repository's credential is refused, the same call is
+// retried anonymously through publicFallback (nil when api already is
+// anonymous); once that succeeds the rest of the poll stays anonymous.
+func pollRepositoryTimelinesWithFallback(ctx context.Context, owner, repo string, api *githubAPI, publicFallback *githubAPI, activeWorkersByOwner map[string][]string) error {
 	watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
 		return store.LoadGithubWatches(owner, repo)
 	})
 	if err != nil {
 		return err
 	}
+	activeAPI, fallback := api, publicFallback
 	for _, watch := range watches {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := api.control.checkEnabled(); err != nil {
+		if err := activeAPI.control.checkEnabled(); err != nil {
 			return err
 		}
 		if watch.RecordedUpdatedAt == nil {
@@ -831,7 +1039,16 @@ func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githu
 			continue
 		}
 		number := watch.Number
-		if err := pollItemTimeline(ctx, watch, api, activeWorkersByOwner); err != nil {
+		polled := pollItemTimeline(ctx, watch, activeAPI, activeWorkersByOwner)
+		if polled != nil && isAccessDenied(polled) && fallback != nil {
+			retry := pollItemTimeline(ctx, watch, fallback, activeWorkersByOwner)
+			if retry == nil {
+				activeAPI = fallback
+				fallback = nil
+			}
+			polled = retry
+		}
+		if err := polled; err != nil {
 			if isGithubEventsDisabled(err) {
 				return err
 			}

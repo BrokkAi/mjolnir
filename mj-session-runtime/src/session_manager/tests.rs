@@ -5,6 +5,15 @@ use crate::targets::{CommandPlan, TargetRecoveryPlan};
 use crate::test_isolation::{IsolatedTest, test_name};
 use mj_core::hex::lower_hex;
 
+fn record_mailbox_receipt(key: &str, command: &str, ordinal: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(crate::database::begin_mailbox_attempt(
+        key,
+        command,
+        "test-attempt"
+    )?);
+    crate::database::mark_mailbox_event_accepted_for_attempt(key, command, ordinal, "test-attempt")
+}
+
 /// I1-12: a relay's final rejection reaches the user as the relay's reason
 /// alone, not "relay 2.20.0 could not perform submit: relay rejected request
 /// (InvalidState): …", and is not reported as unconfirmed.
@@ -4075,7 +4084,7 @@ async fn mailbox_delivery_serializes_clear_completion_and_rechecks_stale_batches
     else {
         panic!("fresh event was not delivered")
     };
-    crate::database::mark_mailbox_event_accepted(
+    record_mailbox_receipt(
         &after.key,
         &crate::mailbox_outbox::mailbox_command_id(&after.key),
         ordinal,

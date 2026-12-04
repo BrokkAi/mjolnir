@@ -632,6 +632,90 @@ func TestAnAutomaticPullPolicyNeverPullsDuringALaunch(t *testing.T) {
 	}
 }
 
+func TestContainerGpuAndShmEngineArguments(t *testing.T) {
+	for _, engine := range []string{"podman", "docker"} {
+		for _, gpus := range []string{"all", "0,2"} {
+			gpusSetting, shmSetting := gpus, "16g"
+			template := core.TargetsContainerTemplate{
+				Image:            "test:1",
+				PullPolicy:       core.ImagePullPolicyMissing,
+				ExtraRunArgs:     []string{},
+				WorkspaceStorage: core.TargetsPodmanWorkspaceStorage{},
+				Gpus:             &gpusSetting,
+				ShmSize:          &shmSetting,
+			}
+			args := mustContainerRunArgs(t, engine, template)
+			parsed, err := core.ParseContainerGpus(gpus)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected, err := containerGpuArgs(engine, parsed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !containsSubsequence(args, expected) {
+				t.Fatalf("%s %s: %q lacks %q", engine, gpus, args, expected)
+			}
+			if !containsSubsequence(args, []string{"--shm-size", "17179869184"}) {
+				t.Fatalf("%s %s: %q lacks the shm size", engine, gpus, args)
+			}
+			if _, err := containerRunArgs("container", &template, "container-name", testSession, "test-instance", nil, nil, "/workspace", true); err == nil {
+				t.Fatal("an unsupported engine accepted GPUs")
+			}
+		}
+	}
+	all, err := core.ParseContainerGpus("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := core.ParseContainerGpus("0,2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, testCase := range []struct {
+		engine string
+		gpus   core.ContainerGpus
+		want   []string
+	}{
+		{"podman", all, []string{"--device", "nvidia.com/gpu=all", "--label", "dev.mj.container-gpus=all"}},
+		{"podman", selected, []string{
+			"--device", "nvidia.com/gpu=0", "--device", "nvidia.com/gpu=2", "--label", "dev.mj.container-gpus=0,2",
+		}},
+		{"docker", selected, []string{"--gpus", "\"device=0,2\"", "--label", "dev.mj.container-gpus=0,2"}},
+	} {
+		got, err := containerGpuArgs(testCase.engine, testCase.gpus)
+		if err != nil || !slices.Equal(got, testCase.want) {
+			t.Fatalf("%s %+v: %q, %v", testCase.engine, testCase.gpus, got, err)
+		}
+	}
+	if got, err := containerShmSizeArgs("docker", 1024); err != nil || !slices.Equal(got, []string{"--shm-size", "1024"}) {
+		t.Fatalf("shm args %q, %v", got, err)
+	}
+	if _, err := containerGpuArgs("container", all); err == nil {
+		t.Fatal("an unsupported engine accepted GPUs")
+	}
+	if _, err := containerShmSizeArgs("docker", 0); err == nil {
+		t.Fatal("a zero shm size was accepted")
+	}
+	if !strings.Contains(core.CdiGpuRemediationHint("CDI: nvidia.com/gpu not found"), "nvidia-ctk") {
+		t.Fatal("the CDI failure has no hint")
+	}
+	if got := core.CdiGpuRemediationHint("unrelated"); got != "" {
+		t.Fatalf("hint %q", got)
+	}
+}
+
+// containsSubsequence reports whether window occurs in args as consecutive
+// elements (Rust's `args.windows(n).any(|w| w == window)`).
+func containsSubsequence(args, window []string) bool {
+	for start := 0; start+len(window) <= len(args); start++ {
+		if slices.Equal(args[start:start+len(window)], window) {
+			return true
+		}
+	}
+	return false
+}
+
 // A configured policy is a decision about launches, and it survives.
 func TestAnExplicitNewerPullPolicyStillPullsDuringALaunch(t *testing.T) {
 	for _, image := range []string{"ghcr.io/example/dev:latest", "ghcr.io/example/dev:1.2.3"} {

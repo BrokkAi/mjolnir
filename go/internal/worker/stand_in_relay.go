@@ -521,6 +521,12 @@ func ServeLatchRelay() {
 					standInMust(os.WriteFile(filepath.Join(root, "cancellation-accepted"), []byte("accepted"), 0o666), "record the accepted cancellation")
 					continue
 				}
+				if steering := relay.OperationalState().Steering; steering != nil && steering.Status == core.SteeringStatusPending {
+					_, err = relay.RecordCommandCompleted(steering.CommandID, core.RelayCommandOutcomeSteeringReturned{
+						QueuedCommandID: steering.QueuedPromptID,
+					})
+					standInMust(err, "return the pending steer")
+				}
 				_, err = relay.RecordCommandCompleted(promptID, core.RelayCommandOutcomePrompt{StopReason: "cancelled"})
 				standInMust(err, "complete the cancelled prompt")
 			}

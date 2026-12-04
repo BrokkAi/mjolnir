@@ -607,7 +607,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var restoreCheckpoint workerCommandRestoreCheckpoint
 	var discardQueued workerCommandDiscardQueuedPrompts
 	var installResource workerCommandInstallResource
-	var claudeMcp workerCommandClaudeMcp
+	var utilMcp workerCommandUtilMcp
 	var memoryMcp workerCommandMemoryMcp
 	mailboxHook := workerCommandMailboxHook{format: mailboxHookFormats[0]}
 	var mailboxRequest workerCommandMailboxRequest
@@ -724,13 +724,14 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("install-resource", "Install one streamed resource directory on a remote target", false,
 			func(flags *pflag.FlagSet) { path(flags, &installResource.destination, "destination", "") },
 			func() workerCommand { return installResource }),
-		leaf("claude-mcp", "Serve selective worker utility tools over MCP stdio", false,
+		leaf("util-mcp", "Serve selective worker utility tools over MCP stdio", false,
 			func(flags *pflag.FlagSet) {
-				path(flags, &claudeMcp.socket, "socket", "")
-				addClapArg(flags, clapParsedValue[core.HarnessKind]{&claudeMcp.harness, core.ParseHarnessKind}, clapArgSpec{
+				flag(flags, &utilMcp.githubSubscribe, "github_subscribe", "", false)
+				path(flags, &utilMcp.socket, "socket", "")
+				addClapArg(flags, clapParsedValue[core.HarnessKind]{&utilMcp.harness, core.ParseHarnessKind}, clapArgSpec{
 					id: "harness", long: "harness", action: clapSet, required: true,
 				})
-			}, func() workerCommand { return claudeMcp }),
+			}, func() workerCommand { return utilMcp }),
 		leaf("memory-mcp", "Serve project history tools over MCP stdio", false,
 			func(flags *pflag.FlagSet) {
 				addClapArg(flags, clapOptionValue[string]{&memoryMcp.root, parsePathValue}, clapArgSpec{

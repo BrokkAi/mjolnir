@@ -1018,7 +1018,6 @@ func TestUncertainSteeringSurvivesRestartAndRequiresExplicitRetry(t *testing.T) 
 	submitRelay(relay, "prompt-first", prompt("first"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "prompt-queued", prompt("next"))
-	submitRelay(relay, "checkpoint-earlier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	steer := core.RelayCommandSteer{ActivePromptID: "prompt-first", QueuedPromptID: "prompt-queued"}
 	submitRelay(relay, "steer-first", steer)
 	_, refusal, err := relay.submitCommand("steer-repeat", steer)
@@ -1032,25 +1031,79 @@ func TestUncertainSteeringSurvivesRestartAndRequiresExplicitRetry(t *testing.T) 
 		t.Fatal("the steer runs before the queued checkpoint")
 	}
 	rtEqual(t, claimed[0].SteeringPrompt.QueuedCommandID, "prompt-queued")
+	submitRelay(relay, "checkpoint-earlier", core.RelayCommandBeginCheckpoint{
+		Reason:                     nil,
+		PreservesUncertainSteering: false,
+	})
 	rtMust(relay.RecordCommandInterrupted("steer-first", core.OutcomeReasonRuntimeFailure, "connection lost"))
 	rtMust(relay.RecordCommandInterrupted("prompt-first", core.OutcomeReasonRuntimeFailure, "harness restarted"))
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
 		t.Fatalf("uncertain steering must hold the queue: %#v", claimed)
 	}
-	_, refusal, err = relay.submitCommand("checkpoint-held", core.RelayCommandBeginCheckpoint{Reason: nil})
+	legacy := rtMust(core.UnmarshalRelayCommandJSON([]byte(`{"type":"begin_checkpoint","data":{"reason":null}}`)))
+	rtEqual(t, core.RelayCommandMinimumProtocol(legacy), core.RelayMinProtocolVersion)
+	_, refusal, err = relay.submitCommand("checkpoint-legacy", legacy)
+	rtNoErr(err)
+	if refusal == nil {
+		t.Fatal("a legacy checkpoint must not carry uncertain steering")
+	}
+	_, refusal, err = relay.submitCommand("checkpoint-held", core.RelayCommandBeginCheckpoint{
+		Reason:                     nil,
+		PreservesUncertainSteering: false,
+	})
 	rtNoErr(err)
 	if refusal == nil {
 		t.Fatal("a checkpoint must wait for uncertain steering")
+	}
+	submitRelay(relay, "prompt-behind", prompt("behind"))
+	state := relay.OperationalState()
+	if facts := state.Facts(); facts.QueuedCommands != 0 {
+		t.Fatalf("queued commands = %d", facts.QueuedCommands)
+	}
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
 	}
 	relay = rtMust(DurableRelayOpen(temp, session, "test"))
 	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusUnconfirmed)
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
 		t.Fatalf("uncertain steering must hold the queue after restart: %#v", claimed)
 	}
+	capable := core.RelayCommandBeginCheckpoint{Reason: nil, PreservesUncertainSteering: true}
+	rtEqual(t, core.RelayCommandMinimumProtocol(capable), core.RelayCheckpointUncertainSteeringProtocol)
+	submitRelay(relay, "checkpoint-capable", capable)
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "checkpoint-capable")
+	rtMust(relay.RecordCheckpointReady("checkpoint-capable"))
+	submitRelease(relay, "release-capable", "checkpoint-capable")
 	submitRelay(relay, "resolve-steering", core.RelayCommandResolveSteering{SteeringID: "steer-first"})
 	claimed = rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, "prompt-queued")
+}
+
+func TestArchiveSeedKeepsUncertainSteeringUntilExplicitRetry(t *testing.T) {
+	temp := t.TempDir()
+	seed := []byte(fmt.Sprintf(`{
+		"event_frontier": 0,
+		"event_frontier_digest": %q,
+		"queued_prompts": [{"command_id":"prompt-queued", "queued_at_ms": 1, "content":[{"type":"text", "text":"next"}]}],
+		"uncertain_steering": {"command_id":"steer-first", "active_prompt_id":"prompt-first", "queued_prompt_id":"prompt-queued", "message":"connection lost"}
+	}`, core.RelayEventGenesisDigest))
+	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(temp), seed, 0o600))
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusUnconfirmed)
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
+	submitRelay(relay, "resolve-steering", core.RelayCommandResolveSteering{SteeringID: "steer-first"})
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "prompt-queued")
+	second := t.TempDir()
+	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(second), seed, 0o600))
+	relay = rtMust(DurableRelayOpen(second, session, "test"))
+	submitRelay(relay, "remove-queued", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "prompt-queued"})
+	if queued := relay.OperationalState().QueuedPrompts; len(queued) != 0 {
+		t.Fatalf("%#v", queued)
+	}
+	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusResolved)
 }
 
 func TestQueuedPromptsAreSteeredIntoTheRunningTurnOneAtATime(t *testing.T) {
@@ -4696,8 +4749,17 @@ func TestCancelTurnBypassesAPendingCheckpointWithoutSteeringTheQueue(t *testing.
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 	submitRelay(relay, "active-prompt", prompt("keep running"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "active-prompt")
-	submitRelay(relay, "pending-checkpoint", core.RelayCommandBeginCheckpoint{Reason: nil})
 	submitRelay(relay, "queued-prompt", prompt("leave queued"))
+	submitRelay(relay, "steer-first", core.RelayCommandSteer{ActivePromptID: "active-prompt", QueuedPromptID: "queued-prompt"})
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "steer-first")
+	state := relay.OperationalState()
+	if wait := state.RoutineCheckpointWait(core.HarnessKindAntigravity); wait != (core.CheckpointWaitSteeringSettling{}) {
+		t.Fatalf("routine checkpoint wait = %#v", wait)
+	}
+	submitRelay(relay, "pending-checkpoint", core.RelayCommandBeginCheckpoint{
+		Reason:                     nil,
+		PreservesUncertainSteering: false,
+	})
 	submitRelay(relay, "cancel-turn", core.RelayCommandCancelTurn{})
 
 	claimed := rtMust(relay.ClaimPendingCommands(true))
@@ -4712,7 +4774,7 @@ func TestCancelTurnBypassesAPendingCheckpointWithoutSteeringTheQueue(t *testing.
 	rtEqual(t, queuedCommandIDs(relay), []string{"queued-prompt"})
 
 	rtMust(relay.RecordCommandCompleted("cancel-turn", core.RelayCommandOutcomeCancelled{}))
-	state := relay.OperationalState()
+	state = relay.OperationalState()
 	rtEqual(t, state.ActivePrompt.CommandID, "active-prompt")
 	if state.HarnessTurn != nil {
 		t.Fatal("no harness turn is open")
@@ -4721,6 +4783,18 @@ func TestCancelTurnBypassesAPendingCheckpointWithoutSteeringTheQueue(t *testing.
 	if state.CheckpointBarrier != nil {
 		t.Fatal("the checkpoint is still pending")
 	}
+	rtMust(relay.RecordCommandCompleted("steer-first", core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: "queued-prompt"}))
+	rtMust(relay.RecordCommandCompleted("active-prompt", core.RelayCommandOutcomePrompt{
+		WorkFacts:  nil,
+		Diagnostic: nil,
+		StopReason: "cancelled",
+		Usage:      nil,
+	}))
+	claimed = rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, "pending-checkpoint")
+	rtMust(relay.RecordCheckpointReady("pending-checkpoint"))
+	rtEqual(t, queuedCommandIDs(relay), []string{"queued-prompt"})
 }
 
 func TestCancelTurnBypassesAPendingCheckpointForAnAutonomousTurn(t *testing.T) {

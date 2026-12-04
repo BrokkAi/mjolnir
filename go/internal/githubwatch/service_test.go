@@ -25,6 +25,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// pollRepositoryTimelines polls without an anonymous fallback (Rust's
+// test-only poll_repository_timelines).
+func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI, activeWorkersByOwner map[string][]string) error {
+	return pollRepositoryTimelinesWithFallback(ctx, owner, repo, api, nil, activeWorkersByOwner)
+}
+
 // alwaysEnabledPollControl is Rust's test-only PollControl::always_enabled.
 func alwaysEnabledPollControl() pollControl {
 	return newPollControl(func() bool { return true })
@@ -690,6 +696,279 @@ func TestWatcherReconciliationResumesFailedPassFromDurableCheckpoint(t *testing.
 	}
 }
 
+// subscribeHost is the daemon a subscription test runs against: one state, one
+// configuration, and a switch for GitHub events.
+type subscribeHost struct {
+	state   core.StateState
+	config  core.GithubWatchConfig
+	enabled bool
+}
+
+func (h *subscribeHost) GithubWatchSnapshot() GithubWatchSnapshot {
+	return GithubWatchSnapshot{Enabled: h.enabled, Config: h.config, State: h.state}
+}
+
+func (h *subscribeHost) GithubEventsEnabled() bool { return h.enabled }
+
+func (*subscribeHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
+
+func (*subscribeHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
+	return ptr("test-token"), nil
+}
+
+func TestSubscribeHydratesAndRegistersWithoutDemotingCreator(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	ctx := context.Background()
+	session := store.TestSession("subscribe", "project")
+	withProjectRepo(&session, "acme", "repo")
+	mustNil(t, store.SaveSession(&session))
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.items = append(fake.items,
+		githubItem(42, 42, "PR", "2020-01-01T00:00:00Z", true),
+		githubItem(43, 43, "Issue", "2020-01-01T00:00:00Z", false))
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	host := &subscribeHost{state: state, config: config, enabled: true}
+	for _, target := range []string{
+		"https://github.com/Acme/Repo/pull/42",
+		"https://github.com/Acme/Repo/pull/42/files",
+		"https://github.com/Acme/Repo/pull/42#issuecomment-99",
+		"https://github.com/Acme/Repo/pull/42/",
+		"Acme/Repo#42",
+		"#42",
+		"42",
+	} {
+		result := must(SubscribeSession(ctx, host, session.ID, target))
+		assertTrue(t, result.Owner == "acme" && result.Repo == "repo" && result.Number == 42 && result.Kind == "pull_request",
+			"subscribed ", target, " as ", result)
+		assertTrue(t, result.SubscribedAt >= "2020-01-01T00:00:00Z", "subscribed at ", result.SubscribedAt)
+	}
+	_, err := SubscribeSession(ctx, host, session.ID, "https://github.com/Acme/Repo/pull/42 extra")
+	assertTrue(t, err != nil, "a reference with trailing words subscribed")
+	assertEqual(t, must(SubscribeSession(ctx, host, session.ID, "acme/repo#43")).Kind, "issue")
+	watches := must(store.LoadGithubWatches("acme", "repo"))
+	assertTrue(t, watches[0].RecordedUpdatedAt != nil, "the watch recorded no update time")
+	subscriptions := githubSubscriptions(t, 42)
+	assertEqual(t, subscriptions[0].Role, store.GithubSubscriptionRoleParticipant)
+	fake.mu.Lock()
+	fake.timelines[42] = []map[string]any{
+		{"event": "commented", "id": 1, "created_at": "2020-01-02T00:00:00Z", "user": map[string]any{"login": "other"}, "body": "old"},
+		{"event": "commented", "id": 2, "created_at": "2090-01-01T00:00:00Z", "user": map[string]any{"login": "other"}, "body": "new"},
+		{"event": "closed", "id": 3, "created_at": "2090-01-01T00:00:01Z", "actor": map[string]any{"login": "other"}},
+	}
+	fake.pulls[42] = map[string]any{"merged_at": "2090-01-01T00:00:01Z"}
+	fake.observedAt = ptr("2090-01-01T00:00:02Z")
+	fake.mu.Unlock()
+	seen, ok, err := store.LoadGithubSeenItem("acme", "repo", 42)
+	mustNil(t, err)
+	assertTrue(t, ok, "the subscribed item was not recorded")
+	seen.UpdatedAt = "2090-01-01T00:00:01Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", seen))
+	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api, map[string][]string{}))
+	events := pendingMailboxEvents(t, 100)
+	assertEqual(t, len(events), 2)
+	hasEvent := func(contains func(entry store.MailboxOutboxEntry) bool) bool {
+		return slices.ContainsFunc(events, contains)
+	}
+	assertTrue(t, hasEvent(func(entry store.MailboxOutboxEntry) bool { return strings.Contains(entry.EventKey, "comment:2") }), "no new comment")
+	assertTrue(t, hasEvent(func(entry store.MailboxOutboxEntry) bool { return strings.Contains(entry.EventJSON, "merged") }), "no merge")
+	assertTrue(t, !hasEvent(func(entry store.MailboxOutboxEntry) bool { return strings.Contains(entry.EventKey, "comment:1") }),
+		"a comment before the subscription was delivered")
+	clear, ok, err := store.LoadSessionClearState(session.ID)
+	mustNil(t, err)
+	assertTrue(t, ok, "no clear state")
+	item, ok, err := store.LoadGithubSeenItem("acme", "repo", 42)
+	mustNil(t, err)
+	assertTrue(t, ok, "no seen item")
+	committed := must(store.CommitGithubWatchRegistration(registration(
+		"acme", "repo", &session, clear.ClearOrdinal, item, store.GithubSubscriptionRoleCreator, "2020-01-01T00:00:00Z", nil)))
+	assertTrue(t, committed, "the creator subscription was not saved")
+	must(SubscribeSession(ctx, host, session.ID, "#42"))
+	assertEqual(t, githubSubscriptions(t, 42)[0].Role, store.GithubSubscriptionRoleCreator)
+	_, err = SubscribeSession(ctx, host, session.ID, "garbage #42 extra")
+	assertTrue(t, err != nil, "garbage subscribed")
+	_, err = SubscribeSession(ctx, host, session.ID, "acme/repo#999")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "not found or is not accessible"), "a missing item: ", err)
+	assertTrue(t, len(githubSubscriptions(t, 999)) == 0, "a missing item was subscribed")
+	ambiguousState := state
+	ambiguousSession := ambiguousState.Sessions.GetMut(session.ID)
+	ambiguousSession.Project = nil
+	ambiguous := &subscribeHost{state: ambiguousState, config: config, enabled: true}
+	_, err = SubscribeSession(ctx, ambiguous, session.ID, "#42")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "owner/repo#number"), "an ambiguous repository: ", err)
+	_, err = SubscribeSession(ctx, host, session.ID, "acme/repo#42 acme/repo#43")
+	assertTrue(t, err != nil, "two references subscribed")
+	var childMetadata core.SubagentMetadata
+	mustNil(t, json.Unmarshal([]byte(fmt.Sprintf(
+		`{"kind":"worker","child_session_id":%q,"parent_session_id":"parent","task_name":"task","profile_id":"profile","working_directory":"","request_key":"key","created_at":"2020-01-01T00:00:00Z"}`,
+		session.ID)), &childMetadata))
+	childState := state
+	childState.Subagents.Insert(session.ID, childMetadata)
+	child := &subscribeHost{state: childState, config: config, enabled: true}
+	_, err = SubscribeSession(ctx, child, session.ID, "42")
+	assertTrue(t, err != nil && strings.Contains(err.Error(), "subagents"), "a sub-agent: ", err)
+	disabled := &subscribeHost{state: state, config: config, enabled: false}
+	_, err = SubscribeSession(ctx, disabled, session.ID, "42")
+	assertTrue(t, err != nil, "a disabled watch subscribed")
+	optedOutState := state
+	optedOutState.Sessions.GetMut(session.ID).NoGithubEvents = true
+	optedOut := &subscribeHost{state: optedOutState, config: config, enabled: true}
+	_, err = SubscribeSession(ctx, optedOut, session.ID, "42")
+	assertTrue(t, err != nil, "a session without GitHub events subscribed")
+}
+
+// sessionCredentialHost answers GithubTokenForSession with one token and
+// counts the asks; its repository token is the secret that must never
+// authorize a subscription.
+type sessionCredentialHost struct {
+	state        core.StateState
+	config       core.GithubWatchConfig
+	sessionToken *string
+	sessionCalls atomic.Int64
+}
+
+func (h *sessionCredentialHost) GithubWatchSnapshot() GithubWatchSnapshot {
+	return GithubWatchSnapshot{Enabled: true, Config: h.config, State: h.state}
+}
+
+func (*sessionCredentialHost) GithubEventsEnabled() bool { return true }
+
+func (h *sessionCredentialHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	h.sessionCalls.Add(1)
+	return h.sessionToken, nil
+}
+
+func (*sessionCredentialHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
+	return ptr("repo-secret"), nil
+}
+
+func TestSubscribeUsesSessionCredentialsAndFallsBackOnlyForPublicItems(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	type request struct {
+		repo string
+		auth *string
+	}
+	var mu sync.Mutex
+	var requests []request
+	updatedAt := "2020-01-01T00:00:00Z"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}", func(w http.ResponseWriter, r *http.Request) {
+		var auth *string
+		if header := r.Header.Get("Authorization"); header != "" {
+			auth = &header
+		}
+		repo := r.PathValue("repo")
+		mu.Lock()
+		requests = append(requests, request{repo: repo, auth: auth})
+		updated := updatedAt
+		mu.Unlock()
+		number := pathNumber(r)
+		switch {
+		case (repo == "private" && auth != nil && *auth == "Bearer repo-secret") || (repo == "public" && auth == nil):
+			item := githubItem(number, number, "visible", "2020-01-01T00:00:00Z", false)
+			item["updated_at"] = updated
+			writeJSON(w, item)
+		case repo == "public" && auth != nil:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}/timeline", func(w http.ResponseWriter, r *http.Request) {
+		var auth *string
+		if header := r.Header.Get("Authorization"); header != "" {
+			auth = &header
+		}
+		switch repo := r.PathValue("repo"); {
+		case repo == "public" && auth == nil:
+			writeJSON(w, []map[string]any{{
+				"event":      "commented",
+				"id":         777,
+				"actor":      map[string]any{"login": "bob"},
+				"body":       "public follow-up",
+				"created_at": "2099-01-01T00:00:00Z",
+				"html_url":   "https://github.com/acme/public/issues/12#issuecomment-777",
+			}})
+		case repo == "public" && auth != nil:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	for _, check := range []struct {
+		id       string
+		disabled bool
+	}{{"no-credentials", true}, {"scoped-token", false}} {
+		session := store.TestSession(check.id, "project")
+		session.NoGithubCredentials = check.disabled
+		mustNil(t, store.SaveSession(&session))
+		state := core.NewStateState()
+		state.Sessions.Insert(check.id, session)
+		config := core.DefaultGithubWatchConfig()
+		config.APIBase = server.URL
+		host := &sessionCredentialHost{state: state, config: config, sessionToken: ptr("wrong-scope")}
+		_, err := SubscribeSession(context.Background(), host, check.id, "acme/private#11")
+		assertTrue(t, err != nil && strings.Contains(err.Error(), "not found or is not accessible with this session's GitHub credentials"),
+			"a private item outside the session's credential: ", err)
+		assertTrue(t, len(githubSubscriptionsFor(t, "private", 11)) == 0, "a private item was subscribed")
+		assertEqual(t, must(SubscribeSession(context.Background(), host, check.id, "acme/public#12")).Number, 12)
+		wanted := int64(2)
+		if check.disabled {
+			wanted = 0
+		}
+		assertEqual(t, host.sessionCalls.Load(), wanted)
+	}
+	mu.Lock()
+	assertTrue(t, !slices.ContainsFunc(requests, func(seen request) bool { return seen.auth != nil && *seen.auth == "Bearer repo-secret" }),
+		"the repository's credential was sent")
+	assertTrue(t, slices.ContainsFunc(requests, func(seen request) bool { return seen.repo == "public" && seen.auth == nil }),
+		"no unauthenticated fallback")
+	assertTrue(t, slices.ContainsFunc(requests, func(seen request) bool {
+		return seen.repo == "public" && seen.auth != nil && *seen.auth == "Bearer wrong-scope"
+	}), "the session's own credential was not tried first")
+	updatedAt = "2099-01-01T00:00:00Z"
+	mu.Unlock()
+	// Subsequent watch polling uses repository credentials; when that token
+	// is rejected on a public repo, polling must fall back anonymously so
+	// notifications still arrive.
+	live := store.TestSession("scoped-token", "project")
+	live.State = core.SessionStateRunning
+	pollState := core.NewStateState()
+	pollState.Sessions.Insert(live.ID, live)
+	pollConfig := core.DefaultGithubWatchConfig()
+	pollConfig.APIBase = server.URL
+	pollHost := &sessionCredentialHost{state: pollState, config: pollConfig, sessionToken: ptr("wrong-scope")}
+	mustNil(t, pollCycle(context.Background(), pollHost, pollHost.GithubWatchSnapshot()))
+	assertTrue(t, slices.ContainsFunc(pendingMailboxEvents(t, 100), func(entry store.MailboxOutboxEntry) bool {
+		return entry.TargetSessionID == "scoped-token" && strings.Contains(entry.EventKey, "777")
+	}), "the public follow-up was not delivered after the repository credential was refused")
+	// Durable request timestamps are preserved across daemon handoff replay.
+	replayed := must(SubscribeSessionAt(context.Background(), pollHost, "scoped-token", "acme/public#12", ptr(int64(1_700_000_000_999))))
+	assertEqual(t, replayed.SubscribedAt, "2023-11-14T22:13:20Z")
+}
+
+// githubSubscriptionsFor is a repository's subscriptions to one item.
+func githubSubscriptionsFor(t *testing.T, repo string, number int64) []store.GithubWatchSubscription {
+	t.Helper()
+	return must(store.LoadGithubWatchSubscriptions("acme", repo, number))
+}
+
 // testHost is the daemon the scan and poll tests run against.
 type testHost struct{}
 
@@ -698,6 +977,10 @@ func (testHost) GithubWatchSnapshot() GithubWatchSnapshot {
 }
 
 func (testHost) GithubEventsEnabled() bool { return true }
+
+func (testHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
 
 func (testHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
 	return ptr("test-token"), nil
@@ -713,6 +996,10 @@ type scopedHost struct {
 func (*scopedHost) GithubWatchSnapshot() GithubWatchSnapshot { return testHost{}.GithubWatchSnapshot() }
 
 func (*scopedHost) GithubEventsEnabled() bool { return true }
+
+func (*scopedHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
 
 func (h *scopedHost) GithubTokenForRepository(_ context.Context, owner, repo, _ string) (*string, error) {
 	h.mu.Lock()

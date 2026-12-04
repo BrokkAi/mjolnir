@@ -1043,6 +1043,16 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 			CreatedAtMs: queued.QueuedAtMs,
 		})
 	}
+	snapshot.Steering = nil
+	if steering := restored.UncertainSteering; steering != nil {
+		snapshot.Steering = &core.SteeringOperation{
+			CommandID:      steering.CommandID,
+			ActivePromptID: steering.ActivePromptID,
+			QueuedPromptID: steering.QueuedPromptID,
+			Status:         core.SteeringStatusUnconfirmed,
+			Message:        steering.Message,
+		}
+	}
 	// The archived worker's mail, as the restore policy selected it. A
 	// claimed context may name a prompt the controller admits later under
 	// the same command ID; dispatch finds it there before that prompt starts.
@@ -1873,7 +1883,8 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 		PromptStartedAtMs:          promptStartedAtMs,
 		HarnessTurnStartedAtMs:     harnessTurnStartedAtMs,
 		TurnStartedAtMs:            r.snapshot.ActivityTurnStartedAtMs,
-		QueuedCommands:             len(r.snapshot.QueuedPrompts),
+		QueuedCommands:             core.SteeringOperationQueuedWorkCount(r.snapshot.Steering, core.QueuedRelayPromptIDs(r.snapshot.QueuedPrompts)),
+		SteeringSettling:           r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling(),
 		ToolsInFlight:              r.foregroundTools.Snapshot(),
 		BackgroundStartedAtMs:      backgroundStartedAtMs,
 		BackgroundCommands:         backgroundCount,

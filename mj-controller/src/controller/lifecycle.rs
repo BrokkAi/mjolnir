@@ -956,7 +956,7 @@ impl Controller {
                 .await
                 .context(LifecycleFailureReason::Checkpoint));
         }
-        match self.verify_suspend_generation(session_id, receipt.generation) {
+        match self.verify_suspend_generation(session_id, receipt.generation, executor) {
             Ok(()) => (),
             Err(error) => {
                 return Err(self
@@ -974,6 +974,8 @@ impl Controller {
                     .context(LifecycleFailureReason::Checkpoint));
             }
         };
+        mj_core::test_hooks::reach_test_hook("live_suspend_published_intent")?;
+        mj_core::test_hooks::reach_test_hook("live_suspend_cancel_after_publication")?;
         if let Some(before_close) = before_close
             && let Err(error) = before_close.await
         {
@@ -1091,6 +1093,7 @@ impl Controller {
                 return Err(error.context(LifecycleFailureReason::SuspendPending));
             }
         }
+        mj_core::test_hooks::reach_test_hook("live_suspend_worker_stopped")?;
         Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
             generation: receipt.generation,
             sync_exclusion,
@@ -2827,6 +2830,7 @@ impl Controller {
                     &self.config,
                     &mirror,
                     history_only,
+                    executor,
                 )
                 .with_context(recovery_message)?;
                 if mirror.generation > generation {
@@ -2837,7 +2841,7 @@ impl Controller {
             } else {
                 match current.as_ref() {
                     Some(mirror) if mirror.generation == generation => verify_published_suspend_mirror(
-                        session_id, &self.state.sessions[session_id], &self.config, mirror, history_only,
+                        session_id, &self.state.sessions[session_id], &self.config, mirror, history_only, executor,
                     )
                     .err()
                     .map(|error| anyhow::anyhow!("suspend recovery copy failed verification: {error:#}")),
@@ -3567,6 +3571,7 @@ impl Controller {
         &self,
         session_id: &str,
         generation: i64,
+        executor: &(impl CommandExecutor + Sync),
     ) -> Result<()> {
         let session = self
             .state
@@ -3585,8 +3590,15 @@ impl Controller {
             .context(
                 "refusing to destroy session: suspend generation is stale or no longer published",
             )?;
-        verify_published_suspend_mirror(session_id, session, &self.config, &mirror, history_only)
-            .context("suspend mirror failed verification before teardown")?;
+        verify_published_suspend_mirror(
+            session_id,
+            session,
+            &self.config,
+            &mirror,
+            history_only,
+            executor,
+        )
+        .context("suspend mirror failed verification before teardown")?;
         Ok(())
     }
 
@@ -3617,7 +3629,7 @@ impl Controller {
                 )
                 .await);
         }
-        self.verify_suspend_generation(session_id, generation)?;
+        self.verify_suspend_generation(session_id, generation, executor)?;
         ensure!(
             attempt.already_quiescent()
                 || (attempt.request_recorded() && attempt.receipt(executor)?.is_some()),
@@ -3674,7 +3686,7 @@ impl Controller {
                 sync_exclusion,
             ),
             SourceTargetDisposition::RetainForInPlaceSwap => {
-                self.verify_suspend_generation(session_id, generation)?;
+                self.verify_suspend_generation(session_id, generation, executor)?;
                 Ok(false)
             }
         }
@@ -3726,7 +3738,7 @@ impl Controller {
                         "refusing to destroy session {session_id}: verified checkpoint gate is stale"
                     ),
                     VerifiedSuspendSource::Mirror(generation) => {
-                        self.verify_suspend_generation(session_id, generation)?;
+                        self.verify_suspend_generation(session_id, generation, executor)?;
                     }
                 }
                 if session.state == SessionState::Closing {
@@ -3793,6 +3805,9 @@ impl Controller {
                     "persist stopped state after target cleanup",
                     &persist,
                 )?;
+                if matches!(verified, VerifiedSuspendSource::Mirror(_)) {
+                    mj_core::test_hooks::reach_test_hook("live_suspend_seal_committed")?;
+                }
                 Ok(deferred)
             },
         )
@@ -4703,6 +4718,7 @@ fn verify_published_suspend_mirror(
     config: &mj_core::config::Config,
     mirror: &crate::database::SessionMirrorRecord,
     history_only: bool,
+    executor: &impl CommandExecutor,
 ) -> Result<()> {
     let verified = super::resume::verify_published_mirror(session_id, mirror)?;
     let manifest = verified.manifest();
@@ -4735,7 +4751,18 @@ fn verify_published_suspend_mirror(
         projection.applied_event_ordinal >= fields.ordinal,
         "mirror projection does not cover worker fields"
     );
-    super::resume::validate_mirror_git_preflight(&directory, manifest)?;
+    let worktree = record.managed_worktree.as_deref();
+    let destination = config
+        .targets
+        .get(&record.target_template_id)
+        .and_then(|target| super::worktree::managed_worktree_target(target).ok());
+    super::resume::validate_mirror_git_preflight(
+        &directory,
+        manifest,
+        worktree,
+        destination.as_ref(),
+        executor,
+    )?;
     Ok(())
 }
 

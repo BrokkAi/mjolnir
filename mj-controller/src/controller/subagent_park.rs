@@ -1370,7 +1370,7 @@ pub(in crate::controller) mod tests {
         let _writer = crate::database::install_isolated_test_writer();
         let root = tempfile::tempdir().unwrap();
         let mut controller = waking_controller(root.path(), 0);
-        let script_path = root.path().join(LATCH_RELAY_SESSION).join("hel");
+        let script_path = root.path().join(LATCH_RELAY_SESSION).join("hel.script");
         let script = std::fs::read_to_string(&script_path).unwrap();
         std::fs::write(
             &script_path,

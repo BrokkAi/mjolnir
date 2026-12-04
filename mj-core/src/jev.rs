@@ -158,15 +158,50 @@ impl DecisionPage {
 enum Message {
     Append(Box<Decision>),
     Read(String, Option<String>, mpsc::Sender<Result<DecisionPage>>),
+    Drain(u64),
+    #[cfg(test)]
+    Barrier(mpsc::Sender<()>, Arc<Mutex<mpsc::Receiver<()>>>),
+    #[cfg(test)]
+    Observed(mpsc::Sender<()>),
 }
 
 #[derive(Debug)]
 struct Writer {
     tx: mpsc::Sender<Message>,
+    handles: std::sync::atomic::AtomicUsize,
+    drain_sequence: std::sync::atomic::AtomicU64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct DecisionLog(Arc<Writer>);
+
+impl Clone for DecisionLog {
+    fn clone(&self) -> Self {
+        self.0
+            .handles
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for DecisionLog {
+    fn drop(&mut self) {
+        let _registry = registry().lock().unwrap_or_else(|p| p.into_inner());
+        if self
+            .0
+            .handles
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+            == 1
+        {
+            let sequence = self
+                .0
+                .drain_sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .wrapping_add(1);
+            let _ = self.0.tx.send(Message::Drain(sequence));
+        }
+    }
+}
 
 type Registry = Mutex<HashMap<PathBuf, Weak<Writer>>>;
 fn registry() -> &'static Registry {
@@ -185,12 +220,20 @@ pub fn controller_log_dir() -> PathBuf {
 impl DecisionLog {
     /// Starts a dedicated writer. Directory creation and all file I/O happen there.
     pub fn open(directory: PathBuf) -> Result<Self> {
-        let mut registry = registry().lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(writer) = registry.get(&directory).and_then(Weak::upgrade) {
+        let mut entries = registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(writer) = entries.get(&directory).and_then(Weak::upgrade) {
+            writer
+                .handles
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(Self(writer));
         }
         let (tx, rx) = mpsc::channel();
-        let writer = Arc::new(Writer { tx });
+        let writer = Arc::new(Writer {
+            tx,
+            handles: std::sync::atomic::AtomicUsize::new(1),
+            drain_sequence: std::sync::atomic::AtomicU64::new(0),
+        });
+        let thread_writer = Arc::clone(&writer);
         let path = directory.clone();
         std::thread::Builder::new()
             .name("jev-diagnostics".into())
@@ -198,6 +241,33 @@ impl DecisionLog {
                 let mut failure = None;
                 while let Ok(message) = rx.recv() {
                     match message {
+                        Message::Drain(sequence) => {
+                            let mut registry = registry().lock().unwrap_or_else(|p| p.into_inner());
+                            // Under the reopen lock, recheck both the live
+                            // handles and sequence: a reopened handle may have
+                            // queued work behind an older Drain and dropped.
+                            if thread_writer
+                                .handles
+                                .load(std::sync::atomic::Ordering::Acquire)
+                                == 0
+                                && thread_writer
+                                    .drain_sequence
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    == sequence
+                            {
+                                registry.remove(&path);
+                                break;
+                            }
+                        }
+                        #[cfg(test)]
+                        Message::Barrier(entered, release) => {
+                            let _ = entered.send(());
+                            let _ = release.lock().unwrap().recv();
+                        }
+                        #[cfg(test)]
+                        Message::Observed(done) => {
+                            let _ = done.send(());
+                        }
                         Message::Append(record) => {
                             if let Err(error) = append(&path, &record, SEGMENT_BYTES) {
                                 tracing::warn!(%error, "Jev diagnostic write failed");
@@ -219,7 +289,7 @@ impl DecisionLog {
                 }
             })
             .context("start Jev diagnostic writer")?;
-        registry.insert(directory, Arc::downgrade(&writer));
+        entries.insert(directory, Arc::downgrade(&writer));
         Ok(Self(writer))
     }
 
@@ -412,14 +482,21 @@ fn append(directory: &Path, record: &Decision, limit: u64) -> Result<()> {
 
 /// Blocking read; callers must use a background task. Live reads are ordered after writes.
 pub fn read(directory: &Path, session: &str, id: Option<&str>) -> Result<DecisionPage> {
-    let writer = registry()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(directory)
-        .and_then(Weak::upgrade);
-    if let Some(writer) = writer {
+    let log = {
+        let registry = registry().lock().unwrap_or_else(|p| p.into_inner());
+        registry
+            .get(directory)
+            .and_then(Weak::upgrade)
+            .map(|writer| {
+                writer
+                    .handles
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                DecisionLog(writer)
+            })
+    };
+    if let Some(log) = log {
         let (tx, rx) = mpsc::channel();
-        writer
+        log.0
             .tx
             .send(Message::Read(session.into(), id.map(str::to_owned), tx))
             .context("Jev diagnostic writer stopped")?;
@@ -512,6 +589,107 @@ mod tests {
         observe_response(StatusCode::TOO_MANY_REQUESTS, None, b"");
         observe_response(StatusCode::NO_CONTENT, None, b"");
         assert_eq!(current_rate_limit(), None);
+    }
+
+    #[test]
+    fn reopen_and_drop_before_drain_keeps_queued_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = DecisionLog::open(dir.path().into()).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        assert!(
+            old.0
+                .tx
+                .send(Message::Barrier(
+                    entered_tx,
+                    Arc::new(Mutex::new(release_rx))
+                ))
+                .is_ok()
+        );
+        entered_rx.recv().unwrap();
+        drop(old); // Queue Drain#1 while the writer is blocked.
+
+        let reopened = DecisionLog::open(dir.path().into()).unwrap();
+        reopened.append(&Decision {
+            version: 1,
+            id: "same".into(),
+            session_id: "s".into(),
+            kind: "assessment".into(),
+            started_at_ms: 0,
+            updated_at_ms: 0,
+            status: "consumed".into(),
+            checked: String::new(),
+            answer: String::new(),
+            action: String::new(),
+            scope: String::new(),
+            owner: owner().into(),
+            technical: None,
+        });
+        assert!(reopened.0.tx.send(Message::Observed(done_tx)).is_ok());
+        drop(reopened); // Queue Drain#2 after the record.
+        release_tx.send(()).unwrap();
+        let _ = done_rx.recv(); // Err means the writer retired before the record.
+        let page = read(dir.path(), "s", Some("same")).unwrap();
+        assert_eq!(
+            page.decisions.first().map(|d| d.status.as_str()),
+            Some("consumed")
+        );
+    }
+
+    #[test]
+    fn reopening_while_writer_drains_preserves_record_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = DecisionLog::open(dir.path().into()).unwrap();
+        let old_writer = Arc::downgrade(&old.0);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        assert!(
+            old.0
+                .tx
+                .send(Message::Barrier(
+                    entered_tx,
+                    Arc::new(Mutex::new(release_rx))
+                ))
+                .is_ok()
+        );
+        entered_rx.recv().unwrap();
+        let mut record = Decision {
+            version: 1,
+            id: "same".into(),
+            session_id: "s".into(),
+            kind: "assessment".into(),
+            started_at_ms: 0,
+            updated_at_ms: 0,
+            status: "scheduled".into(),
+            checked: String::new(),
+            answer: String::new(),
+            action: String::new(),
+            scope: String::new(),
+            owner: owner().into(),
+            technical: None,
+        };
+        old.append(&record);
+        assert!(old.0.tx.send(Message::Observed(done_tx)).is_ok());
+        drop(old);
+        let reopened = DecisionLog::open(dir.path().into()).unwrap();
+        let same_writer = old_writer
+            .upgrade()
+            .is_some_and(|old| Arc::ptr_eq(&old, &reopened.0));
+        record.status = "consumed".into();
+        reopened.append(&record);
+        if !same_writer {
+            // Flush the second writer before the first may append its old record.
+            assert_eq!(
+                read(dir.path(), "s", Some("same")).unwrap().decisions[0].status,
+                "consumed"
+            );
+        }
+        release_tx.send(()).unwrap();
+        done_rx.recv().unwrap();
+        let page = read(dir.path(), "s", Some("same")).unwrap();
+        assert_eq!(page.decisions[0].status, "consumed");
     }
 
     #[test]

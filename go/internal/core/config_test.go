@@ -199,6 +199,8 @@ func TestAContainerTargetWithoutAnImageUsesTheDefaultAndNamesUnknownKeys(t *test
 
 	// The list of known keys is every setting a container table can carry.
 	everySetting := ContainerTemplate{
+		Gpus:             configTestPtr("all"),
+		ShmSize:          configTestPtr("1g"),
 		MemoryHardLimit:  configTestPtr(true),
 		Image:            "a:1",
 		PullPolicy:       ImagePullPolicyNever,
@@ -3583,5 +3585,78 @@ env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
 	reserved.Mcp.Servers = map[string]McpServerConfig{"mj-agents": {Command: "server"}}
 	if err := reserved.Validate(); err == nil || !strings.Contains(err.Error(), "reserved by Mjolnir") {
 		t.Fatalf("validate: %v", err)
+	}
+
+	// serde matches member names exactly: `Command` is not `command` and
+	// `ARGS` is not `args`, so the server has no command (which validation
+	// refuses) and no arguments, and `SERVERS` is no `servers`.
+	cased := configTestFromTOML(t, "version = 24\n\n[mcp.servers.x]\nCommand = \"foo\"\nARGS = [\"-y\"]\n")
+	if server := cased.Mcp.Servers["x"]; server.Command != "" || len(server.Args) != 0 {
+		t.Fatalf("a differently cased key was read: %+v", server)
+	}
+	if err := cased.Validate(); err == nil || !strings.Contains(err.Error(), "needs a non-empty command") {
+		t.Fatalf("validate: %v", err)
+	}
+	upper := configTestFromTOML(t, "version = 24\n\n[mcp.SERVERS.x]\ncommand = \"foo\"\n")
+	if len(upper.Mcp.Servers) != 0 {
+		t.Fatalf("a differently cased section was read: %+v", upper.Mcp.Servers)
+	}
+}
+
+func TestContainerGpuAndShmParsing(t *testing.T) {
+	all, err := ParseContainerGpus(" ALL ")
+	if err != nil || !all.All {
+		t.Fatalf("all parsed as %+v, %v", all, err)
+	}
+	devices, err := ParseContainerGpus("0, GPU-abc,0:0")
+	if err != nil || devices.All || !slices.Equal(devices.Devices, []string{"0", "GPU-abc", "0:0"}) {
+		t.Fatalf("devices parsed as %+v, %v", devices, err)
+	}
+	for _, invalid := range []string{
+		"", ",", "0,", "all,0", "0,0", "-1", ".", "..", "0 1", "x/y", "x=y", "\"0\"",
+	} {
+		if _, err := ParseContainerGpus(invalid); err == nil {
+			t.Fatalf("%q parsed", invalid)
+		}
+	}
+	if size, err := ContainerShmSize("16g"); err != nil || size != int64(16)<<30 {
+		t.Fatalf("16g = %d, %v", size, err)
+	}
+	for _, invalid := range []string{"0", "invalid", "999999999999999999999999g"} {
+		if _, err := ContainerShmSize(invalid); err == nil {
+			t.Fatalf("%q parsed", invalid)
+		}
+	}
+}
+
+func TestContainerGpuAndShmTargetValidationAndRetention(t *testing.T) {
+	var container ContainerTemplate
+	if err := json.Unmarshal([]byte(`{"image":"test", "gpus":"0,2", "shm_size":"16g"}`), &container); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []TargetTemplate{
+		TargetTemplateLocalPodman{ContainerTemplate: container},
+		TargetTemplateLocalDocker{ContainerTemplate: container},
+	} {
+		if err := target.validate("gpu"); err != nil {
+			t.Fatal(err)
+		}
+		retained := target.WithoutLaunchOnlySettings().Container()
+		if retained.Gpus == nil || *retained.Gpus != "0,2" {
+			t.Fatalf("retained gpus %v", retained.Gpus)
+		}
+		if retained.ShmSize == nil || *retained.ShmSize != "16g" {
+			t.Fatalf("retained shm_size %v", retained.ShmSize)
+		}
+	}
+	ssh := SshConnection{Host: "example"}
+	for _, target := range []TargetTemplate{
+		TargetTemplateAppleContainer{ContainerTemplate: container},
+		TargetTemplateSshAppleContainer{SSH: ssh, ContainerTemplate: container},
+		TargetTemplateSshNitro{SSH: ssh, ContainerTemplate: container},
+	} {
+		if err := target.validate("gpu"); err == nil {
+			t.Fatalf("%T accepted GPUs", target)
+		}
 	}
 }

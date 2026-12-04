@@ -4113,7 +4113,9 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
     crate::controller::test_support::worker_test_scope(id, || {
         let owner = crate::worker_lifecycle::require(id).unwrap();
         let _guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
-        let error = controller.verify_suspend_generation(id, 1).unwrap_err();
+        let error = controller
+            .verify_suspend_generation(id, 1, &ProcessExecutor)
+            .unwrap_err();
         assert!(format!("{error:#}").contains("no longer published"));
     });
     assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
@@ -4488,6 +4490,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                 &controller.config,
                 &mirror,
                 history_only,
+                &ProcessExecutor,
             )
             .unwrap();
             if history_only {
@@ -4498,6 +4501,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                         &controller.config,
                         &mirror,
                         false,
+                        &ProcessExecutor,
                     )
                     .is_err(),
                     "a full suspend must reject a history-only generation"
@@ -4508,7 +4512,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let recovery = if direct {
             crate::worker_lifecycle::run_admitted(&admission, id, async {
                 let guard = manager.control.hold_live_sync(id).await?;
-                controller.verify_suspend_generation(id, 1)?;
+                controller.verify_suspend_generation(id, 1, &ProcessExecutor)?;
                 if late_delete {
                     std::fs::remove_file(directory.join("fields.json"))?;
                 }

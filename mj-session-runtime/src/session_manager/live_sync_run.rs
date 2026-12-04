@@ -344,6 +344,7 @@ async fn run_live_sync_inner(
             file.write_all(manifest_json.as_bytes()).await?;
             file.sync_all().await?;
         }
+        mj_core::test_hooks::reach_test_hook("live_sync_build_before_publish")?;
         let ordinal = i64::try_from(worker_fields_ordinal)?;
         #[cfg(test)]
         let publish_started = std::time::Instant::now();
@@ -379,6 +380,7 @@ async fn run_live_sync_inner(
             crate::database::PublishOutcome::Published {
                 generation, published_at_ms, replaced_build_dir, ..
             } => {
+                mj_core::test_hooks::reach_test_hook("live_sync_published_before_cleanup")?;
                 if let Some(old) = replaced_build_dir
                     && let Err(error) = tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old)).await
                 {

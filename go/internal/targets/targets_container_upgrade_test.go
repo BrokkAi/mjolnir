@@ -195,6 +195,140 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 	)
 }
 
+func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
+	skipOnWindows(t, "Unix only")
+	for _, docker := range []bool{false, true} {
+		locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
+		if docker {
+			locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
+		}
+		var inspection []map[string]any
+		if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {
+			t.Fatal(err)
+		}
+		inspection[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "0,2"
+		host := inspection[0]["HostConfig"].(map[string]any)
+		host["ShmSize"] = 1073741824
+		if docker {
+			host["CapAdd"] = []any{}
+			host["DeviceRequests"] = []any{map[string]any{
+				"Driver": "nvidia", "Capabilities": []any{[]any{"gpu"}}, "Count": 0, "DeviceIDs": []any{"0", "2"},
+			}}
+		} else {
+			host["Devices"] = []any{
+				map[string]any{"PathOnHost": "/dev/nvidia0"}, "/dev/nvidiactl", "/dev/nvidia-uvm",
+				"/dev/nvidia-modeset", "/dev/dri/card1", "/dev/dri/renderD128",
+			}
+			inspection[0]["Config"].(map[string]any)["CreateCommand"] = []any{
+				"podman", "run", "--device", "nvidia.com/gpu=0", "--device=nvidia.com/gpu=2", "--", "image",
+			}
+		}
+		inspect := func(value []map[string]any) (RetainedContainer, error) {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return InspectRetainedContainer(
+				locator,
+				"session-fixture",
+				"example/image:new",
+				"operation-fixture",
+				"/workspace/session-fixture",
+				"/var/lib/hel/workers/session-fixture",
+				map[string]struct{}{},
+				retainedInspectionExecutor(string(encoded)),
+			)
+		}
+		clone := func() []map[string]any {
+			encoded, err := json.Marshal(inspection)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var copied []map[string]any
+			if err := json.Unmarshal(encoded, &copied); err != nil {
+				t.Fatal(err)
+			}
+			return copied
+		}
+		if !docker {
+			wsl := clone()
+			wsl[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
+			wsl[0]["Config"].(map[string]any)["CreateCommand"] = []any{
+				"podman", "run", "--device", "nvidia.com/gpu=all", "--", "image",
+			}
+			wsl[0]["HostConfig"].(map[string]any)["Devices"] = []any{map[string]any{"PathOnHost": "/dev/dxg"}}
+			retained, err := inspect(wsl)
+			if err != nil || retained.gpus == nil || !retained.gpus.All {
+				t.Fatalf("WSL2 retained as %+v, %v", retained.gpus, err)
+			}
+		}
+		retained, err := inspect(inspection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retained.gpus == nil || retained.gpus.AsConfigValue() != "0,2" {
+			t.Fatalf("docker=%t gpus %+v", docker, retained.gpus)
+		}
+		if retained.shmSize != 1073741824 {
+			t.Fatalf("docker=%t shm size %d", docker, retained.shmSize)
+		}
+		inherited := clone()
+		inherited[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
+		inherited[0]["HostConfig"].(map[string]any)[map[bool]string{true: "DeviceRequests", false: "Devices"}[docker]] = []any{}
+		if !docker {
+			inherited[0]["Config"].(map[string]any)["CreateCommand"] = []any{"podman", "run", "--detach", "image"}
+		}
+		if retained, err := inspect(inherited); err != nil || retained.gpus != nil {
+			t.Fatalf("docker=%t: an inherited label granted GPUs: %+v, %v", docker, retained.gpus, err)
+		}
+		if !docker {
+			omittedNodes := clone()
+			omittedNodes[0]["HostConfig"].(map[string]any)["Devices"] = []any{}
+			retained, err := inspect(omittedNodes)
+			if err != nil || retained.gpus == nil || retained.gpus.AsConfigValue() != "0,2" {
+				t.Fatalf("a request recorded only in the create command was dropped: %+v, %v", retained.gpus, err)
+			}
+		}
+		mismatch := clone()
+		mismatch[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
+		if _, err := inspect(mismatch); err == nil {
+			t.Fatalf("docker=%t: a label that disagrees with the engine's GPUs was retained", docker)
+		}
+		if docker {
+			all := clone()
+			all[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
+			all[0]["HostConfig"].(map[string]any)["DeviceRequests"] = []any{
+				map[string]any{"Capabilities": []any{[]any{"gpu"}}, "Count": -1, "DeviceIDs": nil},
+			}
+			retained, err := inspect(all)
+			if err != nil || retained.gpus == nil || !retained.gpus.All {
+				t.Fatalf("all GPUs retained as %+v, %v", retained.gpus, err)
+			}
+		} else {
+			for _, bad := range []string{"/dev/sda", "/dev/dri/card1/../sda", "/dev/dri/controlD64"} {
+				invalid := clone()
+				invalid[0]["HostConfig"].(map[string]any)["Devices"] = []any{bad}
+				if _, err := inspect(invalid); err == nil {
+					t.Fatalf("%s was retained", bad)
+				}
+			}
+		}
+		unlabeled := clone()
+		delete(unlabeled[0]["Config"].(map[string]any)["Labels"].(map[string]any), containerGpusLabel)
+		if _, err := inspect(unlabeled); err == nil {
+			t.Fatalf("docker=%t: GPU devices without the label were retained", docker)
+		}
+		if docker {
+			host["DeviceRequests"] = []any{map[string]any{"Capabilities": []any{[]any{"tpu"}}}}
+		} else {
+			host["Devices"] = []any{map[string]any{"PathOnHost": "/dev/sda"}}
+		}
+		if _, err := inspect(inspection); err == nil {
+			t.Fatalf("docker=%t: a non-GPU device override was retained", docker)
+		}
+	}
+}
+
 func TestRetainedPodmanContainerMayCarryTheManagedSecurityOption(t *testing.T) {
 	skipOnWindows(t, "Unix only")
 	locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})

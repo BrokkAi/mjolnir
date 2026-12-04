@@ -621,7 +621,8 @@ func executeChecked(executor core.CommandExecutor, command *core.CommandSpec) er
 		return err
 	}
 	if output.Status != 0 {
-		return fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+		return fmt.Errorf("%s failed with status %d: %s%s", command.Purpose, output.Status,
+			strings.TrimSpace(lossyText(output.Stderr)), core.CdiGpuRemediationHint(lossyText(output.Stderr)))
 	}
 	core.LogCommandWarnings(command, &output)
 	return nil
