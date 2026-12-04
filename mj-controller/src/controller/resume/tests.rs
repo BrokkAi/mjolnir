@@ -6026,6 +6026,22 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     let ResumeRepositorySourcePreflight::ConvertingRawCheckout { preview, .. } = result else {
         panic!("missing conversion preview")
     };
+    let without_network = controller
+        .preflight_resume_repository_sources_with_token(
+            &id,
+            "podman",
+            Some("session-token"),
+            &RefusingExecutor("unexpected network probe"),
+        )
+        .unwrap();
+    let ResumeRepositorySourcePreflight::ConvertingRawCheckout {
+        preview: offline_preview,
+        ..
+    } = without_network
+    else {
+        panic!("expected captured preview without network access")
+    };
+    assert_eq!(offline_preview.default_branch, "unknown");
     let selection = select_restore_source(
         &controller.state.sessions[&id],
         &controller.config,

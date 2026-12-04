@@ -981,8 +981,9 @@ impl Controller {
                     &self.config,
                     executor,
                 )?;
-                let default_branch =
-                    mj_core::remote_git::default_branch(&conversion.source, executor)?;
+                // The capture does not include the origin's current default branch.
+                // Provisioning authenticates when it clones the selected origin.
+                let default_branch = "unknown".to_owned();
                 let workspace = match session.container_workspace.clone() {
                     Some(workspace) => workspace,
                     None => mj_core::targets::new_container_workspace(&session.id)?,
