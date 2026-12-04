@@ -65,7 +65,7 @@ type PaneOperationWorkspace string
 // PaneOperationRefreshProfile probes this profile's quota now.
 type PaneOperationRefreshProfile string
 
-// PaneOperationProfileUsage opens Usage by session filtered to this
+// PaneOperationProfileUsage opens Usage Dashboard filtered to this
 // profile.
 type PaneOperationProfileUsage string
 
@@ -235,7 +235,7 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 		index, title = 2, "Profiles"
 		settings = []setting{
 			{"Settings…", CommandIdManageProfiles},
-			{"Usage by session…", CommandIdSessionUsageReport},
+			{"Usage Dashboard…", CommandIdSessionUsageReport},
 		}
 	default:
 		return

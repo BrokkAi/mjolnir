@@ -730,6 +730,12 @@ func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication)
 // or an unreadable history yields nil (a failed read is logged). An empty
 // selection is zero.
 func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64) []core.ProfileQuotaUsage {
+	return weeklyQuotaUsageWithLoader(profiles, intervals, func(identity, profile string, start, end uint64) ([]client.ProfileQuota, error) {
+		return store.LoadQuotaHistoryBracketing(identity, profile, start, end, uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
+	})
+}
+
+func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int64, load func(identity, profile string, start, end uint64) ([]client.ProfileQuota, error)) []core.ProfileQuotaUsage {
 	spans := make([][2]int64, 0, len(intervals))
 	for _, interval := range intervals {
 		since, until := weeklyUsageSpan(interval[0], interval[1])
@@ -737,28 +743,35 @@ func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64) []core
 	}
 	usage := make([]core.ProfileQuotaUsage, 0, len(profiles))
 	for _, profile := range profiles {
-		var consumed *uint64
+		var consumed, coveredSeconds *uint64
 		partial := false
+		record := func(consumption WeeklyConsumption, covered int64) {
+			points := consumption.BasisPoints
+			consumed = &points
+			partial = consumption.Partial
+			if covered >= 0 {
+				seconds := uint64(covered)
+				coveredSeconds = &seconds
+			}
+		}
 		if len(spans) == 0 {
-			zero := uint64(0)
-			consumed = &zero
+			record(WeeklyConsumption{}, 0)
 		} else if profile.CacheIdentity != nil {
 			since, until := spans[0][0], spans[len(spans)-1][1]
 			if since >= 0 && until >= 0 {
-				history, err := store.LoadQuotaHistoryBracketing(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until), uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
+				history, err := load(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until))
 				if err != nil {
 					slog.Warn("could not read the stored quota probes for the usage report",
 						"profile_id", profile.ProfileID, "error", err.Error())
-				} else if consumption, ok := weeklyConsumptionInSpans(history, spans); ok {
-					points := consumption.BasisPoints
-					consumed = &points
-					partial = consumption.Partial
+				} else if consumption, covered, ok := weeklyConsumptionWithCoverage(history, spans); ok {
+					record(consumption, covered)
 				}
 			}
 		}
 		usage = append(usage, core.ProfileQuotaUsage{
 			Profile:             profile.ProfileID,
 			ConsumedBasisPoints: consumed,
+			CoveredSeconds:      coveredSeconds,
 			Partial:             partial,
 			MonthlyPriceUsd:     profile.MonthlyPriceUsd,
 		})
@@ -867,8 +880,14 @@ func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (W
 // weeklyConsumptionInSpans is WeeklyConsumptionOver for several spans
 // (each since inclusive, until exclusive).
 func weeklyConsumptionInSpans(history []client.ProfileQuota, spans [][2]int64) (WeeklyConsumption, bool) {
-	consumption, _, ok := consumptionWithCoverage(history, spans, weeklyReading)
+	consumption, _, ok := weeklyConsumptionWithCoverage(history, spans)
 	return consumption, ok
+}
+
+// weeklyConsumptionWithCoverage is weeklyConsumptionInSpans with the seconds
+// of the spans it measured.
+func weeklyConsumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64) (WeeklyConsumption, int64, bool) {
+	return consumptionWithCoverage(history, spans, weeklyReading)
 }
 
 // consumptionWithCoverage is weeklyConsumptionInSpans over the readings
@@ -1437,6 +1456,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 				projection: core.ProfileQuotaProjection{
 					ProfileID:                       profileID,
 					WindowLabel:                     report.WindowLabel(window),
+					IsShortWindow:                   kind == WindowKindShort5h,
 					RemainingPercent:                remainingPercent,
 					ResetsAtEpochSeconds:            window.ResetsAtEpochSeconds,
 					ObservedPctPerHour:              observed,

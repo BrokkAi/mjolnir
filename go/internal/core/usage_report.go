@@ -5,6 +5,7 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"math"
@@ -346,6 +347,11 @@ func (r UsageAgentRole) Label() string {
 	return "Unclassified subagents"
 }
 
+// Compare is UsageAgentRole's Ord: declaration order.
+func (r UsageAgentRole) Compare(other UsageAgentRole) int {
+	return cmp.Compare(r.usageAgentRoleOrder(), other.usageAgentRoleOrder())
+}
+
 // usageAgentRoleOrder is the Rust declaration order, which Ord follows.
 func (r UsageAgentRole) usageAgentRoleOrder() int {
 	switch r {
@@ -408,6 +414,7 @@ type ProfileQuotaUsage struct {
 	// estimate from the probes the history holds. Nil when no part of the
 	// span could be measured.
 	ConsumedBasisPoints *uint64 `json:"consumed_basis_points"`
+	CoveredSeconds      *uint64 `json:"covered_seconds,omitempty"`
 	// Partial: the probes did not cover the whole span (no reading before
 	// the start or after the end, a reset whose earlier use was lost, or an
 	// interval that could not be read), so the figure covers only part of
@@ -428,6 +435,7 @@ func (u *ProfileQuotaUsage) UnmarshalJSON(data []byte) error {
 type ProfileQuotaProjection struct {
 	ProfileID                       string   `json:"profile_id"`
 	WindowLabel                     string   `json:"window_label"`
+	IsShortWindow                   bool     `json:"is_short_window" serde:"default"`
 	RemainingPercent                uint8    `json:"remaining_percent"`
 	ResetsAtEpochSeconds            *int64   `json:"resets_at_epoch_seconds"`
 	ObservedPctPerHour              *float64 `json:"observed_pct_per_hour"`
@@ -451,21 +459,50 @@ func (p ProfileQuotaProjection) MarshalJSON() ([]byte, error) {
 		}
 		return *value
 	}
-	return jsonvalue.Marshal(jsonvalue.Object{
+	object := jsonvalue.Object{
 		{Key: "profile_id", Value: p.ProfileID},
 		{Key: "window_label", Value: p.WindowLabel},
+	}
+	// skip_serializing_if = "std::ops::Not::not"
+	if p.IsShortWindow {
+		object = append(object, jsonvalue.Member{Key: "is_short_window", Value: true})
+	}
+	return jsonvalue.Marshal(append(object, jsonvalue.Object{
 		{Key: "remaining_percent", Value: p.RemainingPercent},
 		{Key: "resets_at_epoch_seconds", Value: optionalInt(p.ResetsAtEpochSeconds)},
 		{Key: "observed_pct_per_hour", Value: optionalFloat(p.ObservedPctPerHour)},
 		{Key: "sustainable_pct_per_hour", Value: optionalFloat(p.SustainablePctPerHour)},
 		{Key: "pace_ratio", Value: optionalFloat(p.PaceRatio)},
 		{Key: "projected_exhaustion_epoch_seconds", Value: optionalInt(p.ProjectedExhaustionEpochSeconds)},
-	})
+	}...))
 }
 
 func (p *ProfileQuotaProjection) UnmarshalJSON(data []byte) error {
 	type plain ProfileQuotaProjection
 	return transcriptStrictDecode(data, (*plain)(p), false)
+}
+
+type ProfileRoleUsageEstimate struct {
+	Profile      *string              `json:"profile"`
+	Role         UsageAgentRole       `json:"role"`
+	Models       []ModelUsageEstimate `json:"models"`
+	CostUsdTicks CostUsdTicks         `json:"cost_usd_ticks"`
+}
+
+func (e *ProfileRoleUsageEstimate) UnmarshalJSON(data []byte) error {
+	type plain ProfileRoleUsageEstimate
+	return SerdeDecodeStruct(data, (*plain)(e), false)
+}
+
+type RoleAssignmentChange struct {
+	ID          int64  `json:"id"`
+	ChangedAtMs int64  `json:"changed_at_ms"`
+	Summary     string `json:"summary"`
+}
+
+func (c *RoleAssignmentChange) UnmarshalJSON(data []byte) error {
+	type plain RoleAssignmentChange
+	return SerdeDecodeStruct(data, (*plain)(c), false)
 }
 
 type SessionUsageReport struct {
@@ -486,7 +523,9 @@ type SessionUsageReport struct {
 	AgentUsage []AgentUsageEstimate `json:"agent_usage" serde:"default"`
 	// ProfileUsage is the same turns grouped by the profile each was
 	// recorded on, which can differ from its parent session's profile.
-	ProfileUsage []ProfileUsageEstimate `json:"profile_usage" serde:"default"`
+	ProfileUsage     []ProfileUsageEstimate     `json:"profile_usage" serde:"default"`
+	ProfileRoleUsage []ProfileRoleUsageEstimate `json:"profile_role_usage,omitempty" serde:"default"`
+	RoleChanges      []RoleAssignmentChange     `json:"role_changes,omitempty" serde:"default"`
 	// QuotaUsage is the weekly quota consumed in the selected intervals,
 	// filled by the daemon.
 	QuotaUsage       []ProfileQuotaUsage      `json:"quota_usage" serde:"default"`

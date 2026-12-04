@@ -385,6 +385,49 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 		t.Fatalf("active turn rows = %d", updated)
 	}
 	usageMust(t, connection.Close())
+	changeConnection, err := open(path)
+	usageMust(t, err)
+	usageReportExec(t, changeConnection, "INSERT INTO role_assignment_changes(changed_at_ms, summary) VALUES (?1, 'earlier')", now-2*core.HourMs)
+	usageMust(t, changeConnection.Close())
+	hourStart := now
+	oneHour := usageReportLoad(t, path, core.SessionUsageQuery{HourStartMs: &hourStart}, now)
+	if len(oneHour.RoleChanges) != 1 {
+		t.Fatalf("role changes = %+v", oneHour.RoleChanges)
+	}
+	if oneHour.RoleChanges[0].Summary != "earlier" {
+		t.Fatalf("summary = %q", oneHour.RoleChanges[0].Summary)
+	}
+	primaryIndex := slices.IndexFunc(oneHour.ProfileRoleUsage, func(p core.ProfileRoleUsageEstimate) bool {
+		return p.Role == core.UsageAgentRolePrimary
+	})
+	if primaryIndex < 0 {
+		t.Fatalf("no primary profile role usage: %+v", oneHour.ProfileRoleUsage)
+	}
+	primary := oneHour.ProfileRoleUsage[primaryIndex]
+	if primary.Profile == nil || *primary.Profile != "codex" {
+		t.Fatalf("primary profile = %v", primary.Profile)
+	}
+	if !slices.ContainsFunc(primary.Models, func(m core.ModelUsageEstimate) bool { return m.UnreportedTurns == 2 }) {
+		t.Fatalf("primary models = %+v", primary.Models)
+	}
+	reviewers := map[string]bool{}
+	for _, usage := range oneHour.ProfileRoleUsage {
+		if usage.Role == core.UsageAgentRoleReviewer {
+			name := "<none>"
+			if usage.Profile != nil {
+				name = "some:" + *usage.Profile
+			}
+			reviewers[name] = true
+		}
+	}
+	if want := map[string]bool{"some:codex": true, "some:codex2": true}; !reflect.DeepEqual(reviewers, want) {
+		t.Fatalf("reviewer profiles = %v", reviewers)
+	}
+	for _, role := range []core.UsageAgentRole{core.UsageAgentRoleSubagent, core.UsageAgentRoleReviewer} {
+		if !slices.ContainsFunc(oneHour.ProfileRoleUsage, func(p core.ProfileRoleUsageEstimate) bool { return p.Role == role }) {
+			t.Fatalf("no %s profile role usage: %+v", role, oneHour.ProfileRoleUsage)
+		}
+	}
 	beforeDestroy := usageReportLoad(t, path, core.SessionUsageQuery{}, now)
 	if cost := usageReportRoleCost(t, &beforeDestroy, core.UsageAgentRolePrimary); cost != core.KnownCost(1_050_000_000) {
 		t.Fatalf("primary cost = %+v", cost)

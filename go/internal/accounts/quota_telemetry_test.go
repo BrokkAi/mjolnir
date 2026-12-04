@@ -397,6 +397,9 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 		t.Fatal(err)
 	}
 	projection := telemetryStore.Snapshot().Projections[0]
+	if projection.IsShortWindow {
+		t.Fatal("a weekly projection is marked short")
+	}
 	if projection.ObservedPctPerHour == nil || !(math.Abs(*projection.ObservedPctPerHour-1.0) < 1e-9) {
 		t.Fatalf("observed = %v", projection.ObservedPctPerHour)
 	}
@@ -416,6 +419,23 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	}
 	history := []client.ProfileQuota{scopedRow(now-24*3600, 44, 80), scopedRow(now, 20, 68)}
 	reports = []QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: history[1]}}
+	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
+		t.Fatal(err)
+	}
+	both := telemetrySampleReport("p", uint64(now),
+		&telemetryRemaining{70, schedulerI64(now + 3600)},
+		&telemetryRemaining{50, schedulerI64(now + 86400)})
+	if err := telemetryStore.RefreshProjectionsWithLoader(
+		[]QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: both}}, now, loader(nil)); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []bool
+	for _, projection := range telemetryStore.Snapshot().Projections {
+		kinds = append(kinds, projection.IsShortWindow)
+	}
+	if !slices.Equal(kinds, []bool{true, false}) {
+		t.Fatalf("kinds = %v", kinds)
+	}
 	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
 		t.Fatal(err)
 	}
@@ -612,6 +632,43 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	if empty[0].ConsumedBasisPoints == nil || *empty[0].ConsumedBasisPoints != 0 {
 		t.Fatalf("an empty selection consumed %v", empty[0].ConsumedBasisPoints)
 	}
+	if empty[0].CoveredSeconds == nil || *empty[0].CoveredSeconds != 0 {
+		t.Fatalf("an empty selection covered %v", empty[0].CoveredSeconds)
+	}
+	identity := "id"
+	get := func(spans [][2]int64) []core.ProfileQuotaUsage {
+		profiles := []QuotaUsageProfile{{ProfileID: "p1", CacheIdentity: &identity, MonthlyPriceUsd: nil}}
+		return weeklyQuotaUsageWithLoader(profiles, spans, func(string, string, uint64, uint64) ([]client.ProfileQuota, error) {
+			return slices.Clone(history), nil
+		})
+	}
+	for _, entry := range []struct {
+		spans [][2]int64
+		want  *uint64
+	}{
+		{[][2]int64{{(T + 1800) * 1000, (T+9000)*1000 - 1}}, telemetryU64(7200)},
+		{[][2]int64{{(T - 1800) * 1000, (T+3600)*1000 - 1}}, telemetryU64(3600)},
+		{[][2]int64{{(T - 10000) * 1000, (T-5000)*1000 - 1}}, nil},
+	} {
+		got := get(entry.spans)[0].CoveredSeconds
+		if (got == nil) != (entry.want == nil) || (got != nil && *got != *entry.want) {
+			t.Fatalf("%v: covered %v, want %v", entry.spans, got, entry.want)
+		}
+	}
+	for _, entry := range []struct {
+		since, until, want int64
+	}{
+		{T + 1800, T + 9000, 7200},
+		{T - 1800, T + 3600, 3600},
+	} {
+		_, covered, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{entry.since, entry.until}})
+		if !ok || covered != entry.want {
+			t.Fatalf("%d..%d: covered %d (%v), want %d", entry.since, entry.until, covered, ok, entry.want)
+		}
+	}
+	if _, _, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{T - 10000, T - 5000}}); ok {
+		t.Fatal("a span before every reading measured coverage")
+	}
 	if empty[0].Partial {
 		t.Fatal("an empty selection is not partial")
 	}
@@ -723,3 +780,5 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 		t.Fatal("a weekly window did not read as weekly")
 	}
 }
+
+func telemetryU64(value uint64) *uint64 { return &value }
