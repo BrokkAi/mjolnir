@@ -24,12 +24,16 @@ pub(super) async fn handle_antigravity_stop(
         unreachable!("handle_antigravity_stop only serves Antigravity Stop hooks");
     };
 
+    let matching = if let Some(id) = conversation_id.clone() {
+        relay
+            .read(move |relay| relay.matches_antigravity_conversation(Some(&id)))
+            .await
+    } else {
+        false
+    };
     let baseline = if *fully_idle != Some(true)
         && let (Some(home), Some(id)) = (home, conversation_id.as_deref())
-        && relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .matches_antigravity_conversation(Some(id))
+        && matching
     {
         let id = id.to_owned();
         // Antigravity waits for the hook before publishing its deferred Idle
@@ -50,9 +54,8 @@ pub(super) async fn handle_antigravity_stop(
     };
 
     let response = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .handle_with_antigravity_stop_baseline(envelope, baseline);
+        .write(move |relay| relay.handle_with_antigravity_stop_baseline(envelope, baseline))
+        .await;
     // Keep reload waiting until this hook has applied the sampled baseline.
     drop(credentials);
     response
@@ -64,6 +67,14 @@ const ANTIGRAVITY_TASK_MAX_RETRY_DELAY: std::time::Duration = std::time::Duratio
 
 const ANTIGRAVITY_TASK_IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 const ANTIGRAVITY_BUSY_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub(crate) type AntigravityScanTaskOutcome = std::result::Result<
+    (
+        AntigravityStateFollower,
+        Result<(AntigravitySnapshot, AntigravityRefreshCursor)>,
+    ),
+    tokio::task::JoinError,
+>;
 
 struct InFlightAntigravityScan {
     task: tokio::task::JoinHandle<(
@@ -147,9 +158,9 @@ impl AntigravityTaskMonitor {
         }
         if force {
             let waiters = std::mem::take(&mut self.pending_idle_waiters);
-            self.start_scan(relay, true, 1, waiters)?;
+            self.start_scan(relay, true, 1, waiters).await?;
         } else {
-            self.start_periodic_poll(relay)?;
+            self.start_periodic_poll(relay).await?;
         }
         while self.has_in_flight_scan() {
             self.finish_in_flight_scan(relay).await?;
@@ -163,14 +174,14 @@ impl AntigravityTaskMonitor {
         relay: &Arc<RelayCell>,
     ) -> Result<bool> {
         let (reply, result) = oneshot::channel();
-        self.request_idle_reservation_refresh(relay, reply)?;
+        self.request_idle_reservation_refresh(relay, reply).await?;
         while self.has_in_flight_scan() {
             self.finish_in_flight_scan(relay).await?;
         }
         Ok(matches!(result.await, Ok(Some(_))))
     }
 
-    pub(crate) fn start_periodic_poll(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
+    pub(crate) async fn start_periodic_poll(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
         if self.in_flight.is_some() {
             return Ok(());
         }
@@ -178,21 +189,21 @@ impl AntigravityTaskMonitor {
         if self.next_error_retry_at.is_some_and(|at| now < at) {
             return Ok(());
         }
+        let last_epoch = self.last_synced_hook_epoch;
         if self.next_error_retry_at.is_none()
             && !relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .antigravity_needs_fast_poll(self.last_synced_hook_epoch)
+                .read(move |relay| relay.antigravity_needs_fast_poll(last_epoch))
+                .await
             && self.last_success_at.is_some_and(|at| {
                 now.saturating_duration_since(at) < ANTIGRAVITY_TASK_IDLE_POLL_INTERVAL
             })
         {
             return Ok(());
         }
-        self.start_scan(relay, false, 0, Vec::new())
+        self.start_scan(relay, false, 0, Vec::new()).await
     }
 
-    pub(crate) fn request_idle_reservation_refresh(
+    pub(crate) async fn request_idle_reservation_refresh(
         &mut self,
         relay: &Arc<RelayCell>,
         reply: oneshot::Sender<Option<u64>>,
@@ -207,7 +218,7 @@ impl AntigravityTaskMonitor {
             self.pending_idle_waiters.push(reply);
             return Ok(());
         }
-        self.start_scan(relay, true, 1, vec![reply])
+        self.start_scan(relay, true, 1, vec![reply]).await
     }
 
     pub(crate) fn fail_idle_waiters(&mut self) {
@@ -225,7 +236,7 @@ impl AntigravityTaskMonitor {
         self.in_flight.is_some()
     }
 
-    fn start_scan(
+    async fn start_scan(
         &mut self,
         relay: &Arc<RelayCell>,
         force: bool,
@@ -233,29 +244,28 @@ impl AntigravityTaskMonitor {
         waiters: Vec<oneshot::Sender<Option<u64>>>,
     ) -> Result<()> {
         debug_assert!(self.in_flight.is_none());
-        let Some(id) = &self.native_session_id else {
+        let Some(id) = self.native_session_id.clone() else {
             for reply in waiters {
                 let _ = reply.send(None);
             }
             return Ok(());
         };
+        let hook_epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
         let mut follower = match (self.follower.take(), &self.home) {
             (Some(follower), _) => follower,
-            (None, Ok(home)) => AntigravityStateFollower::new(home.clone(), id.clone()),
+            (None, Ok(home)) => AntigravityStateFollower::new(home.clone(), id),
             (None, Err(error)) => {
                 for reply in waiters {
                     let _ = reply.send(None);
                 }
-                return self.record_failure(
-                    relay,
-                    anyhow::anyhow!("cannot locate Antigravity home: {error}"),
-                );
+                return self
+                    .record_failure(
+                        relay,
+                        anyhow::anyhow!("cannot locate Antigravity home: {error}"),
+                    )
+                    .await;
             }
         };
-        let hook_epoch = relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .antigravity_hook_epoch();
         let task = mj_core::runtime::spawn_blocking(move || {
             let result = follower.refresh_pending();
             (follower, result)
@@ -277,8 +287,27 @@ impl AntigravityTaskMonitor {
             .is_some_and(|scan| scan.task.is_finished())
     }
 
+    /// Cancel-safe wait for the blocking scan task to finish. Must be awaited in
+    /// `tokio::select!` without consuming `self.in_flight` so cancellation never
+    /// drops the follower or idle-reservation waiters before completion runs.
+    pub(crate) async fn wait_in_flight_scan(&mut self) -> AntigravityScanTaskOutcome {
+        (&mut self.in_flight.as_mut().expect("scan exists").task).await
+    }
+
+    /// Apply a completed scan outside `tokio::select!` after its branch has won.
+    pub(crate) async fn complete_in_flight_scan(
+        &mut self,
+        relay: &Arc<RelayCell>,
+        result: AntigravityScanTaskOutcome,
+    ) -> Result<()> {
+        self.complete_in_flight_scan_inner(relay, result, true)
+            .await
+    }
+
     pub(crate) async fn finish_in_flight_scan(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
-        self.finish_in_flight_scan_inner(relay, true).await
+        let result = self.wait_in_flight_scan().await;
+        self.complete_in_flight_scan_inner(relay, result, true)
+            .await
     }
 
     async fn finish_in_flight_scan_inner(
@@ -286,8 +315,17 @@ impl AntigravityTaskMonitor {
         relay: &Arc<RelayCell>,
         start_pending_waiters: bool,
     ) -> Result<()> {
-        // Poll by reference: select! cancellation must not lose the follower or waiters.
-        let result = (&mut self.in_flight.as_mut().expect("scan exists").task).await;
+        let result = self.wait_in_flight_scan().await;
+        self.complete_in_flight_scan_inner(relay, result, start_pending_waiters)
+            .await
+    }
+
+    async fn complete_in_flight_scan_inner(
+        &mut self,
+        relay: &Arc<RelayCell>,
+        result: AntigravityScanTaskOutcome,
+        start_pending_waiters: bool,
+    ) -> Result<()> {
         let scan = self.in_flight.take().expect("completed scan exists");
         let mut synced_epoch = None;
         match result {
@@ -297,10 +335,12 @@ impl AntigravityTaskMonitor {
                     self.retry_delay = ANTIGRAVITY_TASK_POLL_INTERVAL;
                     self.busy_since = None;
                     self.last_warning = None;
+                    let hook_epoch = scan.hook_epoch;
                     let applied = relay
-                        .lock()
-                        .expect("relay state lock poisoned")
-                        .antigravity_snapshot_changed(snapshot, scan.hook_epoch)?;
+                        .write(move |relay| {
+                            relay.antigravity_snapshot_changed(snapshot, hook_epoch)
+                        })
+                        .await?;
                     if applied {
                         follower.commit_refresh(cursor);
                         self.last_success_at = Some(tokio::time::Instant::now());
@@ -309,42 +349,41 @@ impl AntigravityTaskMonitor {
                     }
                     self.follower = Some(follower);
                     if !applied && scan.force && scan.attempts_remaining > 0 {
-                        return self.start_scan(
-                            relay,
-                            true,
-                            scan.attempts_remaining - 1,
-                            scan.waiters,
-                        );
+                        return self
+                            .start_scan(relay, true, scan.attempts_remaining - 1, scan.waiters)
+                            .await;
                     }
                 }
                 Err(error) => {
                     self.follower = Some(follower);
-                    self.record_failure(relay, error)?;
+                    self.record_failure(relay, error).await?;
                 }
             },
-            Err(error) => self.record_failure(
-                relay,
-                anyhow::anyhow!("Antigravity background task scan stopped: {error}"),
-            )?,
+            Err(error) => {
+                self.record_failure(
+                    relay,
+                    anyhow::anyhow!("Antigravity background task scan stopped: {error}"),
+                )
+                .await?
+            }
         }
         for reply in scan.waiters {
             let _ = reply.send(synced_epoch);
         }
         if start_pending_waiters && !self.pending_idle_waiters.is_empty() {
             let waiters = std::mem::take(&mut self.pending_idle_waiters);
-            self.start_scan(relay, true, 1, waiters)?;
+            self.start_scan(relay, true, 1, waiters).await?;
         }
         Ok(())
     }
 
-    fn record_failure(&mut self, relay: &Arc<RelayCell>, error: anyhow::Error) -> Result<()> {
+    async fn record_failure(&mut self, relay: &Arc<RelayCell>, error: anyhow::Error) -> Result<()> {
         let now = tokio::time::Instant::now();
         self.next_error_retry_at = Some(now + self.retry_delay);
         self.retry_delay = (self.retry_delay * 2).min(ANTIGRAVITY_TASK_MAX_RETRY_DELAY);
         relay
-            .lock()
-            .expect("relay state lock poisoned")
-            .antigravity_tasks_unavailable()?;
+            .write(|relay| relay.antigravity_tasks_unavailable())
+            .await?;
         if is_sqlite_busy(&error) {
             let since = *self.busy_since.get_or_insert(now);
             #[cfg(test)]
@@ -361,11 +400,13 @@ impl AntigravityTaskMonitor {
         let message = format!(
             "Antigravity background task tracking is unavailable; worker replacement is blocked: {error:#}"
         );
-        let mut relay = relay.lock().expect("relay state lock poisoned");
         if self.last_warning.as_deref() != Some(&message) {
-            relay.record_observation(RelayObservation::Warning {
-                message: message.clone(),
-            })?;
+            let warning = message.clone();
+            relay
+                .write(move |relay| {
+                    relay.record_observation(RelayObservation::Warning { message: warning })
+                })
+                .await?;
             self.last_warning = Some(message);
         }
         Ok(())
@@ -403,10 +444,8 @@ pub(crate) async fn prepare_antigravity_runtime_event(
         // attach keeps the existing follower when that ID has not changed.
         RuntimeEvent::SessionConfigured { .. } => {
             let id = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .operational_state()
-                .native_session_id;
+                .read(|relay| relay.operational_state().native_session_id)
+                .await;
             if let Some(id) = id {
                 monitor.attach(id, relay).await?;
             }
@@ -414,10 +453,7 @@ pub(crate) async fn prepare_antigravity_runtime_event(
         }
         RuntimeEvent::HarnessRestarting { .. } | RuntimeEvent::ContextClearing { .. } => {
             monitor.detach();
-            relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .reset_antigravity_state()
+            relay.write(|relay| relay.reset_antigravity_state()).await
         }
         RuntimeEvent::PromptFinished { .. } => monitor.refresh(relay, true).await,
         _ => Ok(()),

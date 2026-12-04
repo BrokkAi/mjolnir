@@ -5661,7 +5661,7 @@ mod terminals {
         let tools_in_flight = terminal_owner
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
-            .map(|owner| owner.lock().unwrap().tools_in_flight())
+            .map(|owner| owner.read_blocking(|owner| owner.tools_in_flight()))
             .unwrap_or_default();
         let spec = LaunchSpec {
             operator_away: Default::default(),
@@ -5798,7 +5798,7 @@ mod terminals {
             }),
         )
         .await;
-        let mut cut = owner.lock().unwrap().reserve_live_baseline();
+        let mut cut = owner.write(|owner| owner.reserve_live_baseline()).await;
         assert!(
             cut.try_recv().is_err(),
             "inventory blocks the cut before the FIFO is drained"
@@ -5814,9 +5814,8 @@ mod terminals {
             .unwrap()
             .unwrap();
         let events = owner
-            .lock()
-            .unwrap()
-            .events_after(0, crate::relay::RELAY_EVENT_GENESIS_DIGEST)
+            .read(|owner| owner.events_after(0, crate::relay::RELAY_EVENT_GENESIS_DIGEST))
+            .await
             .unwrap();
         let chunk = events.iter().position(|event| matches!(&event.observation, mj_core::relay::RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))).unwrap();
         let card = events.iter().position(|event| matches!(&event.observation, mj_core::relay::RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::ToolCall(_)))).unwrap();
@@ -5835,9 +5834,8 @@ mod terminals {
             crate::relay::DurableRelay::open(root.path(), "terminal-adoption", "test").unwrap(),
         ));
         owner
-            .lock()
-            .unwrap()
-            .set_turn_verdict_harness(mj_core::config::HarnessKind::Claude);
+            .write(|owner| owner.set_turn_verdict_harness(mj_core::config::HarnessKind::Claude))
+            .await;
         let mut runtime = start_scripted_runtime_with_owner(Some(Arc::downgrade(&owner)));
         let terminal = create_terminal(
             &mut runtime.agent,
@@ -5846,7 +5844,7 @@ mod terminals {
             }),
         )
         .await;
-        let mut cut = owner.lock().unwrap().reserve_live_baseline();
+        let mut cut = owner.write(|owner| owner.reserve_live_baseline()).await;
         assert!(cut.try_recv().is_err());
         let failed = runtime.agent.call("terminal/create", serde_json::json!({
             "sessionId":"scripted", "command":"/bin/sh", "args":["-c", "exit 0"], "cwd":root.path().join("missing-directory")
@@ -5854,11 +5852,8 @@ mod terminals {
         assert!(failed.get("error").is_some(), "{failed}");
         tokio::time::timeout(ANSWER_TIMEOUT, async {
             while owner
-                .lock()
-                .unwrap()
-                .operational_state()
-                .active_agent_terminals
-                .len()
+                .read(|owner| owner.operational_state().active_agent_terminals.len())
+                .await
                 != 1
             {
                 tokio::task::yield_now().await;
@@ -5868,11 +5863,8 @@ mod terminals {
         .unwrap();
         assert_eq!(
             owner
-                .lock()
-                .unwrap()
-                .operational_state()
-                .active_agent_terminals
-                .len(),
+                .read(|owner| owner.operational_state().active_agent_terminals.len())
+                .await,
             1
         );
         assert!(cut.try_recv().is_err());
@@ -5887,7 +5879,7 @@ mod terminals {
             .unwrap()
             .unwrap();
         assert!(cut.state.active_agent_terminals.is_empty());
-        assert!(owner.lock().unwrap().tools_in_flight().is_empty());
+        assert!(owner.read(|owner| owner.tools_in_flight().is_empty()).await);
         runtime.stop().await;
     }
 
@@ -9460,18 +9452,25 @@ for line in sys.stdin:
     let (runtime_result, coordinator_result) = tokio::join!(runtime, coordinator);
     runtime_result.unwrap().unwrap();
     coordinator_result.unwrap().unwrap();
-    let state = relay.lock().unwrap();
-    assert!(state.operational_state().active_agent_terminals.is_empty());
-    assert!(
-        state
-            .events_after(0, crate::relay::RELAY_EVENT_GENESIS_DIGEST)
-            .unwrap()
-            .iter()
-            .any(|event| matches!(
-                event.observation,
-                mj_core::relay::RelayObservation::SessionOpened { .. }
-            ))
-    );
+    let active_empty = relay
+        .read(|state| state.operational_state().active_agent_terminals.is_empty())
+        .await;
+    assert!(active_empty);
+    let opened = relay
+        .read(|state| {
+            state
+                .events_after(0, crate::relay::RELAY_EVENT_GENESIS_DIGEST)
+                .unwrap()
+                .iter()
+                .any(|event| {
+                    matches!(
+                        event.observation,
+                        mj_core::relay::RelayObservation::SessionOpened { .. }
+                    )
+                })
+        })
+        .await;
+    assert!(opened);
 }
 
 /// Replay pinned-adapter lifecycle replies (Claude source-derived) against real driver requests.
@@ -10632,14 +10631,13 @@ async fn next_kimi_prompt(observed: &mut mpsc::UnboundedReceiver<u32>) -> u32 {
 async fn wait_for_kimi_relay(
     relay: &Arc<crate::relay::RelayCell>,
     description: &str,
-    mut ready: impl FnMut(&crate::relay::DurableRelay) -> bool,
+    ready: impl Fn(&crate::relay::DurableRelay) -> bool + Send + Sync + 'static,
 ) {
+    let ready = Arc::new(ready);
     crate::test_support::wait_for(description, async {
         loop {
-            let ready_now = {
-                let state = relay.lock().expect("relay state lock poisoned");
-                ready(&state)
-            };
+            let check = ready.clone();
+            let ready_now = relay.read(move |state| check(state)).await;
             if ready_now {
                 return;
             }
@@ -10812,7 +10810,7 @@ async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
 
     // The spawn turn finishes normally; no harness turn may be opened for it.
     assert_eq!(next_kimi_prompt(&mut observed_rx).await, 1);
-    wait_for_kimi_relay(&relay, "the initial prompt completes", |state| {
+    wait_for_kimi_relay(&relay, "the initial prompt completes", move |state| {
         events_of(state).iter().any(|event| {
             matches!(
                 &event.observation,
@@ -10825,12 +10823,11 @@ async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
     // A mailbox wake starts a prompt; Kimi journals its own notification turn
     // while that prompt is in flight and answers the prompt empty.
     relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .deliver_agent_wake("parent", "note-1", "status please".into())
+        .write(|relay| relay.deliver_agent_wake("parent", "note-1", "status please".into()))
+        .await
         .unwrap();
     assert_eq!(next_kimi_prompt(&mut observed_rx).await, 2);
-    wait_for_kimi_relay(&relay, "the notification turn is held open", |state| {
+    wait_for_kimi_relay(&relay, "the notification turn is held open", move |state| {
         events_of(state)
             .iter()
             .filter(|event| {
@@ -10844,21 +10841,24 @@ async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
     })
     .await;
     {
-        let state = relay.lock().expect("relay state lock poisoned");
-        let operational = state.operational_state();
+        let operational = relay.read(|state| state.operational_state()).await;
         assert!(operational.active_prompt.is_none());
         assert!(operational.harness_turn.is_some());
         assert_eq!(operational.execution, RelayExecutionState::Running);
     }
 
     // A prompt queued during Kimi's own turn may not reach the bridge yet.
-    submit_relay(
-        &mut relay.lock().expect("relay state lock poisoned"),
-        "kimi-next",
-        RelayCommand::Prompt {
-            prompt: vec![ContentBlock::Text(TextContent::new("next"))],
-        },
-    );
+    relay
+        .write(|relay| {
+            submit_relay(
+                relay,
+                "kimi-next",
+                RelayCommand::Prompt {
+                    prompt: vec![ContentBlock::Text(TextContent::new("next"))],
+                },
+            )
+        })
+        .await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     if let Ok(prompt) = observed_rx.try_recv() {
         panic!("prompt {prompt} reached the bridge while the notification turn was open");
@@ -10874,7 +10874,7 @@ async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
             serde_json::json!({"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"promptId":"msg_deferred","turnId":2,"trigger":"normal","time":mj_core::clock::epoch_millis()}),
         ],
     );
-    wait_for_kimi_relay(&relay, "the deferred turn opens", |state| {
+    wait_for_kimi_relay(&relay, "the deferred turn opens", move |state| {
         events_of(state)
             .iter()
             .filter(|event| {
@@ -10901,7 +10901,7 @@ async fn kimi_fake_acp_holds_queued_work_through_a_native_follow_up_turn() {
     );
     assert_eq!(next_kimi_prompt(&mut observed_rx).await, 3);
 
-    let journal = events_of(&relay.lock().expect("relay state lock poisoned"));
+    let journal = relay.read(move |relay| events_of(relay)).await;
     let wake_completed = journal
         .iter()
         .find(|event| {

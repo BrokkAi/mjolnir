@@ -794,7 +794,7 @@ mod tests {
         let relay = Arc::new(crate::relay::RelayCell::new(
             crate::relay::DurableRelay::open(root.path(), "question-cut", "test").unwrap(),
         ));
-        let owner = relay.lock().unwrap().operator_away.clone();
+        let owner = relay.read_blocking(|relay| relay.operator_away.clone());
         let old = owner.pending_for_bridge();
         let old_lifetime = old.bridge_lifetime();
         let replacement = owner.pending_for_bridge();
@@ -814,31 +814,34 @@ mod tests {
         let _live_answer =
             replacement.register(live_question.clone(), String::new(), AwayRequest::Question);
         drop(replacement.register(abandoned.clone(), String::new(), AwayRequest::Question));
+        let durable_questions = [
+            old_question.clone(),
+            live_question.clone(),
+            abandoned,
+            old_reused_question,
+        ];
+        let expected_questions = vec![live_question.clone(), old_question.clone()];
         {
-            let mut state = relay.lock().unwrap();
-            for request in [
-                old_question.clone(),
-                live_question.clone(),
-                abandoned,
-                old_reused_question,
-            ] {
+            relay.write_blocking(move |state| {
+                for request in durable_questions {
+                    state
+                        .record_observation(RelayObservation::ElicitationRequested { request })
+                        .unwrap();
+                }
+                assert_eq!(
+                    state.live_session_baseline().unwrap().questions,
+                    expected_questions
+                );
                 state
-                    .record_observation(RelayObservation::ElicitationRequested { request })
+                    .agent_terminal_started(ActiveAgentTerminal {
+                        terminal_id: "old-terminal".into(),
+                        command: "sleep 30".into(),
+                        started_at_ms: 1,
+                    })
                     .unwrap();
-            }
-            assert_eq!(
-                state.live_session_baseline().unwrap().questions,
-                vec![live_question.clone(), old_question]
-            );
-            state
-                .agent_terminal_started(ActiveAgentTerminal {
-                    terminal_id: "old-terminal".into(),
-                    command: "sleep 30".into(),
-                    started_at_ms: 1,
-                })
-                .unwrap();
+            });
         }
-        let mut cut = relay.lock().unwrap().reserve_live_baseline();
+        let mut cut = relay.write_blocking(|relay| relay.reserve_live_baseline());
         assert!(cut.try_recv().is_err());
         // Responder clones and their resolution tasks still exist. The actual
         // bridge lifetime owner is decisive even without HarnessRestarting.
@@ -861,26 +864,22 @@ mod tests {
         );
         // A restarted bridge can reuse IDs. Its live responder cannot bless
         // the old body before the new Requested event reaches the frontier.
+        let requested_again = current_reused_question.clone();
         relay
-            .lock()
-            .unwrap()
-            .record_observation(RelayObservation::ElicitationRequested {
-                request: current_reused_question.clone(),
+            .write_blocking(move |relay| {
+                relay.record_observation(RelayObservation::ElicitationRequested {
+                    request: requested_again,
+                })
             })
             .unwrap();
         assert_eq!(
-            relay
-                .lock()
-                .unwrap()
-                .live_session_baseline()
-                .unwrap()
-                .questions,
+            relay.read_blocking(|relay| relay.live_session_baseline().unwrap().questions),
             vec![live_question, current_reused_question]
         );
         let history = relay
-            .lock()
-            .unwrap()
-            .events_after(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST)
+            .read_blocking(|relay| {
+                relay.events_after(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST)
+            })
             .unwrap();
         assert!(!history.iter().any(|event| matches!(
             event.observation,

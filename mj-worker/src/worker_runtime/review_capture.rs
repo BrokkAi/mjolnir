@@ -34,7 +34,8 @@ impl ReviewCapture {
     async fn run(&self, request: mj_core::relay::ReviewerRequest) -> Result<RelayResponseBody> {
         let _operation = self.operation.lock().await;
         let _admission =
-            ReviewerAdmission::acquire(self.primary_relay.clone(), "review capture".to_owned())?;
+            ReviewerAdmission::acquire(self.primary_relay.clone(), "review capture".to_owned())
+                .await?;
         match request {
             mj_core::relay::ReviewerRequest::CaptureDelta {
                 baselines: _,

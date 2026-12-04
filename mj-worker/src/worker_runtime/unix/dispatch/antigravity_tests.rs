@@ -256,21 +256,21 @@ fn reserve_idle(relay: &mut DurableRelay) -> bool {
 }
 
 async fn wait_state(relay: &Arc<RelayCell>, mut ready: impl FnMut(&RelayOperationalState) -> bool) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if ready(&relay.lock().unwrap().operational_state()) {
+            if ready(&relay.read(|relay| relay.operational_state()).await) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
-    .await
-    .unwrap_or_else(|_| {
+    .await;
+    if result.is_err() {
         panic!(
             "timed out at {:?}",
-            relay.lock().unwrap().operational_state()
-        )
-    });
+            relay.read(|relay| relay.operational_state()).await
+        );
+    }
 }
 
 #[tokio::test]
@@ -307,17 +307,19 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
     ));
     wait_state(&relay, |state| state.native_session_is_ready()).await;
     assert!(matches!(
-        request(
-            &mut relay.lock().unwrap(),
-            RelayRequest::Submit {
-                command_id: "test-prompt".into(),
-                command: RelayCommand::Prompt {
-                    prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
-                        "Run validation"
-                    )],
-                },
-            }
-        ),
+        relay
+            .write(|relay| request(
+                relay,
+                RelayRequest::Submit {
+                    command_id: "test-prompt".into(),
+                    command: RelayCommand::Prompt {
+                        prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                            "Run validation"
+                        )],
+                    },
+                }
+            ))
+            .await,
         RelayResponsePayload::Accepted { .. },
     ));
     wake_tx.try_send(()).unwrap();
@@ -326,15 +328,16 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
         Some(CommandRequest::Prompt { request_id, .. }) if request_id == "test-prompt"
     ));
 
-    {
-        let mut state = relay.lock().unwrap();
-        stop(&mut state, Some(NATIVE), Some(false), "END_TURN");
-        assert_eq!(
-            state.operational_state().background_commands[0].id,
-            "antigravity:pending"
-        );
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(|state| {
+            stop(state, Some(NATIVE), Some(false), "END_TURN");
+            assert_eq!(
+                state.operational_state().background_commands[0].id,
+                "antigravity:pending"
+            );
+            assert!(!reserve_idle(state));
+        })
+        .await;
     databases.task(1);
     event_tx
         .try_send(RuntimeEvent::PromptFinished {
@@ -345,27 +348,28 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
         })
         .unwrap();
     wait_state(&relay, |state| state.active_prompt.is_none()).await;
-    {
-        let mut state = relay.lock().unwrap();
-        let snapshot = state.operational_state();
-        assert!(matches!(
-            snapshot.activity_state(),
-            ActivityState::Background { .. }
-        ));
-        assert_eq!(snapshot.background_commands[0].command, "Build validation");
-        assert_eq!(
-            state.activity_facts().antigravity_task_started_at_ms,
-            Some(snapshot.background_commands[0].started_at_ms)
-        );
-        assert_eq!(state.activity_facts(), snapshot.facts());
-        assert!(!snapshot.safe_to_replace(HarnessKind::Antigravity));
-        assert!(!reserve_idle(&mut state));
+    relay
+        .write(|state| {
+            let snapshot = state.operational_state();
+            assert!(matches!(
+                snapshot.activity_state(),
+                ActivityState::Background { .. }
+            ));
+            assert_eq!(snapshot.background_commands[0].command, "Build validation");
+            assert_eq!(
+                state.activity_facts().antigravity_task_started_at_ms,
+                Some(snapshot.background_commands[0].started_at_ms)
+            );
+            assert_eq!(state.activity_facts(), snapshot.facts());
+            assert!(!snapshot.safe_to_replace(HarnessKind::Antigravity));
+            assert!(!reserve_idle(state));
 
-        pre_invocation(&mut state, Some("subagent"));
-        stop(&mut state, Some("subagent"), Some(true), "END_TURN");
-        stop(&mut state, None, Some(true), "END_TURN");
-        assert!(state.operational_state().harness_turn.is_none());
-    }
+            pre_invocation(state, Some("subagent"));
+            stop(state, Some("subagent"), Some(true), "END_TURN");
+            stop(state, None, Some(true), "END_TURN");
+            assert!(state.operational_state().harness_turn.is_none());
+        })
+        .await;
     databases.clear_tasks();
     databases.set_summary(IDLE, true);
     wait_state(&relay, |state| {
@@ -375,50 +379,52 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
             .all(|task| task.id == "antigravity:pending")
     })
     .await;
-    {
-        let mut state = relay.lock().unwrap();
-        assert_eq!(
-            state.operational_state().background_commands[0].id,
-            "antigravity:pending"
-        );
-        pre_invocation(&mut state, Some(NATIVE));
-        let snapshot = state.operational_state();
-        assert_eq!(snapshot.execution, RelayExecutionState::Running);
-        assert!(snapshot.tools_in_flight.is_empty());
-        assert!(!reserve_idle(&mut state));
+    relay
+        .write(|state| {
+            assert_eq!(
+                state.operational_state().background_commands[0].id,
+                "antigravity:pending"
+            );
+            pre_invocation(state, Some(NATIVE));
+            let snapshot = state.operational_state();
+            assert_eq!(snapshot.execution, RelayExecutionState::Running);
+            assert!(snapshot.tools_in_flight.is_empty());
+            assert!(!reserve_idle(state));
 
-        stop(&mut state, Some("subagent"), Some(true), "END_TURN");
-        assert!(!state.has_pending_antigravity_turn_settle());
-        stop(&mut state, Some(NATIVE), Some(false), "END_TURN");
-        assert!(state.has_pending_antigravity_turn_settle());
-        assert!(!reserve_idle(&mut state));
-    }
+            stop(state, Some("subagent"), Some(true), "END_TURN");
+            assert!(!state.has_pending_antigravity_turn_settle());
+            stop(state, Some(NATIVE), Some(false), "END_TURN");
+            assert!(state.has_pending_antigravity_turn_settle());
+            assert!(!reserve_idle(state));
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     wait_state(&relay, |state| state.harness_turn.is_none()).await;
-    {
-        let mut state = relay.lock().unwrap();
-        assert_eq!(
-            state.operational_state().background_commands[0].id,
-            "antigravity:pending"
-        );
-        assert!(!reserve_idle(&mut state));
+    let event_tx_for_relay = event_tx.clone();
+    relay
+        .write(move |state| {
+            assert_eq!(
+                state.operational_state().background_commands[0].id,
+                "antigravity:pending"
+            );
+            assert!(!reserve_idle(state));
 
-        pre_invocation(&mut state, Some(NATIVE));
-        event_tx
-            .try_send(RuntimeEvent::SessionUpdate {
-                update: serde_json::json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Validation finished."},
-                }),
-            })
-            .unwrap();
-        stop(&mut state, Some(NATIVE), Some(true), "END_TURN");
-        assert!(!reserve_idle(&mut state));
-    }
+            pre_invocation(state, Some(NATIVE));
+            event_tx_for_relay
+                .try_send(RuntimeEvent::SessionUpdate {
+                    update: serde_json::json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Validation finished."},
+                    }),
+                })
+                .unwrap();
+            stop(state, Some(NATIVE), Some(true), "END_TURN");
+            assert!(!reserve_idle(state));
+        })
+        .await;
     wake_tx.try_send(()).unwrap();
     wait_state(&relay, |state| state.harness_turn.is_none()).await;
-    {
-        let mut state = relay.lock().unwrap();
+    relay.write(|state| {
         let events = state.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
         let chunk = events.iter().find(|event| matches!(
             &event.observation,
@@ -430,8 +436,8 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
             RelayObservation::HarnessTurnSettled { origin: Some(origin), .. } if origin == "antigravity"
         )).unwrap();
         assert!(chunk.ordinal < settled.ordinal);
-        assert!(reserve_idle(&mut state));
-    }
+        assert!(reserve_idle(state));
+        }).await;
     drop(event_tx);
     coordinator.await.unwrap().unwrap();
 }
@@ -444,36 +450,37 @@ async fn antigravity_sqlite_recovery_fences_stale_steps_and_stop_generations() {
     databases.task(1);
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    {
-        let mut state = relay.lock().unwrap();
-        assert!(
-            state
-                .operational_state()
-                .safe_to_replace(HarnessKind::Antigravity)
-        );
-        pre_invocation(&mut state, None);
-        pre_invocation(&mut state, Some(""));
-        assert!(state.operational_state().harness_turn.is_none());
-        stop(&mut state, Some(NATIVE), Some(true), "END_TURN");
-    }
+    relay
+        .write(|state| {
+            assert!(
+                state
+                    .operational_state()
+                    .safe_to_replace(HarnessKind::Antigravity)
+            );
+            pre_invocation(state, None);
+            pre_invocation(state, Some(""));
+            assert!(state.operational_state().harness_turn.is_none());
+            stop(state, Some(NATIVE), Some(true), "END_TURN");
+        })
+        .await;
     monitor.refresh(&relay, true).await.unwrap();
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_commands
             .is_empty()
     );
 
     databases.set_summary(IDLE, false);
     monitor.refresh(&relay, true).await.unwrap();
-    {
-        let mut state = relay.lock().unwrap();
-        stop(&mut state, Some(NATIVE), Some(false), "END_TURN");
-    }
+    relay
+        .write(|state| {
+            stop(state, Some(NATIVE), Some(false), "END_TURN");
+        })
+        .await;
     monitor.refresh(&relay, true).await.unwrap();
-    assert!(!reserve_idle(&mut relay.lock().unwrap()));
+    assert!(!relay.write(reserve_idle).await);
 
     databases
         .summary
@@ -483,7 +490,7 @@ async fn antigravity_sqlite_recovery_fences_stale_steps_and_stop_generations() {
         )
         .unwrap();
     monitor.refresh(&relay, true).await.unwrap();
-    assert!(!reserve_idle(&mut relay.lock().unwrap()));
+    assert!(!relay.write(reserve_idle).await);
 
     // A genuine WAL commit supersedes the pending Stop, even when the row
     // still looks idle. A failed scan must leave that commit for the retry.
@@ -501,9 +508,8 @@ async fn antigravity_sqlite_recovery_fences_stale_steps_and_stop_generations() {
     monitor.refresh(&relay, true).await.unwrap();
     assert_eq!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_work_known,
         Some(false)
     );
@@ -514,9 +520,8 @@ async fn antigravity_sqlite_recovery_fences_stale_steps_and_stop_generations() {
     monitor.refresh(&relay, true).await.unwrap();
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .safe_to_replace(HarnessKind::Antigravity)
     );
 
@@ -526,9 +531,8 @@ async fn antigravity_sqlite_recovery_fences_stale_steps_and_stop_generations() {
     monitor.refresh(&relay, true).await.unwrap();
     assert_eq!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_commands[0]
             .command,
         "Build validation"
@@ -544,18 +548,20 @@ async fn antigravity_stale_scan_cannot_clear_a_concurrent_stop() {
     let mut follower = AntigravityStateFollower::new(temp.path().to_owned(), NATIVE.into());
     // Establish the committed baseline cursor before the concurrent race.
     let (baseline, cursor) = follower.refresh_pending().unwrap();
-    {
-        let mut state = relay.lock().unwrap();
-        let epoch = state.antigravity_hook_epoch();
-        assert!(state.antigravity_snapshot_changed(baseline, epoch).unwrap());
-    }
+    relay
+        .write(move |state| {
+            let epoch = state.antigravity_hook_epoch();
+            assert!(state.antigravity_snapshot_changed(baseline, epoch).unwrap());
+        })
+        .await;
     follower.commit_refresh(cursor);
 
-    {
-        let mut state = relay.lock().unwrap();
-        pre_invocation(&mut state, Some(NATIVE));
-    }
-    let scan_epoch = relay.lock().unwrap().antigravity_hook_epoch();
+    relay
+        .write(|state| {
+            pre_invocation(state, Some(NATIVE));
+        })
+        .await;
+    let scan_epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
     // Simulate a summary commit read by an in-flight scan while a Stop hook
     // arrives concurrently: the stale scan must be rejected without consuming
     // the follower's cursor, so the retry still observes that same commit.
@@ -569,36 +575,40 @@ async fn antigravity_stale_scan_cannot_clear_a_concurrent_stop() {
     let (stale_snapshot, _discarded_cursor) = follower.refresh_pending().unwrap();
     assert!(stale_snapshot.summary_commit_changed);
     stop_over_socket(temp.path(), &relay, "NO_TOOL_CALL").await;
-    {
-        let mut state = relay.lock().unwrap();
-        assert!(state.settle_pending_antigravity_harness_turn().unwrap());
-        assert!(
-            !state
-                .antigravity_snapshot_changed(stale_snapshot, scan_epoch)
-                .unwrap()
-        );
-        assert!(!state.operational_state().background_commands.is_empty());
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(move |state| {
+            assert!(state.settle_pending_antigravity_harness_turn().unwrap());
+            assert!(
+                !state
+                    .antigravity_snapshot_changed(stale_snapshot, scan_epoch)
+                    .unwrap()
+            );
+            assert!(!state.operational_state().background_commands.is_empty());
+            assert!(!reserve_idle(state));
+        })
+        .await;
     // The follower sees the previously unseen commit again. It was already
     // on disk when Stop ran and cannot clear it.
-    let epoch = relay.lock().unwrap().antigravity_hook_epoch();
+    let epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
     let (fresh, fresh_cursor) = follower.refresh_pending().unwrap();
     assert!(fresh.summary_commit_changed);
-    let mut state = relay.lock().unwrap();
-    assert!(state.antigravity_snapshot_changed(fresh, epoch).unwrap());
+    relay
+        .write(move |state| {
+            assert!(state.antigravity_snapshot_changed(fresh, epoch).unwrap());
+            assert!(!state.operational_state().background_commands.is_empty());
+            assert!(!reserve_idle(state));
+        })
+        .await;
     follower.commit_refresh(fresh_cursor);
-    assert!(!state.operational_state().background_commands.is_empty());
-    assert!(!reserve_idle(&mut state));
-
     databases.set_step_count(6);
-    assert!(
-        state
-            .antigravity_snapshot_changed(follower.refresh().unwrap(), epoch)
-            .unwrap()
-    );
-    assert!(state.operational_state().background_commands.is_empty());
-    assert!(reserve_idle(&mut state));
+    let snapshot = follower.refresh().unwrap();
+    relay
+        .write(move |state| {
+            assert!(state.antigravity_snapshot_changed(snapshot, epoch).unwrap());
+            assert!(state.operational_state().background_commands.is_empty());
+            assert!(reserve_idle(state));
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -607,29 +617,33 @@ async fn antigravity_previous_turn_idle_flush_cannot_clear_stop() {
     let databases = Databases::create(temp.path());
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    pre_invocation_with_steps(&mut relay.lock().unwrap(), Some(NATIVE), Some(5));
+    relay
+        .write(|relay| pre_invocation_with_steps(relay, Some(NATIVE), Some(5)))
+        .await;
 
     stop_over_socket(temp.path(), &relay, "NO_TOOL_CALL").await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .settle_pending_antigravity_harness_turn()
-            .unwrap()
+            .write(|relay| relay.settle_pending_antigravity_harness_turn().unwrap())
+            .await
     );
     databases.set_step_count(4);
     monitor.refresh(&relay, true).await.unwrap();
-    {
-        let mut state = relay.lock().unwrap();
-        assert!(!state.operational_state().background_commands.is_empty());
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(|state| {
+            assert!(!state.operational_state().background_commands.is_empty());
+            assert!(!reserve_idle(state));
+        })
+        .await;
 
     databases.set_step_count(6);
     monitor.refresh(&relay, true).await.unwrap();
-    let mut state = relay.lock().unwrap();
-    assert!(state.operational_state().background_commands.is_empty());
-    assert!(reserve_idle(&mut state));
+    relay
+        .write(move |state| {
+            assert!(state.operational_state().background_commands.is_empty());
+            assert!(reserve_idle(state));
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -638,42 +652,44 @@ async fn antigravity_hookless_running_summary_refuses_idle_reservation() {
     let databases = Databases::create(temp.path());
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    {
-        let mut state = relay.lock().unwrap();
-        request(
-            &mut state,
-            RelayRequest::Submit {
-                command_id: "first-prompt".into(),
-                command: RelayCommand::Prompt {
-                    prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
-                        "Hello",
-                    )],
+    relay
+        .write(|state| {
+            request(
+                state,
+                RelayRequest::Submit {
+                    command_id: "first-prompt".into(),
+                    command: RelayCommand::Prompt {
+                        prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                            "Hello",
+                        )],
+                    },
                 },
-            },
-        );
-        let commands = state.claim_pending_commands(true).unwrap();
-        assert_eq!(commands[0].command_id, "first-prompt");
-        state
-            .record_command_completed(
-                "first-prompt",
-                RelayCommandOutcome::Prompt {
-                    stop_reason: "end_turn".into(),
-                    diagnostic: None,
-                    usage: None,
-                    work_facts: None,
-                },
-            )
-            .unwrap();
-    }
-    monitor.refresh(&relay, true).await.unwrap();
-    {
-        let state = relay.lock().unwrap();
-        assert!(
+            );
+            let commands = state.claim_pending_commands(true).unwrap();
+            assert_eq!(commands[0].command_id, "first-prompt");
             state
-                .operational_state()
-                .safe_to_replace(HarnessKind::Antigravity)
-        );
-    }
+                .record_command_completed(
+                    "first-prompt",
+                    RelayCommandOutcome::Prompt {
+                        stop_reason: "end_turn".into(),
+                        diagnostic: None,
+                        usage: None,
+                        work_facts: None,
+                    },
+                )
+                .unwrap();
+        })
+        .await;
+    monitor.refresh(&relay, true).await.unwrap();
+    relay
+        .read(|state| {
+            assert!(
+                state
+                    .operational_state()
+                    .safe_to_replace(HarnessKind::Antigravity)
+            );
+        })
+        .await;
 
     for status in [
         RUNNING,
@@ -682,20 +698,26 @@ async fn antigravity_hookless_running_summary_refuses_idle_reservation() {
     ] {
         databases.set_summary(status, false);
         monitor.refresh(&relay, true).await.unwrap();
-        let mut state = relay.lock().unwrap();
-        let snapshot = state.operational_state();
-        assert_eq!(
-            snapshot.background_commands[0].command,
-            "Antigravity turn running"
-        );
-        assert!(!reserve_idle(&mut state));
+        relay
+            .write(move |state| {
+                let snapshot = state.operational_state();
+                assert_eq!(
+                    snapshot.background_commands[0].command,
+                    "Antigravity turn running"
+                );
+                assert!(!reserve_idle(state));
+            })
+            .await;
     }
 
     databases.set_summary(IDLE, false);
     monitor.refresh(&relay, true).await.unwrap();
-    let mut state = relay.lock().unwrap();
-    assert!(state.operational_state().background_commands.is_empty());
-    assert!(reserve_idle(&mut state));
+    relay
+        .write(move |state| {
+            assert!(state.operational_state().background_commands.is_empty());
+            assert!(reserve_idle(state));
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -706,15 +728,16 @@ async fn antigravity_missing_native_databases_fail_closed_after_activation() {
 
     // Before any prompt or hook in this ACP epoch, absent DB files are expected
     // for a brand-new conversation and must not wedge idle replacement.
-    {
-        let state = relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_work_known, Some(true));
-        assert!(
-            state
-                .operational_state()
-                .safe_to_replace(HarnessKind::Antigravity)
-        );
-    }
+    relay
+        .read(|state| {
+            assert_eq!(state.operational_state().background_work_known, Some(true));
+            assert!(
+                state
+                    .operational_state()
+                    .safe_to_replace(HarnessKind::Antigravity)
+            );
+        })
+        .await;
 
     let databases = Databases::create(temp.path());
     let steps = temp
@@ -723,35 +746,41 @@ async fn antigravity_missing_native_databases_fail_closed_after_activation() {
     let summary = temp
         .path()
         .join("antigravity-cli/conversation_summaries.db");
-    {
-        let mut state = relay.lock().unwrap();
-        stop(&mut state, Some(NATIVE), Some(true), "NO_TOOL_CALL");
-        assert_eq!(state.operational_state().background_work_known, Some(false));
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(|state| {
+            stop(state, Some(NATIVE), Some(true), "NO_TOOL_CALL");
+            assert_eq!(state.operational_state().background_work_known, Some(false));
+            assert!(!reserve_idle(state));
+        })
+        .await;
 
     std::fs::remove_file(&steps).unwrap();
     monitor.refresh(&relay, true).await.unwrap();
-    {
-        let mut state = relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_work_known, Some(false));
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(|state| {
+            assert_eq!(state.operational_state().background_work_known, Some(false));
+            assert!(!reserve_idle(state));
+        })
+        .await;
 
     std::fs::remove_file(&summary).unwrap();
     monitor.refresh(&relay, true).await.unwrap();
-    {
-        let mut state = relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_work_known, Some(false));
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(|state| {
+            assert_eq!(state.operational_state().background_work_known, Some(false));
+            assert!(!reserve_idle(state));
+        })
+        .await;
 
     drop(databases);
     let _restored = Databases::create(temp.path());
     monitor.refresh(&relay, true).await.unwrap();
-    let mut state = relay.lock().unwrap();
-    assert_eq!(state.operational_state().background_work_known, Some(true));
-    assert!(reserve_idle(&mut state));
+    relay
+        .write(move |state| {
+            assert_eq!(state.operational_state().background_work_known, Some(true));
+            assert!(reserve_idle(state));
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -760,57 +789,61 @@ async fn antigravity_missing_stop_recovers_and_cancel_accepts_an_autonomous_turn
     let databases = Databases::create(temp.path());
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    {
-        let mut state = relay.lock().unwrap();
-        pre_invocation(&mut state, Some(NATIVE));
-        let snapshot = state.operational_state();
-        assert_eq!(snapshot.execution, RelayExecutionState::Running);
-        assert!(snapshot.tools_in_flight.is_empty());
-        assert!(snapshot.background_commands.is_empty());
-        assert!(!reserve_idle(&mut state));
-    }
+    relay
+        .write(|state| {
+            pre_invocation(state, Some(NATIVE));
+            let snapshot = state.operational_state();
+            assert_eq!(snapshot.execution, RelayExecutionState::Running);
+            assert!(snapshot.tools_in_flight.is_empty());
+            assert!(snapshot.background_commands.is_empty());
+            assert!(!reserve_idle(state));
+        })
+        .await;
     databases.set_summary(RUNNING, false);
     monitor.refresh(&relay, true).await.unwrap();
     databases.set_summary(IDLE, false);
     monitor.refresh(&relay, true).await.unwrap();
 
-    let mut state = relay.lock().unwrap();
-    assert!(state.has_pending_antigravity_turn_settle());
-    assert!(!reserve_idle(&mut state));
-    assert!(state.settle_pending_antigravity_harness_turn().unwrap());
-    pre_invocation(&mut state, Some(NATIVE));
-    let command = state
-        .operational_state()
-        .turn_controls
-        .unwrap()
-        .interrupt
-        .unwrap();
-    assert!(matches!(
-        command,
-        RelayCommand::CancelTurnTarget {
-            target: mj_core::relay::TurnInterruptTarget::Autonomous { .. }
-        }
-    ));
-    assert!(matches!(
-        request(
-            &mut state,
-            RelayRequest::Submit {
-                command_id: "test-cancel".into(),
+    relay
+        .write(move |state| {
+            assert!(state.has_pending_antigravity_turn_settle());
+            assert!(!reserve_idle(state));
+            assert!(state.settle_pending_antigravity_harness_turn().unwrap());
+            pre_invocation(state, Some(NATIVE));
+            let command = state
+                .operational_state()
+                .turn_controls
+                .unwrap()
+                .interrupt
+                .unwrap();
+            assert!(matches!(
                 command,
-            }
-        ),
-        RelayResponsePayload::Accepted { .. },
-    ));
-    assert_eq!(
-        state.claim_pending_commands(true).unwrap()[0].command_id,
-        "test-cancel"
-    );
-    state
-        .record_command_completed("test-cancel", RelayCommandOutcome::Cancelled)
-        .unwrap();
-    let ordinal = state.unanswered_harness_turn_stop().unwrap();
-    assert!(state.end_unanswered_harness_turn_stop(ordinal).unwrap());
-    assert!(state.operational_state().harness_turn.is_none());
+                RelayCommand::CancelTurnTarget {
+                    target: mj_core::relay::TurnInterruptTarget::Autonomous { .. }
+                }
+            ));
+            assert!(matches!(
+                request(
+                    state,
+                    RelayRequest::Submit {
+                        command_id: "test-cancel".into(),
+                        command,
+                    }
+                ),
+                RelayResponsePayload::Accepted { .. },
+            ));
+            assert_eq!(
+                state.claim_pending_commands(true).unwrap()[0].command_id,
+                "test-cancel"
+            );
+            state
+                .record_command_completed("test-cancel", RelayCommandOutcome::Cancelled)
+                .unwrap();
+            let ordinal = state.unanswered_harness_turn_stop().unwrap();
+            assert!(state.end_unanswered_harness_turn_stop(ordinal).unwrap());
+            assert!(state.operational_state().harness_turn.is_none());
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -822,27 +855,28 @@ async fn antigravity_broken_database_refuses_idle_reservation_until_recovery() {
     std::fs::write(&summary, b"invalid SQLite database").unwrap();
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    {
-        let mut state = relay.lock().unwrap();
-        let snapshot = state.operational_state();
-        assert_eq!(snapshot.background_work_known, Some(false));
-        assert!(!snapshot.safe_to_replace(HarnessKind::Antigravity));
-        assert!(!reserve_idle(&mut state));
-        assert!(
-            state
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .iter()
-                .any(
-                    |event| matches!(&event.observation, RelayObservation::Warning { message }
+    relay
+        .write(|state| {
+            let snapshot = state.operational_state();
+            assert_eq!(snapshot.background_work_known, Some(false));
+            assert!(!snapshot.safe_to_replace(HarnessKind::Antigravity));
+            assert!(!reserve_idle(state));
+            assert!(
+                state
+                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |event| matches!(&event.observation, RelayObservation::Warning { message }
                 if message.contains("Antigravity background task tracking is unavailable"))
-                )
-        );
-    }
+                    )
+            );
+        })
+        .await;
     std::fs::remove_file(summary).unwrap();
     let _databases = Databases::create(temp.path());
     monitor.refresh(&relay, true).await.unwrap();
-    assert!(reserve_idle(&mut relay.lock().unwrap()));
+    assert!(relay.write(reserve_idle).await);
 }
 
 struct ReloadFixture {
@@ -932,9 +966,8 @@ impl ReloadFixture {
         assert!(
             !self
                 .relay
-                .lock()
-                .unwrap()
-                .operational_state()
+                .read(|relay| relay.operational_state())
+                .await
                 .native_session_is_ready()
         );
     }
@@ -955,12 +988,14 @@ async fn antigravity_in_place_attaches_sqlite_monitor_and_drops_it_on_switch_awa
 
     fixture.reload(HarnessKind::Antigravity, temp.path()).await;
     fixture.open().await;
-    {
-        let mut state = fixture.relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_work_known, Some(true));
-        pre_invocation(&mut state, Some(NATIVE));
-        assert!(state.operational_state().harness_turn.is_some());
-    }
+    fixture
+        .relay
+        .write(move |state| {
+            assert_eq!(state.operational_state().background_work_known, Some(true));
+            pre_invocation(state, Some(NATIVE));
+            assert!(state.operational_state().harness_turn.is_some());
+        })
+        .await;
     databases.set_summary(RUNNING, false);
     wait_state(&fixture.relay, |state| {
         state.background_work_known == Some(true)
@@ -976,13 +1011,12 @@ async fn antigravity_in_place_attaches_sqlite_monitor_and_drops_it_on_switch_awa
         .execute_batch("DROP TABLE conversation_summaries")
         .unwrap();
     fixture.open().await;
-    {
-        let relay = fixture.relay.lock().unwrap();
+    fixture.relay.read(move |relay| {
         assert_eq!(relay.operational_state().background_work_known, None);
         assert!(!relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap().iter().any(|event| {
             matches!(&event.observation, RelayObservation::Warning { message } if message.contains("Antigravity background task tracking is unavailable"))
         }));
-    }
+        }).await;
     fixture.finish().await;
 }
 
@@ -1018,9 +1052,8 @@ async fn kimi_in_place_reload_does_not_reattach_old_monitor_to_same_conversation
     assert_eq!(
         fixture
             .relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .native_agent_count,
         1
     );
@@ -1032,9 +1065,8 @@ async fn kimi_in_place_reload_does_not_reattach_old_monitor_to_same_conversation
     assert_eq!(
         fixture
             .relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .native_agent_count,
         0
     );
@@ -1049,13 +1081,15 @@ async fn antigravity_in_place_reload_keeps_replacement_stop_settlement() {
     fixture.reload(HarnessKind::Antigravity, temp.path()).await;
 
     // The replacement's hooks can run before ACP reports SessionStarted.
-    {
-        let mut state = fixture.relay.lock().unwrap();
-        pre_invocation(&mut state, Some(NATIVE));
-        assert!(state.operational_state().harness_turn.is_some());
-        stop(&mut state, Some(NATIVE), Some(true), "NO_TOOL_CALL");
-        assert!(state.has_pending_antigravity_turn_settle());
-    }
+    fixture
+        .relay
+        .write(move |state| {
+            pre_invocation(state, Some(NATIVE));
+            assert!(state.operational_state().harness_turn.is_some());
+            stop(state, Some(NATIVE), Some(true), "NO_TOOL_CALL");
+            assert!(state.has_pending_antigravity_turn_settle());
+        })
+        .await;
     fixture.wake.try_send(()).unwrap();
     wait_state(&fixture.relay, |state| state.harness_turn.is_none()).await;
     fixture.open().await;
@@ -1080,22 +1114,21 @@ async fn antigravity_stop_samples_live_home_on_existing_connection() {
         )))
         .await;
     databases.set_step_count(1);
-    pre_invocation(&mut relay.lock().unwrap(), Some(NATIVE));
+    relay
+        .write(|relay| pre_invocation(relay, Some(NATIVE)))
+        .await;
     send_stop(&mut client, "NO_TOOL_CALL").await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .settle_pending_antigravity_harness_turn()
-            .unwrap()
+            .write(|relay| relay.settle_pending_antigravity_harness_turn().unwrap())
+            .await
     );
     monitor.refresh(&relay, true).await.unwrap();
     // This row was first seen by Stop, so the same row cannot clear its pending work.
     assert!(
         !relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_commands
             .is_empty()
     );
@@ -1103,9 +1136,8 @@ async fn antigravity_stop_samples_live_home_on_existing_connection() {
     monitor.refresh(&relay, true).await.unwrap();
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_commands
             .is_empty()
     );
@@ -1113,22 +1145,21 @@ async fn antigravity_stop_samples_live_home_on_existing_connection() {
     // Keep the relay policy accepting Stop here to isolate the home lookup.
     credentials.set(Ok(claude)).await;
     databases.set_step_count(3);
-    pre_invocation(&mut relay.lock().unwrap(), Some(NATIVE));
+    relay
+        .write(|relay| pre_invocation(relay, Some(NATIVE)))
+        .await;
     send_stop(&mut client, "NO_TOOL_CALL").await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .settle_pending_antigravity_harness_turn()
-            .unwrap()
+            .write(|relay| relay.settle_pending_antigravity_harness_turn().unwrap())
+            .await
     );
     monitor.refresh(&relay, true).await.unwrap();
     // Stop cannot sample the latest row, so the monitor's next scan clears pending work.
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_commands
             .is_empty()
     );
@@ -1218,9 +1249,8 @@ fn antigravity_in_place_reload_drains_old_stop_before_retiring_its_work() {
             ));
             assert_eq!(
                 relay
-                    .lock()
-                    .unwrap()
-                    .operational_state()
+                    .read(|relay| relay.operational_state())
+                    .await
                     .background_commands[0]
                     .id,
                 "antigravity:pending"
@@ -1228,7 +1258,7 @@ fn antigravity_in_place_reload_drains_old_stop_before_retiring_its_work() {
 
             reload.await.unwrap();
             assert_eq!(credentials.snapshot().await, Ok(new_endpoint));
-            let state = relay.lock().unwrap().operational_state();
+            let state = relay.read(|relay| relay.operational_state()).await;
             assert!(state.background_commands.is_empty());
             assert_eq!(state.background_work_known, Some(false));
         });
@@ -1244,37 +1274,38 @@ async fn antigravity_busy_grace_fails_closed_without_warning_until_sustained() {
     monitor.busy_warn_after = Duration::from_millis(60);
     databases.steps.execute_batch("BEGIN EXCLUSIVE").unwrap();
     assert!(!monitor.refresh_for_idle_reservation(&relay).await.unwrap());
-    {
-        let state = relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_work_known, Some(false));
-        assert!(
-            !state
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e.observation, RelayObservation::Warning { .. }))
-        );
-    }
+    relay
+        .read(|state| {
+            assert_eq!(state.operational_state().background_work_known, Some(false));
+            assert!(
+                !state
+                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e.observation, RelayObservation::Warning { .. }))
+            );
+        })
+        .await;
     tokio::time::sleep(Duration::from_millis(70)).await;
     assert!(!monitor.refresh_for_idle_reservation(&relay).await.unwrap());
-    {
-        let state = relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_work_known, Some(false));
-        assert!(
-            state
-                .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e.observation, RelayObservation::Warning { .. }))
-        );
-    }
+    relay
+        .read(|state| {
+            assert_eq!(state.operational_state().background_work_known, Some(false));
+            assert!(
+                state
+                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e.observation, RelayObservation::Warning { .. }))
+            );
+        })
+        .await;
     databases.steps.execute_batch("ROLLBACK").unwrap();
     assert!(monitor.refresh_for_idle_reservation(&relay).await.unwrap());
     assert_eq!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_work_known,
         Some(true)
     );
@@ -1286,12 +1317,9 @@ async fn antigravity_reserve_idle_socket_refreshes_hookless_tasks_and_fails_clos
     let databases = Databases::create(temp.path());
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    stop(
-        &mut relay.lock().unwrap(),
-        Some(NATIVE),
-        Some(true),
-        "END_TURN",
-    );
+    relay
+        .write(|relay| stop(relay, Some(NATIVE), Some(true), "END_TURN"))
+        .await;
     monitor.refresh(&relay, true).await.unwrap();
     monitor.set_busy_timeout(Duration::from_millis(10));
     let (refresh_tx, refresh_rx) = mpsc::channel(16);
@@ -1368,12 +1396,15 @@ async fn antigravity_reserve_idle_socket_refreshes_hookless_tasks_and_fails_clos
         if locked {
             assert!(
                 !relay
-                    .lock()
-                    .unwrap()
-                    .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-                    .unwrap()
-                    .iter()
-                    .any(|event| matches!(&event.observation, RelayObservation::Warning { .. }))
+                    .read(|relay| relay
+                        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+                        .unwrap()
+                        .iter()
+                        .any(|event| matches!(
+                            &event.observation,
+                            RelayObservation::Warning { .. }
+                        )))
+                    .await
             );
             databases.steps.execute_batch("ROLLBACK").unwrap();
             wait_state(&relay, |state| state.background_work_known == Some(true)).await;
@@ -1381,9 +1412,8 @@ async fn antigravity_reserve_idle_socket_refreshes_hookless_tasks_and_fails_clos
     }
     assert!(
         !relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .background_commands
             .is_empty()
     );
@@ -1433,33 +1463,29 @@ async fn antigravity_hooks_wake_settled_idle_polling() {
     let _databases = Databases::create(temp.path());
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    let epoch = relay.lock().unwrap().antigravity_hook_epoch();
+    let epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
     assert!(
         !relay
-            .lock()
-            .unwrap()
-            .antigravity_needs_fast_poll(Some(epoch))
+            .read(move |relay| relay.antigravity_needs_fast_poll(Some(epoch)))
+            .await
     );
-    pre_invocation(&mut relay.lock().unwrap(), Some(NATIVE));
+    relay
+        .write(|relay| pre_invocation(relay, Some(NATIVE)))
+        .await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .antigravity_needs_fast_poll(Some(epoch))
+            .read(move |relay| relay.antigravity_needs_fast_poll(Some(epoch)))
+            .await
     );
     monitor.refresh(&relay, true).await.unwrap();
-    let epoch = relay.lock().unwrap().antigravity_hook_epoch();
-    stop(
-        &mut relay.lock().unwrap(),
-        Some(NATIVE),
-        Some(true),
-        "END_TURN",
-    );
+    let epoch = relay.read(|relay| relay.antigravity_hook_epoch()).await;
+    relay
+        .write(|relay| stop(relay, Some(NATIVE), Some(true), "END_TURN"))
+        .await;
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .antigravity_needs_fast_poll(Some(epoch))
+            .read(move |relay| relay.antigravity_needs_fast_poll(Some(epoch)))
+            .await
     );
 }
 
@@ -1470,12 +1496,9 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
     let _databases = Databases::create(temp.path());
     let relay = antigravity_relay(&temp.path().join("relay"));
     let mut monitor = attach_monitor(temp.path(), &relay).await;
-    stop(
-        &mut relay.lock().unwrap(),
-        Some(NATIVE),
-        Some(true),
-        "END_TURN",
-    );
+    relay
+        .write(|relay| stop(relay, Some(NATIVE), Some(true), "END_TURN"))
+        .await;
     monitor.refresh(&relay, true).await.unwrap();
     let envelope = RelayRequestEnvelope {
         request_id: "test-reserve".into(),
@@ -1484,49 +1507,59 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
             command_id: "test-reserve".into(),
         },
     };
-    let mut state = relay.lock().unwrap();
-    assert!(matches!(
-        state.reserve_idle_antigravity_check("test-reserve"),
-        ReserveIdleAntigravityCheck::RefreshFirst
-    ));
-    let scanned_epoch = state.antigravity_hook_epoch();
-    stop(&mut state, Some(NATIVE), Some(true), "END_TURN");
-    let rejected =
-        state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(scanned_epoch));
-    assert!(matches!(
-        rejected.body,
-        RelayResponseBody::Ok {
-            payload: RelayResponsePayload::IdleReservation { ordinal: None }
-        }
-    ));
-    state.antigravity_tasks_unavailable().unwrap();
-    assert!(matches!(
-        state.reserve_idle_antigravity_check("test-reserve"),
-        ReserveIdleAntigravityCheck::RejectNow
-    ));
-    let rejected = state.reserve_idle_after_antigravity_refresh(envelope.clone(), None);
-    assert!(matches!(
-        rejected.body,
-        RelayResponseBody::Ok {
-            payload: RelayResponsePayload::IdleReservation { ordinal: None }
-        }
-    ));
-    drop(state);
+    let rejected_envelope = envelope.clone();
+    relay
+        .write(move |state| {
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("test-reserve"),
+                ReserveIdleAntigravityCheck::RefreshFirst
+            ));
+            let scanned_epoch = state.antigravity_hook_epoch();
+            stop(state, Some(NATIVE), Some(true), "END_TURN");
+            let rejected = state.reserve_idle_after_antigravity_refresh(
+                rejected_envelope.clone(),
+                Some(scanned_epoch),
+            );
+            assert!(matches!(
+                rejected.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::IdleReservation { ordinal: None }
+                }
+            ));
+            state.antigravity_tasks_unavailable().unwrap();
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("test-reserve"),
+                ReserveIdleAntigravityCheck::RejectNow
+            ));
+            let rejected =
+                state.reserve_idle_after_antigravity_refresh(rejected_envelope.clone(), None);
+            assert!(matches!(
+                rejected.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::IdleReservation { ordinal: None }
+                }
+            ));
+        })
+        .await;
     monitor.refresh(&relay, true).await.unwrap();
-    let mut state = relay.lock().unwrap();
-    let epoch = state.antigravity_hook_epoch();
-    let accepted = state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(epoch));
-    assert!(matches!(
-        accepted.body,
-        RelayResponseBody::Ok {
-            payload: RelayResponsePayload::IdleReservation { ordinal: Some(_) }
-        }
-    ));
-    let duplicate = state.reserve_idle_after_antigravity_refresh(envelope, None);
-    assert_eq!(
-        serde_json::to_value(accepted).unwrap(),
-        serde_json::to_value(duplicate).unwrap()
-    );
+    relay
+        .write(move |state| {
+            let epoch = state.antigravity_hook_epoch();
+            let accepted =
+                state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(epoch));
+            assert!(matches!(
+                accepted.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::IdleReservation { ordinal: Some(_) }
+                }
+            ));
+            let duplicate = state.reserve_idle_after_antigravity_refresh(envelope, None);
+            assert_eq!(
+                serde_json::to_value(accepted).unwrap(),
+                serde_json::to_value(duplicate).unwrap()
+            );
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -1540,9 +1573,11 @@ async fn antigravity_blocked_scan_keeps_coordinator_events_responsive_and_coales
     let (reply2, mut result2) = oneshot::channel();
     monitor
         .request_idle_reservation_refresh(&relay, reply1)
+        .await
         .unwrap();
     monitor
         .request_idle_reservation_refresh(&relay, reply2)
+        .await
         .unwrap();
     let (wake, wakes) = mpsc::channel(8);
     let (event_tx, events) = mpsc::channel(8);
@@ -1614,16 +1649,14 @@ async fn antigravity_reserve_idle_arrivals_require_a_scan_started_after_the_requ
         let databases = Databases::create(temp.path());
         let relay = antigravity_relay(&temp.path().join("relay"));
         let mut monitor = attach_monitor(temp.path(), &relay).await;
-        stop(
-            &mut relay.lock().unwrap(),
-            Some(NATIVE),
-            Some(true),
-            "END_TURN",
-        );
+        relay
+            .write(|relay| stop(relay, Some(NATIVE), Some(true), "END_TURN"))
+            .await;
         monitor.refresh(&relay, true).await.unwrap();
         let (reply1, result1) = oneshot::channel();
         monitor
             .request_idle_reservation_refresh(&relay, reply1)
+            .await
             .unwrap();
         // Leave the completed read in-flight, reproducing a late arrival after
         // steps was read but before the coordinator consumed its completion.
@@ -1639,9 +1672,11 @@ async fn antigravity_reserve_idle_arrivals_require_a_scan_started_after_the_requ
         let (reply3, mut result3) = oneshot::channel();
         monitor
             .request_idle_reservation_refresh(&relay, reply2)
+            .await
             .unwrap();
         monitor
             .request_idle_reservation_refresh(&relay, reply3)
+            .await
             .unwrap();
         if explicit_refresh {
             monitor.refresh(&relay, true).await.unwrap();
@@ -1662,24 +1697,27 @@ async fn antigravity_reserve_idle_arrivals_require_a_scan_started_after_the_requ
         assert!(second.is_some());
         assert_eq!(second, result3.await.unwrap());
         assert!(!monitor.has_in_flight_scan());
-        let mut state = relay.lock().unwrap();
-        assert_eq!(state.operational_state().background_commands.len(), 1);
-        let response = state.reserve_idle_after_antigravity_refresh(
-            RelayRequestEnvelope {
-                request_id: "fresh-scan".into(),
-                protocol_version: RELAY_PROTOCOL_VERSION,
-                request: RelayRequest::ReserveIdle {
-                    command_id: "fresh-scan".into(),
-                },
-            },
-            second,
-        );
-        assert!(matches!(
-            response.body,
-            RelayResponseBody::Ok {
-                payload: RelayResponsePayload::IdleReservation { ordinal: None }
-            }
-        ));
+        relay
+            .write(move |state| {
+                assert_eq!(state.operational_state().background_commands.len(), 1);
+                let response = state.reserve_idle_after_antigravity_refresh(
+                    RelayRequestEnvelope {
+                        request_id: "fresh-scan".into(),
+                        protocol_version: RELAY_PROTOCOL_VERSION,
+                        request: RelayRequest::ReserveIdle {
+                            command_id: "fresh-scan".into(),
+                        },
+                    },
+                    second,
+                );
+                assert!(matches!(
+                    response.body,
+                    RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::IdleReservation { ordinal: None }
+                    }
+                ));
+            })
+            .await;
     }
 }
 
@@ -1711,10 +1749,8 @@ async fn antigravity_reserve_idle_rejects_invalid_envelopes_before_scanning() {
     for unavailable in [false, true] {
         if unavailable {
             relay
-                .lock()
-                .unwrap()
-                .antigravity_tasks_unavailable()
-                .unwrap();
+                .write(|relay| relay.antigravity_tasks_unavailable().unwrap())
+                .await;
         } else {
             monitor.refresh(&relay, true).await.unwrap();
         }
@@ -1726,10 +1762,12 @@ async fn antigravity_reserve_idle_rejects_invalid_envelopes_before_scanning() {
                     command_id: "invalid-envelope".into(),
                 },
             };
+            let direct_envelope = envelope.clone();
             let direct = relay
-                .lock()
-                .unwrap()
-                .reserve_idle_after_antigravity_refresh(envelope.clone(), None);
+                .write(move |relay| {
+                    relay.reserve_idle_after_antigravity_refresh(direct_envelope, None)
+                })
+                .await;
             assert!(matches!(direct.body, RelayResponseBody::Error { .. }));
             let mut bytes = serde_json::to_vec(&envelope).unwrap();
             bytes.push(b'\n');
@@ -1759,21 +1797,22 @@ async fn a_settled_antigravity_turn_takes_its_reportable_finish() {
     let temp = tempfile::tempdir().unwrap();
     let relay = antigravity_relay(&temp.path().join("relay"));
     let _monitor = attach_monitor(temp.path(), &relay).await;
-    {
-        let mut state = relay.lock().unwrap();
-        pre_invocation(&mut state, Some(NATIVE));
-        state
-            .record_session_update(
-                serde_json::from_value(serde_json::json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Validation finished."},
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        stop(&mut state, Some(NATIVE), Some(true), "END_TURN");
-        assert!(state.has_pending_antigravity_turn_settle());
-    }
+    relay
+        .write(|state| {
+            pre_invocation(state, Some(NATIVE));
+            state
+                .record_session_update(
+                    serde_json::from_value(serde_json::json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Validation finished."},
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            stop(state, Some(NATIVE), Some(true), "END_TURN");
+            assert!(state.has_pending_antigravity_turn_settle());
+        })
+        .await;
     let (_events, mut queued) = mpsc::channel(1);
     let (_shell_events, shell_events_rx) = mpsc::channel(1);
     drop(shell_events_rx);
@@ -1801,17 +1840,14 @@ async fn a_settled_antigravity_turn_takes_its_reportable_finish() {
     .unwrap();
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .take_reportable_local_finish()
-            .is_none(),
+            .write(|relay| relay.take_reportable_local_finish().is_none())
+            .await,
         "the settlement must consume the finish, not leave it stale"
     );
     assert!(
         relay
-            .lock()
-            .unwrap()
-            .operational_state()
+            .read(|relay| relay.operational_state())
+            .await
             .harness_turn
             .is_none()
     );

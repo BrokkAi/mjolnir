@@ -172,23 +172,24 @@ impl KimiTaskMonitor {
     /// Publish native turns held back until the relay had recorded the opened
     /// session. Called before the event that records readiness and releases
     /// queued prompts, so a startup notification turn is open first.
-    fn flush_startup_scan(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
+    async fn flush_startup_scan(&mut self, relay: &Arc<RelayCell>) -> Result<()> {
         let Some(held) = self.startup_scan.take() else {
             return Ok(());
         };
         if held.turns.is_empty() && held.terminations.is_empty() {
             return Ok(());
         }
-        let mut state = relay.lock().expect("relay state lock poisoned");
-        match held.snapshot {
-            Some(snapshot) => apply_kimi_scan(&mut state, &held.turns, held.terminations, snapshot),
-            // Every successful scan records its snapshot; keep the journal
-            // changes even if an impossible older state has none.
-            None => {
-                state.kimi_native_turns_changed(&held.turns)?;
-                state.kimi_native_tasks_terminated(held.terminations)
-            }
-        }
+        relay
+            .write(move |state| match held.snapshot {
+                Some(snapshot) => apply_kimi_scan(state, &held.turns, held.terminations, snapshot),
+                // Every successful scan records its snapshot; keep the journal
+                // changes even if an impossible older state has none.
+                None => {
+                    state.kimi_native_turns_changed(&held.turns)?;
+                    state.kimi_native_tasks_terminated(held.terminations)
+                }
+            })
+            .await
     }
 
     fn detach(&mut self) {
@@ -225,7 +226,8 @@ impl KimiTaskMonitor {
             Ok(home) => home.clone(),
             Err(error) => {
                 return self
-                    .record_failure(relay, anyhow::anyhow!("cannot locate Kimi home: {error}"));
+                    .record_failure(relay, anyhow::anyhow!("cannot locate Kimi home: {error}"))
+                    .await;
             }
         };
         let native_session_id = self
@@ -285,31 +287,26 @@ impl KimiTaskMonitor {
                 // level: a driverless opener and the task termination that
                 // caused it can be in one snapshot, and no reader may observe
                 // "background tasks empty, no turn" between them.
-                let (active_prompt, prompt_identity) = {
-                    let mut state = relay.lock().expect("relay state lock poisoned");
-                    if let Some(held) = self.startup_scan.as_mut() {
-                        // The relay has not recorded SessionOpened yet, so its
-                        // `session_setup` gate would refuse a harness turn and
-                        // the scan's opener would be lost. Hold the journal
-                        // changes with the actual level; publishing the level
-                        // now keeps background work visible while it waits, and
-                        // the flush re-applies the same level after the turns
-                        // so the relay reconciles answered terminations.
-                        held.turns.extend(native_turns);
-                        held.terminations.extend(task_terminations);
-                        held.snapshot = Some(snapshot.clone());
-                        apply_kimi_scan(&mut state, &[], Vec::new(), snapshot)?;
-                    } else {
-                        apply_kimi_scan(&mut state, &native_turns, task_terminations, snapshot)?;
-                    }
-                    (
-                        state
-                            .operational_state()
-                            .active_prompt
-                            .map(|prompt| (prompt.command_id, prompt.started_at_ms)),
-                        state.kimi_prompt_native_turn(),
-                    )
+                let (turns, terminations) = if let Some(held) = self.startup_scan.as_mut() {
+                    held.turns.extend(native_turns);
+                    held.terminations.extend(task_terminations);
+                    held.snapshot = Some(snapshot.clone());
+                    (Vec::new(), Vec::new())
+                } else {
+                    (native_turns, task_terminations)
                 };
+                let (active_prompt, prompt_identity) = relay
+                    .write(move |state| -> Result<_> {
+                        apply_kimi_scan(state, &turns, terminations, snapshot)?;
+                        Ok((
+                            state
+                                .operational_state()
+                                .active_prompt
+                                .map(|prompt| (prompt.command_id, prompt.started_at_ms)),
+                            state.kimi_prompt_native_turn(),
+                        ))
+                    })
+                    .await?;
                 if let Some((command_id, started_at_ms)) = active_prompt {
                     self.ensure_prompt_tracking(&command_id, started_at_ms);
                     self.capture_prompt_turn_data(prompt_identity);
@@ -323,7 +320,7 @@ impl KimiTaskMonitor {
                 // Rotation still takes the follower's own rescan path, and a
                 // malformed record still fails closed.
                 self.follower = follower;
-                self.record_failure(relay, error)
+                self.record_failure(relay, error).await
             }
             Err(error) => {
                 // The blocking task panicked and its owned follower is gone.
@@ -332,11 +329,12 @@ impl KimiTaskMonitor {
                     relay,
                     anyhow::anyhow!("Kimi background task scan stopped: {error}"),
                 )
+                .await
             }
         }
     }
 
-    fn record_failure(&mut self, relay: &Arc<RelayCell>, error: anyhow::Error) -> Result<()> {
+    async fn record_failure(&mut self, relay: &Arc<RelayCell>, error: anyhow::Error) -> Result<()> {
         // The caller decides whether the follower survives the failure: a
         // transient journal error keeps it, a lost blocking task cannot.
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
@@ -349,14 +347,17 @@ impl KimiTaskMonitor {
         let message = format!(
             "Kimi background task tracking is unavailable; worker replacement is blocked: {error:#}"
         );
-        let mut relay = relay.lock().expect("relay state lock poisoned");
-        relay.kimi_background_tasks_unavailable()?;
-        if self.last_warning.as_deref() != Some(&message) {
-            relay.record_observation(RelayObservation::Warning {
-                message: message.clone(),
-            })?;
-            self.last_warning = Some(message);
-        }
+        let warning = (self.last_warning.as_deref() != Some(&message)).then(|| message.clone());
+        relay
+            .write(move |relay| -> Result<()> {
+                relay.kimi_background_tasks_unavailable()?;
+                if let Some(message) = warning {
+                    relay.record_observation(RelayObservation::Warning { message })?;
+                }
+                Ok(())
+            })
+            .await?;
+        self.last_warning = Some(message);
         Ok(())
     }
 }
@@ -418,7 +419,7 @@ pub(crate) async fn prepare_kimi_runtime_event(
             | RuntimeEvent::HarnessRestarting { .. }
             | RuntimeEvent::Stopped
     ) {
-        monitor.flush_startup_scan(relay)?;
+        monitor.flush_startup_scan(relay).await?;
     }
     match event {
         RuntimeEvent::SessionStarted {
@@ -433,11 +434,13 @@ pub(crate) async fn prepare_kimi_runtime_event(
             if message.contains(mj_core::acp::PROMPT_EMPTY_RESPONSE_MARKER) =>
         {
             let prompt = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .operational_state()
-                .active_prompt
-                .map(|prompt| (prompt.command_id, prompt.started_at_ms));
+                .read(|relay| {
+                    relay
+                        .operational_state()
+                        .active_prompt
+                        .map(|prompt| (prompt.command_id, prompt.started_at_ms))
+                })
+                .await;
             let Some((command_id, started)) = prompt else {
                 return Ok(());
             };
@@ -455,13 +458,16 @@ pub(crate) async fn prepare_kimi_runtime_event(
             usage,
             diagnostic,
         } => {
+            let prompt_request = request_id.clone();
             let prompt = relay
-                .lock()
-                .expect("relay state lock poisoned")
-                .operational_state()
-                .active_prompt
-                .filter(|prompt| prompt.command_id == *request_id)
-                .map(|prompt| (prompt.command_id, prompt.started_at_ms));
+                .read(move |relay| {
+                    relay
+                        .operational_state()
+                        .active_prompt
+                        .filter(|prompt| prompt.command_id == prompt_request)
+                        .map(|prompt| (prompt.command_id, prompt.started_at_ms))
+                })
+                .await;
             if let Some((command_id, started)) = &prompt {
                 monitor.ensure_prompt_tracking(command_id, *started);
             }
@@ -591,12 +597,13 @@ mod tests {
         }
     }
 
-    fn event_count(relay: &Arc<RelayCell>, predicate: impl Fn(&RelayObservation) -> bool) -> usize {
+    async fn event_count(
+        relay: &Arc<RelayCell>,
+        predicate: impl Fn(&RelayObservation) -> bool,
+    ) -> usize {
         relay
-            .lock()
-            .unwrap()
-            .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
-            .unwrap()
+            .read(|relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap())
+            .await
             .iter()
             .filter(|event| predicate(&event.observation))
             .count()
@@ -645,17 +652,15 @@ mod tests {
             event_count(&relay, |observation| matches!(
                 observation,
                 RelayObservation::HarnessTurnStarted { .. }
-            )),
+            ))
+            .await,
             0,
             "a batch fed during session setup must not be drained by a refused admission"
         );
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .harness_turn
-                .is_none()
+                .read(|relay| relay.operational_state().harness_turn.is_none())
+                .await
         );
 
         // The coordinator records the event (SessionOpened), then prepares
@@ -680,31 +685,24 @@ mod tests {
             event_count(&relay, |observation| matches!(
                 observation,
                 RelayObservation::HarnessTurnStarted { .. }
-            )),
+            ))
+            .await,
             1
         );
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .harness_turn
-                .is_some()
+                .read(|relay| relay.operational_state().harness_turn.is_some())
+                .await
         );
         // A prompt submitted after the flush cannot become the active prompt:
         // the startup notification turn already owns the boundary.
-        submit_relay(
-            &mut relay.lock().unwrap(),
-            "startup-prompt",
-            prompt_command("startup"),
-        );
+        relay
+            .write(|relay| submit_relay(relay, "startup-prompt", prompt_command("startup")))
+            .await;
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .claim_pending_commands(true)
-                .unwrap()
-                .is_empty(),
+                .write(|relay| relay.claim_pending_commands(true).unwrap().is_empty())
+                .await,
             "the startup notification turn holds the queued prompt"
         );
 
@@ -715,7 +713,9 @@ mod tests {
             .refresh(&relay, true)
             .await
             .unwrap();
-        let claimed = relay.lock().unwrap().claim_pending_commands(true).unwrap();
+        let claimed = relay
+            .write(|relay| relay.claim_pending_commands(true).unwrap())
+            .await;
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].command_id, "startup-prompt");
     }
@@ -766,7 +766,7 @@ mod tests {
             .unwrap();
         assert!(
             !mj_core::activity::turn_imminent(
-                &relay.lock().unwrap().activity_facts(),
+                &relay.read(|relay| relay.activity_facts()).await,
                 mj_core::clock::epoch_millis()
             ),
             "a termination observed during setup must not be fed before SessionOpened"
@@ -786,16 +786,13 @@ mod tests {
             .unwrap();
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .background_commands
-                .is_empty(),
+                .read(|relay| relay.operational_state().background_commands.is_empty())
+                .await,
             "no task-level snapshot ever contained the task"
         );
         assert!(
             mj_core::activity::turn_imminent(
-                &relay.lock().unwrap().activity_facts(),
+                &relay.read(|relay| relay.activity_facts()).await,
                 mj_core::clock::epoch_millis()
             ),
             "the flushed termination arms the notification-turn window"
@@ -851,11 +848,8 @@ mod tests {
             .unwrap();
         assert!(
             relay
-                .lock()
-                .unwrap()
-                .activity_facts()
-                .task_settled_at_ms
-                .is_none(),
+                .read(|relay| relay.activity_facts().task_settled_at_ms.is_none())
+                .await,
             "the held scan must not arm a window before the flush"
         );
 
@@ -872,13 +866,20 @@ mod tests {
             .await
             .unwrap();
         {
-            let state = relay.lock().unwrap();
+            let (turn, facts) = relay
+                .read(|state| {
+                    (
+                        state.operational_state().harness_turn,
+                        state.activity_facts(),
+                    )
+                })
+                .await;
             assert!(
-                state.operational_state().harness_turn.is_none(),
+                turn.is_none(),
                 "the startup notification turn opened and settled in the flush"
             );
             assert!(
-                state.activity_facts().task_settled_at_ms.is_none(),
+                facts.task_settled_at_ms.is_none(),
                 "the notification turn answered its termination in the same flush"
             );
         }
@@ -891,7 +892,7 @@ mod tests {
             .refresh(&relay, true)
             .await
             .unwrap();
-        let facts = relay.lock().unwrap().activity_facts();
+        let facts = relay.read(|relay| relay.activity_facts()).await;
         assert!(
             facts.task_settled_at_ms.is_none(),
             "an answered termination must not re-arm after the next refresh"
@@ -1063,8 +1064,9 @@ mod tests {
             .await
             .unwrap();
 
-        let relay = relay.lock().unwrap();
-        let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+        let events = relay
+            .read(|relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap())
+            .await;
         assert_eq!(
             events
                 .iter()
@@ -1213,8 +1215,9 @@ mod tests {
             event,
         )
         .unwrap();
-        let relay = relay.lock().unwrap();
-        let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+        let events = relay
+            .read(|relay| relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap())
+            .await;
         assert!(events.iter().any(|event| matches!(
             &event.observation,
             RelayObservation::CommandCompleted {
