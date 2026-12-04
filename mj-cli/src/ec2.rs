@@ -2429,8 +2429,8 @@ set -euxo pipefail
 {sysctl_setup}
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-# mbx uses reflinks, which OpenZFS implements through block cloning.
-printf 'options zfs zfs_bclone_enabled=1\n' > /etc/modprobe.d/mj-zfs.conf
+# Match /mnt/optane so mbx can clone files immediately after writing.
+printf 'options zfs zfs_bclone_enabled=1 zfs_bclone_wait_dirty=1\n' > /etc/modprobe.d/mj-zfs.conf
 apt-get install -y podman uidmap slirp4netns fuse-overlayfs dbus-user-session git curl ca-certificates zfsutils-linux
 modprobe zfs
 {pool_setup}
@@ -2668,7 +2668,7 @@ elif op == 'run-instances':
         assert 'compression=lz4' in bootstrap
         assert 'mj-ec2-create-pool -m legacy mjebs "$ebs_disk"' in bootstrap
         assert 'mjebs /mnt/ebs zfs defaults,x-systemd.requires=zfs-import.target 0 0' in bootstrap
-        assert 'zpool sync mjebs\ncp --reflink=always' in bootstrap
+        assert 'options zfs zfs_bclone_enabled=1 zfs_bclone_wait_dirty=1' in bootstrap
         assert '/mnt/ebs/tmp /tmp none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0' in bootstrap
         assert '/mnt/ebs/ubuntu /home/ubuntu none bind,x-systemd.requires-mounts-for=/mnt/ebs 0 0' in bootstrap
         assert 'RequiresMountsFor=/mnt/ebs /home/ubuntu /tmp' in bootstrap

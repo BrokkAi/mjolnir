@@ -11,16 +11,19 @@ New Podman hosts created by `mj ec2 create` should store data on LZ4-compressed 
 - [x] (2026-12-04 22:18Z) Confirmed the current Podman bootstrap formats secondary EBS as XFS and uses ZFS for local instance storage.
 - [x] (2026-12-04 22:21Z) Updated Podman cloud-init and its launch and disk-selection fixtures.
 - [x] (2026-12-04 22:23Z) Validated the EC2 fixtures and mount unit ordering.
+- [x] Verified both production mbx reflink scripts on Optane and reran all 28 EC2 fixtures with the same module options in the generated bootstrap.
 
 ## Surprises & Discoveries
 
 The local Optane inventory records `compression=lz4`, `xattr=sa`, `dnodesize=auto`, and `relatime=on`. The existing EC2 instance-store pool already uses LZ4 and the EC2 Podman bootstrap already supports rootless Podman with fuse-overlayfs on ZFS.
 
-Review found that a file sync can return before ZFS commits the transaction group. The first-boot reflink probe now syncs the EBS pool before cloning the probe file.
+Review found that a file sync can return before ZFS commits the transaction group. Syncing just the first-boot probe would leave mbx's own immediate-clone probes subject to the same race.
 
 ## Decision Log
 
 Use a separate persistent ZFS pool on the secondary EBS volume and keep the existing local instance-storage pool for Podman and mbx where available. This gives each storage tier its existing lifetime. Scope the change to new hosts because converting a populated XFS volume requires copying its data elsewhere before cutover. Decision recorded 2026-12-04.
+
+Use the same ZFS module settings as /mnt/optane, with both block cloning and waiting for dirty data enabled. This covers the bootstrap probe and mbx's own probes using the same kernel behavior. Decision recorded 2026-12-04.
 
 ## Context and Orientation
 
@@ -54,4 +57,4 @@ Ubuntu supplies ZFS tools and its pool import units through zfsutils-linux. Use 
 
 New EBS-backed Podman provisioning creates the compressed pool on the stable volume-ID device link. The existing launch fixture confirms that the local SSD layout is still selected for hosts that have one. Validation used launch fixtures and generated mount units. A live EC2 reboot was outside this validation.
 
-Revision on 2026-12-04 recorded the persistent volume-ID link, validation results, first-boot reflink ordering, and recovery of an exported pool.
+Revision on 2026-12-04 recorded the persistent volume-ID link, validation results, recovery of an exported pool, and replacement of the bootstrap-only sync with the Optane block-cloning settings.

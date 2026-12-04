@@ -80,7 +80,5 @@ for path in /tmp /home/ubuntu; do
 done
 reflink_probe=$(mktemp /mnt/ebs/mbx/.mj-reflink.XXXXXX)
 printf x > "$reflink_probe"
-# Older OpenZFS releases reject clones of blocks in an uncommitted transaction group.
-zpool sync mjebs
 cp --reflink=always "$reflink_probe" "$reflink_probe.clone"
 rm -f "$reflink_probe" "$reflink_probe.clone"
