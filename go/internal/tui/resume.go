@@ -554,6 +554,19 @@ func (d *ResumeDialog) focused() ResumeFocus {
 	return ResumeFocusSessions
 }
 
+// countsCurrent is whether the hit counts the dashboard holds answer this
+// dialog's query and filter. One build counts every tab, so a tab switch
+// alone leaves them current.
+func (d *ResumeDialog) countsCurrent() bool {
+	if d.rowsQuery == nil {
+		return false
+	}
+	answered := d.rowsQuery
+	return answered.openedAt.Equal(d.openedAt) && answered.search == d.search.String() &&
+		(answered.liveState == nil) == (d.liveState == nil) &&
+		(answered.liveState == nil || *answered.liveState == *d.liveState)
+}
+
 func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 	form := &d.form
 	form.BeginUpdate()
@@ -1579,6 +1592,10 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		d.SetFailureNotice(fmt.Sprintf("Could not build session search: %s", err))
 	case resumeDialog(d.mode) != nil && answer.inputs.equal(newResumeRowsInputs(resumeDialog(d.mode))):
 		wasEmpty := len(d.resumeRowsField) == 0
+		listHadFocus := false
+		if dialog := resumeDialog(d.mode); dialog != nil {
+			listHadFocus = dialog.form.IsFocused(ResumeFocusSessions)
+		}
 		retire(d.resumeRowsField)
 		d.resumeRowsField = answer.rows
 		d.resumeRowsIdentity = answer.identity
@@ -1596,7 +1613,11 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		}
 		d.resyncResumeSelection()
 		if dialog := resumeDialogMut(&d.mode); dialog != nil {
-			if wasEmpty && len(d.resumeRowsField) > 0 && dialog.focusListOnArrival {
+			// An empty answer returns focus to the tab strip when the list
+			// held it, rather than letting it fall to an action button.
+			if len(d.resumeRowsField) == 0 && listHadFocus {
+				dialog.form.Focus(ResumeFocusTabs)
+			} else if wasEmpty && len(d.resumeRowsField) > 0 && dialog.focusListOnArrival {
 				if focus, ok := dialog.form.Focused(); !ok || focus == ResumeFocusTabs {
 					dialog.form.Focus(ResumeFocusSessions)
 				}
@@ -3120,7 +3141,11 @@ func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 		// History counts belong to the limited index page; Live includes
 		// metadata and conversation matches from the current session feed.
 		if searching {
-			label += fmt.Sprintf(" · %d", dashboard.resumeHitCount(tab.tab))
+			if dialog.countsCurrent() {
+				label += fmt.Sprintf(" · %d", dashboard.resumeHitCount(tab.tab))
+			} else {
+				label += " · …"
+			}
 		}
 		if tab.tab == ResumeTabImport && dialog.isScanning() {
 			label += fmt.Sprintf(" · scanning %d/%d", scanned, total)
@@ -3181,7 +3206,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 			spans = append(spans, chat.RawSpan("Archived sessions · newest first"))
 		}
 	case dialog.tab == ResumeTabLive:
-		spans = append(spans, chat.RawSpan(matchCount(rows)))
+		spans = append(spans, chat.RawSpan(resumeMatchCountOrUpdating(dialog, rows)))
 		switch live := dialog.liveSearch.(type) {
 		case LiveSearchStatePending, LiveSearchStateRefreshing:
 			spans = append(spans, chat.CompactSpan(spinner, elapsed), chat.RawSpan(" Searching conversations…"))
@@ -3195,7 +3220,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 		case WikiSearchStateFailed:
 			spans = append(spans, chat.RawSpan(fmt.Sprintf("Search failed: %s", wiki.Value)))
 		case WikiSearchStateAnswered:
-			spans = append(spans, chat.RawSpan(matchCount(rows)))
+			spans = append(spans, chat.RawSpan(resumeMatchCountOrUpdating(dialog, rows)))
 		}
 	}
 	indexMismatch := false
@@ -3261,6 +3286,15 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 	}
 	spans = append(spans, chat.RawSpan(" "))
 	return chat.LineFrom(spans...)
+}
+
+// resumeMatchCountOrUpdating is the match count once the rows answer the
+// query on screen, and a pending note until then.
+func resumeMatchCountOrUpdating(dialog *ResumeDialog, rows int) string {
+	if dialog.rowsAnswerCurrent() {
+		return matchCount(rows)
+	}
+	return "Updating…"
 }
 
 // matchCount is how many rows the query matched, counted in the reader's own
