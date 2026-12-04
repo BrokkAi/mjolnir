@@ -97,26 +97,31 @@ impl RelayDb {
         &mut self,
         working: &RelaySnapshot,
         event: &RelayEvent,
-        pruned_command_ids: &[String],
         prune_acknowledged_through: Option<u64>,
     ) -> std::result::Result<u64, RelayCommitError> {
-        self.commit_batch_inner(
+        match self.commit_batch_inner(
             working,
             std::slice::from_ref(event),
             prune_acknowledged_through,
-        )?;
-        let committed = Arc::make_mut(&mut self.committed);
-        committed.latest_ordinal = working.latest_ordinal;
-        committed.latest_digest.clone_from(&working.latest_digest);
-        committed.acknowledged_through = working.acknowledged_through;
-        committed
-            .acknowledged_digest
-            .clone_from(&working.acknowledged_digest);
-        for command_id in pruned_command_ids {
-            committed.handled_commands.remove(command_id);
-            committed.dispatches.remove(command_id);
+        )? {
+            diff::SnapshotDiff::FrontierOnly { deleted_commands } => {
+                let committed = Arc::make_mut(&mut self.committed);
+                committed.latest_ordinal = working.latest_ordinal;
+                committed.latest_digest.clone_from(&working.latest_digest);
+                committed.acknowledged_through = working.acknowledged_through;
+                committed
+                    .acknowledged_digest
+                    .clone_from(&working.acknowledged_digest);
+                for command_id in &deleted_commands {
+                    committed.handled_commands.remove(command_id);
+                    committed.dispatches.remove(command_id);
+                }
+                debug_assert_eq!(*committed, *working);
+            }
+            diff::SnapshotDiff::Full => {
+                self.committed = Arc::new(working.clone());
+            }
         }
-        debug_assert_eq!(*committed, *working);
         Ok(working.latest_ordinal)
     }
 
@@ -125,7 +130,7 @@ impl RelayDb {
         working: &RelaySnapshot,
         events: &[RelayEvent],
         prune_acknowledged_through: Option<u64>,
-    ) -> std::result::Result<(), RelayCommitError> {
+    ) -> std::result::Result<diff::SnapshotDiff, RelayCommitError> {
         if !self.root.is_dir() {
             return Err(RelayCommitError::WriteRolledBack(anyhow::anyhow!(
                 "worker root {} is missing",
@@ -138,7 +143,8 @@ impl RelayDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| commit_error(e.into()))?;
-        diff::persist_snapshot_diff(&tx, Some(&self.committed), working).map_err(commit_error)?;
+        let snapshot_diff = diff::persist_snapshot_diff(&tx, Some(&self.committed), working)
+            .map_err(commit_error)?;
         for event in events {
             let payload = serde_json::to_vec(event).map_err(|e| commit_error(e.into()))?;
             tx.execute("INSERT INTO outbox_events(ordinal,format,previous_digest,digest,recorded_at_ms,command_id,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![event.ordinal,event.format,event.previous_digest,event.digest,event.recorded_at_ms,event.command_id,payload]).map_err(|e|commit_error(e.into()))?;
@@ -173,7 +179,7 @@ impl RelayDb {
             diff::load_snapshot(&self.conn).expect("reload committed snapshot"),
             *working
         );
-        Ok(())
+        Ok(snapshot_diff)
     }
 }
 

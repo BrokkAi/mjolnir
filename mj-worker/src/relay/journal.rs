@@ -798,15 +798,13 @@ impl DurableRelay {
         }
     }
 
-    fn prune_for_commit(working: &mut RelaySnapshot, through: Option<u64>) -> Vec<String> {
-        let ids = through.map_or_else(Vec::new, |through| {
-            Self::prunable_command_ids(working, through)
-        });
-        for command_id in &ids {
-            working.handled_commands.remove(command_id);
-            working.dispatches.remove(command_id);
+    fn prune_for_commit(working: &mut RelaySnapshot, through: Option<u64>) {
+        if let Some(through) = through {
+            for command_id in Self::prunable_command_ids(working, through) {
+                working.handled_commands.remove(&command_id);
+                working.dispatches.remove(&command_id);
+            }
         }
-        ids
     }
 
     fn finish_image_commit(
@@ -872,12 +870,12 @@ impl DurableRelay {
         let through = (self.acknowledgement_gc_pending
             || self.snapshot.acknowledged_through > self.durable_acknowledged_through)
             .then(|| self.snapshot.retained_through());
-        let pruned = Self::prune_for_commit(&mut self.snapshot, through);
+        Self::prune_for_commit(&mut self.snapshot, through);
         let acknowledged_through = self.snapshot.acknowledged_through;
         let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
         let result = self
             .db
-            .commit_frontier_event(&self.snapshot, event, &pruned, through);
+            .commit_frontier_event(&self.snapshot, event, through);
         self.finish_image_commit(
             result,
             through,
