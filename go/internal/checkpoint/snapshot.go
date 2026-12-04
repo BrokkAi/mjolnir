@@ -3287,7 +3287,15 @@ func CaptureWorkspaceSnapshot(runner GitCommandRunner, checkout string, ownershi
 // A session's launch record, when sessionID names one and it exists, keeps
 // the refs the checkout started with out of the snapshot, as for any raw
 // capture.
-func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string) (snapshot WorkspaceSnapshot, err error) {
+func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string) (WorkspaceSnapshot, error) {
+	return CaptureLiveWorkspaceSnapshotWithCutoff(inner, checkout, packPath, originOverride, sessionID, nil)
+}
+
+// CaptureLiveWorkspaceSnapshotWithCutoff captures a live checkout with the
+// same history boundary suspend uses: with a cutoff (the commits whose
+// history is excluded) the snapshot has no origin, whatever the agent
+// configured, and no branch tracking.
+func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout string, packPath string, originOverride *string, sessionID *string, cutoff *[]string) (snapshot WorkspaceSnapshot, err error) {
 	var runner GitCommandRunner = newCaptureGit(inner)
 	var launch *LaunchRecord
 	if sessionID != nil {
@@ -3304,18 +3312,24 @@ func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packP
 	if len(configuredValues) > 0 {
 		configured = &configuredValues[0]
 	}
-	var origin string
-	switch {
-	case configured != nil:
-		origin = *configured
-	case originOverride != nil:
-		origin = *originOverride
-	default:
-		return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
+	historyCutoff := cutoff != nil
+	var origin *string
+	if !historyCutoff {
+		switch {
+		case configured != nil:
+			origin = configured
+		case originOverride != nil:
+			origin = originOverride
+		default:
+			return WorkspaceSnapshot{}, errors.New("live capture requires an origin")
+		}
 	}
-	remote := "origin"
-	if configured == nil {
-		if remote, err = absoluteConfigURL(checkout, origin); err != nil {
+	var remote string
+	switch {
+	case origin != nil && configured != nil:
+		remote = "origin"
+	case origin != nil:
+		if remote, err = absoluteConfigURL(checkout, *origin); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
@@ -3339,13 +3353,21 @@ func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packP
 		}
 		stash = append(stash, tracked)
 	}
-	skip, err := sharedSourceSkipRefs(runner, checkout, remote, refs)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
-	}
-	exclusions, err := originExclusionsFor(runner, checkout, remote, cut.Refs, skip, false)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
+	var exclusions originExclusions
+	if historyCutoff {
+		exclusions, err = snapshotExclusions(runner, checkout, remote, cut.Refs, refs,
+			ExclusionSource{Kind: ExclusionSourceCommits, Commits: *cutoff})
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+	} else {
+		skip, err := sharedSourceSkipRefs(runner, checkout, remote, refs)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		if exclusions, err = originExclusionsFor(runner, checkout, remote, cut.Refs, skip, false); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
 	}
 	notices := []string{}
 	if exclusions.notice != nil {
@@ -3465,18 +3487,24 @@ func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packP
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
-	originURL, err := redactSnapshotURL(origin)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
+	var originURL *string
+	if origin != nil {
+		redacted, err := redactSnapshotURL(*origin)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		originURL = &redacted
 	}
-	tracking, err := branchTracking(runner, checkout, refs, cut)
-	if err != nil {
-		return WorkspaceSnapshot{}, err
+	tracking := map[string]BranchTracking{}
+	if !historyCutoff {
+		if tracking, err = branchTracking(runner, checkout, refs, cut); err != nil {
+			return WorkspaceSnapshot{}, err
+		}
 	}
 	return WorkspaceSnapshot{
 		Metadata: WorkspaceSnapshotMetadata{
 			ObjectFormat:          objectFormat,
-			OriginURL:             &originURL,
+			OriginURL:             originURL,
 			Notices:               notices,
 			Head:                  cut.Head,
 			Refs:                  refs,
@@ -3490,7 +3518,7 @@ func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packP
 			IndexGitlinks:         []SnapshotGitlink{},
 			RemoteRefsStale:       exclusions.stale,
 			Prerequisites:         prerequisites,
-			HistoryCutoff:         false,
+			HistoryCutoff:         historyCutoff,
 		},
 		Pack: pack,
 	}, nil
