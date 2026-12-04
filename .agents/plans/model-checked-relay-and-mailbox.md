@@ -17,7 +17,13 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 - [x] (2026-12-04 18:00Z) Read-only maps of the relay and mailbox protocols and a Stateright feasibility spike, done by three child agents. Their findings are folded into this plan.
 - [x] (2026-12-04 18:25Z) Milestone 0: added `stateright = "0.31"` to `[workspace.dependencies]` in `Cargo.toml` and as a dev-dependency of `mj-core/Cargo.toml`; `cargo check -p brokk-mj-core --tests` passes (20.9 s, no warnings).
 - [x] (2026-12-04 18:45Z) Milestone 0: committed; worktrees `.mj/worktrees/relay-machine` and `.mj/worktrees/mailbox-machine` created at that commit; implementers started.
-- [ ] Milestone R1: relay dispatch core (submit, claim, harness outcome, crash recovery) extracted, wired, model-checked, mutants for `91b99f076` and `8a8ea94d0`.
+- [x] (2026-12-05 00:10Z) Milestone R1 committed as `e6a0c1d72` and merged locally as `c5d46ddba`.
+  - Scope, as approved: claim selection and the claim commit, same-ID resend deduplication, the outcome decision, and the recovery decisions (in-flight settlement, choosing the continuation, native-use evidence, `Close` replay). Interruption's journal write goes through a prepare/commit split as commit-as-event.
+  - Worker-owned follow-ups: new-command admission (`submit_command_inner`), claim gating, completion follow-up actions (`commands.rs:3200`), relay-local finishing, checkpoint owner-loss, `RunUserShell` interruption, and the other callers of `append_relay_event`.
+  - The model starts from accepted commands (an ordinary prompt and `Close`) and interleaves claim, commit result, harness receipt, outcome, crash and recover, lost reply with resend, and hold set and clear.
+  - "Settled" includes a closed relay whose queued command is preserved in the durable image.
+  - Results: 4 passed and 1 ignored (the deeper fault configuration, 53.9 s with `--ignored`) in 3.09 s; worker relay 668 passed, 1 ignored; worker lib 1306 passed, 10 ignored.
+  - Mutants caught: native-use omission (`91b99f076`), rendered-payload replay (`8a8ea94d0`), same-ID resend, preserved-queue loss, livelock.
 - [ ] Milestone R1b: the worker exits when a commit's durability is unknown, and the model drops the "written but reported failed" outcome (user approved, 2026-12-04).
 - [ ] Milestone R2: relay steering, uncertain-steer hold and automatic retry gating, mutant for `052b22174`.
 - [x] (2026-12-04 19:10Z) Plan review round 1: revised liveness checking (cycle check plus terminal-state properties), R1 harness receipt and rendered-input tracking, M1 receipt precedence and #1616 scoping, M2 sender-queue arbitration; added `mj-core/src/model_check.rs`.
@@ -45,7 +51,7 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - Both known-defect tests now pass as ordinary properties. Mutants caught: restore ignoring the fence (`Restore, Receipt`) and cleanup ignoring an outstanding attempt (`Cleanup, SenderRead`).
   - Results: model 18 passed; store mailbox 22; daemon mailbox 14; `subagent_input` 3; migration filter 63 passed, 1 ignored. Full clippy and fmt passed.
   The live-checkpoints Move/Restart switchover takes revision 180.
-- [ ] Milestone M2: mailbox route ownership (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
+- [ ] Milestone M2: mailbox route ownership. The model found that M1b's fix misses the peer route: a peer acceptance whose acknowledgement is lost reaches the daemon as an outbox row with no attempt, so cleanup reports failed. Ruling: the catch-up insert records the peer attempt in the same transaction, and the uncertainty rule applies there too. (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
 
 
@@ -68,6 +74,13 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 
 - Observation and open risk, relay commit errors: the R1 combined model first found a `terminal_commands_settled` counterexample. A recovery commit wrote durably but reported an error, and the worker continued with a stale committed image that a later write overwrote the recovery with. Production cannot reach that path. Startup recovery errors make the worker exit (`mj-worker/src/relay.rs:1244`; `worker-bin/main.rs:718-755`). Claim and outcome commit errors in the live coordinator end a non-Closed worker (`mj-worker/src/worker_runtime/unix/dispatch.rs:1963-1978,2272-2296`). A post-`commit_image` error (`spoil_checkpoint_cut`, `journal.rs:582-589`) leaves the cache and working snapshot both advanced. Only request-handler commit errors are retryable while the writer continues (`requests.rs:60-69`, `writer.rs:57-70`), and the code assumes SQLite rolled such a commit back. The model now follows those paths exactly. One case is assumed, not checked: a COMMIT that reports an error although its WAL commit frame is durable, as an fsync failure can. On the request-handler path, the worker would then continue on its pre-commit image, which is the counterexample class above. The user approved the follow-up on 2026-12-04, and it is now Milestone R1b: any commit error whose durability is unknown is fatal to the worker, so it exits and recovers from disk. The assumption then holds by construction.
   Evidence: Stream R plan-notes; failing run `combined-correct.log` (trace `... Crash, Recover, FailAfter, Recover, ClearHold`).
+
+- Observation: R1's validation exposed four defects on `master` outside this plan's scope, each fixed separately:
+  - a JEV decision-log race in which two writers for one directory let a stale record overwrite a newer one. The fix keeps one writer, which retires only on the latest Drain. Commits `a5febbf6c` and `579b6de81`, each with a deterministic test that failed before.
+  - a colocated-lifecycle test whose fake daemon let its presence lease lapse (`469d0fc99`).
+  - a handback test that used a 7-second wall-clock bound in place of the 5-second fail-open contract, which it now checks in paused time (`6036a075b`, `8884fb538`).
+  - a `web_fetch` test server that dropped HTTP/1.1 connections without `Connection: close` (`36975e7c9`).
+  Evidence: the Stream R notes, and the stress logs of the baseline and test-fix children.
 
 - Observation: non-queue ACP controls are claimed while an in-place Move hold is active. A worker probe held dispatch, submitted `RestoreExecutionMode`, and claimed it. This matches the holds' documented scope, which is queue promotion only, so it is not treated as a defect here. Whether controls should also be held while the harness is being replaced belongs to `.agents/plans/relay-dispatch-hold-unification.md`.
   Evidence: Stream R probe `probe_move_hold_control_claim`.
