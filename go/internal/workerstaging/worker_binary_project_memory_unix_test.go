@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,8 +93,13 @@ func TestSeedTransferPublishesOnlyAfterExtractionAndCleansCorruptTar(t *testing.
 	}
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
 	reached := make(chan struct{}, 1)
-	release := make(chan struct{}, 1)
-	executor := memorySeedTransfer{paused: &memorySeedPause{reached: reached, release: release}}
+	releaseGate := make(chan struct{})
+	executor := memorySeedTransfer{paused: &memorySeedPause{reached: reached, release: releaseGate}}
+	// A failing assertion still releases the transfer instead of leaving it
+	// blocked (Rust's ReleaseOnDrop).
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseGate) }) }
+	defer release()
 	work := make(chan error, 1)
 	go func() {
 		work <- InstallMemorySeed(executor, &locator, "session-1", seed, destination)
@@ -101,7 +107,7 @@ func TestSeedTransferPublishesOnlyAfterExtractionAndCleansCorruptTar(t *testing.
 	select {
 	case <-reached:
 	case <-time.After(10 * time.Second):
-		release <- struct{}{}
+		release()
 		t.Fatalf("seed transfer did not reach its gate: %v", <-work)
 	}
 	old, err := os.ReadFile(filepath.Join(destination, "old.md"))
@@ -114,7 +120,7 @@ func TestSeedTransferPublishesOnlyAfterExtractionAndCleansCorruptTar(t *testing.
 	if _, err := os.Stat(filepath.Join(destination, "note.md")); !os.IsNotExist(err) {
 		t.Fatalf("the seed was published before its extraction finished: %v", err)
 	}
-	release <- struct{}{}
+	release()
 	if err := <-work; err != nil {
 		t.Fatal(err)
 	}
