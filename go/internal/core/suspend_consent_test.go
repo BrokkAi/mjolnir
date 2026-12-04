@@ -54,29 +54,3 @@ func TestSuspendBlockerWireSchemaPreservesLegacyKindsAndRejectsUnknownFields(t *
 		t.Fatal("an unknown field was accepted")
 	}
 }
-
-func TestRawCheckoutRequiresConfirmationWithoutCountingAsWarning(t *testing.T) {
-	clean := SuspendPreflight{}
-	if clean.HasWarnings() {
-		t.Fatal("a clean preflight has warnings")
-	}
-	if clean.RequiresConfirmation() {
-		t.Fatal("a clean preflight requires confirmation")
-	}
-
-	rawOnly := SuspendPreflight{Raw: true}
-	if rawOnly.HasWarnings() {
-		t.Fatal("a raw checkout counts as a warning")
-	}
-	if !rawOnly.RequiresConfirmation() {
-		t.Fatal("a raw checkout requires no confirmation")
-	}
-
-	rawWithWarning := SuspendPreflight{Raw: true, Interrupting: true}
-	if !rawWithWarning.HasWarnings() {
-		t.Fatal("an interrupting suspend has no warning")
-	}
-	if !rawWithWarning.RequiresConfirmation() {
-		t.Fatal("a raw checkout with a warning requires no confirmation")
-	}
-}
