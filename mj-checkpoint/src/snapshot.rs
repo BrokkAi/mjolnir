@@ -2011,6 +2011,11 @@ pub(crate) fn config_values(
         .collect()
 }
 
+/// Whether capture can use a configured or explicitly supplied origin.
+pub fn live_checkout_has_origin(runner: &dyn GitCommandRunner, checkout: &Path) -> Result<bool> {
+    Ok(!config_values(runner, checkout, "remote.origin.url")?.is_empty())
+}
+
 fn branch_tracking(
     runner: &dyn GitCommandRunner,
     checkout: &Path,

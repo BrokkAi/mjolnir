@@ -4730,17 +4730,13 @@ fn verify_published_suspend_mirror(
         ensure!(
             manifest.repositories_covered.is_empty()
                 && manifest.git_ordinals.is_empty()
+                && manifest.retained_checkouts.is_empty()
                 && manifest.git_ordinal.is_none()
                 && manifest
                     .files
                     .iter()
                     .all(|file| !file.path.starts_with("git/")),
             "history-only mirror contains Git"
-        );
-    } else {
-        ensure!(
-            super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
-            "mirror is missing repositories"
         );
     }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
@@ -4756,13 +4752,25 @@ fn verify_published_suspend_mirror(
         .targets
         .get(&record.target_template_id)
         .and_then(|target| super::worktree::managed_worktree_target(target).ok());
+    let owner_checkout = record
+        .project_directory
+        .as_deref()
+        .or_else(|| worktree.map(|w| w.worktree_root.as_path()));
     super::resume::validate_mirror_git_preflight(
         &directory,
         manifest,
         worktree,
         destination.as_ref(),
+        destination.as_ref().zip(owner_checkout),
+        &record.target_template_id,
         executor,
     )?;
+    if !history_only {
+        ensure!(
+            super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
+            "mirror is missing repositories"
+        );
+    }
     Ok(())
 }
 

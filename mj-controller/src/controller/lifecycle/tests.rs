@@ -3903,6 +3903,7 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -4395,6 +4396,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -6754,6 +6756,12 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
         close_cut_controller_with(SessionState::Closing, false).await;
     let checkout = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap()).join("checkout");
     std::fs::create_dir_all(&checkout).unwrap();
+    crate::controller::test_support::test_git(&checkout, &["init"]);
+    std::fs::write(checkout.join("uncommitted"), "retained during restart").unwrap();
+    controller
+        .config
+        .targets
+        .insert("removed-local".into(), TargetTemplate::LocalBare);
     controller
         .state
         .sessions
@@ -6777,9 +6785,7 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
         mj_core::config::DataLayout::current().session_mirror_build_dir(LATCH_RELAY_SESSION, "");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("fields.json"), &fields).unwrap();
-    let mut files =
-        crate::controller::test_support::mirror_git_parts(LATCH_RELAY_SESSION, &["project"]);
-    files.retain(|file| file.path != "fields.json");
+    let mut files = Vec::new();
     files.push(mj_checkpoint::mirror::ManifestFile {
         path: "fields.json".into(),
         sync_type: mj_core::relay::SyncType::WholeFile,
@@ -6795,13 +6801,16 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
     });
     let manifest = mj_checkpoint::mirror::Manifest {
         files,
-        repositories_covered: vec!["project".into()],
-        primary_repository: None,
+        repositories_covered: vec![],
+        primary_repository: Some("project".into()),
         worker_fields_ordinal: 0,
         trigger: "restart".into(),
-        git: mj_core::relay::GitCapture::Borrowed,
+        git: mj_core::relay::GitCapture::Retained {
+            checkout: checkout.clone(),
+        },
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: [("project".into(), checkout.clone())].into_iter().collect(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -6878,6 +6887,10 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
             .is_some()
     );
     assert!(checkout.exists());
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("uncommitted")).unwrap(),
+        "retained during restart"
+    );
     channels.shutdown.shutdown().await.unwrap();
 }
 

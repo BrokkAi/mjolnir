@@ -157,6 +157,15 @@ pub(super) fn prepare(
                 checkout_path,
             )
             .and_then(|(checkout, subdirectory)| {
+                if repository.cutoff.is_none()
+                    && repository.origin_override.is_none()
+                    && !mj_checkpoint::snapshot::live_checkout_has_origin(
+                        &mj_checkpoint::archive::SystemGit,
+                        &checkout,
+                    )?
+                {
+                    return Ok((None, subdirectory, checkout));
+                }
                 let snapshot =
                     mj_checkpoint::snapshot::capture_live_workspace_snapshot_with_cutoff(
                         &mj_checkpoint::archive::SystemGit,
@@ -166,9 +175,10 @@ pub(super) fn prepare(
                         Some(&launch.session_id),
                         repository.cutoff,
                     )?;
-                Ok((snapshot, subdirectory))
+                Ok((Some(snapshot), subdirectory, checkout))
             }) {
-                Ok((snapshot, subdirectory)) => {
+                Ok((None, _, checkout)) => GitCapture::Retained { checkout },
+                Ok((Some(snapshot), subdirectory, _)) => {
                     let metadata = base.with_extension("json");
                     std::fs::write(&metadata, serde_json::to_vec(&snapshot.metadata)?)?;
                     add_file(
@@ -434,14 +444,15 @@ mod tests {
             prepare_id,
             files,
             worker_fields_ordinal,
-            git,
+            git: first_git,
         } = reply
         else {
             panic!()
         };
         assert_eq!(worker_fields_ordinal, ordinal);
         assert!(
-            git.iter()
+            first_git
+                .iter()
                 .all(|capture| matches!(capture.capture, GitCapture::Captured))
         );
         for id in ["primary", "second"] {
@@ -573,13 +584,13 @@ mod tests {
         let RelayResponsePayload::SyncPrepared {
             prepare_id: second_id,
             files,
-            git,
+            git: second_git,
             ..
         } = reply
         else {
             panic!()
         };
-        assert!(git.is_empty());
+        assert!(second_git.is_empty());
         assert!(files.iter().any(|file| file.path == "fields.json"));
         assert!(files.iter().all(|file| !file.path.starts_with("git/")));
         assert!(read(&second, &prepare_id, "fields.json", 0, 0).is_err());
@@ -607,6 +618,34 @@ mod tests {
             b"new bytes"
         );
         drop(second);
+        // A local-only checkout survives Restart in place; no Git part may be
+        // sent as if it could reconstruct that checkout elsewhere.
+        git(&repositories[1].checkout, &["remote", "remove", "origin"]);
+        let (retained, reply) = prepare(
+            &root,
+            vec![],
+            repositories.clone(),
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        let RelayResponsePayload::SyncPrepared { git, .. } = reply else {
+            panic!()
+        };
+        assert!(git.iter().any(|entry| entry.id == "second"
+            && entry.capture
+                == GitCapture::Retained {
+                    checkout: repositories[1].checkout.clone()
+                }));
+        assert!(
+            !retained
+                .paths
+                .keys()
+                .any(|path| path.starts_with("git/second/"))
+        );
+        drop(retained);
         let mut borrowed = launch;
         borrowed["environment"][mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV] = "1".into();
         borrowed["handback_tool"] = true.into();

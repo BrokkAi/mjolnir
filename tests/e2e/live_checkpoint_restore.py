@@ -328,6 +328,25 @@ class Test:
         assert (repo / 'dirty.txt').read_text() == 'raw tracked edit\n'
         self.recall(sid)
 
+    def originless_restart(self):
+        repo = self.temp / 'repo'
+        sid = self.local_session(repo, 'Remember the secret phrase purple flamingo lantern. Reply ready.', '--subagents', 'none')
+        self.run(['git', '-C', repo, 'remote', 'remove', 'origin'])
+        (repo / 'dirty.txt').write_text('originless tracked edit\n')
+        (repo / 'untracked.txt').write_text('originless untracked file\n')
+        before = self.directory_files(repo)
+        self.mj('restart', '--session', sid, timeout=240)
+        def restarted():
+            detail = self.detail(sid)
+            if detail.get('state') == 'error':
+                raise RuntimeError('Restart failed: ' + str(detail.get('error')))
+            return detail if detail.get('state') == 'running' and not detail.get('operation') else None
+        self.wait(restarted, 'originless Restart', 180)
+        assert self.directory_files(repo) == before
+        response = self.mj('prompt', '--session', sid, '--timeout', '120',
+                           'Reply with exactly: restart is working', timeout=140)
+        assert 'restart is working' in response.stdout.lower(), response.stdout
+
     def plain_suspend(self):
         directory = self.temp / 'plain'
         directory.mkdir()
@@ -447,7 +466,7 @@ def main():
     parser.add_argument('--instance', default='live-ckpt')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--mj', type=Path, default=MJ, help='path to the mj binary under test')
-    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move', 'suspend', 'raw-suspend', 'plain-suspend', 'suspend-subagents'], action='append')
+    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move', 'suspend', 'raw-suspend', 'plain-suspend', 'suspend-subagents', 'originless-restart'], action='append')
     args = parser.parse_args()
     MJ = args.mj.resolve()
     test = Test(args.output, args.instance)
@@ -457,7 +476,7 @@ def main():
     signal.signal(signal.SIGHUP, interrupted)
     try:
         test.setup()
-        for name, run in [('raw-suspend', test.raw_suspend), ('plain-suspend', test.plain_suspend), ('suspend-subagents', test.suspend_subagents), ('suspend', test.suspend), ('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
+        for name, run in [('raw-suspend', test.raw_suspend), ('originless-restart', test.originless_restart), ('plain-suspend', test.plain_suspend), ('suspend-subagents', test.suspend_subagents), ('suspend', test.suspend), ('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
             if not args.scenario or name in args.scenario:
                 test.scenario(name, run)
                 if test.failures:

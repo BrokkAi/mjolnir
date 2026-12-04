@@ -87,6 +87,7 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         git: GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -96,6 +97,8 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         &manifest,
         Some(worktree),
         Some(&worktree.target),
+        None,
+        "test",
         &ProcessExecutor,
     )
     .unwrap();
@@ -106,6 +109,8 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         &manifest,
         Some(&missing_source),
         Some(&worktree.target),
+        None,
+        "test",
         &ProcessExecutor,
     )
     .unwrap();
@@ -115,13 +120,15 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
             &manifest,
             Some(worktree),
             None,
+            None,
+            "test",
             &ProcessExecutor
         )
         .is_err()
     );
     assert!(
         validate_snapshot_origin(
-            source.path().to_str().unwrap(),
+            SnapshotOrigin::Configured(source.path().to_str().unwrap()),
             &["0000000000000000000000000000000000000001".into()],
             Some(worktree),
             Some(&worktree.target),
@@ -129,6 +136,38 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         )
         .is_err()
     );
+    let retained = mj_checkpoint::mirror::Manifest {
+        files: vec![],
+        repositories_covered: vec![],
+        primary_repository: Some("project".into()),
+        git: GitCapture::Retained {
+            checkout: checkout.clone(),
+        },
+        git_ordinal: None,
+        retained_checkouts: [("project".into(), checkout.clone())].into_iter().collect(),
+        ..manifest.clone()
+    };
+    validate_mirror_git_preflight(
+        mirror.path(),
+        &retained,
+        Some(worktree),
+        Some(&worktree.target),
+        Some((&worktree.target, checkout)),
+        "local-mirror",
+        &ProcessExecutor,
+    )
+    .unwrap();
+    let error = validate_mirror_git_preflight(
+        mirror.path(),
+        &retained,
+        Some(worktree),
+        None,
+        Some((&worktree.target, checkout)),
+        "local-mirror",
+        &ProcessExecutor,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("this repository has no remote; resume on local-mirror"));
     let restored = source.path().join("restored");
     test_git(
         source.path(),
@@ -227,6 +266,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -465,6 +505,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -1273,6 +1314,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 git: mj_core::relay::GitCapture::Captured,
                 git_ordinal: None,
                 git_ordinals: Default::default(),
+                retained_checkouts: Default::default(),
                 git_capture_times: None,
                 history_only: false,
                 git_notices: vec![],
@@ -6214,6 +6256,7 @@ fn resume_missing_checkout_rejects_a_new_mirror_after_preflight() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -6455,6 +6498,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         git: mj_core::relay::GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
