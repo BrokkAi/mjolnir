@@ -310,10 +310,7 @@ func (r *pageReader) Read(buffer []byte) (int, error) {
 			return 0, err
 		}
 		count := min(uint64(len(buffer)-written), r.pageSize-within)
-		if _, err := io.ReadFull(r.current, buffer[written:written+int(count)]); err != nil {
-			if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-				err = errors.New("failed to fill whole buffer")
-			}
+		if err := readExact(r.current, buffer[written:written+int(count)]); err != nil {
 			return 0, err
 		}
 		r.position += count
