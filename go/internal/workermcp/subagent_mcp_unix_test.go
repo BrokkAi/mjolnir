@@ -335,31 +335,90 @@ func spawnAnsweredByWorker(t *testing.T, daemon string) (any, bool) {
 	return value, isError
 }
 
-// #1197: a parent's spawn and list_agents went unanswered while the daemon
-// was stalled, and the model read only "did not answer". When the worker
-// reports that the daemon never picked the request up, the model is told
-// that, that the spawn is saved and may still start, and not to repeat it.
-// Hard-won: #1197: a queued spawn ran after the parent had given up.
-func TestASpawnTheDaemonNeverPickedUpNamesTheDaemonAndForbidsARepeat(t *testing.T) {
-	value, isError := spawnAnsweredByWorker(t, `{"picked_up":false,"last_collected_seconds_ago":140}`)
-	if !isError || subagentText(value, "status") != "not_picked_up" {
+// answeredByWorker answers one spawn with an arbitrary worker reply,
+// shaped like the worker's socketReply.
+func answeredByWorker(t *testing.T, reply string) (any, bool) {
+	t.Helper()
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket)
+	worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, _ []byte) error {
+		_, err := conn.Write([]byte(reply + "\n"))
+		return err
+	})
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"spawn_worker","arguments":{"task_name":"t","instructions":"i","task_type":"straightforward"}}`,
+		ProgressSilent(50*time.Millisecond), 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-worker; err != nil {
+		t.Fatal(err)
+	}
+	return value, isError
+}
+
+// workerReplyWithMessage is a worker reply whose result message is payload,
+// encoded as a JSON string.
+func workerReplyWithMessage(t *testing.T, accepted bool, payload string) string {
+	t.Helper()
+	message, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`{"accepted":%t,"acknowledgment_required":false,"result":{"is_error":true,"message":%s}}`, accepted, message)
+}
+
+// The worker answers a refused daemon-only call with the structured
+// daemon_unavailable payload in place of a result; the model must read it
+// as a tool error, not as a queued request.
+func TestADaemonUnavailableRefusalReachesTheModelAsAToolError(t *testing.T) {
+	payload := `{"status":"daemon_unavailable","accepted":false,"tool":"spawn_worker","daemon_disconnected_seconds":45,"will_notify_on_return":true,"error":"Mjolnir is not collecting this session's requests (for 45s), so spawn_worker was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry."}`
+	value, isError := answeredByWorker(t, workerReplyWithMessage(t, false, payload))
+	if !isError {
 		t.Fatal(value)
 	}
-	refusal := subagentText(value, "error")
-	for _, want := range []string{
-		"has not picked up this request",
-		"140 seconds ago",
-		"restarting, stalled, or unreachable",
-		"do not repeat it",
-		"list_agents",
-	} {
-		if !strings.Contains(refusal, want) {
-			t.Fatal(refusal)
-		}
+	if subagentText(value, "status") != "daemon_unavailable" {
+		t.Fatal(value)
 	}
-	value, _ = spawnAnsweredByWorker(t, `{"picked_up":false}`)
-	if refusal := subagentText(value, "error"); !strings.Contains(refusal, "since this session's worker started") {
-		t.Fatal(refusal)
+	if subagentValue(value, "accepted") != false {
+		t.Fatal(value)
+	}
+	if subagentText(value, "tool") != "spawn_worker" {
+		t.Fatal(value)
+	}
+	if !subagentEqualJSON(subagentValue(value, "daemon_disconnected_seconds"), "45") {
+		t.Fatal(value)
+	}
+	if subagentValue(value, "will_notify_on_return") != true {
+		t.Fatal(value)
+	}
+	if !strings.Contains(subagentText(value, "error"), "was not queued or executed") {
+		t.Fatal(value)
+	}
+}
+
+// A request the daemon claimed before it stopped has an unknown outcome.
+// The model must see that it was accepted and must not blindly retry it.
+func TestADaemonUnavailableOutcomeUnknownReachesTheModelAsAToolError(t *testing.T) {
+	payload := `{"status":"daemon_unavailable_outcome_unknown","accepted":true,"claimed":true,"request_id":"claimed-request","tool":"spawn_worker","daemon_disconnected_seconds":45,"will_notify_on_return":true,"error":"The Mjolnir daemon claimed this spawn_worker request before stopping collection, so its outcome is unknown. Do not retry a mutating call; wait for the daemon-return mailbox notification and then inspect state with list_agents."}`
+	value, isError := answeredByWorker(t, workerReplyWithMessage(t, true, payload))
+	if !isError {
+		t.Fatal(value)
+	}
+	if subagentText(value, "status") != "daemon_unavailable_outcome_unknown" {
+		t.Fatal(value)
+	}
+	if subagentValue(value, "accepted") != true {
+		t.Fatal(value)
+	}
+	if subagentValue(value, "claimed") != true {
+		t.Fatal(value)
+	}
+	if subagentValue(value, "will_notify_on_return") != true {
+		t.Fatal(value)
+	}
+	if !strings.Contains(subagentText(value, "error"), "Do not retry a mutating call") {
+		t.Fatal(value)
 	}
 }
 

@@ -93,7 +93,16 @@ func (c *historyClient) call(params any) (any, bool, error) {
 	if err != nil {
 		return jsonvalue.Object{{Key: "error", Value: fmt.Sprintf("decode history result: %v", err)}}, true, nil
 	}
-	return value, result.IsError, nil
+	// The worker answers a daemon-outage refusal with the structured payload
+	// in a successful history result. It is still a tool error, and every
+	// caller must see it as one.
+	daemonUnavailable := false
+	if object, ok := value.(jsonvalue.Object); ok {
+		if status, ok := object.Get("status"); ok {
+			daemonUnavailable = status == core.DaemonUnavailableStatus
+		}
+	}
+	return value, result.IsError || daemonUnavailable, nil
 }
 
 // send forwards query to the worker and returns its result. Only Unix

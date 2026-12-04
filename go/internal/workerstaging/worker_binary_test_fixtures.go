@@ -58,6 +58,7 @@ func NewPodmanInstallFixture() *PodmanInstallFixture {
 	fixtureMust(os.WriteFile(launchConfig, []byte("{}"), 0o666))
 	ownership := filepath.Join(root, "ownership.json")
 	fixtureMust(os.WriteFile(ownership, []byte("{}"), 0o666))
+	fixtureMust(os.WriteFile(filepath.Join(root, "peer.json"), []byte("{}"), 0o666))
 	profileStage := filepath.Join(root, "profile")
 	fixtureMust(os.MkdirAll(profileStage, 0o777))
 	return &PodmanInstallFixture{

@@ -276,7 +276,8 @@ const (
 	// RelayParticipantCommentProtocol: structured comment/review/review-comment
 	// notices for non-creator watched items.
 	RelayParticipantCommentProtocol uint32 = 100
-	RelayProtocolVersion            uint32 = RelayParticipantCommentProtocol
+	RelayColocatedP2PProtocol       uint32 = 101
+	RelayProtocolVersion            uint32 = RelayColocatedP2PProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
@@ -338,7 +339,8 @@ var RelayEventDigestDomainV2 = []byte("hel-relay-event-v2\x00")
 // model.
 // Revision 34 is breaking: older workers cannot preserve quota-interrupted or
 // injected steer input.
-const RelayStateVersion uint32 = 34
+// Revision 35 is breaking: older workers discard local peer reporting state.
+const RelayStateVersion uint32 = 35
 
 // RelayStateFile is the relay snapshot inside a worker root. Teardown and
 // restore name it from here rather than repeating the literal.

@@ -1107,6 +1107,12 @@ func upgradeRelaySnapshot(snapshot *core.RelaySnapshot) bool {
 	if snapshot.FormatVersion < 32 {
 		core.SeedLegacyDelegatedParentInstructions(snapshot)
 	}
+	if snapshot.FormatVersion < 35 {
+		// These fields were not written before revision 35.
+		snapshot.ReviewOpen = false
+		snapshot.RecordedHandbacks = nil
+		snapshot.LocallyReportedFinishes = nil
+	}
 	seedMissingNotificationTime(snapshot)
 	upgraded := snapshot.FormatVersion < core.RelayStateVersion
 	snapshot.FormatVersion = core.RelayStateVersion

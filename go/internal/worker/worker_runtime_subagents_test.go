@@ -1808,6 +1808,255 @@ var subagentsReviewRules = [3]string{
 	"mcp__mj-review__set_baseline",
 }
 
+// subagentsStartCall serves one socket call on its own goroutine and sends
+// request on it.
+func subagentsStartCall(t *testing.T, endpoint *SubagentEndpoint, request core.SubagentToolRequest) (<-chan error, net.Conn) {
+	t.Helper()
+	client, server := subagentsSocketPair(t)
+	t.Cleanup(func() { client.Close() })
+	served := subagentsServeOnce(server, endpoint.clone())
+	body, err := json.Marshal(request)
+	subagentsMust(t, err)
+	_, err = client.Write(append(body, '\n'))
+	subagentsMust(t, err)
+	return served, client
+}
+
+// subagentsReadReply is the test's await of the worker's reply: the timers
+// the paused clock reached fire first.
+func subagentsReadReply(t *testing.T, client net.Conn, clock *pausedClock) map[string]any {
+	t.Helper()
+	clock.settle()
+	subagentsMust(t, client.SetReadDeadline(time.Now().Add(ioTimeout)))
+	line, err := bufio.NewReader(client).ReadString('\n')
+	subagentsMust(t, err)
+	var reply map[string]any
+	subagentsMust(t, json.Unmarshal([]byte(strings.TrimSpace(line)), &reply))
+	return reply
+}
+
+func subagentsWaitQueued(endpoint *SubagentEndpoint, requestID string) {
+	for {
+		queued, _ := endpoint.snapshot()
+		if slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == requestID }) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func subagentsRefusalPayload(t *testing.T, reply map[string]any) map[string]any {
+	t.Helper()
+	message, ok := subagentsGet(reply, "result", "message").(string)
+	if !ok {
+		t.Fatalf("a refusal carries the structured payload: %v", reply)
+	}
+	var payload map[string]any
+	subagentsMust(t, json.Unmarshal([]byte(message), &payload))
+	return payload
+}
+
+func subagentsJoin(t *testing.T, served <-chan error) {
+	t.Helper()
+	select {
+	case err := <-served:
+		subagentsMust(t, err)
+	case <-time.After(ioTimeout):
+		t.Fatal("the socket call did not end")
+	}
+}
+
+func subagentsFinished(served <-chan error) bool {
+	return len(served) > 0
+}
+
+// The daemon has been silent for the whole grace, so a daemon-only call is
+// refused in 0 ms without joining requests, and one durable incident
+// records what was deferred.
+func TestDaemonPresenceRefusesAnUnavailableQueueBeforeEnqueue(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	clock.advance(45 * time.Second)
+
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("refused"))
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" || payload["tool"] != "list_agents" || payload["accepted"] != false {
+		t.Fatalf("%v", payload)
+	}
+	if seconds, _ := payload["daemon_disconnected_seconds"].(float64); seconds < 45 {
+		t.Fatalf("%v", payload)
+	}
+	if payload["will_notify_on_return"] != true {
+		t.Fatalf("%v", payload)
+	}
+	if text, _ := payload["error"].(string); !strings.Contains(text, "was not queued or executed") {
+		t.Fatalf("%v", payload)
+	}
+	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
+		t.Fatalf("nothing was queued: %v", queued)
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A 30-second daemon restart stays transparent; a request is withdrawn only
+// after the whole 45-second grace, and its send/review bookkeeping leaves
+// with it.
+func TestDaemonPresenceWithdrawsAnUnclaimedRequestOnlyAfterTheGrace(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("withdraw-me"))
+	subagentsWaitQueued(endpoint, "withdraw-me")
+	endpoint.state.mu.Lock()
+	state := &endpoint.state.state
+	state.unconfirmedSendOrder["child"] = append(state.unconfirmedSendOrder["child"], [2]string{"withdraw-me", "event"})
+	state.pendingLocalReviewRequests["withdraw-me"] = struct{}{}
+	endpoint.state.mu.Unlock()
+
+	clock.advance(30 * time.Second)
+	clock.settle()
+	if subagentsFinished(served) {
+		t.Fatal("a routine 30 s restart must not withdraw a request")
+	}
+	clock.advance(15 * time.Second)
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" {
+		t.Fatalf("%v", payload)
+	}
+	if seconds, _ := payload["daemon_disconnected_seconds"].(float64); seconds < 45 {
+		t.Fatalf("%v", payload)
+	}
+	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
+		t.Fatalf("the request was withdrawn: %v", queued)
+	}
+	endpoint.state.mu.Lock()
+	defer endpoint.state.mu.Unlock()
+	if len(state.unconfirmedSendOrder) != 0 || len(state.pendingLocalReviewRequests) != 0 || len(state.answeredWithoutAck) != 0 {
+		t.Fatalf("%+v", *state)
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A request behind a healthy connected daemon's busy lane is never
+// withdrawn: the ordinary 110-second worker wait still applies.
+func TestDaemonPresenceKeepsWaitingBehindAConnectedBusyLane(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	queue := presence.connect()
+	presence.queueDrained(queue.ConnectionID())
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("busy-lane"))
+	subagentsWaitQueued(endpoint, "busy-lane")
+
+	clock.advance(60 * time.Second)
+	if subagentsFinished(served) {
+		t.Fatal("a fresh connected link must keep today's wait for lane queueing")
+	}
+	queued, _ := endpoint.snapshot()
+	if !slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "busy-lane" }) {
+		t.Fatalf("%v", queued)
+	}
+	_, err = endpoint.Complete(subagentsTestDone("busy-lane"))
+	subagentsMust(t, err)
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if subagentsGet(reply, "result", "request_id") != "busy-lane" {
+		t.Fatalf("%v", reply)
+	}
+	if reply["acknowledgment_required"] != true {
+		t.Fatalf("%v", reply)
+	}
+}
+
+// A claimed request survives a worker restart, is never withdrawn, and its
+// outcome-unknown answer transfers the caller receipt so the reply retires
+// once the daemon acknowledges it.
+func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *testing.T) {
+	directory := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	_, err = endpoint.enqueue(subagentsTestRequest("claimed"))
+	subagentsMust(t, err)
+	claimed, err := endpoint.claimRequests([]string{"claimed"})
+	subagentsMust(t, err)
+	if !slices.Equal(claimed, []string{"claimed"}) {
+		t.Fatalf("%v", claimed)
+	}
+	endpoint, err = SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.state.mu.Lock()
+	_, durable := endpoint.state.state.claimedRequests["claimed"]
+	endpoint.state.mu.Unlock()
+	if !durable {
+		t.Fatal("a claim is durable across a worker restart")
+	}
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint.presence = presence
+	clock.advance(45 * time.Second)
+
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed"))
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable_outcome_unknown" || payload["accepted"] != true ||
+		payload["claimed"] != true || payload["request_id"] != "claimed" {
+		t.Fatalf("%v", payload)
+	}
+	queued, _ := endpoint.snapshot()
+	if !slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "claimed" }) {
+		t.Fatal("a claimed request stays queued for the returning daemon")
+	}
+	endpoint.state.mu.Lock()
+	_, answered := endpoint.state.state.answeredWithoutAck["claimed"]
+	endpoint.state.mu.Unlock()
+	if !answered {
+		t.Fatal("the outcome-unknown answer is recorded")
+	}
+
+	_, err = endpoint.Complete(subagentsTestDone("claimed"))
+	subagentsMust(t, err)
+	endpoint.state.mu.Lock()
+	_, acknowledged := endpoint.state.state.callerAcknowledged["claimed"]
+	_, stillAnswered := endpoint.state.state.answeredWithoutAck["claimed"]
+	claims := len(endpoint.state.state.claimedRequests)
+	endpoint.state.mu.Unlock()
+	if !acknowledged || stillAnswered || claims != 0 {
+		t.Fatalf("acknowledged %v, answered %v, claims %d", acknowledged, stillAnswered, claims)
+	}
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed"}, false))
+	if _, err := os.Stat(endpoint.resultPath("claimed")); err == nil {
+		t.Fatal("the receipt retires once both acknowledgements are present")
+	}
+}
+
 func reviewGateStagedProfile(t *testing.T) (string, string) {
 	t.Helper()
 	root := t.TempDir()

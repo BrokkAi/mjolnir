@@ -335,8 +335,7 @@ func TestRetiringLegacyWaitTransfersReportsAtomically(t *testing.T) {
 		t.Fatalf("reports = %d", len(rows))
 	}
 	event := delegationDecode[core.MailboxEvent](t, rows[0].EventJSON)
-	key, err := subagentReportKey("parent", "child", &identity)
-	delegationMust(t, err)
+	key := SubagentReportKey("parent", "child", &identity)
 	if event.Key != key {
 		t.Fatalf("event key = %s, want %s", event.Key, key)
 	}

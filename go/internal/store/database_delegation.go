@@ -477,10 +477,7 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 	if reported.State != finish.State || !committedOptionalEqual(reported.LastCompletedOrdinal, completed) {
 		return false, nil
 	}
-	key, err := subagentReportKey(parent, child, reported)
-	if err != nil {
-		return false, err
-	}
+	key := SubagentReportKey(parent, child, reported)
 	stored, err := environmentOptionalString(connection, "SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key)
 	if err != nil || stored == nil {
 		return false, err
@@ -620,10 +617,7 @@ func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failu
 					continue
 				}
 			}
-			key, err := subagentReportKey(parent, childID, &identity)
-			if err != nil {
-				return false, err
-			}
+			key := SubagentReportKey(parent, childID, &identity)
 			// A stale reconciliation may arrive after a newer finish. Its
 			// event is already durable; neither replace its data nor move
 			// the latest marker back to that older finish.
@@ -704,10 +698,7 @@ func LoadReportMail(parent, child string) (*ReportMail, error) {
 	if relation == nil || relation.ReportedFinish == nil {
 		return nil, nil
 	}
-	key, err := subagentReportKey(parent, child, relation.ReportedFinish)
-	if err != nil {
-		return nil, err
-	}
+	key := SubagentReportKey(parent, child, relation.ReportedFinish)
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
@@ -746,13 +737,10 @@ func ChildHasUndeliveredMail(child string) (bool, error) {
 	return undelivered, err
 }
 
-func subagentReportKey(parent, child string, identity *core.SubagentFinishIdentity) (string, error) {
-	encoded, err := databaseMarshalJSON([]any{parent, child, identity})
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(encoded)
-	return "subagent-finished-" + core.LowerHex(digest[:]), nil
+// SubagentReportKey is core.SubagentReportKey, re-exported as Rust's store
+// does.
+func SubagentReportKey(parent, child string, identity *core.SubagentFinishIdentity) string {
+	return core.SubagentReportKey(parent, child, identity)
 }
 
 // failedDeliveryKey is one key per failed request. It must not start with
@@ -857,10 +845,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				if err := jsonValueDecode(entry, &report); err != nil {
 					return nil, err
 				}
-				key, err := subagentReportKey(parent, child, &identity)
-				if err != nil {
-					return nil, err
-				}
+				key := SubagentReportKey(parent, child, &identity)
 				var exists bool
 				if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
 					return nil, err
