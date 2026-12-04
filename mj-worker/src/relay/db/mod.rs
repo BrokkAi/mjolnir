@@ -404,6 +404,21 @@ impl RelayDb {
             }
             events.push(event);
         }
+        if limit > 0 && self.committed.latest_ordinal > self.committed.retained_through() {
+            let last = events.last().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "outbox missing committed frontier {}",
+                    self.committed.latest_ordinal
+                )
+            })?;
+            anyhow::ensure!(
+                last.ordinal == self.committed.latest_ordinal
+                    && last.digest == self.committed.latest_digest,
+                "outbox frontier mismatch: expected {}, got {}",
+                self.committed.latest_ordinal,
+                last.ordinal
+            );
+        }
         Ok(events)
     }
 

@@ -612,7 +612,7 @@ impl LatchRelayState {
             }
             response
         };
-        mj_core::relay::write_relay_frame(writer, &response).expect("answer a relay request");
+        let disconnected = mj_core::relay::write_relay_frame(writer, &response).is_err();
         if checkpoint_only {
             relay.dispatch_checkpoint_only().unwrap();
         }
@@ -703,7 +703,11 @@ impl LatchRelayState {
                 _ => {}
             }
         }
-        LatchFrameOutcome::Continue
+        if disconnected {
+            LatchFrameOutcome::Break
+        } else {
+            LatchFrameOutcome::Continue
+        }
     }
 }
 
@@ -830,9 +834,22 @@ fn handle_pre_relay_request(
 #[cfg(unix)]
 const STAND_IN_RELAY_LOCK: &str = "s.lock";
 #[cfg(unix)]
-const STAND_IN_RELAY_SOCK: &str = "s.sock";
-#[cfg(unix)]
 const STAND_IN_LATCH_DAEMON_ENV: &str = "MJ_STAND_IN_LATCH_DAEMON";
+
+/// Keep the stand-in socket path well under macOS's 104-byte `sun_path` limit
+/// regardless of how deep the test fixture root is.
+#[cfg(unix)]
+fn stand_in_relay_sock_path(root: &Path) -> PathBuf {
+    use sha2::{Digest as _, Sha256};
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    std::env::temp_dir().join(format!("mjl-{hex}.sock"))
+}
 
 /// Relay server half of the checkpoint latch test.
 ///
@@ -910,8 +927,22 @@ fn run_latch_relay_daemon(root: PathBuf) {
     use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Condvar, Mutex};
 
+    struct PeerGuard {
+        peers: Arc<(Mutex<(usize, bool)>, Condvar)>,
+    }
+    impl Drop for PeerGuard {
+        fn drop(&mut self) {
+            let (guard, cv) = &*self.peers;
+            let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
+            status.0 = status.0.saturating_sub(1);
+            if status.0 == 0 {
+                cv.notify_all();
+            }
+        }
+    }
+
     let lock_path = root.join(STAND_IN_RELAY_LOCK);
-    let sock_path = root.join(STAND_IN_RELAY_SOCK);
+    let sock_path = stand_in_relay_sock_path(&root);
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -948,31 +979,43 @@ fn run_latch_relay_daemon(root: PathBuf) {
             let peers = Arc::clone(&accept_peers);
             {
                 let (guard, _) = &*peers;
-                let mut status = guard.lock().unwrap();
+                let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
                 status.0 += 1;
                 status.1 = true;
             }
             std::thread::spawn(move || {
-                let mut peer_writer = stream.try_clone().expect("clone peer socket");
+                let _peer_guard = PeerGuard { peers };
+                let Ok(mut peer_writer) = stream.try_clone() else {
+                    return;
+                };
                 let mut peer_reader = BufReader::new(stream);
                 while let Ok(Some(peer_req)) = mj_core::relay::read_relay_frame(&mut peer_reader) {
                     let peer_max = latch_max_protocol();
-                    let outcome = state.lock().unwrap().handle_relay_request(
-                        peer_req,
-                        peer_max,
-                        &mut peer_writer,
-                    );
+                    let outcome = state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .handle_relay_request(peer_req, peer_max, &mut peer_writer);
                     match outcome {
                         LatchFrameOutcome::Continue => {}
                         LatchFrameOutcome::Break => break,
                         LatchFrameOutcome::ExitAfterFlush => {
-                            if let Some(relay) = state.lock().unwrap().relay.as_mut() {
+                            if let Some(relay) = state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .relay
+                                .as_mut()
+                            {
                                 let _ = relay.flush_for_clean_shutdown();
                             }
                             break;
                         }
                         LatchFrameOutcome::StallAndExit => {
-                            if let Some(relay) = state.lock().unwrap().relay.as_mut() {
+                            if let Some(relay) = state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .relay
+                                .as_mut()
+                            {
                                 let _ = relay.flush_for_clean_shutdown();
                             }
                             std::thread::sleep(Duration::from_secs(3));
@@ -980,19 +1023,13 @@ fn run_latch_relay_daemon(root: PathBuf) {
                         }
                     }
                 }
-                let (guard, cv) = &*peers;
-                let mut status = guard.lock().unwrap();
-                status.0 -= 1;
-                if status.0 == 0 {
-                    cv.notify_all();
-                }
             });
         }
     });
 
     let (guard, cv) = &*peers;
     let started = Instant::now();
-    let mut status = guard.lock().unwrap();
+    let mut status = guard.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if status.1 && status.0 == 0 {
             break;
@@ -1000,11 +1037,13 @@ fn run_latch_relay_daemon(root: PathBuf) {
         if !status.1 && started.elapsed() >= Duration::from_secs(10) {
             break;
         }
-        let (next, _) = cv.wait_timeout(status, Duration::from_millis(100)).unwrap();
+        let (next, _) = cv
+            .wait_timeout(status, Duration::from_millis(100))
+            .unwrap_or_else(|e| e.into_inner());
         status = next;
     }
     let _ = std::fs::remove_file(&sock_path);
-    state.lock().unwrap().relay.take();
+    state.lock().unwrap_or_else(|e| e.into_inner()).relay.take();
     drop(lock);
     std::process::exit(0);
 }
@@ -1015,7 +1054,7 @@ fn connect_latch_relay_daemon(root: &Path) -> std::os::unix::net::UnixStream {
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
 
-    let sock_path = root.join(STAND_IN_RELAY_SOCK);
+    let sock_path = stand_in_relay_sock_path(root);
     let mut spawned = false;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

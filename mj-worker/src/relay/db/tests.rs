@@ -2068,7 +2068,15 @@ fn unreadable_outbox_attach_reports_a_recovery_cursor() {
         RELAY_EVENT_GENESIS_DIGEST, RELAY_PROTOCOL_VERSION, RelayErrorCode, RelayErrorDetail,
         RelayObservation, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
     };
-    for corruption in ["json", "payload", "metadata", "gap", "link", "latest"] {
+    for corruption in [
+        "json",
+        "payload",
+        "metadata",
+        "gap",
+        "link",
+        "latest",
+        "missing_frontier",
+    ] {
         let root = tempfile::tempdir().unwrap();
         let mut relay =
             super::super::DurableRelay::open(root.path(), "corrupt-test", "test").unwrap();
@@ -2136,6 +2144,13 @@ fn unreadable_outbox_attach_reports_a_recovery_cursor() {
                     .execute("DELETE FROM outbox_events WHERE ordinal = 2", [])
                     .unwrap();
             }
+            "missing_frontier" => {
+                relay
+                    .db
+                    .conn
+                    .execute("DELETE FROM outbox_events WHERE ordinal = 4", [])
+                    .unwrap();
+            }
             _ => {
                 relay
                     .db
@@ -2156,7 +2171,7 @@ fn unreadable_outbox_attach_reports_a_recovery_cursor() {
                 known_state_digest: None,
             },
         };
-        let expected = if corruption == "latest" {
+        let expected = if matches!(corruption, "latest" | "missing_frontier") {
             &events[3]
         } else {
             &events[2]
@@ -2197,7 +2212,7 @@ fn unreadable_outbox_attach_reports_a_recovery_cursor() {
         assert!(
             matches!(error.detail, Some(RelayErrorDetail::Desynchronized { earliest_available, ref earliest_digest, .. }) if earliest_available == expected.ordinal && earliest_digest == &expected.digest)
         );
-        if corruption != "latest" {
+        if !matches!(corruption, "latest" | "missing_frontier") {
             let response = relay.handle(RelayRequestEnvelope {
                 request_id: "retry".into(),
                 protocol_version: RELAY_PROTOCOL_VERSION,
@@ -2212,7 +2227,7 @@ fn unreadable_outbox_attach_reports_a_recovery_cursor() {
         assert!(relay.db.recent_outbox_events(4).is_err(), "{corruption}");
         drop(relay);
         assert!(
-            super::super::DurableRelay::open(root.path(), "corrupt", "test").is_err(),
+            super::super::DurableRelay::open(root.path(), "corrupt-test", "test").is_err(),
             "{corruption}"
         );
     }
