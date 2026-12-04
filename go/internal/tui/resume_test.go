@@ -1251,6 +1251,12 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 	}
 	dashboard.ApplyResumeTextSearchResult(request, nil, nil)
 	resumeAppendGolden(&output, "Live search result", 120, 40, dashboard)
+	resumeSwitchToHel(t, dashboard)
+	resumeAppendGolden(&output, "Live matches while viewing Mjolnir", 120, 40, dashboard)
+	resumeSwitchToTab(t, dashboard, ResumeTabLive)
+	blocked := SessionStateFilterBlocked
+	dashboard.SetResumeFilter("mast", &blocked)
+	resumeAppendGolden(&output, "Live search with state filter", 120, 40, dashboard)
 
 	progress := resumeNewDashboard(config(), resumeStateWith(nil))
 	publishFixtureVerdicts(dashboard)
@@ -1713,6 +1719,35 @@ func TestAnIncrementalScanUpdateKeepsTheSelectedRow(t *testing.T) {
 	}
 }
 
+func TestBatchedScanUpdatesKeepSelectionOnTheSameSession(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{
+		resumeNative("old", "Older", 1),
+	})})
+	resumeSwitchToImport(t, dashboard)
+	dashboard.BeginResumeRowsBatch()
+	dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{
+		resumeNative("old", "Older", 1),
+		resumeNative("new", "Newer", 2),
+	}))
+	dashboard.ApplyResumeProfile(1, resumeCodexProfile([]ImportSessionOption{
+		resumeNative("old", "Older", 1),
+		resumeNative("new", "Newer", 2),
+		resumeNative("newest", "Newest", 3),
+	}))
+	dashboard.EndResumeRowsBatch()
+	dialog := resumeOpenDialog(t, dashboard)
+	if dialog.selected == nil || *dialog.selected != resumeRowKeyNative(core.HarnessKindCodex, "old") {
+		t.Fatalf("selected = %#v", dialog.selected)
+	}
+	if dialog.rowIndex != 2 {
+		t.Fatalf("row index = %d", dialog.rowIndex)
+	}
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Newest", "Newer", "Older"}) {
+		t.Fatalf("titles = %q", got)
+	}
+}
+
 func TestProviderArchiveMetadataDoesNotMoveTheSelectedRow(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{
@@ -1997,13 +2032,13 @@ func TestReopeningTheDialogCannotAcceptThePreviousQuerysAnswer(t *testing.T) {
 	}
 }
 
-// Cost of the merged row list and of one keypress, on a dialog the size a
-// long-lived harness home produces. Run with
+// Cost of merging and drawing a large dialog, including a full page of hits.
+// Run with
 // `go test ./internal/tui -run TestResumeRowCostForAFewThousandSessions -v`
 // after removing the skip.
 func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 	t.Skip("timing measurement, not a behavior assertion")
-	const native, records, rounds = 4_000, 400, 200
+	const native, records, rounds = 4_000, 12_500, 5
 
 	var recordList []core.SessionRecord
 	for index := range records {
@@ -2025,6 +2060,15 @@ func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(recordList))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(sessions)})
 	resumeSwitchToImport(t, dashboard)
+	var hits []client.WikiRow
+	for index := range 50 {
+		hit := resumeWikiRow(fmt.Sprintf("hit-%d", index), true)
+		hit.Tool = "codex"
+		nativeID := fmt.Sprintf("native-%04d", native-1-index)
+		hit.NativeID = &nativeID
+		hits = append(hits, hit)
+	}
+	resumeApplyReadyRows(t, dashboard, hits)
 
 	dialog := resumeOpenDialog(t, dashboard)
 	// What one rebuild costs: the merge, the sizes, and search.
@@ -2043,6 +2087,12 @@ func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 		dashboard.HandleKey(key(tea.KeyDown))
 	}
 	keypresses := time.Since(started)
+
+	started = time.Now()
+	for range rounds {
+		drawn(dashboard, 120, 34)
+	}
+	t.Logf("draw per frame %v", time.Since(started)/rounds)
 
 	t.Logf(
 		"rows=%d rebuild=%v per_rebuild=%v keypresses=%v per_key=%v",

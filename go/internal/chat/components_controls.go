@@ -773,6 +773,22 @@ func clippedDisplay(value string, width int) string {
 // ChoiceList is a vertically navigable list.
 type ChoiceList struct{}
 
+// ChoiceListRenderWindowed draws only the visible rows of a large, uniformly
+// enabled list: row formats the line of one index, and is asked only for
+// the rows in the viewport.
+func ChoiceListRenderWindowed[K comparable](frame *Frame, area uv.Rectangle, length int, selected int, row func(index int) Line, form *Form[K], id K) {
+	offset := CenteredUnitOffset(selected, length, area.Dy())
+	form.Register(id, ControlKindChoiceList{Len: length, Selected: selected}, area, true)
+	form.setListOffset(id, offset)
+	items := make([]ListItem, 0, area.Dy())
+	for index := offset; index < min(length, saturatingAdd(offset, area.Dy())); index++ {
+		items = append(items, NewListItem(TextFrom(row(index))))
+	}
+	visibleSelected := max(selected-offset, 0)
+	state := ListState{}.WithSelected(&visibleSelected)
+	RenderStatefulWidget(frame, NewList(items).WithHighlightStyle(Selection(form.IsFocused(id))), area, &state)
+}
+
 // ChoiceListRender draws and registers a list. The selected row remains
 // metadata in the form until the screen applies the emitted [Interaction].
 func ChoiceListRender[K comparable](frame *Frame, area uv.Rectangle, rows []Line, selected int, form *Form[K], id K) {

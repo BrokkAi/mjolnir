@@ -4,6 +4,7 @@ package chat
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,6 +240,29 @@ func TestClippedListClickSelectsTheVisibleRowAfterScrolling(t *testing.T) {
 		ChoiceListRender(frame, frame.Area(), lines, 19, &form, 1)
 		form.EndFrame(1)
 	})
+	if got := form.ListOffset(1); got != 17 {
+		t.Fatalf("list offset = %d, want 17", got)
+	}
+	requireAction[uint8](t, click(&form, 1, 0), InteractionSelect[uint8]{ID: 1, Index: 17})
+}
+
+func TestWindowedListMapsClicksToScrolledRowsAndFormatsOnlyTheViewport(t *testing.T) {
+	form := NewForm[uint8]()
+	form.Declare(1, ControlKindChoiceList{Len: 20, Selected: 19})
+	form.EndFrame(1)
+	var formatted []int
+	terminal := newComponentTerminal(15, 3)
+	terminal.draw(func(frame *Frame) {
+		form.BeginFrame()
+		ChoiceListRenderWindowed(frame, frame.Area(), 20, 19, func(index int) Line {
+			formatted = append(formatted, index)
+			return RawLine(fmt.Sprintf("row %d", index))
+		}, &form, 1)
+		form.EndFrame(1)
+	})
+	if !slices.Equal(formatted, []int{17, 18, 19}) {
+		t.Fatalf("formatted rows = %v", formatted)
+	}
 	if got := form.ListOffset(1); got != 17 {
 		t.Fatalf("list offset = %d, want 17", got)
 	}

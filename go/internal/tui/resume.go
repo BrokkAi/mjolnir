@@ -1037,36 +1037,53 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 	// rows of their own. A row is archived only when nothing on this machine
 	// still holds the session: no Mjolnir record, and no native file an
 	// import could adopt.
+	// The first row of each Mjolnir session and of each native session, so a
+	// hit finds its row without scanning the list.
+	helIndices := map[string]int{}
+	nativeIndices := map[core.HarnessKind]map[string]int{}
+	if len(wiki) > 0 {
+		for index := range rows {
+			switch key := rows[index].key; key.Kind {
+			case ResumeRowKeyKindHel:
+				if _, seen := helIndices[key.ID]; !seen {
+					helIndices[key.ID] = index
+				}
+			case ResumeRowKeyKindNative:
+				if nativeIndices[key.Harness] == nil {
+					nativeIndices[key.Harness] = map[string]int{}
+				}
+				if _, seen := nativeIndices[key.Harness][key.ID]; !seen {
+					nativeIndices[key.Harness][key.ID] = index
+				}
+			}
+		}
+	}
 	for rank := range wiki {
 		hit := &wiki[rank]
-		var native *ResumeRowKey
+		native := -1
 		if hit.NativeID != nil {
 			if harness, ok := harnessOfHit(hit); ok {
-				key := resumeRowKeyNative(harness, *hit.NativeID)
-				native = &key
+				if index, found := nativeIndices[harness][*hit.NativeID]; found {
+					native = index
+				}
 			}
 		}
-		listed := func(key ResumeRowKey) bool {
-			return slices.ContainsFunc(rows, func(row ResumeRow) bool { return row.key == key })
-		}
-		var existing *ResumeRowKey
+		existing := -1
 		if hit.HelSessionID != nil {
-			if key := resumeRowKeyHel(*hit.HelSessionID); listed(key) {
-				existing = &key
+			if index, found := helIndices[*hit.HelSessionID]; found {
+				existing = index
 			}
 		}
-		if existing == nil && native != nil && listed(*native) {
+		if existing < 0 {
 			existing = native
 		}
-		if existing != nil {
-			if index := slices.IndexFunc(rows, func(row ResumeRow) bool { return row.key == *existing }); index >= 0 {
-				row := &rows[index]
-				id, place := hit.ID, rank
-				row.wikiMatch = &id
-				row.wikiRank = &place
-				if snippet, ok := snippetText(hit); ok {
-					row.details = fmt.Sprintf("%s · %s", row.details, snippet)
-				}
+		if existing >= 0 {
+			row := &rows[existing]
+			id, place := hit.ID, rank
+			row.wikiMatch = &id
+			row.wikiRank = &place
+			if snippet, ok := snippetText(hit); ok {
+				row.details = fmt.Sprintf("%s · %s", row.details, snippet)
 			}
 			continue
 		}
@@ -1316,6 +1333,10 @@ func (d *DashboardState) liveResumeRows(dialog *ResumeDialog) []ResumeRow {
 // sizes, and the newest search answer. Every mutation of those inputs calls
 // this. Moving the selection only reads the rows.
 func (d *DashboardState) RebuildResumeRows() {
+	if d.resumeRowsBatch != nil {
+		*d.resumeRowsBatch = true
+		return
+	}
 	dialog := resumeDialog(d.mode)
 	if dialog == nil {
 		d.resumeRowsField = nil
@@ -1324,7 +1345,13 @@ func (d *DashboardState) RebuildResumeRows() {
 	}
 	// The Live list answers immediately from state, but the other tabs' hit
 	// counts still come from the index while Live is selected.
-	historyRows, hits := buildResumeRows(d.config.Get(), d.state.Get(), dialog, d.checkpointArchiveSizes)
+	// An unfiltered Live tab shows none of the history rows, so it does not
+	// merge them.
+	var historyRows []ResumeRow
+	hits := [resumeTabCount]int{}
+	if dialog.tab != ResumeTabLive || !dialog.search.IsEmpty() {
+		historyRows, hits = buildResumeRows(d.config.Get(), d.state.Get(), dialog, d.checkpointArchiveSizes)
+	}
 	rows := historyRows
 	if dialog.tab == ResumeTabLive {
 		rows = d.liveResumeRows(dialog)
@@ -1338,6 +1365,15 @@ func (d *DashboardState) RebuildResumeRows() {
 	}
 	d.resumeRowsField = kept
 	d.resumeHitCounts = hits[:]
+	if !dialog.search.IsEmpty() {
+		// The Live count is the Live list's own length: metadata and
+		// conversation matches.
+		if dialog.tab == ResumeTabLive {
+			d.resumeHitCounts[ResumeTabLive.index()] = len(d.resumeRowsField)
+		} else {
+			d.resumeHitCounts[ResumeTabLive.index()] = len(d.liveResumeRows(dialog))
+		}
+	}
 	for index := range d.resumeRowsField {
 		row := &d.resumeRowsField[index]
 		// Recovery is the settled record's offer; Enter on a running session
@@ -1369,6 +1405,27 @@ func (d *DashboardState) RebuildResumeRows() {
 	// and index together so the form never points outside the freshly
 	// rebuilt list.
 	d.resyncResumeSelection()
+}
+
+// BeginResumeRowsBatch defers repeated feed updates until the entire batch
+// has been applied.
+func (d *DashboardState) BeginResumeRowsBatch() {
+	// Rust's debug_assert!, which a test binary keeps.
+	if testing.Testing() && d.resumeRowsBatch != nil {
+		panic("a resume rows batch is already open")
+	}
+	dirty := false
+	d.resumeRowsBatch = &dirty
+}
+
+// EndResumeRowsBatch ends the batch with one rebuild when anything asked for
+// one.
+func (d *DashboardState) EndResumeRowsBatch() {
+	batch := d.resumeRowsBatch
+	d.resumeRowsBatch = nil
+	if batch != nil && *batch {
+		d.RebuildResumeRows()
+	}
 }
 
 // resumeRows are the rows the open dialog shows; empty when no dialog is
@@ -1596,6 +1653,12 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 // ApplyResumeProfile folds one profile's scan result into the open dialog,
 // keeping the selection on the same row.
 func (d *DashboardState) ApplyResumeProfile(discoveryID uint64, profile ImportProfileOption) {
+	d.ApplyResumeProfiles(discoveryID, []ImportProfileOption{profile})
+}
+
+// ApplyResumeProfiles installs a batch from one discovery before rebuilding
+// the derived list.
+func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []ImportProfileOption) {
 	mode, ok := d.mode.(ModeResumeDialog)
 	if !ok {
 		return
@@ -1604,19 +1667,26 @@ func (d *DashboardState) ApplyResumeProfile(discoveryID uint64, profile ImportPr
 	if dialog.discoveryID != discoveryID {
 		return
 	}
-	index := slices.IndexFunc(dialog.profiles, func(candidate ImportProfileOption) bool {
-		return candidate.ProfileID == profile.ProfileID
-	})
-	if index >= 0 && importProfileOptionEqual(&dialog.profiles[index], &profile) {
-		return
-	}
 	// The slice may be shared with a copy of the dialog, so it is replaced
 	// rather than changed in place (Rust's Arc::make_mut).
 	profiles := slices.Clone(dialog.profiles)
-	if index >= 0 {
-		profiles[index] = profile
-	} else {
-		profiles = append(profiles, profile)
+	changed := false
+	for _, profile := range updates {
+		index := slices.IndexFunc(profiles, func(candidate ImportProfileOption) bool {
+			return candidate.ProfileID == profile.ProfileID
+		})
+		switch {
+		case index >= 0 && importProfileOptionEqual(&profiles[index], &profile):
+		case index >= 0:
+			profiles[index] = profile
+			changed = true
+		default:
+			profiles = append(profiles, profile)
+			changed = true
+		}
+	}
+	if !changed {
+		return
 	}
 	dialog.profiles = profiles
 	d.RebuildResumeRows()
@@ -2637,11 +2707,9 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		frame.RenderWidget(chat.RawLine(message), listArea)
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
-		items := make([]chat.Line, len(listRows))
-		for index := range listRows {
-			items[index] = resumeRowLine(&listRows[index], &layout, now)
-		}
-		chat.ChoiceListRender(frame, listArea, items, dialog.rowIndex, &form.Form, ResumeFocusSessions)
+		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, func(index int) chat.Line {
+			return resumeRowLine(&listRows[index], &layout, now)
+		}, &form.Form, ResumeFocusSessions)
 	}
 	renderSessionScrollbar(
 		frame,
@@ -2841,9 +2909,12 @@ func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 		{ResumeTabArchive, "Archived"},
 	} {
 		label := " " + tab.name
-		// History counts belong to the limited index page. Live also has
-		// immediate metadata matches and a separate conversation answer.
-		if searching && tab.tab != ResumeTabLive {
+		if tab.tab == ResumeTabLive && dialog.liveState != nil {
+			label += " · " + dialog.liveState.label()
+		}
+		// History counts belong to the limited index page; Live includes
+		// metadata and conversation matches from the current session feed.
+		if searching {
 			label += fmt.Sprintf(" · %d", dashboard.resumeHitCount(tab.tab))
 		}
 		if tab.tab == ResumeTabImport && dialog.isScanning() {

@@ -1609,10 +1609,14 @@ type DashboardState struct {
 	// those change and once a second for the activity labels; empty when no
 	// dialog is open.
 	resumeRowsField []ResumeRow
+	// resumeRowsBatch is set while the dashboard drains its feeds: non-nil
+	// points at the dirty flag, and defers each RebuildResumeRows to one
+	// rebuild at the end of the drain (Rust's Option<bool>).
+	resumeRowsBatch *bool
 	// resumeHitCounts is how many rows the current query matched on each
 	// tab, indexed by ResumeTab.index (Rust's [usize; ResumeTab::COUNT]).
-	// All zero when nothing is typed, and always zero for the Live tab,
-	// which matches names rather than the index. Rebuilt beside
+	// All zero when nothing is typed. The Live count is the Live list's own
+	// length, metadata and conversation matches. Rebuilt beside
 	// resumeRowsField, from the same merge, so the tabs a person is not
 	// looking at can still say where their hits are.
 	resumeHitCounts []int
