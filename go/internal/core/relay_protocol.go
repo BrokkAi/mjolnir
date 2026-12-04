@@ -1266,7 +1266,7 @@ func (v ProjectMemoryTransferActionAbort) MarshalJSON() ([]byte, error) {
 // projectMemoryTransferActionVariants decodes each ProjectMemoryTransferAction variant by its wire name.
 var projectMemoryTransferActionVariants = map[string]func(json.RawMessage) (ProjectMemoryTransferAction, error){
 	"begin_snapshot":      relayVariant[ProjectMemoryTransferActionBeginSnapshot, ProjectMemoryTransferAction](true),
-	"begin_turn_snapshot": relayVariant[ProjectMemoryTransferActionBeginTurnSnapshot, ProjectMemoryTransferAction](true),
+	"begin_turn_snapshot": relayRequiredVariant[ProjectMemoryTransferActionBeginTurnSnapshot, ProjectMemoryTransferAction](),
 	"read_snapshot_page":  relayVariant[ProjectMemoryTransferActionReadSnapshotPage, ProjectMemoryTransferAction](true),
 	"begin_upload":        relayVariant[ProjectMemoryTransferActionBeginUpload, ProjectMemoryTransferAction](true),
 	"append_upload":       relayVariant[ProjectMemoryTransferActionAppendUpload, ProjectMemoryTransferAction](true),
@@ -1359,7 +1359,7 @@ func (o *ProjectMemoryDeliveryOutcome) UnmarshalJSON(data []byte) error {
 var projectMemoryUploadKindVariants = map[string]func(json.RawMessage) (ProjectMemoryUploadKind, error){
 	"install_snapshot": relayVariant[ProjectMemoryUploadKindInstallSnapshot, ProjectMemoryUploadKind](true),
 	"replace_tree":     relayVariant[ProjectMemoryUploadKindReplaceTree, ProjectMemoryUploadKind](true),
-	"deliver":          relayVariant[ProjectMemoryUploadKindDeliver, ProjectMemoryUploadKind](true),
+	"deliver":          relayRequiredVariant[ProjectMemoryUploadKindDeliver, ProjectMemoryUploadKind](),
 }
 
 // UnmarshalProjectMemoryUploadKindJSON decodes the serde-tagged form of ProjectMemoryUploadKind.
@@ -1509,7 +1509,7 @@ var projectMemoryTransferResultVariants = map[string]func(json.RawMessage) (Proj
 	"upload_progress":  relayVariant[ProjectMemoryTransferResultUploadProgress, ProjectMemoryTransferResult](true),
 	"installed":        relayVariant[ProjectMemoryTransferResultInstalled, ProjectMemoryTransferResult](true),
 	"replaced":         relayVariant[ProjectMemoryTransferResultReplaced, ProjectMemoryTransferResult](true),
-	"delivered":        relayVariant[ProjectMemoryTransferResultDelivered, ProjectMemoryTransferResult](true),
+	"delivered":        relayRequiredVariant[ProjectMemoryTransferResultDelivered, ProjectMemoryTransferResult](),
 	"aborted":          relayVariant[ProjectMemoryTransferResultAborted, ProjectMemoryTransferResult](true),
 }
 

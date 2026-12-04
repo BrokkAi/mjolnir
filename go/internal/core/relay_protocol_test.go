@@ -266,3 +266,40 @@ func TestRetiredLoginWireTypesRefuseWhatSerdeRefuses(t *testing.T) {
 		}
 	}
 }
+
+// Not a Rust test: serde requires every field of the project memory turn
+// sync variants that is not an Option, so a body missing one is refused
+// (review of batch 34).
+func TestProjectMemoryTurnSyncVariantsRequireTheirFields(t *testing.T) {
+	for _, entry := range []struct {
+		body   string
+		decode func([]byte) (any, error)
+		field  string
+	}{
+		{`{"action":"begin_turn_snapshot","params":{}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryTransferActionJSON(data)
+		}, "head_version"},
+		{`{"kind":"deliver","params":{"version":"v"}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryUploadKindJSON(data)
+		}, "id"},
+		{`{"kind":"deliver","params":{"id":"i"}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryUploadKindJSON(data)
+		}, "version"},
+		{`{"action":"delivered","data":{}}`, func(data []byte) (any, error) {
+			return UnmarshalProjectMemoryTransferResultJSON(data)
+		}, "outcome"},
+	} {
+		value, err := entry.decode([]byte(entry.body))
+		if err == nil || !strings.Contains(err.Error(), "missing field `"+entry.field+"`") {
+			t.Fatalf("%s: %+v, %v; want missing field `%s`", entry.body, value, err, entry.field)
+		}
+	}
+	// absorbed is an Option and may be missing.
+	action, err := UnmarshalProjectMemoryTransferActionJSON([]byte(`{"action":"begin_turn_snapshot","params":{"head_version":"v"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (ProjectMemoryTransferActionBeginTurnSnapshot{HeadVersion: "v"}); action != want {
+		t.Fatalf("%+v, want %+v", action, want)
+	}
+}
