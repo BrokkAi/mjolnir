@@ -590,11 +590,11 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 			r.snapshot.HarnessTurn != nil ||
 			len(r.snapshot.QueuedPrompts) > 0 ||
 			len(r.snapshot.AssessmentQuestions) > 0 {
-			return errors.New("The prose question is no longer active")
+			return errors.New(core.PublicRefusalQuestionInactive)
 		}
 	case core.RelayCommandBeginCheckpoint:
 		if holdsQueue {
-			return errors.New("Resolve uncertain steering delivery before checkpointing or moving this session")
+			return errors.New(core.PublicRefusalUncertainSteering)
 		}
 	case core.RelayCommandCancelTurnTarget:
 		current := r.resolveTurnInterruptTarget()
@@ -608,12 +608,12 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 		}
 		heldClaudeTurn := currentActive && r.hasHeldClaudeTurn()
 		if heldClaudeTurn || (!reflect.DeepEqual(current, command.Target) && !promoted) {
-			return errors.New("Turn or queue changed; refresh the available controls")
+			return errors.New(core.PublicRefusalTurnChanged)
 		}
 	case core.RelayCommandCancelTurnFor:
 		active, ok := r.resolveTurnInterruptTarget().(core.TurnInterruptTargetActivePrompt)
 		if r.hasHeldClaudeTurn() || !ok || active.CommandID != command.ActivePromptID {
-			return errors.New("Turn or queue changed; refresh the available controls")
+			return errors.New(core.PublicRefusalTurnChanged)
 		}
 	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor:
 		controls := r.turnControls()
@@ -621,26 +621,26 @@ func (r *DurableRelay) validateTurnControl(command core.RelayCommand) error {
 			(controls.Interrupt != nil && relayCommandEqual(controls.Interrupt, command)) {
 			return nil
 		}
-		return errors.New("Turn or queue changed; refresh the available controls")
+		return errors.New(core.PublicRefusalTurnChanged)
 	case core.RelayCommandCancel, core.RelayCommandCancelTurn:
 		if r.turnCancellationPending() {
-			return errors.New("Cancellation is already pending")
+			return errors.New(core.PublicRefusalCancelPending)
 		}
 	case core.RelayCommandResolveSteering:
 		steering := r.snapshot.Steering
 		if steering == nil || steering.CommandID != command.SteeringID {
-			return errors.New("The steering operation changed")
+			return errors.New(core.PublicRefusalSteeringChanged)
 		}
 		if steering.Status != core.SteeringStatusUnconfirmed || r.snapshot.ActivePrompt != nil {
-			return errors.New("Wait for the original turn to settle before retrying uncertain input")
+			return errors.New(core.PublicRefusalWaitOriginalTurn)
 		}
 	case core.RelayCommandRemoveQueuedPrompt:
 		if holdsQueue && r.snapshot.Steering.QueuedPromptID == command.QueuedCommandID && r.snapshot.ActivePrompt != nil {
-			return errors.New("Wait for steering to settle before removing its prompt")
+			return errors.New(core.PublicRefusalWaitRemovePrompt)
 		}
 	case core.RelayCommandClearQueuedPrompts:
 		if holdsQueue && r.snapshot.ActivePrompt != nil {
-			return errors.New("Wait for steering to settle before clearing the queue")
+			return errors.New(core.PublicRefusalWaitClearQueue)
 		}
 	}
 	return nil
@@ -1802,7 +1802,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	}
 	for _, id := range stale {
 		if _, err := r.RecordCommandRejected(id, core.OutcomeReasonAdmissionRejected,
-			"Turn or queue changed before control delivery"); err != nil {
+			core.PublicRefusalTurnChangedBeforeDelivery); err != nil {
 			return nil, err
 		}
 	}
@@ -1834,7 +1834,7 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 				break
 			}
 			if _, err := r.RecordCommandRejected(barrierID, core.OutcomeReasonAdmissionRejected,
-				"Resolve uncertain steering delivery before checkpointing or moving this session"); err != nil {
+				core.PublicRefusalUncertainSteering); err != nil {
 				return nil, err
 			}
 		}

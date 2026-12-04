@@ -242,7 +242,7 @@ func (p *SubagentPolicy) AsChoiceFor(harness HarnessKind) SubagentPolicy {
 }
 
 // UpdatesRememberedChoice reports whether this harness can remember the
-// selected policy for its profile.
+// selected policy for its provider.
 func (p *SubagentPolicy) UpdatesRememberedChoice(harness HarnessKind) bool {
 	return harness.SupportsDelegationTools()
 }

@@ -1090,16 +1090,12 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			enabled:   true,
 		}}
 		if oracleRow >= 0 {
-			committed := 0
-			if !subagents.oracle {
-				committed = 1
-			}
 			selectors = append(selectors, selector{
 				id:        WizardControlOracle,
 				label:     "Oracle",
 				row:       oracleRow,
-				values:    []string{"enabled", "disabled"},
-				committed: committed,
+				values:    subagents.oracleOptions(),
+				committed: subagents.oracleIndex(),
 				enabled:   true,
 			})
 		}

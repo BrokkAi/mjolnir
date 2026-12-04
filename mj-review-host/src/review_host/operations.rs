@@ -193,6 +193,9 @@ impl HostState {
         match request {
             OperationRequest::ReserveOverride { protocol, roots } => {
                 let record = self.select_findings(session_id, protocol, roots.as_deref())?;
+                if let Some(refusal) = self.checkin_refusal(session_id, record.trees.keys()) {
+                    return Err(refusal);
+                }
                 self.reserve(
                     operation,
                     session_id,
