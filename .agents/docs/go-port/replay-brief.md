@@ -130,8 +130,10 @@ the one writing agent may move it.
 
 4. Build and test once per batch, not per commit. Write the Go for every
    Rust commit of the batch first, committing each as its own Go commit, with
-   no build, vet or test in between; run only `gofmt -w` on the files you
-   touched. Every `go build` recompiles most of the module, because almost
+   no vet or test in between; run `gofmt -w` on the files you touched. When a
+   commit rewrites one package heavily, `go -C go build ./internal/<pkg>/` on
+   that package alone (seconds) keeps compile errors from piling up across
+   commits; do not build the whole module. Every `go build` recompiles most of the module, because almost
    every commit touches `go/internal/core`, which every package imports; one
    build takes about a minute, and building after every commit cost a third
    of a batch's time. When the batch's code is written, from the repository
