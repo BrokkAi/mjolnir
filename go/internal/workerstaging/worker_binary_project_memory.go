@@ -3,6 +3,8 @@
 package workerstaging
 
 import (
+	"archive/tar"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -88,47 +90,88 @@ func CanonicalMemoryRoot(projectKey string) string {
 	return pathJoin(core.CurrentDataLayout().ProjectsDir(), projectKey, "memory")
 }
 
-// StageMemoryReplica copies the canonical memory into the stage as the
-// replica and its baseline, and returns their paths within the stage.
-func StageMemoryReplica(memory *core.ProjectMemoryLaunchConfig, targetProfileHome, profileStage string) ([2]string, error) {
-	canonical, err := core.ResolveCanonicalRoot(CanonicalMemoryRoot(memory.ProjectKey))
+// StageMemorySeed writes the canonical memory's snapshot to seed, which
+// InstallMemorySeed transfers to the worker.
+func StageMemorySeed(memory *core.ProjectMemoryLaunchConfig, seed string) error {
+	snapshot, err := core.ReadCanonical(CanonicalMemoryRoot(memory.ProjectKey))
 	if err != nil {
-		return [2]string{}, err
+		return err
 	}
-	if err := os.MkdirAll(canonical, 0o777); err != nil {
-		return [2]string{}, rustIOError(err)
+	// An empty snapshot still needs a directory to transfer to the worker.
+	if err := os.MkdirAll(seed, 0o777); err != nil {
+		return rustIOError(err)
 	}
-	replica, ok := pathStripPrefix(memory.Root, targetProfileHome)
-	if !ok {
-		return [2]string{}, errStripPrefix
-	}
-	baseline, ok := pathStripPrefix(memory.BaselineRoot, targetProfileHome)
-	if !ok {
-		return [2]string{}, errStripPrefix
-	}
-	if err := CopyProfileEntry(canonical, pathJoin(profileStage, replica)); err != nil {
-		return [2]string{}, err
-	}
-	if err := CopyProfileEntry(canonical, pathJoin(profileStage, baseline)); err != nil {
-		return [2]string{}, err
-	}
-	return [2]string{replica, baseline}, nil
+	// TODO: Switch to render_memory_tree(seed, &snapshot, false) when Slice 2 lands.
+	store := core.NewProjectMemoryStore(seed)
+	_, err = store.ReplaceTree(&snapshot)
+	return err
 }
-
-// errStripPrefix is Rust's StripPrefixError, as it displays.
-var errStripPrefix = errors.New("prefix not found")
 
 // StagedMemoryIndex reads the canonical-memory snapshot already copied into
 // this launch's stage; false when it has no index.
-func StagedMemoryIndex(memory *core.ProjectMemoryLaunchConfig, targetProfileHome, profileStage string) (string, bool, error) {
-	relative, ok := pathStripPrefix(memory.Root, targetProfileHome)
-	if !ok {
-		return "", false, errStripPrefix
-	}
-	store := core.NewProjectMemoryStore(pathJoin(profileStage, relative))
+func StagedMemoryIndex(seed string) (string, bool, error) {
+	store := core.NewProjectMemoryStore(seed)
 	index, err := store.StartupIndex()
 	if err != nil || index == nil {
 		return "", false, err
 	}
 	return *index, true, nil
+}
+
+// InstallMemorySeed transfers the seed independently of the profile overlay.
+func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, seed, destination string) error {
+	var bytes bytes.Buffer
+	archive := tar.NewWriter(&bytes)
+	if err := memorySeedAppendDirAll(archive, ".", seed); err != nil {
+		return err
+	}
+	if err := archive.Close(); err != nil {
+		return rustIOError(err)
+	}
+	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
+		"sh",
+		"-c",
+		`umask 077; rm -rf -- "$1"; mkdir -p -- "$1"; exec tar -xf - -C "$1"`,
+		"mj-memory-seed",
+		destination,
+	}, "install project memory seed")
+	if err != nil {
+		return err
+	}
+	output, err := executor.ExecuteWithStdin(&command, &bytes)
+	if err != nil {
+		return err
+	}
+	_, err = core.CheckedCommandOutput(&command, output)
+	return err
+}
+
+// memorySeedAppendDirAll is the tar crate's append_dir_all with its default
+// of following symlinks: the directory's header, then its entries.
+func memorySeedAppendDirAll(archive *tar.Writer, name, source string) error {
+	if err := archiveAppendPath(archive, source, name+"/"); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return rustIOError(err)
+	}
+	for _, entry := range entries {
+		path := pathJoin(source, entry.Name())
+		entryName := name + "/" + entry.Name()
+		info, err := os.Stat(path)
+		if err != nil {
+			return rustIOError(err)
+		}
+		if info.IsDir() {
+			if err := memorySeedAppendDirAll(archive, entryName, path); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := archiveAppendPath(archive, path, entryName); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -1656,8 +1656,22 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 				return nil, CheckpointReportOmissions{}, errors.New("project memory replica is outside the harness home")
 			}
 			if checkpointIsDir(root) {
-				if err := collectClaudeMemoryTree(harnessHome, root, &artifacts); err != nil {
+				if err := collectProjectMemoryTree(harnessHome, root, &artifacts); err != nil {
 					return nil, CheckpointReportOmissions{}, err
+				}
+			}
+			if baseline := launch.ProjectMemory.BaselineRoot; baseline != nil && *baseline != "" {
+				baseline, err := resolveHomeRelativeTargetPath(*baseline)
+				if err != nil {
+					return nil, CheckpointReportOmissions{}, err
+				}
+				if !checkpointPathStartsWith(baseline, harnessHome) {
+					return nil, CheckpointReportOmissions{}, errors.New("project memory baseline is outside the harness home")
+				}
+				if checkpointIsDir(baseline) {
+					if err := collectProjectMemoryTree(harnessHome, baseline, &artifacts); err != nil {
+						return nil, CheckpointReportOmissions{}, err
+					}
 				}
 			}
 		}
@@ -1670,6 +1684,28 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 		return checkpointPathEqual(left.RelativePath, right.RelativePath)
 	})
 	return artifacts, omittedReports, nil
+}
+
+// collectProjectMemoryTree collects a memory tree. Native archives store
+// files, so retain an empty memory root with a hidden marker. Memory
+// snapshots ignore hidden entries, including this marker.
+func collectProjectMemoryTree(home, root string, artifacts *[]core.NativeArtifact) error {
+	before := len(*artifacts)
+	if err := collectClaudeMemoryTree(home, root, artifacts); err != nil {
+		return err
+	}
+	if len(*artifacts) == before {
+		relative, ok := checkpointStripPrefix(root, home)
+		if !ok {
+			return errCheckpointPrefixNotFound
+		}
+		*artifacts = append(*artifacts, core.NativeArtifact{
+			RelativePath: core.Join(relative, ".mj-checkpoint-empty"),
+			Data:         core.NativeArtifactDataBytes([]byte{}),
+			Mode:         0o600,
+		})
+	}
+	return nil
 }
 
 // projectMemoryCheckpointLaunch: checkpoint exporters can be refreshed
@@ -1688,7 +1724,8 @@ func (l *projectMemoryCheckpointLaunch) UnmarshalJSON(data []byte) error {
 }
 
 type projectMemoryCheckpointEndpoint struct {
-	Root string `json:"root"`
+	Root         string  `json:"root"`
+	BaselineRoot *string `json:"baseline_root" serde:"default"`
 }
 
 // UnmarshalJSON requires root and accepts unknown fields, as serde does for

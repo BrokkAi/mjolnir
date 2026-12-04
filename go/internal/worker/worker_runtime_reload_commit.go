@@ -419,6 +419,22 @@ func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core
 	if err := copyReloadOverlay(filepath.Join(candidate, "profile"), home); err != nil {
 		return manifest, err
 	}
+	if runtime.GOOS != "windows" {
+		launch, err := core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json"))
+		if err != nil {
+			return manifest, err
+		}
+		startup, err := os.Getwd()
+		if err != nil {
+			return manifest, err
+		}
+		resolveRelativeHarnessHome(&launch, startup)
+		if launch.ProjectMemory != nil {
+			if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
+				return manifest, err
+			}
+		}
+	}
 	if login := manifest.SharedLogin; login != nil {
 		relative, err := reloadRelative(login.RelativeMarker)
 		if err != nil {

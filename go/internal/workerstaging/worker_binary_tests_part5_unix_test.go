@@ -80,7 +80,9 @@ func TestClosingALocalSessionRemovesItsStagedHomeAndMemoryReplica(t *testing.T) 
 		if err := StageProfile(&profile, stage); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := StageMemoryReplica(memory, targetHome, stage); err != nil {
+		seedStage := t.TempDir()
+		seed := filepath.Join(seedStage, "seed")
+		if err := StageMemorySeed(memory, seed); err != nil {
 			t.Fatal(err)
 		}
 		makeFixtureDir(t, workerRoot)
@@ -92,6 +94,10 @@ func TestClosingALocalSessionRemovesItsStagedHomeAndMemoryReplica(t *testing.T) 
 			if err := CopyProfileEntry(filepath.Join(stage, entry.Name()), filepath.Join(targetHome, entry.Name())); err != nil {
 				t.Fatal(err)
 			}
+		}
+		// Seeding happens in the worker, after profile installation.
+		if err := CopyProfileEntry(seed, memory.Root); err != nil {
+			t.Fatal(err)
 		}
 		if !isFile(filepath.Join(memory.Root, "MEMORY.md")) {
 			t.Fatalf("%v: no replica", kind)

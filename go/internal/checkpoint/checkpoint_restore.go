@@ -319,8 +319,87 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 		if _, err := restoreNativeArtifacts(&archive, payloadReader, spec, nativeState, false); err != nil {
 			return nil, err
 		}
+	} else if err := restoreProjectMemory(&archive, payloadReader, spec); err != nil {
+		return nil, err
 	}
 	return notices, nil
+}
+
+// restoreProjectMemory restores the project memory trees alone. Project
+// memory belongs to the session, including when its native harness history
+// is intentionally discarded during a cross-harness resume.
+func restoreProjectMemory(archive *VerifiedArchive, payloadReader *CheckpointPayloadReader, spec *CheckpointRestoreSpec) error {
+	roots, err := projectMemoryRoots(spec)
+	if err != nil || roots == nil {
+		return err
+	}
+	replica, baseline := roots[0], roots[1]
+	home, err := ResolveTargetPath(spec.HarnessHome)
+	if err != nil {
+		return err
+	}
+	for i := range archive.Manifest.Payloads {
+		descriptor := &archive.Manifest.Payloads[i]
+		if descriptor.Role.Kind != core.PayloadRoleNativeArtifact {
+			continue
+		}
+		relativePath := descriptor.Role.RelativePath
+		if checkpointPathStartsWith(relativePath, replica) || checkpointPathStartsWith(relativePath, baseline) {
+			if _, err := writePrivateWith(home, relativePath, descriptor.Mode, func(file *os.File) (struct{}, error) {
+				return struct{}{}, payloadReader.CopyPayload(descriptor, file)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// projectMemoryRoots is the replica and baseline the launch names, relative
+// to the harness home; nil when the relay has no launch or the launch has no
+// project memory.
+func projectMemoryRoots(spec *CheckpointRestoreSpec) (*[2]string, error) {
+	launchPath := core.Join(spec.RelayRoot, "launch.json")
+	if !checkpointExists(launchPath) {
+		return nil, nil
+	}
+	launch, err := readProjectMemoryCheckpointEndpoint(launchPath)
+	if err != nil {
+		return nil, err
+	}
+	memory := launch.ProjectMemory
+	if memory == nil {
+		return nil, nil
+	}
+	root, err := resolveHomeRelativeTargetPath(memory.Root)
+	if err != nil {
+		return nil, err
+	}
+	var baseline string
+	if memory.BaselineRoot != nil && *memory.BaselineRoot != "" {
+		if baseline, err = resolveHomeRelativeTargetPath(*memory.BaselineRoot); err != nil {
+			return nil, err
+		}
+	} else {
+		parent, ok := checkpointParent(root)
+		if !ok {
+			return nil, errors.New("project memory root has no parent")
+		}
+		baseline = core.Join(parent, ".hel-memory-baseline")
+	}
+	home, err := ResolveTargetPath(spec.HarnessHome)
+	if err != nil {
+		return nil, err
+	}
+	replicaRelative, ok := checkpointStripPrefix(root, home)
+	if !ok {
+		return nil, fmt.Errorf("project memory is outside the harness home: %w", errCheckpointPrefixNotFound)
+	}
+	baselineRelative, ok := checkpointStripPrefix(baseline, home)
+	if !ok {
+		return nil, fmt.Errorf("project memory baseline is outside the harness home: %w", errCheckpointPrefixNotFound)
+	}
+	return &[2]string{replicaRelative, baselineRelative}, nil
 }
 
 // restoreArchivedAttachments installs the archive's attachment blobs in the
@@ -690,6 +769,10 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			}
 		}
 	}
+	memoryRoots, err := projectMemoryRoots(spec)
+	if err != nil {
+		return false, err
+	}
 	changed, sqliteFamilies, err := restoreSqliteFamilies(archive, payloadReader, spec, targetCwd, missingOnly)
 	if err != nil {
 		return false, err
@@ -708,6 +791,21 @@ func restoreNativeArtifacts(archive *VerifiedArchive, payloadReader *CheckpointP
 			continue
 		}
 		copyPayload := func(file *os.File) error { return payloadReader.CopyPayload(descriptor, file) }
+		if memoryRoots != nil && (checkpointPathStartsWith(relativePath, memoryRoots[0]) ||
+			checkpointPathStartsWith(relativePath, memoryRoots[1])) {
+			if missingOnly {
+				written, err := writeMissingPrivateWith(spec.HarnessHome, relativePath, descriptor.Mode, copyPayload)
+				if err != nil {
+					return false, err
+				}
+				changed = changed || written
+			} else if _, err := writePrivateWith(spec.HarnessHome, relativePath, descriptor.Mode, func(file *os.File) (struct{}, error) {
+				return struct{}{}, copyPayload(file)
+			}); err != nil {
+				return false, err
+			}
+			continue
+		}
 		if !checkpointPathStartsWith(relativePath, core.NativeArtifactRoot) {
 			destination, err := restoredNativeRelativePath(harness, relativePath, targetCwd)
 			if err != nil {
