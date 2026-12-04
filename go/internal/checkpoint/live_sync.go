@@ -6,7 +6,9 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -31,6 +33,104 @@ type PreparedFile struct {
 	// ReadPath is the source of bytes for range reads; SQLite pages retain
 	// logical offsets.
 	ReadPath string
+}
+
+// PrepareSqliteDirect captures SQLite pages from one read transaction,
+// including committed WAL pages, by reading the database's sqlite_dbpage
+// table, and stages only the pages whose hashes differ from the known ones.
+func PrepareSqliteDirect(path string, source string, staged string, known *core.KnownFile) (PreparedFile, error) {
+	return prepareSqliteDirectWithSnapshot(path, source, staged, known, func() {})
+}
+
+// prepareSqliteDirectWithSnapshot runs snapshot once the read transaction
+// holds its snapshot, before any page is read.
+func prepareSqliteDirectWithSnapshot(path string, source string, staged string, known *core.KnownFile, snapshot func()) (PreparedFile, error) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", sqliteURI(source, "mode=ro"))
+	if err != nil {
+		return PreparedFile{}, fmt.Errorf("open SQLite database %s: %w", source, err)
+	}
+	defer db.Close()
+	// One connection holds the whole read transaction.
+	connection, err := db.Conn(ctx)
+	if err != nil {
+		return PreparedFile{}, fmt.Errorf("open SQLite database %s: %w", source, err)
+	}
+	defer connection.Close()
+	if _, err := connection.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
+		return PreparedFile{}, err
+	}
+	if _, err := connection.ExecContext(ctx, "BEGIN"); err != nil {
+		return PreparedFile{}, err
+	}
+	var pageSize, pageCount uint32
+	if err := connection.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return PreparedFile{}, err
+	}
+	if err := connection.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil {
+		return PreparedFile{}, err
+	}
+	snapshot()
+	var old []string
+	if known != nil && known.Path == path && known.SyncType == core.SyncTypeSqlitePages {
+		if state, ok := known.State.(core.KnownFileStatePages); ok && state.PageSize == pageSize {
+			old = state.PageHashes
+		}
+	}
+	output, err := os.Create(staged)
+	if err != nil {
+		return PreparedFile{}, err
+	}
+	defer output.Close()
+	if err := output.Truncate(int64(uint64(pageSize) * uint64(pageCount))); err != nil {
+		return PreparedFile{}, err
+	}
+	// modernc.org/sqlite is built with SQLITE_ENABLE_DBPAGE_VTAB, so the
+	// table Rust's build flag provides is always there.
+	rows, err := connection.QueryContext(ctx, "SELECT pgno, data FROM sqlite_dbpage WHERE schema = 'main' ORDER BY pgno")
+	if err != nil {
+		return PreparedFile{}, fmt.Errorf("sqlite_dbpage unavailable: build bundled SQLite with SQLITE_ENABLE_DBPAGE_VTAB (include -DSQLITE_ENABLE_DBPAGE_VTAB in LIBSQLITE3_FLAGS): %w", err)
+	}
+	defer rows.Close()
+	changed := []uint32{}
+	index := uint32(0)
+	for rows.Next() {
+		var pgno uint32
+		var page []byte
+		if err := rows.Scan(&pgno, &page); err != nil {
+			return PreparedFile{}, err
+		}
+		if pgno != index+1 || len(page) != int(pageSize) {
+			return PreparedFile{}, errors.New("invalid SQLite page stream")
+		}
+		sum := sha256.Sum256(page)
+		hash := core.LowerHex(sum[:])
+		if int(index) >= len(old) || old[index] != hash {
+			if _, err := output.Seek(int64(index)*int64(pageSize), io.SeekStart); err != nil {
+				return PreparedFile{}, err
+			}
+			if _, err := output.Write(page); err != nil {
+				return PreparedFile{}, err
+			}
+			changed = append(changed, index)
+		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		return PreparedFile{}, err
+	}
+	if index != pageCount {
+		return PreparedFile{}, errors.New("incomplete SQLite page stream")
+	}
+	return PreparedFile{
+		File: core.SyncFile{
+			Path:     path,
+			SyncType: core.SyncTypeSqlitePages,
+			Inode:    nil,
+			Delta:    core.SyncFileDeltaPages{PageSize: pageSize, PageCount: pageCount, Changed: changed},
+		},
+		ReadPath: staged,
+	}, nil
 }
 
 // readExact is std::io::Read::read_exact: a source that ends first is an

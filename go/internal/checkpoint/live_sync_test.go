@@ -6,6 +6,7 @@ package checkpoint
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,6 +34,70 @@ func TestLiveSyncTrimsPartialZstdFrame(t *testing.T) {
 	checkpointNoError(t, TrimCompressedAppendLog(path))
 	if got := checkpointReadFile(t, path); !bytes.Equal(got, first) {
 		t.Fatalf("trimmed to %d bytes, want the first frame of %d", len(got), len(first))
+	}
+}
+
+func TestLiveSyncSqliteDirectHoldsSnapshotDuringWalCommit(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "live.db")
+	connection := openTestDatabase(t, db)
+	defer connection.Close()
+	execTestDatabase(t, connection, "PRAGMA journal_mode=WAL")
+	execTestDatabase(t, connection, "PRAGMA wal_autocheckpoint=0")
+	execTestDatabase(t, connection, "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('before');")
+	base := filepath.Join(dir, "base")
+	first := checkpointMust(PrepareSqliteDirect("db", db, base, nil))(t)
+	firstPages, ok := first.File.Delta.(core.SyncFileDeltaPages)
+	if !ok {
+		t.Fatalf("expected pages, got %#v", first.File.Delta)
+	}
+	pageSize := firstPages.PageSize
+	baseBytes := checkpointReadFile(t, base)
+	hashes := []string{}
+	for offset := 0; offset+int(pageSize) <= len(baseBytes); offset += int(pageSize) {
+		sum := sha256.Sum256(baseBytes[offset : offset+int(pageSize)])
+		hashes = append(hashes, core.LowerHex(sum[:]))
+	}
+	known := core.KnownFile{
+		Path:     "db",
+		SyncType: core.SyncTypeSqlitePages,
+		Inode:    nil,
+		State:    core.KnownFileStatePages{PageSize: pageSize, PageHashes: hashes},
+	}
+	execTestDatabase(t, connection, "INSERT INTO t VALUES ('middle')")
+	expected := filepath.Join(dir, "expected")
+	checkpointMust(PrepareSqliteDirect("db", db, expected, nil))(t)
+	// A writer commits to the WAL after the capture holds its snapshot and
+	// before it reads a page.
+	proceed := make(chan struct{})
+	committed := make(chan error, 1)
+	writerDB, err := sql.Open("sqlite", sqliteURI(db, "_pragma=busy_timeout(5000)"))
+	checkpointNoError(t, err)
+	defer writerDB.Close()
+	go func() {
+		<-proceed
+		_, err := writerDB.Exec("INSERT INTO t VALUES ('after')")
+		committed <- err
+	}()
+	actual := filepath.Join(dir, "actual")
+	var writeErr error
+	prepared := checkpointMust(prepareSqliteDirectWithSnapshot("db", db, actual, &known, func() {
+		proceed <- struct{}{}
+		writeErr = <-committed
+	}))(t)
+	checkpointNoError(t, writeErr)
+	pages, ok := prepared.File.Delta.(core.SyncFileDeltaPages)
+	if !ok {
+		t.Fatalf("expected pages, got %#v", prepared.File.Delta)
+	}
+	checkpointNoError(t, ApplyPages(base, actual, pages.PageSize, pages.PageCount, pages.Changed))
+	if !bytes.Equal(checkpointReadFile(t, expected), checkpointReadFile(t, base)) {
+		t.Fatal("the pages captured during a WAL commit are not the pages before it")
+	}
+	var count int64
+	checkpointNoError(t, connection.QueryRow("SELECT count(*) FROM t").Scan(&count))
+	if count != 3 {
+		t.Fatalf("%d rows, want 3", count)
 	}
 }
 

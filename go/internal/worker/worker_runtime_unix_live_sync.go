@@ -129,7 +129,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 			return nil, err
 		}
 		for _, item := range selected {
-			if err := prepared.addArtifact(&files, known, item.Artifact, item.SyncType); err != nil {
+			if err := prepared.addArtifact(&files, known, item.Artifact, item.SyncType, item.Derived); err != nil {
 				return nil, err
 			}
 		}
@@ -139,7 +139,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 				return nil, err
 			}
 			if found {
-				if err := prepared.addArtifact(&files, known, goal, core.SyncTypeWholeFile); err != nil {
+				if err := prepared.addArtifact(&files, known, goal, core.SyncTypeWholeFile, true); err != nil {
 					return nil, err
 				}
 			}
@@ -156,7 +156,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 		}
 		path := core.LiveSyncNativePrefix + text
 		if _, present := prepared.paths[path]; !present {
-			if err := prepared.addArtifact(&files, known, artifact, core.SyncTypeWholeFile); err != nil {
+			if err := prepared.addArtifact(&files, known, artifact, core.SyncTypeWholeFile, true); err != nil {
 				return nil, err
 			}
 		}
@@ -197,7 +197,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 	}, nil
 }
 
-func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFile, artifact core.NativeArtifact, syncType core.SyncType) error {
+func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFile, artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
 	text, err := core.ArchivePathText(artifact.RelativePath)
 	if err != nil {
 		return err
@@ -215,7 +215,32 @@ func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFil
 	default:
 		return errors.New("native artifact has no data")
 	}
+	if syncType == core.SyncTypeSqlitePages && !derived {
+		// A database the sync does not transform is read straight from its
+		// source, in one read transaction.
+		if _, present := p.paths[path]; present {
+			return fmt.Errorf("duplicate live sync path %s", path)
+		}
+		staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
+		file, err := checkpoint.PrepareSqliteDirect(path, source, staged, knownFor(known, path))
+		if err != nil {
+			return err
+		}
+		p.paths[path] = file.ReadPath
+		*files = append(*files, file.File)
+		return nil
+	}
 	return p.addFile(files, known, path, source, syncType)
+}
+
+// knownFor is the known file at path, if the mirror holds one.
+func knownFor(known []core.KnownFile, path string) *core.KnownFile {
+	for index := range known {
+		if known[index].Path == path {
+			return &known[index]
+		}
+	}
+	return nil
 }
 
 func (p *preparedSync) addFile(files *[]core.SyncFile, known []core.KnownFile, path string, source string, syncType core.SyncType) error {
@@ -223,14 +248,7 @@ func (p *preparedSync) addFile(files *[]core.SyncFile, known []core.KnownFile, p
 		return fmt.Errorf("duplicate live sync path %s", path)
 	}
 	staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
-	var knownFile *core.KnownFile
-	for index := range known {
-		if known[index].Path == path {
-			knownFile = &known[index]
-			break
-		}
-	}
-	file, err := checkpoint.PrepareFile(path, source, staged, syncType, knownFile)
+	file, err := checkpoint.PrepareFile(path, source, staged, syncType, knownFor(known, path))
 	if err != nil {
 		return err
 	}
