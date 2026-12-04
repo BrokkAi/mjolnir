@@ -1570,8 +1570,8 @@ func archiveFileHeader(name string, method uint16, mode fs.FileMode) *zip.FileHe
 // the limit, how many payloads it lists, and the directory most of them sit
 // in, which is where the files that made it too large come from.
 func manifestTooLargeMessage(manifestBytes uint64, payloads []core.PayloadDescriptor) string {
-	message := fmt.Sprintf("the recovery copy lists %d files, so its manifest (%s) exceeds the %s limit",
-		len(payloads), core.FormatResourceBytes(manifestBytes), core.FormatResourceBytes(maxManifestBytes))
+	message := fmt.Sprintf("the recovery copy lists %d files, so its manifest (%d bytes) "+
+		"exceeds the %d-byte limit", len(payloads), manifestBytes, maxManifestBytes)
 	// Archive paths are `/`-separated. The deepest directory holding at least
 	// half of the payloads names the source without listing every subfolder.
 	counts := map[string]int{}
