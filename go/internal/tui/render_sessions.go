@@ -1252,6 +1252,25 @@ func offsetShowingSelected(offset int, selected int, content int, heights []int,
 	return offset
 }
 
+// visibleSessionRowsEnd is the end of the longest contiguous set of complete
+// session rows that fits in the viewport. Heights include each table row's
+// bottom margin.
+func visibleSessionRowsEnd(layout *SessionsLayout, minimized bool, offset int, viewport int) int {
+	heights := layout.heights(minimized)
+	end, used := offset, 0
+	for end < len(heights) {
+		remaining := max(viewport-used, 0)
+		contentHeight := layout.presentation(end, minimized).height()
+		if contentHeight > remaining {
+			break
+		}
+		// The next row must also account for the separator beneath this one.
+		used += heights[end]
+		end++
+	}
+	return end
+}
+
 // fullTitlePrefix is the pane name the title carries when there is room for
 // it beside a label.
 const fullTitlePrefix = " Sessions · "
@@ -1541,11 +1560,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			offset = offsetShowingSelected(offset, selected, contentHeight, rowHeights, viewport)
 		}
 	}
-	end, used := offset, 0
-	for end < len(rowHeights) && used < viewport {
-		used += rowHeights[end]
-		end++
-	}
+	end := visibleSessionRowsEnd(layout, minimized, offset, viewport)
 	options := sessionRowsRenderOptionsDashboard
 	if minimized {
 		options = sessionRowsRenderOptionsMinimized
@@ -1566,7 +1581,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	state := TableState{}.WithSelected(tableSelected)
 	table.RenderStateful(rowsArea, frame.Buffer(), &state)
-	if len(drawn) == 0 && rowsArea.Dy() > 0 {
+	if len(drawn) == 0 && len(rowHeights) == 0 && rowsArea.Dy() > 0 {
 		var lines []chat.Line
 		switch {
 		case dashboard.sessionsText.Get().isPending():
@@ -1586,14 +1601,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	dashboard.sessionsScroll = offset
 
 	rowY := rowsArea.Min.Y
-	visible := 0
 	var rendered SessionRowsRendered
 	for i := range drawn {
 		row := &drawn[i]
-		if rowY >= rowsArea.Max.Y {
-			break
-		}
-		visible++
 		headingRows := 0
 		if row.heading != nil {
 			headingRows = 1
@@ -1607,12 +1617,12 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			height := max(row.contentHeight()-headingRows, 0)
 			rendered.sessionRowAreas = append(rendered.sessionRowAreas, client.DaemonPair[int, uv.Rectangle]{
 				First:  *row.session,
-				Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), min(height, max(rowsArea.Max.Y-sessionY, 0))),
+				Second: uv.Rect(rowsArea.Min.X, sessionY, rowsArea.Dx(), height),
 			})
 		}
 		rowY += row.contentHeight() + row.spacing
 	}
-	renderSessionScrollbar(frame, area, len(rowHeights), offset, visible)
+	renderSessionScrollbar(frame, area, len(rowHeights), offset, len(drawn))
 	return rendered
 }
 

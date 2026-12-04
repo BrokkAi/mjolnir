@@ -242,7 +242,7 @@ func signIn(ctx context.Context, kind core.HarnessKind, home string, command str
 		method = *selected
 	}
 	if kind == core.HarnessKindCodex && !hasDesktopSession(environment) &&
-		quotaASCIILower(method.id) == "chat-gpt" && !apiKeyPresent(environment) {
+		core.ASCIILowercase(method.id) == "chat-gpt" && !apiKeyPresent(environment) {
 		session.shutdown()
 		return acpLoginOutcomeDeviceAuth{}, nil
 	}
@@ -470,7 +470,7 @@ func available(methods []authMethod) string {
 }
 
 func looksInteractive(id string) bool {
-	id = quotaASCIILower(id)
+	id = core.ASCIILowercase(id)
 	for _, needle := range []string{"login", "chat-gpt", "chatgpt", "oauth", "browser"} {
 		if strings.Contains(id, needle) {
 			return true
@@ -496,7 +496,7 @@ func hasDesktopSession(environment map[string]string) bool {
 // when it cannot reach a browser; its message is the only signal it gives
 // (agy 1.5.8).
 func isHeadlessBrowserError(err error) bool {
-	return strings.Contains(quotaASCIILower(err.Error()), "no browser is available")
+	return strings.Contains(core.ASCIILowercase(err.Error()), "no browser is available")
 }
 
 func apiKeyPresent(environment map[string]string) bool {

@@ -283,37 +283,13 @@ func (r *DurableRelay) preparePendingAssessment() error {
 		background = append(background, core.BackgroundEvidence{
 			Command:     core.ToolTitle(command.Command),
 			ID:          command.ID,
-			StartedSAgo: uint64(max(verdictSaturatingSubI64(now, command.StartedAtMs), 0)) / 1000,
+			StartedSAgo: uint64(max(core.SaturatingSubInt64(now, command.StartedAtMs), 0)) / 1000,
 		})
 	}
 	evidence.Background = background
 	evidence.Authorization = r.snapshot.AuthorizationContext()
 	a.Evidence = &evidence
 	return r.storeAssessment(a)
-}
-
-// verdictSaturatingSubI64 is Rust's i64::saturating_sub.
-func verdictSaturatingSubI64(a, b int64) int64 {
-	difference := a - b
-	if (b > 0 && difference > a) || (b < 0 && difference < a) {
-		if b > 0 {
-			return math.MinInt64
-		}
-		return math.MaxInt64
-	}
-	return difference
-}
-
-// verdictSaturatingAddI64 is Rust's i64::saturating_add.
-func verdictSaturatingAddI64(a, b int64) int64 {
-	sum := a + b
-	if (b > 0 && sum < a) || (b < 0 && sum > a) {
-		if b > 0 {
-			return math.MaxInt64
-		}
-		return math.MinInt64
-	}
-	return sum
 }
 
 // verdictGlideAnswers is serde_json::to_value of the typed probabilities: the
@@ -600,7 +576,7 @@ func (r *DurableRelay) failTurnAssessment(ordinal uint64, reason string) error {
 		a.Failures++
 	}
 	backoff := min(int64(60_000)*(int64(1)<<min(max(a.Failures, 1)-1, 3)), 300_000)
-	retryAt := verdictSaturatingAddI64(core.EpochMillis(), backoff)
+	retryAt := core.SaturatingAddInt64(core.EpochMillis(), backoff)
 	a.RetryAtMs = &retryAt
 	a.Reason = reason
 	r.repliedVerdict.lastGeneration = nil

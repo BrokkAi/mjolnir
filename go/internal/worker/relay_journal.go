@@ -246,7 +246,7 @@ func openRelayJournal(
 			continue
 		}
 		boundary := recoveredOrdinal
-		boundaryVerified := span.fileFirstOrdinal == journalSaturatingAddU64(boundary, 1)
+		boundaryVerified := span.fileFirstOrdinal == core.SaturatingAddUint64(boundary, 1)
 		_, err := visitRelayJournalFile(span.path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
 			if event.Ordinal < boundary {
 				return false, nil
@@ -373,13 +373,6 @@ func relayJournalCandidateOrder(a, b *RelayJournalSpan, active string) int {
 		return 0
 	}
 	return cmp.Or(cmp.Compare(a.fileLastOrdinal, b.fileLastOrdinal), cmp.Compare(isActive(a), isActive(b)))
-}
-
-func journalSaturatingAddU64(a, b uint64) uint64 {
-	if a > math.MaxUint64-b {
-		return math.MaxUint64
-	}
-	return a + b
 }
 
 func sealActiveRelaySegment(journal string, metadata *RelayJournalSpan) error {

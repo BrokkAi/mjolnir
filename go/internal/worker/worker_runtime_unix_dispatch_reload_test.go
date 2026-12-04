@@ -132,6 +132,93 @@ func stagedReloadLiveBytes(t *testing.T, root string) [][]byte {
 	return live
 }
 
+func TestReloadAndMemoryRequestsShareTheReplicaPermit(t *testing.T) {
+	root := t.TempDir()
+	_, launch, store := stagedReloadSetup(t, root)
+	memory := core.ProjectMemoryLaunchConfig{
+		ProjectKey:   "test",
+		Root:         filepath.Join(root, "home/projects/replica/memory"),
+		BaselineRoot: filepath.Join(root, "home/projects/replica/.hel-memory-baseline"),
+	}
+	if err := os.MkdirAll(memory.Root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memory.Root, "note.md"), []byte("retained"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	launchMemory := memory
+	launch.ProjectMemory = &launchMemory
+	stagedReloadStage(t, root, launch, store)
+	pending := core.PendingInPlaceReload{
+		OperationID:     "move",
+		ExpectedStoreID: store,
+		CandidateID:     "candidate",
+	}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	// Queue reload first, then a relay request while the baseline is absent.
+	// The request must resolve its endpoint only after reload publishes it.
+	endpoint := newProjectMemoryEndpoint(nil)
+	if err := endpoint.io.acquire(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	nextMemory := memory
+	reload := core.SpawnBlocking(func() error {
+		return applyReloadWithProjectMemory(context.Background(), endpoint, root, pending, &nextMemory)
+	})
+	<-endpoint.reloadIoRequested
+	requestEndpoint := endpoint
+	response := core.SpawnBlocking(func() *core.RelayResponseEnvelope {
+		head := core.ProjectMemorySnapshot{}
+		return projectMemoryResponse(context.Background(), stagedReloadRequest(core.RelayRequestProjectMemoryTransfer{
+			Action: core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: nil, HeadVersion: head.Version()},
+		}), &requestEndpoint, &connectionProjectMemoryTransfer{}, "session-1", &core.ToolsInFlight{})
+	})
+	<-endpoint.ioRequested
+	if _, err := os.Stat(memory.BaselineRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the baseline exists before the reload: %v", err)
+	}
+	select {
+	case <-reload.Done():
+		t.Fatal("the reload finished without the permit")
+	default:
+	}
+	select {
+	case <-response.Done():
+		t.Fatal("the request finished without the permit")
+	default:
+	}
+	endpoint.io.release()
+	applied, err := reload.Join(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied != nil {
+		t.Fatal(applied)
+	}
+	answered, err := response.Join(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answered == nil {
+		t.Fatal("no response")
+	}
+	if _, ok := answered.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("%#v", answered)
+	}
+	if _, err := os.Stat(filepath.Join(memory.BaselineRoot, "note.md")); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := os.ReadFile(filepath.Join(memory.Root, "note.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(retained) != "retained" {
+		t.Fatalf("%q", retained)
+	}
+}
+
 func TestReloadCommitWalRenameIsPostcommitEvenWhenRelayPersistenceFails(t *testing.T) {
 	root := t.TempDir()
 	relay, launch, store := stagedReloadSetup(t, root)

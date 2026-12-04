@@ -118,7 +118,7 @@ func (k KeyCombo) String() string { return FormatKeyCombo(k) }
 
 func parseModifierToken(token string) (Modifiers, bool) {
 	var modifiers Modifiers
-	switch configASCIILower(token) {
+	switch ASCIILowercase(token) {
 	case "ctrl", "control":
 		modifiers.Ctrl = true
 	case "alt", "option", "meta":
@@ -134,7 +134,7 @@ func parseModifierToken(token string) (Modifiers, bool) {
 }
 
 func parseKeyName(token string) (KeyName, bool) {
-	lower := configASCIILower(token)
+	lower := ASCIILowercase(token)
 	switch lower {
 	case "space":
 		return KeyNameChar{' '}, true
@@ -208,17 +208,6 @@ func parseKeyName(token string) (KeyName, bool) {
 		return nil, false
 	}
 	return KeyNameF{uint8(value)}, true
-}
-
-// configASCIILower is Rust's str::to_ascii_lowercase: only ASCII letters
-// change case.
-func configASCIILower(text string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, text)
 }
 
 // ParseKeyCombo parses one key combination, such as `ctrl+b`, `shift+tab`,

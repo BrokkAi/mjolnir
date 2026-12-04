@@ -128,7 +128,20 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
 		"sh",
 		"-c",
-		`umask 077; rm -rf -- "$1"; mkdir -p -- "$1"; exec tar -xf - -C "$1"`,
+		`set -e
+umask 077
+case "$1" in
+    */*) parent=${1%/*}; [ -n "$parent" ] || parent=/ ;;
+    *) parent=. ;;
+esac
+mkdir -p -- "$parent"
+tmp=$(mktemp -d "${parent}/.memory-seed-stage.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+tar -xf - -C "$tmp"
+rm -rf -- "$1"
+mv -- "$tmp" "$1"
+trap - EXIT HUP INT TERM`,
 		"mj-memory-seed",
 		destination,
 	}, "install project memory seed")

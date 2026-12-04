@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -435,24 +434,16 @@ func DirectorySize(path string) (uint64, error) {
 			return 0, importIOError(err)
 		}
 		if metadata.Mode().IsRegular() {
-			size = importSaturatingAdd(size, uint64(metadata.Size()))
+			size = core.SaturatingAddUint64(size, uint64(metadata.Size()))
 		} else if metadata.IsDir() {
 			nested, err := DirectorySize(entryPath)
 			if err != nil {
 				return 0, err
 			}
-			size = importSaturatingAdd(size, nested)
+			size = core.SaturatingAddUint64(size, nested)
 		}
 	}
 	return size, nil
-}
-
-// importSaturatingAdd is Rust's `u64::saturating_add`.
-func importSaturatingAdd(a, b uint64) uint64 {
-	if a > math.MaxUint64-b {
-		return math.MaxUint64
-	}
-	return a + b
 }
 
 func claudeCandidates(home string) ([]fileScanCandidate, error) {

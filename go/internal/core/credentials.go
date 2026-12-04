@@ -847,7 +847,7 @@ func containsASCIIIdentifier(text, identifier string) bool {
 }
 
 func containsAuthFailureSignature(text string) bool {
-	normalized := credentialsASCIILower(text)
+	normalized := ASCIILowercase(text)
 	for _, phrase := range authFailurePhrases {
 		if strings.Contains(normalized, phrase) {
 			return true
@@ -2050,21 +2050,9 @@ func credentialCheckedMillis(seconds int64) (int64, bool) {
 	return seconds * 1000, true
 }
 
-// credentialsASCIILower lowers ASCII letters only, as Rust's
-// to_ascii_lowercase does.
-func credentialsASCIILower(text string) string {
-	lowered := []byte(text)
-	for index, b := range lowered {
-		if b >= 'A' && b <= 'Z' {
-			lowered[index] = b + ('a' - 'A')
-		}
-	}
-	return string(lowered)
-}
-
 // credentialsASCIIEqualFold is Rust's eq_ignore_ascii_case.
 func credentialsASCIIEqualFold(left, right string) bool {
-	return len(left) == len(right) && credentialsASCIILower(left) == credentialsASCIILower(right)
+	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
 func credentialsCloneString(value *string) *string {

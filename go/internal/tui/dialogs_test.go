@@ -1432,8 +1432,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		}
 		return row
 	}
-	if !(locate("$0 ") < locate("Total ")) || !(locate("Total ") < locate("Provider Pace")) ||
-		!(locate("Provider Pace") < locate("Write release notes")) {
+	if !(locate("$0 ") < locate("Total ")) || !(locate("Total ") < locate("Weekly Pace")) ||
+		!(locate("Weekly Pace") < locate("Write release notes")) {
 		t.Fatalf("layout order:\n%s", strings.Join(screen, "\n"))
 	}
 	hasLine := func(screen []string, text string) bool {
@@ -1447,9 +1447,9 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			usage.HandleMouse(mouseAt(kind, position))
 		}
 	}
-	headerY := locate("▾ Provider Pace")
+	headerY := locate("▾ Weekly Pace")
 	pressAt(uv.Pos(slices.Index([]rune(screen[headerY]), '▾'), headerY))
-	if collapsed := drawn(usage, 120, 36); !hasLine(collapsed, "▸ Provider Pace · Over 100%: OpenAI 140%") {
+	if collapsed := drawn(usage, 120, 36); !hasLine(collapsed, "▸ Weekly Pace · Forecast: OpenAI over pace, Anthropic slack · ~53% unused") {
 		t.Fatalf("provider pace did not collapse:\n%s", strings.Join(collapsed, "\n"))
 	}
 	usage.HandleKey(key(tea.KeyRight))
@@ -2453,9 +2453,9 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 		return index
 	}
 	blank := func(line string) bool { return strings.Trim(line, " │") == "" }
-	totalY, paceRowY, sessionsY := row("Total "), row("Provider Pace"), row("No sessions match")
+	totalY, paceRowY, sessionsY := row("Total "), row("Weekly Pace"), row("No sessions match")
 	if paceRowY != totalY+2 {
-		t.Fatalf("Provider Pace at %d, Total at %d", paceRowY, totalY)
+		t.Fatalf("Weekly Pace at %d, Total at %d", paceRowY, totalY)
 	}
 	if !blank(screen[paceRowY-1]) || !blank(screen[sessionsY-1]) {
 		t.Fatalf("no section gaps:\n%s", strings.Join(screen, "\n"))
@@ -2464,15 +2464,15 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	noPaceReport.QuotaUsage[0].ConsumedBasisPoints = u64(0)
 	usage.ApplySessionUsageResult(first, noPaceReport, nil)
 	screen = drawn(usage, 120, 36)
-	paceY := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, "▾ Provider Pace") })
+	paceY := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, "▾ Weekly Pace") })
 	if paceY < 0 {
-		t.Fatalf("no Provider Pace heading:\n%s", strings.Join(screen, "\n"))
+		t.Fatalf("no Weekly Pace heading:\n%s", strings.Join(screen, "\n"))
 	}
 	paceX := slices.Index([]rune(screen[paceY]), '▾')
 	for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
 		usage.HandleMouse(mouseAt(kind, uv.Pos(paceX, paceY)))
 	}
-	if collapsed := drawn(usage, 120, 36); !contains(collapsed, "No providers over 100%") {
+	if collapsed := drawn(usage, 120, 36); !contains(collapsed, "▸ Weekly Pace · Forecast: OpenAI idle") {
 		t.Fatalf("provider pace did not collapse:\n%s", strings.Join(collapsed, "\n"))
 	}
 	usage.HandleKey(key(tea.KeyRight))

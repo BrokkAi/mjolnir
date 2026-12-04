@@ -1,0 +1,14 @@
+{
+  "name": "mjolnir-managed-dsh",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@brokkai/dsh-acp": "0.8.2"
+  },
+  "allowScripts": {
+    "@deepseek-ai/dsh-subprocess-local@0.2.2-rc.5": true,
+    "koffi@3.1.1": false,
+    "node-pty@1.2.0-beta.15": false,
+    "protobufjs@7.6.6": false
+  }
+}

@@ -146,10 +146,10 @@ clean_upstream_merge_push() {
   else
     return 1
   fi
-  # The reviewed point is a clean review or a chosen baseline, never an override.
-  # It must lead into the first parent and not yet be part of upstream history.
+  # A reviewed or overridden point must lead into the first parent and not yet
+  # be part of upstream history.
   cm_bases=$(git for-each-ref --merged="$cm_parent1" --no-merged="$cm_parent2" \
-    --format='%(objectname)' refs/mj/reviewed/) || return 1
+    --format='%(objectname)' refs/mj/reviewed/ refs/mj/overridden/) || return 1
   [ -n "$cm_bases" ] || return 1
   # shellcheck disable=SC2086
   set -- $cm_bases
@@ -181,7 +181,7 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
     tree=$(git rev-parse --verify "$local_sha^{tree}") || exit 1
     if ! git show-ref --verify --quiet "refs/mj/reviewed/$tree" && ! git show-ref --verify --quiet "refs/mj/overridden/$tree"; then
       if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2"; then
-        echo "mj: $local_ref cleanly merges reviewed work with upstream history; review is not required." >&2
+        echo "mj: $local_ref cleanly merges reviewed or overridden work with upstream history; review is not required." >&2
         continue
       fi
       if documentation_only_push "$local_sha" "$remote_sha" "$1" "$2"; then

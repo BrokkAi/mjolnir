@@ -221,7 +221,7 @@ func (g GithubAppConfig) validatePermissionsAndInstallations() error {
 		if !ValidGithubOwnerLogin(owner) {
 			return fmt.Errorf("[github.app.installations] key %s is not a valid GitHub owner login", debugString(owner))
 		}
-		folded := configASCIILower(owner)
+		folded := ASCIILowercase(owner)
 		if owners[folded] {
 			return fmt.Errorf("[github.app.installations] owner %s is configured more than once with different letter casing",
 				debugString(owner))

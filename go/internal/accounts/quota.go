@@ -1599,11 +1599,11 @@ func kimiLimitLabel(item any, index int) string {
 		seconds := *duration
 		switch unit {
 		case "TIME_UNIT_MINUTE", "MINUTE", "MINUTES":
-			seconds = quotaSaturatingMulInt64(seconds, 60)
+			seconds = core.SaturatingMulInt64(seconds, 60)
 		case "TIME_UNIT_HOUR", "HOUR", "HOURS":
-			seconds = quotaSaturatingMulInt64(seconds, 3_600)
+			seconds = core.SaturatingMulInt64(seconds, 3_600)
 		case "TIME_UNIT_DAY", "DAY", "DAYS":
-			seconds = quotaSaturatingMulInt64(seconds, 86_400)
+			seconds = core.SaturatingMulInt64(seconds, 86_400)
 		}
 		switch seconds {
 		case 18_000:
@@ -1693,7 +1693,7 @@ func parseKimiRatioWindow(value any, label string) *client.QuotaWindow {
 }
 
 func canonicalKimiLabel(label string) string {
-	lowercase := quotaASCIILower(label)
+	lowercase := core.ASCIILowercase(label)
 	switch {
 	case strings.Contains(lowercase, "5h") || strings.Contains(lowercase, "5-hour") || strings.Contains(lowercase, "5 hour"):
 		return "5H"
@@ -1903,7 +1903,7 @@ func NormalizeResetAt(value string, now time.Time) (time.Time, bool) {
 		var year int
 		var month time.Month
 		var day int
-		switch quotaASCIILower(date) {
+		switch core.ASCIILowercase(date) {
 		case "today":
 			year, month, day = now.Date()
 		case "tomorrow":
@@ -2022,7 +2022,7 @@ func quotaParseClock(value string) (int, int, bool) {
 			return -1
 		}
 		return r
-	}, quotaASCIILower(value))
+	}, core.ASCIILowercase(value))
 	for _, suffix := range []string{"am", "pm"} {
 		if hour, ok := strings.CutSuffix(value, suffix); ok {
 			if !strings.Contains(hour, ":") {
@@ -2089,7 +2089,7 @@ func quotaParseClock(value string) (int, int, bool) {
 // quotaParseMonthDay reads `Aug 14` or `August 14` (chrono's `%b %e` with
 // year appended), case-insensitively; false for a date that does not exist.
 func quotaParseMonthDay(text string, year int) (int, time.Month, int, bool) {
-	lower := quotaASCIILower(text)
+	lower := core.ASCIILowercase(text)
 	for month := time.January; month <= time.December; month++ {
 		long := strings.ToLower(month.String())
 		rest, ok := strings.CutPrefix(lower, long)
@@ -2130,17 +2130,6 @@ func quotaLocalFixedNow() time.Time {
 	return now.In(time.FixedZone("", offset))
 }
 
-// quotaASCIILower is Rust's str::to_ascii_lowercase: only ASCII letters
-// change.
-func quotaASCIILower(text string) string {
-	return strings.Map(func(r rune) rune {
-		if 'A' <= r && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, text)
-}
-
 // quotaASCIIUpper is Rust's str::to_ascii_uppercase.
 func quotaASCIIUpper(text string) string {
 	return strings.Map(func(r rune) rune {
@@ -2157,21 +2146,6 @@ func quotaSaturatingSubUint64(a, b uint64) uint64 {
 		return 0
 	}
 	return a - b
-}
-
-// quotaSaturatingMulInt64 is Rust's i64::saturating_mul.
-func quotaSaturatingMulInt64(a, b int64) int64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	product := a * b
-	if product/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
-		if (a < 0) != (b < 0) {
-			return math.MinInt64
-		}
-		return math.MaxInt64
-	}
-	return product
 }
 
 // quotaF64ToInt64 is Rust's `f64 as i64`: saturating, NaN as zero.
@@ -2206,7 +2180,7 @@ func quotaParseF64(text string) (float64, bool) {
 	if strings.HasPrefix(body, "+") || strings.HasPrefix(body, "-") {
 		body = body[1:]
 	}
-	if strings.ContainsRune(body, '_') || strings.HasPrefix(quotaASCIILower(body), "0x") {
+	if strings.ContainsRune(body, '_') || strings.HasPrefix(core.ASCIILowercase(body), "0x") {
 		return 0, false
 	}
 	value, err := strconv.ParseFloat(text, 64)

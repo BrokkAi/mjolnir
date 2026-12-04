@@ -83,15 +83,7 @@ func (e *hostEntry) view(host string) core.TargetStorageView {
 }
 
 func (e *hostEntry) superseded(at uint64) bool {
-	return e.sampledAt != nil && *e.sampledAt >= saturatingAdd(at, noSpaceHoldSeconds)
-}
-
-// saturatingAdd is Rust's u64::saturating_add.
-func saturatingAdd(a, b uint64) uint64 {
-	if sum := a + b; sum >= a {
-		return sum
-	}
-	return ^uint64(0)
+	return e.sampledAt != nil && *e.sampledAt >= core.SaturatingAddUint64(at, noSpaceHoldSeconds)
 }
 
 type board struct {
@@ -201,7 +193,7 @@ func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
 			entry.filesystems = storageCloneFilesystems(sample.Filesystems)
 			at := sampledAt
 			entry.sampledAt = &at
-			hold := func(at uint64) bool { return sampledAt < saturatingAdd(at, noSpaceHoldSeconds) }
+			hold := func(at uint64) bool { return sampledAt < core.SaturatingAddUint64(at, noSpaceHoldSeconds) }
 			for mount, failure := range entry.noSpace {
 				if !hold(failure.at) {
 					delete(entry.noSpace, mount)
