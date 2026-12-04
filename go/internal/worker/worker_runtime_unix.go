@@ -1248,7 +1248,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
 	if config.ProjectMemory != nil {
-		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID, root); err != nil {
+		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID); err != nil {
 			return err
 		}
 	}
