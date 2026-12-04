@@ -83,6 +83,10 @@ type SessionFacts struct {
 	inputs *[7]uint64
 	// own is served attention with this terminal's unread receipt applied.
 	own map[string]AttentionLevel
+	// activity is each session's last activity, from its detail. Like own,
+	// it is replaced at each derivation and never edited, so a build can
+	// read it.
+	activity map[string]uint64
 	// listedIDs are live records, and records an operation keeps on screen,
 	// by id.
 	listedIDs []string
@@ -109,7 +113,7 @@ func deriveSessionFacts(dashboard *DashboardState, inputs [7]uint64) SessionFact
 			listed[id] = struct{}{}
 		}
 	}
-	for id := range *dashboard.sessionOperations.Get() {
+	for id := range dashboard.sessionOperations.Get().Keys() {
 		listed[id] = struct{}{}
 	}
 	var listedIDs []string
@@ -118,7 +122,19 @@ func deriveSessionFacts(dashboard *DashboardState, inputs [7]uint64) SessionFact
 			listedIDs = append(listedIDs, id)
 		}
 	}
-	return SessionFacts{inputs: &inputs, own: own, listedIDs: listedIDs}
+	activity := map[string]uint64{}
+	for id, detail := range *dashboard.sessionDetails.Get() {
+		if detail != nil && detail.lastActivityAtMs != nil {
+			activity[id] = *detail.lastActivityAtMs
+		}
+	}
+	return SessionFacts{inputs: &inputs, own: own, activity: activity, listedIDs: listedIDs}
+}
+
+// resumeFacts are the attention levels and last activity a resume build
+// reads. The maps are shared with the facts and must not be edited.
+func (f *SessionFacts) resumeFacts() (map[string]AttentionLevel, map[string]uint64) {
+	return f.own, f.activity
 }
 
 func (f *SessionFacts) attentionLevel(sessionID string) AttentionLevel {

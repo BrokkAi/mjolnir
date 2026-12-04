@@ -2350,7 +2350,7 @@ func TestMovePanelElapsedCountsTheOperationAcrossStageChanges(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	now := renderNowSeconds()
 	dashboard.BeginSessionOperationAt("session-1", SessionOperationKindMoving, nil, now-125)
-	insertActiveStage((*dashboard.sessionOperations.Mut())["session-1"], core.ProvisionStageRestoring, now)
+	insertActiveStage(dashboard.sessionOperations.Mut().GetMut("session-1"), core.ProvisionStageRestoring, now)
 	terminal := newRenderTerminal(160, 40)
 	terminal.draw(func(frame *chat.Frame) { renderRender(frame, dashboard) })
 	text := strings.Join(bufferLines(terminal.buffer), "\n")

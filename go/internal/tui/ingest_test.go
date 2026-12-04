@@ -133,7 +133,7 @@ func TestResumeIsProjectedIntoActiveWhileBackgroundWorkRuns(t *testing.T) {
 	if got := len(dashboard.orderedSessions()); got != 1 {
 		t.Fatalf("ordered sessions = %d, want 1", got)
 	}
-	if kind := (*dashboard.sessionOperations.Get())["session-1"].kind; kind != SessionOperationKindResuming {
+	if kind := dashboard.sessionOperations.Get().Index("session-1").kind; kind != SessionOperationKindResuming {
 		t.Fatalf("operation = %v, want resuming", kind)
 	}
 }

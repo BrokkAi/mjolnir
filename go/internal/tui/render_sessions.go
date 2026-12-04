@@ -276,7 +276,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				frame := chat.CompactFrame(config.Spinner, animationMs)
 				spinner = &frame
 			}
-			operation := (*dashboard.sessionOperations.Get())[session.ID]
+			operation := dashboard.sessionOperations.Get().GetShared(session.ID)
 			target := ""
 			if index < len(targets) {
 				target = targets[index]
@@ -1026,7 +1026,7 @@ func sessionDisplayTargets(dashboard *DashboardState, sessions []*core.SessionRe
 		keys[i] = projectTarget{
 			project: projects[i],
 			target: sessionTargetLabel(dashboard.state.Get(), sessions[i],
-				(*dashboard.sessionOperations.Get())[sessions[i].ID], dashboard.config.Get()),
+				dashboard.sessionOperations.Get().GetShared(sessions[i].ID), dashboard.config.Get()),
 		}
 	}
 	counts := map[projectTarget]int{}

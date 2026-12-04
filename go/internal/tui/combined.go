@@ -1533,7 +1533,7 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 	if session == nil {
 		return
 	}
-	operation := (*dashboard.sessionOperations.Get())[sessionID]
+	operation := dashboard.sessionOperations.Get().GetShared(sessionID)
 	stages := "waiting"
 	if operation != nil && len(operation.activeStages) > 0 {
 		labels := make([]string, 0, len(operation.activeStages))
