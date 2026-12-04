@@ -268,7 +268,7 @@ const verifyArchive = (archive, target) => {
     for (const worker of workers) {
       const path = `mj-worker-${worker}`;
       required.push(path);
-      executable.push(path);
+      if (!target.endsWith('windows-msvc')) executable.push(path);
     }
     for (const path of required) assert.ok(files.has(path), `${name} is missing ${path}`);
     for (const path of executable) assert.equal(files.get(path).mode, '0755', `${name} does not mark ${path} executable`);

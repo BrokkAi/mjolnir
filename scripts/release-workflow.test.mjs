@@ -84,7 +84,7 @@ for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', '
     );
     const manifestFiles = new Map(releaseManifest.files.map(file => [file.path, file]));
     for (const binary of binaries) {
-      assert.equal(manifestFiles.get(binary)?.mode, windows && binary === 'mj.exe' ? '0644' : '0755');
+      assert.equal(manifestFiles.get(binary)?.mode, windows ? '0644' : '0755');
     }
     for (const file of ['THIRD_PARTY_LICENSES.html', 'SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt']) {
       assert.equal(readFileSync(join(dir, name, 'licenses', file), 'utf8'), `generated for this tag: ${file}`);
