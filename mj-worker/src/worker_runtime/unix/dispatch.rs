@@ -358,7 +358,7 @@ fn run_relay_coordinator(
         }
         recover_authentication(&relay).await?;
         dispatch_pending_async(
-            false,
+            None,
             &events,
             &relay,
             &commands,
@@ -421,7 +421,7 @@ fn run_relay_coordinator(
                 }
                 recover_authentication(&relay).await?;
                 dispatch_pending_async(
-                    false,
+                    None,
                     &events,
                     &relay,
                     &commands,
@@ -563,7 +563,7 @@ fn run_relay_coordinator(
                     if startup.as_ref().and_then(|startup| startup.deadline)
                         .is_none_or(|deadline| tokio::time::Instant::now() < deadline) {
                         recover_authentication(&relay).await?;
-                        dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                        dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                         continue;
                     }
                     let cause = format!("the harness made no session startup progress for {}s; use Restart agent to retry in the existing environment", mj_core::relay::NATIVE_SESSION_STARTUP_TIMEOUT.as_secs());
@@ -599,7 +599,11 @@ fn run_relay_coordinator(
                     } else {
                         // A wake only says durable work may now be available.
                         // Runtime events already in the channel always belong
-                        // before any newly admitted checkpoint cut.
+                        // before any newly admitted checkpoint cut. Sample the
+                        // relay ordinal before taking the queued event count so
+                        // a later BeginCheckpoint submitted after newer events
+                        // arrive cannot reuse this wake's drained prefix.
+                        let checkpoint_watermark = relay.read(|relay| relay.latest_ordinal()).await;
                         let queued = events.len();
                         let mut capturing = capture.as_ref().map(|observer| Capture {
                             observer,
@@ -622,7 +626,7 @@ fn run_relay_coordinator(
                         }
                         recover_authentication(&relay).await?;
                         dispatch_pending_async(
-                            true,
+                            Some(checkpoint_watermark),
                             &events,
                             &relay,
                             &commands,
@@ -666,7 +670,7 @@ fn run_relay_coordinator(
                     }
                     recover_authentication(&relay).await?;
                     dispatch_pending_async(
-                        false,
+                        None,
                         &events,
                         &relay,
                         &commands,
@@ -679,7 +683,7 @@ fn run_relay_coordinator(
                     let deadline = mailbox_lease_deadline.expect("guarded mailbox lease timer");
                     let expired = relay.write(|relay| relay.expire_mailbox_hook_lease_and_promote(mj_core::clock::epoch_millis())).await?;
                     if expired {
-                        dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                        dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                     } else {
                         // A wall-clock adjustment can make a monotonic timer fire before
                         // the persisted deadline. Retry with a bounded delay, not a spin.
@@ -697,7 +701,7 @@ fn run_relay_coordinator(
                         capacity_timer = capacity_deadline.map(|deadline| (deadline,
                             tokio::time::Instant::now() + std::time::Duration::from_secs(1)));
                     }
-                    dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                    dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 _ = tokio::time::sleep_until(stop_at), if stop_timer.is_some() && !held => {
                     let (turn, _) = stop_timer.take().expect("guarded stop timer");
@@ -734,7 +738,7 @@ fn run_relay_coordinator(
                         return Ok(());
                     }
                     // A checkpoint barrier may have been waiting for this turn.
-                    dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                    dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 _ = kimi_poll.tick(), if task_monitors.kimi.is_some() && !held => {
                     task_monitors.kimi
@@ -745,7 +749,7 @@ fn run_relay_coordinator(
                     // A harness turn Kimi started or settled is visible only in
                     // its native journal; a driverless turn sends no ACP event
                     // that would otherwise run this after the refresh.
-                    dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                    dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 reply = async { antigravity_refresh.as_mut().expect("guarded refresh receiver").recv().await }, if antigravity_refresh.is_some() => {
                     if let Some(reply) = reply {
@@ -770,7 +774,7 @@ fn run_relay_coordinator(
                         Some(Ok((revision, Ok(login)))) => {
                             relay.write(move |relay| relay.login_identity.observe(revision, login)).await;
                             recover_authentication(&relay).await?;
-                            dispatch_pending_async(false, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                            dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                         }
                         Some(Ok((_, Err(error)))) => tracing::warn!(%error, "could not initialize the Claude login identity"),
                         Some(Err(error)) => return Err(error).context("Claude login reader failed"),
@@ -2210,8 +2214,8 @@ fn interrupt_in_flight_locked(
 /// keeps the claim-before-dispatch contract: a crash between the claim and
 /// the send leaves the command in flight for restart interruption, exactly
 /// as before.
-async fn dispatch_pending_async(
-    allow_when_events_queued: bool,
+pub(crate) async fn dispatch_pending_async(
+    checkpoint_watermark: Option<u64>,
     events: &mpsc::Receiver<RuntimeEvent>,
     relay: &Arc<RelayCell>,
     commands: &mpsc::Sender<CommandRequest>,
@@ -2223,14 +2227,26 @@ async fn dispatch_pending_async(
     while let Ok(permit) = commands.try_reserve() {
         permits.push(permit);
     }
-    dispatch_user_shells_async(relay, user_shells).await?;
-    if !allow_when_events_queued && !events.is_empty() {
-        return Ok(());
-    }
+    let observed_ordinal = dispatch_user_shells_async(relay, user_shells).await?;
+    // `observed_ordinal` was read on the relay writer before checking whether
+    // `events` is empty: if `events` is empty now, every checkpoint accepted at
+    // or below `observed_ordinal` had no queued runtime events ahead of it,
+    // while any checkpoint submitted after `observed_ordinal` waits for its own
+    // drain/wake cycle. When `events` is non-empty, only checkpoints at or
+    // below the wake branch's pre-drain `checkpoint_watermark` are eligible.
+    let max_checkpoint_ordinal = if events.is_empty() {
+        Some(observed_ordinal)
+    } else {
+        checkpoint_watermark
+    };
     let count = permits.len();
     let (pending, root) = relay
         .write(move |state| {
-            let mut claimed = state.claim_pending_commands_up_to(session_configured, count)?;
+            let mut claimed = state.claim_pending_commands_with_checkpoint_limit(
+                session_configured,
+                count,
+                max_checkpoint_ordinal,
+            )?;
             claimed.sort_by_key(|item| item.accepted_ordinal);
             let mut pending = Vec::new();
             for item in claimed {
@@ -2299,17 +2315,20 @@ async fn dispatch_pending_async(
 async fn dispatch_user_shells_async(
     relay: &Arc<RelayCell>,
     user_shells: &mut crate::user_shell::UserShellRegistry,
-) -> Result<()> {
+) -> Result<u64> {
     let slots = user_shells.available_slots();
-    let claimed = relay
-        .write(move |state| state.claim_pending_user_shell_commands_up_to(slots))
+    let (claimed, mut observed_ordinal) = relay
+        .write(move |state| {
+            let claimed = state.claim_pending_user_shell_commands_up_to(slots)?;
+            Ok::<_, anyhow::Error>((claimed, state.latest_ordinal()))
+        })
         .await?;
     for claimed in claimed {
         match claimed.command {
             RelayCommand::RunUserShell { command } => {
                 if let Err(error) = user_shells.start(claimed.command_id.clone(), command.clone()) {
                     let error = format!("{error:#}");
-                    relay
+                    observed_ordinal = relay
                         .write(move |state| {
                             state.record_command_completed(
                                 &claimed.command_id,
@@ -2327,14 +2346,15 @@ async fn dispatch_user_shells_async(
                                         error: Some(error),
                                     },
                                 },
-                            )
+                            )?;
+                            Ok::<_, anyhow::Error>(state.latest_ordinal())
                         })
                         .await?;
                 }
             }
             RelayCommand::CancelUserShell { shell_command_id } => {
                 let cancellation = user_shells.cancel(&shell_command_id);
-                relay
+                observed_ordinal = relay
                     .write(move |state| {
                         if cancellation == crate::user_shell::UserShellCancelOutcome::NotRunning
                             && state
@@ -2352,160 +2372,15 @@ async fn dispatch_user_shells_async(
                         state.record_command_completed(
                             &claimed.command_id,
                             RelayCommandOutcome::UserShellCancelled,
-                        )
+                        )?;
+                        Ok::<_, anyhow::Error>(state.latest_ordinal())
                     })
                     .await?;
             }
             _ => unreachable!("only user shell commands are claimed here"),
         }
     }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn dispatch_pending(
-    relay: &Arc<RelayCell>,
-    commands: &mpsc::Sender<CommandRequest>,
-    in_flight: &mut BTreeMap<String, RelayCommand>,
-    session_configured: bool,
-    user_shells: &mut crate::user_shell::UserShellRegistry,
-) -> Result<()> {
-    let mut permits = Vec::new();
-    while let Ok(permit) = commands.try_reserve() {
-        permits.push(permit);
-    }
-    dispatch_user_shells_blocking(relay, user_shells)?;
-    let count = permits.len();
-    let (mut pending, root) = relay.write_blocking(move |state| {
-        Ok::<_, anyhow::Error>((
-            state.claim_pending_commands_up_to(session_configured, count)?,
-            state.root().to_path_buf(),
-        ))
-    })?;
-    pending.sort_by_key(|claimed| claimed.accepted_ordinal);
-    permits.truncate(pending.len());
-    let mut permits = permits.into_iter();
-    for claimed in pending {
-        if matches!(&claimed.command, RelayCommand::BeginCheckpoint { .. }) {
-            let id = claimed.command_id;
-            relay.write_blocking(move |state| state.record_checkpoint_ready(&id))?;
-            continue;
-        }
-        let Some(command) = acp_command(&claimed) else {
-            let id = claimed.command_id;
-            relay.write_blocking(move |state| {
-                state.record_command_rejected(
-                    &id,
-                    mj_core::event_outcome::OutcomeReason::AdmissionRejected,
-                    "relay-local command was unexpectedly claimed for ACP dispatch",
-                )
-            })?;
-            continue;
-        };
-        let command = match command {
-            CommandRequest::Prompt { request_id, prompt }
-                if mj_core::attachment::has_references(&prompt) =>
-            {
-                CommandRequest::PromptAttachments {
-                    request_id,
-                    prompt,
-                    root: root.clone(),
-                }
-            }
-            CommandRequest::Steer {
-                request_id,
-                active_prompt_id,
-                mut steering_prompt,
-            } => {
-                steering_prompt.attachment_root = Some(root.clone());
-                CommandRequest::Steer {
-                    request_id,
-                    active_prompt_id,
-                    steering_prompt,
-                }
-            }
-            CommandRequest::Cancel {
-                request_id,
-                mut steering_prompt,
-            } => {
-                if let Some(steering) = &mut steering_prompt {
-                    steering.attachment_root = Some(root.clone());
-                }
-                CommandRequest::Cancel {
-                    request_id,
-                    steering_prompt,
-                }
-            }
-            command => command,
-        };
-        permits
-            .next()
-            .expect("every claimed command holds a reserved ACP command permit")
-            .send(command);
-        in_flight.insert(claimed.command_id, claimed.command);
-    }
-    Ok(())
-}
-#[cfg(test)]
-fn dispatch_user_shells_blocking(
-    relay: &Arc<RelayCell>,
-    user_shells: &mut crate::user_shell::UserShellRegistry,
-) -> Result<()> {
-    let slots = user_shells.available_slots();
-    let claimed =
-        relay.write_blocking(move |state| state.claim_pending_user_shell_commands_up_to(slots))?;
-    for claimed in claimed {
-        match claimed.command {
-            RelayCommand::RunUserShell { command } => {
-                if let Err(error) = user_shells.start(claimed.command_id.clone(), command.clone()) {
-                    let error = format!("{error:#}");
-                    relay.write_blocking(move |state| {
-                        state.record_command_completed(
-                            &claimed.command_id,
-                            RelayCommandOutcome::UserShell {
-                                result: mj_core::relay::UserShellResult {
-                                    command,
-                                    stdout: String::new(),
-                                    stderr: String::new(),
-                                    stdout_truncated: false,
-                                    stderr_truncated: false,
-                                    exit_code: None,
-                                    signal: None,
-                                    duration_ms: 0,
-                                    status: mj_core::relay::UserShellStatus::Failed,
-                                    error: Some(error),
-                                },
-                            },
-                        )
-                    })?;
-                }
-            }
-            RelayCommand::CancelUserShell { shell_command_id } => {
-                let cancellation = user_shells.cancel(&shell_command_id);
-                relay.write_blocking(move |state| {
-                    if cancellation == crate::user_shell::UserShellCancelOutcome::NotRunning
-                        && state
-                            .operational_state()
-                            .active_user_shells
-                            .iter()
-                            .any(|shell| shell.command_id == shell_command_id)
-                    {
-                        state.record_command_interrupted(
-                            &shell_command_id,
-                            mj_core::event_outcome::OutcomeReason::RequestedCancellation,
-                            "shell command was cancelled before it started",
-                        )?;
-                    }
-                    state.record_command_completed(
-                        &claimed.command_id,
-                        RelayCommandOutcome::UserShellCancelled,
-                    )
-                })?;
-            }
-            _ => unreachable!("only user shell commands are claimed here"),
-        }
-    }
-    Ok(())
+    Ok(observed_ordinal)
 }
 
 pub(crate) fn acp_command(claimed: &ClaimedRelayCommand) -> Option<CommandRequest> {

@@ -4028,15 +4028,20 @@ async fn out_of_band_sends_cannot_steal_reserved_dispatch_capacity() {
             let _ = release_rx.blocking_recv();
         });
     });
+    let (_event_tx, event_rx) = runtime_event_channel();
     claiming_rx.await.unwrap();
-    let dispatch = mj_core::runtime::spawn_blocking(move || {
-        unix::dispatch_pending(
+    let dispatch = mj_core::runtime::spawn(async move {
+        let mut in_flight = BTreeMap::new();
+        unix::dispatch_pending_async(
+            None,
+            &event_rx,
             &relay,
             &command_tx,
-            &mut BTreeMap::new(),
+            &mut in_flight,
             true,
             &mut user_shells,
         )
+        .await
     });
     wait_until(
         || out_of_band.capacity() == 0,
@@ -6168,6 +6173,116 @@ async fn checkpoint_wake_records_already_queued_runtime_events_first() {
     drop(event_tx);
     drop(wake_tx);
     coordinator.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn checkpoint_submitted_after_earlier_wake_waits_for_queued_runtime_event() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut durable = DurableRelay::open(temp.path(), SESSION_ID, "1.0.0").unwrap();
+    durable
+        .record_observation(RelayObservation::Warning {
+            message: "before earlier wake".into(),
+        })
+        .unwrap();
+    let earlier_watermark = durable.latest_ordinal();
+    let relay = Arc::new(RelayCell::new(durable));
+    let (event_tx, mut event_rx) = runtime_event_channel();
+    let (command_tx, _command_rx) = mpsc::channel(1);
+    let (shell_events, _shell_events_rx) = mpsc::channel(1);
+    let mut user_shells = crate::user_shell::UserShellRegistry::new(
+        temp.path().to_path_buf(),
+        BTreeMap::new(),
+        shell_events,
+    );
+    let mut in_flight = BTreeMap::new();
+
+    // After an earlier wake sampled `earlier_watermark`, a runtime event enters
+    // the queue and a separate connection submits a new BeginCheckpoint.
+    event_tx
+        .send(RuntimeEvent::Warning {
+            message: "queued before later checkpoint".into(),
+        })
+        .unwrap();
+    relay
+        .write(|relay| {
+            submit(
+                relay,
+                "later-checkpoint",
+                RelayCommand::BeginCheckpoint {
+                    reason: Some("watermark test".into()),
+                    preserves_uncertain_steering: false,
+                },
+            );
+        })
+        .await;
+
+    // The earlier wake's watermark must not claim the later checkpoint while
+    // the runtime event ahead of it is still buffered in `event_rx`.
+    unix::dispatch_pending_async(
+        Some(earlier_watermark),
+        &event_rx,
+        &relay,
+        &command_tx,
+        &mut in_flight,
+        true,
+        &mut user_shells,
+    )
+    .await
+    .unwrap();
+    let state = relay.read(|relay| relay.operational_state()).await;
+    assert!(
+        state.checkpoint_barrier.is_none() && state.checkpoint_ready.is_none(),
+        "later checkpoint must not reuse an earlier wake's drained prefix"
+    );
+
+    // Once the queued event is drained and recorded, the checkpoint can seal
+    // a cut strictly after that warning.
+    let queued = event_rx.recv().await.expect("queued warning");
+    assert!(matches!(queued, RuntimeEvent::Warning { .. }));
+    relay
+        .write(|relay| {
+            relay
+                .record_observation(RelayObservation::Warning {
+                    message: "queued before later checkpoint".into(),
+                })
+                .unwrap();
+        })
+        .await;
+    unix::dispatch_pending_async(
+        None,
+        &event_rx,
+        &relay,
+        &command_tx,
+        &mut in_flight,
+        true,
+        &mut user_shells,
+    )
+    .await
+    .unwrap();
+    let snapshot = relay_test_snapshot(&relay).await;
+    let state = snapshot.operational_state();
+    assert_eq!(
+        state.checkpoint_barrier.as_deref(),
+        Some("later-checkpoint")
+    );
+    let ready = state
+        .checkpoint_ready
+        .as_ref()
+        .expect("checkpoint becomes ready once queued events drain");
+    let warning_ordinal = snapshot
+        .events_after(0, RELAY_EVENT_GENESIS_DIGEST)
+        .unwrap()
+        .iter()
+        .find_map(|event| match &event.observation {
+            RelayObservation::Warning { message }
+                if message == "queued before later checkpoint" =>
+            {
+                Some(event.ordinal)
+            }
+            _ => None,
+        })
+        .expect("warning recorded before ready cut");
+    assert!(warning_ordinal < ready.ordinal);
 }
 
 #[tokio::test]

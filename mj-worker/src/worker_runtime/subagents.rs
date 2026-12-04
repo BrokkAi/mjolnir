@@ -1414,6 +1414,15 @@ struct PeerSendPlan {
     guard: Option<PeerSendInFlightGuard>,
 }
 
+/// Outcome of the relay-serialized portion of `enqueue_marked_at_origin_with`.
+/// File reads for already-completed replies and mismatched sibling retries run
+/// outside `RelayWriter`.
+enum EnqueueInnerOutcome {
+    Done(Box<(bool, Option<SubagentToolResult>, u64, Option<PeerSendPlan>)>),
+    Completed { mark: u64 },
+    PrepareExistingPeerSend(SubagentToolRequest),
+}
+
 /// Borrowed identity of one peer submission attempt.
 struct PeerSendAttempt<'a> {
     request_id: &'a str,
@@ -2362,24 +2371,73 @@ impl SubagentEndpoint {
     /// The durable request and its ordering entry land under one lock and one
     /// `subagents.json` write, so a sender crash can neither lose the queued
     /// request nor leave an accelerated send without its ordering record.
+    /// Read-only reply and sibling peer file reads stay off `RelayWriter`.
     fn enqueue_marked_at_origin_with(
         &self,
         request: SubagentToolRequest,
         captured_origin: Option<String>,
-        peer_send: Option<super::peer_client::PreparedPeerSend>,
+        incoming_peer_send: Option<super::peer_client::PreparedPeerSend>,
     ) -> Result<(bool, Option<SubagentToolResult>, u64, Option<PeerSendPlan>)> {
-        if let Some(relay) = self.relay.clone() {
-            let this = self.clone();
-            relay.write_blocking(move |relay| {
-                this.enqueue_marked_at_origin_inner(
-                    Some(relay),
-                    request,
-                    captured_origin,
-                    peer_send,
-                )
-            })
-        } else {
-            self.enqueue_marked_at_origin_inner(None, request, captured_origin, peer_send)
+        let request_id = request.request_id.clone();
+        let (early_reply, mismatched_existing) = {
+            let state = self.state.lock().expect("sub-agent queue lock poisoned");
+            let mark = state.collections.count;
+            if state.completions.contains_key(&request_id) {
+                (Some((mark, self.read_result(&state, &request_id)?)), None)
+            } else if let Some(existing) = state.requests.get(&request_id)
+                && (existing.action != request.action
+                    || existing.created_at_ms != request.created_at_ms)
+            {
+                (None, Some(existing.clone()))
+            } else {
+                (None, None)
+            }
+        };
+        if let Some((mark, Some(result))) = early_reply {
+            return Ok((true, Some(result), mark, None));
+        }
+        let mut existing_peer_send = mismatched_existing.map(|existing| {
+            let prepared = self.prepare_peer_send(&existing);
+            (existing.action, existing.created_at_ms, prepared)
+        });
+        loop {
+            let outcome = if let Some(relay) = self.relay.clone() {
+                let this = self.clone();
+                let req = request.clone();
+                let origin = captured_origin.clone();
+                let incoming = incoming_peer_send.clone();
+                let existing = existing_peer_send.clone();
+                relay.write_blocking(move |relay| {
+                    this.enqueue_marked_at_origin_inner(
+                        Some(relay),
+                        req,
+                        origin,
+                        incoming,
+                        existing,
+                    )
+                })?
+            } else {
+                self.enqueue_marked_at_origin_inner(
+                    None,
+                    request.clone(),
+                    captured_origin.clone(),
+                    incoming_peer_send.clone(),
+                    existing_peer_send.clone(),
+                )?
+            };
+            match outcome {
+                EnqueueInnerOutcome::Done(result) => return Ok(*result),
+                EnqueueInnerOutcome::Completed { mark } => {
+                    let state = self.state.lock().expect("sub-agent queue lock poisoned");
+                    if let Some(result) = self.read_result(&state, &request_id)? {
+                        return Ok((true, Some(result), mark, None));
+                    }
+                }
+                EnqueueInnerOutcome::PrepareExistingPeerSend(existing) => {
+                    let prepared = self.prepare_peer_send(&existing);
+                    existing_peer_send = Some((existing.action, existing.created_at_ms, prepared));
+                }
+            }
         }
     }
 
@@ -2388,14 +2446,19 @@ impl SubagentEndpoint {
         mut relay: Option<&mut crate::relay::DurableRelay>,
         mut request: SubagentToolRequest,
         captured_origin: Option<String>,
-        peer_send: Option<super::peer_client::PreparedPeerSend>,
-    ) -> Result<(bool, Option<SubagentToolResult>, u64, Option<PeerSendPlan>)> {
+        incoming_peer_send: Option<super::peer_client::PreparedPeerSend>,
+        existing_peer_send: Option<(
+            mj_core::subagent::SubagentToolAction,
+            i64,
+            Option<super::peer_client::PreparedPeerSend>,
+        )>,
+    ) -> Result<EnqueueInnerOutcome> {
         // RelayWriter owns admission before the queue lock; the relay commit
         // precedes the durable subagents.json write.
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         let mark = state.collections.count;
-        if let Some(result) = self.read_result(&state, &request.request_id)? {
-            return Ok((true, Some(result), mark, None));
+        if state.completions.contains_key(&request.request_id) {
+            return Ok(EnqueueInnerOutcome::Completed { mark });
         }
         let request_id = request.request_id.clone();
         // A repeated request ID stays bound to the original queued operation,
@@ -2403,12 +2466,19 @@ impl SubagentEndpoint {
         let effective_peer_send = if let Some(existing) = state.requests.get(&request_id) {
             if existing.action == request.action && existing.created_at_ms == request.created_at_ms
             {
-                peer_send
+                incoming_peer_send
+            } else if let Some((action, created_at_ms, prepared)) = existing_peer_send
+                && action == existing.action
+                && created_at_ms == existing.created_at_ms
+            {
+                prepared
             } else {
-                self.prepare_peer_send(existing)
+                return Ok(EnqueueInnerOutcome::PrepareExistingPeerSend(
+                    existing.clone(),
+                ));
             }
         } else {
-            peer_send
+            incoming_peer_send
         };
         let mut next = state.clone();
         let mut changed = false;
@@ -2423,19 +2493,19 @@ impl SubagentEndpoint {
                 )
                 >= mj_core::relay::RELAY_RETRY_ID_RETENTION
             {
-                return Ok((false, Some(SubagentToolResult {
+                return Ok(EnqueueInnerOutcome::Done(Box::new((false, Some(SubagentToolResult {
                     request_id: request.request_id,
                     completed_at_ms: mj_core::clock::epoch_millis(), is_error: true,
                     message: "Sub-agent request was not accepted: outstanding replies must be acknowledged before more work can be queued.".into(),
-                }), mark, None));
+                }), mark, None))));
             }
             if request.action.mutates_child_state() && !state.mutating_admission_open {
-                return Ok((false, Some(SubagentToolResult {
+                return Ok(EnqueueInnerOutcome::Done(Box::new((false, Some(SubagentToolResult {
                     request_id: request.request_id,
                     completed_at_ms: mj_core::clock::epoch_millis(),
                     is_error: true,
                     message: "Sub-agent request was not accepted: this session is replacing its harness (Move). Retry after the Move finishes.".into(),
-                }), mark, None));
+                }), mark, None))));
             }
             if let Some(relay) = &mut relay {
                 // A report is harness work, like output or an autonomous spawn.
@@ -2539,7 +2609,9 @@ impl SubagentEndpoint {
         if acquired_peer_send && let Some(plan) = peer_plan.as_mut() {
             plan.guard = Some(self.peer_send_guard(&request_id));
         }
-        Ok((true, None, mark, peer_plan))
+        Ok(EnqueueInnerOutcome::Done(Box::new((
+            true, None, mark, peer_plan,
+        ))))
     }
 
     /// Durably record that the daemon claimed `request_ids` before executing

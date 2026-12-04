@@ -2247,6 +2247,25 @@ impl DurableRelay {
         acp_session_configured: bool,
         maximum: usize,
     ) -> Result<Vec<ClaimedRelayCommand>> {
+        self.claim_pending_commands_with_checkpoint_limit(
+            acp_session_configured,
+            maximum,
+            Some(u64::MAX),
+        )
+    }
+
+    /// Claim up to `maximum` ready ACP commands, admitting or claiming a
+    /// `BeginCheckpoint` barrier only when its `accepted_ordinal` is at or
+    /// below `max_checkpoint_ordinal`. Callers pass a relay ordinal observed
+    /// before draining or confirming emptiness of the runtime event queue, so a
+    /// checkpoint submitted after newer runtime events arrived cannot seal a
+    /// cut ahead of those events.
+    pub fn claim_pending_commands_with_checkpoint_limit(
+        &mut self,
+        acp_session_configured: bool,
+        maximum: usize,
+        max_checkpoint_ordinal: Option<u64>,
+    ) -> Result<Vec<ClaimedRelayCommand>> {
         if self.checkpoint_only || !acp_session_configured || maximum == 0 {
             return Ok(Vec::new());
         }
@@ -2352,7 +2371,8 @@ impl DurableRelay {
                     self.start_queued_controls(earlier_controls)?;
                 // Checkpoint admission and command promotion use the same
                 // relay-owned turn-boundary predicate.
-                } else if !self.effectful_command_in_progress()
+                } else if max_checkpoint_ordinal.is_some_and(|limit| barrier_ordinal <= limit)
+                    && !self.effectful_command_in_progress()
                     && !self
                         .snapshot
                         .steering
@@ -2397,6 +2417,10 @@ impl DurableRelay {
                         .snapshot
                         .handled_commands
                         .get(command_id)
+                        .filter(|handled| {
+                            max_checkpoint_ordinal
+                                .is_some_and(|limit| handled.accepted_ordinal <= limit)
+                        })
                         .map(|handled| (handled.accepted_ordinal, command_id.clone())),
                     Some(_) => None,
                     None => self
