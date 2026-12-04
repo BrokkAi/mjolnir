@@ -338,6 +338,10 @@ type SchedulingContext struct {
 	Telemetry     *QuotaTelemetrySnapshot
 	PowerRanking  *PowerRankingSnapshot
 	NowSeconds    int64
+	// SessionID is the session this draw is for, when known. Pinned
+	// sessions resolve their own synthetic reserve group instead of their
+	// role's.
+	SessionID *string
 }
 
 // PlacementDecisionReasonKind is why a draw chose its first candidate.
@@ -959,7 +963,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	}
 	slices.Sort(candidateModels)
 	candidateModels = slices.Compact(candidateModels)
-	callerMembership := ctx.Telemetry.ResolveCallerMembership(canonicalCategory, candidateModels)
+	callerMembership := ctx.Telemetry.ResolveCallerMembership(canonicalCategory, candidateModels, ctx.SessionID)
 
 	// 1. Price every eligible candidate before pool-first deduplication so
 	//    live cost observations can beat benchmark throughput on paid pools.

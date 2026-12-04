@@ -244,9 +244,14 @@ type CrossRoleReservePlan struct {
 	ProfileToPool          map[ProfilePoolKey]PoolIdentity
 	RoleMembership         map[string]RoleReserveMembership
 	ReviewerLegMembership  map[string]RoleReserveMembership
-	Pools                  map[PoolIdentity]PoolReserveAllocation
-	EmpiricalBudgets       map[EmpiricalBudgetKey]float64
-	ConnectedShortfallsUsd []ConnectedShortfall
+	// PinnedSessionMembership is the synthetic membership of each active
+	// pinned session, keyed by session id. A draw for that session uses it
+	// before its role's entry so a Move onto a peer stays inside the
+	// session's own pinned reserve.
+	PinnedSessionMembership map[string]RoleReserveMembership
+	Pools                   map[PoolIdentity]PoolReserveAllocation
+	EmpiricalBudgets        map[EmpiricalBudgetKey]float64
+	ConnectedShortfallsUsd  []ConnectedShortfall
 }
 
 // ReserveAgainst is the reserve a draw must leave untouched on pool. A
@@ -313,10 +318,12 @@ const MaxSimplexPivots = 20_000
 // cost to Bland's smallest index, which cannot cycle.
 const degenerateBlandThreshold = 16
 
-// ReserveRoleChoice is a configured model choice for one role, with the
-// harness the choice runs on already resolved by the caller.
+// ReserveRoleChoice is a configured model choice for one role. Harness is
+// nil when the choice may run on any harness that offers the model, so
+// every eligible pool participates in classification and paid-fallback
+// checks.
 type ReserveRoleChoice struct {
-	Harness core.HarnessKind
+	Harness *core.HarnessKind
 	Model   string
 }
 
@@ -333,8 +340,10 @@ type ReserveProfileInput struct {
 	ProfileID         string
 	Harness           core.HarnessKind
 	MayConsumeCredits bool
-	// Models is the advertised model ids from profile discovery.
-	Models []string
+	// Models is the advertised model choices from profile discovery,
+	// preserving launch values and display names so aliases resolve through
+	// model_catalog.
+	Models []core.SessionConfigChoice
 	// Report is the latest quota report, when the daemon has one.
 	Report *client.ProfileQuota
 }
@@ -348,9 +357,9 @@ type PhysicalPool struct {
 	// sorted.
 	MemberProfiles []string
 	Harness        core.HarnessKind
-	// Models is the union of the member profiles' advertised models,
-	// sorted.
-	Models          []string
+	// Models is the union of the member profiles' advertised choices,
+	// deduplicated by `(value, name)`.
+	Models          []core.SessionConfigChoice
 	MonthlyPriceUsd *uint32
 	// ResetHours is the hours until the weekly reset, cycle-aligned into
 	// `(0, 168]`.
@@ -402,7 +411,7 @@ type poolReading struct {
 	resetHours          float64
 	hasKnownFutureReset bool
 	monthlyPriceUsd     *uint32
-	models              []string
+	models              []core.SessionConfigChoice
 }
 
 // reserveFind is the union-find root of x, halving the path as it goes.
@@ -576,7 +585,9 @@ func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) Phys
 		pool := &resolution.Pools[slot]
 		pool.MemberProfiles = append(pool.MemberProfiles, reading.profileID)
 		for _, model := range reading.models {
-			if !slices.Contains(pool.Models, model) {
+			if !slices.ContainsFunc(pool.Models, func(existing core.SessionConfigChoice) bool {
+				return existing.Value == model.Value && existing.Name == model.Name
+			}) {
 				pool.Models = append(pool.Models, model)
 			}
 		}
@@ -594,7 +605,9 @@ func ResolvePhysicalPools(profiles []ReserveProfileInput, nowSeconds int64) Phys
 	for index := range resolution.Pools {
 		pool := &resolution.Pools[index]
 		slices.Sort(pool.MemberProfiles)
-		slices.Sort(pool.Models)
+		slices.SortStableFunc(pool.Models, func(a, b core.SessionConfigChoice) int {
+			return cmp.Or(cmp.Compare(a.Value, b.Value), cmp.Compare(a.Name, b.Name))
+		})
 	}
 	// Unknown-supply windows still resolve to an identity (the hashed
 	// account when known, else the profile itself) without entering the LP
@@ -1482,20 +1495,44 @@ func reserveEqualIgnoreASCIICase(left, right string) bool {
 	return len(left) == len(right) && core.ASCIILowercase(left) == core.ASCIILowercase(right)
 }
 
-// poolMatchesChoice: a pool offers a role choice when it runs the choice's
-// harness, one of its member profiles advertises the model, and its scoped
-// weekly window (when it has one) covers that model.
-func poolMatchesChoice(pool *PhysicalPool, choice *ReserveRoleChoice) bool {
-	return pool.Harness == choice.Harness &&
-		slices.ContainsFunc(pool.Models, func(model string) bool { return reserveEqualIgnoreASCIICase(model, choice.Model) }) &&
-		(!pool.Identity.HasModelScope || core.ModelMatchesScope(choice.Model, pool.Identity.ModelScope))
+// choiceMatchesHarness: a choice without an explicit harness applies to
+// every harness offering it.
+func choiceMatchesHarness(harness core.HarnessKind, choice *ReserveRoleChoice) bool {
+	return choice.Harness == nil || *choice.Harness == harness
 }
 
-// profileMatchesChoice: a profile is eligible for a role choice when it runs
-// the choice's harness and advertises the model.
-func profileMatchesChoice(profile *ReserveProfileInput, choice *ReserveRoleChoice) bool {
-	return profile.Harness == choice.Harness &&
-		slices.ContainsFunc(profile.Models, func(model string) bool { return reserveEqualIgnoreASCIICase(model, choice.Model) })
+// poolOffersChoice is one pool's launch value for an already resolved
+// choice identity, when the pool runs an allowed harness, advertises the
+// model, and its scoped weekly window covers either the identity or the
+// launch value.
+func poolOffersChoice(pool *PhysicalPool, choice *ReserveRoleChoice, identity string) (core.ModelCatalogModelOffer, bool) {
+	if !choiceMatchesHarness(pool.Harness, choice) {
+		return core.ModelCatalogModelOffer{}, false
+	}
+	offer, ok := core.Offer(pool.Models, identity, choice.Model)
+	if !ok {
+		return core.ModelCatalogModelOffer{}, false
+	}
+	if pool.Identity.HasModelScope &&
+		!core.ModelMatchesScope(identity, pool.Identity.ModelScope) &&
+		!core.ModelMatchesScope(offer.Value, pool.Identity.ModelScope) {
+		return core.ModelCatalogModelOffer{}, false
+	}
+	return offer, true
+}
+
+func poolMatchesChoice(pool *PhysicalPool, choice *ReserveRoleChoice, identity string) bool {
+	_, ok := poolOffersChoice(pool, choice, identity)
+	return ok
+}
+
+// profileOffersChoice: a profile is eligible for a role choice when it runs
+// an allowed harness and advertises the resolved model identity.
+func profileOffersChoice(profile *ReserveProfileInput, choice *ReserveRoleChoice, identity string) (core.ModelCatalogModelOffer, bool) {
+	if !choiceMatchesHarness(profile.Harness, choice) {
+		return core.ModelCatalogModelOffer{}, false
+	}
+	return core.Offer(profile.Models, identity, choice.Model)
 }
 
 // reservePositive is Rust's `v.is_finite() && v > 0.0` filter on an
@@ -1517,10 +1554,14 @@ func poolWeeklyBudgetUsd(pool *PhysicalPool, empiricalBudgets map[EmpiricalBudge
 			return &budget
 		}
 	}
-	if len(pool.Models) == 0 {
-		return nil
+	// A pool may advertise aliases whose launch values have no benchmark, so
+	// fall back across its choices to the first priced identity.
+	var lookup *PowerRankingLookup
+	for index := range pool.Models {
+		if lookup = powerRanking.Lookup(core.ChoiceModelID(&pool.Models[index]), nil, pool.Harness); lookup != nil {
+			break
+		}
 	}
-	lookup := powerRanking.Lookup(pool.Models[0], nil, pool.Harness)
 	if lookup == nil {
 		return nil
 	}
@@ -1572,10 +1613,18 @@ func reserveCollectGroup(pools []PhysicalPool, keep func(*PhysicalPool) bool) Pr
 // set when at least one eligible subscription pool exists and no globally
 // eligible paid fallback does, else Flexible. Decided once here from global
 // config and live reports, never from a draw's surviving candidates.
-func resolveRole(role string, choices []ReserveRoleChoice, pools []PhysicalPool, profiles []ReserveProfileInput) roleResolution {
+func resolveRole(role string, choices []ReserveRoleChoice, allChoices []core.SessionConfigChoice, pools []PhysicalPool, profiles []ReserveProfileInput) roleResolution {
+	type resolvedChoice struct {
+		identity string
+		choice   *ReserveRoleChoice
+	}
+	resolved := make([]resolvedChoice, 0, len(choices))
+	for index := range choices {
+		resolved = append(resolved, resolvedChoice{core.ModelID(allChoices, choices[index].Model), &choices[index]})
+	}
 	eligible := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
-		for index := range choices {
-			if poolMatchesChoice(pool, &choices[index]) {
+		for _, entry := range resolved {
+			if poolMatchesChoice(pool, entry.choice, entry.identity) {
 				return true
 			}
 		}
@@ -1584,14 +1633,14 @@ func resolveRole(role string, choices []ReserveRoleChoice, pools []PhysicalPool,
 	hasPaidFallback := false
 	for index := range profiles {
 		profile := &profiles[index]
-		matches := false
-		for choice := range choices {
-			if profileMatchesChoice(profile, &choices[choice]) {
-				matches = true
+		offers := false
+		for _, entry := range resolved {
+			if _, ok := profileOffersChoice(profile, entry.choice, entry.identity); ok {
+				offers = true
 				break
 			}
 		}
-		if matches && profileIsPaidFallback(profile) {
+		if offers && profileIsPaidFallback(profile) {
 			hasPaidFallback = true
 			break
 		}
@@ -1601,9 +1650,32 @@ func resolveRole(role string, choices []ReserveRoleChoice, pools []PhysicalPool,
 		membership = RoleReserveProtected(eligible)
 	}
 	resolution := roleResolution{role: role, membership: membership}
-	if len(choices) > 0 {
-		harness, model := choices[0].Harness, choices[0].Model
-		resolution.targetHarness, resolution.targetModel = &harness, &model
+	if len(resolved) > 0 {
+		first := resolved[0]
+		identity := first.identity
+		resolution.targetModel = &identity
+		switch {
+		case first.choice.Harness != nil:
+			harness := *first.choice.Harness
+			resolution.targetHarness = &harness
+		default:
+			for index := range pools {
+				if poolMatchesChoice(&pools[index], first.choice, first.identity) {
+					harness := pools[index].Harness
+					resolution.targetHarness = &harness
+					break
+				}
+			}
+			if resolution.targetHarness == nil {
+				for index := range profiles {
+					if _, ok := profileOffersChoice(&profiles[index], first.choice, first.identity); ok {
+						harness := profiles[index].Harness
+						resolution.targetHarness = &harness
+						break
+					}
+				}
+			}
+		}
 	}
 	return resolution
 }
@@ -1692,6 +1764,13 @@ func BuildCrossRoleReservePlan(
 	fallbackMeanTurnUsd float64,
 	nowSeconds int64,
 ) CrossRoleReservePlan {
+	// Every resolution below uses the same catalog the server uses to pick a
+	// subagent model, so an alias advertised by discovery names one
+	// identity.
+	var allChoices []core.SessionConfigChoice
+	for _, profile := range profiles {
+		allChoices = append(allChoices, profile.Models...)
+	}
 	resolution := ResolvePhysicalPools(profiles, nowSeconds)
 	pools := resolution.Pools
 	poolByIdentity := map[PoolIdentity]int{}
@@ -1717,13 +1796,25 @@ func BuildCrossRoleReservePlan(
 		if input.Role == "reviewer" {
 			legs := make([]roleResolution, 0, len(input.Choices))
 			for index := range input.Choices {
-				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], pools, profiles))
+				legs = append(legs, resolveRole("reviewer", input.Choices[index:index+1], allChoices, pools, profiles))
 			}
 			for index := range legs {
-				choice := input.Choices[index]
-				model := choice.Model
-				legs[index].targetModel = &model
-				reviewerLegMembership[choice.Model] = legs[index].membership
+				choice := &input.Choices[index]
+				leg := &legs[index]
+				if leg.targetModel == nil {
+					continue
+				}
+				identity := *leg.targetModel
+				// A draw may name the leg by its resolved identity, its
+				// configured spelling, or the launch value of any profile
+				// offering it; all must find this leg.
+				reviewerLegMembership[identity] = leg.membership
+				reviewerLegMembership[choice.Model] = leg.membership
+				for profile := range profiles {
+					if offer, ok := profileOffersChoice(&profiles[profile], choice, identity); ok {
+						reviewerLegMembership[offer.Value] = leg.membership
+					}
+				}
 			}
 			// With one leg (or identical legs) the role-level membership is
 			// that leg's; otherwise draws look legs up by configured model.
@@ -1738,7 +1829,7 @@ func BuildCrossRoleReservePlan(
 			}
 			resolutions = append(resolutions, legs...)
 		} else {
-			resolved := resolveRole(input.Role, input.Choices, pools, profiles)
+			resolved := resolveRole(input.Role, input.Choices, allChoices, pools, profiles)
 			if input.Role == "primary" {
 				// `orchestrator` uses `[subagents].primary` (config.rs).
 				roleMembership["orchestrator"] = resolved.membership
@@ -1770,27 +1861,38 @@ func BuildCrossRoleReservePlan(
 		profile := &profiles[profileIndex]
 		model := pinned.Model
 		if model == nil && len(profile.Models) > 0 {
-			first := profile.Models[0]
+			first := core.ChoiceModelID(&profile.Models[0])
 			model = &first
 		}
 		if model == nil {
 			continue
 		}
 		sessionModel := *model
-		profilePools := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
-			return slices.Contains(pool.MemberProfiles, pinned.ProfileID)
+		sessionIdentity := core.ModelID(allChoices, sessionModel)
+		// Only the pools scoped to the pinned session's own model can hold
+		// its reserve. A profile serving several scoped pools (Antigravity's
+		// Gemini and Claude/GPT allowances) must not hide a pinned model
+		// behind a pool that belongs to the current primary role.
+		sessionProfilePools := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
+			return slices.Contains(pool.MemberProfiles, pinned.ProfileID) &&
+				(!pool.Identity.HasModelScope ||
+					core.ModelMatchesScope(sessionIdentity, pool.Identity.ModelScope) ||
+					core.ModelMatchesScope(sessionModel, pool.Identity.ModelScope))
 		})
-		if len(profilePools) == 0 || !reserveDisjoint(profilePools, primaryPools) {
+		if len(sessionProfilePools) == 0 || !reserveDisjoint(sessionProfilePools, primaryPools) {
 			continue
 		}
-		choice := ReserveRoleChoice{Harness: profile.Harness, Model: sessionModel}
-		peerSet := reserveCollectGroup(pools, func(pool *PhysicalPool) bool { return poolMatchesChoice(pool, &choice) })
+		harness := profile.Harness
+		sessionChoice := ReserveRoleChoice{Harness: &harness, Model: sessionModel}
+		peerSet := reserveCollectGroup(pools, func(pool *PhysicalPool) bool {
+			return poolMatchesChoice(pool, &sessionChoice, sessionIdentity)
+		})
 		if len(peerSet) == 0 {
-			peerSet = profilePools
+			peerSet = sessionProfilePools
 		}
 		pinnedGroups[sessionID] = reservePinnedGroup{
 			key:    peerSet,
-			target: &reserveTarget{model: sessionModel, harness: profile.Harness},
+			target: &reserveTarget{model: sessionIdentity, harness: profile.Harness},
 		}
 	}
 
@@ -1844,49 +1946,81 @@ func BuildCrossRoleReservePlan(
 				attribute(primaryMembership.Group, resolutionTarget("primary"), bucket)
 			}
 		case "reviewer":
-			var legKeys []ProtectedGroupKey
-			for _, membership := range reviewerLegMembership {
-				if membership.Protected && !slices.ContainsFunc(legKeys, func(key ProtectedGroupKey) bool { return key.Compare(membership.Group) == 0 }) {
-					legKeys = append(legKeys, membership.Group)
+			// Every configured reviewer leg participates, paid or
+			// subscription: demand that belongs to a usage-priced leg must
+			// never inflate a subscription leg's reserve.
+			var reviewerLegs []*roleResolution
+			for index := range resolutions {
+				if resolutions[index].role == "reviewer" {
+					reviewerLegs = append(reviewerLegs, &resolutions[index])
 				}
 			}
-			slices.SortFunc(legKeys, ProtectedGroupKey.Compare)
-			if len(legKeys) <= 1 {
-				if len(legKeys) == 1 {
-					attribute(legKeys[0], resolutionTarget("reviewer"), bucket)
+			// The target model to scale by, keyed by protected group so a
+			// turn is attributed at most once even when two legs share a
+			// provider or pool group.
+			var matchedTargets GroupMap[*reserveTarget]
+			if len(reviewerLegs) == 1 {
+				if leg := reviewerLegs[0]; leg.membership.Protected {
+					matchedTargets.Insert(leg.membership.Group, leg.target())
 				}
-			} else {
-				// Split legs: attribute by the model provider the turn ran
-				// on; a turn that matches no leg's provider is counted
-				// against every leg (conservative).
-				var bucketProvider core.QuotaProvider
+			} else if len(reviewerLegs) > 0 {
+				var bucketIdentity *string
 				if bucket.Model != nil {
-					bucketProvider = core.ModelProvider(*bucket.Model)
+					identity := core.ModelID(allChoices, *bucket.Model)
+					bucketIdentity = &identity
 				}
-				matched := false
-				for index := range resolutions {
-					leg := &resolutions[index]
-					if leg.role != "reviewer" || !leg.membership.Protected {
-						continue
+				matchesModel := func(leg *roleResolution) bool {
+					if bucketIdentity == nil || leg.targetModel == nil {
+						return false
 					}
-					var legProvider core.QuotaProvider
-					if leg.targetModel != nil {
-						legProvider = core.ModelProvider(*leg.targetModel)
+					identity, target := *bucketIdentity, *leg.targetModel
+					return target == identity ||
+						core.NormalizeModel(target) == core.NormalizeModel(identity) ||
+						(bucket.Model != nil && reserveEqualIgnoreASCIICase(target, *bucket.Model))
+				}
+				var matching []*roleResolution
+				for _, leg := range reviewerLegs {
+					if matchesModel(leg) {
+						matching = append(matching, leg)
 					}
-					if legProvider != nil && legProvider == bucketProvider {
-						attribute(leg.membership.Group, leg.target(), bucket)
-						matched = true
+				}
+				if len(matching) == 0 && bucket.Model != nil {
+					// No leg matched by model: split by provider, across
+					// paid and protected legs alike.
+					if provider := core.ModelProvider(*bucket.Model); provider != nil {
+						for _, leg := range reviewerLegs {
+							if leg.targetModel != nil && core.ModelProvider(*leg.targetModel) == provider {
+								matching = append(matching, leg)
+							}
+						}
+					}
+				}
+				// A turn matching only flexible leg(s) is paid demand and adds
+				// nothing to any protected group; a turn whose provider
+				// matches both a flexible and a protected leg conservatively
+				// attributes to the protected leg.
+				matched := len(matching) > 0
+				for _, leg := range matching {
+					if leg.membership.Protected {
+						if _, ok := matchedTargets.Get(leg.membership.Group); !ok {
+							matchedTargets.Insert(leg.membership.Group, leg.target())
+						}
 					}
 				}
 				if !matched {
-					for index := range resolutions {
-						leg := &resolutions[index]
-						if leg.role != "reviewer" || !leg.membership.Protected {
-							continue
+					// A turn that matches no configured leg at all is
+					// conservatively attributed to every protected leg.
+					for _, leg := range reviewerLegs {
+						if leg.membership.Protected {
+							if _, ok := matchedTargets.Get(leg.membership.Group); !ok {
+								matchedTargets.Insert(leg.membership.Group, leg.target())
+							}
 						}
-						attribute(leg.membership.Group, leg.target(), bucket)
 					}
 				}
+			}
+			for _, entry := range matchedTargets {
+				attribute(entry.Key, entry.Value, bucket)
 			}
 		default:
 			if membership, ok := roleMembership[bucket.Role]; ok && membership.Protected {
@@ -1993,14 +2127,18 @@ func BuildCrossRoleReservePlan(
 	}
 
 	plan := CrossRoleReservePlan{
-		ComputedAtEpochSeconds: nowSeconds,
-		SafetyFactorK:          DefaultSafetyFactorK,
-		Status:                 ReserveSolveStatus{Kind: ReserveSolveSkippedNoProtectedDemand},
-		ProfileToPool:          maps.Clone(resolution.ProfileToPool),
-		RoleMembership:         roleMembership,
-		ReviewerLegMembership:  reviewerLegMembership,
-		Pools:                  map[PoolIdentity]PoolReserveAllocation{},
-		EmpiricalBudgets:       maps.Clone(empiricalBudgets),
+		ComputedAtEpochSeconds:  nowSeconds,
+		SafetyFactorK:           DefaultSafetyFactorK,
+		Status:                  ReserveSolveStatus{Kind: ReserveSolveSkippedNoProtectedDemand},
+		ProfileToPool:           maps.Clone(resolution.ProfileToPool),
+		RoleMembership:          roleMembership,
+		ReviewerLegMembership:   reviewerLegMembership,
+		PinnedSessionMembership: map[string]RoleReserveMembership{},
+		Pools:                   map[PoolIdentity]PoolReserveAllocation{},
+		EmpiricalBudgets:        maps.Clone(empiricalBudgets),
+	}
+	for sessionID, pinned := range pinnedGroups {
+		plan.PinnedSessionMembership[sessionID] = RoleReserveProtected(pinned.key)
 	}
 	if len(lpGroups) == 0 {
 		return plan

@@ -266,26 +266,38 @@ func (s *QuotaTelemetrySnapshot) weeklyReservePlan() *CrossRoleReservePlan {
 }
 
 // ResolveCallerMembership is the caller role's protection status, decided
-// at refresh time and looked up by role (and configured model for split
-// reviewer legs). Never derived from the candidates that survived this
-// draw: a cooled peer must not make a flexible role look protected or a
-// protected reviewer look flexible.
-func (s *QuotaTelemetrySnapshot) ResolveCallerMembership(category string, candidateModels []string) RoleReserveMembership {
+// at refresh time and looked up by pinned session, then role (and
+// configured model for split reviewer legs). Never derived from the
+// candidates that survived this draw: a cooled peer must not make a
+// flexible role look protected or a protected reviewer look flexible.
+func (s *QuotaTelemetrySnapshot) ResolveCallerMembership(category string, candidateModels []string, sessionID *string) RoleReserveMembership {
 	plan := s.weeklyReservePlan()
+	if sessionID != nil {
+		if membership, ok := plan.PinnedSessionMembership[*sessionID]; ok {
+			return membership
+		}
+	}
 	canonical, ok := store.CanonicalObservedCategory(category)
 	if !ok {
 		canonical = category
 	}
 	if canonical == "reviewer" {
 		legs := slices.Sorted(maps.Keys(plan.ReviewerLegMembership))
-		for _, model := range candidateModels {
+		lookup := func(model string) (RoleReserveMembership, bool) {
 			if membership, ok := plan.ReviewerLegMembership[model]; ok {
-				return membership
+				return membership, true
 			}
+			wanted := core.NormalizeModel(model)
 			for _, leg := range legs {
-				if reserveEqualIgnoreASCIICase(leg, model) {
-					return plan.ReviewerLegMembership[leg]
+				if core.NormalizeModel(leg) == wanted {
+					return plan.ReviewerLegMembership[leg], true
 				}
+			}
+			return RoleReserveMembership{}, false
+		}
+		for _, model := range candidateModels {
+			if membership, ok := lookup(model); ok {
+				return membership
 			}
 		}
 		if membership, ok := plan.RoleMembership["reviewer"]; ok {
@@ -1036,11 +1048,14 @@ type committedPlacementKey struct {
 // RoleDemandCache is the rolling 168-hour in-memory cache of hourly
 // role-demand buckets, refreshed incrementally off the telemetry write lock.
 // The first refresh loads the trailing seven days; later refreshes reload
-// only the trailing two hours (the previous clock hour and the in-progress
-// one, where late-arriving turns still land) and replace those hour keys.
+// from the previous clock hour through now, which also backfills any missed
+// refresh gap, and replace those hour keys.
 type RoleDemandCache struct {
 	Hours                    map[int64][]store.HourlyRoleDemandBucket
 	LastFullLoadEpochSeconds *int64
+	// LastRefreshEpochSeconds is when the last successful refresh finished;
+	// nil until the first one.
+	LastRefreshEpochSeconds *int64
 }
 
 // clone is Rust's derived Clone: no slice or map is shared.
@@ -1052,6 +1067,10 @@ func (c *RoleDemandCache) clone() RoleDemandCache {
 	if c.LastFullLoadEpochSeconds != nil {
 		loaded := *c.LastFullLoadEpochSeconds
 		cloned.LastFullLoadEpochSeconds = &loaded
+	}
+	if c.LastRefreshEpochSeconds != nil {
+		refreshed := *c.LastRefreshEpochSeconds
+		cloned.LastRefreshEpochSeconds = &refreshed
 	}
 	return cloned
 }
@@ -1222,9 +1241,11 @@ func reserveScopeOf(key ProfilePoolKey) *string {
 	return &scope
 }
 
-// reserveRoles is the configured roles the reserve planner classifies, with
-// each model choice resolved to the harness that offers it.
-func reserveRoles(config *core.Config, profiles []ReserveProfileInput) []ReserveRoleInput {
+// reserveRoles is the configured roles the reserve planner classifies. A
+// configured model choice carries no harness: every harness offering that
+// model participates, so classification sees all eligible pools and paid
+// fallbacks.
+func reserveRoles(config *core.Config) []ReserveRoleInput {
 	var roles []ReserveRoleInput
 	push := func(role string, choices []core.SubagentChoice) {
 		var resolved []ReserveRoleChoice
@@ -1233,11 +1254,7 @@ func reserveRoles(config *core.Config, profiles []ReserveProfileInput) []Reserve
 			if model == "" {
 				continue
 			}
-			harness, ok := harnessForRoleModel(model, profiles)
-			if !ok {
-				continue
-			}
-			resolved = append(resolved, ReserveRoleChoice{Harness: harness, Model: model})
+			resolved = append(resolved, ReserveRoleChoice{Model: model})
 		}
 		if len(resolved) > 0 {
 			roles = append(roles, ReserveRoleInput{Role: role, Choices: resolved})
@@ -1256,59 +1273,6 @@ func reserveRoles(config *core.Config, profiles []ReserveProfileInput) []Reserve
 	return roles
 }
 
-// harnessForRoleModel is the harness a configured model choice runs on: the
-// harness the profiles offering it use when that agrees with the model's
-// provider, else the provider's default harness, else any profile that
-// advertises it.
-func harnessForRoleModel(model string, profiles []ReserveProfileInput) (core.HarnessKind, bool) {
-	var offered []core.HarnessKind
-	for _, profile := range profiles {
-		if slices.ContainsFunc(profile.Models, func(advertised string) bool { return reserveEqualIgnoreASCIICase(advertised, model) }) &&
-			!slices.Contains(offered, profile.Harness) {
-			offered = append(offered, profile.Harness)
-		}
-	}
-	// Rust's BTreeSet<HarnessKind>: declaration order.
-	slices.SortFunc(offered, func(left, right core.HarnessKind) int {
-		return cmp.Compare(core.HarnessKindOrdinal(left), core.HarnessKindOrdinal(right))
-	})
-	provider := core.ModelProvider(model)
-	if provider != nil {
-		if wanted, ok := harnessForProvider(provider); ok && slices.Contains(offered, wanted) {
-			return wanted, true
-		}
-	}
-	// Prefer a harness that actually advertises the model (Antigravity
-	// serves some GPT and Claude models through its third-party pool); the
-	// provider's default harness only answers when discovery knows nothing
-	// yet.
-	if len(offered) > 0 {
-		return offered[0], true
-	}
-	if provider != nil {
-		return harnessForProvider(provider)
-	}
-	return "", false
-}
-
-func harnessForProvider(provider core.QuotaProvider) (core.HarnessKind, bool) {
-	switch provider.(type) {
-	case core.QuotaProviderAnthropic:
-		return core.HarnessKindClaude, true
-	case core.QuotaProviderOpenAI:
-		return core.HarnessKindCodex, true
-	case core.QuotaProviderGoogle:
-		return core.HarnessKindAntigravity, true
-	case core.QuotaProviderXAI:
-		return core.HarnessKindGrok, true
-	case core.QuotaProviderMoonshot:
-		return core.HarnessKindKimi, true
-	case core.QuotaProviderDeepSeek:
-		return core.HarnessKindDsh, true
-	}
-	return "", false
-}
-
 // reserveProfiles is the enabled profiles with the model lists and live
 // reports the planner reads.
 func reserveProfiles(config *core.Config, advertisedModels map[string][]core.SessionConfigChoice, reports []QuotaProjectionInput) []ReserveProfileInput {
@@ -1325,24 +1289,29 @@ func reserveProfiles(config *core.Config, advertisedModels map[string][]core.Ses
 		// Discovery is authoritative once it exists; before that the
 		// profile's configured allow-list stands in. Both honor the
 		// profile's own offer restrictions (Antigravity's third-party
-		// toggle and model scope exclusions).
+		// toggle and model scope exclusions). Preserve the advertised choice
+		// so aliases resolve through the shared model catalog.
 		offer := profile.ModelOffer()
-		var models []string
+		var models []core.SessionConfigChoice
 		if choices, ok := advertisedModels[profileID]; ok {
 			for _, choice := range choices {
 				if offer.Allows(choice.Value) {
-					models = append(models, choice.Value)
+					models = append(models, choice)
 				}
 			}
 		} else {
 			for _, model := range profile.Models {
 				if offer.Allows(model) {
-					models = append(models, model)
+					models = append(models, core.SessionConfigChoice{Value: model, Name: model})
 				}
 			}
 		}
-		slices.Sort(models)
-		models = slices.Compact(models)
+		slices.SortStableFunc(models, func(a, b core.SessionConfigChoice) int {
+			return cmp.Or(cmp.Compare(a.Value, b.Value), cmp.Compare(a.Name, b.Name))
+		})
+		models = slices.CompactFunc(models, func(a, b core.SessionConfigChoice) bool {
+			return a.Value == b.Value && a.Name == b.Name
+		})
 		input := ReserveProfileInput{
 			ProfileID:         profileID,
 			Harness:           profile.Kind,
@@ -1447,7 +1416,7 @@ func computeCrossRoleReservePlan(reserveReports []QuotaProjectionInput, historie
 		empiricalBudgets[key] = calibration.EmpiricalWeeklyBudgetUsd
 	}
 	censoredHours := checkCensoredHours(&resolution, histories, now)
-	roles := reserveRoles(request.Config, profiles)
+	roles := reserveRoles(request.Config)
 	return BuildCrossRoleReservePlan(roles, profiles, request.PowerRanking, demandBuckets, censoredHours,
 		empiricalBudgets, request.PinnedSessions, fallbackMeanTurnUsd(snapshot), now)
 }
@@ -1681,6 +1650,16 @@ func (s *QuotaTelemetryStore) ProjectionsMatching(stamps map[string]ProjectionSt
 // Go methods cannot take type parameters. A nil reservation means no
 // candidate survived.
 func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, nil)
+}
+
+// DrawAndReserveForSession draws and reserves for a known session, so a
+// pinned session's own synthetic reserve group applies to its quota Move.
+func DrawAndReserveForSession[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID string) (*PlacementReservation, error) {
+	return drawAndReserveInner(s, candidates, placement, category, rankingAnchor, powerRanking, nowSeconds, &sessionID)
+}
+
+func drawAndReserveInner[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates *[]T, placement Placement, category *string, rankingAnchor *string, powerRanking *PowerRankingSnapshot, nowSeconds int64, sessionID *string) (*PlacementReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	snapshot := s.inner.buildSnapshot()
@@ -1691,6 +1670,7 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 		Telemetry:     &snapshot,
 		PowerRanking:  powerRanking,
 		NowSeconds:    nowSeconds,
+		SessionID:     sessionID,
 	}
 	decision, err := DrawScheduledCandidatesWithDecision(candidates, &ctx)
 	if err != nil {
@@ -2237,26 +2217,40 @@ func (s *QuotaTelemetryStore) RoleDemandCache() RoleDemandCache {
 // RefreshRoleDemandBuckets refreshes the rolling 168-hour role-demand cache
 // from SQLite. The SQLite load runs outside the telemetry write lock; only
 // the hour-key swap takes it. The first refresh loads `[now - 168h, now]`;
-// later refreshes reload only `[hour_start(now) - 1h, now]`, replace those
-// hour keys (catching late-arriving turns in the previous hour), and evict
-// hours older than `hour_start(now) - 168h`.
+// later refreshes reload from the previous successful refresh's clock hour
+// through now, replacing those hour keys and so backfilling a failed-refresh
+// gap.
 func (s *QuotaTelemetryStore) RefreshRoleDemandBuckets(catalogs core.ModelCatalogs, nowSeconds int64) error {
 	return s.RefreshRoleDemandBucketsWithLoader(catalogs, nowSeconds, store.LoadHourlyRoleDemandBuckets)
 }
 
 func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.ModelCatalogs, nowSeconds int64, load func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error)) error {
 	s.mu.RLock()
-	needsFullLoad := s.inner.roleDemand.LastFullLoadEpochSeconds == nil
+	lastRefresh := s.inner.roleDemand.LastRefreshEpochSeconds
 	s.mu.RUnlock()
 	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
 	currentHour := core.HourStartMs(nowMs)
-	var sinceMs int64
-	var tailHours []int64
-	if needsFullLoad {
+	horizonStart := core.SaturatingSubInt64(currentHour, 168*core.HourMs)
+	// A missing clock (first run), a clock that stepped backwards, or a gap
+	// reaching the 168-hour horizon cannot be repaired by a tail reload;
+	// reload the whole window instead.
+	fullLoad := lastRefresh == nil || nowSeconds < *lastRefresh ||
+		core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs) <= horizonStart
+	var tailStart *int64
+	if lastRefresh != nil {
+		start := min(core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs),
+			core.SaturatingSubInt64(currentHour, core.HourMs))
+		tailStart = &start
+	}
+	tailOrPrevious := func() int64 {
+		if tailStart != nil {
+			return *tailStart
+		}
+		return core.SaturatingSubInt64(currentHour, core.HourMs)
+	}
+	sinceMs := tailOrPrevious()
+	if fullLoad {
 		sinceMs = core.SaturatingSubInt64(nowMs, 168*core.HourMs)
-	} else {
-		sinceMs = core.SaturatingSubInt64(currentHour, core.HourMs)
-		tailHours = []int64{core.SaturatingSubInt64(currentHour, core.HourMs), currentHour}
 	}
 	buckets, err := load(sinceMs, nowMs, catalogs)
 	if err != nil {
@@ -2268,26 +2262,31 @@ func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.M
 	if cache.Hours == nil {
 		cache.Hours = map[int64][]store.HourlyRoleDemandBucket{}
 	}
-	if needsFullLoad {
+	if fullLoad {
 		clear(cache.Hours)
 		loaded := nowSeconds
 		cache.LastFullLoadEpochSeconds = &loaded
 	} else {
-		// Replace the reloaded tail hours wholesale so a retracted or
-		// repriced turn never lingers beside its correction.
-		for _, hour := range tailHours {
-			delete(cache.Hours, hour)
+		// Replace every reloaded hour wholesale so a retracted or repriced
+		// turn never lingers beside its correction, and insert the gap
+		// hours a failed refresh missed.
+		start := tailOrPrevious()
+		for hour := range cache.Hours {
+			if !(hour < start || hour > currentHour) {
+				delete(cache.Hours, hour)
+			}
 		}
 	}
 	for _, bucket := range buckets {
 		cache.Hours[bucket.HourStartMs] = append(cache.Hours[bucket.HourStartMs], bucket)
 	}
-	cutoff := core.SaturatingSubInt64(currentHour, 168*core.HourMs)
 	for hour := range cache.Hours {
-		if hour < cutoff {
+		if hour < horizonStart {
 			delete(cache.Hours, hour)
 		}
 	}
+	refreshed := nowSeconds
+	cache.LastRefreshEpochSeconds = &refreshed
 	return nil
 }
 

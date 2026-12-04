@@ -1376,3 +1376,122 @@ func TestReserveReportsKeepTransientLastGoodAndAPIEmptyWindows(t *testing.T) {
 		t.Fatalf("an API-billed profile with empty windows is still a paid fallback: %+v", membership)
 	}
 }
+
+// Hard-won: ac0842d: a reviewer configured by display name or identity
+// resolved for planning but not for the draw's membership lookup.
+func TestReviewerAliasMembershipMatchesIdentityAndLaunchValues(t *testing.T) {
+	now := int64(1_700_000_000)
+	reset := now + 5*86_400
+	config := reserveTestConfig(t)
+	for _, entry := range []struct {
+		id   string
+		kind core.HarnessKind
+	}{{"claude", core.HarnessKindClaude}, {"agy", core.HarnessKindAntigravity}} {
+		profile := core.NewHarnessProfile(entry.kind, "/home/"+entry.id)
+		profile.Enabled = true
+		config.Profiles[entry.id] = profile
+	}
+	config.Review.Reviewers = []core.SubagentChoice{{Model: "Claude Opus 5.5"}}
+	advertised := map[string][]core.SessionConfigChoice{
+		"claude": {{Value: "opus", Name: "Claude Opus 5.5"}},
+		"agy":    {{Value: "claude-opus-5-5", Name: "Claude Opus 5.5"}},
+	}
+	reports := []QuotaProjectionInput{
+		{"claude", "identity-claude", reserveRefreshReport("claude", core.HarnessKindClaude, 80, reset, schedulerU32(200), nil, now)},
+		{"agy", "identity-agy", reserveRefreshReport("agy", core.HarnessKindAntigravity, 80, reset, nil, nil, now)},
+	}
+	plan := computeCrossRoleReservePlan(reports, map[string][]client.ProfileQuota{}, nil, ReserveRefreshInputs{
+		Config:           &config,
+		AdvertisedModels: advertised,
+		PowerRanking:     PowerRankingSnapshotBaseline(),
+		PinnedSessions:   map[string]PinnedSession{},
+		ReserveReports:   reports,
+	}, &QuotaTelemetrySnapshot{}, now)
+	claudePool, ok := plan.ProfileToPool[NewProfilePoolKey("claude", nil)]
+	if !ok {
+		t.Fatal("claude pool")
+	}
+	agyPool, ok := plan.ProfileToPool[NewProfilePoolKey("agy", nil)]
+	if !ok {
+		t.Fatal("agy pool")
+	}
+	both := NewProtectedGroupKey(claudePool, agyPool)
+	if membership, ok := plan.ReviewerLegMembership["Claude Opus 5.5"]; !ok || !membership.Equal(RoleReserveProtected(both)) {
+		t.Fatalf("leg = %+v (%v)", membership, ok)
+	}
+	snapshot := QuotaTelemetrySnapshot{WeeklyReserves: &plan}
+	for _, model := range []string{"opus", "claude-opus-5-5", "Claude Opus 5.5"} {
+		if got := snapshot.ResolveCallerMembership("reviewer", []string{model}, nil); !got.Equal(RoleReserveProtected(both)) {
+			t.Fatalf("%s = %+v", model, got)
+		}
+	}
+}
+
+// Hard-won: ac0842d: a failed demand refresh left a permanent hole because
+// the next refresh reloaded only the trailing two hours.
+func TestRoleDemandCacheBackfillsAFailedRefreshGap(t *testing.T) {
+	catalogs := core.ModelCatalogs{}
+	hour := core.HourMs * 500_000
+	firstSeconds := hour/1000 + 600
+	telemetry := NewQuotaTelemetryStore()
+	var calls [][2]int64
+	fail := false
+	load := func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		calls = append(calls, [2]int64{since, until})
+		if fail {
+			return nil, fmt.Errorf("simulated SQLite failure")
+		}
+		var buckets []store.HourlyRoleDemandBucket
+		for current := core.HourStartMs(since); current <= until; current = core.SaturatingAddInt64(current, core.HourMs) {
+			buckets = append(buckets, telemetryDemandBucket(current, "subtle", 5.0, 1))
+		}
+		return buckets, nil
+	}
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, firstSeconds, load); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("calls = %v", calls)
+	}
+	if got := telemetry.RoleDemandCache().LastRefreshEpochSeconds; got == nil || *got != firstSeconds {
+		t.Fatalf("last refresh = %v", got)
+	}
+
+	failedSeconds := firstSeconds + 2*3600
+	fail = true
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, failedSeconds, load); err == nil {
+		t.Fatal("the simulated load must fail")
+	}
+	if got := telemetry.RoleDemandCache().LastRefreshEpochSeconds; got == nil || *got != firstSeconds {
+		t.Fatalf("a failed refresh must not advance the clock: %v", got)
+	}
+
+	recoveredSeconds := firstSeconds + 6*3600
+	fail = false
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, recoveredSeconds, load); err != nil {
+		t.Fatal(err)
+	}
+	if want := [2]int64{core.SaturatingSubInt64(core.HourStartMs(firstSeconds*1000), core.HourMs), recoveredSeconds * 1000}; calls[len(calls)-1] != want {
+		t.Fatalf("recovery reloads from the last successful hour through now: %v, want %v", calls[len(calls)-1], want)
+	}
+	cache := telemetry.RoleDemandCache()
+	if got := cache.LastRefreshEpochSeconds; got == nil || *got != recoveredSeconds {
+		t.Fatalf("last refresh = %v", got)
+	}
+	recoveredHour := core.HourStartMs(recoveredSeconds * 1000)
+	for back := int64(0); back <= 6; back++ {
+		expected := core.SaturatingSubInt64(recoveredHour, back*core.HourMs)
+		if _, ok := cache.Hours[expected]; !ok {
+			t.Fatalf("missing backfilled hour %d: %d", back, expected)
+		}
+	}
+
+	// A steady-state poll only reloads the previous hour and now.
+	steadySeconds := recoveredSeconds + 600
+	if err := telemetry.RefreshRoleDemandBucketsWithLoader(catalogs, steadySeconds, load); err != nil {
+		t.Fatal(err)
+	}
+	if want := [2]int64{core.SaturatingSubInt64(recoveredHour, core.HourMs), steadySeconds * 1000}; calls[len(calls)-1] != want {
+		t.Fatalf("steady poll = %v, want %v", calls[len(calls)-1], want)
+	}
+}

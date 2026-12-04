@@ -455,12 +455,20 @@ func reserveReport(profileID string, harness core.HarnessKind, windows []client.
 	}
 }
 
+func reserveChoiceOf(value, name string) core.SessionConfigChoice {
+	return core.SessionConfigChoice{Value: value, Name: name}
+}
+
 func subProfile(profileID string, harness core.HarnessKind, models []string, windows []client.QuotaWindow, identityHash *string, price *uint32) ReserveProfileInput {
 	report := reserveReport(profileID, harness, windows, identityHash, price)
+	choices := make([]core.SessionConfigChoice, 0, len(models))
+	for _, model := range models {
+		choices = append(choices, reserveChoiceOf(model, model))
+	}
 	return ReserveProfileInput{
 		ProfileID: profileID,
 		Harness:   harness,
-		Models:    slices.Clone(models),
+		Models:    choices,
 		Report:    &report,
 	}
 }
@@ -480,7 +488,18 @@ type reserveChoiceSpec struct {
 func reserveRole(name string, choices ...reserveChoiceSpec) ReserveRoleInput {
 	input := ReserveRoleInput{Role: name}
 	for _, choice := range choices {
-		input.Choices = append(input.Choices, ReserveRoleChoice{Harness: choice.harness, Model: choice.model})
+		harness := choice.harness
+		input.Choices = append(input.Choices, ReserveRoleChoice{Harness: &harness, Model: choice.model})
+	}
+	return input
+}
+
+// reserveRoleAny is a role whose configured model may run on any harness
+// offering it.
+func reserveRoleAny(name string, models ...string) ReserveRoleInput {
+	input := ReserveRoleInput{Role: name}
+	for _, model := range models {
+		input.Choices = append(input.Choices, ReserveRoleChoice{Model: model})
 	}
 	return input
 }
@@ -852,5 +871,127 @@ func TestAntigravityScopedPoolsAreIsolatedAndUnknownSupplyAddsNoCapacity(t *test
 	}
 	if got := plan.ReserveAgainst(kimiPool, RoleReserveFlexible); got != 0.0 {
 		t.Fatalf("kimi reserve = %v", got)
+	}
+}
+
+// Hard-won: ac0842d: a configured model was pinned to one harness, so an
+// alias offered by two harnesses left one of its pools unprotected and a
+// paid fallback on another harness looked subscription-only.
+func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	claudeReport := reserveReport("claude", core.HarnessKindClaude,
+		[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-claude"), reservePrice(200))
+	agyReport := reserveReport("agy", core.HarnessKindAntigravity,
+		[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-agy"), nil)
+	profiles := []ReserveProfileInput{
+		{
+			ProfileID: "claude",
+			Harness:   core.HarnessKindClaude,
+			Models:    []core.SessionConfigChoice{reserveChoiceOf("opus", "Claude Opus 5.5")},
+			Report:    &claudeReport,
+		},
+		{
+			ProfileID: "agy",
+			Harness:   core.HarnessKindAntigravity,
+			Models:    []core.SessionConfigChoice{reserveChoiceOf("claude-opus-5-5", "Claude Opus 5.5")},
+			Report:    &agyReport,
+		},
+		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), &reset, nil)}, schedulerText("hash-codex"), reservePrice(200)),
+		apiProfile("opencode", core.HarnessKindOpenCode, []string{"gpt-6.1-terra"}),
+	}
+	roles := []ReserveRoleInput{
+		reserveRoleAny("subtle", "gpt-6.1-terra"),
+		reserveRoleAny("oracle", "claude-opus-5-5"),
+		{Role: "reviewer", Choices: []ReserveRoleChoice{{Model: "Claude Opus 5.5"}}},
+	}
+	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), nil,
+		map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
+	both := NewProtectedGroupKey(PoolIdentity{AccountKey: "acct:hash-claude"}, PoolIdentity{AccountKey: "acct:hash-agy"})
+	if !plan.RoleMembership["oracle"].Equal(RoleReserveProtected(both)) {
+		t.Fatalf("oracle = %+v", plan.RoleMembership["oracle"])
+	}
+	for _, key := range []string{"Claude Opus 5.5", "claude-opus-5-5", "opus"} {
+		if membership, ok := plan.ReviewerLegMembership[key]; !ok || !membership.Equal(RoleReserveProtected(both)) {
+			t.Fatalf("%s = %+v (%v)", key, membership, ok)
+		}
+	}
+	if !plan.RoleMembership["subtle"].Equal(RoleReserveFlexible) {
+		t.Fatalf("an OpenCode paid fallback must make the role flexible: %+v", plan.RoleMembership["subtle"])
+	}
+}
+
+// Hard-won: ac0842d: a usage-priced reviewer leg's turns were added to the
+// only protected reviewer leg because that leg was the sole protected key.
+func TestPaidReviewerLegsDoNotInflateProtectedReviewerReserves(t *testing.T) {
+	profiles := []ReserveProfileInput{
+		subProfile("codex", core.HarnessKindCodex, []string{"gpt-6.1-terra"},
+			[]client.QuotaWindow{reserveWeekWindow(reserveU8(80), reserveI64(reserveTestNow+144*3600), nil)}, schedulerText("hash-codex"), reservePrice(200)),
+		apiProfile("dsh", core.HarnessKindDsh, []string{"deepseek-flash"}),
+	}
+	roles := []ReserveRoleInput{reserveRole("reviewer",
+		reserveChoiceSpec{"gpt-6.1-terra", core.HarnessKindCodex},
+		reserveChoiceSpec{"deepseek-flash", core.HarnessKindDsh})}
+	build := func(buckets []store.HourlyRoleDemandBucket) CrossRoleReservePlan {
+		return BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+			map[ProfilePoolKey]map[int64]bool{},
+			reserveBudgets(reserveBudgetSpec{"OpenAI", reservePrice(200), 1000.0}),
+			map[string]PinnedSession{}, 0.5, reserveTestNow)
+	}
+	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
+	plan := build(spreadBuckets("reviewer", "dsh", "deepseek-flash", 100.0, 168, nil))
+	if allocation, ok := plan.Pools[codexPool]; ok && allocation.TotalReservedPct != 0.0 {
+		t.Fatalf("paid reviewer demand must not reserve the Codex reviewer pool: %+v", allocation)
+	}
+	plan = build(spreadBuckets("reviewer", "codex", "gpt-6.1-terra", 100.0, 168, nil))
+	if !(plan.Pools[codexPool].TotalReservedPct > 0.0) {
+		t.Fatalf("Codex reviewer demand must still reserve its own pool: %+v", plan.Pools[codexPool])
+	}
+}
+
+// Hard-won: ac0842d: a pinned orchestrator was excluded whenever any pool
+// of its profile overlapped the current primary, dropping its own reserve.
+func TestPinnedSessionScopesSelectOnlyItsOwnModelPools(t *testing.T) {
+	reset := reserveTestNow + 144*3600
+	gptScope, geminiScope := "claude,gpt", "gemini,!argon"
+	report := reserveReport("agy", core.HarnessKindAntigravity, []client.QuotaWindow{
+		reserveWeekWindow(reserveU8(80), &reset, &gptScope),
+		reserveWeekWindow(reserveU8(80), &reset, &geminiScope),
+	}, schedulerText("hash-agy"), nil)
+	profiles := []ReserveProfileInput{{
+		ProfileID: "agy",
+		Harness:   core.HarnessKindAntigravity,
+		Models: []core.SessionConfigChoice{
+			reserveChoiceOf("gpt-6.1-sol", "GPT-6.1 Sol"),
+			reserveChoiceOf("gemini-4-neon", "Gemini 4 Neon"),
+		},
+		Report: &report,
+	}}
+	roles := []ReserveRoleInput{reserveRoleAny("primary", "gpt-6.1-sol")}
+	pinned := map[string]PinnedSession{"session-gemini": {ProfileID: "agy", Model: schedulerText("gemini-4-neon")}}
+	buckets := spreadBuckets("orchestrator", "agy", "gemini-4-neon", 200.0/168.0, 168, schedulerText("session-gemini"))
+	buckets = append(buckets, spreadBuckets("primary", "agy", "gpt-6.1-sol", 100.0/168.0, 168, nil)...)
+	build := func(buckets []store.HourlyRoleDemandBucket, pinned map[string]PinnedSession) CrossRoleReservePlan {
+		return BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), buckets,
+			map[ProfilePoolKey]map[int64]bool{},
+			reserveBudgets(reserveBudgetSpec{"Google", nil, 1000.0}),
+			pinned, 0.5, reserveTestNow)
+	}
+	plan := build(buckets, pinned)
+	gptPool := NewPoolIdentity("acct:hash-agy", &gptScope)
+	geminiPool := NewPoolIdentity("acct:hash-agy", &geminiScope)
+	if !plan.RoleMembership["primary"].Equal(RoleReserveProtected(NewProtectedGroupKey(gptPool))) {
+		t.Fatalf("only the claude,gpt scope offers the configured primary model: %+v", plan.RoleMembership["primary"])
+	}
+	if membership, ok := plan.PinnedSessionMembership["session-gemini"]; !ok || !membership.Equal(RoleReserveProtected(NewProtectedGroupKey(geminiPool))) {
+		t.Fatalf("the pinned Gemini orchestrator reserves its own scoped pool: %+v", membership)
+	}
+	if !(mustReserved(t, &plan, geminiPool) > 0.0) {
+		t.Fatal("the pinned session's Gemini turns reserve the Gemini scope")
+	}
+	baseline := build(spreadBuckets("primary", "agy", "gpt-6.1-sol", 100.0/168.0, 168, nil), map[string]PinnedSession{})
+	if math.Abs(mustReserved(t, &plan, gptPool)-mustReserved(t, &baseline, gptPool)) >= 1e-9 {
+		t.Fatalf("the pinned orchestrator's turns must not be folded into primary: %v vs %v",
+			mustReserved(t, &plan, gptPool), mustReserved(t, &baseline, gptPool))
 	}
 }
