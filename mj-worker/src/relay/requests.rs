@@ -45,6 +45,8 @@ impl DurableRelay {
         envelope: RelayRequestEnvelope,
         observed_baseline_digest: Option<Option<[u8; 32]>>,
     ) -> RelayResponseEnvelope {
+        let before = self.timing;
+        let method = envelope.request.method_name();
         let request_id = envelope.request_id.clone();
         let body = self
             .handle_inner(&envelope, observed_baseline_digest)
@@ -64,6 +66,17 @@ impl DurableRelay {
                 session_id = %self.snapshot.session_id,
                 "could not journal writes held behind a checkpoint barrier: {error:#}"
             );
+        }
+        let syncs = self.timing.journal_syncs - before.journal_syncs + self.timing.snapshot_syncs
+            - before.snapshot_syncs;
+        match method {
+            "drain_mailbox" => self.timing.drain_mailbox_syncs += syncs,
+            "ack_mailbox" => self.timing.ack_mailbox_syncs += syncs,
+            "acknowledge" => {
+                self.timing.acknowledge_snapshot_syncs +=
+                    self.timing.snapshot_syncs - before.snapshot_syncs;
+            }
+            _ => {}
         }
         let protocol_version = match &body {
             RelayResponseBody::Ok {

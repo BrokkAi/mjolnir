@@ -375,6 +375,8 @@ pub enum NativeSessionHistory {
 /// observations newer than the durable controller acknowledgement. Operation-owned
 /// command receipts survive separately until their consumers finish.
 pub struct DurableRelay {
+    // Process-local measurements; relay mutations are serialized by RelayCell.
+    pub(crate) timing: RelayTiming,
     /// Immutable input supplied when this worker was created; execution and
     /// completion live exclusively in the ordinary durable command queue.
     initial_commands: Vec<mj_core::worker_launch::InitialWorkerCommand>,
@@ -589,6 +591,20 @@ pub struct DurableRelay {
     /// policies can be timed in one process.
     #[cfg(test)]
     stage_snapshot_every_append: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RelayTiming {
+    pub(crate) stage_clone_us: u128,
+    pub(crate) budget_serialize_us: u128,
+    pub(crate) journal_sync_us: u128,
+    pub(crate) snapshot_persist_us: u128,
+    pub(crate) journal_syncs: u64,
+    pub(crate) snapshot_syncs: u64,
+    pub(crate) acknowledge_snapshot_syncs: u64,
+    pub(crate) drain_mailbox_syncs: u64,
+    pub(crate) ack_mailbox_syncs: u64,
+    pub(crate) agent_message_chunk_syncs: u64,
 }
 
 impl DurableRelay {
@@ -1284,6 +1300,7 @@ impl DurableRelay {
         )?;
 
         let mut relay = Self {
+            timing: RelayTiming::default(),
             in_place_harness_restart_in_flight: None,
             operator_away: Default::default(),
             root,
