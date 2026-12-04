@@ -2022,7 +2022,7 @@ mod tests {
         let _writer = database::install_isolated_test_writer();
         let records = mj_core::ec2_records::ec2_records_dir();
         let operation = records.join("test-operation");
-        std::fs::create_dir_all(&operation).unwrap();
+        std::fs::create_dir_all(&operation).expect("create EC2 operation directory");
         std::fs::write(operation.join("resources.json"), r#"{"operation":"test-operation","region":"us-east-1","instance_id":"i-test","state":"active"}"#).expect("write EC2 resource record");
         let config_path = records
             .parent()
