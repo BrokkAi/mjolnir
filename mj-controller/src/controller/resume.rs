@@ -641,10 +641,9 @@ fn validate_snapshot_origin(
     .ok_or(network_error)?;
     let worktree = worktree
         .context("this project has no network remote; resume on the target that holds it")?;
-    ensure!(
-        destination.is_some_and(|target| target.same_location(&worktree.target)),
-        "this project has no network remote; resume on the target that holds it"
-    );
+    let destination = destination
+        .filter(|target| target.same_location(&worktree.target))
+        .context("this project has no network remote; resume on the target that holds it")?;
     let path = if path.is_absolute() {
         path
     } else {
@@ -653,7 +652,7 @@ fn validate_snapshot_origin(
     let check = |directory: &Path, args: &[&str]| -> Result<()> {
         let command = super::worktree::managed_git_command(
             SshTrafficClass::Control,
-            &worktree.target,
+            destination,
             directory,
             args,
             "check local checkpoint source",
@@ -666,7 +665,6 @@ fn validate_snapshot_origin(
         );
         Ok(())
     };
-    check(&worktree.source_repository, &["rev-parse", "--git-dir"])?;
     check(&path, &["rev-parse", "--git-dir"])?;
     for object in prerequisites {
         check(&path, &["cat-file", "-e", object])?;

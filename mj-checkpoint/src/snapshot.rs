@@ -1330,9 +1330,9 @@ fn absolute_config_url(checkout: &Path, value: &str) -> Result<String> {
 
 fn recorded_origin(checkout: &Path, value: &str) -> Result<String> {
     let resolved = absolute_config_url(checkout, value)?;
-    if !value.is_empty() && relative_local_remote(value) {
-        let path = fs::canonicalize(&resolved)
-            .unwrap_or_else(|_| mj_core::target_path::normalize(Path::new(&resolved)));
+    if !value.is_empty() && (Path::new(value).is_absolute() || relative_local_remote(value)) {
+        // Avoid traversing the deleted clone while preserving symlink spelling.
+        let path = mj_core::target_path::normalize(Path::new(&resolved));
         return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
     }
     redact_snapshot_url(&resolved)
@@ -5454,6 +5454,22 @@ mod tests {
         )
         .unwrap();
         assert!(snap.notices.iter().any(|n| n.contains("stale")));
+        git(
+            &r.checkout,
+            &["remote", "set-url", "origin", "../origin.git"],
+        );
+        let snap = capture_live_workspace_snapshot(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("relative"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(snap.origin_url.as_deref(), r.origin.to_str());
+        fs::rename(&r.checkout, r.temp.path().join("retired")).unwrap();
+        let restored = r.provision("relative-restored");
+        restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
     }
     #[test]
     fn live_capture_writer_keeps_pinned_refs() {

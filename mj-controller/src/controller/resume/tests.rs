@@ -5,11 +5,13 @@ use std::sync::{Barrier, Mutex};
 
 use anyhow::Result;
 
+#[cfg(unix)]
+use crate::controller::test_support::test_git;
 use crate::controller::test_support::{
     FIXTURE_FETCH_URL, FixtureRemoteExecutor, IsolatedTest, RefusingExecutor,
     checkout_with_network_remote, checkpoint_test_session, committed_repository, local_bundle,
     managed_worktree_session, network_remote_for, raw_session_on, resume_compatibility_config,
-    test_git, test_name, write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
+    test_name, write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
 };
 use crate::controller::{Controller, SessionResumeOptions};
 use mj_checkpoint::archive::{GitCommandRunner, verify_archive_streaming};
@@ -24,6 +26,7 @@ use crate::targets::{CommandExecutor, CommandOutput, CommandSpec, ProcessExecuto
 
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
     use mj_core::relay::{GitCapture, SyncType};
@@ -92,6 +95,16 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         mirror.path(),
         &manifest,
         Some(worktree),
+        Some(&worktree.target),
+        &ProcessExecutor,
+    )
+    .unwrap();
+    let mut missing_source = worktree.clone();
+    missing_source.source_repository = source.path().join("removed-source");
+    validate_mirror_git_preflight(
+        mirror.path(),
+        &manifest,
+        Some(&missing_source),
         Some(&worktree.target),
         &ProcessExecutor,
     )
