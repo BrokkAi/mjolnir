@@ -1428,9 +1428,9 @@ func connectedComponents(groups []ReserveLpGroup, pools []ReserveLpPool) [][]int
 }
 
 // providerNameForHarness is the provider name an empirical budget is pooled
-// under for the subscription harnesses, matching `QuotaProvider::
-// display_name`. Usage-priced harnesses (dsh, OpenCode) never carry
-// subscription pools, so they map to none.
+// under for the subscription harnesses, matching PowerRankingSnapshot and
+// `QuotaProvider::display_name`. Usage-priced harnesses (dsh, OpenCode)
+// never carry subscription pools, so they map to none.
 func providerNameForHarness(harness core.HarnessKind) (string, bool) {
 	switch harness {
 	case core.HarnessKindCodex:

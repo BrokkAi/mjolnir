@@ -189,6 +189,32 @@ func LoadSessionTurnProfileModel(session, command string) (string, *string, bool
 	return profile, model, true, nil
 }
 
+// LoadSubagentCategory is the accounting category recorded for a child
+// session at registration (`subtle`, `straightforward`, `oracle`, ...). A
+// child registered by an older writer has no accounting category, so its
+// latest recorded turn selection answers instead; nil when neither exists.
+func LoadSubagentCategory(childSessionID string) (*string, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	var category *string
+	err = connection.QueryRow(`SELECT COALESCE(
+                 (SELECT category FROM subagent_accounting WHERE child_session_id=?1),
+                 (SELECT category FROM session_turn_selections
+                  WHERE session_id=?1 AND category IS NOT NULL
+                  ORDER BY rowid DESC LIMIT 1)
+             )`, childSessionID).Scan(&category)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return category, nil
+}
+
 // LoadSessionTurnProfileCurrent is the recorded turn profile and the
 // session's current profile from one snapshot. False when the session is
 // unknown.

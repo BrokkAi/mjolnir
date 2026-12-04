@@ -80,7 +80,7 @@ func CandidateQuotaFromReport(report *client.ProfileQuota) CandidateQuota {
 func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness core.HarnessKind, nowSeconds int64) CandidateQuota {
 	var report *client.ProfileQuota
 	if publication != nil {
-		report = schedulingReport(publication, nowSeconds)
+		report = SchedulingReport(publication, nowSeconds)
 	}
 	quota := CandidateQuotaFromReport(report)
 	if quota.Kind == CandidateQuotaUnknown && quota.Billing(harness) == client.QuotaBillingUsage {
@@ -89,7 +89,10 @@ func CandidateQuotaFromPublication(publication *QuotaReportPublication, harness 
 	return quota
 }
 
-func schedulingReport(publication *QuotaReportPublication, nowSeconds int64) *client.ProfileQuota {
+// SchedulingReport is the report scheduling trusts for one publication: a
+// clean latest probe, else a schedulable `last_good` during a transient
+// failure.
+func SchedulingReport(publication *QuotaReportPublication, nowSeconds int64) *client.ProfileQuota {
 	if publication.Report != nil && publication.Report.Error == nil {
 		return publication.Report
 	}
@@ -353,6 +356,7 @@ type PlacementDecisionReason struct {
 	Kind                 PlacementDecisionReasonKind
 	Sub5hUnsafe          int
 	SubWeeklyUnsafe      int
+	SubCrossRoleReserved int
 	SubExhaustedOrAbsent int
 }
 
@@ -364,8 +368,8 @@ func (r PlacementDecisionReason) String() string {
 	case PlacementDecisionUnknownQuota:
 		return "UnknownQuota"
 	case PlacementDecisionPaidSpill:
-		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_exhausted_or_absent: %d }",
-			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubExhaustedOrAbsent)
+		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_cross_role_reserved: %d, sub_exhausted_or_absent: %d }",
+			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubCrossRoleReserved, r.SubExhaustedOrAbsent)
 	}
 	return "UnsafeSubscriptionFallback"
 }
@@ -426,13 +430,16 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 	}
 	scored := prepareScoredPools(*candidates, ctx)
 	sub5h, subWeekly, availableSubs := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	subCrossRoleReserved := map[string]bool{}
 	for _, pool := range scored {
 		candidate := pool.item.AsScheduledCandidate()
-		switch pool.tier {
-		case 3:
+		switch {
+		case pool.tier == 3:
 			sub5h[candidate.ProfileID] = true
-		case 4:
+		case pool.tier == 4 && !pool.crossRoleReserved:
 			subWeekly[candidate.ProfileID] = true
+		case pool.tier == 4:
+			subCrossRoleReserved[candidate.ProfileID] = true
 		}
 		if pool.tier != 2 && candidate.Quota.Kind == CandidateQuotaSubscription {
 			availableSubs[candidate.ProfileID] = true
@@ -504,6 +511,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 				Kind:                 PlacementDecisionPaidSpill,
 				Sub5hUnsafe:          len(sub5h),
 				SubWeeklyUnsafe:      len(subWeekly),
+				SubCrossRoleReserved: len(subCrossRoleReserved),
 				SubExhaustedOrAbsent: exhausted,
 			}
 		}
@@ -644,6 +652,10 @@ type scoredPool[T ScheduledCandidateRef] struct {
 	paidCostUsd      *float64
 	estimatedCostUsd *float64
 	bindingFailure   *bindingWindowFailure
+	// crossRoleReserved: Tier 4 because a cross-role reserve (not the
+	// role's own weekly runway) pushed this pool below Paid. Counted
+	// separately from weekly-unsafe.
+	crossRoleReserved bool
 }
 
 type windowEval struct {
@@ -939,6 +951,15 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	if !ok {
 		canonicalCategory = category
 	}
+	// Protection is decided once at refresh time and looked up by role,
+	// never inferred from the candidates that survived this draw.
+	candidateModels := make([]string, 0, len(rawCandidates))
+	for _, item := range rawCandidates {
+		candidateModels = append(candidateModels, item.AsScheduledCandidate().Model)
+	}
+	slices.Sort(candidateModels)
+	candidateModels = slices.Compact(candidateModels)
+	callerMembership := ctx.Telemetry.ResolveCallerMembership(canonicalCategory, candidateModels)
 
 	// 1. Price every eligible candidate before pool-first deduplication so
 	//    live cost observations can beat benchmark throughput on paid pools.
@@ -1145,9 +1166,10 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 
 		var (
-			tier           uint8
-			weight         float64
-			bindingFailure *bindingWindowFailure
+			tier              uint8
+			weight            float64
+			bindingFailure    *bindingWindowFailure
+			crossRoleReserved bool
 		)
 		quota := &candidate.Quota
 		switch quota.Kind {
@@ -1199,8 +1221,9 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					priorScale:           priorScale,
 					catStats:             catStats,
 					canonicalCategory:    canonicalCategory,
+					callerMembership:     callerMembership,
 				}
-				tier, weight, bindingFailure = scoring.score(evals)
+				tier, weight, bindingFailure, crossRoleReserved = scoring.score(evals)
 			}
 		}
 
@@ -1215,13 +1238,14 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			estimatedCostUsd = &estimate
 		}
 		scored = append(scored, scoredPool[T]{
-			item:             item,
-			tier:             tier,
-			weight:           weight,
-			isAnchor:         isAnchor,
-			paidCostUsd:      paidCostUsd,
-			estimatedCostUsd: estimatedCostUsd,
-			bindingFailure:   bindingFailure,
+			item:              item,
+			tier:              tier,
+			weight:            weight,
+			isAnchor:          isAnchor,
+			paidCostUsd:       paidCostUsd,
+			estimatedCostUsd:  estimatedCostUsd,
+			bindingFailure:    bindingFailure,
+			crossRoleReserved: crossRoleReserved,
 		})
 	}
 
@@ -1242,6 +1266,7 @@ type subscriptionScoring struct {
 	priorScale           float64
 	catStats             CategoryBurnStats
 	canonicalCategory    string
+	callerMembership     RoleReserveMembership
 }
 
 // placementCost is the estimated USD cost of a recent placement: the
@@ -1277,8 +1302,8 @@ func (s *subscriptionScoring) placementCost(placement *RecentPlacement) float64 
 }
 
 // score is the tier and weight of a subscription pool with quota left on
-// every applying window.
-func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure) {
+// every applying window, and whether only a cross-role reserve demoted it.
+func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure, bool) {
 	ctx, candidate, pricing, catStats := s.ctx, s.candidate, s.pricing, s.catStats
 	var baseCapacity float64
 	switch {
@@ -1291,14 +1316,35 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	}
 
 	var uLong, u5h *float64
-	allAboveReserve, fiveHourSafe, weeklySafe := true, true, true
+	allAboveReserve, fiveHourSafe := true, true
+	// Kept apart so a pool demoted earlier for its own runway or floor
+	// never counts as a cross-role spill.
+	unreservedWeeklySafe, crossRoleReserveFailed := true, false
 	var failingTier3, failingTier4 *bindingWindowFailure
 	for _, eval := range evals {
+		isLong := eval.kind == WindowKindLong
+		crossRoleReserve := 0.0
+		if isLong {
+			crossRoleReserve = ctx.Telemetry.CrossRoleReservePct(candidate.ProfileID, eval.modelScope, s.callerMembership)
+		}
+		// Smooth reserve taper: `u_w = h_w / f_w`, so scaling by the
+		// effective headroom over the raw headroom keeps the same pace
+		// fraction while the quadratic weight collapses as unreserved
+		// surplus shrinks.
+		effHW := schedulerMax(eval.remainingPct-ReserveFloorPct-crossRoleReserve, 0.0) / 100.0
+		evUW := eval.uW
+		if crossRoleReserve > 0.0 {
+			if eval.hW > 0.0 {
+				evUW = eval.uW * (effHW / eval.hW)
+			} else {
+				evUW = 0.0
+			}
+		}
 		switch eval.kind {
 		case WindowKindLong:
-			value := eval.uW
+			value := evUW
 			if uLong != nil {
-				value = schedulerMin(*uLong, eval.uW)
+				value = schedulerMin(*uLong, evUW)
 			}
 			uLong = &value
 		case WindowKindShort5h:
@@ -1308,6 +1354,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 			}
 			u5h = &value
 		}
+		reserved, newBurn, required := 0.0, 0.0, 0.0
 		var runwayMargin *float64
 		if eval.tLeftHours > 0 {
 			telemetry := ctx.Telemetry.WindowTelemetry(candidate.ProfileID, candidate.CacheIdentity, eval.kind, eval.modelScope)
@@ -1324,13 +1371,12 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 			burn := func(usd float64) float64 {
 				return MeanBurnForWindowPct(usd, eval.kind, pricing.weeklyBudget, pricing.budgetPrice(), pricing.planPrice, ratio)
 			}
-			reserved := 0.0
 			for _, placement := range ctx.Telemetry.QualifyingPlacements(candidate.ProfileID, secondToLast, eval.cycleStart, ctx.NowSeconds) {
 				reserved += burn(s.placementCost(placement))
 			}
-			newBurn := burn(s.estimateUsd)
+			newBurn = burn(s.estimateUsd)
 			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
-			required := v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
+			required = v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
 			margin := remEff - required
 			runwayMargin = &margin
 			if margin < 0 {
@@ -1340,9 +1386,18 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 					fiveHourSafe = false
 					recordBindingFailure(&failingTier3, failure)
 				case WindowKindLong:
-					weeklySafe = false
+					unreservedWeeklySafe = false
 					recordBindingFailure(&failingTier4, failure)
 				}
+			}
+		}
+		if isLong {
+			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
+			effAboveReserve := eval.remainingPct-ReserveFloorPct-crossRoleReserve > 0.0
+			margin := remEff - crossRoleReserve - required
+			if crossRoleReserve > 0.0 && (!effAboveReserve || margin < 0.0) {
+				crossRoleReserveFailed = true
+				recordBindingFailure(&failingTier4, bindingWindowFailure{kind: eval.kind, remainingPct: eval.remainingPct, marginPct: margin})
 			}
 		}
 		if eval.hW <= 0 {
@@ -1368,17 +1423,23 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	}
 	weight = schedulerMax(weight, schedulerMinPositive)
 
+	// A pool is a cross-role spill only when the reserve is what demoted
+	// it: it must sit above the floor and pass its own weekly runway
+	// unaided.
+	weeklySafe := unreservedWeeklySafe && !crossRoleReserveFailed
+	crossRoleReserved := allAboveReserve && unreservedWeeklySafe && crossRoleReserveFailed
 	// Tier 2 (unified paid) intentionally precedes tier 3/4 single-task
 	// runway-unsafe and 1%-floor subscriptions so bursts spill before
-	// stranding turns (distinct from any deferred multi-day cross-role
-	// reserve).
+	// stranding turns. A pool whose only failure is the cross-role reserve
+	// is demoted below Paid (Tier 4) so flexible roles route to unreserved
+	// subscriptions and paid API first.
 	switch {
 	case !allAboveReserve || !weeklySafe:
-		return 4, weight, failingTier4
+		return 4, weight, failingTier4, crossRoleReserved
 	case fiveHourSafe:
-		return 0, weight, nil
+		return 0, weight, nil, crossRoleReserved
 	}
-	return 3, weight, failingTier3
+	return 3, weight, failingTier3, crossRoleReserved
 }
 
 // schedulerCompareOptional orders optional strings as Rust's Option does:

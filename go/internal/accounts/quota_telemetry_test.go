@@ -982,3 +982,397 @@ func TestRoleDemandCacheFullLoadTailRefreshAndEviction(t *testing.T) {
 		}
 	}
 }
+
+func reserveRefreshReport(profile string, harness core.HarnessKind, remaining uint8, reset int64, price *uint32, identity *string, now int64) client.ProfileQuota {
+	return client.ProfileQuota{
+		AccountIdentityHash: identity,
+		MonthlyPriceUsd:     price,
+		ProfileID:           profile,
+		Harness:             harness,
+		Windows: []client.QuotaWindow{{
+			Label:                "Week",
+			RemainingPercent:     schedulerU8(remaining),
+			DurationSeconds:      schedulerI64(7 * 86_400),
+			ResetsAtEpochSeconds: schedulerI64(reset),
+		}},
+		RefreshedAtEpochSeconds: uint64(now),
+	}
+}
+
+func reserveProbe(ts int64, remaining uint8, reset int64) client.ProfileQuota {
+	if ts < 0 {
+		panic("a probe time is never negative")
+	}
+	return client.ProfileQuota{
+		ProfileID: "probe",
+		Harness:   core.HarnessKindCodex,
+		Windows: []client.QuotaWindow{{
+			Label:                "Week",
+			RemainingPercent:     schedulerU8(remaining),
+			DurationSeconds:      schedulerI64(7 * 86_400),
+			ResetsAtEpochSeconds: schedulerI64(reset),
+		}},
+		RefreshedAtEpochSeconds: uint64(ts),
+	}
+}
+
+func reserveDemandBucket(hourStartMs int64, profile string, pricedUsd float64, pricedTurns, unpricedTurns uint64) store.HourlyRoleDemandBucket {
+	return store.HourlyRoleDemandBucket{
+		HourStartMs:   hourStartMs,
+		ProfileID:     &profile,
+		Role:          "primary",
+		Model:         schedulerText("gpt-6.1-terra"),
+		PricedUsd:     pricedUsd,
+		PricedTurns:   pricedTurns,
+		UnpricedTurns: unpricedTurns,
+	}
+}
+
+func demandLoader(buckets []store.HourlyRoleDemandBucket) func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+	return func(since, until int64, _ core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error) {
+		var loaded []store.HourlyRoleDemandBucket
+		for _, bucket := range buckets {
+			if since <= bucket.HourStartMs && bucket.HourStartMs <= until {
+				loaded = append(loaded, bucket)
+			}
+		}
+		return loaded, nil
+	}
+}
+
+func reserveChoice(model string) core.SessionConfigChoice {
+	return core.SessionConfigChoice{Value: model, Name: model}
+}
+
+func reserveTestConfig(t *testing.T) core.Config {
+	t.Helper()
+	config := core.DefaultConfig()
+	if config.Profiles == nil {
+		config.Profiles = map[string]core.HarnessProfile{}
+	}
+	return config
+}
+
+func TestRefreshProjectionsAndReservesPoolsSharedLoginsAndExcludesCensoredHours(t *testing.T) {
+	now := int64(1_700_000_000)
+	currentHour := core.HourStartMs(now * 1000)
+	reset := now + 5*86_400
+	config := reserveTestConfig(t)
+	for _, entry := range []struct {
+		id      string
+		kind    core.HarnessKind
+		enabled bool
+	}{
+		{"codex", core.HarnessKindCodex, true},
+		{"codex-review", core.HarnessKindCodex, true},
+		{"kimi", core.HarnessKindKimi, true},
+		{"dsh", core.HarnessKindDsh, true},
+	} {
+		profile := core.NewHarnessProfile(entry.kind, "/home/"+entry.id)
+		profile.Enabled = entry.enabled
+		config.Profiles[entry.id] = profile
+	}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "gpt-6.1-terra"}}
+	config.Subagents.Subtle = []core.SubagentChoice{{Model: "kimi-k3"}, {Model: "deepseek-flash"}}
+	advertised := map[string][]core.SessionConfigChoice{
+		"codex":        {reserveChoice("gpt-6.1-terra")},
+		"codex-review": {reserveChoice("gpt-6.1-terra")},
+		"kimi":         {reserveChoice("kimi-k3")},
+		"dsh":          {reserveChoice("deepseek-flash")},
+	}
+	reports := []QuotaProjectionInput{
+		{"codex", "identity-codex", reserveRefreshReport("codex", core.HarnessKindCodex, 50, reset, schedulerU32(200), schedulerText("shared-login"), now)},
+		{"codex-review", "identity-codex-review", reserveRefreshReport("codex-review", core.HarnessKindCodex, 50, reset, schedulerU32(200), schedulerText("shared-login"), now)},
+		{"kimi", "identity-kimi", reserveRefreshReport("kimi", core.HarnessKindKimi, 70, now+3*86_400, nil, nil, now)},
+	}
+	// Both profiles sharing the login report the same 40 points of weekly
+	// consumption over the trailing week.
+	cleanHistory := func() []client.ProfileQuota {
+		return []client.ProfileQuota{reserveProbe(now-7*86_400, 90, reset), reserveProbe(now, 50, reset)}
+	}
+	kimiHistory := func() []client.ProfileQuota {
+		return []client.ProfileQuota{reserveProbe(now-7*86_400, 100, now+3*86_400), reserveProbe(now, 70, now+3*86_400)}
+	}
+	// $400 booked on `codex` and $200 on `codex-review` over 24 hours, all
+	// against one shared login: the summed USD pairs with ONE 40-point
+	// weekly consumption. 600 / 0.40 = 1500 USD per 100%.
+	var uniformDemand []store.HourlyRoleDemandBucket
+	for back := int64(0); back < 24; back++ {
+		hour := currentHour - back*core.HourMs
+		uniformDemand = append(uniformDemand,
+			reserveDemandBucket(hour, "codex", 400.0/24.0, 1, 0),
+			reserveDemandBucket(hour, "codex-review", 200.0/24.0, 1, 0))
+	}
+	loaderCalls := 0
+	telemetryStore := NewQuotaTelemetryStore()
+	powerRanking := PowerRankingSnapshotBaseline()
+	pinned := map[string]PinnedSession{}
+	request := ReserveRefreshInputs{
+		Config:           &config,
+		AdvertisedModels: advertised,
+		PowerRanking:     powerRanking,
+		PinnedSessions:   pinned,
+		ReserveReports:   reports,
+	}
+	if err := telemetryStore.refreshProjectionsAndReservesWithLoaders(reports, now, request,
+		func(_, profile string, _ uint64) ([]client.ProfileQuota, error) {
+			loaderCalls++
+			if profile == "codex" || profile == "codex-review" {
+				return cleanHistory(), nil
+			}
+			return kimiHistory(), nil
+		}, demandLoader(uniformDemand)); err != nil {
+		t.Fatal(err)
+	}
+	if loaderCalls != 3 {
+		t.Fatalf("one shared 7-day load per profile, never double-loaded: %d", loaderCalls)
+	}
+	snapshot := telemetryStore.Snapshot()
+	plan := snapshot.WeeklyReserves
+	empiricalBudget, ok := plan.EmpiricalBudgets[NewEmpiricalBudgetKey("OpenAI", schedulerU32(200))]
+	if !ok {
+		t.Fatal("OpenAI empirical budget")
+	}
+	if math.Abs(empiricalBudget-1500.0) >= 0.01 {
+		t.Fatalf("the shared login contributes one 40-point consumption and the summed USD: %v", empiricalBudget)
+	}
+	codexPool, ok := plan.ProfileToPool[NewProfilePoolKey("codex", nil)]
+	if !ok {
+		t.Fatal("codex pool")
+	}
+	if shared, ok := plan.ProfileToPool[NewProfilePoolKey("codex-review", nil)]; !ok || shared != codexPool {
+		t.Fatalf("shared pool = %+v", shared)
+	}
+	reservedPct := plan.Pools[codexPool].TotalReservedPct
+	if reservedPct < 40.0 {
+		t.Fatalf("protected demand fills the pool: %v", reservedPct)
+	}
+	index := slices.IndexFunc(snapshot.Projections, func(projection core.ProfileQuotaProjection) bool {
+		return projection.ProfileID == "codex" && projection.IsWeeklyWindow != nil && *projection.IsWeeklyWindow
+	})
+	if index < 0 {
+		t.Fatal("codex weekly projection")
+	}
+	if got := snapshot.Projections[index].ReservedPercent; got == nil || *got != uint8(math.Round(reservedPct)) {
+		t.Fatalf("reserved percent = %v, want %v", got, math.Round(reservedPct))
+	}
+
+	// A paid draw from the reserve-blocked Codex pool records the new
+	// cross-role spill reason.
+	candidates := []*ScheduledCandidate{
+		{
+			ProfileID: "codex",
+			Harness:   core.HarnessKindCodex,
+			Model:     "gpt-6.1-terra",
+			Quota: CandidateQuota{
+				Kind:            CandidateQuotaSubscription,
+				MonthlyPriceUsd: schedulerU32(200),
+				Windows: []client.QuotaWindow{{
+					Label:                "Week",
+					RemainingPercent:     schedulerU8(50),
+					DurationSeconds:      schedulerI64(7 * 86_400),
+					ResetsAtEpochSeconds: schedulerI64(reset),
+				}},
+				RefreshedAtEpochSeconds: uint64(now),
+			},
+			CacheIdentity: schedulerText("identity-codex"),
+		},
+		{
+			ProfileID: "dsh",
+			Harness:   core.HarnessKindDsh,
+			Model:     "deepseek-flash",
+			Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
+		},
+	}
+	reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, schedulerText("subtle"), nil, powerRanking, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reservation == nil {
+		t.Fatal("a paid fallback is drawable")
+	}
+	reservation.Commit(nil)
+	counters := telemetryStore.Snapshot().PaidSpillCounters
+	if counters.SubCrossRoleReserved != 1 || counters.PaidSpillWeeklyUnsafe != 0 || counters.PaidSpillExhaustedOrAbsent != 0 {
+		t.Fatalf("counters = %+v", counters)
+	}
+
+	// A censored trailing window: the account read 0% for five hours and
+	// then 20% after a reset. Demand booked in the 0% hours must not inflate
+	// the protected rate. Low priced-turn coverage skips empirical
+	// calibration here, so the reserve stays far below the pool's cap and a
+	// censoring failure would be visible.
+	censoredHistory := func() []client.ProfileQuota {
+		probes := []client.ProfileQuota{reserveProbe(now-7*86_400, 10, reset)}
+		for back := int64(6); back >= 2; back-- {
+			probes = append(probes, reserveProbe(currentHour/1000-back*3600+60, 0, reset))
+		}
+		return append(probes, reserveProbe(currentHour/1000-3600+60, 10, reset))
+	}
+	var quietDemand, spikeDemand []store.HourlyRoleDemandBucket
+	for back := int64(0); back < 24; back++ {
+		quietDemand = append(quietDemand, reserveDemandBucket(currentHour-back*core.HourMs, "codex", 0.1, 1, 0))
+		usd := 0.1
+		if back >= 2 && back <= 6 {
+			usd = 5_000.0
+		}
+		spikeDemand = append(spikeDemand, reserveDemandBucket(currentHour-back*core.HourMs, "codex", usd, 1, 0))
+	}
+	var quietReserved *float64
+	for _, run := range []struct {
+		demand []store.HourlyRoleDemandBucket
+		label  string
+	}{{quietDemand, "quiet"}, {spikeDemand, "censored spike"}} {
+		// A fresh store forces a full 168-hour demand load so the two runs
+		// share no cached hourly buckets.
+		fresh := NewQuotaTelemetryStore()
+		if err := fresh.refreshProjectionsAndReservesWithLoaders(reports, now, request,
+			func(string, string, uint64) ([]client.ProfileQuota, error) { return censoredHistory(), nil },
+			demandLoader(run.demand)); err != nil {
+			t.Fatal(err)
+		}
+		reserved := fresh.Snapshot().WeeklyReserves.Pools[codexPool].TotalReservedPct
+		if quietReserved == nil {
+			if !(reserved < 10.0) {
+				t.Fatalf("the quiet reserve must stay below the cap, got %v", reserved)
+			}
+			quietReserved = &reserved
+		} else if math.Abs(reserved-*quietReserved) >= 1.0 {
+			t.Fatalf("%s: 5,000 USD booked in censored hours must not inflate the reserve (quiet %v, spike %v)", run.label, *quietReserved, reserved)
+		}
+	}
+}
+
+func scopedWeeklyProbe(profile string, harness core.HarnessKind, remaining uint8, reset int64, scope string, ts int64) client.ProfileQuota {
+	if ts < 0 {
+		panic("a probe time is never negative")
+	}
+	return client.ProfileQuota{
+		MonthlyPriceUsd: schedulerU32(200),
+		ProfileID:       profile,
+		Harness:         harness,
+		Windows: []client.QuotaWindow{{
+			Label:                "Week",
+			RemainingPercent:     schedulerU8(remaining),
+			DurationSeconds:      schedulerI64(7 * 86_400),
+			ModelScope:           &scope,
+			ResetsAtEpochSeconds: schedulerI64(reset),
+		}},
+		RefreshedAtEpochSeconds: uint64(ts),
+	}
+}
+
+func TestEmpiricalBudgetInputsAttributeUsdToExactlyOneScopedPool(t *testing.T) {
+	now := int64(1_700_000_000)
+	reset := now + 5*86_400
+	config := reserveTestConfig(t)
+	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, "/home/agy")
+	profile.Enabled = true
+	config.Profiles["agy"] = profile
+	advertised := map[string][]core.SessionConfigChoice{
+		"agy": {reserveChoice("gemini-4-neon"), reserveChoice("gemini-4-argon")},
+	}
+	combined := func(remaining uint8, ts int64) client.ProfileQuota {
+		probe := scopedWeeklyProbe("agy", core.HarnessKindAntigravity, remaining, reset, "gemini,!argon", ts)
+		argon := probe.Windows[0]
+		argon.ModelScope = schedulerText("argon,g1-pro")
+		probe.Windows = append(probe.Windows, argon)
+		return probe
+	}
+	histories := map[string][]client.ProfileQuota{"agy": {combined(90, now-7*86_400), combined(50, now)}}
+	reports := []QuotaProjectionInput{{"agy", "identity-agy", combined(50, now)}}
+	var demandBuckets []store.HourlyRoleDemandBucket
+	for back := int64(0); back < 24; back++ {
+		hour := core.HourStartMs(now*1000) - back*core.HourMs
+		neon := reserveDemandBucket(hour, "agy", 10.0, 1, 0)
+		neon.Model = schedulerText("gemini-4-neon")
+		argon := reserveDemandBucket(hour, "agy", 5.0, 1, 0)
+		argon.Model = schedulerText("gemini-4-argon")
+		demandBuckets = append(demandBuckets, neon, argon)
+	}
+	profiles := reserveProfiles(&config, advertised, reports)
+	resolution := ResolvePhysicalPools(profiles, now)
+	if len(resolution.Pools) != 2 {
+		t.Fatalf("one pool per scoped window: %+v", resolution.Pools)
+	}
+	inputs := empiricalBudgetInputs(&resolution, histories, demandBuckets, now)
+	usdByScope := map[string]float64{}
+	for index := 0; index < min(len(resolution.Pools), len(inputs)); index++ {
+		usdByScope[resolution.Pools[index].Identity.ModelScope] = inputs[index].PricedUsd
+	}
+	if got := usdByScope["gemini,!argon"]; got != 240.0 {
+		t.Fatalf("Gemini turns price only on the Gemini-scoped pool: %v", got)
+	}
+	if got := usdByScope["argon,g1-pro"]; got != 120.0 {
+		t.Fatalf("Argon turns price only on the Argon-scoped pool: %v", got)
+	}
+	total := 0.0
+	for _, input := range inputs {
+		total += input.PricedUsd
+	}
+	if total != 360.0 {
+		t.Fatalf("the profile's USD is counted once, never once per pool: %v", total)
+	}
+}
+
+func TestReserveReportsKeepTransientLastGoodAndAPIEmptyWindows(t *testing.T) {
+	now := int64(1_700_000_000)
+	reset := now + 5*86_400
+	config := reserveTestConfig(t)
+	for _, entry := range []struct {
+		id   string
+		kind core.HarnessKind
+	}{
+		{"claude", core.HarnessKindClaude},
+		{"codex", core.HarnessKindCodex},
+		{"codex-api", core.HarnessKindCodex},
+	} {
+		profile := core.NewHarnessProfile(entry.kind, "/home/"+entry.id)
+		profile.Enabled = true
+		config.Profiles[entry.id] = profile
+	}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "claude-opus-5-5"}}
+	config.Subagents.Subtle = []core.SubagentChoice{{Model: "gpt-6.1-terra"}}
+	advertised := map[string][]core.SessionConfigChoice{
+		"claude":    {reserveChoice("claude-opus-5-5")},
+		"codex":     {reserveChoice("gpt-6.1-terra")},
+		"codex-api": {reserveChoice("gpt-6.1-terra")},
+	}
+	// The projection reports are empty: every pool below comes from a
+	// reserve report alone (a transient-error `last_good` and an API profile
+	// whose windows are empty).
+	apiReport := reserveRefreshReport("codex-api", core.HarnessKindCodex, 0, reset, nil, nil, now)
+	apiReport.Windows = nil
+	apiReport.Extra = schedulerText(client.APILabel)
+	reserveReports := []QuotaProjectionInput{
+		{"claude", "identity-claude", reserveRefreshReport("claude", core.HarnessKindClaude, 50, reset, schedulerU32(200), nil, now)},
+		{"codex", "identity-codex", reserveRefreshReport("codex", core.HarnessKindCodex, 50, reset, schedulerU32(200), nil, now)},
+		{"codex-api", "identity-codex-api", apiReport},
+	}
+	var demandBuckets []store.HourlyRoleDemandBucket
+	for back := int64(0); back < 24; back++ {
+		bucket := reserveDemandBucket(core.HourStartMs(now*1000)-back*core.HourMs, "claude", 20.0, 1, 0)
+		bucket.Model = schedulerText("claude-opus-5-5")
+		demandBuckets = append(demandBuckets, bucket)
+	}
+	plan := computeCrossRoleReservePlan(reserveReports, map[string][]client.ProfileQuota{}, demandBuckets, ReserveRefreshInputs{
+		Config:           &config,
+		AdvertisedModels: advertised,
+		PowerRanking:     PowerRankingSnapshotBaseline(),
+		PinnedSessions:   map[string]PinnedSession{},
+		ReserveReports:   reserveReports,
+	}, &QuotaTelemetrySnapshot{}, now)
+	claudePool, ok := plan.ProfileToPool[NewProfilePoolKey("claude", nil)]
+	if !ok {
+		t.Fatal("a reserve-only report still forms a physical pool")
+	}
+	if !(plan.Pools[claudePool].TotalReservedPct > 0.0) {
+		t.Fatalf("its protected demand still reserves quota: %+v", plan.Pools[claudePool])
+	}
+	if _, ok := plan.ProfileToPool[NewProfilePoolKey("codex", nil)]; !ok {
+		t.Fatal("the shared Codex subscription stays in the plan")
+	}
+	if membership, ok := plan.RoleMembership["subtle"]; !ok || !membership.Equal(RoleReserveFlexible) {
+		t.Fatalf("an API-billed profile with empty windows is still a paid fallback: %+v", membership)
+	}
+}

@@ -129,6 +129,10 @@ type QuotaSnapshot struct {
 	// asked for a refresh remembers the value it saw and knows the refresh
 	// is over when this grows.
 	Cycles uint64 `json:"cycles"`
+	// ReserveSolverError is why the weekly cross-role reserve solver
+	// produced no protection, when it failed. Nil while reserves are healthy
+	// or skipped. Additive wire field: older clients ignore it.
+	ReserveSolverError *string `json:"reserve_solver_error,omitempty"`
 }
 
 func (s QuotaSnapshot) MarshalJSON() ([]byte, error) {
