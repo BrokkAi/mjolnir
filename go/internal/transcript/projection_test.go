@@ -3332,3 +3332,22 @@ func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
 		},
 	})
 }
+
+func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
+	session := core.MaterializedSessionEmpty("orphan")
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("unfinished"))
+	if !slices.ContainsFunc(session.Transcript, func(item *core.TranscriptItem) bool {
+		agent, ok := item.Body.(core.TranscriptBodyAgent)
+		return ok && agent.Streaming
+	}) {
+		t.Fatal("the chunk did not open a streaming agent item")
+	}
+	projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
+	canonical, err := CanonicalSessionFromMaterialized(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := canonical.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
