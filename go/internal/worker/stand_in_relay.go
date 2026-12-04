@@ -373,8 +373,14 @@ func ServeLatchRelay() {
 							if err := relay.markInPlaceHarnessCommitted(restart.OperationID, restart.ExpectedStoreID); err != nil {
 								return err
 							}
-							_, err := applyCommittedReload(workerRoot, &pending)
-							return err
+							if _, err := applyCommittedReload(workerRoot, &pending); err != nil {
+								return err
+							}
+							// Mirror the worker's post-bridge GC: the apply
+							// retires the candidate, and cleanup is a separate
+							// worker-owned pass.
+							sweepRetiredCandidate(workerRoot, *restart.CandidateID)
+							return nil
 						}
 						return restart.LaunchConfig.Write(filepath.Join(workerRoot, "launch.json"))
 					}()

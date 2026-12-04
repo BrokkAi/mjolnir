@@ -7,11 +7,13 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -149,7 +151,7 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(memory.Root, "link.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareProjectMemory(&memory, "session"); err != nil {
+	if err := prepareProjectMemory(&memory, "session", temp); err != nil {
 		t.Fatal(err)
 	}
 	if got := memoryRecordMust(loadMemoryRecord(&memory))(t).Base; !maps.Equal(got.Files, map[string]string{"/note.md": "tracked"}) {
@@ -165,13 +167,14 @@ func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
 
 // Hard-won: 56bbaa82d: a consumed seed prevented restart after the replica was removed.
 func TestRestartWithoutSeedRecreatesReplicaFromRecordBase(t *testing.T) {
-	memory := memoryRecordBareConfig(memoryRecordTempDir(t))
+	temp := memoryRecordTempDir(t)
+	memory := memoryRecordBareConfig(temp)
 	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
 	if err := os.MkdirAll(seed, 0o777); err != nil {
 		t.Fatal(err)
 	}
 	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "seed version")
-	if err := ensureProjectMemoryReplica(&memory); err != nil {
+	if err := ensureProjectMemoryReplica(&memory, temp); err != nil {
 		t.Fatal(err)
 	}
 	if err := recoverProjectMemory(&memory); err != nil {
@@ -192,7 +195,7 @@ func TestRestartWithoutSeedRecreatesReplicaFromRecordBase(t *testing.T) {
 	if err := os.RemoveAll(memory.Root); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureProjectMemoryReplica(&memory); err != nil {
+	if err := ensureProjectMemoryReplica(&memory, temp); err != nil {
 		t.Fatal(err)
 	}
 	if err := recoverProjectMemory(&memory); err != nil {
@@ -209,16 +212,126 @@ func TestRestartWithoutSeedRecreatesReplicaFromRecordBase(t *testing.T) {
 	}
 }
 
+func TestARetiredSeedIsSweptOnTheNextStart(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	memory := memoryRecordBareConfig(temp)
+	var retired []string
+	for index := range 3 {
+		path := filepath.Join(temp, fmt.Sprintf("retired-memory-seeds/stale-%d", index))
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		memoryRecordWrite(t, filepath.Join(path, "note.md"), "stale")
+		retired = append(retired, path)
+	}
+	// A profile entry that merely shares a retired-looking prefix is
+	// retained data and must survive.
+	retained := filepath.Join(temp, ".hel-memory-seed.retired-backup")
+	if err := os.MkdirAll(retained, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(retained, "note.md"), "keep")
+	if err := prepareProjectMemory(&memory, "session", temp); err != nil {
+		t.Fatal(err)
+	}
+	gone := func() bool {
+		for _, path := range retired {
+			if projectMemoryPathExists(path) {
+				return false
+			}
+		}
+		return true
+	}
+	for range 200 {
+		if gone() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, path := range retired {
+		if projectMemoryPathExists(path) {
+			t.Fatalf("%s was not swept", path)
+		}
+	}
+	if !projectMemoryPathExists(filepath.Join(retained, "note.md")) {
+		t.Fatal("the retained profile entry was swept")
+	}
+}
+
+func TestAConsumedSeedIsMovedOutOfTheSeedPath(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	seed := filepath.Join(temp, ".hel-memory-seed")
+	if err := os.MkdirAll(seed, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "seed version")
+	if err := retireSeed(seed, temp); err != nil {
+		t.Fatal(err)
+	}
+	if projectMemoryPathExists(seed) {
+		t.Fatal("the seed is still at the seed path")
+	}
+	if info, err := os.Stat(filepath.Join(temp, "retired-memory-seeds")); err != nil || !info.IsDir() {
+		t.Fatalf("no retired seed directory: %v", err)
+	}
+}
+
+func TestASymlinkedRetiredSeedDirectoryIsNotFollowed(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	memory := memoryRecordBareConfig(temp)
+	outside := filepath.Join(temp, "outside")
+	if err := os.MkdirAll(outside, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(outside, "keep.md"), "keep")
+	if err := os.Symlink(outside, filepath.Join(temp, "retired-memory-seeds")); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareProjectMemory(&memory, "session", temp); err != nil {
+		t.Fatal(err)
+	}
+	if !projectMemoryPathExists(filepath.Join(outside, "keep.md")) {
+		t.Fatal("the symlinked retired directory was followed")
+	}
+}
+
+func TestSeedRetirementDoesNotNeedToReadTheProfileDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		return
+	}
+	temp := memoryRecordTempDir(t)
+	profile := filepath.Join(temp, "profile")
+	seed := filepath.Join(profile, ".hel-memory-seed")
+	if err := os.MkdirAll(seed, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(seed, "note.md"), "seed version")
+	if err := os.Chmod(profile, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	err := retireSeed(seed, temp)
+	if chmodErr := os.Chmod(profile, 0o700); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projectMemoryPathExists(seed) {
+		t.Fatal("the seed is still at the seed path")
+	}
+}
+
 func TestMissingReplicaWithoutSeedUsesLegacyBaselineOrEmptyRecord(t *testing.T) {
 	for _, legacy := range []bool{true, false} {
-		memory := memoryRecordBareConfig(memoryRecordTempDir(t))
+		temp := memoryRecordTempDir(t)
+		memory := memoryRecordBareConfig(temp)
 		if legacy {
 			if err := os.MkdirAll(memory.BaselineRoot, 0o777); err != nil {
 				t.Fatal(err)
 			}
 			memoryRecordWrite(t, filepath.Join(memory.BaselineRoot, "legacy.md"), "legacy")
 		}
-		if err := ensureProjectMemoryReplica(&memory); err != nil {
+		if err := ensureProjectMemoryReplica(&memory, temp); err != nil {
 			t.Fatal(err)
 		}
 		if err := recoverProjectMemory(&memory); err != nil {
@@ -446,7 +559,7 @@ func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
 	if err := record.save(&memory); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareProjectMemory(&memory, "session"); err != nil {
+	if err := prepareProjectMemory(&memory, "session", temp); err != nil {
 		t.Fatal(err)
 	}
 	record = memoryRecordMust(loadMemoryRecord(&memory))(t)
@@ -492,7 +605,7 @@ func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.
 	if err := os.Symlink(target, filepath.Join(memory.Root, "note.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareProjectMemory(&memory, "session"); err != nil {
+	if err := prepareProjectMemory(&memory, "session", temp); err != nil {
 		t.Fatal(err)
 	}
 	next := memoryRecordHandout(t, &memory, canonical)
@@ -518,7 +631,8 @@ func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.
 
 // Hard-won: 052101acf: an I/O failure during pending delivery prevented worker startup.
 func TestStartupContinuesAfterRecoveryIOErrorAndSnapshotRetries(t *testing.T) {
-	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	temp := memoryRecordTempDir(t)
+	memory, canonical := memoryRecordSetup(t, temp)
 	handout := memoryRecordHandout(t, &memory, canonical)
 	incoming := memoryRecordClone(handout.tree)
 	incoming.Files["/foreign.md"] = "foreign"
@@ -532,7 +646,7 @@ func TestStartupContinuesAfterRecoveryIOErrorAndSnapshotRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryRecordWrite(t, memory.Root, "not a directory")
-	if err := prepareProjectMemory(&memory, "session"); err != nil {
+	if err := prepareProjectMemory(&memory, "session", temp); err != nil {
 		t.Fatal(err)
 	}
 	if got := memoryRecordMust(loadMemoryRecord(&memory))(t).Incoming; got == nil || !maps.Equal(got.Files, incoming.Files) {

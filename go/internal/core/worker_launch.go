@@ -1379,7 +1379,8 @@ const ReloadCandidateManifestFile = "manifest.json"
 // ValidateCandidateID refuses a reload candidate ID that could name anything
 // but one directory entry.
 func ValidateCandidateID(candidateID string) error {
-	if candidateID == "" || candidateID == "." || candidateID == ".." || strings.ContainsAny(candidateID, "/\\:\x00") {
+	if candidateID == "" || candidateID == "." || candidateID == ".." ||
+		strings.HasPrefix(candidateID, ".retired-") || strings.ContainsAny(candidateID, "/\\:\x00") {
 		return errors.New("unsafe reload candidate ID")
 	}
 	return nil

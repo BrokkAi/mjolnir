@@ -1248,7 +1248,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
 	if config.ProjectMemory != nil {
-		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID); err != nil {
+		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID, root); err != nil {
 			return err
 		}
 	}
@@ -4442,6 +4442,40 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 			return answer(compactionError(core.RelayErrorCodeInvalidState, validation.Error()))
 		}
 	}
+	var candidatesDir *os.File
+	if staged {
+		path := filepath.Join(relayRoot, core.ReloadCandidatesDir)
+		if dir, err := core.OpenDirNoFollow(path); err != nil {
+			// The candidate can still be retired; the startup sweep will
+			// reclaim it without a live handle.
+			slog.Warn("could not anchor the reload candidates directory for cleanup", "path", path, "error", err.Error())
+		} else {
+			candidatesDir = dir
+		}
+	}
+	candidatesHanded := false
+	defer func() {
+		if candidatesDir != nil && !candidatesHanded {
+			candidatesDir.Close()
+		}
+	}()
+	// sweepRetired: a committed reload renames the candidate before the
+	// replacement bridge starts. Sweep it for every outcome after the
+	// commit, including a startup failure or an unknown resolution; before a
+	// commit this is a no-op. The deletion belongs to this worker's GC, never
+	// to the committed reload. It runs detached, so a stalled delete never
+	// holds the worker open; the startup sweep retries anything it loses.
+	sweepRetired := func() {
+		if candidatesDir == nil || request.CandidateID == nil {
+			return
+		}
+		candidatesHanded = true
+		candidates, candidateID := candidatesDir, *request.CandidateID
+		go func() {
+			defer candidates.Close()
+			sweepRetiredCandidateIn(candidates, candidateID)
+		}()
+	}
 	writer, busy := tryAcquirePreparationWriter(relay.preparationWriter, "in-place harness restart "+restartGuard.operationID)
 	if busy != nil {
 		return answer(core.RelayResponseBodyError{Error: *busy})
@@ -4554,6 +4588,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	if err := commands.send(ctx, reload); err != nil {
 		prepared.Release()
 		action.discard()
+		sweepRetired()
 		return answer(reloadErrorResponse(relay, restartGuard.operationID, "ACP runtime is unavailable for in-place harness restart"))
 	}
 	var resolution ReloadResolution
@@ -4572,10 +4607,13 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		if resolutionOK {
 			message = resolution.Message
 		}
+		sweepRetired()
 		return answer(reloadErrorResponse(relay, restartGuard.operationID, message))
 	}
 	if err := restartGuard.complete(); err != nil {
+		sweepRetired()
 		return answer(compactionError(core.RelayErrorCodeInternal, fmt.Sprintf("persist in-place harness restart state: %v", err)))
 	}
+	sweepRetired()
 	return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}})
 }
