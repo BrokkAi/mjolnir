@@ -414,12 +414,35 @@ impl DeadlineStream<'_> {
         remaining(self.deadline)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::TimedOut, error))
     }
+
+    fn arm_read_timeout(&mut self) -> std::io::Result<()> {
+        let timeout = self.remaining()?;
+        match self.stream.set_read_timeout(Some(timeout)) {
+            Ok(()) => Ok(()),
+            // macOS XNU returns EINVAL from setsockopt(SO_RCVTIMEO) on a Unix
+            // domain socket after the peer has closed, even while reply bytes
+            // remain buffered. In that state read() returns buffered bytes or
+            // EOF immediately, and the initial timeout was armed right after
+            // connect() before the request was sent.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn arm_write_timeout(&mut self) -> std::io::Result<()> {
+        let timeout = self.remaining()?;
+        match self.stream.set_write_timeout(Some(timeout)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[cfg(unix)]
 impl Read for DeadlineStream<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.arm_read_timeout()?;
         self.stream.read(buf)
     }
 }
@@ -427,7 +450,7 @@ impl Read for DeadlineStream<'_> {
 #[cfg(unix)]
 impl Write for DeadlineStream<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.arm_write_timeout()?;
         self.stream.write(buf)
     }
 
@@ -458,13 +481,16 @@ fn send_request(
             stream: &mut stream,
             deadline,
         };
+        stream.arm_write_timeout()?;
+        stream.arm_read_timeout()?;
         let envelope = mj_core::relay::RelayRequestEnvelope {
             request_id: request_id.clone(),
             protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
             request,
         };
-        serde_json::to_writer(&mut stream, &envelope)?;
-        stream.write_all(b"\n")?;
+        let mut frame = serde_json::to_vec(&envelope)?;
+        frame.push(b'\n');
+        stream.write_all(&frame)?;
 
         let mut reader = std::io::BufReader::new(stream);
         let mut line = Vec::new();
