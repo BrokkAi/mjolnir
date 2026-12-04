@@ -263,6 +263,24 @@ class Worker:
                     pass
             if sig == signal.SIGTERM:
                 time.sleep(0.1)
+        # Wait until every signalled supervisor/bridge PID has exited before
+        # callers copy evidence or remove the temporary root.
+        deadline = time.monotonic() + 5
+        while True:
+            survivors = []
+            for item in records:
+                pid = item['pid']
+                try:
+                    stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+                    if stat[19] == item['start'] and stat[0] != 'Z':
+                        survivors.append(pid)
+                except (FileNotFoundError, ProcessLookupError, IndexError):
+                    continue
+            if not survivors:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'fixture child processes survived SIGKILL: {survivors}')
+            time.sleep(0.02)
         if not self.log.closed:
             self.log.close()
 
@@ -406,11 +424,17 @@ def inspect(worker, floor):
 
 def clean_turn_and_checkpoint(relay, name):
     wait_idle(relay)
-    prompt(relay, name + '-turn', 'recorded clean turn')
+    turn_id = name + '-turn'
+    prompt(relay, turn_id, f'recorded clean turn {name}')
     eventually('turn dispatch', lambda: (s if (s := state(relay)).get('active_prompt')
-                                          or (s.get('turn_completion') or {}).get('command_id') == name + '-turn'
+                                          or (s.get('turn_completion') or {}).get('command_id') == turn_id
                                           else None), 60)
-    wait_idle(relay)
+    settled = wait_idle(relay)
+    completion = settled.get('turn_completion') or {}
+    assert completion.get('command_id') == turn_id and completion.get('completed_ordinal', 0) > 0, (
+        f'turn {turn_id} did not complete successfully: {settled}'
+    )
+    assert not settled.get('last_error'), settled
     checkpoint(relay, name)
 
 
@@ -435,7 +459,6 @@ def sigkill_storm(worker, args):
     previous_ack = 0
     verified_steers = set()
     all_prompts = {}
-    all_queued_at_crash = set()
     active_at_crash = set()
     final_queued = []
     for generation in range(args.kills):
@@ -579,9 +602,6 @@ def sigkill_storm(worker, args):
         floor = summary['latest_ordinal']
         if active_id and active_id.startswith('prompt-'):
             active_at_crash.add(active_id)
-        for queued_id in queued_at_crash:
-            if queued_id.startswith('prompt-'):
-                all_queued_at_crash.add(queued_id)
         if floor > previous_ack:
             assert persisted_ack >= previous_ack, (generation, persisted_ack, previous_ack)
         receipts = summary['handled_commands']
@@ -648,25 +668,26 @@ def sigkill_storm(worker, args):
     wait_idle(relay)
     prompt_texts = read_bridge_texts(worker.base / 'bridge-prompts.jsonl')
     steer_texts = read_bridge_texts(worker.base / 'bridge-steers.jsonl')
-    for ident, text in all_prompts.items():
-        prompt_hits = prompt_texts.count(text)
-        steer_hits = steer_texts.count(text)
-        assert prompt_hits + steer_hits <= 1, (ident, prompt_hits, steer_hits)
     assert final_queued, 'expected at least one queued prompt at the final crash'
-    verified_queued = set()
-    for queued_id in sorted(all_queued_at_crash):
-        _, gen, index = queued_id.split('-')
-        text = f'burst {gen} {index}'
+    expected_prompts = dict(all_prompts)
+    for queued_id in final_queued:
+        if queued_id not in expected_prompts:
+            _, gen, index = queued_id.split('-')
+            expected_prompts[queued_id] = f'burst {gen} {index}'
+    delivered_accepted = 0
+    for ident, text in expected_prompts.items():
         prompt_hits = prompt_texts.count(text)
         steer_hits = steer_texts.count(text)
-        if queued_id in final_queued or queued_id not in active_at_crash:
+        if ident in final_queued or ident not in active_at_crash:
             assert prompt_hits + steer_hits == 1, (
-                f'queued prompt {queued_id} lost or duplicated after restart: '
+                f'accepted prompt {ident} lost or duplicated across crashes: '
                 f'prompt_hits={prompt_hits}, steer_hits={steer_hits}'
             )
-            verified_queued.add(queued_id)
+            delivered_accepted += 1
+        else:
+            assert prompt_hits + steer_hits <= 1, (ident, prompt_hits, steer_hits)
     print(f'sigkill-storm: verified {len(verified_steers)} successful steers, '
-          f'{len(verified_queued)} recovered queued prompts ({len(final_queued)} final), '
+          f'{delivered_accepted}/{len(expected_prompts)} exact-once accepted prompts ({len(final_queued)} final queued), '
           f'and {args.kills} SIGKILL exit codes', flush=True)
     clean_turn_and_checkpoint(relay, 'final')
     cursor.poll(relay)
