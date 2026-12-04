@@ -800,18 +800,20 @@ func telemetryDivEuclid(value, divisor int64) int64 {
 	return quotient
 }
 
-// weeklyReading is the unscoped weekly reading of a successful probe: the
+// weeklyReading is the primary weekly reading of a successful probe: the
 // one interpretation both the history reader's edge search and the
 // measurement use. A reading whose own reset time has passed describes no
 // live weekly window (the provider has not yet reported the next one), so it
 // is not a reading.
 func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
-	for index := range probe.Windows {
-		if window := &probe.Windows[index]; window.IsWeeklyPeriod() {
-			return sampleForWindow(probe, window)
-		}
+	if probe.Error != nil {
+		return samplePoint{}, false
 	}
-	return samplePoint{}, false
+	window := probe.PrimaryWeeklyWindow()
+	if window == nil {
+		return samplePoint{}, false
+	}
+	return sampleForWindow(probe, window)
 }
 
 // sampleForWindow is a successful probe's reading of one window; a window
@@ -1369,6 +1371,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 		if err != nil {
 			return err
 		}
+		primaryWeekly := report.PrimaryWeeklyWindow()
 		for windowIndex := range report.Windows {
 			window := &report.Windows[windowIndex]
 			used, ok := windowUsedPct(window)
@@ -1450,7 +1453,8 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			if exhaustion != nil && *exhaustion <= now {
 				pace, exhaustion = nil, nil
 			}
-			weeklyWindow := window.IsWeeklyPeriod() && window.ModelScope == nil
+			// Rust's std::ptr::eq(primary, window).
+			weeklyWindow := primaryWeekly == window
 			projections = append(projections, stampedQuotaProjection{
 				cacheIdentity:           identity,
 				refreshedAtEpochSeconds: report.RefreshedAtEpochSeconds,

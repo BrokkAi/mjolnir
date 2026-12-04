@@ -74,22 +74,31 @@ func (w *QuotaWindow) AppliesToModel(model string) bool {
 	return w.ModelScope == nil || core.ModelMatchesScope(model, *w.ModelScope)
 }
 
+// HasWeeklyPeriodDuration is whether this window spans a seven-day
+// allowance, regardless of model scope.
+func (w *QuotaWindow) HasWeeklyPeriodDuration() bool {
+	if w.DurationSeconds != nil {
+		return *w.DurationSeconds == WeeklyPeriodSeconds
+	}
+	label := w.Label
+	if w.ModelScope != nil {
+		if before, _, found := strings.Cut(label, " ("); found {
+			label = before
+		}
+	}
+	switch asciiLowercase(label) {
+	case "week", "weekly", "7d":
+		return true
+	}
+	return false
+}
+
 // IsWeeklyPeriod is whether this is an unscoped seven-day allowance. A
 // declared duration decides (exactly seven days, whatever the label); only a
 // window with no duration falls back on a week label, so a monthly or
 // model-scoped window is never read as a week.
 func (w *QuotaWindow) IsWeeklyPeriod() bool {
-	if w.ModelScope != nil {
-		return false
-	}
-	if w.DurationSeconds != nil {
-		return *w.DurationSeconds == WeeklyPeriodSeconds
-	}
-	switch asciiLowercase(w.Label) {
-	case "week", "weekly", "7d":
-		return true
-	}
-	return false
+	return w.ModelScope == nil && w.HasWeeklyPeriodDuration()
 }
 
 // IsWeeklyOrLonger is whether this allowance spans a week or longer,
@@ -275,6 +284,27 @@ func (c *PaidCredits) UnmarshalJSON(data []byte) error {
 // and session views.
 func RefusedLoginMessage(profileID string) string {
 	return fmt.Sprintf("login refused; automatic renewal failed; run `mj login --profile %s`", profileID)
+}
+
+// PrimaryWeeklyWindow is the primary seven-day allowance used for weekly
+// pace and tank summaries. It prefers an unscoped weekly window; for
+// Antigravity (which only reports model-scoped pools), it falls back to the
+// `gemini`-scoped weekly window.
+func (q *ProfileQuota) PrimaryWeeklyWindow() *QuotaWindow {
+	for index := range q.Windows {
+		if window := &q.Windows[index]; window.IsWeeklyPeriod() {
+			return window
+		}
+	}
+	if q.Harness == core.HarnessKindAntigravity {
+		for index := range q.Windows {
+			window := &q.Windows[index]
+			if window.HasWeeklyPeriodDuration() && window.ModelScope != nil && asciiLowercase(*window.ModelScope) == "gemini" {
+				return window
+			}
+		}
+	}
+	return nil
 }
 
 // RetainAntigravityPools is what people see of an Antigravity report: only
