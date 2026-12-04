@@ -352,41 +352,41 @@ func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
 }
 
 // connectPeerSocket connects to a peer's control socket. A path within
-// sun_path is dialled directly; a longer one goes through the shared
-// long-path connect on a blocking thread.
+// sun_path is dialled directly. A longer one is dialled through an
+// owner-only directory under /tmp holding a symlink to the socket's parent,
+// so the dial never changes the process's working directory, which an
+// in-place reload reads concurrently.
 func connectPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
 	if len(socket) <= core.UnixSocketPathLimit() {
-		var dialer net.Dialer
-		stream, err := dialer.DialContext(ctx, "unix", socket)
-		if err != nil {
-			return nil, err
-		}
-		return stream.(*net.UnixConn), nil
+		return dialPeerSocket(ctx, socket)
 	}
-	type connected struct {
-		stream *net.UnixConn
-		err    error
+	parent, name := filepath.Dir(socket), filepath.Base(socket)
+	if parent == socket || name == "" || name == "." || name == string(filepath.Separator) {
+		return nil, errors.New("peer socket path has no parent directory")
 	}
-	done := make(chan connected, 1)
-	go func() {
-		stream, err := core.ConnectUnixStream(socket)
-		done <- connected{stream, err}
-	}()
-	select {
-	case result := <-done:
-		if result.err != nil {
-			return nil, fmt.Errorf("join long peer socket connect: %w", result.err)
-		}
-		return result.stream, nil
-	case <-ctx.Done():
-		// The connect goroutine finishes on its own; a late stream is closed.
-		go func() {
-			if late := <-done; late.stream != nil {
-				late.stream.Close()
-			}
-		}()
-		return nil, ctx.Err()
+	parent, err := core.Canonicalize(parent)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize peer socket parent %s: %w", filepath.Dir(socket), err)
 	}
+	tempDir, err := os.MkdirTemp("/tmp", "mj-p-")
+	if err != nil {
+		return nil, fmt.Errorf("create short peer socket directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	aliasDir := filepath.Join(tempDir, "d")
+	if err := os.Symlink(parent, aliasDir); err != nil {
+		return nil, fmt.Errorf("symlink short peer socket directory %s to %s: %w", aliasDir, parent, err)
+	}
+	return dialPeerSocket(ctx, filepath.Join(aliasDir, name))
+}
+
+func dialPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
+	var dialer net.Dialer
+	stream, err := dialer.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	return stream.(*net.UnixConn), nil
 }
 
 func canonicalColocatedID(targetID string) (string, bool) {

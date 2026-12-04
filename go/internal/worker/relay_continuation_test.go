@@ -5,6 +5,8 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -203,6 +205,13 @@ func TestRecordedHandbackRefusesChildQuotaRetriesButAllowsSettlement(t *testing.
 	due := continuationQuotaSchedule(t, relay, continuationPastDeadline())
 	submitRelay(relay, "quota-schedule", due)
 	continuationRecordHandback(relay)
+	recovery := relay.snapshot.Continuation.QuotaRecovery
+	if recovery == nil {
+		t.Fatal("called unwrap on a None value")
+	}
+	if recovery.ResetAtMs != nil || recovery.RetryAtMs != nil {
+		t.Fatalf("deadlines (%v, %v), want (None, None)", recovery.ResetAtMs, recovery.RetryAtMs)
+	}
 	ordinal := relay.snapshot.Assessment.CompletedOrdinal
 	retryID := core.GeneratedPromptQuotaRetry.CommandID(ordinal)
 	continuationRefused(t, relay, retryID, prompt("Continue"), "a handed-back turn's retry")
@@ -215,7 +224,8 @@ func TestRecordedHandbackRefusesChildQuotaRetriesButAllowsSettlement(t *testing.
 
 // Hard-won: 5216fb54: quota Move retries lost their completed turn identity.
 func TestChildQuotaMoveFrontAdmissionHandlesHeldInputAndHandback(t *testing.T) {
-	for _, handedBack := range []bool{false, true} {
+	for _, entry := range []struct{ handedBack, superseded bool }{{false, false}, {true, false}, {false, true}} {
+		handedBack, superseded := entry.handedBack, entry.superseded
 		relay := continuationOpen(t, t.TempDir())
 		continuationQuotaLimited(t, relay)
 		continuationAuthorize(t, relay, core.AssessmentActionRecoverQuota)
@@ -224,7 +234,15 @@ func TestChildQuotaMoveFrontAdmissionHandlesHeldInputAndHandback(t *testing.T) {
 		if _, refusal, err := relay.holdInPlaceMoveDispatch("move", store); err != nil || refusal != nil {
 			t.Fatalf("hold: %v, %#v", err, refusal)
 		}
+		assessment := core.DeepClone(relay.snapshot.Assessment)
+		continuation := core.DeepClone(relay.snapshot.Continuation)
 		submitRelay(relay, "parent-followup", prompt("Follow up"))
+		if !superseded {
+			// Exercise a held queue whose unrelated entry did not supersede
+			// the quota decision. Real user input can supersede it instead.
+			relay.snapshot.Assessment = assessment
+			relay.snapshot.Continuation = continuation
+		}
 		if handedBack {
 			continuationRecordHandback(relay)
 		}
@@ -237,13 +255,102 @@ func TestChildQuotaMoveFrontAdmissionHandlesHeldInputAndHandback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if (refusal == nil) != !handedBack {
-			t.Fatalf("handed back %v: refusal %#v", handedBack, refusal)
+		if (refusal == nil) != (!handedBack && !superseded) {
+			t.Fatalf("handed back %v, superseded %v: refusal %#v", handedBack, superseded, refusal)
 		}
-		if !handedBack {
+		if !handedBack && !superseded {
 			if relay.snapshot.QueuedPrompts[0].CommandID != retry || relay.snapshot.QueuedPrompts[1].CommandID != "parent-followup" {
 				t.Fatalf("queued = %#v", relay.snapshot.QueuedPrompts)
 			}
+		}
+	}
+}
+
+// Hard-won: 5216fb54: a handback arriving after quota retry admission ran the child twice.
+func TestHandbackWithdrawsAnAdmittedHeldQuotaRetryAndReplays(t *testing.T) {
+	for _, legacyID := range []bool{false, true} {
+		root := t.TempDir()
+		relay := continuationOpen(t, root)
+		continuationQuotaLimited(t, relay)
+		due := continuationQuotaSchedule(t, relay, continuationPastDeadline())
+		submitRelay(relay, "quota-schedule", due)
+		ordinal := relay.snapshot.Assessment.CompletedOrdinal
+		retry := core.GeneratedPromptQuotaRetry.CommandID(ordinal)
+		if legacyID {
+			retry = core.GeneratedPromptQuotaRetry.CommandID("move")
+		}
+		store := *relay.snapshot.StoreID
+		if _, refusal, err := relay.holdInPlaceMoveDispatch("move", store); err != nil || refusal != nil {
+			t.Fatalf("hold: %v, %#v", err, refusal)
+		}
+		if _, refusal, err := relay.submitFrontCommand("move", store, retry, prompt("Continue")); err != nil || refusal != nil {
+			t.Fatalf("front: %v, %#v", err, refusal)
+		}
+		submitRelay(relay, "parent-followup", prompt("Follow up"))
+		if err := relay.persistSnapshot(); err != nil {
+			t.Fatal(err)
+		}
+		snapshotPath := filepath.Join(root, "relay-state.json")
+		beforeHandback, err := os.ReadFile(snapshotPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		continuationRecordHandback(relay)
+		afterJSON, err := core.SerdeJSON(relay.snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var after core.RelaySnapshot
+		if err := json.Unmarshal(afterJSON, &after); err != nil {
+			t.Fatal(err)
+		}
+		if len(after.QueuedPrompts) != 1 || after.QueuedPrompts[0].CommandID != "parent-followup" {
+			t.Fatalf("queued = %#v", after.QueuedPrompts)
+		}
+		if _, dispatched := after.Dispatches[retry]; dispatched {
+			t.Fatalf("%s is still dispatched", retry)
+		}
+		handled := after.HandledCommands[retry]
+		if handled.TerminalOrdinal == nil {
+			t.Fatal("the withdrawn retry is terminal")
+		}
+		if handled.Failure == nil || *handled.Failure != "queued command was removed" {
+			t.Fatalf("failure = %v", handled.Failure)
+		}
+		relay.Shutdown()
+		if err := os.WriteFile(snapshotPath, beforeHandback, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		replayed, err := DurableRelayOpen(root, session, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := after
+		// A fresh worker recalculates its idle clock when it reopens.
+		expected.IdleSinceMs = replayed.snapshot.IdleSinceMs
+		expectedJSON, err := core.SerdeJSON(expected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replayedJSON, err := core.SerdeJSON(replayed.snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(replayedJSON) != string(expectedJSON) {
+			t.Fatalf("replayed snapshot\n%s\nwant\n%s", replayedJSON, expectedJSON)
+		}
+		if _, refusal, err := replayed.releaseInPlaceMoveDispatch("move", store, nil); err != nil || refusal != nil {
+			t.Fatalf("release: %v, %#v", err, refusal)
+		}
+		claimed, err := replayed.ClaimPendingCommands(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(claimed, func(command core.ClaimedRelayCommand) bool { return command.CommandID == retry }) {
+			t.Fatalf("%s was claimed", retry)
+		}
+		if !slices.ContainsFunc(claimed, func(command core.ClaimedRelayCommand) bool { return command.CommandID == "parent-followup" }) {
+			t.Fatalf("parent-followup was not claimed: %#v", claimed)
 		}
 	}
 }

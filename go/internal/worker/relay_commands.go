@@ -1349,9 +1349,9 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			assessment := r.snapshot.Assessment
 			if assessment == nil || assessment.CompletedOrdinal != ordinal ||
 				r.turnHandedBack(assessment.TurnID) ||
-				!((insertAtFront && r.snapshot.InPlaceMoveHold != nil) ||
-					(continuation.UserCommandID != nil &&
-						r.quotaRecoveryAdmissible(*continuation.UserCommandID, assessment.TurnID))) {
+				continuation.UserCommandID == nil ||
+				!r.quotaRecoveryAdmissibleWithQueue(*continuation.UserCommandID, assessment.TurnID,
+					insertAtFront && r.snapshot.InPlaceMoveHold != nil) {
 				return invalidRequest("the child quota continuation no longer matches its completed turn")
 			}
 		}
@@ -2356,6 +2356,10 @@ func (r *DurableRelay) turnHandedBack(completed string) bool {
 // prevent that, since none gets past the limit; resuming also needs
 // CanSubmit.
 func (r *DurableRelay) quotaRecoveryAdmissible(user, completed string) bool {
+	return r.quotaRecoveryAdmissibleWithQueue(user, completed, false)
+}
+
+func (r *DurableRelay) quotaRecoveryAdmissibleWithQueue(user, completed string, allowQueued bool) bool {
 	c := &r.snapshot.Continuation
 	assessment := r.snapshot.Assessment
 	_, closing := r.pendingCloseBarrierID()
@@ -2366,7 +2370,7 @@ func (r *DurableRelay) quotaRecoveryAdmissible(user, completed string) bool {
 		!r.snapshot.Goal.BudgetLimited() &&
 		c.UserCommandID != nil && *c.UserCommandID == user &&
 		c.CompletedCommandID != nil && *c.CompletedCommandID == completed &&
-		len(r.snapshot.QueuedPrompts) == 0 &&
+		(allowQueued || len(r.snapshot.QueuedPrompts) == 0) &&
 		!closing
 }
 
