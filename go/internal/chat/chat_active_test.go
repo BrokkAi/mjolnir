@@ -254,7 +254,7 @@ func TestADisconnectedViewWithoutASnapshotStopsStaleAnimation(t *testing.T) {
 	if !chat.NeedsAnimation() {
 		t.Fatal("a running turn animates")
 	}
-	applySessionView(chat, client.ManagedSessionView{Snapshot: nil, Connected: false, Error: nil}, nil)
+	applySessionView(chat, client.ManagedSessionView{Snapshot: nil, Connected: false, ConnectionGeneration: 0, Error: nil}, nil)
 	if chat.NeedsAnimation() {
 		t.Fatal("a disconnected view stops the animation")
 	}
@@ -412,8 +412,9 @@ func managedView(session core.MaterializedSession) client.ManagedSessionView {
 				ActiveAgentTerminals:        []core.ActiveAgentTerminal{},
 			}),
 		},
-		Connected: true,
-		Error:     nil,
+		Connected:            true,
+		ConnectionGeneration: 1,
+		Error:                nil,
 	}
 }
 
@@ -599,9 +600,10 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)
 	view := client.ManagedSessionView{
-		Snapshot:  nil,
-		Connected: false,
-		Error:     &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "database is busy"},
+		Snapshot:             nil,
+		Connected:            false,
+		ConnectionGeneration: 0,
+		Error:                &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "database is busy"},
 	}
 
 	if !applySessionView(chat, view, nil) {

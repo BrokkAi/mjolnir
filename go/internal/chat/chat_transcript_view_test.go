@@ -1,4 +1,4 @@
-// Tests of mj-chat/src/chat/transcript.rs (chat/transcript/tests.rs),
+// Tests of mj-chat/src/chat/transcript.rs (mj-chat/src/chat/transcript/tests.rs),
 // continued: terminal output, browser projection, selection, scrollbar and
 // link routing.
 

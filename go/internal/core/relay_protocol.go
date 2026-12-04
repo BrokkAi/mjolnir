@@ -2640,8 +2640,8 @@ func (v *RelayRequestReviewer) UnmarshalJSON(data []byte) error {
 
 // relayRequestVariants decodes each RelayRequest variant by its wire name.
 var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error){
-	"submit_peer_mailbox":             relayRequiredVariant[RelayRequestSubmitPeerMailbox, RelayRequest](),
-	"claim_subagent_requests":         relayRequiredVariant[RelayRequestClaimSubagentRequests, RelayRequest](),
+	"submit_peer_mailbox":             relayContentVariant[RelayRequestSubmitPeerMailbox, RelayRequest]("params", true),
+	"claim_subagent_requests":         relayContentVariant[RelayRequestClaimSubagentRequests, RelayRequest]("params", true),
 	"hello":                           relayRequiredVariant[RelayRequestHello, RelayRequest](),
 	"antigravity_stop":                relayRequiredVariant[RelayRequestAntigravityStop, RelayRequest](),
 	"attach":                          relayRequiredVariant[RelayRequestAttach, RelayRequest](),
@@ -2953,12 +2953,14 @@ func (v RelayResponsePayloadSubagentRequestsClaimed) MarshalJSON() ([]byte, erro
 	return relayAdjacentJSON("type", "data", "subagent_requests_claimed", plain(v))
 }
 
-// relayRequiredLooseVariant decodes a variant whose type does not deny
-// unknown fields but requires every field serde requires.
-func relayRequiredLooseVariant[T any, I any]() func(json.RawMessage) (I, error) {
-	decode := relayVariant[T, I](false)
+// relayContentVariant decodes a variant whose content serde requires: a
+// missing body is refused naming content, as serde names the adjacent
+// content key, and so are a missing field and a null for a field that is
+// not an Option; strict also refuses unknown fields (deny_unknown_fields).
+func relayContentVariant[T any, I any](content string, strict bool) func(json.RawMessage) (I, error) {
+	decode := relayVariant[T, I](strict)
 	return func(body json.RawMessage) (I, error) {
-		if err := relayRequireFields(body, reflect.TypeFor[T]()); err != nil {
+		if err := relayRequireVariantContent(body, reflect.TypeFor[T](), content); err != nil {
 			var zero I
 			return zero, err
 		}
@@ -3865,8 +3867,8 @@ func (v RelayResponsePayloadReviewRepositories) MarshalJSON() ([]byte, error) {
 
 // relayResponsePayloadVariants decodes each RelayResponsePayload variant by its wire name.
 var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayResponsePayload, error){
-	"peer_mailbox_accepted":     relayRequiredLooseVariant[RelayResponsePayloadPeerMailboxAccepted, RelayResponsePayload](),
-	"subagent_requests_claimed": relayRequiredLooseVariant[RelayResponsePayloadSubagentRequestsClaimed, RelayResponsePayload](),
+	"peer_mailbox_accepted":     relayContentVariant[RelayResponsePayloadPeerMailboxAccepted, RelayResponsePayload]("data", false),
+	"subagent_requests_claimed": relayContentVariant[RelayResponsePayloadSubagentRequestsClaimed, RelayResponsePayload]("data", false),
 	"antigravity_stop_observed": relayVariant[RelayResponsePayloadAntigravityStopObserved, RelayResponsePayload](false),
 	"command_retention_updated": relayVariant[RelayResponsePayloadCommandRetentionUpdated, RelayResponsePayload](false),
 	"command_retention_state":   relayVariant[RelayResponsePayloadCommandRetentionState, RelayResponsePayload](false),

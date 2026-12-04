@@ -890,6 +890,10 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		// which RelayEventDigest already validated.
 		return 0, err
 	}
+	// The running turn's report span and last message follow the applied
+	// event, so a completion transition can decide reportability in this
+	// same lock.
+	r.observeLocalTurn(&event)
 	// A journaled event moves the frontier, which ends every cut.
 	r.checkpointMailboxText = nil
 	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {

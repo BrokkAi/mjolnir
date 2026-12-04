@@ -79,6 +79,21 @@ func (v *SetQuotaPreferencesRequest) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), false)
 }
 
+type SetQuotaPreferredRequest struct {
+	ProfileID string `json:"profile_id"`
+	Preferred bool   `json:"preferred"`
+}
+
+func (v SetQuotaPreferredRequest) MarshalJSON() ([]byte, error) {
+	type plain SetQuotaPreferredRequest
+	return daemonMarshalStruct(plain(v))
+}
+
+func (v *SetQuotaPreferredRequest) UnmarshalJSON(data []byte) error {
+	type plain SetQuotaPreferredRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
 type ProbeQuotaProfilesRequest struct {
 	ProfileIDs []string `json:"profile_ids"`
 	Forced     bool     `json:"forced"`
@@ -205,6 +220,11 @@ func (c *HttpDaemonClient) SaveSpinnerStyle(ctx context.Context, style core.Spin
 
 func (c *HttpDaemonClient) SetQuotaPreferences(ctx context.Context, prefer []string) error {
 	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/quota/preferences", SetQuotaPreferencesRequest{Prefer: prefer})
+	return err
+}
+
+func (c *HttpDaemonClient) SetQuotaPreferred(ctx context.Context, profileID string, preferred bool) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/quota/preferred", SetQuotaPreferredRequest{ProfileID: profileID, Preferred: preferred})
 	return err
 }
 

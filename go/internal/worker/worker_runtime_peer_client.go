@@ -50,6 +50,8 @@ type peerSubmitOutcome interface{ isPeerSubmitOutcome() }
 // peerSubmitAccepted: the target relay accepted the event (possibly
 // returning the ordinal of an earlier identical submission).
 type peerSubmitAccepted struct {
+	// ordinal is the target relay's acceptance ordinal for the event.
+	ordinal         uint64
 	mailboxDelivery *core.MailboxDeliveryMode
 }
 
@@ -99,6 +101,11 @@ type preparedPeerSend struct {
 	target   peerTarget
 	eventKey string
 	event    core.MailboxEvent
+}
+
+// info is this worker's immutable launch identity.
+func (l *localPeer) info() *core.WorkerPeerInfo {
+	return &l.peer
 }
 
 // resolveParent resolves the parent worker this session may message
@@ -303,7 +310,7 @@ func submitPeerMailboxWithCommit(ctx context.Context, target *peerTarget, event 
 	switch body := reply.Body.(type) {
 	case core.RelayResponseBodyOk:
 		if accepted, ok := body.Payload.(core.RelayResponsePayloadPeerMailboxAccepted); ok {
-			return peerSubmitAccepted{mailboxDelivery: accepted.MailboxDelivery}, nil
+			return peerSubmitAccepted{ordinal: accepted.Ordinal, mailboxDelivery: accepted.MailboxDelivery}, nil
 		}
 		// Anything else is a protocol anomaly after the frame was written:
 		// the target's decision is unknown, so it must be resubmitted rather
@@ -336,37 +343,50 @@ func submitPeerMailboxToParent(ctx context.Context, local *localPeer, event *cor
 	return submitPeerMailboxTo(ctx, &target, event, afterEventKeys)
 }
 
-// connectPeer connects to socket within socketIODeadline.
+// connectPeer connects to socket within socketIODeadline (Rust's timeout
+// around connect_peer_socket).
 func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
-	type connected struct {
-		stream *net.UnixConn
-		err    error
+	ctx, cancel := context.WithTimeout(ctx, socketIODeadline)
+	defer cancel()
+	return connectPeerSocket(ctx, socket)
+}
+
+// connectPeerSocket connects to a peer's control socket. A path within
+// sun_path is dialled directly. A longer one is dialled through an
+// owner-only directory under /tmp holding a symlink to the socket's parent,
+// so the dial never changes the process's working directory, which an
+// in-place reload reads concurrently.
+func connectPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
+	if len(socket) <= core.UnixSocketPathLimit() {
+		return dialPeerSocket(ctx, socket)
 	}
-	done := make(chan connected, 1)
-	go func() {
-		stream, err := core.ConnectUnixStream(socket)
-		done <- connected{stream, err}
-	}()
-	timer := time.NewTimer(socketIODeadline)
-	defer timer.Stop()
-	abandon := func() {
-		// The connect goroutine finishes on its own; a late stream is closed.
-		go func() {
-			if late := <-done; late.stream != nil {
-				late.stream.Close()
-			}
-		}()
+	parent, name := filepath.Dir(socket), filepath.Base(socket)
+	if parent == socket || name == "" || name == "." || name == string(filepath.Separator) {
+		return nil, errors.New("peer socket path has no parent directory")
 	}
-	select {
-	case result := <-done:
-		return result.stream, result.err
-	case <-timer.C:
-		abandon()
-		return nil, errors.New("colocated peer connect timed out")
-	case <-ctx.Done():
-		abandon()
-		return nil, ctx.Err()
+	parent, err := core.Canonicalize(parent)
+	if err != nil {
+		return nil, fmt.Errorf("canonicalize peer socket parent %s: %w", filepath.Dir(socket), err)
 	}
+	tempDir, err := os.MkdirTemp("/tmp", "mj-p-")
+	if err != nil {
+		return nil, fmt.Errorf("create short peer socket directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	aliasDir := filepath.Join(tempDir, "d")
+	if err := os.Symlink(parent, aliasDir); err != nil {
+		return nil, fmt.Errorf("symlink short peer socket directory %s to %s: %w", aliasDir, parent, err)
+	}
+	return dialPeerSocket(ctx, filepath.Join(aliasDir, name))
+}
+
+func dialPeerSocket(ctx context.Context, socket string) (*net.UnixConn, error) {
+	var dialer net.Dialer
+	stream, err := dialer.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	return stream.(*net.UnixConn), nil
 }
 
 func canonicalColocatedID(targetID string) (string, bool) {

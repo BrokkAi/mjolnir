@@ -199,6 +199,49 @@ func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since
 	return history, nil
 }
 
+func LoadPreferredProfiles() (map[string]struct{}, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return quotaCacheLoadPreferred(connection)
+}
+
+// quotaCacheLoadPreferred is Rust's quota_cache::load_preferred.
+func quotaCacheLoadPreferred(conn Queryer) (map[string]struct{}, error) {
+	profiles, err := valuesQueryMap(conn, "SELECT profile_id FROM quota_preferred_profiles", nil, func(rows *sql.Rows) (string, error) {
+		var profile string
+		err := rows.Scan(&profile)
+		return profile, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	preferred := make(map[string]struct{}, len(profiles))
+	for _, profile := range profiles {
+		preferred[profile] = struct{}{}
+	}
+	return preferred, nil
+}
+
+func SetPreferredProfile(profileID string, preferred bool) error {
+	_, err := submitDatabaseWrite("set_preferred_profile", func(connection *Connection) (struct{}, error) {
+		return struct{}{}, quotaCacheSetPreferred(connection, profileID, preferred)
+	})
+	return err
+}
+
+// quotaCacheSetPreferred is Rust's quota_cache::set_preferred.
+func quotaCacheSetPreferred(conn Queryer, profileID string, preferred bool) error {
+	query := "DELETE FROM quota_preferred_profiles WHERE profile_id = ?1"
+	if preferred {
+		query = "INSERT OR IGNORE INTO quota_preferred_profiles(profile_id) VALUES (?1)"
+	}
+	_, err := conn.Exec(query, profileID)
+	return err
+}
+
 // SaveQuotaReport saves a fresh probe and, on success, its reset cache in one
 // transaction. Called on a blocking task through the only database writer.
 func SaveQuotaReport(identity string, report *client.ProfileQuota) error {

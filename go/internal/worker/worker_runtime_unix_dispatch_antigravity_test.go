@@ -410,7 +410,7 @@ func antigravityDispatchSpawnCoordinator(t *testing.T, cwd string, relay *RelayC
 	shells := NewUserShellRegistry(cwd, map[string]string{}, shellEvents)
 	ctx, cancel := context.WithCancel(context.Background())
 	task := core.Spawn(func() error {
-		return runRelayCoordinator(ctx, relay, events, wakes, commands, shells, monitors, nil, nil, nil, antigravityRefresh)
+		return runRelayCoordinator(ctx, relay, events, wakes, commands, shells, monitors, nil, nil, nil, antigravityRefresh, nil)
 	})
 	coordinator := &antigravityDispatchCoordinator{task: task, cancel: cancel}
 	t.Cleanup(func() {
@@ -2074,5 +2074,51 @@ func TestInPlaceReloadReleasesTheReplacedAntigravityMonitorWithoutWaitingAndJoin
 	}
 	if result.follower.tasks != nil || result.follower.summary != nil {
 		t.Fatal("the replaced monitor's scan left its SQLite connections open")
+	}
+}
+
+// The Antigravity settlement runs beside the ordinary event recorder, so the
+// dispatcher itself must take the reportability decision: a stale finish
+// left in the relay would later be delivered for an unrelated event.
+func TestASettledAntigravityTurnTakesItsReportableFinish(t *testing.T) {
+	temp := antigravityDispatchTempDir(t)
+	relay := antigravityDispatchRelay(t, filepath.Join(temp, "relay"))
+	monitor := antigravityDispatchAttachMonitor(t, temp, relay)
+	defer monitor.close()
+	native := antigravityDispatchNative
+	fullyIdle := true
+	func() {
+		state := relay.Lock()
+		defer state.Unlock()
+		antigravityDispatchPreInvocation(t, state.DurableRelay, &native)
+		chunk := acpschema.ContentChunk{Content: acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "Validation finished."}}}
+		if _, err := state.RecordSessionUpdate(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &chunk}); err != nil {
+			t.Fatal(err)
+		}
+		antigravityDispatchStop(t, state.DurableRelay, &native, &fullyIdle, "END_TURN")
+		if !state.HasPendingAntigravityTurnSettle() {
+			t.Fatal("the stop leaves a pending settle")
+		}
+	}()
+	queued := make(chan core.RuntimeEvent, 1)
+	shellEvents := newRuntimeEventQueue(1)
+	shells := NewUserShellRegistry(temp, map[string]string{}, shellEvents)
+	defer shells.Close()
+	// No monitor: the refresh is not what this test exercises, and it would
+	// reconcile the pending stop away before the settlement decision.
+	monitors := &taskMonitors{}
+	configuration := sessionConfigurationReady
+	if _, err := settleAntigravityTurn(context.Background(), relay, map[string]core.RelayCommand{}, queued,
+		&configuration, shells, monitors, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	guard := relay.Lock()
+	stale := guard.takeReportableLocalFinish()
+	guard.Unlock()
+	if stale != nil {
+		t.Fatal("the settlement must consume the finish, not leave it stale")
+	}
+	if state := antigravityDispatchOperationalState(relay); state.HarnessTurn != nil {
+		t.Fatalf("harness turn = %+v", state.HarnessTurn)
 	}
 }

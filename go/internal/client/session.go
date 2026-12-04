@@ -64,7 +64,12 @@ type ManagedSessionView struct {
 	Attention core.SessionAttention
 	Snapshot  *core.ManagedSessionSnapshot
 	Connected bool
-	Error     *ViewError
+	// ConnectionGeneration identifies the fresh relay connection this view
+	// describes, or 0 when there is none. A returned or re-synced lease
+	// keeps the value its connection was created with, so a reader can tell
+	// a real reconnect from a routine update.
+	ConnectionGeneration uint64
+	Error                *ViewError
 }
 
 type RelayAttachment struct {

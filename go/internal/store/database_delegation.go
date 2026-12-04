@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -570,6 +572,19 @@ func subagentFinishedEvent(key string, report core.SubagentFinishedReport) (stri
 	return string(encoded), nil
 }
 
+// LocalFinishReconcile is what a reconciliation knows about finishes the
+// child's worker delivered straight to its parent, before any outbox row
+// exists.
+type LocalFinishReconcile struct {
+	// Confirmed are children whose worker already journaled a matching
+	// LocalFinishReceipt, mapped to the parent's mailbox acceptance ordinal.
+	Confirmed map[string]uint64
+	// PeerDeliveryPossible are children eligible for local finish delivery
+	// whose parent may already have accepted the plain peer report before
+	// the daemon observed LocalFinishReceipt.
+	PeerDeliveryPossible map[string]struct{}
+}
+
 // EnqueueSubagentReports: the outbox rows and the report marker have one
 // serialized database owner. A failed delivery is told once by its own
 // notice, keyed by its request, so a later delivery cannot hide it and a
@@ -577,6 +592,19 @@ func subagentFinishedEvent(key string, report core.SubagentFinishedReport) (stri
 // finish enqueued here lists the same failures, and the notice's key, not
 // that listing, is what records them.
 func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failures []FailedDeliveryNotice) error {
+	return EnqueueSubagentReportsWithLocallyReported(parent, reports, failures, LocalFinishReconcile{})
+}
+
+// EnqueueSubagentReportsWithLocallyReported is EnqueueSubagentReports for
+// children whose finish the worker already delivered straight to the parent.
+//
+// A clean confirmed finish is recorded as an already-accepted outbox row
+// (nothing pending is added), so the daemon has the parent-side receipt
+// without re-sending anything. When such a finish still names unanswered
+// messages, its correction needs its own key: reusing the local finish key
+// would be deduplicated by the parent's relay and silently drop the
+// unanswered-message details.
+func EnqueueSubagentReportsWithLocallyReported(parent string, reports []SubagentFinishReport, failures []FailedDeliveryNotice, localFinishes LocalFinishReconcile) error {
 	inserted, err := submitDatabaseWrite("enqueue finished child reports", func(connection *Connection) (bool, error) {
 		transaction, err := connection.Begin()
 		if err != nil {
@@ -631,17 +659,10 @@ func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failu
 					continue
 				}
 			}
-			key := SubagentReportKey(parent, childID, &identity)
-			// A stale reconciliation may arrive after a newer finish. Its
-			// event is already durable; neither replace its data nor move
-			// the latest marker back to that older finish.
-			var alreadyEnqueued bool
-			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&alreadyEnqueued); err != nil {
-				return false, err
-			}
-			if alreadyEnqueued {
-				continue
-			}
+			// A report only counts as advice if the parent could have read
+			// it, and this filtering decides whether a locally delivered
+			// finish still needs a correction at all, so it runs before the
+			// event key is chosen.
 			previouslyAdvised, err := unansweredKeysListedInReports(transaction, parent, childID)
 			if err != nil {
 				return false, err
@@ -664,6 +685,94 @@ func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failu
 				if !(isStatus && status == "unanswered") || !isKey || !advised {
 					report.MessageDeliveries = append(report.MessageDeliveries, delivery)
 				}
+			}
+			if parentAcceptedOrdinal, confirmed := localFinishes.Confirmed[childID]; confirmed && len(report.UnansweredEventKeys) == 0 {
+				key := SubagentReportKey(parent, childID, &identity)
+				// A stale reconciliation may arrive after a newer finish,
+				// and a committed row needs no second write.
+				newer := false
+				if relation.ReportedFinish != nil {
+					if old, ok := relation.ReportedFinish.CompletedOrdinalOf(); ok {
+						if next, ok := identity.CompletedOrdinalOf(); ok {
+							newer = old > next
+						}
+					}
+				}
+				var alreadyEnqueued bool
+				if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&alreadyEnqueued); err != nil {
+					return false, err
+				}
+				if newer || alreadyEnqueued {
+					continue
+				}
+				// The peer delivery carried an empty delivery list, so the
+				// local report must not claim any message delivery as told
+				// to the parent.
+				report.MessageDeliveries = []json.RawMessage{}
+				event, err := subagentFinishedEvent(key, report)
+				if err != nil {
+					return false, err
+				}
+				if parentAcceptedOrdinal > math.MaxInt64 {
+					return false, errors.New("parent acceptance ordinal exceeds the store's range")
+				}
+				now := core.FormatChronoRFC3339(time.Now())
+				// The parent accepted this event through its peer socket; an
+				// already-accepted row gives the daemon the receipt without
+				// making anything pending for the outbox drainer.
+				if _, err := transaction.Exec(`INSERT INTO mailbox_outbox(
+                         event_key, target_session_id, event_json, wake, unpark,
+                         created_at, accepted_at, accepted_command_id,
+                         accepted_ordinal, failure
+                     ) VALUES (?1, ?2, ?3, 1, 0, ?4, ?4, ?5, ?6, NULL)
+                     ON CONFLICT(event_key) DO NOTHING`,
+					key, parent, event, now, core.MailboxCommandID(key), int64(parentAcceptedOrdinal)); err != nil {
+					return false, err
+				}
+				relation.ReportedFinish = &identity
+				encoded, err := databaseMarshalJSON(relation)
+				if err != nil {
+					return false, err
+				}
+				if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1",
+					relation.ChildSessionID, string(encoded)); err != nil {
+					return false, err
+				}
+				continue
+			}
+			_, confirmed := localFinishes.Confirmed[childID]
+			_, peerDeliveryPossible := localFinishes.PeerDeliveryPossible[childID]
+			correction := len(report.UnansweredEventKeys) != 0 && (confirmed || peerDeliveryPossible)
+			var key string
+			if correction {
+				key = core.SubagentUnansweredCorrectionKey(parent, childID, &identity)
+			} else {
+				key = SubagentReportKey(parent, childID, &identity)
+			}
+			// A stale reconciliation may arrive after a newer finish. Its
+			// event is already durable; neither replace its data nor move
+			// the latest marker back to that older finish. A plain report
+			// also stays absent when an earlier correction already told this
+			// finish's unanswered messages: this reconciliation filtered
+			// those keys out as previously advised, so enqueueing the plain
+			// report would deliver the same finish twice.
+			newer := false
+			if relation.ReportedFinish != nil {
+				if old, ok := relation.ReportedFinish.CompletedOrdinalOf(); ok {
+					if next, ok := identity.CompletedOrdinalOf(); ok {
+						newer = old > next
+					}
+				}
+			}
+			var alreadyEnqueued bool
+			if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_outbox
+                 WHERE event_key IN (?1, ?2))`,
+				SubagentReportKey(parent, childID, &identity),
+				core.SubagentUnansweredCorrectionKey(parent, childID, &identity)).Scan(&alreadyEnqueued); err != nil {
+				return false, err
+			}
+			if newer || alreadyEnqueued {
+				continue
 			}
 			event, err := subagentFinishedEvent(key, report)
 			if err != nil {
@@ -712,26 +821,33 @@ func LoadReportMail(parent, child string) (*ReportMail, error) {
 	if relation == nil || relation.ReportedFinish == nil {
 		return nil, nil
 	}
-	key := SubagentReportKey(parent, child, relation.ReportedFinish)
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	var accepted *int64
-	err = connection.QueryRow("SELECT accepted_ordinal FROM mailbox_outbox WHERE event_key=?1", key).Scan(&accepted)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	// A correction takes precedence when both rows somehow exist for this
+	// finish; the key is derived, so no extra record state is needed.
+	for _, key := range []string{
+		core.SubagentUnansweredCorrectionKey(parent, child, relation.ReportedFinish),
+		SubagentReportKey(parent, child, relation.ReportedFinish),
+	} {
+		var accepted *int64
+		err := connection.QueryRow("SELECT accepted_ordinal FROM mailbox_outbox WHERE event_key=?1", key).Scan(&accepted)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		mail := &ReportMail{Key: key}
+		if accepted != nil && *accepted >= 0 {
+			ordinal := uint64(*accepted)
+			mail.AcceptedOrdinal = &ordinal
+		}
+		return mail, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	mail := &ReportMail{Key: key}
-	if accepted != nil && *accepted >= 0 {
-		ordinal := uint64(*accepted)
-		mail.AcceptedOrdinal = &ordinal
-	}
-	return mail, nil
+	return nil, nil
 }
 
 // ChildHasUndeliveredMail reports whether the parent has put a message

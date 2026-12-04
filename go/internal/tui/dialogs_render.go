@@ -121,6 +121,9 @@ func confirmationButtons(confirmation Confirmation) []string {
 		if c.Operation.QueueAdmissionStarted && !c.Operation.QueueAdmissionFinished {
 			return []string{"Cancel", "Open transcript", "Retry move"}
 		}
+		if c.Operation.AwaitsWorkerReload() && !c.Operation.QueueAdmissionStarted {
+			return []string{"Cancel", "Open transcript", "Retry move", "Resume previous settings", "Cancel move"}
+		}
 		return []string{"Cancel", "Open transcript", "Retry move", "Resume previous settings"}
 	case ConfirmationForceDestroy:
 		return []string{"Cancel", "Destroy session"}

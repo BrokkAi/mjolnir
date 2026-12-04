@@ -137,13 +137,22 @@ func (d *SetupDialog) openPage(path []string) {
 	d.form = chat.NewDialog[SetupControl]()
 }
 
-func (d *SetupDialog) togglePath(path []string) {
+func (d *SetupDialog) togglePath(path []string, capabilities *core.ProfileCapabilitiesSnapshot) {
+	before := setupValueClone(d.draft)
 	notice, err := client.Toggle(&d.draft, path)
 	if err != nil {
 		panic(fmt.Sprintf("declared checkbox exists: %v", err))
 	}
 	if len(path) == 3 && path[0] == "profiles" && path[2] == "enabled" {
 		d.invalidateReviewValidationFor(&path[1])
+	}
+	if warning := client.ProfileChangeNotice(before, d.draft, capabilities); warning != nil {
+		if notice != nil {
+			combined := *notice + " " + *warning
+			notice = &combined
+		} else {
+			notice = warning
+		}
 	}
 	if notice != nil {
 		d.notice = notice
@@ -384,11 +393,7 @@ func (d *SetupDialog) applyPending(path []string) error {
 	err := d.applyValue(path, &input, nil)
 	if field, ok := d.fields.get(path); ok {
 		field.err = nil
-		if err != nil && err.Error() == client.GeminiSubagentTosWarning {
-			field.input.text().SetValue(field.applied)
-			warning := err.Error()
-			d.warningModal = &warning
-		} else if err != nil {
+		if err != nil {
 			message := err.Error()
 			field.err = &message
 		}

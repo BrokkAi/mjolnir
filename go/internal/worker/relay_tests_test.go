@@ -8873,9 +8873,10 @@ func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
 			RecordedAtMs: int64(n),
 		}})
 		submitRelay(relay, fmt.Sprintf("finish-%d", n), core.RelayCommandRecordLocalFinish{Receipt: core.LocalFinishReceipt{
-			CompletedOrdinal: uint64(n),
-			CommandID:        fmt.Sprintf("turn-%d", n),
-			EventKey:         fmt.Sprintf("key-%d", n),
+			ParentAcceptedOrdinal: nil,
+			CompletedOrdinal:      uint64(n),
+			CommandID:             fmt.Sprintf("turn-%d", n),
+			EventKey:              fmt.Sprintf("key-%d", n),
 			Identity: core.SubagentFinishIdentity{
 				Kind:             core.SubagentFinishIdentityTurn,
 				StartPosition:    uint64(n),

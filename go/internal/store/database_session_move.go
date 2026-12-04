@@ -828,17 +828,72 @@ func reapFinishedMoveIntentsWith(connection Queryer) (int, error) {
 	return reaped, nil
 }
 
+// RequestMoveCancellation marks the Move of sessionID for cancellation.
+// With an operation id (RequestMoveCancellationForOperation), only that
+// exact row is marked, so a stale caller can never flip the flag on a newer
+// Move.
 func RequestMoveCancellation(sessionID string) error {
+	return requestMoveCancellationFor(sessionID, nil)
+}
+
+// RequestMoveCancellationForOperation marks one exact Move operation for
+// cancellation. A newer row for the same session is left untouched.
+func RequestMoveCancellationForOperation(sessionID, operationID string) error {
+	return requestMoveCancellationFor(sessionID, &operationID)
+}
+
+func requestMoveCancellationFor(sessionID string, operationID *string) error {
 	_, err := submitDatabaseWrite("request_move_cancellation", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-             WHERE session_id=?1 AND json_extract(operation_json, '$.phase') IN (
-                 'capturing','transferring','restoring','destination_starting',
-                 'destination_owns','source_retired','queue_admitted','dispatch_released',
-                 'preparing','closing_source','resuming_destination','starting_queue'
-             )`, sessionID)
+		var err error
+		if operationID != nil {
+			_, err = connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
+                 WHERE session_id=?1 AND operation_id=?2 AND (
+                     json_extract(operation_json, '$.phase') IN (
+                         'capturing','transferring','restoring','destination_starting',
+                         'destination_owns','source_retired','queue_admitted','dispatch_released',
+                         'preparing','closing_source','resuming_destination','starting_queue'
+                     )
+                     OR (json_extract(operation_json, '$.phase') = 'failed'
+                         AND json_extract(operation_json, '$.in_place') = 1
+                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
+                 )`, sessionID, *operationID)
+		} else {
+			_, err = connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
+                 WHERE session_id=?1 AND (
+                     json_extract(operation_json, '$.phase') IN (
+                         'capturing','transferring','restoring','destination_starting',
+                         'destination_owns','source_retired','queue_admitted','dispatch_released',
+                         'preparing','closing_source','resuming_destination','starting_queue'
+                     )
+                     OR (json_extract(operation_json, '$.phase') = 'failed'
+                         AND json_extract(operation_json, '$.in_place') = 1
+                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
+                 )`, sessionID)
+		}
 		return struct{}{}, err
 	})
 	return err
+}
+
+// MoveHasCloseRequest is whether this exact Move names the session's close
+// intent. One primary-key lookup, so a fenced-recovery check never scans or
+// decodes the Move table.
+func MoveHasCloseRequest(sessionID, operationID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var requested int64
+	err = connection.QueryRow(`SELECT COALESCE(close_requested_operation_id = ?2, 0)
+             FROM session_moves WHERE session_id = ?1 AND operation_id = ?2`, sessionID, operationID).Scan(&requested)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return requested != 0, nil
 }
 
 func ClearMoveCancellationForRetry(sessionID string) error {

@@ -21,6 +21,12 @@ import (
 // another client's change to them survives; a field both changed is
 // refused.
 func SaveAt(path string, original, updated string, state *core.StateState) (core.Config, error) {
+	return SaveAtWithCapabilities(path, original, updated, state, nil)
+}
+
+// SaveAtWithCapabilities saves with a capability publication so profile
+// edits cannot orphan configured selections.
+func SaveAtWithCapabilities(path string, original, updated string, state *core.StateState, capabilities *core.ProfileCapabilitiesSnapshot) (core.Config, error) {
 	// Both sides are read through this build's configuration, so a field the
 	// editing client predates arrives on both at the same default, and the
 	// merge keeps whatever the file holds for it (#1557).
@@ -114,6 +120,11 @@ func SaveAt(path string, original, updated string, state *core.StateState) (core
 		}
 		if err := state.ValidateSetupUpdate(config, &next); err != nil {
 			return struct{}{}, err
+		}
+		if capabilities != nil {
+			if orphaned := capabilities.OrphanedModelUses(config, &next); len(orphaned) != 0 {
+				return struct{}{}, errors.New(core.FormatOrphanedModelUsesRefusal(orphaned))
+			}
 		}
 		// The defaults were only the merge base. A built-in target the edit
 		// left as it was stays out of the file, as Config.Update does, so an

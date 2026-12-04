@@ -814,9 +814,115 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 		return false, err
 	}
 	defer tx.Rollback()
+	inserted, err := insertSubagentHandbackIn(tx, childSessionID, handback)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return inserted, nil
+}
+
+// SyncSubagentHandbacks records every handback whose carried turn is not
+// stored yet, in one write.
+//
+// A steady-state sweep usually has nothing new to record, so the existing
+// turns are read first and an empty difference costs no write transaction.
+func SyncSubagentHandbacks(childSessionID string, handbacks []core.SubagentHandback) (int, error) {
+	if len(handbacks) == 0 {
+		return 0, nil
+	}
+	missing, err := func() ([]core.SubagentHandback, error) {
+		reader, err := openReader(DatabasePath())
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		return missingSubagentHandbacks(reader, childSessionID, handbacks)
+	}()
+	if err != nil {
+		return 0, err
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	return submitDatabaseWrite("sync_subagent_handbacks", func(*Connection) (int, error) {
+		return writeMissingSubagentHandbacks(DatabasePath(), childSessionID, missing)
+	})
+}
+
+// missingSubagentHandbacks is the handbacks whose carried turn is absent
+// from the store, deduplicated by carried root within the slice.
+func missingSubagentHandbacks(connection Queryer, childSessionID string, handbacks []core.SubagentHandback) ([]core.SubagentHandback, error) {
+	existing := map[string]struct{}{}
+	roots, err := valuesQueryMap(connection, "SELECT root_command_id FROM subagent_turn_handbacks WHERE session_id=?1",
+		[]any{childSessionID}, func(rows *sql.Rows) (string, error) {
+			var root string
+			err := rows.Scan(&root)
+			return root, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	for _, root := range roots {
+		existing[core.CarriedCommand(root)] = struct{}{}
+	}
+	var latest string
+	err = connection.QueryRow(`SELECT handback_command_id FROM subagent_handbacks
+              WHERE child_session_id=?1 AND handback_command_id IS NOT NULL`, childSessionID).Scan(&latest)
+	switch {
+	case err == nil:
+		existing[core.CarriedCommand(latest)] = struct{}{}
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+	missing := []core.SubagentHandback{}
+	for _, handback := range handbacks {
+		root := core.CarriedCommand(handback.CommandID)
+		if _, known := existing[root]; known {
+			continue
+		}
+		existing[root] = struct{}{}
+		missing = append(missing, handback)
+	}
+	return missing, nil
+}
+
+func writeMissingSubagentHandbacks(path string, childSessionID string, handbacks []core.SubagentHandback) (int, error) {
+	connection, err := open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Close()
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	inserted := 0
+	for index := range handbacks {
+		recorded, err := insertSubagentHandbackIn(tx, childSessionID, &handbacks[index])
+		if err != nil {
+			return 0, err
+		}
+		if recorded {
+			inserted++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return inserted, nil
+}
+
+// insertSubagentHandbackIn inserts one handback inside an open immediate
+// transaction, with the same per-turn idempotency and turn-order guard every
+// caller uses. Returns whether this call recorded the turn.
+func insertSubagentHandbackIn(tx *Transaction, childSessionID string, handback *core.SubagentHandback) (bool, error) {
 	root := core.CarriedCommand(handback.CommandID)
 	var recordedFor *string
-	err = tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id = ?1", childSessionID).Scan(&recordedFor)
+	err := tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id = ?1", childSessionID).Scan(&recordedFor)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
@@ -908,9 +1014,6 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 			childSessionID, handback.CommandID, handback.Message, handback.RecordedAtMs); err != nil {
 			return false, err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
 	}
 	return true, nil
 }
@@ -1833,6 +1936,13 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 		return 0, err
 	}
 	if _, err := tx.Exec("DELETE FROM oracle_preference WHERE profile_id = ?1", oldID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO quota_preferred_profiles(profile_id)
+         SELECT ?2 FROM quota_preferred_profiles WHERE profile_id = ?1`, oldID, newID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec("DELETE FROM quota_preferred_profiles WHERE profile_id = ?1", oldID); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {

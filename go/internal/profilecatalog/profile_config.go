@@ -49,10 +49,11 @@ func DiscoverFor(ctx context.Context, config core.Config, id string, model *stri
 	})
 }
 
-// ValidateSessionSubagentPolicy validates the session's straightforward
-// choice, and its subtle choice when it has one, against enabled profiles.
-// Subtle is optional; straightforward is not. A YOLO target reads its own
-// set of choices.
+// ValidateSessionSubagentPolicy validates delegation compatibility and
+// requires a configured straightforward choice. Only pinned session
+// overrides are validated against enabled profiles at launch or move
+// admission. Unpinned global `[subagents.*]` choices are resolved at child
+// spawn time; subtle remains optional.
 func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, targetID string) error {
 	panic("unported: mj-profile-catalog/src/profile_config.rs validate_session_subagent_policy")
 }

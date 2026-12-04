@@ -783,7 +783,7 @@ func TestARefusedLoginIsKnownUntilTheLoginFileChanges(t *testing.T) {
 	// Nothing fresher to push: the profile's login is the one refused.
 	rejected.Observe(result(CredentialSyncReasonAuthenticationFailure, nothingPushed(), nil), &profile)
 	refusal := credentialsRefusal(&rejected, "codex4")
-	if refusal == nil || *refusal != "the login is no longer valid; run `mj login --profile codex4` and spawn again" {
+	if refusal == nil || *refusal != "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile codex4`, then spawn again" {
 		t.Fatalf("refusal %v", refusal)
 	}
 	if refusal := credentialsRefusal(&rejected, "codex3"); refusal != nil {

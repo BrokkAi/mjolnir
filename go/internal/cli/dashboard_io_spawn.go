@@ -352,6 +352,15 @@ func spawnSetupSave(
 	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_setup_save")
 }
 
+func spawnQuotaPreferredSave(
+	profileID string,
+	preferred bool,
+	updates *core.Unbounded[dashboardIoUpdate],
+	tracker client.CriticalOperationTracker,
+) *dashboardTask {
+	panic("unported: mj-cli/src/dashboard/io/spawn.rs spawn_quota_preferred_save")
+}
+
 func spawnSpinnerStyleSave(
 	style core.SpinnerStyle,
 	updates *core.Unbounded[dashboardIoUpdate],

@@ -6,9 +6,11 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"testing"
 )
 
 // BareTargetFixedResources is the refusal for a resource allocation aimed at
@@ -865,6 +867,172 @@ func (s *MoveSourceSnapshot) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(s))
 }
 
+// InPlaceMoveStateKind is the stage of an in-place Move's worker dispatch
+// hold (Rust's InPlaceMoveState variants).
+type InPlaceMoveStateKind int
+
+const (
+	// InPlaceMoveStateUnfenced: no worker dispatch hold is owned, and the
+	// destination harness has not completed an in-place reload.
+	InPlaceMoveStateUnfenced InPlaceMoveStateKind = iota
+	// InPlaceMoveStateHoldingDispatch: worker dispatch hold is owned on
+	// ExpectedStoreID; destination reload has not yet been observed as
+	// committed.
+	InPlaceMoveStateHoldingDispatch
+	// InPlaceMoveStateDestinationCommitted: the destination launch committed
+	// on disk and was applied to the session record, while a cross-harness
+	// transcript handoff is still owed on the live relay before dispatch may
+	// resume.
+	InPlaceMoveStateDestinationCommitted
+	// InPlaceMoveStateHandoffComplete: the destination harness started and
+	// any required cross-harness transcript handoff is installed; the
+	// dispatch hold is still owned until queue actions and hold release
+	// finish.
+	InPlaceMoveStateHandoffComplete
+	// InPlaceMoveStateSettledOnDestination: the dispatch hold has been
+	// released after the destination harness started and any required
+	// transcript handoff completed.
+	InPlaceMoveStateSettledOnDestination
+)
+
+// InPlaceMoveState is the single durable state of an in-place Move's worker
+// dispatch hold, destination commit, and cross-harness transcript handoff.
+// ExpectedStoreID and HeldCommandIDsList belong to the three fenced kinds;
+// the zero value is Unfenced.
+type InPlaceMoveState struct {
+	Kind               InPlaceMoveStateKind
+	ExpectedStoreID    string
+	HeldCommandIDsList []string
+}
+
+func (s *InPlaceMoveState) fenced() bool {
+	switch s.Kind {
+	case InPlaceMoveStateHoldingDispatch, InPlaceMoveStateDestinationCommitted, InPlaceMoveStateHandoffComplete:
+		return true
+	}
+	return false
+}
+
+// ExpectedStoreIDOf is the store the dispatch hold is owned on, for a
+// fenced state. (Rust expected_store_id; renamed because ExpectedStoreID is
+// a field.)
+func (s *InPlaceMoveState) ExpectedStoreIDOf() (string, bool) {
+	if s.fenced() {
+		return s.ExpectedStoreID, true
+	}
+	return "", false
+}
+
+func (s *InPlaceMoveState) IsFenced() bool {
+	_, ok := s.ExpectedStoreIDOf()
+	return ok
+}
+
+// HeldCommandIDs is the command IDs the worker's hold captured, none for an
+// unfenced state.
+func (s *InPlaceMoveState) HeldCommandIDs() []string {
+	if s.fenced() {
+		return s.HeldCommandIDsList
+	}
+	return nil
+}
+
+func (s *InPlaceMoveState) DestinationCommitted() bool {
+	switch s.Kind {
+	case InPlaceMoveStateDestinationCommitted, InPlaceMoveStateHandoffComplete, InPlaceMoveStateSettledOnDestination:
+		return true
+	}
+	return false
+}
+
+func (s *InPlaceMoveState) HandoffComplete() bool {
+	return s.Kind == InPlaceMoveStateHandoffComplete || s.Kind == InPlaceMoveStateSettledOnDestination
+}
+
+func (s *InPlaceMoveState) FencesCredentials() bool {
+	return s.Kind == InPlaceMoveStateHoldingDispatch || s.Kind == InPlaceMoveStateDestinationCommitted
+}
+
+// FenceDispatch takes the dispatch hold for storeID, or moves it to the new
+// store while preserving the current stage and captured command IDs.
+func (s *InPlaceMoveState) FenceDispatch(storeID string) {
+	switch s.Kind {
+	case InPlaceMoveStateUnfenced:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateHoldingDispatch, ExpectedStoreID: storeID, HeldCommandIDsList: []string{}}
+	case InPlaceMoveStateSettledOnDestination:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateHandoffComplete, ExpectedStoreID: storeID, HeldCommandIDsList: []string{}}
+	default:
+		s.ExpectedStoreID = storeID
+	}
+}
+
+// RecordHeldCommandIDs records the command IDs captured by the worker's
+// hold, only when none are recorded yet.
+func (s *InPlaceMoveState) RecordHeldCommandIDs(ids []string) {
+	if !s.fenced() {
+		return
+	}
+	if len(s.HeldCommandIDsList) == 0 && len(ids) != 0 {
+		s.HeldCommandIDsList = ids
+	}
+}
+
+// MarkDestinationCommitted records that the destination launch committed on
+// disk. Monotonic: a state that is already committed never moves backwards.
+func (s *InPlaceMoveState) MarkDestinationCommitted() {
+	switch s.Kind {
+	case InPlaceMoveStateHoldingDispatch:
+		s.Kind = InPlaceMoveStateDestinationCommitted
+	case InPlaceMoveStateUnfenced:
+		// Rust's debug_assert: a programming error, checked where Rust's
+		// debug builds check it (tests); a release build leaves the state.
+		if testing.Testing() {
+			panic("mark_destination_committed requires a fenced in-place Move")
+		}
+	}
+}
+
+// MarkHandoffComplete records that the destination harness started and any
+// required cross-harness transcript handoff is installed.
+func (s *InPlaceMoveState) MarkHandoffComplete() {
+	switch s.Kind {
+	case InPlaceMoveStateHoldingDispatch, InPlaceMoveStateDestinationCommitted:
+		s.Kind = InPlaceMoveStateHandoffComplete
+	case InPlaceMoveStateUnfenced:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateSettledOnDestination}
+	}
+}
+
+// ReleaseFence releases the dispatch hold after the destination started.
+// Releasing while a cross-harness handoff is still owed is a programming
+// error.
+func (s *InPlaceMoveState) ReleaseFence() {
+	switch s.Kind {
+	case InPlaceMoveStateHoldingDispatch:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateUnfenced}
+	case InPlaceMoveStateHandoffComplete:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateSettledOnDestination}
+	case InPlaceMoveStateDestinationCommitted:
+		// Rust's debug_assert: a programming error, checked where Rust's
+		// debug builds check it (tests); a release build unfences.
+		if testing.Testing() {
+			panic("cannot release in-place Move fence while cross-harness transcript handoff is still owed")
+		}
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateUnfenced}
+	}
+}
+
+// AbortFence abandons the fence because the destination reload failed or
+// the whole environment was replaced by a full restore.
+func (s *InPlaceMoveState) AbortFence() {
+	switch s.Kind {
+	case InPlaceMoveStateHandoffComplete, InPlaceMoveStateSettledOnDestination:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateSettledOnDestination}
+	default:
+		*s = InPlaceMoveState{Kind: InPlaceMoveStateUnfenced}
+	}
+}
+
 type MoveOperation struct {
 	// QuotaStopReason is the daemon-owned continuation after an automatic
 	// quota profile switch.
@@ -887,18 +1055,14 @@ type MoveOperation struct {
 	// GrantedEc2Rules is the shared EC2 security-group ingress rules used by
 	// this Move (persisted before install).
 	GrantedEc2Rules []GrantedEc2Rule `json:"granted_ec2_rules,omitempty"`
-	// InPlaceExpectedStoreID: in-place Move: relay `store_id` captured
-	// before holding dispatch.
-	InPlaceExpectedStoreID *string `json:"in_place_expected_store_id,omitempty"`
 	// InPlaceContinuationCommandID: in-place Move: operation-derived command
 	// ID for `SubmitFront` continuation.
 	InPlaceContinuationCommandID *string `json:"in_place_continuation_command_id,omitempty"`
-	// InPlaceHeldCommandIDs: in-place Move: pending command IDs recorded
-	// when `HoldInPlaceMoveDispatch` ran.
-	InPlaceHeldCommandIDs []string `json:"in_place_held_command_ids,omitempty"`
-	// InPlaceHarnessRestarted: in-place Move: whether
-	// `RestartHarnessInPlace` has completed.
-	InPlaceHarnessRestarted bool `json:"in_place_harness_restarted"`
+	// InPlaceState: in-place Move: the single durable owner of the dispatch
+	// hold, the destination commit, and the cross-harness transcript
+	// handoff. The flat `in_place_*` JSON fields are preserved by the wire
+	// conversion (MarshalJSON and UnmarshalJSON).
+	InPlaceState InPlaceMoveState `json:"-"`
 	// DeferredEnvironmentChanges is the environment changes deferred until
 	// the session's environment is next recreated.
 	DeferredEnvironmentChanges []string `json:"deferred_environment_changes,omitempty"`
@@ -946,6 +1110,33 @@ type MoveOperation struct {
 	Error                  *string `json:"error"`
 }
 
+// MarshalJSON writes Rust's MoveOperationSerialize: every field in
+// declaration order, then the flat in_place_* fields InPlaceState stands
+// for, so rows that are not DestinationCommitted read exactly as before the
+// state machine existed.
+func (o MoveOperation) MarshalJSON() ([]byte, error) {
+	type plain MoveOperation
+	var expectedStoreID *string
+	if store, ok := o.InPlaceState.ExpectedStoreIDOf(); ok {
+		expectedStoreID = &store
+	}
+	return SerdeJSON(struct {
+		*plain
+		InPlaceExpectedStoreID      *string  `json:"in_place_expected_store_id,omitempty"`
+		InPlaceHeldCommandIDs       []string `json:"in_place_held_command_ids,omitempty"`
+		InPlaceHarnessRestarted     bool     `json:"in_place_harness_restarted"`
+		InPlaceDestinationCommitted bool     `json:"in_place_destination_committed,omitempty"`
+	}{
+		plain:                       (*plain)(&o),
+		InPlaceExpectedStoreID:      expectedStoreID,
+		InPlaceHeldCommandIDs:       o.InPlaceState.HeldCommandIDs(),
+		InPlaceHarnessRestarted:     o.InPlaceState.HandoffComplete(),
+		InPlaceDestinationCommitted: o.InPlaceState.Kind == InPlaceMoveStateDestinationCommitted,
+	})
+}
+
+// UnmarshalJSON reads Rust's MoveOperationWire (deny_unknown_fields) and
+// derives InPlaceState from its flat in_place_* fields.
 func (o *MoveOperation) UnmarshalJSON(data []byte) error {
 	if err := requireFields(data, "operation_id", "selection", "source_profile_id", "source_target_template_id",
 		"source_additional_mounts", "configuration_fingerprint", "queue", "phase", "queue_admission_started",
@@ -959,6 +1150,10 @@ func (o *MoveOperation) UnmarshalJSON(data []byte) error {
 		InheritedResourceAllocation stateUnionJSON[SessionResourceAllocation] `json:"inherited_resource_allocation"`
 		SourceResourceAllocation    stateUnionJSON[SessionResourceAllocation] `json:"source_resource_allocation"`
 		DestinationTarget           stateUnionJSON[TargetLocator]             `json:"destination_target"`
+		InPlaceExpectedStoreID      *string                                   `json:"in_place_expected_store_id"`
+		InPlaceHeldCommandIDs       []string                                  `json:"in_place_held_command_ids"`
+		InPlaceHarnessRestarted     bool                                      `json:"in_place_harness_restarted"`
+		InPlaceDestinationCommitted bool                                      `json:"in_place_destination_committed"`
 	}{plain: (*plain)(o)}
 	if err := stateDecodeStrict(data, &aux); err != nil {
 		return err
@@ -967,6 +1162,24 @@ func (o *MoveOperation) UnmarshalJSON(data []byte) error {
 	o.InheritedResourceAllocation = aux.InheritedResourceAllocation.V
 	o.SourceResourceAllocation = aux.SourceResourceAllocation.V
 	o.DestinationTarget = aux.DestinationTarget.V
+	held := aux.InPlaceHeldCommandIDs
+	if held == nil {
+		held = []string{}
+	}
+	switch {
+	case aux.InPlaceExpectedStoreID != nil && aux.InPlaceHarnessRestarted:
+		o.InPlaceState = InPlaceMoveState{Kind: InPlaceMoveStateHandoffComplete, ExpectedStoreID: *aux.InPlaceExpectedStoreID, HeldCommandIDsList: held}
+	case aux.InPlaceExpectedStoreID != nil && aux.InPlaceDestinationCommitted:
+		o.InPlaceState = InPlaceMoveState{Kind: InPlaceMoveStateDestinationCommitted, ExpectedStoreID: *aux.InPlaceExpectedStoreID, HeldCommandIDsList: held}
+	case aux.InPlaceExpectedStoreID != nil:
+		o.InPlaceState = InPlaceMoveState{Kind: InPlaceMoveStateHoldingDispatch, ExpectedStoreID: *aux.InPlaceExpectedStoreID, HeldCommandIDsList: held}
+	case aux.InPlaceHarnessRestarted:
+		o.InPlaceState = InPlaceMoveState{Kind: InPlaceMoveStateSettledOnDestination}
+	case !aux.InPlaceDestinationCommitted:
+		o.InPlaceState = InPlaceMoveState{Kind: InPlaceMoveStateUnfenced}
+	default:
+		return errors.New("invalid MoveOperation: in_place_destination_committed requires in_place_expected_store_id")
+	}
 	return nil
 }
 
@@ -1057,7 +1270,8 @@ func (o *MoveOperation) CheckpointRetained() bool {
 // dispatch hold and so owns the retry too.
 //
 // An in-place Move transfers no archive: the worker holds the state a retry
-// resumes, behind InPlaceExpectedStoreID and the hold named by OperationID.
+// resumes, behind InPlaceState's store fence and the hold named by
+// OperationID.
 // The worker may already have committed or started the reload this Move
 // asked for while the daemon lost the reply, so the next attempt must be
 // this Move again (same OperationID), never a new one that the worker's
@@ -1067,7 +1281,13 @@ func (o *MoveOperation) CheckpointRetained() bool {
 // worker holds (or the hold is released), so a Failed or Cancelled Move that
 // still carries it is awaited just as an active one.
 func (o *MoveOperation) AwaitsWorkerReload() bool {
-	return o.InPlace && !o.IsResolved() && o.InPlaceExpectedStoreID != nil
+	return o.InPlace && !o.IsResolved() && o.InPlaceState.IsFenced()
+}
+
+// FencesInPlaceCredentials is whether a cross-harness destination handoff
+// still gates credential synchronization for this in-place Move.
+func (o *MoveOperation) FencesInPlaceCredentials() bool {
+	return o.InPlace && o.InPlaceState.FencesCredentials()
 }
 
 // RetryRetained reports whether a retry of this Move has something to

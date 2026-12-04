@@ -279,6 +279,10 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 // journal records the launch it last adopted, so a crash between a reload's
 // commit and this call is settled by the next start (#1704).
 func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
+	// Whether this child was given the handback tool decides whether a
+	// finished turn owes a report. It belongs to the accepted launch, so
+	// record it even when nothing else about the launch changed.
+	r.setHandbackTool(launch.HandbackTool)
 	previous := r.snapshot.AcceptedLaunch
 	var model, effort bool
 	switch {
@@ -1340,14 +1344,23 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 	}
 	if _, prompt := command.(core.RelayCommandPrompt); r.snapshot.ManagedSubagent && prompt {
-		if ordinal, retry := core.GeneratedPromptQuotaRetry.RetryOrdinal(commandID); retry {
-			continuation := &r.snapshot.Continuation
-			assessment := r.snapshot.Assessment
-			if assessment == nil || assessment.CompletedOrdinal != ordinal ||
-				continuation.UserCommandID == nil ||
-				!r.quotaRecoveryAdmissible(*continuation.UserCommandID, assessment.TurnID) {
-				return invalidRequest("the child quota continuation no longer matches its completed turn")
-			}
+		producer := core.GeneratedPromptQuotaRetry
+		ordinal, ordinalRetry := producer.RetryOrdinal(commandID)
+		activeMoveRetry := insertAtFront && r.snapshot.InPlaceMoveHold != nil &&
+			producer.CommandID(r.snapshot.InPlaceMoveHold.OperationID) == commandID
+		continuation := &r.snapshot.Continuation
+		assessment := r.snapshot.Assessment
+		ordinalInvalid := ordinalRetry &&
+			!(assessment != nil && assessment.CompletedOrdinal == ordinal &&
+				!r.turnHandedBack(assessment.TurnID) &&
+				continuation.UserCommandID != nil &&
+				r.quotaRecoveryAdmissibleWithQueue(*continuation.UserCommandID, assessment.TurnID,
+					insertAtFront && r.snapshot.InPlaceMoveHold != nil))
+		moveHandedBack := activeMoveRetry &&
+			((assessment != nil && r.turnHandedBack(assessment.TurnID)) ||
+				(continuation.CompletedCommandID != nil && r.turnHandedBack(*continuation.CompletedCommandID)))
+		if ordinalInvalid || moveHandedBack {
+			return invalidRequest("the child quota continuation no longer matches its completed turn")
 		}
 	}
 	if schedule, ok := command.(core.RelayCommandSetQuotaRecovery); ok {
@@ -1363,6 +1376,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 				deadlines = true
 			}
 			valid = r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID) &&
+				(recovery.RetryAtMs == nil || !r.turnHandedBack(recovery.CompletedCommandID)) &&
 				!recovery.Submitted &&
 				len(recovery.Notice) <= 4096 &&
 				recovery.ProfileID != "" &&
@@ -1386,6 +1400,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			core.CanSubmit(&facts) &&
 			recovery != nil &&
 			!recovery.Submitted &&
+			!r.turnHandedBack(recovery.CompletedCommandID) &&
 			recovery.RetryAtMs != nil && *recovery.RetryAtMs <= core.EpochMillis() &&
 			r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID)
 		if !valid {
@@ -1398,6 +1413,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		if recovery := r.snapshot.Continuation.QuotaRecovery; valid {
 			valid = recovery != nil &&
 				!recovery.Submitted &&
+				!r.turnHandedBack(resume.CompletedCommandID) &&
 				recovery.CompletedCommandID == resume.CompletedCommandID &&
 				recovery.RetryAtMs != nil && *recovery.RetryAtMs <= core.EpochMillis()
 			if valid {
@@ -1641,6 +1657,21 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 
 	removedCommandIDs := []string{}
 	switch command := command.(type) {
+	case core.RelayCommandRecordLocalHandback:
+		if assessment := r.snapshot.Assessment; assessment != nil && command.Handback.Answers(assessment.TurnID) {
+			var moveRetry *string
+			if hold := r.snapshot.InPlaceMoveHold; hold != nil {
+				id := core.GeneratedPromptQuotaRetry.CommandID(hold.OperationID)
+				moveRetry = &id
+			}
+			for _, queued := range r.snapshot.QueuedPrompts {
+				retryOrdinal, retry := core.GeneratedPromptQuotaRetry.RetryOrdinal(queued.CommandID)
+				if (retry && retryOrdinal == assessment.CompletedOrdinal) ||
+					(moveRetry != nil && *moveRetry == queued.CommandID) {
+					removedCommandIDs = append(removedCommandIDs, queued.CommandID)
+				}
+			}
+		}
 	case core.RelayCommandRemoveQueuedPrompt:
 		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == command.QueuedCommandID
@@ -1660,7 +1691,13 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		outcome = core.RelayCommandOutcomeCheckpointReleased{}
 	case core.RelayCommandAdvanceRecoveryFloor:
 		outcome = core.RelayCommandOutcomeRecoveryFloorAdvanced{}
-	case core.RelayCommandSetReviewOpen, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordLocalFinish,
+	case core.RelayCommandRecordLocalHandback:
+		if len(removedCommandIDs) != 0 {
+			outcome = core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: removedCommandIDs}
+		} else {
+			outcome = core.RelayCommandOutcomeNoticeRecorded{}
+		}
+	case core.RelayCommandSetReviewOpen, core.RelayCommandRecordLocalFinish,
 		core.RelayCommandRecordNotice, core.RelayCommandSetSubagentWait, core.RelayCommandSetQuotaRecovery,
 		core.RelayCommandSeedAssessmentContext, core.RelayCommandDismissQuestion, core.RelayCommandClearNotifications,
 		core.RelayCommandNotificationsRead, core.RelayCommandInstallPromptContext, core.RelayCommandDeliverMailboxEvent,
@@ -2336,11 +2373,21 @@ func (r *DurableRelay) nextQueuedCheckpoint() (string, uint64, bool) {
 	return best, ordinal, hasFound
 }
 
+func (r *DurableRelay) turnHandedBack(completed string) bool {
+	return slices.ContainsFunc(r.snapshot.RecordedHandbacks, func(handback core.SubagentHandback) bool {
+		return handback.Answers(completed)
+	})
+}
+
 // quotaRecoveryAdmissible is whether a quota recovery for this completion
 // may be recorded. A turn, background work, a goal or plan mode does not
 // prevent that, since none gets past the limit; resuming also needs
 // CanSubmit.
 func (r *DurableRelay) quotaRecoveryAdmissible(user, completed string) bool {
+	return r.quotaRecoveryAdmissibleWithQueue(user, completed, false)
+}
+
+func (r *DurableRelay) quotaRecoveryAdmissibleWithQueue(user, completed string, allowQueued bool) bool {
 	c := &r.snapshot.Continuation
 	assessment := r.snapshot.Assessment
 	_, closing := r.pendingCloseBarrierID()
@@ -2351,7 +2398,7 @@ func (r *DurableRelay) quotaRecoveryAdmissible(user, completed string) bool {
 		!r.snapshot.Goal.BudgetLimited() &&
 		c.UserCommandID != nil && *c.UserCommandID == user &&
 		c.CompletedCommandID != nil && *c.CompletedCommandID == completed &&
-		len(r.snapshot.QueuedPrompts) == 0 &&
+		(allowQueued || len(r.snapshot.QueuedPrompts) == 0) &&
 		!closing
 }
 
@@ -2494,6 +2541,12 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 		return 0, errors.New("checkpoint barriers complete through record_checkpoint_ready")
 	}
 	prompt, finishesTurn := outcome.(core.RelayCommandOutcomePrompt)
+	// Reportability is decided with the completion's own facts, after the
+	// promotion below. Keep them before the outcome moves into the journal.
+	var finishFacts *core.WorkFacts
+	if finishesTurn {
+		finishFacts = core.DeepClone(prompt.WorkFacts)
+	}
 	classifierHandoff := finishesTurn &&
 		(prompt.StopReason == core.AwaitingInputStopReason || prompt.StopReason == core.InferredFinishedStopReason)
 	// Report confirmed changes in the conversation on every surface. The
@@ -2562,6 +2615,12 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	}
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
 		return 0, err
+	}
+	// Strictly after promotion: a turn promoted into the queue means this one
+	// is not reportable, because the daemon judges the newer one.
+	r.pendingLocalFinish = nil
+	if finishesTurn {
+		r.pendingLocalFinish = r.promptLocalFinish(commandID, prompt.StopReason, core.DeepClone(prompt.Diagnostic), finishFacts, ordinal)
 	}
 	return ordinal, nil
 }

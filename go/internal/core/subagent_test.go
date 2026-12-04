@@ -505,7 +505,7 @@ func TestATurnTheProviderRefusedForItsLoginIsALoginFailure(t *testing.T) {
 	if TurnFailedOnLogin(&cancelled) {
 		t.Fatal("cancelled")
 	}
-	if got := LoginInvalidReason("codex4"); got != "the login is no longer valid; run `mj login --profile codex4` and spawn again" {
+	if got := LoginInvalidReason("codex4"); got != "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile codex4`, then spawn again" {
 		t.Fatalf("got %q", got)
 	}
 }

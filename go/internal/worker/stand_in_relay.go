@@ -173,12 +173,18 @@ func ServeLatchRelay() {
 			}
 		}
 		if _, record := os.LookupEnv("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS"); record {
+			name := ""
 			switch request.Request.(type) {
 			case core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestRestartHarnessInPlace,
 				core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestSubmitFront,
 				core.RelayRequestReleaseInPlaceMoveDispatch:
-				standInAppendLine(filepath.Join(root, "in-place-move-requests.log"),
-					core.RelayRequestMethodName(request.Request), "log an in-place move request")
+				name = core.RelayRequestMethodName(request.Request)
+			}
+			if standInSubmits[core.RelayCommandInstallPromptContext](request.Request) {
+				name = "install_prompt_context"
+			}
+			if name != "" {
+				standInAppendLine(filepath.Join(root, "in-place-move-requests.log"), name, "log an in-place move request")
 			}
 		}
 		var payload core.RelayResponsePayload
@@ -295,6 +301,10 @@ func ServeLatchRelay() {
 		readRetiredRequest, readRetired := request.Request.(core.RelayRequestReadRetiredLogins)
 		ackRetired, acknowledging := request.Request.(core.RelayRequestAckRetiredLogin)
 		restart, restarting := request.Request.(core.RelayRequestRestartHarnessInPlace)
+		_, holdingDispatch := request.Request.(core.RelayRequestHoldInPlaceMoveDispatch)
+		holdFault := holdingDispatch && (standInExists(filepath.Join(root, "lose-in-place-hold-reply")) ||
+			standInExists(filepath.Join(root, "internal-in-place-hold")) ||
+			standInExists(filepath.Join(root, "reject-in-place-hold")))
 		switch {
 		case reserving && standInExists(filepath.Join(root, "upgrade-held-reviewer")):
 			response = core.RelayResponseEnvelope{
@@ -339,6 +349,36 @@ func ServeLatchRelay() {
 				ProtocolVersion: request.ProtocolVersion,
 				Body:            core.RelayResponseBodyOk{Payload: payload},
 			}
+		case holdFault:
+			// Fault injection for the dispatch-hold reply. reject refuses
+			// before committing; the other two commit the hold in the worker
+			// journal and then either lose the reply with the transport or
+			// report Internal after the commit, as a failed snapshot persist
+			// does.
+			protocolVersion := min(maxProtocol, core.RelayProtocolVersion)
+			reject := filepath.Join(root, "reject-in-place-hold")
+			if standInExists(reject) {
+				standInMust(os.Remove(reject), "remove the hold rejection marker")
+				response = core.RelayResponseEnvelope{
+					RequestID:       request.RequestID,
+					ProtocolVersion: protocolVersion,
+					Body: core.RelayError(core.RelayErrorCodeInvalidState,
+						"dispatch is already held by another operation", false, nil),
+				}
+				break
+			}
+			response = relay.Handle(*request)
+			if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+				panic(fmt.Sprintf("the fault injection must commit the hold first: %#v", response))
+			}
+			lost := filepath.Join(root, "lose-in-place-hold-reply")
+			if standInExists(lost) {
+				standInMust(os.Remove(lost), "remove the lost hold reply marker")
+				os.Exit(0)
+			}
+			standInMust(os.Remove(filepath.Join(root, "internal-in-place-hold")), "remove the internal hold marker")
+			response.Body = core.RelayError(core.RelayErrorCodeInternal,
+				"persist relay snapshot failed after commit", true, nil)
 		case restarting:
 			var body core.RelayResponseBody
 			restarted := core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}}

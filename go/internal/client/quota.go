@@ -50,6 +50,10 @@ func AntigravityPoolOfWindow(window *QuotaWindow) (AntigravityQuotaPool, bool) {
 // cycle.
 const WeeklyPeriodSeconds int64 = 7 * 24 * 60 * 60
 
+// ReserveFloorPct is the reserve floor in percentage points shared by
+// scheduling, auto-expiry, and UI eligibility.
+const ReserveFloorPct float64 = 1.0
+
 // QuotaWindow is a quota window reported by a harness.
 type QuotaWindow struct {
 	Label            string `json:"label"`
@@ -115,11 +119,33 @@ func (w *QuotaWindow) IsWeeklyOrLonger() bool {
 		(w.DurationSeconds != nil && *w.DurationSeconds >= WeeklyPeriodSeconds)
 }
 
+// RemainingPct is the exact remaining percentage before display rounding,
+// preferring (used, limit) over the integer remaining_percent.
+func (w *QuotaWindow) RemainingPct() (float64, bool) {
+	if w.Used != nil && w.Limit != nil && *w.Limit > 0 {
+		// i64::saturating_sub: plain subtraction clamped at the type's bounds.
+		rem := *w.Limit - *w.Used
+		if *w.Used < 0 && rem < *w.Limit {
+			rem = math.MaxInt64
+		} else if *w.Used > 0 && rem > *w.Limit {
+			rem = math.MinInt64
+		}
+		return min(max(float64(100.0*float64(rem))/float64(*w.Limit), 0.0), 100.0), true
+	}
+	if w.RemainingPercent != nil {
+		return float64(*w.RemainingPercent), true
+	}
+	return 0, false
+}
+
 // QuotaSnapshot is what the daemon publishes about quota. The daemon is the
 // only process that asks a provider for quota; every surface reads this
 // instead.
 type QuotaSnapshot struct {
-	QuotaProjections []core.ProfileQuotaProjection `json:"quota_projections,omitempty"`
+	// PreferredProfiles are the profiles pinned as preferred for load
+	// balancing until weekly quota reaches the reserve floor.
+	PreferredProfiles sortedStringSet               `json:"preferred_profiles,omitempty"`
+	QuotaProjections  []core.ProfileQuotaProjection `json:"quota_projections,omitempty"`
 	// Reports is the latest report for each enabled profile.
 	Reports map[string]ProfileQuota `json:"reports"`
 	// Probing is the profiles the daemon is asking a provider about right
@@ -324,6 +350,43 @@ func (q *ProfileQuota) PrimaryWeeklyWindow() *QuotaWindow {
 		}
 	}
 	return nil
+}
+
+// PrimaryWeeklyAtFloor is true when the profile's weekly allowance is at or
+// below ReserveFloorPct with its reset still ahead (or unknown).
+//
+// Uses the unscoped weekly window when present; for Antigravity (which
+// reports model-scoped pools, already filtered to the profile's configured
+// pools when surfaced), checks that at least one weekly window is present
+// and every weekly window is at or below the floor.
+func (q *ProfileQuota) PrimaryWeeklyAtFloor(nowSeconds int64) bool {
+	windowAtFloor := func(window *QuotaWindow) bool {
+		if window.ResetsAtEpochSeconds != nil && *window.ResetsAtEpochSeconds <= nowSeconds {
+			return false
+		}
+		remaining, ok := window.RemainingPct()
+		return ok && remaining <= ReserveFloorPct
+	}
+	for index := range q.Windows {
+		if window := &q.Windows[index]; window.IsWeeklyPeriod() {
+			return windowAtFloor(window)
+		}
+	}
+	if q.Harness == core.HarnessKindAntigravity {
+		weekly := 0
+		for index := range q.Windows {
+			window := &q.Windows[index]
+			if !window.HasWeeklyPeriodDuration() {
+				continue
+			}
+			weekly++
+			if !windowAtFloor(window) {
+				return false
+			}
+		}
+		return weekly > 0
+	}
+	return false
 }
 
 // RetainAntigravityPools is what people see of an Antigravity report: only

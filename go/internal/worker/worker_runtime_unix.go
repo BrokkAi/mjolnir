@@ -115,7 +115,7 @@ func (s *sharedSubagents) currentEndpoint() *SubagentEndpoint {
 // ensureServing starts the socket unless it already serves, and publishes a
 // newly started endpoint in the preparation's services, so connected clients
 // and their waits see it at once.
-func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
+func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
 	endpoint, err := func() (*SubagentEndpoint, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -125,7 +125,7 @@ func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, rela
 		if s.closed {
 			return nil, errors.New("worker is closing; cannot start sub-agent socket")
 		}
-		endpoint, guard, err := subagentsServe(runtime, root, relay, harness, subagentKind, s.presence)
+		endpoint, guard, err := subagentsServe(runtime, root, relay, harness, subagentKind, handbackTool, s.presence)
 		if err != nil {
 			return nil, err
 		}
@@ -489,7 +489,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	}()
 	var subagents *SubagentEndpoint
 	if setup.subagentRole != nil {
-		subagents, err = setup.sharedSubagents.ensureServing(setup.runtime, root, relay, config.Harness, config.SubagentKind, nil)
+		subagents, err = setup.sharedSubagents.ensureServing(setup.runtime, root, relay, config.Harness, config.SubagentKind, config.HandbackTool, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -792,7 +792,7 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 		// when Rust drops the receiver with the coordinator.
 		defer events.closeReceiver()
 		return runRelayCoordinatorWithShells(eventContext, relay, setup.eventsRx, wakes, setup.commandsTx,
-			setup.userShells, monitors, capture, newHarnessStartup(), antigravityRefresh)
+			setup.userShells, monitors, capture, newHarnessStartup(), antigravityRefresh, setup.subagents)
 	})
 	return task, eventAbort
 }
@@ -4786,7 +4786,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	// launch is prepared, so a reload that brings in sub-agent tools finds it.
 	if environment.subagentRole != nil {
 		if _, err := shared.ensureServing(core.CurrentRuntime(), relayRoot, relay, launchConfig.Harness,
-			launchConfig.SubagentKind, preparationStatus); err != nil {
+			launchConfig.SubagentKind, launchConfig.HandbackTool, preparationStatus); err != nil {
 			prepared.Release()
 			if environment.gitSetup != nil {
 				environment.gitSetup.remove()

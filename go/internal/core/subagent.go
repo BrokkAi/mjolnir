@@ -350,7 +350,7 @@ const ChoiceUnavailableCode = "subagent_choice_unavailable"
 
 // eligibilityNote is how a choice is matched to a profile. Surface-neutral,
 // so it can follow any message from SubagentOptions.Validate.
-const eligibilityNote = "Mjolnir chooses an enabled profile offering that selection by remaining quota."
+const eligibilityNote = "Mjolnir does not substitute another model, effort, or login; it chooses an enabled profile offering that selection by remaining quota."
 
 // SubagentOptions are choices before a parent session exists, using the
 // same eligibility as spawn.
@@ -1262,6 +1262,11 @@ const (
 	SubagentKindOracle   SubagentKind = "oracle"
 )
 
+// IsHiddenFromAgents is whether this kind is hidden from agent callers.
+func (k SubagentKind) IsHiddenFromAgents() bool {
+	return k == SubagentKindReviewer || k == SubagentKindOracle
+}
+
 // MaxHandbackChars is the maximum report length, counted in Unicode
 // characters.
 func (k SubagentKind) MaxHandbackChars() int {
@@ -2024,7 +2029,7 @@ const FailedChildCloseGuidance = "Use close to close this child, then spawn a re
 // LoginInvalidReason is what a parent is told about a profile whose login
 // the provider refused.
 func LoginInvalidReason(profileID string) string {
-	return "the login is no longer valid; run `mj login --profile " + profileID + "` and spawn again"
+	return "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile " + profileID + "`, then spawn again"
 }
 
 // Liveness is what a caller knows of the processes a child's last turn left
@@ -2561,6 +2566,24 @@ func SubagentReportKey(parent, child string, identity *SubagentFinishIdentity) s
 	return "subagent-finished-" + LowerHex(digest[:])
 }
 
+// SubagentUnansweredCorrectionKey is the stable outbox identity for the
+// correction that names a finish's unanswered messages when the child's
+// worker may have delivered the plain finish itself.
+//
+// The prefix stays under subagent-finished- so the report scans that find
+// finish rows by that prefix also find corrections. Deriving the key solely
+// from (parent, child, identity) keeps it distinct from SubagentReportKey
+// while allowing LoadReportMail to look up the current finish's correction
+// row without extra stored record state.
+func SubagentUnansweredCorrectionKey(parent, child string, identity *SubagentFinishIdentity) string {
+	encoded, err := SerdeJSON([]any{"unanswered-correction", parent, child, identity})
+	if err != nil {
+		panic(fmt.Sprintf("finish identity serializes: %v", err))
+	}
+	digest := sha256.Sum256(encoded)
+	return "subagent-finished-unanswered-" + LowerHex(digest[:])
+}
+
 // ValidateHandbackMessage refuses an empty report and one longer than kind
 // allows.
 func ValidateHandbackMessage(kind SubagentKind, message string) error {
@@ -2584,6 +2607,10 @@ type LocalFinishReceipt struct {
 	CommandID        string                 `json:"command_id"`
 	EventKey         string                 `json:"event_key"`
 	Identity         SubagentFinishIdentity `json:"identity"`
+	// ParentAcceptedOrdinal is the parent's mailbox acceptance ordinal for
+	// EventKey, when the peer delivery reported it. The daemon records it on
+	// the already-accepted mailbox_outbox row for this finish.
+	ParentAcceptedOrdinal *uint64 `json:"parent_accepted_ordinal,omitempty"`
 }
 
 func (r *LocalFinishReceipt) UnmarshalJSON(data []byte) error {

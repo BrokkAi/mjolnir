@@ -325,7 +325,12 @@ type workerPair struct {
 
 func newWorkerPair(t *testing.T, instanceID string) workerPair {
 	t.Helper()
-	temporary := t.TempDir()
+	// Under /tmp, so parallel macOS tests stay below sun_path's 104 bytes.
+	temporary, err := os.MkdirTemp("/tmp", "")
+	if err != nil {
+		t.Fatalf("short peer socket directory: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(temporary) })
 	pair := workerPair{
 		temporary:  temporary,
 		parentRoot: filepath.Join(temporary, peerTestParentID),
@@ -507,6 +512,62 @@ func TestMissingOrOlderIdentityDisablesTheAcceleratorCleanly(t *testing.T) {
 	if loadLocalPeer(broken) != nil {
 		t.Fatal("a malformed peer.json")
 	}
+}
+
+func TestConnectPeerSocketHandlesLongPathsWithoutChangingCurrentDirectory(t *testing.T) {
+	peerRoot, err := os.MkdirTemp("/tmp", "")
+	if err != nil {
+		t.Fatalf("short peer socket test root: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(peerRoot) })
+	longRoot := peerRoot
+	for len(filepath.Join(longRoot, peerControlSocket)) <= 150 {
+		longRoot = filepath.Join(longRoot, "deep-peer-socket-component")
+		if err := os.Mkdir(longRoot, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket := filepath.Join(longRoot, peerControlSocket)
+	if len(socket) <= 150 {
+		t.Fatalf("socket path %d bytes", len(socket))
+	}
+
+	shortRoot, err := os.MkdirTemp("/tmp", "")
+	if err != nil {
+		t.Fatalf("short socket alias directory: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(shortRoot) })
+	aliasedRoot := filepath.Join(shortRoot, "peer")
+	if err := os.Symlink(longRoot, aliasedRoot); err != nil {
+		t.Fatal(err)
+	}
+	listenerPath := filepath.Join(aliasedRoot, peerControlSocket)
+	if len(listenerPath) > core.UnixSocketPathLimit() {
+		t.Fatalf("listener path %d bytes", len(listenerPath))
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: listenerPath, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	originalDirectory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := connectPeerSocket(context.Background(), socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current, err := os.Getwd(); err != nil || current != originalDirectory {
+		t.Fatalf("current directory %q, %v; was %q", current, err, originalDirectory)
+	}
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream.Close()
+	accepted.Close()
 }
 
 func TestSubmitPeerMailboxDeliversOnceAcrossIdempotentResubmits(t *testing.T) {

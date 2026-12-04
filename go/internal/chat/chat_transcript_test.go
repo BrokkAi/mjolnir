@@ -1,4 +1,4 @@
-// Tests of mj-chat/src/chat/transcript.rs (chat/transcript/tests.rs) and its
+// Tests of mj-chat/src/chat/transcript.rs (mj-chat/src/chat/transcript/tests.rs) and its
 // test-only items. The tests are split over chat_transcript_test.go,
 // chat_transcript_view_test.go and chat_transcript_golden_test.go in Rust's
 // order.
@@ -1298,7 +1298,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 
 	assertStrings(t, transcriptText(chat, 80),
 		"✓ Tool · done",
-		"│ sed, ./build.sh, ls",
+		"│ sed, build.sh, ls",
 		"",
 		"❯ You",
 		"│ continue",
