@@ -4,6 +4,11 @@ use mj_checkpoint::mirror::{Manifest, known_files};
 use mj_core::relay::{RelayRequest, RelayResponsePayload};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+pub(crate) static PUBLISH_HOOK: std::sync::Mutex<
+    Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+> = std::sync::Mutex::new(None);
+
 struct RelaySource<'a> {
     client: &'a mut RelayClient,
     prepare_id: String,
@@ -305,6 +310,11 @@ async fn run_live_sync_inner(
             let build_name = build_name.clone();
             let build_dir = built.build_dir;
             move || {
+                #[cfg(test)]
+                if let Some((started, release)) = PUBLISH_HOOK.lock().unwrap().take() {
+                    started.send(()).unwrap();
+                    release.recv().unwrap();
+                }
                 let outcome = crate::database::publish_generation(
                     &session_id,
                     generation,

@@ -3,19 +3,6 @@ use super::*;
 
 const DEFERRED_SUBMIT_CAPACITY: usize = 32;
 
-struct AbortLiveSync(Option<tokio::task::AbortHandle>);
-
-impl Drop for AbortLiveSync {
-    fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
-            // Tokio may finish one already-started filesystem operation after
-            // abort: it writes an unpublished build or beyond a published
-            // live-log length, which the next sync truncates.
-            task.abort();
-        }
-    }
-}
-
 fn schedule_memory_sync(
     target: &RelaySessionTarget,
     connection: Option<&StandaloneSession>,
@@ -72,7 +59,7 @@ fn schedule_memory_sync(
     }));
 }
 
-fn schedule_live_sync<F, Fut>(
+pub(crate) fn schedule_live_sync<F, Fut>(
     worker: (&RelaySessionTarget, Option<u32>),
     slot: &Arc<mj_core::recovery_gate::ProjectMemorySyncSlot>,
     task: &mut Option<tokio::task::JoinHandle<()>>,
@@ -110,21 +97,29 @@ fn schedule_live_sync<F, Fut>(
     let target = target.clone();
     let last_error = last_error.clone();
     *task = Some(mj_core::runtime::spawn(async move {
-        let result = run(target.clone(), guard, trigger, cancel.clone()).await;
-        if !cancel.is_cancelled() {
-            let mut previous = last_error
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match result {
-                Ok(()) => *previous = None,
-                Err(error) => {
-                    let detail = format!("{error:#}");
-                    if previous.as_ref() != Some(&detail) {
-                        tracing::warn!(session_id = %target.session_id, error = %detail, "live sync failed");
-                        *previous = Some(detail);
+        let session_id = target.session_id.clone();
+        let work = mj_core::runtime::spawn(async move {
+            let result = run(target.clone(), guard, trigger, cancel.clone()).await;
+            if !cancel.is_cancelled() {
+                let mut previous = last_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match result {
+                    Ok(()) => *previous = None,
+                    Err(error) => {
+                        let detail = format!("{error:#}");
+                        if previous.as_ref() != Some(&detail) {
+                            tracing::warn!(session_id = %target.session_id, error = %detail, "live sync failed");
+                            *previous = Some(detail);
+                        }
                     }
                 }
+            } else if let Err(error) = result {
+                tracing::warn!(session_id = %target.session_id, error = %format!("{error:#}"), "cancelled live sync ended with an error");
             }
+        });
+        if let Err(error) = work.await {
+            tracing::warn!(%session_id, %error, "live synchronization task failed");
         }
     }));
 }
@@ -441,8 +436,9 @@ async fn run_session_actor_inner(
         .session_gate
         .project_memory_sync_slot(&target.session_id);
     let mut memory_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut live_task = false;
-    let mut live_abort = AbortLiveSync(None);
+    // Dropping the actor requests cancellation; the task retains the slot
+    // until all already-started blocking filesystem work has completed.
+    let mut cancel_on_drop = None;
     let mut memory_cancel = None;
     let mut memory_pending = false;
     let mut live_pending = None;
@@ -486,7 +482,7 @@ async fn run_session_actor_inner(
             &mut memory_cancel,
             &mut memory_pending,
         );
-        let idle_before_live = memory_task.is_none();
+        let was_idle = memory_task.is_none();
         let repository_provider = updates.sync_repositories.get().cloned();
         schedule_live_sync(
             (
@@ -526,11 +522,8 @@ async fn run_session_actor_inner(
                 .await
             },
         );
-        if idle_before_live && memory_task.is_some() {
-            live_task = true;
-            live_abort.0 = memory_task
-                .as_ref()
-                .map(tokio::task::JoinHandle::abort_handle);
+        if was_idle && memory_task.is_some() {
+            cancel_on_drop = memory_cancel.clone().map(|cancel| cancel.drop_guard());
         }
         let usable = connection.is_some() && !lifecycle.is_leased();
         if usable != profile_connection_usable {
@@ -851,8 +844,7 @@ async fn run_session_actor_inner(
             Event::Memory(completed) => {
                 memory_task = None;
                 memory_cancel = None;
-                live_task = false;
-                live_abort.0 = None;
+                cancel_on_drop = None;
                 if let Err(error) = completed {
                     tracing::warn!(session_id = %target.session_id, %error, "project-memory synchronization task failed");
                 }
@@ -1980,18 +1972,13 @@ async fn run_session_actor_inner(
     if let Some(cancel) = memory_cancel {
         cancel.cancel();
     }
+    drop(cancel_on_drop);
     if let Some(task) = memory_task {
-        if live_task {
+        mj_core::runtime::spawn(async move {
             if let Err(error) = task.await {
-                tracing::warn!(%error, "retired live synchronization task failed");
+                tracing::warn!(%error, "retired synchronization task failed");
             }
-        } else {
-            mj_core::runtime::spawn(async move {
-                if let Err(error) = task.await {
-                    tracing::warn!(%error, "retired project-memory synchronization task failed");
-                }
-            });
-        }
+        });
     }
     if let Some(connection) = connection.as_mut() {
         connection.cancel_guardian_jobs();
@@ -2957,31 +2944,74 @@ mod live_sync_tests {
     }
 
     #[tokio::test]
-    async fn live_sync_actor_abort_starts_no_further_writes() {
-        let started = Arc::new(Notify::new());
-        let writes = Arc::new(AtomicUsize::new(0));
-        let (task_tx, task_rx) = oneshot::channel();
-        let actor = mj_core::runtime::spawn({
-            let started = started.clone();
-            let writes = writes.clone();
-            async move {
-                let task = mj_core::runtime::spawn(async move {
-                    writes.fetch_add(1, Ordering::SeqCst);
-                    started.notify_one();
-                    std::future::pending::<()>().await;
-                    writes.fetch_add(1, Ordering::SeqCst);
-                });
-                let _binding = AbortLiveSync(Some(task.abort_handle()));
-                let _ = task_tx.send(task);
-                std::future::pending::<()>().await;
-            }
+    async fn live_sync_actor_drop_keeps_slot_until_task_exits() {
+        let slot = Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+        let target = RelaySessionTarget {
+            session_id: "test".into(),
+            spec: CommandSpec::new("false", [] as [&str; 0]),
+            worker_recovery: None,
+            project_memory: None,
+        };
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (actor_tx, actor_rx) = oneshot::channel();
+        let actor_slot = slot.clone();
+        let actor = mj_core::runtime::spawn(async move {
+            let mut task = None;
+            let mut cancel = None;
+            let mut pending = Some("attach");
+            schedule_live_sync(
+                (&target, Some(mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL)),
+                &actor_slot,
+                &mut task,
+                &mut cancel,
+                &mut pending,
+                &Arc::new(Mutex::new(None)),
+                move |_, guard, _, _| async move {
+                    let _guard = guard;
+                    mj_core::runtime::spawn_blocking(move || {
+                        let _ = started_tx.send(());
+                        release_rx.recv().unwrap();
+                    })
+                    .await?;
+                    Ok(())
+                },
+            );
+            let _cancel_on_drop = cancel.unwrap().drop_guard();
+            actor_tx.send(task.unwrap()).unwrap();
+            std::future::pending::<()>().await;
         });
-        let task = task_rx.await.unwrap();
-        started.notified().await;
+        let task = actor_rx.await.unwrap();
+        started_rx.await.unwrap();
         actor.abort();
         assert!(actor.await.unwrap_err().is_cancelled());
-        assert!(task.await.unwrap_err().is_cancelled());
-        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert!(slot.start_turn().is_none());
+        let waiter = mj_core::runtime::spawn({
+            let slot = slot.clone();
+            async move { slot.checkpoint().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        release_tx.send(()).unwrap();
+        task.await.unwrap();
+        drop(waiter.await.unwrap());
+        assert!(slot.start_turn().is_some());
+    }
+
+    #[tokio::test]
+    async fn live_sync_cancellation_releases_slot_during_transfer() {
+        let slot = Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+        let (guard, cancel) = slot.start_turn().unwrap();
+        let task = mj_core::runtime::spawn(async move {
+            let _guard = guard;
+            cancel.cancelled().await;
+        });
+        let acquired = tokio::time::timeout(std::time::Duration::from_secs(2), slot.checkpoint())
+            .await
+            .unwrap();
+        task.await.unwrap();
+        drop(acquired);
+        assert!(slot.start_turn().is_some());
     }
 
     #[tokio::test]

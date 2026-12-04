@@ -1263,7 +1263,8 @@ mod tests {
         }
         let dir = mirror_dir();
         let old = whole(dir.path(), b"published", None).await;
-        let token = CancellationToken::new();
+        let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+        let (guard, token) = slot.start_turn().unwrap();
         let data = vec![0; CHUNK as usize + 1];
         let request = answer(
             SyncFileDelta::Whole {
@@ -1273,17 +1274,23 @@ mod tests {
             SyncType::WholeFile,
         );
         assert!(
-            materialize_generation(
-                dir.path(),
-                Some(&old.manifest),
-                &request,
-                "test".into(),
-                &mut CancellingSource(token.clone()),
-                &token
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                materialize_generation(
+                    dir.path(),
+                    Some(&old.manifest),
+                    &request,
+                    "test".into(),
+                    &mut CancellingSource(token.clone()),
+                    &token
+                )
             )
             .await
+            .expect("transfer cancellation should finish promptly")
             .is_err()
         );
+        drop(guard);
+        assert!(slot.start_turn().is_some());
         assert_eq!(
             std::fs::read_dir(dir.path())
                 .unwrap()

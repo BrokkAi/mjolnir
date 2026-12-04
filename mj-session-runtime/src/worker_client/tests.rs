@@ -7130,7 +7130,22 @@ async fn multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases
         })
         .collect();
     std::fs::write(repo.join("file"), bytes).unwrap();
+    let native_dir = temp.path().join("sessions/2026/08/10");
+    std::fs::create_dir_all(&native_dir).unwrap();
+    std::fs::write(
+        native_dir.join("rollout-native.jsonl"),
+        b"{\"type\":\"session_meta\",\"payload\":{\"session_id\":\"native-session\"}}\n",
+    )
+    .unwrap();
     let mut durable = DurableRelay::open(&root, SESSION_ID, "test").unwrap();
+    durable
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: "native-session".into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
     durable
         .record_observation(RelayObservation::Closed)
         .unwrap();
@@ -7185,36 +7200,96 @@ while True:
         project_memory: None,
     };
     let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
-    let guard = slot.checkpoint().await;
-    crate::session_manager::run_live_sync(
-        &target,
-        &guard,
-        "test".into(),
-        tokio_util::sync::CancellationToken::new(),
-        vec![
-            mj_core::relay::SyncRepository {
-                id: "primary".into(),
-                checkout: repo.clone(),
-                primary: true,
-                origin_override: None,
-                cutoff: None,
-            },
-            mj_core::relay::SyncRepository {
-                id: "second".into(),
-                checkout: second_repo,
-                primary: false,
-                origin_override: None,
-                cutoff: None,
-            },
-        ],
-    )
-    .await
-    .unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::session_manager::live_sync_run::PUBLISH_HOOK
+        .lock()
+        .unwrap() = Some((started_tx, release_rx));
+    let repositories = vec![
+        mj_core::relay::SyncRepository {
+            id: "primary".into(),
+            checkout: repo.clone(),
+            primary: true,
+            origin_override: None,
+            cutoff: None,
+        },
+        mj_core::relay::SyncRepository {
+            id: "second".into(),
+            checkout: second_repo,
+            primary: false,
+            origin_override: None,
+            cutoff: None,
+        },
+    ];
+    let (task_tx, task_rx) = tokio::sync::oneshot::channel();
+    let actor = mj_core::runtime::spawn({
+        let slot = slot.clone();
+        let target = target.clone();
+        async move {
+            let mut task = None;
+            let mut cancel = None;
+            let mut pending = Some("test");
+            crate::session_manager::actor::schedule_live_sync(
+                (&target, Some(mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL)),
+                &slot,
+                &mut task,
+                &mut cancel,
+                &mut pending,
+                &std::sync::Arc::new(std::sync::Mutex::new(None)),
+                move |target, guard, trigger, cancel| async move {
+                    crate::session_manager::run_live_sync(
+                        &target,
+                        &guard,
+                        trigger.into(),
+                        cancel,
+                        repositories,
+                    )
+                    .await
+                },
+            );
+            let _cancel_on_drop = cancel.unwrap().drop_guard();
+            task_tx.send(task.unwrap()).unwrap();
+            std::future::pending::<()>().await;
+        }
+    });
+    let task = task_rx.await.unwrap();
+    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    actor.abort();
+    assert!(actor.await.unwrap_err().is_cancelled());
+    assert!(slot.start_turn().is_none());
+    let waiter = mj_core::runtime::spawn({
+        let slot = slot.clone();
+        async move { slot.checkpoint().await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished());
+    release_tx.send(()).unwrap();
+    task.await.unwrap();
+    let guard = waiter.await.unwrap();
     let record = crate::database::load_published_generation(SESSION_ID)
         .unwrap()
         .unwrap();
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
+    let mirror = mj_core::config::DataLayout::current().session_mirror_build_dir(SESSION_ID, "");
+    assert!(
+        manifest
+            .files
+            .iter()
+            .any(|file| file.storage.starts_with("live"))
+    );
+    for file in &manifest.files {
+        if file.storage.starts_with("live") {
+            assert_eq!(
+                std::fs::metadata(mirror.join(&file.storage)).unwrap().len(),
+                file.len,
+                "{}",
+                file.path
+            );
+        }
+    }
     assert!(manifest.files.iter().any(|file| file.path == "fields.json"));
     assert_eq!(manifest.repositories_covered, vec!["primary", "second"]);
     for id in ["primary", "second"] {
