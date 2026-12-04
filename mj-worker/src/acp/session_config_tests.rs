@@ -288,6 +288,90 @@ async fn prompt(commands: &mpsc::Sender<CommandRequest>, text: &str) {
 }
 
 #[tokio::test]
+async fn mcode_model_and_effort_use_thinking_variant() {
+    let root = tempfile::tempdir().unwrap();
+    let script = root.path().join("mcode.py");
+    std::fs::write(&script, r#"
+import json, sys
+model, effort = 'm:minimax:MiniMax-M4:v:', 'default'
+def options():
+    result = [{'id':'model','name':'Model','category':'model','type':'select','currentValue':model,'options':[
+        {'value':'m:minimax:MiniMax-M4:v:','name':'M4'},
+        {'value':'m:minimax:MiniMax-M4:v:thinking','name':'M4 · thinking'},
+        {'value':'m:minimax:MiniMax-M4:v:none-thinking','name':'M4 · none-thinking'},
+        {'value':'m:other:Solo:v:','name':'Solo'}]}]
+    if model.endswith(':thinking'):
+        result.append({'id':'thinkingEffort','name':'Thinking effort','category':'thought_level','type':'select','currentValue':effort,'options':[{'value':v,'name':v} for v in ['default','low','high']]})
+    return result
+for line in sys.stdin:
+    r = json.loads(line)
+    if 'id' not in r: continue
+    method, p = r['method'], r.get('params', {})
+    if method == 'initialize': result = {'protocolVersion':1}
+    elif method in ('session/new','session/load'): result = {'sessionId':'native','configOptions':options()}
+    elif method == 'session/set_config_option':
+        if p['configId'] == 'model': model = p['value']
+        elif p['configId'] == 'thinkingEffort': effort = p['value']
+        else: raise AssertionError(p)
+        result = {'configOptions':options()}
+    elif method == 'session/prompt':
+        assert (model, effort) in [('m:minimax:MiniMax-M4:v:', 'default'), ('m:minimax:MiniMax-M4:v:thinking', 'high')]
+        print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'native','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'ok'}}}}), flush=True)
+        result = {'stopReason':'end_turn'}
+    else: result = {}
+    print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}), flush=True)
+"#).unwrap();
+    let mut spec = launch(
+        root.path(),
+        script,
+        AcceptedSessionConfig {
+            model: Some("m:minimax:MiniMax-M4:v:".into()),
+            ..Default::default()
+        },
+    );
+    spec.harness = HarnessKind::Mcode;
+    let (commands, requests) = mpsc::channel(8);
+    let (events_tx, mut events) = mpsc::channel(64);
+    let runtime = mj_core::runtime::spawn(run(spec, requests, events_tx));
+    let options = loop {
+        match next(&mut events).await {
+            RuntimeEvent::SessionConfigured { config_options } => break config_options,
+            RuntimeEvent::Stopped => panic!("session stopped"),
+            _ => {}
+        }
+    };
+    assert_eq!(reported(&options, "model"), "m:minimax:MiniMax-M4:v:");
+    prompt(&commands, "restored").await;
+    loop {
+        if matches!(next(&mut events).await, RuntimeEvent::PromptFinished { .. }) {
+            break;
+        }
+    }
+    let choices = session_config_choices(&options, "model");
+    assert_eq!(choices.len(), 3);
+    let offer = mj_core::model_catalog::resolve(&choices, "m4").unwrap();
+    assert_eq!(offer.value, "m:minimax:MiniMax-M4:v:thinking");
+    let options = set_config(&commands, &mut events, "model", &offer.value).await;
+    assert!(
+        session_config_choices(&options, "effort")
+            .iter()
+            .any(|choice| choice.value == "default")
+    );
+    let options = set_config(&commands, &mut events, "effort", "default").await;
+    assert_eq!(reported(&options, "effort"), "default");
+    let options = set_config(&commands, &mut events, "effort", "high").await;
+    assert_eq!(reported(&options, "effort"), "high");
+    prompt(&commands, "check").await;
+    loop {
+        if matches!(next(&mut events).await, RuntimeEvent::PromptFinished { .. }) {
+            break;
+        }
+    }
+    drop(commands);
+    runtime.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn grok_native_session_config_has_one_effort_selector_and_uses_its_wire_id() {
     let root = tempfile::tempdir().unwrap();
     let recording = root.path().join("grok-opens.jsonl");

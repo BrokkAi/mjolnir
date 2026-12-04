@@ -433,7 +433,24 @@ pub(crate) async fn run_with_guardian(
     shutdown: tokio_util::sync::CancellationToken,
     guardian_endpoint: Option<Arc<crate::worker_runtime::guardian_endpoint::GuardianEndpoint>>,
 ) -> Result<()> {
-    let result = run_inner(spec, requests, events.clone(), shutdown, guardian_endpoint).await;
+    let result = if spec.harness == HarnessKind::Mcode {
+        let (raw_events, mut incoming) = mpsc::channel(128);
+        let forward = async {
+            while let Some(mut event) = incoming.recv().await {
+                project_mcode_event(&mut event)?;
+                emit_runtime_event(&events, event).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        let (result, forwarded) = tokio::join!(
+            run_inner(spec, requests, raw_events, shutdown, guardian_endpoint),
+            forward
+        );
+        forwarded?;
+        result
+    } else {
+        run_inner(spec, requests, events.clone(), shutdown, guardian_endpoint).await
+    };
     if let Err(error) = &result {
         emit_runtime_event(
             &events,
@@ -446,6 +463,83 @@ pub(crate) async fn run_with_guardian(
     }
     emit_runtime_event(&events, RuntimeEvent::Stopped).await?;
     result
+}
+
+// Keep the bridge's options intact for selector validation and resume. Only
+// the ordered stream published to discovery and the relay is projected.
+fn project_mcode_event(event: &mut RuntimeEvent) -> Result<()> {
+    fn project(options: &mut serde_json::Value) {
+        let Some(options) = options.as_array_mut() else {
+            return;
+        };
+        for option in options {
+            if option.get("category").and_then(|v| v.as_str()) != Some("model") {
+                continue;
+            }
+            let Some(choices) = option.get_mut("options").and_then(|v| v.as_array_mut()) else {
+                continue;
+            };
+            let mut pairs = std::collections::HashMap::new();
+            for choice in choices.iter() {
+                let (Some(value), Some(name)) = (
+                    choice.get("value").and_then(|v| v.as_str()),
+                    choice.get("name").and_then(|v| v.as_str()),
+                ) else {
+                    continue;
+                };
+                if let Some(base) = value.strip_prefix("m:").and_then(|s| s.strip_suffix(":v:"))
+                    && base.split_once(':').is_some()
+                {
+                    pairs.insert(base.to_owned(), name.to_owned());
+                }
+            }
+            let thinking: std::collections::HashSet<String> = choices
+                .iter()
+                .filter_map(|choice| {
+                    let value = choice.get("value")?.as_str()?;
+                    let base = value.strip_prefix("m:")?.strip_suffix(":v:thinking")?;
+                    pairs.contains_key(base).then(|| base.to_owned())
+                })
+                .collect();
+            choices.retain_mut(|choice| {
+                let Some(value) = choice.get("value").and_then(|v| v.as_str()) else {
+                    return true;
+                };
+                if let Some(base) = value.strip_prefix("m:").and_then(|s| s.strip_suffix(":v:"))
+                    && thinking.contains(base)
+                {
+                    return false;
+                }
+                if let Some(base) = value
+                    .strip_prefix("m:")
+                    .and_then(|s| s.strip_suffix(":v:thinking"))
+                    && thinking.contains(base)
+                {
+                    choice["name"] = pairs[base].clone().into();
+                }
+                true
+            });
+        }
+    }
+    match event {
+        RuntimeEvent::SessionConfigured { config_options }
+        | RuntimeEvent::ConfigApplied { config_options, .. }
+        | RuntimeEvent::SessionModeApplied { config_options, .. } => {
+            let mut value = serde_json::to_value(&*config_options)?;
+            project(&mut value);
+            *config_options = serde_json::from_value(value)?;
+        }
+        RuntimeEvent::SessionUpdate { update }
+            if update.get("sessionUpdate").and_then(|v| v.as_str())
+                == Some("config_option_update") =>
+        {
+            if let Some(options) = update.get_mut("configOptions") {
+                project(options);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
