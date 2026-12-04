@@ -625,6 +625,13 @@ type AcceptedSessionConfig struct {
 	Effort *string
 }
 
+// EffectiveSessionConfig is the effective model and effort in a live
+// operational snapshot.
+type EffectiveSessionConfig struct {
+	Model  *string
+	Effort *string
+}
+
 // ClaudeBackgroundTask is a historical raw SDK task record, retained for old
 // RuntimeEvent payloads.
 type ClaudeBackgroundTask struct {
@@ -1511,6 +1518,46 @@ func AcceptedSessionConfigRecordCompleted(values map[string]string, key, value s
 	}
 }
 
+// EffectiveSessionConfigFromOperational is a live session's effective model
+// and effort: a selectable catalogue current value for the model (an
+// unselectable one, such as a transcript ID, yields to an accepted override
+// alias), a non-blank catalogue current value for the effort, each falling
+// back to the accepted override.
+func EffectiveSessionConfigFromOperational(values map[string]string, options []schema.SessionConfigOption) EffectiveSessionConfig {
+	accepted := AcceptedSessionConfigFromConfiguration(values, options)
+	nonempty := func(value *string) *string {
+		if value == nil || strings.TrimSpace(*value) == "" {
+			return nil
+		}
+		return value
+	}
+	current := func(option *schema.SessionConfigOption) *string {
+		if option == nil || option.Select == nil {
+			return nil
+		}
+		value := string(option.Select.CurrentValue)
+		return nonempty(&value)
+	}
+	acceptedModel := nonempty(accepted.Model)
+	option := FindSessionConfigOption(options, "model")
+	var model *string
+	switch value := current(option); {
+	case value != nil && SelectContains(option, *value):
+		model = value
+	case value != nil && acceptedModel != nil:
+		model = acceptedModel
+	case value != nil:
+		model = value
+	default:
+		model = acceptedModel
+	}
+	effort := current(FindSessionConfigOption(options, "effort"))
+	if effort == nil {
+		effort = nonempty(accepted.Effort)
+	}
+	return EffectiveSessionConfig{Model: model, Effort: effort}
+}
+
 // AcpSessionFactsFromOperational reads the facts out of one relay
 // operational snapshot.
 func AcpSessionFactsFromOperational(harnessKind HarnessKind, configuration map[string]string, configOptions []schema.SessionConfigOption, modes *schema.SessionModeState) AcpSessionFacts {
@@ -1521,6 +1568,8 @@ func AcpSessionFactsFromOperational(harnessKind HarnessKind, configuration map[s
 	surface := AcpSessionSurfaceFromConfiguration(values)
 	surface.SetHarnessKind(harnessKind)
 	surface.SetConfigOptions(configOptions)
+	effective := EffectiveSessionConfigFromOperational(configuration, configOptions)
+	surface.setEffectiveSelectors(effective.Model, effective.Effort)
 	if modes != nil {
 		copied := *modes
 		modes = &copied

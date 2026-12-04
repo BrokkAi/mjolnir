@@ -2844,6 +2844,13 @@ func TestLiveRecoveryPrefersASelectableProviderModelOverThePreviousSelection(t *
 				{Key: "type", Value: "select"},
 				{Key: "currentValue", Value: check.current},
 				{Key: "options", Value: options},
+			}, jsonvalue.Object{
+				{Key: "id", Value: "reasoning_effort"},
+				{Key: "name", Value: "Effort"},
+				{Key: "category", Value: "thought_level"},
+				{Key: "type", Value: "select"},
+				{Key: "currentValue", Value: "high"},
+				{Key: "options", Value: []any{jsonvalue.Object{{Key: "value", Value: "high"}, {Key: "name", Value: "High"}}}},
 			}}},
 		})
 		next := projectionEvent(t, &replay, projectionUpdateJSON(t, string(update)))
@@ -2858,6 +2865,12 @@ func TestLiveRecoveryPrefersASelectableProviderModelOverThePreviousSelection(t *
 		}
 		if recovered.Configuration.Values["model"] != check.expected {
 			t.Fatalf("%s: recovered model = %#v", check.current, recovered.Configuration.Values["model"])
+		}
+		if recovered.Configuration.Values["reasoning_effort"] != "high" {
+			t.Fatalf("%s: recovered reasoning_effort = %#v", check.current, recovered.Configuration.Values["reasoning_effort"])
+		}
+		if recovered.Configuration.Values["effort"] != "high" {
+			t.Fatalf("%s: recovered effort = %#v", check.current, recovered.Configuration.Values["effort"])
 		}
 		if check.current == "replacement" && recovered.Configuration.Values["model"] != replay.Configuration.Values["model"] {
 			t.Fatalf("recovered %#v, replayed %#v", recovered.Configuration.Values["model"], replay.Configuration.Values["model"])
