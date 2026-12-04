@@ -176,6 +176,78 @@ func continuationQuotaResume(t *testing.T, relay *DurableRelay) core.RelayComman
 	}
 }
 
+func continuationQuotaLimited(t *testing.T, relay *DurableRelay) {
+	t.Helper()
+	relay.snapshot.ManagedSubagent = true
+	relay.recoversChildQuota = true
+	submitRelay(relay, "user-request", prompt("Implement"))
+	if _, err := relay.ClaimPendingCommands(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.RecordCommandCompleted("user-request", core.RelayCommandOutcomePrompt{StopReason: "QuotaLimit"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func continuationRecordHandback(relay *DurableRelay) {
+	submitRelay(relay, "record-handback", core.RelayCommandRecordLocalHandback{Handback: core.SubagentHandback{
+		CommandID:    "user-request",
+		Message:      "Finished",
+		RecordedAtMs: core.EpochMillis(),
+	}})
+}
+
+func TestRecordedHandbackRefusesChildQuotaRetriesButAllowsSettlement(t *testing.T) {
+	relay := continuationOpen(t, t.TempDir())
+	continuationQuotaLimited(t, relay)
+	due := continuationQuotaSchedule(t, relay, continuationPastDeadline())
+	submitRelay(relay, "quota-schedule", due)
+	continuationRecordHandback(relay)
+	ordinal := relay.snapshot.Assessment.CompletedOrdinal
+	retryID := core.GeneratedPromptQuotaRetry.CommandID(ordinal)
+	continuationRefused(t, relay, retryID, prompt("Continue"), "a handed-back turn's retry")
+	continuationRefused(t, relay, "resume-quota", continuationQuotaResume(t, relay), "a handed-back turn's resume")
+	timed := continuationQuotaSchedule(t, relay, continuationPastDeadline())
+	continuationRefused(t, relay, "new-timed-quota", timed, "a handed-back turn's timed schedule")
+	settlement := continuationQuotaSchedule(t, relay, nil)
+	continuationAccepted(t, relay, "settle-quota", settlement)
+}
+
+// Hard-won: 5216fb54: quota Move retries lost their completed turn identity.
+func TestChildQuotaMoveFrontAdmissionHandlesHeldInputAndHandback(t *testing.T) {
+	for _, handedBack := range []bool{false, true} {
+		relay := continuationOpen(t, t.TempDir())
+		continuationQuotaLimited(t, relay)
+		continuationAuthorize(t, relay, core.AssessmentActionRecoverQuota)
+		ordinal := relay.snapshot.Assessment.CompletedOrdinal
+		store := *relay.snapshot.StoreID
+		if _, refusal, err := relay.holdInPlaceMoveDispatch("move", store); err != nil || refusal != nil {
+			t.Fatalf("hold: %v, %#v", err, refusal)
+		}
+		submitRelay(relay, "parent-followup", prompt("Follow up"))
+		if handedBack {
+			continuationRecordHandback(relay)
+		}
+		stale := core.GeneratedPromptQuotaRetry.CommandID(ordinal + 1)
+		if _, refusal, err := relay.submitFrontCommand("move", store, stale, prompt("Continue")); err != nil || refusal == nil {
+			t.Fatalf("a stale retry must be refused: %v, %#v", err, refusal)
+		}
+		retry := core.GeneratedPromptQuotaRetry.CommandID(ordinal)
+		_, refusal, err := relay.submitFrontCommand("move", store, retry, prompt("Continue"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (refusal == nil) != !handedBack {
+			t.Fatalf("handed back %v: refusal %#v", handedBack, refusal)
+		}
+		if !handedBack {
+			if relay.snapshot.QueuedPrompts[0].CommandID != retry || relay.snapshot.QueuedPrompts[1].CommandID != "parent-followup" {
+				t.Fatalf("queued = %#v", relay.snapshot.QueuedPrompts)
+			}
+		}
+	}
+}
+
 // Hard-won: 3c8973b87: a mailbox wake hit Kimi's quota with no recoverable request after restore.
 func TestMailboxQuotaRecoverySurvivesMissingUserRequestAndPriorCancellation(t *testing.T) {
 	// Hard-won: 9c2b74a01: a peer message delivered as a prompt lost the wake's quota identity.

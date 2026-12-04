@@ -1348,8 +1348,10 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			continuation := &r.snapshot.Continuation
 			assessment := r.snapshot.Assessment
 			if assessment == nil || assessment.CompletedOrdinal != ordinal ||
-				continuation.UserCommandID == nil ||
-				!r.quotaRecoveryAdmissible(*continuation.UserCommandID, assessment.TurnID) {
+				r.turnHandedBack(assessment.TurnID) ||
+				!((insertAtFront && r.snapshot.InPlaceMoveHold != nil) ||
+					(continuation.UserCommandID != nil &&
+						r.quotaRecoveryAdmissible(*continuation.UserCommandID, assessment.TurnID))) {
 				return invalidRequest("the child quota continuation no longer matches its completed turn")
 			}
 		}
@@ -1367,6 +1369,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 				deadlines = true
 			}
 			valid = r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID) &&
+				(recovery.RetryAtMs == nil || !r.turnHandedBack(recovery.CompletedCommandID)) &&
 				!recovery.Submitted &&
 				len(recovery.Notice) <= 4096 &&
 				recovery.ProfileID != "" &&
@@ -1390,6 +1393,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			core.CanSubmit(&facts) &&
 			recovery != nil &&
 			!recovery.Submitted &&
+			!r.turnHandedBack(recovery.CompletedCommandID) &&
 			recovery.RetryAtMs != nil && *recovery.RetryAtMs <= core.EpochMillis() &&
 			r.quotaRecoveryAdmissible(recovery.UserCommandID, recovery.CompletedCommandID)
 		if !valid {
@@ -1402,6 +1406,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		if recovery := r.snapshot.Continuation.QuotaRecovery; valid {
 			valid = recovery != nil &&
 				!recovery.Submitted &&
+				!r.turnHandedBack(resume.CompletedCommandID) &&
 				recovery.CompletedCommandID == resume.CompletedCommandID &&
 				recovery.RetryAtMs != nil && *recovery.RetryAtMs <= core.EpochMillis()
 			if valid {
@@ -2338,6 +2343,12 @@ func (r *DurableRelay) nextQueuedCheckpoint() (string, uint64, bool) {
 		}
 	}
 	return best, ordinal, hasFound
+}
+
+func (r *DurableRelay) turnHandedBack(completed string) bool {
+	return slices.ContainsFunc(r.snapshot.RecordedHandbacks, func(handback core.SubagentHandback) bool {
+		return handback.Answers(completed)
+	})
 }
 
 // quotaRecoveryAdmissible is whether a quota recovery for this completion
