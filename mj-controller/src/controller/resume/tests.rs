@@ -5484,3 +5484,225 @@ fn resume_running_remote_missing_container_enters_retained_checkout_repair() {
         "{error:#}"
     );
 }
+
+#[test]
+fn resume_missing_checkout_rejects_a_new_mirror_after_preflight() {
+    if !isolated_restore_source_test("resume_missing_checkout_rejects_a_new_mirror_after_preflight")
+    {
+        return;
+    }
+    struct MissingCheckout;
+    impl CommandExecutor for MissingCheckout {
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+        fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            let stdout = match command.purpose.as_str() {
+                "probe retained target before Restart" => "",
+                "probe Mjolnir worker daemon liveness" => "alive",
+                "probe retained environment directory" => "absent",
+                "probe Mjolnir worker root" => "checkout-partial",
+                other => anyhow::bail!("unexpected repair command: {other}"),
+            };
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: vec![],
+            })
+        }
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Error;
+    session.target = Some(Box::new(TargetLocator::LocalBare {
+        worker_root: PathBuf::from(format!("/workers/{id}")),
+    }));
+    session.project_directory = Some("/missing-checkout".into());
+    let mut config = resume_compatibility_config();
+    config.bundles.insert(
+        session.bundle_id.clone(),
+        local_bundle(Path::new("/missing-checkout")),
+    );
+    let mut controller = Controller {
+        config,
+        state: State {
+            environment_owners: [(id.into(), id.into())].into(),
+            sessions: [(id.into(), session.clone())].into(),
+            ..State::default()
+        },
+    };
+    crate::database::save_state(&controller.state).unwrap();
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files: crate::controller::test_support::mirror_git_parts(id, &["project"]),
+        repositories_covered: vec!["project".into()],
+        primary_repository: None,
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: mj_core::relay::GitCapture::Borrowed,
+        git_ordinal: None,
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        git_notices: vec![],
+    };
+    let json = serde_json::to_string(&manifest).unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", &json).unwrap();
+    let first = select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+    let receipt = ResumeRepositorySourceReceipt {
+        session_id: id.into(),
+        bundle_id: session.bundle_id.clone(),
+        checkpoint_sha256: first.source.id().unwrap().receipt_key(),
+        repositories: vec![],
+    };
+    crate::database::publish_generation(id, 2, 0, "two", &json).unwrap();
+    let second =
+        select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+    assert_ne!(
+        second.source.id().unwrap().receipt_key(),
+        receipt.checkpoint_sha256
+    );
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            id,
+            controller.resume_session_controlled_with_repository_preflight_and_admission(
+                id,
+                &session.last_profile,
+                &session.target_template_id,
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                Some(receipt),
+                &MissingCheckout,
+                || {
+                    accepted.store(true, std::sync::atomic::Ordering::SeqCst);
+                },
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the session's checkpoint changed; run Resume again"),
+        "{error:#}"
+    );
+    assert!(!accepted.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
+    if !isolated_restore_source_test(
+        "direct_move_uses_source_snapshot_when_older_recovery_copy_fails",
+    ) {
+        return;
+    }
+    struct SourceCheckout;
+    impl CommandExecutor for SourceCheckout {
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+        fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            assert_eq!(
+                command.purpose,
+                "resolve checkout top level for session keep directory"
+            );
+            Ok(CommandOutput {
+                status: 0,
+                stdout: b"\n/source\n".to_vec(),
+                stderr: vec![],
+            })
+        }
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "0123456789abcdef0123456789abcdef";
+    let dir = tempfile::tempdir().unwrap();
+    let archive =
+        crate::controller::test_support::write_network_checkpoint_archive(dir.path(), id, 7);
+    let verified = verify_archive_streaming(&archive.archive_path).unwrap();
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Stopped;
+    session.target = Some(Box::new(TargetLocator::LocalBare {
+        worker_root: PathBuf::from(format!("/workers/{id}")),
+    }));
+    session.project_directory = Some("/source".into());
+    let mut stale = archive.clone();
+    stale.archive_path = dir.path().join("gone.zip");
+    session.checkpoint = Some(Box::new(stale));
+    let mut operation =
+        crate::controller::move_session::test_fixtures::source_recovery_operation(&session);
+    operation.source_snapshot = Some(Box::new(mj_core::state::MoveSourceSnapshot {
+        archive_path: archive.archive_path,
+        sha256: archive.sha256,
+        manifest: Some(verified.manifest),
+        queued_prompts: vec![],
+        mailbox: None,
+        uncertain_steering: None,
+    }));
+    let mut controller = Controller {
+        config: Config::default(),
+        state: State {
+            environment_owners: [(id.into(), id.into())].into(),
+            sessions: [(id.into(), session)].into(),
+            ..State::default()
+        },
+    };
+    crate::database::save_state(&controller.state).unwrap();
+    crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
+        .unwrap();
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            id,
+            controller.resume_session_with_origin(
+                id,
+                "missing-profile",
+                "missing-target",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                None,
+                Some(&mut operation),
+                None,
+                &SourceCheckout,
+                || {},
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("missing-profile"),
+        "snapshot branch should reach destination profile lookup: {error:#}"
+    );
+}

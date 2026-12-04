@@ -2823,6 +2823,12 @@ impl Controller {
         if previous.state == SessionState::Running && (transferring_workspace || previous.target.is_none()) {
             bail!("session {session_id} is not stopped, lost, or retryable");
         }
+        if let Some(receipt) = repository_preflight.as_ref()
+            && !receipt.checkpoint_sha256.is_empty()
+            && selected_source.id().map(|id| id.receipt_key()).as_ref() != Some(&receipt.checkpoint_sha256)
+        {
+            bail!("the session's checkpoint changed; run Resume again");
+        }
         if !transferring_workspace && matches!(previous.state, SessionState::Error | SessionState::Running) && previous.target.is_some() {
             let condition = condition.expect("environment was classified");
             if previous.state == SessionState::Running && !matches!(condition, ResumeEnvironment::RetainedContainerMissing) {
@@ -2889,14 +2895,9 @@ impl Controller {
                 },
             }
         }
-        if matches!(selection.source, RestoreSource::None) && !selection.failures.is_empty() {
+        if move_operation.as_deref().is_none_or(|operation| operation.source_snapshot.is_none())
+            && matches!(selection.source, RestoreSource::None) && !selection.failures.is_empty() {
             bail!("no recovery copy verifies: {}", selection.failures.join("; "));
-        }
-        if let Some(receipt) = repository_preflight.as_ref()
-            && !receipt.checkpoint_sha256.is_empty()
-            && selected_source.id().map(|id| id.receipt_key()).as_ref() != Some(&receipt.checkpoint_sha256)
-        {
-            bail!("the session's checkpoint changed; run Resume again");
         }
         self.ensure_mirror_session_owned(&selected_source, session_id)?;
         // For a direct cross-target Move whose archive remains on the source
