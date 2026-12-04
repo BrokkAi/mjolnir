@@ -356,6 +356,29 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 	}
 }
 
+func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
+	queue := newRuntimeEventQueue(2)
+	received := queue.receiver()
+	sendError, err := reportCancel(context.Background(), queue, "sent", nil)
+	if err != nil || sendError != nil {
+		t.Fatalf("%v %v", sendError, err)
+	}
+	if applied, ok := (<-received).(core.RuntimeEventCancelApplied); !ok || applied.RequestID != "sent" {
+		t.Fatalf("applied %#v", applied)
+	}
+
+	failure := acpInternalErrorWithoutData()
+	expected := acpErrorDisplay(failure)
+	sendError, err = reportCancel(context.Background(), queue, "failed", failure)
+	if err != nil || sendError == nil || *sendError != expected {
+		t.Fatalf("%v %v", sendError, err)
+	}
+	rejected, ok := (<-received).(core.RuntimeEventCommandRejected)
+	if !ok || rejected.RequestID != "failed" || rejected.Message != "cancel ACP prompt: "+expected {
+		t.Fatalf("rejected %#v", rejected)
+	}
+}
+
 func TestUnackedCancelRestartsTheHarnessAfterSixtySeconds(t *testing.T) {
 	t.Parallel()
 	client, bridgeStream := acpTestsDuplex(64 * 1024)

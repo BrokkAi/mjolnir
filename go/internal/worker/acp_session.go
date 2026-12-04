@@ -122,6 +122,15 @@ func (s *servedSession) returnPreparingSteer(pendingSteer **PendingSteer, steeri
 	return s.emit(core.RuntimeEventSteerReturned{RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID})
 }
 
+// cancelSendOutcomeOf is how sending a cancel notification went, as the log
+// of an unacknowledged cancel shows it.
+func cancelSendOutcomeOf(sendErr *string) string {
+	if sendErr == nil {
+		return "ok"
+	}
+	return "err: " + *sendErr
+}
+
 // reportPromptSteerError reports a concurrent steering prompt the harness
 // refused or lost: a definite refusal leaves the prompt queued, anything else
 // leaves delivery unconfirmed.
@@ -1233,14 +1242,14 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 		}
 		s.pending.endWithdrawal()
-		if err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
+		if _, err := reportCancel(ctx, s.events, request.RequestID, outcome); err != nil {
 			return nil, true, err
 		}
 		return nil, false, nil
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
-		if err := applyCancel(ctx, connection, s.sessionID, request.RequestID, s.events, s.terminals, s.pending); err != nil {
+		if _, err := applyCancel(ctx, connection, s.sessionID, request.RequestID, s.events, s.terminals, s.pending); err != nil {
 			return nil, true, err
 		}
 		// No prompt runs, so no turn stays withdrawn.
@@ -1480,6 +1489,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	if err := recordPromptUse(ctx, s.opened, s.events); err != nil {
 		return nil, true, err
 	}
+	promptStartedAt := time.Now()
 	active, dropActive := acpStartCall[promptAnswer](ctx, connection, "session/prompt",
 		schema.PromptRequest{SessionID: s.sessionID, Prompt: prompt})
 	// Whatever ends this loop drops the requests it still waits for, as Rust
@@ -1497,6 +1507,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	defer func() { stopRestoration() }()
 	promptRunning := true
 	var cancelDeadline *time.Timer
+	// cancelSendOutcome is how sending the cancel notification went, for the
+	// log when the cancel is not acknowledged.
+	cancelSendOutcome := ""
 	var pendingSteer *PendingSteer
 	defer func() {
 		if pendingSteer != nil {
@@ -1837,6 +1850,35 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			}
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
 		case turnCancelTimeout:
+			facts := turnStallFacts(spec)
+			nowMs := core.EpochMillis()
+			var silentMs, pendingSteerID any
+			if facts.LastAcpActivityAtMs != nil {
+				silentMs = core.SaturatingSubInt64(nowMs, *facts.LastAcpActivityAtMs)
+			}
+			if pendingSteer != nil {
+				pendingSteerID = pendingSteer.requestID
+			}
+			toolsInFlight := make([]string, 0, len(facts.ToolsInFlight))
+			for _, tool := range facts.ToolsInFlight {
+				toolsInFlight = append(toolsInFlight, fmt.Sprintf("(%q, %v, %d)", tool.ToolCallID, tool.Status,
+					core.SaturatingSubInt64(nowMs, tool.StartedAtMs)))
+			}
+			cancelSend := cancelSendOutcome
+			if cancelSend == "" {
+				cancelSend = "unknown"
+			}
+			outputNow := s.agentOutputCount.get()
+			slog.Warn("ACP cancel was not acknowledged within timeout; restarting bridge",
+				"harness", harness.DisplayName(),
+				"session_id", string(s.sessionID),
+				"request_id", requestID,
+				"prompt_elapsed_ms", time.Since(promptStartedAt).Milliseconds(),
+				"updates_received", outputNow-min(outputNow, updatesBefore),
+				"silent_ms", silentMs,
+				"tools_in_flight", toolsInFlight,
+				"pending_steer", pendingSteerID,
+				"cancel_send", cancelSend)
 			if err := s.emit(core.RuntimeEventWarning{Message: cancelUnackedWarning}); err != nil {
 				return nil, true, err
 			}
@@ -1930,9 +1972,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
 					return nil, true, err
 				}
-				if err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
+				sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
+				if err != nil {
 					return nil, true, err
 				}
+				cancelSendOutcome = cancelSendOutcomeOf(sendErr)
 				cancelDeadline = time.NewTimer(cancelAckTimeout)
 			case CommandRequestCancelUnpromptedTurn:
 				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
@@ -1964,7 +2008,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}
 				clearImplementation()
 				if !promptRunning {
-					if err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
+					if _, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
 						return nil, true, err
 					}
 					// No turn runs, so none stays withdrawn.
@@ -1987,9 +2031,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
 						return nil, true, err
 					}
-					if err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
+					sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
+					if err != nil {
 						return nil, true, err
 					}
+					cancelSendOutcome = cancelSendOutcomeOf(sendErr)
 					if cancelDeadline == nil {
 						cancelDeadline = time.NewTimer(cancelAckTimeout)
 					}
@@ -2063,6 +2109,10 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					outcome := cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
 					if outcome != nil {
 						outcome = errors.New("cancel ACP prompt: " + acpErrorDisplay(outcome))
+					}
+					cancelSendOutcome = "ok"
+					if outcome != nil {
+						cancelSendOutcome = "err: " + outcome.Error()
 					}
 					permission.cancel()
 					if outcome == nil && cancelDeadline == nil {

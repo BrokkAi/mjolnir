@@ -2007,20 +2007,29 @@ func driveConnection(ctx context.Context, connection *acp.Connection, spec *Laun
 	return restart, err
 }
 
-func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *runtimeEventQueue, terminals *TerminalRegistry, pending *PendingElicitations) error {
+// applyCancel cancels the turn and reports it. It returns the error the
+// cancel notification failed to send with, when it did.
+func applyCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, cancelID string, events *runtimeEventQueue, terminals *TerminalRegistry, pending *PendingElicitations) (*string, error) {
 	outcome := cancelPromptTurn(ctx, connection, sessionID, terminals, pending)
 	return reportCancel(ctx, events, cancelID, outcome)
 }
 
-func reportCancel(ctx context.Context, events *runtimeEventQueue, cancelID string, outcome error) error {
+// reportCancel reports how sending a cancel notification went, and returns
+// the error it failed with, when it did.
+func reportCancel(ctx context.Context, events *runtimeEventQueue, cancelID string, outcome error) (*string, error) {
 	if err := outcome; err != nil {
-		return emitRuntimeEvent(ctx, events, core.RuntimeEventCommandRejected{
+		slog.Warn("failed to send ACP cancel notification", "error", acpErrorDisplay(err), "request_id", cancelID)
+		sendError := acpErrorDisplay(err)
+		if err := emitRuntimeEvent(ctx, events, core.RuntimeEventCommandRejected{
 			Reason:    core.OutcomeReasonCommandFailed,
 			RequestID: cancelID,
-			Message:   "cancel ACP prompt: " + acpErrorDisplay(err),
-		})
+			Message:   "cancel ACP prompt: " + sendError,
+		}); err != nil {
+			return nil, err
+		}
+		return &sendError, nil
 	}
-	return emitRuntimeEvent(ctx, events, core.RuntimeEventCancelApplied{RequestID: cancelID})
+	return nil, emitRuntimeEvent(ctx, events, core.RuntimeEventCancelApplied{RequestID: cancelID})
 }
 
 const sessionSteeringMethod = "_session/steering"
