@@ -97,4 +97,5 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 futures = "0.3"
+stateright.workspace = true
 tempfile.workspace = true
